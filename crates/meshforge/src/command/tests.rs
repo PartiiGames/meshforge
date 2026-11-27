@@ -1,6 +1,7 @@
 //! Command API tests.
 
 use super::*;
+use crate::Scene;
 use serde_json::Value;
 
 fn ok(s: &mut Session, cmd: Value) -> Value {
@@ -561,6 +562,7 @@ fn undo_redo() {
 #[test]
 fn undo_memory_cap_and_step_limit() {
     let mut s = Session::with_options(SessionOptions {
+        max_faces: DEFAULT_MAX_FACES,
         undo_memory_cap: 1 << 20,
         undo_max_steps: 3,
     });
@@ -653,6 +655,7 @@ fn command_json_roundtrip() {
             name: Some("p".into()),
             size: None,
             radius: Some(0.5),
+            minor_radius: None,
             height: Some(2.0),
             segments: Some(8),
             rings: None,
@@ -725,6 +728,27 @@ fn command_json_roundtrip() {
             cuts: Some(2),
         },
         Command::Undo { steps: None },
+        Command::ExportGlb {
+            objects: Some(vec!["p".into()]),
+            normals: Some(NormalsArg::Flat),
+            angle_deg: None,
+            path: Some("out/p.glb".into()),
+        },
+        Command::Displace {
+            object: "p".into(),
+            noise: NoiseArg {
+                seed: Some(7),
+                amplitude: Some(0.08),
+                ..Default::default()
+            },
+            faces: None,
+            vertices: None,
+        },
+        Command::Join {
+            objects: vec!["a".into(), "b".into()],
+            name: Some("ab".into()),
+            keep_sources: true,
+        },
     ];
     for c in cmds {
         let s = serde_json::to_string(&c).unwrap();

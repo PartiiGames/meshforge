@@ -52,6 +52,8 @@ pub struct Field {
     pub enum_values: &'static [&'static str],
     /// What it does, and the default when it is not a plain value.
     pub doc: &'static str,
+    /// Keys of a nested object value (type `object`).
+    pub children: &'static [Field],
 }
 
 impl Field {
@@ -64,6 +66,7 @@ impl Field {
             range: None,
             enum_values: &[],
             doc,
+            children: &[],
         }
     }
     const fn req(name: &'static str, ty: &'static str, doc: &'static str) -> Self {
@@ -74,6 +77,10 @@ impl Field {
     }
     const fn def(mut self, json: &'static str) -> Self {
         self.default = Some(json);
+        self
+    }
+    const fn children(mut self, fields: &'static [Field]) -> Self {
+        self.children = fields;
         self
     }
     const fn enums(mut self, values: &'static [&'static str]) -> Self {
@@ -138,6 +145,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "one of the enum names, or an [x, y, z] point",
     ),
     (
+        "number[3|4]",
+        "array of 3 or 4 numbers ([r,g,b] or [r,g,b,a])",
+    ),
+    (
+        "object",
+        "JSON object; its keys are listed under \"fields\"",
+    ),
+    (
         "base64",
         "base64 string (a data:...;base64, prefix is accepted)",
     ),
@@ -163,15 +178,16 @@ pub const OPS: &[OpSpec] = &[
         op: "create_primitive",
         summary: "Adds an object made from a primitive shape. Y is up; passing a parameter the kind does not take is an error.",
         fields: &[
-            Field::req("kind", "string", "Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped).")
-                .enums(&["cube", "grid", "uv_sphere", "cylinder"]),
+            Field::req("kind", "string", "Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped), cone along Y, apex up (radius, height, segments, capped), torus around Y (radius, minor_radius, segments, rings), capsule along Y (radius, height tip to tip, segments, rings). Face counts: cube 6, grid nx*ny, uv_sphere segments*rings, cylinder segments+2, cone segments+1, torus segments*rings, capsule segments*(2*rings+1).")
+                .enums(&["cube", "grid", "uv_sphere", "cylinder", "cone", "torus", "capsule"]),
             Field::opt("name", "string", "Object name (must be new). Default: the kind, made unique (cube, cube.1, ...)."),
             Field::opt("size", "number", "cube: edge length.").def("1").positive(),
-            Field::opt("radius", "number", "uv_sphere, cylinder: radius.").def("0.5").positive(),
-            Field::opt("height", "number", "cylinder: height along Y.").def("1").positive(),
-            Field::opt("segments", "int", "uv_sphere, cylinder: segments around Y.").def("16").range(3.0, 4096.0),
-            Field::opt("rings", "int", "uv_sphere: rings from pole to pole.").def("8").range(2.0, 4096.0),
-            Field::opt("capped", "bool", "cylinder: close the ends.").def("true"),
+            Field::opt("radius", "number", "uv_sphere, cylinder, cone: radius (default 0.5); torus: ring radius to the tube centre (default 0.5); capsule: radius (default 0.25).").positive(),
+            Field::opt("minor_radius", "number", "torus: tube radius, below radius.").def("0.15").positive(),
+            Field::opt("height", "number", "cylinder, cone: height along Y; capsule: tip to tip, at least 2*radius.").def("1").positive(),
+            Field::opt("segments", "int", "uv_sphere, cylinder, cone, capsule: segments around Y (default 16); torus: around Y (default 24).").range(3.0, 4096.0),
+            Field::opt("rings", "int", "uv_sphere: rings pole to pole (default 8, min 2); torus: around the tube (default 12, min 3); capsule: per rounded end (default 4, min 1).").range(1.0, 4096.0),
+            Field::opt("capped", "bool", "cylinder, cone: close the ends.").def("true"),
             Field::opt("nx", "int", "grid: quads along X.").def("1").range(1.0, 2048.0),
             Field::opt("ny", "int", "grid: quads along Y.").def("1").range(1.0, 2048.0),
             Field::opt("size_x", "number", "grid: extent along X.").def("1").positive(),
@@ -309,9 +325,16 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "export_glb",
-        summary: "Exports objects (default all) with their skeletons as binary glTF, returned base64 in glb_base64 with glb_bytes.",
-        fields: &[Field::opt("objects", "string[]", "Object names. Default: all objects.")],
-        example: r#"{"op":"export_glb","objects":["box"]}"#,
+        summary: "Exports objects (default all) with their skeletons and materials as binary glTF, returned base64 in glb_base64, with stats {tris, vertices, bbox, glb_bytes}.",
+        fields: &[
+            Field::opt("objects", "string[]", "Object names. Default: all objects."),
+            Field::opt("normals", "string", "Normals written: auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth).")
+                .def("\"auto\"")
+                .enums(&["auto", "flat", "smooth", "keep"]),
+            Field::opt("angle_deg", "number", "auto only: edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
+            Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
+        ],
+        example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
     OpSpec {
         op: "undo",
@@ -324,6 +347,83 @@ pub const OPS: &[OpSpec] = &[
         summary: "Re-applies undone commands; the result lists them in reapplied. A new recorded command clears the redo history.",
         fields: &[STEPS],
         example: r#"{"op":"redo","steps":1}"#,
+    },
+    OpSpec {
+        op: "set_limits",
+        summary: "Sets the face budget max_faces (session default 200000): the largest face count one object may reach through any command, checked before allocating. Without fields it reports the limits. Not recorded in undo history.",
+        fields: &[Field::opt("max_faces", "int", "Face budget per object. Omitted: report only.").range(1.0, 16777216.0)],
+        example: r#"{"op":"set_limits","max_faces":500000}"#,
+    },
+    OpSpec {
+        op: "inset",
+        summary: "Shrinks faces inside their outline by thickness, joined by a ring of quads, then moves them depth along their normals; selects the inset faces.",
+        fields: &[
+            OBJECT,
+            FACES_SEL,
+            Field::req("thickness", "number", "How far the outline moves inwards; too large folds faces (invalid_argument gives the largest that fits).").at_least(0.0),
+            Field::opt("depth", "number", "Then move the inset faces along their normals; negative = into the surface (panels, recesses).").def("0"),
+            Field::opt("individual", "bool", "Inset each face on its own instead of the faces as one region.").def("false"),
+        ],
+        example: r#"{"op":"inset","object":"crate","faces":[3],"thickness":0.08,"depth":-0.03}"#,
+    },
+    OpSpec {
+        op: "displace",
+        summary: "Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.",
+        fields: &[
+            OBJECT,
+            Field::req("noise", "object", "Noise settings ({} for all defaults).").children(&[
+                Field::opt("seed", "int", "Seed.").def("0"),
+                Field::opt("amplitude", "number", "Peak offset in world units.").def("0.1"),
+                Field::opt("frequency", "number", "Bumps per world unit (first octave).").def("1").positive(),
+                Field::opt("octaves", "int", "Octaves; more = finer detail.").def("1").range(1.0, 8.0),
+                Field::opt("lacunarity", "number", "Frequency multiplier per octave.").def("2").positive(),
+                Field::opt("gain", "number", "Amplitude multiplier per octave.").def("0.5"),
+            ]),
+            Field::opt("faces", "int[]", "Displace only the vertices of these faces. Default: the whole object."),
+            Field::opt("vertices", "int[]", "Displace only these vertices."),
+        ],
+        example: r#"{"op":"displace","object":"rock","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}"#,
+    },
+    OpSpec {
+        op: "set_material",
+        summary: "Creates or updates a named PBR material and assigns it to every face of the object, its face selection, or given faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("name", "string", "Material name; an existing one is reused and updated by the values given. Default: the object name."),
+            Field::opt("color", "number[3|4]", "Linear [r,g,b] or [r,g,b,a], each 0..=1. New materials default to 0.8 grey.").range(0.0, 1.0),
+            Field::opt("metallic", "number", "Metallic factor (new materials: 0).").range(0.0, 1.0),
+            Field::opt("roughness", "number", "Roughness factor (new materials: 0.8).").range(0.0, 1.0),
+            Field::opt("target", "string", "object (every face) or selection (the face selection).")
+                .def("\"object\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Assign to these faces only."),
+        ],
+        example: r#"{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}"#,
+    },
+    OpSpec {
+        op: "duplicate",
+        summary: "Copies an object (geometry, materials, selection) to a new object, optionally transformed like transform with target object.",
+        fields: &[
+            Field::req("object", "string", "Source object."),
+            Field::opt("name", "string", "New name. Default: the source name made unique (crate.1)."),
+            Field::opt("translate", "number[3]", "Translation of the copy."),
+            Field::opt("rotate_deg", "number[3]", "Rotation of the copy, Euler degrees X then Y then Z."),
+            Field::opt("scale", "number | number[3]", "Scale of the copy."),
+            Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation.")
+                .def("\"centroid\"")
+                .enums(&["centroid", "bbox_center", "origin"]),
+        ],
+        example: r#"{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}"#,
+    },
+    OpSpec {
+        op: "join",
+        summary: "Merges two or more objects into one (parts stay separate shells and keep materials, UVs and attributes); the sources are removed unless keep_sources.",
+        fields: &[
+            Field::req("objects", "string[]", "Objects to join (at least 2), in order."),
+            Field::opt("name", "string", "Name of the result. Default: the first object's name."),
+            Field::opt("keep_sources", "bool", "Keep the source objects.").def("false"),
+        ],
+        example: r#"{"op":"join","objects":["crate","crate2"],"name":"crates"}"#,
     },
     OpSpec {
         op: "boolean",
@@ -459,8 +559,10 @@ errors! {
         "the two vertex ids are not joined by an edge";
     EmptySelection { object: String::new(), needed: Domain::Faces, current: Domain::Faces } =>
         "the command needs a selection in domain needed (or explicit ids) and there is none";
-    InvalidArgument { field: String::new(), reason: String::new() } =>
-        "a value is out of range or inconsistent; field and reason say which";
+    InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
+        "a value is out of range or inconsistent; field and reason say which, valid_range and hint (when present) what is accepted";
+    BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, field: Some(String::new()), hint: String::new() } =>
+        "the op would make more faces than the session's max_faces (checked before allocating; nothing changed); field names the driving argument, set_limits raises the limit";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     OpFailed { op: String::new(), reason: String::new() } =>
@@ -511,6 +613,12 @@ fn field_json(f: &Field) -> Value {
         m.insert("enum".into(), json!(f.enum_values));
     }
     m.insert("doc".into(), json!(f.doc));
+    if !f.children.is_empty() {
+        m.insert(
+            "fields".into(),
+            json!(f.children.iter().map(field_json).collect::<Vec<_>>()),
+        );
+    }
     Value::Object(m)
 }
 
@@ -641,6 +749,8 @@ mod tests {
             "number | number[3]" => json!(2.0),
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),
+            "number[3|4]" => json!([0.5, 0.5, 0.5]),
+            "object" => json!({}),
             "selector" => json!({"all": true}),
             t => panic!("type {t:?} is not in TYPES' sample list"),
         }
@@ -699,6 +809,38 @@ mod tests {
                 panic!("{op}: only the required fields should parse ({min}): {e}")
             });
             for f in spec.fields {
+                assert_eq!(
+                    f.ty == "object",
+                    !f.children.is_empty(),
+                    "{op}.{}: object fields list their keys",
+                    f.name
+                );
+                if !f.children.is_empty() {
+                    let e = parse(&with(&min, f.name, json!({"__schema_probe__": 0})))
+                        .expect_err("nested unknown key rejected");
+                    let want: BTreeSet<String> =
+                        f.children.iter().map(|c| c.name.to_string()).collect();
+                    assert_eq!(
+                        expected_names(&e),
+                        want,
+                        "{op}.{}: nested keys differ from the parser",
+                        f.name
+                    );
+                    for c in f.children {
+                        assert!(
+                            !c.required,
+                            "{op}.{}.{}: nested required not checked",
+                            f.name, c.name
+                        );
+                        let mut v = json!({});
+                        v[c.name] = match c.default {
+                            Some(d) => serde_json::from_str(d).unwrap(),
+                            None => sample(c.ty),
+                        };
+                        parse(&with(&min, f.name, v))
+                            .unwrap_or_else(|e| panic!("{op}.{}.{}: {e}", f.name, c.name));
+                    }
+                }
                 assert!(
                     types.contains(f.ty),
                     "{op}.{}: unknown type {}",

@@ -289,12 +289,12 @@ against the same session steps back.
 
 ## Notes
 
-* **Face budget.** Lindii's contract: a `max_faces` budget (default about
-  200k) checked by every op *before* it allocates, failing with
-  `{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"hint":...}`.
-  That check lives in the core (in progress); the CLI passes `--max-faces`
-  and stores it in the session. Until the core supports it, the CLI prints a
-  note that the limit is not enforced yet.
+* **Face budget.** Every op predicts its output face count from its
+  arguments *before* allocating, failing with
+  `{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"field":"segments","hint":"lower segments/rings"}`
+  (exit code 1, nothing changed). The default limit is 200000; `--max-faces N`
+  (or `{"op":"set_limits","max_faces":N}`) changes it, and the session file
+  stores it so later calls (and the replay) use the same limit.
 * **Skinning** (`weights`, `transfer`) is not in the JSON command API yet, so
   those subcommands call `meshforge::weights` directly.
 * Units are metres, Y is up, the front of a model faces +Z.

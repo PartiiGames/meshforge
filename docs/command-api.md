@@ -43,9 +43,22 @@ through JSON commands. The same contract works natively
 * **Undo** covers every command that changes geometry or objects. `select`
   and `query` are not recorded. Undo restores the selection that went with
   the geometry.
-* Stored normals are dropped when geometry changes and are recomputed
-  (smooth) on export. Hard edges from an imported file do not survive an
-  edit yet.
+* Stored normals are dropped when geometry changes. `export_glb` writes
+  normals per its `normals` option (default `auto`: hard edges where faces
+  meet at more than 30 degrees, so a crate stays crisp and a sphere stays
+  round). `"normals":"keep"` writes the normals of an unedited import.
+* **Face budget.** Every command that adds faces predicts the face count of
+  the object it will produce from its arguments, *before* allocating
+  anything. Over the session's `max_faces` (default 200000, see
+  `set_limits`) it fails with `budget_exceeded` and changes nothing:
+  `{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}`.
+  Commands that do not add faces (transform, delete, merge, ...) never hit
+  it. Imports are checked from the file header before decoding.
+* **Warnings.** A command that does nothing, or leaves something you
+  probably did not want, still succeeds but says so in `warnings`: a
+  selection that matched nothing, extruding a whole closed surface, a zero
+  distance or amplitude, a merge that merged nothing, an identity
+  transform, a mirroring negative scale.
 
 ### What every result contains
 
@@ -58,13 +71,17 @@ through JSON commands. The same contract works natively
 | `new_faces`, `new_vertices` | ids created by this command |
 | `deleted_faces`, `deleted_vertices` | ids deleted by this command |
 | `ids_truncated` | an id list above was cut at 4096 entries (counts stay exact) |
-| `moved_vertices` | `transform`: how many vertices moved |
+| `moved_vertices` | `transform`, `displace`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards |
+| `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards; for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
+| `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
+| `limits` | `set_limits`: `{max_faces}` |
+| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
-| `warnings` | non-fatal notes (repairs on import, ...) |
+| `warnings` | non-fatal notes: no-ops, repairs on import, ... |
 
 Fields that do not apply are left out.
 
@@ -78,9 +95,17 @@ show their default in the description.
 Adds an object. `kind`: `cube` (`size` 1), `grid` (`nx` 1, `ny` 1,
 `size_x` 1, `size_y` 1; lies in XY facing +Z), `uv_sphere` (`radius` 0.5,
 `segments` 16, `rings` 8), `cylinder` along Y (`radius` 0.5, `height` 1,
-`segments` 16, `capped` true). `center` moves it (default origin). `name`
+`segments` 16, `capped` true), `cone` along Y with the apex up (`radius`
+0.5, `height` 1, `segments` 16, `capped` true), `torus` around Y
+(`radius` 0.5 to the tube centre, `minor_radius` 0.15 tube radius, below
+`radius`; `segments` 24 around Y, `rings` 12 around the tube), `capsule`
+along Y (`radius` 0.25, `height` 1 tip to tip, at least 2 x radius;
+`segments` 16, `rings` 4 per rounded end). Every shape is centred on its
+bounding box and has UVs. `center` moves it (default origin). `name`
 defaults to the kind, made unique (`cube`, `cube.1`, ...). Passing a
-parameter the kind does not take is an error.
+parameter the kind does not take is an error. Face counts: cube 6, grid
+nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
+segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 
 ```json
 {"op":"create_primitive","kind":"cube","name":"box","size":2}
@@ -90,7 +115,19 @@ parameter the kind does not take is an error.
 {"op":"create_primitive","kind":"cylinder","name":"pillar","radius":0.25,"height":3,"segments":24,"center":[2,1.5,0]}
 ```
 
-Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"history":{"undo":1,"redo":0}}`
+```json
+{"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":8,"center":[0,1.4,0]}
+```
+
+```json
+{"op":"create_primitive","kind":"torus","name":"tyre","radius":0.4,"minor_radius":0.12,"segments":24,"rings":12,"center":[3,0,0]}
+```
+
+```json
+{"op":"create_primitive","kind":"capsule","name":"post","radius":0.1,"height":1.2,"segments":12,"rings":3}
+```
+
+Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}`
 
 A cube's faces are 0: -Z, 1: +Z, 2: -Y (bottom), 3: +Y (top), 4: -X, 5: +X.
 Rather than relying on that, select by direction.
@@ -144,7 +181,9 @@ Scales, then rotates (Euler degrees, X then Y then Z), then translates
 vertices about a `pivot`: `centroid` (default; mean of the moved vertices),
 `bbox_center`, `origin`, or a point `[x,y,z]`. What moves: `faces` (their
 vertices) or `vertices` if given, else `target`: `selection` (default; an
-error if nothing is selected) or `object`. `scale` is a number or `[x,y,z]`.
+error if nothing is selected) or `object`. `scale` is a number or `[x,y,z]`;
+a 0 on any axis is an `invalid_argument` (it would collapse faces to zero
+area; use 0.001 to flatten).
 
 ```json
 {"op":"transform","object":"box","translate":[0,0.5,0]}
@@ -163,7 +202,10 @@ Result adds `moved_vertices`.
 ### extrude
 
 Region-extrudes faces (default: the face selection) along their normals by
-`distance` (negative = inwards). Selects the extruded caps.
+`distance` (negative = inwards). Selects the extruded caps. Selecting
+every face of a closed surface leaves no outline to extrude: nothing
+changes and a warning suggests `inset` or a scale. `distance` 0 works (the
+caps are meant to be moved next) but warns.
 
 ```json
 {"op":"extrude","object":"box","faces":[3],"distance":0.2}
@@ -226,7 +268,9 @@ Result: `deleted_faces`, `deleted_vertices` (ids of everything removed).
 Reads information without changing anything. `include` lists any of:
 `counts` (live and slot counts, triangles, shells, boundary loops; 0 loops =
 closed), `bbox`, `selection`, `faces` (id, centroid, normal, area, vertex
-ids), `vertices` (id, position), `validate`, `objects` (every object and
+ids), `vertices` (id, position), `validate` (topology, plus
+`zero_area_faces` / `degenerate_edges` counts with example ids; `valid` is
+false if there are any), `objects` (every object and
 skeleton). Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -272,7 +316,122 @@ Exports `objects` (default all) with their skeletons as binary glTF.
 {"op":"export_glb","objects":["box"]}
 ```
 
-Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,...}`
+Options: `normals` `auto` (default; hard edges sharper than `angle_deg`,
+default 30), `flat` (faceted), `smooth`, or `keep` (normals stored by an
+unedited import). Vertices are split wherever normals or UVs differ, so
+hard edges stay hard in any engine. `path` is echoed back in the result:
+the core never touches the filesystem, the CLI writes the file there.
+Faces with a material (`set_material`) export as one glTF primitive per
+material, with PBR `baseColorFactor`, `metallicFactor` and
+`roughnessFactor`.
+
+```json
+{"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}
+```
+
+```json
+{"op":"export_glb","normals":"auto","angle_deg":40}
+```
+
+Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
+
+### set_limits
+
+Sets the face budget `max_faces` (1..=16777216, default 200000): the
+largest face count one object may reach through any command. Without
+fields it only reports the limits. Not recorded in undo history. The CLI's
+`--max-faces` sets the same value.
+
+```json
+{"op":"set_limits","max_faces":500000}
+```
+
+```json
+{"op":"set_limits"}
+```
+
+Result: `{"op":"set_limits","limits":{"max_faces":500000},...}`
+
+### inset
+
+Shrinks faces (default: the face selection) inside their own outline by
+`thickness` (>= 0), joined to the old outline by a ring of quads, then
+moves them `depth` along their normals (default 0; negative = into the
+surface, for panels and recesses). By default the faces inset together as
+one region; `"individual":true` insets each face on its own (a panel per
+crate side). Selects the inset faces. A thickness that would fold a face
+over itself is an `invalid_argument` whose `valid_range` gives the largest
+that fits.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"crate"},
+  {"op":"select","object":"crate","select":{"all":true}},
+  {"op":"inset","object":"crate","thickness":0.08,"depth":-0.03,"individual":true}
+]
+```
+
+```json
+{"op":"inset","object":"crate","faces":[3],"thickness":0.1}
+```
+
+### displace
+
+Moves vertices along their normals by seeded fractal noise: rocks,
+lumpy foliage, terrain. `noise`: `seed` (0), `amplitude` (0.1, world
+units, the peak offset), `frequency` (1, bumps per unit), `octaves` (1,
+up to 8; more = finer detail), `lacunarity` (2), `gain` (0.5). Acts on
+the whole object, or only on `faces` / `vertices` if given. The noise is
+gradient noise with an integer hash and only exact float arithmetic, so
+the same seed gives the same shape on every platform, wasm included.
+
+```json
+{"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}
+```
+
+### set_material
+
+Creates or updates a named material and assigns it. `name` defaults to
+the object name; an existing material of that name is reused, and the
+`color` / `metallic` / `roughness` you give update it (every face using it
+changes). `color` is linear `[r,g,b]` or `[r,g,b,a]` in 0..=1 (new
+materials: 0.8 grey, `metallic` 0, `roughness` 0.8). By default every
+face of the object gets it; `"target":"selection"` assigns the face
+selection, `faces` explicit ids. Materials stay on their faces through
+every edit, `duplicate` and `join`.
+
+```json
+{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}
+```
+
+### duplicate
+
+Copies an object (geometry, materials, selection) to a new object, `name`
+defaulting to the source name made unique (`crate.1`). Optional
+`translate`, `rotate_deg`, `scale` and `pivot` transform the copy as
+`transform` with `"target":"object"` would.
+
+```json
+{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}
+```
+
+### join
+
+Merges two or more `objects` into one object `name` (default: the first
+one's name). The parts stay separate shells (nothing is welded) and keep
+their materials, UVs and other attributes. The sources are removed unless
+`keep_sources` is true.
+
+```json
+{"op":"join","objects":["crate","crate2"],"name":"crates"}
+```
+
+Result: `created_objects` `["crates"]`, `deleted_objects` (the sources),
+`counts` of the result.
 
 ### undo / redo
 
@@ -346,7 +505,8 @@ these codes with their fields, generated from the parser.
 | `face_not_found`, `vertex_not_found` | a bad id; the message gives the valid range |
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |
-| `invalid_argument` | a value is out of range; `field` and `reason` say which |
+| `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted, `hint` what to do |
+| `budget_exceeded` | the command would make more than `max_faces` faces; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
