@@ -77,6 +77,21 @@ Algorithms implemented from published papers and references (no code copied):
   bone heat, (K + M·H) w = M·H·p with H from the nearest visible bone
   (crates/meshforge/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
   Blender or others) was read. Twist ramp, finger, rigid and hair passes are meshforge's own.
+- UV unwrapping (crates/meshforge/src/uv), written from the papers; no implementation (xatlas,
+  Blender, libigl, OpenNL or others) was read:
+  - B. Lévy, S. Petitjean, N. Ray, J. Maillot, "Least Squares Conformal Maps for Automatic Texture
+    Atlas Generation", SIGGRAPH 2002: LSCM energy and two-point pinning (param.rs).
+  - L. Liu, L. Zhang, Y. Xu, C. Gotsman, S. Gortler, "A Local/Global Approach to Mesh
+    Parameterization", SGP 2008: ARAP local/global iterations (param.rs).
+  - J. Smith, S. Schaefer, "Bijective Parameterization with Free Boundaries", SIGGRAPH 2015: maximal
+    inversion-free step of the line search (param.rs).
+  - D. Julius, V. Kraevoy, A. Sheffer, "D-Charts: Quasi-Developable Mesh Segmentation",
+    Eurographics 2005: developable (cone) proxies and Lloyd-style reseeding (segment.rs).
+  - P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
+    L2 / L-infinity stretch metric (metrics.rs).
+  - H. Freeman, R. Shapira, "Determining the Minimum-Area Encasing Rectangle for an Arbitrary
+    Closed Curve", CACM 1975; A. M. Andrew, "Another efficient algorithm for convex hulls in two
+    dimensions", 1979 (pack.rs). Skyline raster packing is meshforge's own.
 - M. Garland, P. Heckbert, "Surface Simplification Using Quadric Error Metrics", SIGGRAPH 1997:
   decimation in scripts/cc0-makehuman.py (test data generation only).
 

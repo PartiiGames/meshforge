@@ -1,0 +1,381 @@
+//! UV unwrapping and packing.
+//!
+//! [`unwrap`] cuts a mesh into charts, flattens each chart and packs the
+//! charts into the unit square, writing a corner UV layer (`uv0` by default,
+//! glTF convention: v points down). Seams are simply corner values that
+//! differ across an edge; glTF export splits vertices exactly there, so the
+//! mesh topology is never changed.
+//!
+//! Pipeline:
+//!
+//! 1. **Seams**: mesh boundaries, the caller's seam edges and (optionally)
+//!    the seams already present in the target layer are hard cuts.
+//! 2. **Charts** ([`ChartMode`]): either automatic segmentation into
+//!    quasi-developable charts (`segment.rs`, after D-Charts, Julius et al.
+//!    2005) or the connected regions between the given seams.
+//! 3. **Topology**: every chart is made a disk. A chart with several
+//!    boundary loops (a ring around a boss, a tube) gets a shortest edge path
+//!    cut between loops; a closed chart or one with handles is split in two.
+//! 4. **Flattening** (`param.rs`): LSCM (Lévy et al. 2002), then optionally
+//!    ARAP (Liu et al. 2008) with an inversion-free line search (Smith and
+//!    Schaefer 2015). A chart whose result has a flipped triangle or a
+//!    self-crossing boundary is split in two and retried, down to single
+//!    faces, so the output has no flipped triangles.
+//! 5. **Packing** (`pack.rs`): uniform texel density, rotation, skyline
+//!    raster packing with a guaranteed margin.
+//!
+//! [`metrics::measure`] reports stretch, angle distortion, flips, charts,
+//! seam length and packing efficiency for any UV layer.
+
+mod chart;
+mod geom;
+pub mod metrics;
+mod pack;
+mod param;
+mod segment;
+#[cfg(test)]
+mod tests;
+
+pub use metrics::{measure, UvMetrics};
+pub use pack::PackRotation;
+
+use crate::attr::{AttrDomain, AttrKind};
+use crate::handles::{EdgeId, FaceId};
+use crate::mesh::Mesh;
+use chart::{ChartMesh, Ctx};
+use geom::V2;
+use param::{ParamFail, ParamOpts};
+use std::fmt;
+
+/// How charts are formed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartMode {
+    /// Automatic segmentation into quasi-developable charts; the seams in
+    /// [`UnwrapOptions`] are respected as hard cuts.
+    #[default]
+    Auto,
+    /// Only the given seams (plus mesh boundaries) cut. Charts that are not
+    /// disks are still cut or split as needed.
+    Seams,
+}
+
+/// How each chart is flattened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flatten {
+    /// Least squares conformal maps only (lowest angle distortion).
+    Conformal,
+    /// LSCM followed by as-rigid-as-possible refinement (lowest stretch).
+    #[default]
+    Isometric,
+}
+
+/// Options for [`unwrap`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnwrapOptions {
+    /// Corner layer to write (`Vec2`; created or replaced). Default `uv0`.
+    pub layer: String,
+    /// Chart formation. Default [`ChartMode::Auto`].
+    pub charts: ChartMode,
+    /// Extra seam edges (always cut).
+    pub seams: Vec<EdgeId>,
+    /// Treat edges where `layer` already has different corner UVs as seams.
+    pub keep_existing_seams: bool,
+    /// Auto charts: how far (degrees) face normals may stray from the
+    /// chart's developable proxy cone, as an RMS angle. Smaller gives more,
+    /// flatter charts. Default 12.
+    pub max_deviation_deg: f32,
+    /// Flattening method. Default [`Flatten::Isometric`].
+    pub flatten: Flatten,
+    /// ARAP iterations for [`Flatten::Isometric`]. Default 12.
+    pub arap_iterations: u32,
+    /// Minimum gap between charts and to the atlas border, in UV units
+    /// (0 ..= 0.2). Default 0.005.
+    pub margin: f32,
+    /// Rotation freedom when packing. Default [`PackRotation::Arbitrary`].
+    pub rotation: PackRotation,
+}
+
+impl Default for UnwrapOptions {
+    fn default() -> Self {
+        UnwrapOptions {
+            layer: crate::attr::UV0.to_string(),
+            charts: ChartMode::Auto,
+            seams: Vec::new(),
+            keep_existing_seams: false,
+            max_deviation_deg: 12.0,
+            flatten: Flatten::Isometric,
+            arap_iterations: 12,
+            margin: 0.005,
+            rotation: PackRotation::Arbitrary,
+        }
+    }
+}
+
+/// What [`unwrap`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnwrapReport {
+    /// Number of charts written.
+    pub charts: usize,
+    /// Interior edges that ended up as seams.
+    pub seam_edges: usize,
+    /// Charts split because they were not disks or did not flatten cleanly.
+    pub splits: usize,
+    /// Edge paths cut to turn ring-shaped charts into disks.
+    pub topology_cuts: usize,
+    /// Triangles left flipped (always 0 unless a single face cannot be
+    /// flattened without folding, e.g. a self-intersecting polygon).
+    pub flipped: usize,
+    /// Total UV area / unit square area.
+    pub pack_efficiency: f64,
+    /// Non-fatal notes.
+    pub warnings: Vec<String>,
+}
+
+/// Why [`unwrap`] failed. The mesh is unchanged on error.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UvError {
+    /// An option is out of range.
+    InvalidOption(String),
+    /// A seam edge is not a live edge.
+    BadSeam(u32),
+    /// The target layer exists with a kind other than `Vec2` and
+    /// `keep_existing_seams` was asked for.
+    LayerKind(String),
+}
+
+impl fmt::Display for UvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UvError::InvalidOption(s) => write!(f, "invalid option: {s}"),
+            UvError::BadSeam(e) => write!(f, "seam edge {e} is not a live edge"),
+            UvError::LayerKind(l) => write!(f, "layer {l} is not a Vec2 corner layer"),
+        }
+    }
+}
+
+impl std::error::Error for UvError {}
+
+/// Edges where the corner layer `layer` has different values on the two
+/// sides (at either end point). Empty if the layer is missing or not `Vec2`.
+pub fn seams_from_layer(mesh: &Mesh, layer: &str) -> Vec<EdgeId> {
+    let Some(uv) = mesh
+        .attr(AttrDomain::Corner, layer)
+        .and_then(|a| a.as_vec2())
+    else {
+        return Vec::new();
+    };
+    let same = |a: usize, b: usize| {
+        uv[a][0].to_bits() == uv[b][0].to_bits() && uv[a][1].to_bits() == uv[b][1].to_bits()
+    };
+    mesh.edges()
+        .filter(|&e| {
+            let h = e.halfedge(0);
+            let t = h.twin();
+            !mesh.is_boundary_edge(e)
+                && !(same(h.index(), mesh.next(t).index()) && same(mesh.next(h).index(), t.index()))
+        })
+        .collect()
+}
+
+/// Unwraps `mesh` into the corner layer `opts.layer`. See the module docs.
+pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvError> {
+    if !(opts.margin.is_finite() && (0.0..=0.2).contains(&opts.margin)) {
+        return Err(UvError::InvalidOption("margin must be in 0 ..= 0.2".into()));
+    }
+    if !(opts.max_deviation_deg.is_finite()
+        && opts.max_deviation_deg > 0.0
+        && opts.max_deviation_deg <= 90.0)
+    {
+        return Err(UvError::InvalidOption(
+            "max_deviation_deg must be in (0, 90]".into(),
+        ));
+    }
+    if opts.layer.is_empty() {
+        return Err(UvError::InvalidOption("layer name is empty".into()));
+    }
+    for e in &opts.seams {
+        if !mesh.is_edge_alive(*e) {
+            return Err(UvError::BadSeam(e.raw()));
+        }
+    }
+    let existing = if opts.keep_existing_seams {
+        match mesh.attr(AttrDomain::Corner, &opts.layer) {
+            Some(a) if a.kind() != AttrKind::Vec2 => {
+                return Err(UvError::LayerKind(opts.layer.clone()))
+            }
+            _ => seams_from_layer(mesh, &opts.layer),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let (uv_out, report) = {
+        let m: &Mesh = mesh;
+        compute(m, opts, &existing)
+    };
+    let layer = mesh.add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2);
+    let data = layer.as_vec2_mut().expect("Vec2 layer");
+    for (h, uv) in uv_out {
+        data[h as usize] = uv;
+    }
+    Ok(report)
+}
+
+fn compute(
+    mesh: &Mesh,
+    opts: &UnwrapOptions,
+    existing: &[EdgeId],
+) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
+    let mut report = UnwrapReport::default();
+    let mut ctx = Ctx::new(mesh);
+    for e in opts.seams.iter().chain(existing) {
+        ctx.cut[e.index()] = true;
+    }
+    let charts = match opts.charts {
+        ChartMode::Auto => {
+            let g = segment::face_geometry(&ctx);
+            let tol = (opts.max_deviation_deg as f64).to_radians().sin();
+            segment::auto_charts(&mut ctx, &g, tol)
+        }
+        ChartMode::Seams => segment::seam_charts(&mut ctx),
+    };
+    let popts = ParamOpts {
+        arap_iterations: if opts.flatten == Flatten::Isometric {
+            opts.arap_iterations
+        } else {
+            0
+        },
+    };
+
+    let mut pending: Vec<Vec<FaceId>> = charts;
+    let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::new();
+    while !pending.is_empty() {
+        // Topology: make every pending chart a disk (sequential; edits ctx).
+        let mut ready: Vec<ChartMesh> = Vec::new();
+        let mut queue = std::mem::take(&mut pending);
+        while let Some(faces) = queue.pop() {
+            let mut cm = ctx.build(faces);
+            let mut guard = 0;
+            while cm.loops.len() >= 2 && !cm.nonmanifold && guard < 64 {
+                if !ctx.cut_between_loops(&cm) {
+                    break;
+                }
+                report.topology_cuts += 1;
+                guard += 1;
+                let faces = std::mem::take(&mut cm.faces);
+                cm = ctx.build(faces);
+            }
+            if cm.is_disk() || cm.faces.len() == 1 {
+                ready.push(cm);
+            } else {
+                match ctx.bisect(&cm.faces) {
+                    Some(pieces) => {
+                        report.splits += 1;
+                        queue.extend(pieces);
+                    }
+                    None => ready.push(cm),
+                }
+            }
+        }
+        // Flatten (parallel with rayon).
+        let results: Vec<Result<Vec<V2>, ParamFail>> =
+            par_map(&ready, |cm| param::parameterize(cm, &popts));
+        for (cm, r) in ready.into_iter().zip(results) {
+            match r {
+                Ok(uv) => done.push((cm, uv)),
+                Err(_) => match ctx.bisect(&cm.faces) {
+                    Some(pieces) => {
+                        report.splits += 1;
+                        pending.extend(pieces);
+                    }
+                    None => {
+                        // A single face that cannot be flattened cleanly:
+                        // keep the LSCM layout without refinement.
+                        let uv = param::parameterize(&cm, &ParamOpts { arap_iterations: 0 })
+                            .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+                        report.warnings.push(format!(
+                            "face {} could not be flattened without folds",
+                            cm.faces[0].raw()
+                        ));
+                        done.push((cm, uv));
+                    }
+                },
+            }
+        }
+    }
+    // Deterministic chart order: by smallest face id.
+    done.sort_by_key(|(cm, _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
+
+    let mut pcs: Vec<pack::PackChart> = done
+        .iter()
+        .map(|(cm, uv)| pack::PackChart {
+            uv: uv.clone(),
+            tris: cm.tris.clone(),
+            area3d: cm.area3d(),
+        })
+        .collect();
+    let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation);
+    if packed.margin_reduced {
+        report
+            .warnings
+            .push("too many charts for the requested margin; margin reduced".into());
+    }
+    let mut out: Vec<(u32, [f32; 2])> = Vec::with_capacity(mesh.halfedge_slots());
+    for ((cm, _), uv) in done.iter().zip(&packed.uvs) {
+        for &(h, w) in &cm.corners {
+            let p = uv[w as usize];
+            // Store in the glTF convention (v down).
+            out.push((h, [p[0] as f32, (1.0 - p[1]) as f32]));
+        }
+        // Flip check on the stored (f32) values.
+        for t in &cm.tris {
+            let q = t.map(|w| {
+                let p = uv[w as usize];
+                [p[0] as f32 as f64, (1.0 - (1.0 - p[1]) as f32 as f64)]
+            });
+            let a3 = geom::len3(geom::cross3(
+                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
+                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
+            ));
+            let scale = geom::dot3(
+                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
+                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
+            )
+            .max(geom::dot3(
+                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
+                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
+            ));
+            if a3 > 2e-12 * scale && geom::orient2(q[0], q[1], q[2]) < 0.0 {
+                report.flipped += 1;
+            }
+        }
+        report.pack_efficiency += cm
+            .tris
+            .iter()
+            .map(|t| {
+                0.5 * geom::orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]).abs()
+            })
+            .sum::<f64>();
+    }
+    report.charts = done.len();
+    report.seam_edges = mesh
+        .edges()
+        .filter(|&e| !mesh.is_boundary_edge(e) && !ctx.joined(e.halfedge(0)))
+        .count();
+    if report.flipped > 0 {
+        report
+            .warnings
+            .push(format!("{} triangles flipped", report.flipped));
+    }
+    (out, report)
+}
+
+#[cfg(feature = "rayon")]
+fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    use rayon::prelude::*;
+    v.par_iter().map(f).collect()
+}
+#[cfg(not(feature = "rayon"))]
+fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
+    v.iter().map(f).collect()
+}
