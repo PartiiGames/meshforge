@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/modelii", "crates/modelii-wasm"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.1"
