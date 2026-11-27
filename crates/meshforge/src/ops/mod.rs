@@ -12,12 +12,22 @@
 //! | [`merge_by_distance`] | renumbers if anything merged (result maps vertices) |
 //! | [`loop_cut`] | in place; existing handles stay valid |
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
+//! | [`inset_faces`] | in place; existing handles stay valid |
+//! | [`displace`] | moves vertices only |
+//! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
+//! | [`corner_normals`] | read-only: per-corner normals with hard edges |
+//! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
+mod corner_normals;
+mod displace;
+pub mod boolean;
 mod extrude;
+mod inset;
+mod join;
 mod loop_cut;
 mod merge;
 mod mirror;
@@ -25,7 +35,17 @@ mod normals;
 mod subdivide;
 pub(crate) mod util;
 
+pub use corner_normals::{corner_normals, NormalMode};
+pub use displace::{displace, fbm3, noise3, NoiseParams};
+pub use boolean::{
+    boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
+    BooleanOptions, BooleanOutput, BooleanStats,
+};
 pub use extrude::{extrude_faces, ExtrudeResult};
+pub use inset::{inset_faces, InsetError, InsetResult};
+pub use join::{join_meshes, JoinError};
+#[cfg(feature = "command")]
+pub(crate) use loop_cut::edge_ring;
 pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};

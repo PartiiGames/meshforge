@@ -1,0 +1,703 @@
+//! Commands for props: export options and materials, inset, displace,
+//! duplicate, join, and the degenerate-geometry report of `validate`.
+
+use super::budget::region_border_edges;
+use super::edit_ops::{failed, OpOutcome};
+use super::types::*;
+use super::{bbox_info, has_normals, select, strip_normals, Saved, Selection, Session};
+use crate::attr::{AttrData, AttrDomain, MATERIAL};
+use crate::io::{base64, gltf};
+use crate::math::{length, sub};
+use crate::{FaceId, Mesh, Scene, VertId};
+
+/// Topology validation plus zero-area faces and zero-length edges.
+pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
+    let mut info = ValidateInfo::default();
+    if let Err(e) = m.validate() {
+        info.errors = e.iter().take(64).map(|x| x.to_string()).collect();
+    }
+    let diag = m.bounding_box().map_or(0.0, |b| length(b.size()));
+    let eps = 1e-6 * diag.max(1e-6);
+    for f in m.faces() {
+        if m.face_area(f) <= eps * eps {
+            info.zero_area_faces += 1;
+            if info.zero_area_face_ids.len() < 16 {
+                info.zero_area_face_ids.push(f.raw());
+            }
+        }
+    }
+    for e in m.edges() {
+        let (a, b) = m.edge_vertices(e);
+        if length(sub(m.position(a), m.position(b))) <= eps {
+            info.degenerate_edges += 1;
+            if info.degenerate_edge_ids.len() < 16 {
+                info.degenerate_edge_ids.push([a.raw(), b.raw()]);
+            }
+        }
+    }
+    if info.zero_area_faces > 0 {
+        info.errors.push(format!(
+            "{} zero-area faces (e.g. {:?}); they shade badly and break booleans: delete_faces them or merge_by_distance",
+            info.zero_area_faces, info.zero_area_face_ids
+        ));
+    }
+    if info.degenerate_edges > 0 {
+        info.errors.push(format!(
+            "{} zero-length edges (e.g. {:?}); merge_by_distance welds them",
+            info.degenerate_edges, info.degenerate_edge_ids
+        ));
+    }
+    info.valid = info.errors.is_empty();
+    info
+}
+
+fn unit(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> {
+    let x = v.unwrap_or(default);
+    if x.is_finite() && (0.0..=1.0).contains(&x) {
+        Ok(x)
+    } else {
+        Err(CommandError::invalid_with(
+            field,
+            format!("must be in 0..=1, got {x}"),
+            "0..=1",
+            "",
+        ))
+    }
+}
+
+fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(CommandError::invalid(field, "must be a finite number"))
+    }
+}
+
+impl Session {
+    fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
+        tx.push(Saved::Materials(self.materials.clone()));
+    }
+
+    /// Index of a material equal to `m` (by name and values), or a new one
+    /// (renamed `name.1`, ... if the name is taken by a different material).
+    fn intern_material(&mut self, m: &gltf::Material) -> usize {
+        let same = |x: &MaterialInfo| {
+            x.color == m.base_color && x.metallic == m.metallic && x.roughness == m.roughness
+        };
+        if let Some(i) = self
+            .materials
+            .iter()
+            .position(|x| x.name == m.name && same(x))
+        {
+            return i;
+        }
+        let mut name = m.name.clone();
+        let mut k = 1;
+        while self.materials.iter().any(|x| x.name == name) {
+            name = format!("{}.{k}", m.name);
+            k += 1;
+        }
+        self.materials.push(MaterialInfo {
+            name,
+            index: self.materials.len(),
+            color: m.base_color,
+            metallic: m.metallic,
+            roughness: m.roughness,
+        });
+        self.materials.len() - 1
+    }
+
+    /// Re-points an imported mesh's face `material` layer (file material
+    /// indices) at session materials made from the file's materials.
+    pub(super) fn adopt_file_materials(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        mesh: &mut Mesh,
+        file: &[gltf::Material],
+    ) {
+        let Some(layer) = mesh
+            .attr(AttrDomain::Face, MATERIAL)
+            .and_then(|a| a.as_i32())
+        else {
+            return;
+        };
+        let mut keys: Vec<i32> = layer.iter().copied().filter(|&k| k >= 0).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if keys.is_empty() {
+            return;
+        }
+        self.materials_snapshot(tx);
+        let map: Vec<(i32, i32)> = keys
+            .into_iter()
+            .map(|k| {
+                let m = file.get(k as usize).cloned().unwrap_or(gltf::Material {
+                    name: format!("material{k}"),
+                    ..Default::default()
+                });
+                (k, self.intern_material(&m) as i32)
+            })
+            .collect();
+        if let Some(l) = mesh
+            .attr_mut(AttrDomain::Face, MATERIAL)
+            .and_then(|a| a.as_i32_mut())
+        {
+            for v in l.iter_mut() {
+                if let Ok(i) = map.binary_search_by_key(v, |p| p.0) {
+                    *v = map[i].1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn export(
+        &self,
+        op: &str,
+        objects: Option<Vec<String>>,
+        normals: Option<NormalsArg>,
+        angle_deg: Option<f32>,
+        path: Option<String>,
+    ) -> Result<CommandResult, CommandError> {
+        let idxs: Vec<usize> = match objects {
+            Some(names) => {
+                if names.is_empty() {
+                    return Err(CommandError::invalid(
+                        "objects",
+                        "must not be empty; omit it to export everything",
+                    ));
+                }
+                names
+                    .iter()
+                    .map(|n| self.require(n))
+                    .collect::<Result<_, _>>()?
+            }
+            None => (0..self.objects.len()).collect(),
+        };
+        if idxs.is_empty() {
+            return Err(CommandError::Export {
+                reason: "the session has no objects".into(),
+            });
+        }
+        let normals = normals.unwrap_or(NormalsArg::Auto);
+        if angle_deg.is_some() && normals != NormalsArg::Auto {
+            return Err(CommandError::invalid_with(
+                "angle_deg",
+                "only applies to normals: \"auto\"",
+                "0..=180 with normals \"auto\"",
+                "drop angle_deg, or set normals to \"auto\"",
+            ));
+        }
+        let angle = angle_deg.unwrap_or(30.0);
+        if !angle.is_finite() || !(0.0..=180.0).contains(&angle) {
+            return Err(CommandError::invalid_with(
+                "angle_deg",
+                format!("must be in 0..=180, got {angle}"),
+                "0..=180",
+                "30 keeps boxes crisp and cylinders round",
+            ));
+        }
+        if let Some(p) = &path {
+            if p.trim().is_empty() {
+                return Err(CommandError::invalid(
+                    "path",
+                    "must not be empty; omit it to only return the bytes",
+                ));
+            }
+        }
+        // Materials used by the exported objects, renumbered from 0.
+        let mut remap: Vec<i32> = vec![-1; self.materials.len()];
+        let mut used: Vec<gltf::Material> = Vec::new();
+        let mut scene = Scene::new();
+        let mut skel_map: Vec<(String, usize)> = Vec::new();
+        let mut bbox: Option<crate::Aabb> = None;
+        for i in idxs {
+            let o = &self.objects[i];
+            let sk = match &o.skeleton {
+                Some(sn) => match skel_map.iter().find(|(n, _)| n == sn) {
+                    Some((_, k)) => Some(*k),
+                    None => {
+                        let s = self.skeleton(sn).cloned().unwrap_or_default();
+                        let k = scene.add_skeleton(s);
+                        skel_map.push((sn.clone(), k));
+                        Some(k)
+                    }
+                },
+                None => None,
+            };
+            let mut mesh = o.mesh.clone();
+            if let Some(l) = mesh
+                .attr_mut(AttrDomain::Face, MATERIAL)
+                .and_then(|a| a.as_i32_mut())
+            {
+                for v in l.iter_mut() {
+                    let Some(&r) = usize::try_from(*v).ok().and_then(|k| remap.get(k)) else {
+                        *v = -1;
+                        continue;
+                    };
+                    if r >= 0 {
+                        *v = r;
+                        continue;
+                    }
+                    let m = &self.materials[*v as usize];
+                    used.push(gltf::Material {
+                        name: m.name.clone(),
+                        base_color: m.color,
+                        metallic: m.metallic,
+                        roughness: m.roughness,
+                    });
+                    remap[*v as usize] = used.len() as i32 - 1;
+                    *v = used.len() as i32 - 1;
+                }
+            }
+            if let Some(b) = mesh.bounding_box() {
+                bbox = Some(match bbox {
+                    None => b,
+                    Some(a) => crate::Aabb {
+                        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                    },
+                });
+            }
+            scene.add_object(&o.name, mesh, sk);
+        }
+        let opts = gltf::ExportOptions {
+            normals: match normals {
+                NormalsArg::Auto => gltf::ExportNormals::Auto(angle),
+                NormalsArg::Flat => gltf::ExportNormals::Flat,
+                NormalsArg::Smooth => gltf::ExportNormals::Smooth,
+                NormalsArg::Keep => gltf::ExportNormals::Keep,
+            },
+            materials: used,
+            ..Default::default()
+        };
+        let (glb, st) =
+            gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
+                reason: e.to_string(),
+            })?;
+        Ok(CommandResult {
+            op: op.into(),
+            glb_bytes: Some(glb.len()),
+            glb_base64: Some(base64::encode(&glb)),
+            path,
+            stats: Some(Stats {
+                tris: st.triangles,
+                vertices: st.vertices,
+                faces: None,
+                bbox: bbox.map(bbox_info),
+                glb_bytes: Some(glb.len()),
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn inset(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        faces: Option<Vec<u32>>,
+        thickness: f32,
+        depth: Option<f32>,
+        individual: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let faces = self.resolve_faces(idx, faces)?;
+        let thickness = finite("thickness", thickness)?;
+        if thickness < 0.0 {
+            return Err(CommandError::invalid_with(
+                "thickness",
+                format!("must be >= 0, got {thickness}"),
+                ">= 0",
+                "to push the faces in, use a negative depth",
+            ));
+        }
+        let depth = finite("depth", depth.unwrap_or(0.0))?;
+        if thickness == 0.0 && depth == 0.0 {
+            return Err(CommandError::invalid_with(
+                "thickness",
+                "thickness and depth are both 0, so the inset faces would sit on the old ones with zero-area ring faces",
+                "> 0 (or a non-zero depth)",
+                "give a thickness such as 0.05",
+            ));
+        }
+        if !individual && region_border_edges(&self.objects[idx].mesh, &faces) == 0 {
+            let mut res = self.base_result(op, idx);
+            res.warnings.push(
+                "inset: the selection covers the whole closed surface, so it has no outline to inset; nothing changed. Use individual: true to inset each face".into(),
+            );
+            return Ok(res);
+        }
+        let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
+        let mut res = self.run_edit(tx, op, idx, |m| {
+            let r =
+                crate::ops::inset_faces(m, &fs, thickness, depth, individual).map_err(
+                    |e| match e {
+                        crate::ops::InsetError::TooThick {
+                            face,
+                            max_thickness,
+                        } => CommandError::invalid_with(
+                            "thickness",
+                            format!(
+                                "{thickness} folds face {} over itself (degenerate faces)",
+                                face.raw()
+                            ),
+                            format!("< about {max_thickness:.4} for that face"),
+                            "lower thickness",
+                        ),
+                        e => failed("inset", e),
+                    },
+                )?;
+            Ok(OpOutcome {
+                select_faces: Some(r.inner_faces),
+                ..Default::default()
+            })
+        })?;
+        if thickness == 0.0 {
+            res.warnings.push(
+                "inset: thickness 0 with a depth is the same as extrude; the outline did not move"
+                    .into(),
+            );
+        }
+        Ok(res)
+    }
+
+    pub(super) fn displace(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        noise: NoiseArg,
+        faces: Option<Vec<u32>>,
+        vertices: Option<Vec<u32>>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let amplitude = finite("noise.amplitude", noise.amplitude.unwrap_or(0.1))?;
+        let frequency = noise.frequency.unwrap_or(1.0);
+        if !frequency.is_finite() || frequency <= 0.0 {
+            return Err(CommandError::invalid_with(
+                "noise.frequency",
+                format!("must be > 0, got {frequency}"),
+                "> 0",
+                "about 1 / (feature size); 2 gives bumps about half a unit across",
+            ));
+        }
+        let octaves = noise.octaves.unwrap_or(1);
+        if !(1..=8).contains(&octaves) {
+            return Err(CommandError::invalid_with(
+                "noise.octaves",
+                format!("must be in 1..=8, got {octaves}"),
+                "1..=8",
+                "",
+            ));
+        }
+        let lacunarity = noise.lacunarity.unwrap_or(2.0);
+        if !lacunarity.is_finite() || lacunarity <= 0.0 {
+            return Err(CommandError::invalid_with(
+                "noise.lacunarity",
+                format!("must be > 0, got {lacunarity}"),
+                "> 0",
+                "",
+            ));
+        }
+        let gain = noise.gain.unwrap_or(0.5);
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(CommandError::invalid_with(
+                "noise.gain",
+                format!("must be >= 0, got {gain}"),
+                ">= 0",
+                "",
+            ));
+        }
+        let o = &self.objects[idx];
+        let verts: Vec<u32> = match (faces, vertices) {
+            (Some(_), Some(_)) => {
+                return Err(CommandError::invalid(
+                    "faces",
+                    "give faces or vertices, not both",
+                ))
+            }
+            (Some(f), None) => {
+                select::check_faces(&o.mesh, &o.name, &f)?;
+                select::face_vertices(&o.mesh, &f)
+            }
+            (None, Some(v)) => {
+                select::check_vertices(&o.mesh, &o.name, &v)?;
+                Selection::new(Domain::Vertices, v).ids
+            }
+            (None, None) => o.mesh.vertices().map(|v| v.raw()).collect(),
+        };
+        if amplitude == 0.0 {
+            let mut res = self.base_result(op, idx);
+            res.warnings
+                .push("displace: amplitude is 0; nothing moved".into());
+            return Ok(res);
+        }
+        if has_normals(&o.mesh) {
+            self.save_object(tx, &object);
+        } else {
+            self.save_positions(tx, idx);
+        }
+        let params = crate::ops::NoiseParams {
+            seed: noise.seed.unwrap_or(0),
+            amplitude: amplitude as f64,
+            frequency: frequency as f64,
+            octaves,
+            lacunarity: lacunarity as f64,
+            gain: gain as f64,
+        };
+        let ids: Vec<VertId> = verts.iter().map(|&v| VertId::new(v)).collect();
+        let mesh = &mut self.objects[idx].mesh;
+        crate::ops::displace(mesh, &params, Some(&ids));
+        strip_normals(mesh);
+        let mut res = self.base_result(op, idx);
+        res.moved_vertices = Some(ids.len());
+        res.changed_objects = vec![object];
+        Ok(res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_material(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        name: Option<String>,
+        color: Option<Vec<f32>>,
+        metallic: Option<f32>,
+        roughness: Option<f32>,
+        target: Option<Target>,
+        faces: Option<Vec<u32>>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let name = name.unwrap_or_else(|| object.clone());
+        if name.trim().is_empty() {
+            return Err(CommandError::invalid("name", "must not be empty"));
+        }
+        let color: Option<[f32; 4]> = match color {
+            None => None,
+            Some(c) => {
+                if !(c.len() == 3 || c.len() == 4) {
+                    return Err(CommandError::invalid_with(
+                        "color",
+                        format!("needs 3 or 4 numbers, got {}", c.len()),
+                        "[r,g,b] or [r,g,b,a], each 0..=1",
+                        "e.g. [0.2,0.55,0.2] for leaf green",
+                    ));
+                }
+                if let Some(x) = c
+                    .iter()
+                    .find(|x| !x.is_finite() || !(0.0..=1.0).contains(*x))
+                {
+                    return Err(CommandError::invalid_with(
+                        "color",
+                        format!("components must be in 0..=1, got {x}"),
+                        "0..=1 (linear, not 0..255)",
+                        "divide 0..255 values by 255",
+                    ));
+                }
+                Some([c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)])
+            }
+        };
+        let metallic = metallic
+            .map(|m| unit("metallic", Some(m), 0.0))
+            .transpose()?;
+        let roughness = roughness
+            .map(|r| unit("roughness", Some(r), 0.8))
+            .transpose()?;
+        let face_ids: Vec<u32> = match (faces, target) {
+            (Some(_), Some(_)) => {
+                return Err(CommandError::invalid(
+                    "target",
+                    "give faces or target, not both",
+                ))
+            }
+            (Some(f), None) => self.resolve_faces(idx, Some(f))?,
+            (None, Some(Target::Selection)) => self.resolve_faces(idx, None)?,
+            (None, _) => self.objects[idx].mesh.faces().map(|f| f.raw()).collect(),
+        };
+        self.materials_snapshot(tx);
+        let mi = match self.materials.iter().position(|m| m.name == name) {
+            Some(i) => {
+                let m = &mut self.materials[i];
+                if let Some(c) = color {
+                    m.color = c;
+                }
+                if let Some(x) = metallic {
+                    m.metallic = x;
+                }
+                if let Some(x) = roughness {
+                    m.roughness = x;
+                }
+                i
+            }
+            None => {
+                self.materials.push(MaterialInfo {
+                    name: name.clone(),
+                    index: self.materials.len(),
+                    color: color.unwrap_or([0.8, 0.8, 0.8, 1.0]),
+                    metallic: metallic.unwrap_or(0.0),
+                    roughness: roughness.unwrap_or(0.8),
+                });
+                self.materials.len() - 1
+            }
+        };
+        self.save_object(tx, &object);
+        let mesh = &mut self.objects[idx].mesh;
+        if mesh.attr(AttrDomain::Face, MATERIAL).is_none() {
+            let n = mesh.face_slots();
+            let _ = mesh.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![-1; n]));
+        }
+        let layer = mesh
+            .attr_mut(AttrDomain::Face, MATERIAL)
+            .and_then(|a| a.as_i32_mut());
+        let Some(layer) = layer else {
+            return Err(CommandError::invalid(
+                "object",
+                "its face 'material' layer is not integer; cannot assign materials",
+            ));
+        };
+        for &f in &face_ids {
+            layer[f as usize] = mi as i32;
+        }
+        let mut res = self.base_result(op, idx);
+        res.changed_objects = vec![object];
+        res.material = Some(self.materials[mi].clone());
+        res.assigned_faces = Some(face_ids.len());
+        Ok(res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn duplicate(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        name: Option<String>,
+        translate: Option<[f32; 3]>,
+        rotate_deg: Option<[f32; 3]>,
+        scl: Option<ScaleArg>,
+        pivot: Option<Pivot>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name(&object),
+        };
+        let src = self.objects[idx].clone();
+        self.insert_object(tx, name.clone(), src.mesh, src.skeleton);
+        let new = self.objects.len() - 1;
+        self.objects[new].selection = src.selection;
+        let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
+            self.transform(
+                tx,
+                op,
+                name.clone(),
+                Some(Target::Object),
+                None,
+                None,
+                translate,
+                rotate_deg,
+                scl,
+                pivot,
+            )?
+        } else {
+            if pivot.is_some() {
+                return Err(CommandError::invalid(
+                    "pivot",
+                    "only applies with translate, rotate_deg or scale",
+                ));
+            }
+            self.base_result(op, new)
+        };
+        res.moved_vertices = None;
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
+    pub(super) fn join(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        objects: Vec<String>,
+        name: Option<String>,
+        keep_sources: bool,
+    ) -> Result<CommandResult, CommandError> {
+        if objects.len() < 2 {
+            return Err(CommandError::invalid_with(
+                "objects",
+                format!("needs at least 2 objects, got {}", objects.len()),
+                ">= 2 object names",
+                "to copy one object use duplicate",
+            ));
+        }
+        for (i, n) in objects.iter().enumerate() {
+            self.require(n)?;
+            if objects[..i].contains(n) {
+                return Err(CommandError::invalid(
+                    "objects",
+                    format!("'{n}' is listed twice"),
+                ));
+            }
+        }
+        let skel = self.objects[self.require(&objects[0])?].skeleton.clone();
+        if let Some(n) = objects
+            .iter()
+            .find(|n| self.object(n).map(|o| &o.skeleton) != Some(&skel))
+        {
+            return Err(CommandError::invalid_with(
+                "objects",
+                format!(
+                    "'{n}' is skinned to a different skeleton than '{}'",
+                    objects[0]
+                ),
+                "objects that are all unskinned, or all skinned to one skeleton",
+                "join unskinned props, or parts of one rig",
+            ));
+        }
+        let name = name.unwrap_or_else(|| objects[0].clone());
+        if name.trim().is_empty() {
+            return Err(CommandError::invalid("name", "must not be empty"));
+        }
+        let reuses_source = !keep_sources && objects.contains(&name);
+        if self.find(&name).is_some() && !reuses_source {
+            return Err(CommandError::ObjectExists { name });
+        }
+        let parts: Vec<&Mesh> = objects
+            .iter()
+            .map(|n| &self.object(n).expect("checked").mesh)
+            .collect();
+        let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
+        strip_normals(&mut mesh);
+        let mut res = CommandResult {
+            op: op.into(),
+            ..Default::default()
+        };
+        if !keep_sources {
+            for n in &objects {
+                self.save_object(tx, n);
+                let i = self.require(n)?;
+                self.objects.remove(i);
+                if *n != name {
+                    res.deleted_objects.push(n.clone());
+                }
+            }
+        }
+        self.insert_object(tx, name.clone(), mesh, skel);
+        let base = self.base_result(op, self.objects.len() - 1);
+        res.object = base.object;
+        res.counts = base.counts;
+        res.selection = base.selection;
+        res.stats = base.stats;
+        if !reuses_source {
+            res.created_objects.push(name.clone());
+        }
+        res.changed_objects = res.deleted_objects.clone();
+        res.changed_objects.push(name);
+        Ok(res)
+    }
+}

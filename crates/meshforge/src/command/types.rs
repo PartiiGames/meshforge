@@ -25,19 +25,24 @@ pub enum Command {
         /// Cube edge length (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<f32>,
-        /// Sphere / cylinder radius (default 0.5).
+        /// Radius: sphere / cylinder / cone (default 0.5), torus ring (0.5),
+        /// capsule (0.25).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f32>,
-        /// Cylinder height (default 1).
+        /// Torus tube radius (default 0.15; must be below `radius`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minor_radius: Option<f32>,
+        /// Cylinder / cone / capsule height (default 1; capsule: tip to tip).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f32>,
-        /// Segments around a sphere or cylinder (default 16).
+        /// Segments around (default 16; torus 24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segments: Option<u32>,
-        /// Sphere rings, pole to pole (default 8).
+        /// Rings: sphere pole to pole (default 8), torus around the tube (12),
+        /// capsule per hemisphere (4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rings: Option<u32>,
-        /// Cylinder caps (default true).
+        /// Cylinder / cone caps (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capped: Option<bool>,
         /// Grid quads along X (default 1).
@@ -150,6 +155,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pivot: Option<Pivot>,
     },
+    /// UV-unwraps the object into a corner UV layer: automatic or seam-based
+    /// charts, LSCM/ARAP flattening, packing into the unit square.
+    UvUnwrap {
+        /// Object name.
+        object: String,
+        /// `auto` (default): automatic charts that also respect `seams`;
+        /// `seams`: charts are the regions between seams only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<UvMethod>,
+        /// Extra seam edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seams: Option<Vec<[u32; 2]>>,
+        /// Keep the seams already present in `layer` (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_seams: Option<bool>,
+        /// Gap between charts and to the border, in UV units (default 0.005, max 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<f32>,
+        /// Corner layer to write (default `uv0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `isometric` (default, least stretch) or `conformal` (least angle distortion).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flatten: Option<UvFlatten>,
+        /// Packing rotation: `arbitrary` (default), `ninety` or `none`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate: Option<UvRotate>,
+        /// Auto charts: allowed RMS normal deviation from a chart's
+        /// developable proxy, degrees (default 12; smaller = more charts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_deviation_deg: Option<f32>,
+    },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
         /// Object name.
@@ -202,6 +239,111 @@ pub enum Command {
         /// Object names; default all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objects: Option<Vec<String>>,
+        /// Normals to write (default `auto`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<NormalsArg>,
+        /// Hard-edge angle for `auto`, degrees (default 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Where the caller should write the file. Echoed in the result; the
+        /// core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// Sets session limits; without fields, reports them. Not recorded in
+    /// undo history.
+    SetLimits {
+        /// Largest face count an op may produce for one object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_faces: Option<u64>,
+    },
+    /// Insets faces inside their outline, joined by a ring of quads.
+    Inset {
+        /// Object name.
+        object: String,
+        /// Face ids; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// How far the outline moves inwards (>= 0).
+        thickness: f32,
+        /// Then move the inset faces along their normals (default 0;
+        /// negative = into the surface).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f32>,
+        /// Inset each face on its own instead of the selection as one region
+        /// (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        individual: bool,
+    },
+    /// Moves vertices along their normals by seeded fractal noise.
+    Displace {
+        /// Object name.
+        object: String,
+        /// Noise settings.
+        noise: NoiseArg,
+        /// Displace only the vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Displace only these vertices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+    },
+    /// Creates or updates a named material and assigns it to an object or
+    /// to some of its faces.
+    SetMaterial {
+        /// Object name.
+        object: String,
+        /// Material name (default: the object name). An existing material of
+        /// that name is reused, and updated if colour etc. are given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Linear `[r, g, b]` or `[r, g, b, a]`, each 0..=1 (default 0.8 grey).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<Vec<f32>>,
+        /// 0..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metallic: Option<f32>,
+        /// 0..=1 (default 0.8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roughness: Option<f32>,
+        /// `object` (default: every face) or `selection` (the face selection).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Assign to these faces only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+    },
+    /// Copies an object to a new object, optionally transformed.
+    Duplicate {
+        /// Source object.
+        object: String,
+        /// New name (default: the source name made unique, `crate.1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Translation of the copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Rotation of the copy, Euler degrees X then Y then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Scale of the copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<ScaleArg>,
+        /// Pivot for scale and rotation (default `centroid`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pivot: Option<Pivot>,
+    },
+    /// Merges objects into one (shells stay separate; materials, UVs and
+    /// other attributes are kept per part).
+    Join {
+        /// Objects to join (at least 2), in order.
+        objects: Vec<String>,
+        /// Name of the result (default: the first object's name).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Keep the source objects (default false: they are removed).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_sources: bool,
     },
     /// Reverts the last recorded commands.
     Undo {
@@ -214,6 +356,16 @@ pub enum Command {
         /// Steps (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         steps: Option<u32>,
+    },
+    /// Replaces `object` by `object <mode> with`. Both must be closed; `with`
+    /// is left unchanged.
+    Boolean {
+        /// The object that receives the result.
+        object: String,
+        /// The second operand.
+        with: String,
+        /// `union`, `difference` (object minus with) or `intersection`.
+        mode: BooleanMode,
     },
 }
 
@@ -229,6 +381,7 @@ pub const ALL_OPS: &[&str] = &[
     "loop_cut",
     "delete_faces",
     "transform",
+    "uv_unwrap",
     "select",
     "query",
     "import_gltf",
@@ -236,6 +389,13 @@ pub const ALL_OPS: &[&str] = &[
     "export_glb",
     "undo",
     "redo",
+    "set_limits",
+    "inset",
+    "displace",
+    "set_material",
+    "duplicate",
+    "join",
+    "boolean",
 ];
 
 impl Command {
@@ -251,6 +411,7 @@ impl Command {
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
             Command::Transform { .. } => "transform",
+            Command::UvUnwrap { .. } => "uv_unwrap",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -258,8 +419,68 @@ impl Command {
             Command::ExportGlb { .. } => "export_glb",
             Command::Undo { .. } => "undo",
             Command::Redo { .. } => "redo",
+            Command::SetLimits { .. } => "set_limits",
+            Command::Inset { .. } => "inset",
+            Command::Displace { .. } => "displace",
+            Command::SetMaterial { .. } => "set_material",
+            Command::Duplicate { .. } => "duplicate",
+            Command::Join { .. } => "join",
+            Command::Boolean { .. } => "boolean",
         }
     }
+}
+
+/// `uv_unwrap` chart method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvMethod {
+    /// Automatic charts (respecting given seams).
+    Auto,
+    /// Only the given seams cut.
+    Seams,
+}
+
+/// `uv_unwrap` flattening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvFlatten {
+    /// LSCM + ARAP: least stretch.
+    Isometric,
+    /// LSCM only: least angle distortion.
+    Conformal,
+}
+
+/// `uv_unwrap` packing rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvRotate {
+    /// Keep orientation.
+    None,
+    /// 90 degree steps.
+    Ninety,
+    /// Any angle (minimum-area rectangle) plus 90 degree steps.
+    Arbitrary,
+}
+
+/// What `uv_unwrap` produced (see `meshforge::uv::metrics` for definitions).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UvInfo {
+    /// Layer written.
+    pub layer: String,
+    /// Charts (islands).
+    pub charts: usize,
+    /// Interior edges that are seams.
+    pub seam_edges: usize,
+    /// Flipped triangles (0 in practice).
+    pub flipped: usize,
+    /// UV area / unit square area.
+    pub pack_efficiency: f64,
+    /// Normalised area-weighted L2 stretch (1 = no stretch).
+    pub l2_stretch: f64,
+    /// Largest normalised per-triangle stretch.
+    pub max_stretch: f64,
+    /// Mean corner angle error, degrees.
+    pub angle_distortion_deg: f64,
 }
 
 /// Primitive shapes (Y-up; the grid lies in XY facing +Z).
@@ -274,6 +495,12 @@ pub enum PrimitiveKind {
     UvSphere,
     /// Cylinder along Y; `radius`, `height`, `segments`, `capped`.
     Cylinder,
+    /// Cone along Y, apex up; `radius`, `height`, `segments`, `capped`.
+    Cone,
+    /// Torus around Y; `radius`, `minor_radius`, `segments`, `rings`.
+    Torus,
+    /// Capsule along Y; `radius`, `height` (tip to tip), `segments`, `rings`.
+    Capsule,
 }
 
 impl PrimitiveKind {
@@ -283,8 +510,49 @@ impl PrimitiveKind {
             PrimitiveKind::Grid => "grid",
             PrimitiveKind::UvSphere => "uv_sphere",
             PrimitiveKind::Cylinder => "cylinder",
+            PrimitiveKind::Cone => "cone",
+            PrimitiveKind::Torus => "torus",
+            PrimitiveKind::Capsule => "capsule",
         }
     }
+}
+
+/// Normals written by `export_glb`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalsArg {
+    /// Hard edges sharper than `angle_deg`, smooth elsewhere.
+    Auto,
+    /// One normal per face.
+    Flat,
+    /// Smooth everywhere.
+    Smooth,
+    /// Normals stored on the mesh (from an unedited import), else smooth.
+    Keep,
+}
+
+/// Fractal noise settings for `displace`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseArg {
+    /// Seed (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Peak displacement in world units (default 0.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amplitude: Option<f32>,
+    /// Features per world unit, first octave (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<f32>,
+    /// Octaves 1..=8 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub octaves: Option<u32>,
+    /// Frequency multiplier per octave (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacunarity: Option<f32>,
+    /// Amplitude multiplier per octave (default 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f32>,
 }
 
 /// A coordinate axis.
@@ -675,13 +943,72 @@ pub struct VertexInfo {
 }
 
 /// Validation outcome from `query`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ValidateInfo {
-    /// True if the mesh passes every invariant.
+    /// True if the mesh passes every invariant and has no degenerate
+    /// (zero-area) faces or zero-length edges.
     pub valid: bool,
     /// Problems found (at most 64).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// Faces with (near) zero area.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zero_area_faces: usize,
+    /// Some of their ids (at most 16).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zero_area_face_ids: Vec<u32>,
+    /// Edges of (near) zero length.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub degenerate_edges: usize,
+    /// Some of them, as vertex id pairs (at most 16).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub degenerate_edge_ids: Vec<[u32; 2]>,
+}
+
+fn is_zero(x: &usize) -> bool {
+    *x == 0
+}
+
+/// Size and extent of an object, or of an export.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Stats {
+    /// Triangles (after triangulating n-gons).
+    pub tris: usize,
+    /// Vertices. For `export_glb`: glTF vertices written (split at UV seams
+    /// and hard edges), else live mesh vertices.
+    pub vertices: usize,
+    /// Live faces (objects only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faces: Option<usize>,
+    /// Bounding box (absent when empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<BBox>,
+    /// `export_glb`: file size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glb_bytes: Option<usize>,
+}
+
+/// Session limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Limits {
+    /// Largest face count an op may produce for one object.
+    pub max_faces: u64,
+}
+
+/// A material of the session (glTF PBR metallic-roughness).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialInfo {
+    /// Unique name.
+    pub name: String,
+    /// Index in the session's material list (what the face `material`
+    /// layer stores).
+    pub index: usize,
+    /// Linear RGBA.
+    pub color: [f32; 4],
+    /// 0..=1.
+    pub metallic: f32,
+    /// 0..=1.
+    pub roughness: f32,
 }
 
 /// One object in an `objects` listing.
@@ -798,12 +1125,31 @@ pub struct CommandResult {
     /// `query` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<QueryOutput>,
+    /// `uv_unwrap` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uv: Option<UvInfo>,
     /// `export_glb` output, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_base64: Option<String>,
     /// `export_glb` output size in bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
+    /// `export_glb`: the `path` the caller asked to write to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Triangles, vertices, faces and bounding box of `object`, or of the
+    /// exported file (plus `glb_bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Stats>,
+    /// `set_limits`: the limits now in force.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+    /// `set_material`: the material assigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialInfo>,
+    /// `set_material`: faces assigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assigned_faces: Option<usize>,
     /// Labels of the commands undone or redone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -884,6 +1230,27 @@ pub enum CommandError {
         field: String,
         /// What is wrong.
         reason: String,
+        /// The accepted values, e.g. `3..=4096` or `> 0`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        valid_range: Option<String>,
+        /// What to do instead.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
+    },
+    /// The command would make more faces than the session's `max_faces`.
+    /// Checked before anything is allocated; nothing changed.
+    BudgetExceeded {
+        /// The op.
+        op: String,
+        /// Predicted face count of the object the op would produce.
+        estimated_faces: u64,
+        /// The session limit (`set_limits` changes it).
+        limit: u64,
+        /// The argument that drives the count, if one does.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// What to change.
+        hint: String,
     },
     /// The edit op exists in the API but is not wired to the kernel yet.
     NotImplemented {
@@ -926,6 +1293,24 @@ impl CommandError {
         CommandError::InvalidArgument {
             field: field.into(),
             reason: reason.into(),
+            valid_range: None,
+            hint: None,
+        }
+    }
+
+    /// An `invalid_argument` with the accepted range and a hint.
+    pub(crate) fn invalid_with(
+        field: &str,
+        reason: impl Into<String>,
+        valid_range: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        let hint: String = hint.into();
+        CommandError::InvalidArgument {
+            field: field.into(),
+            reason: reason.into(),
+            valid_range: Some(valid_range.into()),
+            hint: (!hint.is_empty()).then_some(hint),
         }
     }
 }
@@ -1007,7 +1392,33 @@ impl fmt::Display for CommandError {
                     write!(f, "this command needs {n}, but the selection of '{object}' is in another domain; select {n} or pass {n} ids")
                 }
             }
-            CommandError::InvalidArgument { field, reason } => write!(f, "{field}: {reason}"),
+            CommandError::InvalidArgument {
+                field,
+                reason,
+                valid_range,
+                hint,
+            } => {
+                write!(f, "{field}: {reason}")?;
+                if let Some(r) = valid_range {
+                    if !reason.contains(r.as_str()) {
+                        write!(f, " (valid: {r})")?;
+                    }
+                }
+                if let Some(h) = hint {
+                    write!(f, "; {h}")?;
+                }
+                Ok(())
+            }
+            CommandError::BudgetExceeded {
+                op,
+                estimated_faces,
+                limit,
+                hint,
+                ..
+            } => write!(
+                f,
+                "{op} would make about {estimated_faces} faces, over the session limit of {limit} (max_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
+            ),
             CommandError::NotImplemented { op } => write!(
                 f,
                 "op '{op}' is defined but not implemented in this build yet; nothing was changed"
@@ -1027,3 +1438,15 @@ impl fmt::Display for CommandError {
 }
 
 impl std::error::Error for CommandError {}
+
+/// Which boolean `boolean` computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanMode {
+    /// Everything in either object.
+    Union,
+    /// `object` minus `with`.
+    Difference,
+    /// Everything in both.
+    Intersection,
+}

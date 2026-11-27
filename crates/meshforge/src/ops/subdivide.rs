@@ -223,11 +223,7 @@ fn stencil_i32(m: &Mesh, vals: &[i32]) -> Vec<i32> {
     let mut out = Vec::with_capacity(nv + ne + m.f_he.len());
     out.extend_from_slice(vals);
     out.extend((0..ne).map(|e| vals[m.he[2 * e].from as usize]));
-    out.extend(
-        m.f_he
-            .iter()
-            .map(|&h| vals[m.he[h as usize].from as usize]),
-    );
+    out.extend(m.f_he.iter().map(|&h| vals[m.he[h as usize].from as usize]));
     out
 }
 
@@ -327,19 +323,14 @@ fn stencil_weights(m: &Mesh, kinds: &[VKind], w: &SkinWeights) -> SkinWeights {
     });
     let mut out = SkinWeights::default();
     for (b, n) in &res {
-        out.push(&b[..*n as usize]).expect("blended weights are valid");
+        out.push(&b[..*n as usize])
+            .expect("blended weights are valid");
     }
     out
 }
 
 /// Face-varying linear subdivision of one corner layer.
-fn corner_layer(
-    m: &Mesh,
-    d: &AttrData,
-    ne: usize,
-    corner_he: &[u32],
-    nh_out: usize,
-) -> AttrData {
+fn corner_layer(m: &Mesh, d: &AttrData, ne: usize, corner_he: &[u32], nh_out: usize) -> AttrData {
     let nf = m.f_he.len();
     macro_rules! go {
         ($v:ident, $var:ident) => {{
@@ -588,10 +579,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
             .map(|(n, d)| (n.clone(), d.gather(&parent)))
             .collect(),
     };
-    let weights = m
-        .weights
-        .as_ref()
-        .map(|w| stencil_weights(m, &kinds, w));
+    let weights = m.weights.as_ref().map(|w| stencil_weights(m, &kinds, w));
 
     let out = Mesh {
         v_he,
@@ -698,7 +686,14 @@ mod tests {
         let mut w = SkinWeights::new(n);
         for v in 0..n {
             let b = if m.pos[v][0] > 0.0 { 1 } else { 0 };
-            w.set(v, &[Influence { bone: b, weight: 1.0 }]).unwrap();
+            w.set(
+                v,
+                &[Influence {
+                    bone: b,
+                    weight: 1.0,
+                }],
+            )
+            .unwrap();
         }
         m.set_skin_weights(w).unwrap();
         let l = m.add_attr(AttrDomain::Vertex, "temp", AttrKind::F32);
@@ -713,7 +708,11 @@ mod tests {
                 assert_eq!(w.get(v.index())[0].bone, 1);
             }
         }
-        let t = m.attr(AttrDomain::Vertex, "temp").unwrap().as_f32().unwrap();
+        let t = m
+            .attr(AttrDomain::Vertex, "temp")
+            .unwrap()
+            .as_f32()
+            .unwrap();
         assert!(t.iter().all(|&x| (x - 2.0).abs() < 1e-5));
     }
 

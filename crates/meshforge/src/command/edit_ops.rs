@@ -27,7 +27,7 @@
 //!
 //! and update the matching `docs/command-api.md` entry if the semantics differ.
 
-use super::types::{Axis, CommandError};
+use super::types::{Axis, BooleanMode, CommandError};
 use crate::mesh::{Mesh, Remap};
 use crate::{FaceId, HalfEdgeId, VertId};
 
@@ -42,6 +42,8 @@ pub(crate) struct OpOutcome {
     pub remap: Option<Remap>,
     /// Non-fatal notes passed through to the result.
     pub warnings: Vec<String>,
+    /// `uv_unwrap` statistics.
+    pub uv: Option<super::types::UvInfo>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -110,11 +112,20 @@ pub(crate) fn merge_by_distance(
 ) -> OpResult {
     let r = crate::ops::merge_vertices_by_distance(mesh, distance, vertices);
     if r.merged_vertices == 0 {
-        return Ok(OpOutcome::default());
+        return Ok(OpOutcome {
+            warnings: vec![format!(
+                "merge_by_distance: no vertices were closer than {distance}; nothing merged"
+            )],
+            ..Default::default()
+        });
     }
     let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
     let remap = Remap {
-        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
         halfedges: Vec::new(),
         faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
     };
@@ -134,4 +145,86 @@ pub(crate) fn merge_by_distance(
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
     crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
     Ok(OpOutcome::default())
+}
+
+/// UV-unwrap the whole mesh (options already validated by the caller).
+pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpResult {
+    let had_layer = mesh
+        .attr(crate::attr::AttrDomain::Corner, &opts.layer)
+        .is_some();
+    let kept = if had_layer && opts.keep_existing_seams {
+        crate::uv::seams_from_layer(mesh, &opts.layer).len()
+    } else {
+        0
+    };
+    let r = crate::uv::unwrap(mesh, opts).map_err(|e| failed("uv_unwrap", e))?;
+    let m = crate::uv::measure(mesh, &opts.layer).unwrap_or_default();
+    let mut warnings = r.warnings;
+    if had_layer {
+        warnings.push(if opts.keep_existing_seams {
+            format!(
+                "'{}' already had UVs: kept its {kept} seam edges and replaced the coordinates",
+                opts.layer
+            )
+        } else {
+            format!(
+                "'{}' already had UVs: replaced them (pass keep_seams to keep its seams)",
+                opts.layer
+            )
+        });
+    }
+    if opts.charts == crate::uv::ChartMode::Seams && r.charts == 1 && mesh.num_faces() > 1 {
+        warnings.push(
+            "method seams produced a single chart: the seams do not cut the mesh into pieces; \
+             add seams or use method auto"
+                .into(),
+        );
+    }
+    Ok(OpOutcome {
+        warnings,
+        uv: Some(super::types::UvInfo {
+            layer: opts.layer.clone(),
+            charts: r.charts,
+            seam_edges: r.seam_edges,
+            flipped: m.flipped,
+            pack_efficiency: m.pack_efficiency,
+            l2_stretch: m.l2_stretch,
+            max_stretch: m.max_stretch,
+            angle_distortion_deg: m.angle_distortion_deg,
+        }),
+        ..Default::default()
+    })
+}
+
+/// Replaces `mesh` by `mesh <mode> other` (both closed). Renumbers everything:
+/// no old id survives, so the selection is cleared. `max_faces` is a strict
+/// output bound checked before re-triangulating.
+pub(crate) fn boolean(
+    mesh: &mut Mesh,
+    other: &Mesh,
+    mode: BooleanMode,
+    max_faces: usize,
+) -> OpResult {
+    let op = match mode {
+        BooleanMode::Union => crate::ops::BooleanOp::Union,
+        BooleanMode::Difference => crate::ops::BooleanOp::Difference,
+        BooleanMode::Intersection => crate::ops::BooleanOp::Intersection,
+    };
+    let opts = crate::ops::BooleanOptions {
+        max_faces: Some(max_faces),
+        ..Default::default()
+    };
+    let r = crate::ops::boolean_with_report(mesh, other, op, &opts)
+        .map_err(|e| failed("boolean", e))?;
+    let remap = Remap {
+        vertices: vec![u32::MAX; mesh.vertex_slots()],
+        halfedges: Vec::new(),
+        faces: vec![u32::MAX; mesh.face_slots()],
+    };
+    *mesh = r.mesh;
+    Ok(OpOutcome {
+        remap: Some(remap),
+        warnings: r.warnings,
+        ..Default::default()
+    })
 }
