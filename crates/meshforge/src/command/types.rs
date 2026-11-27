@@ -150,6 +150,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pivot: Option<Pivot>,
     },
+    /// UV-unwraps the object into a corner UV layer: automatic or seam-based
+    /// charts, LSCM/ARAP flattening, packing into the unit square.
+    UvUnwrap {
+        /// Object name.
+        object: String,
+        /// `auto` (default): automatic charts that also respect `seams`;
+        /// `seams`: charts are the regions between seams only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<UvMethod>,
+        /// Extra seam edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seams: Option<Vec<[u32; 2]>>,
+        /// Keep the seams already present in `layer` (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_seams: Option<bool>,
+        /// Gap between charts and to the border, in UV units (default 0.005, max 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<f32>,
+        /// Corner layer to write (default `uv0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `isometric` (default, least stretch) or `conformal` (least angle distortion).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flatten: Option<UvFlatten>,
+        /// Packing rotation: `arbitrary` (default), `ninety` or `none`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate: Option<UvRotate>,
+        /// Auto charts: allowed RMS normal deviation from a chart's
+        /// developable proxy, degrees (default 12; smaller = more charts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_deviation_deg: Option<f32>,
+    },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
         /// Object name.
@@ -229,6 +261,7 @@ pub const ALL_OPS: &[&str] = &[
     "loop_cut",
     "delete_faces",
     "transform",
+    "uv_unwrap",
     "select",
     "query",
     "import_gltf",
@@ -251,6 +284,7 @@ impl Command {
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
             Command::Transform { .. } => "transform",
+            Command::UvUnwrap { .. } => "uv_unwrap",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -260,6 +294,59 @@ impl Command {
             Command::Redo { .. } => "redo",
         }
     }
+}
+
+/// `uv_unwrap` chart method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvMethod {
+    /// Automatic charts (respecting given seams).
+    Auto,
+    /// Only the given seams cut.
+    Seams,
+}
+
+/// `uv_unwrap` flattening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvFlatten {
+    /// LSCM + ARAP: least stretch.
+    Isometric,
+    /// LSCM only: least angle distortion.
+    Conformal,
+}
+
+/// `uv_unwrap` packing rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvRotate {
+    /// Keep orientation.
+    None,
+    /// 90 degree steps.
+    Ninety,
+    /// Any angle (minimum-area rectangle) plus 90 degree steps.
+    Arbitrary,
+}
+
+/// What `uv_unwrap` produced (see `meshforge::uv::metrics` for definitions).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UvInfo {
+    /// Layer written.
+    pub layer: String,
+    /// Charts (islands).
+    pub charts: usize,
+    /// Interior edges that are seams.
+    pub seam_edges: usize,
+    /// Flipped triangles (0 in practice).
+    pub flipped: usize,
+    /// UV area / unit square area.
+    pub pack_efficiency: f64,
+    /// Normalised area-weighted L2 stretch (1 = no stretch).
+    pub l2_stretch: f64,
+    /// Largest normalised per-triangle stretch.
+    pub max_stretch: f64,
+    /// Mean corner angle error, degrees.
+    pub angle_distortion_deg: f64,
 }
 
 /// Primitive shapes (Y-up; the grid lies in XY facing +Z).
@@ -798,6 +885,9 @@ pub struct CommandResult {
     /// `query` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<QueryOutput>,
+    /// `uv_unwrap` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uv: Option<UvInfo>,
     /// `export_glb` output, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_base64: Option<String>,

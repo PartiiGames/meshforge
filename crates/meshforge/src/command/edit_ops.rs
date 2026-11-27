@@ -42,6 +42,8 @@ pub(crate) struct OpOutcome {
     pub remap: Option<Remap>,
     /// Non-fatal notes passed through to the result.
     pub warnings: Vec<String>,
+    /// `uv_unwrap` statistics.
+    pub uv: Option<super::types::UvInfo>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -134,4 +136,24 @@ pub(crate) fn merge_by_distance(
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
     crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
     Ok(OpOutcome::default())
+}
+
+/// UV-unwrap the whole mesh (options already validated by the caller).
+pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpResult {
+    let r = crate::uv::unwrap(mesh, opts).map_err(|e| failed("uv_unwrap", e))?;
+    let m = crate::uv::measure(mesh, &opts.layer).unwrap_or_default();
+    Ok(OpOutcome {
+        warnings: r.warnings,
+        uv: Some(super::types::UvInfo {
+            layer: opts.layer.clone(),
+            charts: r.charts,
+            seam_edges: r.seam_edges,
+            flipped: m.flipped,
+            pack_efficiency: m.pack_efficiency,
+            l2_stretch: m.l2_stretch,
+            max_stretch: m.max_stretch,
+            angle_distortion_deg: m.angle_distortion_deg,
+        }),
+        ..Default::default()
+    })
 }
