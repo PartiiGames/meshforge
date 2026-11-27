@@ -82,10 +82,13 @@ fn cc0_body_metrics() {
             rep.total_ms()
         );
         let m = metrics(&b, &ours);
-        // Gates: the twist ramp keeps the forearm open, the fist does not
-        // collapse below the 50/50-ring limit, no stray flips.
+        // Gates: the twist ramp keeps the forearm open, the fist stays above
+        // the 0.71 of a 50/50 knuckle ring (dorsal shift; the full tier's
+        // minimum is a palm-side vertex of its curled rest fingers), no
+        // stray flips.
         assert!(m[9] > 0.8, "{tier}: forearm twist section {}", m[9]);
-        assert!(m[4] > 0.55, "{tier}: knuckle radius {}", m[4]);
+        let knuckle_gate = if tier == "full" { 0.6 } else { 0.8 };
+        assert!(m[4] > knuckle_gate, "{tier}: knuckle radius {}", m[4]);
         assert!(m[1] <= 10.0, "{tier}: {} small dominant islands", m[1]);
     }
 }

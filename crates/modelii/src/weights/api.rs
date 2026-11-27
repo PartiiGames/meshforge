@@ -311,6 +311,17 @@ pub struct AutoWeightsOptions {
     /// Finger knuckle blend half-width as a fraction of the phalanx length
     /// (β, design §4.2). Default 0.15. 0 disables the finger pass.
     pub finger_blend: f32,
+    /// Dorsal knuckle shift, in units of the finger radius at that knuckle
+    /// (or of 0.8 × the blend half-width, if larger: low-poly hands).
+    /// Default 0.75. On the back of the finger (away from the palm, which
+    /// is found from the rig: [`super::skeleton_roles::finger_palm_dirs`])
+    /// the knuckle blend is centred this far towards the fingertip, so the
+    /// knuckle ring leans to the proximal phalanx there; the palm side stays
+    /// centred. Under linear blending a dorsal vertex split 50/50 across a
+    /// 90° knuckle keeps only cos 45° ≈ 0.71 of its radius, whatever the
+    /// ring count; with the shift the joint plane is not 50/50 on the back
+    /// and the knuckle stays round. 0 gives the symmetric blend.
+    pub finger_dorsal_shift: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
     /// Hair chain blend half-width as a fraction of the segment length.
@@ -341,6 +352,7 @@ impl Default for AutoWeightsOptions {
             body_shells: None,
             rigid_shells: Vec::new(),
             finger_blend: 0.15,
+            finger_dorsal_shift: 0.75,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
