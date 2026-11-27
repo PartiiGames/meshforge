@@ -161,36 +161,6 @@ pub fn batch_example() -> Option<Value> {
         .find_map(|c| serde_json::from_str::<Value>(&c).ok())
 }
 
-/// The error code table from the docs: (code, meaning).
-pub fn error_codes() -> Vec<(String, String)> {
-    let secs = sections();
-    let Some(s) = secs
-        .iter()
-        .find(|s| s.heading.eq_ignore_ascii_case("error codes"))
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for l in &s.prose {
-        let cells: Vec<&str> = l
-            .trim()
-            .trim_matches('|')
-            .split('|')
-            .map(str::trim)
-            .collect();
-        if cells.len() < 2 || cells[0].starts_with("---") || cells[0] == "code" {
-            continue;
-        }
-        for code in cells[0].split(',') {
-            let code = code.trim().trim_matches('`');
-            if !code.is_empty() {
-                out.push((code.to_string(), cells[1].to_string()));
-            }
-        }
-    }
-    out
-}
-
 /// Backticked names after "expected" in a serde error message.
 pub fn expected_names(msg: &str) -> Vec<String> {
     let Some(i) = msg.find("expected") else {
@@ -301,6 +271,5 @@ mod tests {
             nearest("subdiv", ALL_OPS.iter().copied(), 1),
             vec!["subdivide"]
         );
-        assert!(!error_codes().is_empty());
     }
 }

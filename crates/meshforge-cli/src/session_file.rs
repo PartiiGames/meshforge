@@ -22,8 +22,21 @@ const READ_ONLY: &[&str] = &["query", "export_glb"];
 
 pub struct SessionFile {
     pub path: String,
+    /// The file existed when opened (a new session is only written once it
+    /// has something in it).
+    pub existed: bool,
     pub log: Vec<Value>,
     pub max_faces: Option<u64>,
+}
+
+/// True if `path` starts like a session file (whatever its extension).
+pub fn looks_like_session(path: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 64];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .map(|n| String::from_utf8_lossy(&head[..n]).contains(FORMAT))
+        .unwrap_or(false)
 }
 
 pub fn is_logged(cmd: &Value) -> bool {
@@ -37,6 +50,7 @@ impl SessionFile {
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
         let mut sf = SessionFile {
             path: path.to_string(),
+            existed: std::path::Path::new(path).exists(),
             log: Vec::new(),
             max_faces: None,
         };

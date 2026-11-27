@@ -208,7 +208,7 @@ fn session_keeps_quads_ids_and_history() {
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
-    // A failed batch keeps the commands before the failure (API semantics).
+    // A failed batch leaves the session file unchanged (nothing saved).
     let r = run_in(
         &d,
         &[
@@ -221,6 +221,7 @@ fn session_keeps_quads_ids_and_history() {
         None,
     );
     assert_eq!(r.code, 1);
+    assert_eq!(r.json()["session_saved"], Value::Bool(false));
     let r = run_in(
         &d,
         &[
@@ -232,7 +233,104 @@ fn session_keeps_quads_ids_and_history() {
         ],
         None,
     );
-    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 24);
+    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 6);
+    // redo reports "reapplied".
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"redo"}"#],
+        None,
+    );
+    assert_eq!(
+        r.json()["result"]["reapplied"],
+        serde_json::json!(["loop_cut box"])
+    );
+    assert!(r.json()["result"].get("reverted").is_none());
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"redo"}"#],
+        None,
+    );
+    assert_eq!(r.json()["error"]["code"], "nothing_to_redo");
+
+    // info reads a session: per-object counts, selection and history.
+    let r = run_in(&d, &["info", "s.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["format"], "mfs");
+    assert_eq!(j["object_details"][0]["name"], "box");
+    assert_eq!(j["object_details"][0]["faces"], 10);
+    assert_eq!(j["session"]["history"]["undo"], 2);
+    let r = run_in(&d, &["info", "s.mfs", "--text"], None);
+    assert!(r.stdout.contains("session:"), "{}", r.stdout);
+    let r = run_in(&d, &["validate", "s.mfs"], None);
+    assert_eq!(r.json()["valid"], Value::Bool(true));
+    // A session under another extension gets a hint.
+    std::fs::copy(d.join("s.mfs"), d.join("s.glb")).unwrap();
+    let j = assert_fixable(&run_in(&d, &["info", "s.glb"], None), 1);
+    assert!(j["error"]["hint"].as_str().unwrap().contains(".mfs"));
+}
+
+#[test]
+fn session_file_is_written_only_after_success() {
+    let d = tmpdir("nosession");
+    // A failing first command (a typo'd session path) creates no file.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "typo.mfs",
+            "-e",
+            r#"{"op":"extrude","object":"crate","distance":1}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1);
+    assert!(!d.join("typo.mfs").exists());
+    // Nor does a read-only command against a missing session.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "typo.mfs", "-e", r#"{"op":"query"}"#],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["session_saved"], Value::Bool(false));
+    assert!(!d.join("typo.mfs").exists());
+    // A successful batch creates it (with its directory), atomically.
+    let r = run_in(&d, &["apply", "--session", "s/crate.mfs", "-e", CUBE], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("created directory"), "{}", r.stderr);
+    assert!(d.join("s/crate.mfs").exists());
+    let leftovers = std::fs::read_dir(d.join("s")).unwrap().count();
+    assert_eq!(leftovers, 1, "no temp files left behind");
+}
+
+#[test]
+fn apply_out_reports_stats_and_creates_directories() {
+    let d = tmpdir("stats");
+    let r = run_in(&d, &["apply", "-e", CUBE, "-o", "out/deep/box.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("created directory"), "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["glb_path"], "out/deep/box.glb");
+    assert_eq!(j["triangles"], 12);
+    assert!(j["vertices"].as_u64().unwrap() >= 8);
+    assert_eq!(j["bbox"]["size"], serde_json::json!([1.0, 1.0, 1.0]));
+    assert!(d.join("out/deep/box.glb").exists());
+    // .obj: out_path / out_bytes, same stats.
+    let r = run_in(&d, &["apply", "-e", CUBE, "-o", "o/box.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["out_path"], "o/box.obj");
+    assert!(j.get("glb_path").is_none());
+    assert_eq!(
+        j["out_bytes"].as_u64().unwrap() as usize,
+        std::fs::read(d.join("o/box.obj")).unwrap().len()
+    );
+    assert_eq!(
+        (j["triangles"].as_u64(), j["vertices"].as_u64()),
+        (Some(12), Some(8))
+    );
 }
 
 #[test]
@@ -420,13 +518,75 @@ fn ops_lists_every_api_command() {
         .iter()
         .find(|c| c["op"] == "extrude")
         .unwrap();
-    assert!(ex["fields"]
+    let distance = ex["fields"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|f| f == "distance"));
+        .find(|f| f["name"] == "distance")
+        .expect("extrude.distance");
+    assert_eq!(distance["type"], "number");
+    assert_eq!(distance["required"], Value::Bool(true));
+    assert_eq!(ex["example"]["op"], "extrude");
     assert!(!ex["examples"].as_array().unwrap().is_empty());
-    assert!(!j["error_codes"].as_array().unwrap().is_empty());
+    let codes: Vec<&str> = j["error_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["code"].as_str().unwrap())
+        .collect();
+    for c in [
+        "nothing_to_undo",
+        "nothing_to_redo",
+        "budget_exceeded",
+        "usage",
+        "io",
+    ] {
+        assert!(codes.contains(&c), "{c} missing from {codes:?}");
+    }
+    let keys: Vec<&str> = j["selector"]["exactly_one_of"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["key"].as_str().unwrap())
+        .collect();
+    for k in [
+        "all",
+        "none",
+        "invert",
+        "faces_facing",
+        "in_box",
+        "grow",
+        "shrink",
+        "faces",
+        "vertices",
+    ] {
+        assert!(keys.contains(&k), "selector key {k}");
+    }
+    let export = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["op"] == "export_glb")
+        .unwrap();
+    assert!(export["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["name"] == "path"));
+    let del = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["op"] == "delete_object")
+        .unwrap();
+    assert!(!del["summary"].as_str().unwrap().is_empty());
+    // JSON is the default; --text for humans; --json still accepted.
+    let r2 = run_in(&d, &["ops"], None);
+    assert_eq!(r2.json()["commands"], j["commands"]);
+    let r = run_in(&d, &["ops", "select"], None);
+    assert!(r.json()["selector"]["exactly_one_of"].is_array());
+    let r = run_in(&d, &["ops", "--text"], None);
+    assert!(r.stdout.starts_with("meshforge command API"));
     let r = run_in(&d, &["commands", "loop_cut"], None);
     assert_eq!(r.code, 0);
     assert!(r.stdout.contains("edge"));
@@ -451,8 +611,10 @@ fn info_and_validate() {
         .unwrap();
     assert_eq!(floor["closed"], Value::Bool(false));
     assert_eq!(floor["boundary_loops"], 1);
-    let r = run_in(&d, &["info", "scene.glb"], None);
+    let r = run_in(&d, &["info", "scene.glb", "--text"], None);
     assert!(r.stdout.contains("boundary loop"));
+    let r = run_in(&d, &["info", "scene.glb"], None);
+    assert_eq!(r.json()["objects"], 2, "JSON is the default");
 
     let r = run_in(&d, &["validate", "scene.glb", "--json"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -694,6 +856,66 @@ fn preview_is_deterministic_and_draws_the_mesh() {
     assert_eq!(
         (j["width"].as_u64(), j["height"].as_u64()),
         (Some(256), Some(256))
+    );
+    // Shading matches what export_glb writes by default (auto, 30 degrees).
+    assert_eq!(j["shading"], "auto");
+    assert_eq!(j["angle_deg"], 30.0);
+    let flat = run_in(
+        &d,
+        &[
+            "preview",
+            "props.glb",
+            "-o",
+            "flat.png",
+            "--size",
+            "128",
+            "--shading",
+            "flat",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(flat.json()["shading"], "flat");
+    assert!(flat.json()["angle_deg"].is_null());
+    let smooth = run_in(
+        &d,
+        &[
+            "preview",
+            "props.glb",
+            "-o",
+            "smooth.png",
+            "--size",
+            "128",
+            "--shading",
+            "smooth",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(smooth.code, 0, "{}", smooth.stderr);
+    let auto_px = std::fs::read(d.join("a.png")).unwrap();
+    assert_ne!(
+        fnv(&auto_px),
+        fnv(&std::fs::read(d.join("flat.png")).unwrap()),
+        "the sphere shades smooth under auto"
+    );
+    assert_fixable(
+        &run_in(
+            &d,
+            &[
+                "preview",
+                "props.glb",
+                "-o",
+                "x.png",
+                "--shading",
+                "flat",
+                "--angle-deg",
+                "20",
+                "--json",
+            ],
+            None,
+        ),
+        2,
     );
     let a = std::fs::read(d.join("a.png")).unwrap();
     run_in(

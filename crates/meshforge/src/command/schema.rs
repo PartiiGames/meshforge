@@ -919,8 +919,7 @@ mod tests {
     fn selector_keys_match_the_parser() {
         let probe = json!({"__schema_probe__": 0});
         let e = serde_json::from_value::<SelectorWire>(probe)
-            .err()
-            .expect("unknown key rejected")
+            .expect_err("unknown key rejected")
             .to_string();
         let parser = expected_names(&e);
         let mut declared = BTreeSet::new();
@@ -947,10 +946,14 @@ mod tests {
         assert!(set.contains("nothing_to_undo") && set.contains("nothing_to_redo"));
         assert!(set.contains("face_not_found"));
         let ff = list.iter().find(|c| c["code"] == "face_not_found").unwrap();
-        assert_eq!(
-            ff["fields"],
-            json!(["face", "face_slots", "faces", "object"])
-        );
+        let mut f: Vec<&str> = ff["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        f.sort_unstable();
+        assert_eq!(f, ["face", "face_slots", "faces", "object"]);
     }
 
     #[test]
