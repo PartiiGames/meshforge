@@ -6,7 +6,7 @@
 //!    hands only) merged with the garments. Used for validity, timing and the
 //!    hands: fist knuckle collapse, our weights vs hlab's shipped weights.
 //! 2. The uncut baseline (`~/NonCloud/PAZA/Projects/humanoid-lab/out/
-//!    meshforge-baseline/`, or `MESHFORGE_BASELINE`): per tier `body.glb` with
+//!    modelii-baseline/` (hlab's folder name), or `MESHFORGE_BASELINE`): per tier `body.glb` with
 //!    hlab's current weights and the base layer fused in, plus the clips
 //!    `test_arms_overhead`, `test_fist_curl`, `grip_fist`,
 //!    `test_forearm_twist`. Metrics at 9 evenly spaced frames of each clip
@@ -23,6 +23,7 @@ use common::*;
 use gltf_anim::Glb;
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::Mat4;
+use meshforge::weights::weld::{weld, Shells};
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
 use meshforge::{Point3, Skeleton};
 use std::path::{Path, PathBuf};
@@ -181,19 +182,23 @@ fn baseline_root() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join("NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline")
+        .join("NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline")
 }
 
-fn body_dirs(d: &Path, out: &mut Vec<PathBuf>) {
+/// Every `body.glb` (tier) and `body_full.glb` (the full-resolution exact
+/// baseline) under `d`.
+fn body_files(d: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     let mut e: Vec<PathBuf> = rd.filter_map(|x| x.ok()).map(|x| x.path()).collect();
     e.sort();
-    if e.iter().any(|p| p.file_name().is_some_and(|n| n == "body.glb")) {
-        out.push(d.to_path_buf());
+    for p in &e {
+        if p.file_name().is_some_and(|n| n == "body.glb" || n == "body_full.glb") {
+            out.push(p.clone());
+        }
     }
     for p in e {
         if p.is_dir() {
-            body_dirs(&p, out);
+            body_files(&p, out);
         }
     }
 }
@@ -243,29 +248,54 @@ fn clip_frames(g: &Glb, name: &str, s: &Skeleton) -> Vec<Vec<Mat4>> {
 #[test]
 fn hlab_baseline_auto_weights() {
     let root = baseline_root();
-    let mut dirs = Vec::new();
-    body_dirs(&root, &mut dirs);
-    if dirs.is_empty() {
+    let mut files = Vec::new();
+    body_files(&root, &mut files);
+    if files.is_empty() {
         eprintln!("SKIP: hlab baseline not found at {} (set MESHFORGE_BASELINE)", root.display());
         return;
     }
+    // fist: hlab's test_fist_curl clip (it bends the fingers backwards, see
+    // design doc §11); grip: the shipped grip_fist; sfist: a synthetic
+    // 90° fist towards the palm. The knuckle metric masks the outer side of
+    // whatever bend the pose makes.
     eprintln!(
-        "\n{:<28} {:>3} | {:>8} {:>8} | {:>8} {:>8} | {:>8} {:>8} | {:>7} {:>7} | {:>7} {:>7} | {:>6} {:>6}",
-        "baseline body (uncut)", "", "bal mx", "bal p95", "fist mn", "fist av", "grip mn", "grip av", "twist", "dV% up", "islnd", "grad99", "ms", "unat%"
+        "\n{:<28} {:>3} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} | {:>5} {:>6} | {:>6} {:>6}",
+        "baseline body (uncut)", "", "bal mx", "balp95", "fistmn", "fistav", "gripmn", "gripav", "sfstmn", "sfstav", "twist", "dV%up", "islnd", "grad99", "ms", "unat%"
     );
-    for dir in dirs {
-        let lab = dir.strip_prefix(&root).unwrap_or(&dir).display().to_string();
-        let Ok(bytes) = std::fs::read(dir.join("body.glb")) else { continue };
+    for file in files {
+        let dir = file.parent().unwrap().to_path_buf();
+        let lab = file.strip_prefix(&root).unwrap_or(&file).with_extension("").display().to_string();
+        let Ok(bytes) = std::fs::read(&file) else { continue };
         let Some(b) = load(&bytes) else { continue };
         let idx = flat(&b.tris);
         let t = Instant::now();
-        let out = match auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &AutoWeightsOptions::default()) {
+        // MESHFORGE_HEAT_C: explore the heat constant (default 1, [BP07]).
+        let mut opts = AutoWeightsOptions::default();
+        if let Some(c) = std::env::var("MESHFORGE_HEAT_C").ok().and_then(|x| x.parse().ok()) {
+            opts.heat_c = c;
+        }
+        let out = match auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &opts) {
             Ok(o) => o,
             Err(e) => panic!("{lab}: {e}"),
         };
         let ms = t.elapsed().as_secs_f64() * 1e3;
         check_rows(&out.weights, b.skel.len());
-        let clips = clip_glb(&dir, &root);
+        let clips = Glb::parse(&bytes)
+            .filter(|g| g.animation_names().iter().any(|a| a.starts_with("test_")))
+            .or_else(|| clip_glb(&dir, &root));
+        let skin_tris: Vec<[u32; 3]> = {
+            let wd = weld(&TriMeshRef::new(&b.pos, &idx), 1e-5);
+            let sh = Shells::new(&wd.positions, &wd.tris);
+            let s = sh.largest().unwrap();
+            sh.shell_tris(s).iter().map(|&t| b.tris[wd.tri_src[t as usize] as usize]).collect()
+        };
+        let body_verts: usize = out
+            .report
+            .shells
+            .iter()
+            .filter(|s| s.role == meshforge::weights::ShellRole::Body)
+            .map(|s| s.vertices)
+            .sum();
         for (col, w) in [("A", &b.w), ("B", &out.weights)] {
             let worst = |clip: &str, f: &dyn Fn(&[Mat4]) -> (f32, f32), lower_is_worse: bool| -> (f32, f32) {
                 let frames = clips.as_ref().map(|g| clip_frames(g, clip, &b.skel)).unwrap_or_default();
@@ -296,6 +326,11 @@ fn hlab_baseline_auto_weights() {
             };
             let fist = worst("test_fist_curl", &fist_of, true);
             let grip = worst("grip_fist", &fist_of, true);
+            let sfist = {
+                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", &posed(&b.skel, &fist_pose(&b.skel, "Left", 90.0)));
+                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", &posed(&b.skel, &fist_pose(&b.skel, "Right", 90.0)));
+                (l.0.min(r.0), 0.5 * (l.1 + r.1))
+            };
             let twist = worst(
                 "test_forearm_twist",
                 &|p| {
@@ -305,14 +340,22 @@ fn hlab_baseline_auto_weights() {
                 },
                 true,
             );
-            let dv = worst(
-                "test_arms_overhead",
-                &|p| ((100.0 * volume_change(&b.pos, &b.tris, w, &b.skel, p)) as f32, 0.0),
-                false,
-            );
+            // Volume change of the skin (the closed body shell; the fused
+            // base layer is open). Signed: the frame with the largest |dV|.
+            let dv = {
+                let frames = clips.as_ref().map(|g| clip_frames(g, "test_arms_overhead", &b.skel)).unwrap_or_default();
+                let mut best = f32::NAN;
+                for pose in &frames {
+                    let v = (100.0 * volume_change(&b.pos, &skin_tris, w, &b.skel, pose)) as f32;
+                    if best.is_nan() || v.abs() > best.abs() {
+                        best = v;
+                    }
+                }
+                (best, 0.0)
+            };
             let (_, islands, _, g99) = rest_quality(&b.pos, &b.tris, w, &b.skel);
             eprintln!(
-                "{:<28} {:>3} | {:>8.1} {:>8.1} | {:>8.3} {:>8.3} | {:>8.3} {:>8.3} | {:>7.3} {:>7.2} | {:>7} {:>7.2} | {:>6} {:>6}",
+                "{:<28} {:>3} | {:>6.1} {:>6.1} | {:>6.3} {:>6.3} | {:>6.3} {:>6.3} | {:>6.3} {:>6.3} | {:>6.3} {:>6.2} | {:>5} {:>6.2} | {:>6} {:>6}",
                 lab,
                 col,
                 1000.0 * bal.0,
@@ -321,13 +364,17 @@ fn hlab_baseline_auto_weights() {
                 fist.1,
                 grip.0,
                 grip.1,
+                sfist.0,
+                sfist.1,
                 twist.0,
                 dv.0,
                 islands,
                 g99,
                 if col == "B" { format!("{ms:.0}") } else { String::new() },
                 if col == "B" {
-                    format!("{:.1}", 100.0 * out.report.unattached_vertices as f32 / b.pos.len() as f32)
+                    // Of the body (heat) shell's welded vertices; the fused
+                    // base layer is transferred, never attached.
+                    format!("{:.1}", 100.0 * out.report.unattached_vertices as f32 / body_verts.max(1) as f32)
                 } else {
                     String::new()
                 },

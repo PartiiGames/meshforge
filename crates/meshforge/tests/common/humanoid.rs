@@ -47,7 +47,7 @@ pub fn finger_chain(s: &Skeleton, side: &str, f: &str) -> Option<Vec<usize>> {
 
 /// Palm-side unit direction of a finger: perpendicular to the finger, on
 /// the side where the thumb tip lies.
-fn palm_dir(s: &Skeleton, side: &str, chain: &[usize]) -> Option<Vec3> {
+pub fn palm_dir(s: &Skeleton, side: &str, chain: &[usize]) -> Option<Vec3> {
     let i1 = jpos(s, find(s, &format!("{side}HandIndex1"))?);
     let p1 = jpos(s, find(s, &format!("{side}HandPinky1"))?);
     let thumb = jpos(s, find(s, &format!("{side}HandThumb3")).or(find(s, &format!("{side}HandThumb2")))?);
@@ -127,9 +127,33 @@ pub fn knuckle_ratio(
 ) -> (f32, f32) {
     let q = skin_lbs(pos, w, s, pose);
     let (mut mn, mut sum, mut n) = (f32::INFINITY, 0f32, 0usize);
+    for (_, mask, rest, pc) in knuckle_masks(pos, s, side, pose) {
+        let (a, m) = radius_ratio(pos, &q, &mask, &rest, &pc);
+        let cnt = mask.iter().filter(|&&b| b).count();
+        if cnt > 0 {
+            mn = mn.min(a);
+            sum += m * cnt as f32;
+            n += cnt;
+        }
+    }
+    (mn, if n > 0 { sum / n as f32 } else { 1.0 })
+}
+
+/// Per finger of `side`: (finger, knuckle mask, rest polyline, posed
+/// polyline) as [`knuckle_ratio`] uses them.
+pub fn knuckle_masks(
+    pos: &[Point3],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> Vec<(&'static str, Vec<bool>, Vec<Point3>, Vec<Point3>)> {
+    let mut out = Vec::new();
     for f in FINGERS {
         let Some(ch) = finger_chain(s, side, f) else { continue };
-        let Some(palm) = palm_dir(s, side, &ch) else { continue };
+        // The inner side of the bend this pose makes (the palm for a fist
+        // that closes; the back of the hand if the pose bends the fingers
+        // backwards), else the rig's palm side.
+        let Some(palm) = bend_side(s, &ch, pose).or_else(|| palm_dir(s, side, &ch)) else { continue };
         let rest: Vec<Point3> = ch[1..].iter().map(|&j| jpos(s, j)).collect();
         let pc: Vec<Point3> = ch[1..].iter().map(|&j| ppos(pose, j)).collect();
         // Finger radius: median distance of vertices near segment 2.
@@ -162,15 +186,24 @@ pub fn knuckle_ratio(
                 near_knuckle && dot(sub(*p, c), palm) < 0.3 * r
             })
             .collect();
-        let (a, m) = radius_ratio(pos, &q, &mask, &rest, &pc);
-        let cnt = mask.iter().filter(|&&b| b).count();
-        if cnt > 0 {
-            mn = mn.min(a);
-            sum += m * cnt as f32;
-            n += cnt;
-        }
+        out.push((f, mask, rest, pc));
     }
-    (mn, if n > 0 { sum / n as f32 } else { 1.0 })
+    out
+}
+
+/// Unit direction, in the rest frame and perpendicular to the finger, in
+/// which `pose` moves the finger's last joint relative to its first
+/// phalanx: the inner side of the bend. `None` when the finger is straight.
+pub fn bend_side(s: &Skeleton, chain: &[usize], pose: &[Mat4]) -> Option<Vec3> {
+    let (f1, fl) = (chain[1], chain[chain.len() - 1]);
+    let sk = meshforge::math::mat4_mul(&pose[f1], &s.inverse_bind(f1)?);
+    let inv = meshforge::math::mat4_inverse(&sk)?;
+    let p = meshforge::math::mat4_transform_point(&inv, ppos(pose, fl));
+    let (r1, rl) = (jpos(s, f1), jpos(s, fl));
+    let d = normalize(sub(rl, r1));
+    let disp = sub(p, rl);
+    let q = sub(disp, d.map(|c| c * dot(disp, d)));
+    (length(q) > 0.05 * length(sub(rl, r1))).then(|| normalize(q))
 }
 
 /// Shoulder balloon (garment-free): outward excess of the shoulder-region
