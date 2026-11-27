@@ -343,6 +343,117 @@ impl Session {
                         .hint("join fewer objects, or reduce them first"),
                 )
             }
+            Command::Bevel {
+                object,
+                edges,
+                faces,
+                vertices,
+                select,
+                affect,
+                segments,
+                ..
+            } => {
+                let idx = self.find(object)?;
+                let m = mesh(object)?;
+                let seg = segments.unwrap_or(1);
+                let t = self
+                    .bevel_target(
+                        idx,
+                        edges.clone(),
+                        faces.clone(),
+                        vertices.clone(),
+                        *select,
+                        affect.unwrap_or_default(),
+                    )
+                    .ok()?;
+                let f = match &t.kind {
+                    super::edit_ops::BevelTarget::Edges(e) => {
+                        crate::ops::predict_bevel_edge_faces(m.num_faces(), e.len(), seg)
+                    }
+                    super::edit_ops::BevelTarget::Vertices(v) => {
+                        let inc: usize = v.iter().map(|&x| m.vertex_outgoing(x).count()).sum();
+                        crate::ops::predict_bevel_vertex_faces(m.num_faces(), v.len(), inc, seg)
+                    }
+                };
+                Some(
+                    Prediction::grow(m, f as u64)
+                        .field("segments")
+                        .hint("lower segments or bevel fewer edges"),
+                )
+            }
+            Command::Array { object, count, .. } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::grow(
+                        m,
+                        crate::modifiers::predict_array_faces(m.num_faces(), *count) as u64,
+                    )
+                    .field("count")
+                    .hint("lower count"),
+                )
+            }
+            Command::Solidify {
+                object, fill_rim, ..
+            } => {
+                let m = mesh(object)?;
+                let b: usize = m.boundary_loops().iter().map(|l| l.len()).sum();
+                Some(
+                    Prediction::grow(
+                        m,
+                        crate::modifiers::predict_solidify_faces(
+                            m.num_faces(),
+                            b,
+                            fill_rim.unwrap_or(true),
+                        ) as u64,
+                    )
+                    .field("thickness")
+                    .hint("solidify a smaller mesh"),
+                )
+            }
+            // Modifier commands leave the cage alone but set the size of the
+            // evaluated mesh (preview and export): predict the whole stack.
+            Command::AddModifier {
+                object,
+                modifier,
+                index,
+            } => {
+                let o = self.object(object)?;
+                let mut st = o.modifiers.entries().to_vec();
+                st.insert(index.unwrap_or(st.len()).min(st.len()), modifier.clone());
+                Some(stack_prediction(&o.mesh, &st))
+            }
+            Command::SetModifier {
+                object,
+                index,
+                modifier,
+                enabled,
+            } => {
+                let o = self.object(object)?;
+                let mut st = o.modifiers.entries().to_vec();
+                let e = st.get_mut(*index)?;
+                if let Some(m) = modifier {
+                    *e = m.clone();
+                }
+                if let Some(b) = enabled {
+                    e.enabled = *b;
+                }
+                Some(stack_prediction(&o.mesh, &st))
+            }
+            Command::SetModifiers { object, modifiers } => {
+                let o = self.object(object)?;
+                Some(stack_prediction(&o.mesh, modifiers))
+            }
+            Command::ApplyModifier { object, index, all } => {
+                let o = self.object(object)?;
+                let st = o.modifiers.entries();
+                let sel: Vec<_> = if *all {
+                    st.to_vec()
+                } else {
+                    st.get(index.unwrap_or(0)).cloned().into_iter().collect()
+                };
+                Some(stack_prediction(&o.mesh, &sel))
+            }
+            Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
             Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
             // These never add faces.
@@ -410,4 +521,30 @@ impl Session {
             None => Ok(()),
         }
     }
+}
+
+/// Estimated faces after the enabled modifiers of `stack` run on `m`: each
+/// stage's growth factor on the base mesh, chained (an estimate; stages see
+/// the base mesh, not their real input).
+fn stack_prediction(m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Prediction {
+    use crate::modifiers::Modifier;
+    let base = (m.num_faces() as u64).max(1);
+    let mut f = m.num_faces() as u64;
+    for e in stack
+        .iter()
+        .filter(|e| e.enabled && e.kind.validate().is_ok())
+    {
+        if let Some(p) = e.kind.predict_faces(m) {
+            let g = p as u64;
+            f = if g >= base {
+                f.saturating_mul(g / base)
+                    .saturating_add(f.saturating_mul(g % base) / base)
+            } else {
+                f
+            };
+        }
+    }
+    Prediction::grow(m, f)
+        .field("modifier")
+        .hint("lower the modifier's segments/count/levels, or disable it")
 }

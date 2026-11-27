@@ -115,7 +115,7 @@ Geodesic voxel binding [DL13, DL14] is **excluded**: Partii's legal call (2026-1
 2. **Match.** For each target vertex, find the closest source point and its barycentric weights. Accept the match if `dist < d_max` (default 0.05 × source bbox diagonal) and `angle(n_dst, n_src) < θ` (default 35°). With `allow_flipped_normals` (default on, for double-sided or inverted garment shells) also accept `angle(−n_dst, n_src) < θ`. The matched weight is the barycentric blend of the source vertex weights. Vertices with `dist < d_exact` (default 0.5 × median garment-to-body offset, capped at 5 mm) are marked *exact*: they are never smoothed.
 3. **Inpaint.** The unmatched vertices U solve `min Σ_j w_jᵀ Q w_j` with matched vertices as Dirichlet constraints. Q is built from the robust Laplacian of the **target** [SC20]: biharmonic `K M⁻¹ K` by default, or Laplacian `K` as an option that is cheaper and more diffuse. The system matrix `Q_UU` is the same for every bone: factor once and batch the right-hand sides as in 4.1.
 4. **Shells with no matched vertex** (a pocket flap, a floating button): use plain closest point for the whole shell, no thresholds, then smooth. Report it.
-5. **Smooth** non-exact vertices that lie within 2 rings of the matched/unmatched boundary (explicit, 10 iterations), as [ARMH23] recommends.
+5. **Smooth** the inpainted vertices that lie within 2 rings of the matched/unmatched boundary (explicit, 10 iterations), as [ARMH23] recommends, with matched vertices held fixed. (W5: smoothing matched vertices as well pulled torso weights onto loose sleeves, which then poked 17–23 mm into the shoulder with arms overhead; see §11.)
 6. **Rigid shells** (option, by selector): every vertex gets the area-weighted mean of that shell's transferred weights, then top-K.
 7. Shared post-processing (§3.5).
 
@@ -179,7 +179,7 @@ Against Blender: the 5–20× target is measured, not assumed (§6.4). Our hero 
 - **Balloon:** 95th percentile of garment-to-body distance, posed divided by bind.
 - **Timing:** wall time per call, native 1 thread, native `rayon`, wasm (node, single thread).
 
-**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
+**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
 
 For each character × tier, compare these columns:
 - **A, current:** hlab's weights as given.
@@ -340,6 +340,50 @@ These override any assumption above.
 7. **DQS:** not now.
 8. **Hidden-triangle cut:** weights run on the full body before hlab deletes hidden triangles.
 9. **Budgets (desktop Chrome, wasm):** total generation must stay under 5 s; hlab's goal is a full generate under 500 ms, so weights must take a small slice of that at game tier. Peak memory: hero <= 80 MB, game <= 30 MB, phone <= 15 MB. These become hard test gates in W5.
+
+## 11. W5: before/after on hlab's uncut baseline (2026-11-27)
+
+A = hlab's shipped weights, B = `auto_weights` (defaults, `heat_c` 1), on
+`out/modelii-baseline/<hero>/{body_full, game/body, phone/body}.glb`, LBS
+with morph correctives off on both sides (hlab's `hlab_correctives` have
+no published evaluator, so they were not applied). Aggregate metrics only;
+the meshes stay out of the repository. Tests:
+`auto_weights_hlab::hlab_baseline_auto_weights`,
+`weights_transfer_hlab::hlab_baseline_before_after`; diagnostics in
+`tests/w5_diag.rs` (ignored).
+
+**Evaluation fixes** (no weights change): garments were never found (the
+tier filter matched their `-crowd` suffix); the transfer source was the
+fused body (skin plus the jeans base layer), so the jeans were copied onto
+themselves; the knuckle mask assumed a palmward curl, while hlab's
+`test_fist_curl` bends the fingers backwards (the shipped `grip_fist` is
+palmward; a synthetic 90° palmward fist was added); volume change was
+`max(0, dV)` and read 0 for every body that shrinks; unattached % counted
+the base layer.
+
+**Weights fixes:** the head bone ran Head→Jaw (17 mm), leaving the cranium
+boneless; leaf bones without a tip joint poked out of the toes and thumbs
+(now fitted to 3/4 of the way to the surface); visibility rays started on
+the surface and grazed their own crease (now inset along the normal);
+the woman's collar shell was taken for hair (hair shells must now reach a
+chain's first segment); transfer boundary smoothing moved matched
+vertices too and pulled torso weights onto loose sleeves (§4.6 step 5).
+The remaining unattached skin (game 7%, phone 19%, full 12–14%) is the
+eyelids over the socket cavities, the lips over the mouth cavity, between
+the toes and the phone tier's fingertips: hidden by construction, filled
+by diffusion as in [BP07].
+
+Body (B vs A, ranges over hero × tier): knuckle min on the palmward fists
+0.93–0.98 vs 0.82–0.93 (grip) and 0.73–0.95 vs 0.37–0.78 (synthetic);
+forearm twist section 0.82–0.86 vs 0.72–0.81; grad99 3.4–7.1 vs 5.9–11.4;
+shoulder balloon overhead 0.7–1.7 mm vs 0.6–3.8 mm. Worse: volume overhead
++0.9…+1.7 % vs −0.4…−1.0 % (B's upper-arm weight reaches further onto the
+torso side), the man's balloon (1.2–1.5 mm vs 0.6–0.8 mm), and dominant
+islands on three of six bodies. Garments (poke-through, sum over all
+poses): jeans 0 everywhere vs 7–20 (A, up to 24 mm); tee/sweatshirt
+17–47 vs 26–63 (A), same or lower maximum depth. Native `auto_weights`
+10–64 ms; wasm32-wasip1 (simd128, node) 42–177 ms, ≤ 17 MB linear memory;
+transfer 0.5–2.3 ms per garment.
 
 ## Method sources and patent status
 

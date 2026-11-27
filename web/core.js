@@ -92,6 +92,23 @@ export const EXAMPLES = [
   ['grid 200x200 (40k quads)', { op: 'create_primitive', kind: 'grid', name: 'plane', nx: 200, ny: 200, size_x: 6, size_y: 6, center: [0, -1, 0] }],
   ['query box', { op: 'query', object: 'box', include: ['counts', 'bbox', 'selection'] }],
   ['list objects', { op: 'query' }],
+  ['bevel sharp edges', { op: 'bevel', object: 'box', select: { sharper_than_deg: 30 }, width: 0.05, segments: 3 }],
+  ['bevel selected faces outline', { op: 'bevel', object: 'box', width: 0.03, segments: 2 }],
+  ['array: 4 copies along x', { op: 'array', object: 'box', count: 4, offset: [1.5, 0, 0] }],
+  ['array: radial ring of 8', [
+    { op: 'create_primitive', kind: 'cube', name: 'tooth', size: 0.2, center: [1.5, 0, 0] },
+    { op: 'array', object: 'tooth', count: 8, axis: 'y' },
+  ]],
+  ['solidify grid', [
+    { op: 'create_primitive', kind: 'grid', name: 'sheet', nx: 4, ny: 4, size_x: 2, size_y: 2, center: [0, 0, -2] },
+    { op: 'solidify', object: 'sheet', thickness: 0.1 },
+  ]],
+  ['modifier: rounded bevel', { op: 'add_modifier', object: 'box', modifier: { type: 'bevel', width: 0.08, segments: 4, angle_deg: 30 } }],
+  ['modifier: radial array', { op: 'add_modifier', object: 'box', modifier: { type: 'array', count: 6, axis: 'y', center: [0, 0, -2] } }],
+  ['modifier: subdivide', { op: 'add_modifier', object: 'box', modifier: { type: 'subdivide', levels: 1 } }],
+  ['toggle modifier 0 off', { op: 'set_modifier', object: 'box', index: 0, enabled: false }],
+  ['show modifier stack', { op: 'query', object: 'box', include: ['modifiers'] }],
+  ['apply all modifiers', { op: 'apply_modifier', object: 'box', all: true }],
   ['export glb', { op: 'export_glb' }],
   ['batch: new cube, raise top', [
     { op: 'create_primitive', kind: 'cube', name: 'tower', center: [0, 0.5, 2] },

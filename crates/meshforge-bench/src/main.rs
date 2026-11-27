@@ -13,9 +13,9 @@ mod sha256;
 
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
-    boolean_with_report, decimate, extrude_faces, merge_by_distance, mirror,
-    subdivide_catmull_clark, vertex_normals, Axis, BooleanOp, BooleanOptions, DecimateOptions,
-    DecimateTarget, MirrorOptions, NormalTopology,
+    bevel_edges, boolean_with_report, decimate, edges_by_angle, extrude_faces, merge_by_distance,
+    mirror, subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp,
+    BooleanOptions, DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -158,24 +158,69 @@ fn gen_grid_split(n: u32, size: f64, c: [f64; 3]) -> Input {
 }
 
 fn gen_cube(n: u32, size: f64) -> Result<Input, String> {
-    if n != 1 {
-        return Err("cube n > 1 is only used by planned cases".into());
+    if n == 0 {
+        return Err("cube n must be >= 1".into());
     }
     let h = size / 2.0;
-    let mut g = Input::new();
-    for k in 0..8u32 {
+    let corner = |k: u32| -> [f64; 3] {
         let c = |b: u32| if k & b != 0 { h } else { -h };
-        g.p(c(1), c(2), c(4));
-    }
-    for q in [
+        [c(1), c(2), c(4)]
+    };
+    let quads = [
         [0, 4, 6, 2],
         [1, 3, 7, 5],
         [0, 1, 5, 4],
         [2, 6, 7, 3],
         [0, 2, 3, 1],
         [4, 5, 7, 6],
-    ] {
-        g.face(&q);
+    ];
+    let mut g = Input::new();
+    if n == 1 {
+        for k in 0..8u32 {
+            let p = corner(k);
+            g.p(p[0], p[1], p[2]);
+        }
+        for q in quads {
+            g.face(&q);
+        }
+        return Ok(g);
+    }
+    // n > 1: each side is an n x n bilinear grid; shared border vertices are
+    // welded in first-seen order (side order above, then row-major within the
+    // side), keyed on coordinates rounded to 9 decimals (README).
+    let mut index: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
+    let w = (n + 1) as usize;
+    let mut ids = vec![0u32; w * w];
+    for q in quads {
+        let [a, b, c, d] = q.map(corner);
+        for jj in 0..=n {
+            for ii in 0..=n {
+                let (uu, vv) = (ii as f64 / n as f64, jj as f64 / n as f64);
+                let p: [f64; 3] = std::array::from_fn(|k| {
+                    (1.0 - uu) * (1.0 - vv) * a[k]
+                        + uu * (1.0 - vv) * b[k]
+                        + uu * vv * c[k]
+                        + (1.0 - uu) * vv * d[k]
+                });
+                let key = p.map(|x| (x * 1e9).round() as i64);
+                let next = g.pos.len() as u32;
+                let id = *index.entry(key).or_insert(next);
+                if id == next {
+                    g.p(p[0], p[1], p[2]);
+                }
+                ids[jj as usize * w + ii as usize] = id;
+            }
+        }
+        for jj in 0..n as usize {
+            for ii in 0..n as usize {
+                g.face(&[
+                    ids[jj * w + ii],
+                    ids[jj * w + ii + 1],
+                    ids[(jj + 1) * w + ii + 1],
+                    ids[(jj + 1) * w + ii],
+                ]);
+            }
+        }
     }
     Ok(g)
 }
@@ -330,7 +375,12 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 return Err("only face_set.rule = block is supported".into());
             }
             let n = u(input.get("params").unwrap_or(&json!({})), "n")?;
-            let (i0, i1, j0, j1) = (u(fs, "i_min")?, u(fs, "i_max")?, u(fs, "j_min")?, u(fs, "j_max")?);
+            let (i0, i1, j0, j1) = (
+                u(fs, "i_min")?,
+                u(fs, "i_max")?,
+                u(fs, "j_min")?,
+                u(fs, "j_max")?,
+            );
             let faces: Vec<FaceId> = (j0..j1)
                 .flat_map(|j| (i0..i1).map(move |i| FaceId::new(j * n + i)))
                 .collect();
@@ -382,6 +432,39 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 Box::new(move |mut m| {
                     let (t, _) = timed(|| mirror(&mut m, &opts));
                     Ok((t, m, json!({})))
+                }),
+            ))
+        }
+        "bevel" => {
+            let es = p.get("edge_set").ok_or("edge_set missing")?;
+            if p.get("target").and_then(Value::as_str).unwrap_or("edges") != "edges"
+                || es.get("rule").and_then(Value::as_str) != Some("sharper_than_deg")
+            {
+                return Err(
+                    "only target=edges with edge_set.rule=sharper_than_deg is supported".into(),
+                );
+            }
+            let deg = f(es, "deg", 30.0) as f32;
+            let w = f(&p, "offset", 0.02) as f32;
+            let seg = u(&p, "segments")?;
+            let profile = f(&p, "profile", 0.5) as f32;
+            let opts = BevelOptions {
+                clamp_overlap: p.get("clamp").and_then(Value::as_bool).unwrap_or(true),
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::ops::edges_by_angle + meshforge::ops::bevel_edges".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| {
+                        let e = edges_by_angle(&m, deg);
+                        bevel_edges(&mut m, &e, w, seg, profile, &opts).map(|r| (e.len(), r))
+                    });
+                    let (n, r) = r.map_err(|e| e.to_string())?;
+                    Ok((
+                        t,
+                        m,
+                        json!({ "bevelled_edges": n, "clamp_factor": r.clamp_factor }),
+                    ))
                 }),
             ))
         }
@@ -469,7 +552,11 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     let _ = std::fs::remove_file(&path);
                     let (gv, gt) = glb_counts(&bytes)?;
                     let m = scene.objects.into_iter().next().expect("one object").mesh;
-                    Ok((t, m, json!({ "glb_bytes": len, "glb_vertices": gv, "glb_triangles": gt })))
+                    Ok((
+                        t,
+                        m,
+                        json!({ "glb_bytes": len, "glb_vertices": gv, "glb_triangles": gt }),
+                    ))
                 }),
             ))
         }

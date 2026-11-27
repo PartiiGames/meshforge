@@ -375,6 +375,26 @@ class Decimate(ModifierApply):
         # face counts compare triangle for triangle.
         m.use_collapse_triangulate = bool(p.get("triangulate", True))
         m.use_symmetry = False
+
+
+class Bevel(ModifierApply):
+    impl = "Bevel modifier (edges, limit method ANGLE, offset width) + bpy.ops.object.modifier_apply"
+
+    def setup_modifier(self, obj):
+        p = self.case["op_params"]
+        es = p["edge_set"]
+        if p.get("target", "edges") != "edges" or es.get("rule") != "sharper_than_deg":
+            raise ValueError("only target=edges with edge_set.rule=sharper_than_deg is supported")
+        m = obj.modifiers.new("bevel", "BEVEL")
+        m.affect = "EDGES"
+        m.offset_type = "OFFSET"
+        m.width = float(p["offset"])
+        m.segments = int(p["segments"])
+        m.profile = float(p.get("profile", 0.5))
+        m.limit_method = "ANGLE"
+        m.angle_limit = math.radians(float(es["deg"]))
+        m.use_clamp_overlap = bool(p.get("clamp", True))
+        m.harden_normals = False
         return m
 
 
@@ -603,6 +623,7 @@ OPS = {
     "extrude_faces": {"default": ExtrudeFacesEditMode, "bmesh": ExtrudeFaces},
     "subdivide_cc": {"default": SubdivideCC},
     "mirror": {"default": Mirror},
+    "bevel": {"default": Bevel},
     "merge_by_distance": {"default": MergeByDistance},
     "vertex_normals": {"default": VertexNormals},
     "gltf_export": {"default": GltfExport},

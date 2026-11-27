@@ -25,6 +25,8 @@ mod preview;
 mod select;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_modifiers;
 mod types;
 
 pub use budget::{DEFAULT_MAX_FACES, MAX_FACES_CEILING};
@@ -35,6 +37,7 @@ pub use types::*;
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::io::{base64, gltf, obj};
 use crate::math::{add, scale, sub, Aabb, Point3};
+use crate::modifiers::{ModifierEntry, ModifierStack};
 use crate::{FaceId, Mesh, Skeleton, VertId};
 use budget::{
     DEF_CAPSULE_RINGS, DEF_SEGMENTS, DEF_SPHERE_RINGS, DEF_TORUS_RINGS, DEF_TORUS_SEGMENTS,
@@ -43,6 +46,7 @@ use edit_ops::OpResult;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Session limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,29 @@ pub struct SessionObject {
     pub skeleton: Option<String>,
     /// Current selection.
     pub selection: Selection,
+    /// Non-destructive modifiers evaluated on top of `mesh` for preview and
+    /// export. Edit commands change `mesh` (the cage).
+    pub modifiers: ModifierStack,
+}
+
+impl SessionObject {
+    /// The mesh with the modifier stack evaluated (cached per stage).
+    pub fn evaluated(&self) -> Arc<Mesh> {
+        if self.modifiers.is_empty() {
+            return Arc::new(self.mesh.clone());
+        }
+        self.modifiers.evaluate(&self.mesh).mesh
+    }
+
+    /// Stack report: definition, per-stage results and evaluated counts.
+    pub fn modifiers_info(&self) -> ModifiersInfo {
+        let ev = self.modifiers.evaluate(&self.mesh);
+        ModifiersInfo {
+            stack: self.modifiers.entries().to_vec(),
+            stages: ev.stages,
+            evaluated: counts(&ev.mesh),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +134,11 @@ enum Saved {
         name: String,
         index: usize,
         state: Option<Skeleton>,
+    },
+    /// An object's modifier stack only.
+    Modifiers {
+        name: String,
+        entries: Vec<ModifierEntry>,
     },
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
@@ -165,6 +197,7 @@ fn saved_bytes(s: &Saved) -> usize {
             ..
         } => positions.len() * 12 + selection.ids.len() * 4 + 64,
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
+        Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
     }
 }
@@ -361,8 +394,16 @@ impl Session {
             .map(|s| &s.skeleton)
     }
 
-    /// Render buffers for object `name` (see [`preview_buffers`]).
+    /// Render buffers for object `name` with its modifiers evaluated (see
+    /// [`preview_buffers`]). Face ids index the evaluated mesh.
     pub fn preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
+        self.object(name)
+            .map(|o| preview_buffers(&o.evaluated(), flat))
+    }
+
+    /// Render buffers for object `name`'s own mesh (the cage edit commands
+    /// act on), ignoring modifiers.
+    pub fn cage_preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
         self.object(name).map(|o| preview_buffers(&o.mesh, flat))
     }
 
@@ -524,6 +565,11 @@ impl Session {
                     selection: s,
                 }
             }
+            Saved::Modifiers { name, entries } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let cur = std::mem::replace(self.objects[i].modifiers.entries_mut(), entries);
+                Saved::Modifiers { name, entries: cur }
+            }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Skeleton { name, index, state } => {
                 let cur_idx = self.find_skeleton(&name);
@@ -605,9 +651,9 @@ impl Session {
             let mut back = Vec::with_capacity(e.items.len());
             for item in e.items.into_iter().rev() {
                 let name = match &item {
-                    Saved::Object { name, .. } | Saved::Positions { name, .. } => {
-                        Some(name.clone())
-                    }
+                    Saved::Object { name, .. }
+                    | Saved::Positions { name, .. }
+                    | Saved::Modifiers { name, .. } => Some(name.clone()),
                     Saved::Skeleton { .. } | Saved::Materials(_) => None,
                 };
                 back.push(self.swap(item));
@@ -728,6 +774,15 @@ impl Session {
             mesh,
             skeleton,
             selection: Selection::empty(),
+            modifiers: ModifierStack::new(),
+        });
+    }
+
+    fn save_modifiers(&self, tx: &mut Vec<Saved>, idx: usize) {
+        let o = &self.objects[idx];
+        tx.push(Saved::Modifiers {
+            name: o.name.clone(),
+            entries: o.modifiers.entries().to_vec(),
         });
     }
 
@@ -755,7 +810,9 @@ impl Session {
                 });
             }
         }
-        strip_normals(&mut o.mesh);
+        if !outcome.keep_normals {
+            strip_normals(&mut o.mesh);
+        }
         let mut truncated = false;
         let (mut new_faces, mut new_vertices, mut deleted_faces, mut deleted_vertices) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -798,6 +855,203 @@ impl Session {
         res.warnings = outcome.warnings;
         res.uv = outcome.uv;
         Ok(res)
+    }
+
+    fn check_modifier_index(&self, field: &str, idx: usize, i: usize) -> Result<(), CommandError> {
+        let n = self.objects[idx].modifiers.len();
+        if i >= n {
+            return Err(CommandError::invalid(
+                field,
+                if n == 0 {
+                    format!(
+                        "{i} is out of range; '{}' has no modifiers",
+                        self.objects[idx].name
+                    )
+                } else {
+                    format!(
+                        "{i} is out of range; the stack has {n} modifiers (0..{})",
+                        n - 1
+                    )
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn modifier_result(&self, op: &str, idx: usize) -> CommandResult {
+        let o = &self.objects[idx];
+        let mut res = self.base_result(op, idx);
+        res.changed_objects = vec![o.name.clone()];
+        let info = o.modifiers_info();
+        for (i, st) in info.stages.iter().enumerate() {
+            if let Some(e) = &st.error {
+                res.warnings.push(format!(
+                    "modifier {i} ({}) failed and was skipped: {e}",
+                    st.type_name
+                ));
+            }
+        }
+        res.modifiers = Some(info);
+        res
+    }
+
+    /// Resolves `bevel`'s target to edges or vertices.
+    fn bevel_target(
+        &self,
+        idx: usize,
+        edges: Option<Vec<[u32; 2]>>,
+        faces: Option<Vec<u32>>,
+        vertices: Option<Vec<u32>>,
+        select: Option<EdgeSelect>,
+        affect: BevelAffect,
+    ) -> Result<edit_ops::BevelTargetSpec, CommandError> {
+        use crate::{ops, EdgeId};
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        let given: Vec<&str> = [
+            ("edges", edges.is_some()),
+            ("faces", faces.is_some()),
+            ("vertices", vertices.is_some()),
+            ("select", select.is_some()),
+        ]
+        .iter()
+        .filter(|x| x.1)
+        .map(|x| x.0)
+        .collect();
+        if given.len() > 1 {
+            return Err(CommandError::invalid(
+                given[1],
+                format!(
+                    "give one of edges, faces, vertices or select, not {}",
+                    given.join(" and ")
+                ),
+            ));
+        }
+        let mut warnings = Vec::new();
+        let edge_list: Vec<EdgeId>;
+        let mut vert_list: Option<Vec<VertId>> = None;
+        if let Some(es) = edges {
+            let mut v = Vec::with_capacity(es.len());
+            for e in es {
+                select::check_vertices(m, &o.name, &e)?;
+                let h = m
+                    .find_halfedge(VertId::new(e[0]), VertId::new(e[1]))
+                    .ok_or_else(|| CommandError::EdgeNotFound {
+                        object: o.name.clone(),
+                        edge: e,
+                    })?;
+                v.push(h.edge());
+            }
+            if v.is_empty() {
+                warnings.push("edges is empty; nothing was bevelled".into());
+            }
+            edge_list = v;
+        } else if let Some(fs) = faces {
+            select::check_faces(m, &o.name, &fs)?;
+            let fs: Vec<FaceId> = fs.into_iter().map(FaceId::new).collect();
+            edge_list = ops::region_border_edges(m, &fs);
+            if edge_list.is_empty() {
+                warnings.push(if fs.is_empty() {
+                    "faces is empty; nothing was bevelled".into()
+                } else {
+                    "the face region has no border edges; nothing was bevelled".into()
+                });
+            }
+        } else if let Some(vs) = vertices {
+            select::check_vertices(m, &o.name, &vs)?;
+            let vs: Vec<VertId> = vs.into_iter().map(VertId::new).collect();
+            edge_list = edges_between(m, &vs);
+            if vs.is_empty() {
+                warnings.push("vertices is empty; nothing was bevelled".into());
+            } else if affect == BevelAffect::Edges && edge_list.is_empty() {
+                warnings.push(
+                    "no edge joins two of the given vertices; nothing was bevelled (use affect: vertices to cut off the vertices)"
+                        .into(),
+                );
+            }
+            vert_list = Some(vs);
+        } else if let Some(sel) = select {
+            edge_list = match (sel.sharper_than_deg, sel.all) {
+                (Some(a), None) => {
+                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
+                        return Err(CommandError::invalid(
+                            "select.sharper_than_deg",
+                            "must be in 0..=180",
+                        ));
+                    }
+                    let e = ops::edges_by_angle(m, a);
+                    if e.is_empty() {
+                        warnings.push(format!(
+                            "no edges are sharper than {a} degrees; nothing was bevelled"
+                        ));
+                    }
+                    e
+                }
+                (None, Some(true)) => m.edges().collect(),
+                (None, Some(false)) => {
+                    return Err(CommandError::invalid(
+                        "select.all",
+                        "all:false selects nothing; omit it or use true",
+                    ))
+                }
+                _ => {
+                    return Err(CommandError::invalid(
+                        "select",
+                        "needs exactly one of sharper_than_deg or all",
+                    ))
+                }
+            };
+        } else if o.selection.is_empty() {
+            warnings.push(
+                "nothing is selected; nothing was bevelled (pass edges, faces, vertices or select)"
+                    .into(),
+            );
+            edge_list = Vec::new();
+        } else if o.selection.domain == Domain::Faces {
+            let fs: Vec<FaceId> = o.selection.ids.iter().map(|&f| FaceId::new(f)).collect();
+            edge_list = ops::region_border_edges(m, &fs);
+            if edge_list.is_empty() {
+                warnings.push(
+                    "the selected face region has no border edges; nothing was bevelled".into(),
+                );
+            }
+        } else {
+            let vs: Vec<VertId> = o.selection.ids.iter().map(|&v| VertId::new(v)).collect();
+            edge_list = edges_between(m, &vs);
+            if affect == BevelAffect::Edges && edge_list.is_empty() {
+                warnings.push("no edge joins two selected vertices; nothing was bevelled".into());
+            }
+            vert_list = Some(vs);
+        }
+        let kind = match affect {
+            BevelAffect::Edges => {
+                let open = edge_list.iter().filter(|&&e| m.is_boundary_edge(e)).count();
+                if open > 0 && open == edge_list.len() {
+                    warnings.push(format!(
+                        "all {open} edges are open boundary edges, which cannot be bevelled; nothing was bevelled"
+                    ));
+                    edit_ops::BevelTarget::Edges(Vec::new())
+                } else {
+                    edit_ops::BevelTarget::Edges(edge_list)
+                }
+            }
+            BevelAffect::Vertices => {
+                let vs = vert_list.unwrap_or_else(|| {
+                    let mut v: Vec<VertId> = edge_list
+                        .iter()
+                        .flat_map(|&e| {
+                            let h = e.halfedge(0);
+                            [m.from_vertex(h), m.to_vertex(h)]
+                        })
+                        .collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                });
+                edit_ops::BevelTarget::Vertices(vs)
+            }
+        };
+        Ok(edit_ops::BevelTargetSpec { kind, warnings })
     }
 
     // ----- dispatch -------------------------------------------------------
@@ -1129,6 +1383,282 @@ impl Session {
             } => self.transform(
                 tx, op, object, target, faces, vertices, translate, rotate_deg, scl, pivot,
             ),
+            Command::Bevel {
+                object,
+                edges,
+                faces,
+                vertices,
+                select,
+                affect,
+                width,
+                width_mode,
+                segments,
+                profile,
+                clamp,
+                harden_normals,
+            } => {
+                let idx = self.require(&object)?;
+                let segments =
+                    in_range("segments", segments, 1, 1, crate::ops::MAX_BEVEL_SEGMENTS)?;
+                if !(width.is_finite() && width >= 0.0) {
+                    return Err(CommandError::invalid(
+                        "width",
+                        "must be a finite number >= 0",
+                    ));
+                }
+                let profile = profile.unwrap_or(0.5);
+                if !(profile.is_finite() && profile > 0.0 && profile < 1.0) {
+                    return Err(CommandError::invalid(
+                        "profile",
+                        "must be in (0, 1); 0.5 is circular, 0.25 a straight chamfer",
+                    ));
+                }
+                let width_mode = width_mode.unwrap_or_default();
+                if width_mode == crate::ops::WidthMode::Percent && width > 100.0 {
+                    return Err(CommandError::invalid(
+                        "width",
+                        "a percent width must be <= 100",
+                    ));
+                }
+                let affect = affect.unwrap_or_default();
+                let target = self.bevel_target(idx, edges, faces, vertices, select, affect)?;
+                let opts = crate::ops::BevelOptions {
+                    width_mode,
+                    clamp_overlap: clamp.unwrap_or(true),
+                    harden_normals: harden_normals.unwrap_or(false),
+                };
+                let mut warnings = target.warnings;
+                let empty = match &target.kind {
+                    edit_ops::BevelTarget::Edges(e) => e.is_empty(),
+                    edit_ops::BevelTarget::Vertices(v) => v.is_empty(),
+                };
+                if width == 0.0 {
+                    warnings.push("width is 0; nothing was bevelled".into());
+                }
+                if empty || width == 0.0 {
+                    let mut res = self.base_result(op, idx);
+                    res.warnings = warnings;
+                    return Ok(res);
+                }
+                let kind = target.kind;
+                let mut res = self.run_edit(tx, op, idx, |m| {
+                    edit_ops::bevel(m, &kind, width, segments, profile, &opts)
+                })?;
+                warnings.append(&mut res.warnings);
+                res.warnings = warnings;
+                Ok(res)
+            }
+            Command::Array {
+                object,
+                count,
+                offset,
+                axis,
+                angle_deg,
+                center,
+                merge_distance,
+            } => {
+                let idx = self.require(&object)?;
+                let opts = crate::modifiers::array_options(
+                    count,
+                    offset,
+                    axis,
+                    angle_deg,
+                    center,
+                    merge_distance.unwrap_or(0.0),
+                )
+                .map_err(|e| CommandError::invalid(e.field, e.reason))?;
+                if count == 1 {
+                    let mut res = self.base_result(op, idx);
+                    res.warnings.push("count is 1; nothing was copied".into());
+                    return Ok(res);
+                }
+                self.run_edit(tx, op, idx, |m| edit_ops::array(m, &opts))
+            }
+            Command::Solidify {
+                object,
+                thickness,
+                offset,
+                even_thickness,
+                fill_rim,
+            } => {
+                let idx = self.require(&object)?;
+                if !(thickness.is_finite() && thickness >= 0.0) {
+                    return Err(CommandError::invalid(
+                        "thickness",
+                        "must be a finite number >= 0",
+                    ));
+                }
+                let offset = offset.unwrap_or(-1.0);
+                if !(offset.is_finite() && (-1.0..=1.0).contains(&offset)) {
+                    return Err(CommandError::invalid("offset", "must be in [-1, 1]"));
+                }
+                let opts = crate::modifiers::SolidifyOptions {
+                    thickness,
+                    offset,
+                    even_thickness: even_thickness.unwrap_or(false),
+                    fill_rim: fill_rim.unwrap_or(true),
+                };
+                let m = &self.objects[idx].mesh;
+                if thickness == 0.0 || m.num_faces() == 0 {
+                    let mut res = self.base_result(op, idx);
+                    res.warnings.push(if thickness == 0.0 {
+                        "thickness is 0; nothing was done".into()
+                    } else {
+                        "the object has no faces; nothing was done".into()
+                    });
+                    return Ok(res);
+                }
+                self.run_edit(tx, op, idx, |m| edit_ops::solidify(m, &opts))
+            }
+            Command::AddModifier {
+                object,
+                modifier,
+                index,
+            } => {
+                let idx = self.require(&object)?;
+                check_modifier(&modifier)?;
+                let n = self.objects[idx].modifiers.len();
+                let at = index.unwrap_or(n);
+                if at > n {
+                    return Err(CommandError::invalid(
+                        "index",
+                        format!("{at} is past the end of the stack ({n} modifiers)"),
+                    ));
+                }
+                self.save_modifiers(tx, idx);
+                self.objects[idx]
+                    .modifiers
+                    .entries_mut()
+                    .insert(at, modifier);
+                Ok(self.modifier_result(op, idx))
+            }
+            Command::SetModifier {
+                object,
+                index,
+                modifier,
+                enabled,
+            } => {
+                let idx = self.require(&object)?;
+                self.check_modifier_index("index", idx, index)?;
+                if modifier.is_none() && enabled.is_none() {
+                    return Err(CommandError::invalid(
+                        "modifier",
+                        "give modifier and/or enabled",
+                    ));
+                }
+                if let Some(m) = &modifier {
+                    check_modifier(m)?;
+                }
+                self.save_modifiers(tx, idx);
+                let e = &mut self.objects[idx].modifiers.entries_mut()[index];
+                if let Some(m) = modifier {
+                    *e = m;
+                }
+                if let Some(b) = enabled {
+                    e.enabled = b;
+                }
+                Ok(self.modifier_result(op, idx))
+            }
+            Command::RemoveModifier { object, index } => {
+                let idx = self.require(&object)?;
+                self.check_modifier_index("index", idx, index)?;
+                self.save_modifiers(tx, idx);
+                self.objects[idx].modifiers.entries_mut().remove(index);
+                Ok(self.modifier_result(op, idx))
+            }
+            Command::MoveModifier { object, from, to } => {
+                let idx = self.require(&object)?;
+                self.check_modifier_index("from", idx, from)?;
+                self.check_modifier_index("to", idx, to)?;
+                self.save_modifiers(tx, idx);
+                self.objects[idx].modifiers.move_entry(from, to);
+                Ok(self.modifier_result(op, idx))
+            }
+            Command::SetModifiers { object, modifiers } => {
+                let idx = self.require(&object)?;
+                for (i, m) in modifiers.iter().enumerate() {
+                    check_modifier(m).map_err(|e| match e {
+                        CommandError::InvalidArgument {
+                            field,
+                            reason,
+                            valid_range,
+                            hint,
+                        } => CommandError::InvalidArgument {
+                            field: format!("modifiers[{i}].{field}"),
+                            reason,
+                            valid_range,
+                            hint,
+                        },
+                        e => e,
+                    })?;
+                }
+                self.save_modifiers(tx, idx);
+                *self.objects[idx].modifiers.entries_mut() = modifiers;
+                Ok(self.modifier_result(op, idx))
+            }
+            Command::ApplyModifier { object, index, all } => {
+                let idx = self.require(&object)?;
+                if all && index.is_some() {
+                    return Err(CommandError::invalid(
+                        "index",
+                        "give index or all, not both",
+                    ));
+                }
+                let n = self.objects[idx].modifiers.len();
+                if n == 0 {
+                    return Err(CommandError::invalid(
+                        "object",
+                        format!("'{object}' has no modifiers to apply"),
+                    ));
+                }
+                let index = index.unwrap_or(0);
+                if !all {
+                    self.check_modifier_index("index", idx, index)?;
+                }
+                let mut stack = self.objects[idx].modifiers.clone();
+                let mut warnings = Vec::new();
+                let mut renumbered = false;
+                let mut res = self.run_edit(tx, op, idx, |m| {
+                    if all {
+                        for st in stack.apply_all(m) {
+                            if let Some(e) = st.error {
+                                warnings.push(format!("{} was skipped: {e}", st.type_name));
+                            }
+                            warnings.extend(st.warnings);
+                        }
+                        renumbered = true;
+                    } else {
+                        if index > 0 {
+                            warnings.push(format!(
+                                "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
+                            ));
+                        }
+                        let out = stack
+                            .apply_entry(m, index)
+                            .map_err(|e| edit_ops::failed("apply_modifier", e))?;
+                        renumbered = out.renumbered;
+                        warnings.extend(out.warnings);
+                    }
+                    Ok(edit_ops::OpOutcome {
+                        keep_normals: true,
+                        ..Default::default()
+                    })
+                })?;
+                let o = &mut self.objects[idx];
+                *o.modifiers.entries_mut() = stack.entries().to_vec();
+                if renumbered {
+                    o.selection = Selection::empty();
+                    res.renumbered = true;
+                    res.new_faces.clear();
+                    res.new_vertices.clear();
+                    res.deleted_faces.clear();
+                    res.deleted_vertices.clear();
+                    res.selection = Some(o.selection.info());
+                }
+                res.warnings.extend(warnings);
+                res.modifiers = Some(o.modifiers_info());
+                Ok(res)
+            }
             Command::UvUnwrap {
                 object,
                 method,
@@ -1342,10 +1872,18 @@ impl Session {
             }
             Command::ExportGlb {
                 objects,
+                apply_modifiers,
                 normals,
                 angle_deg,
                 path,
-            } => self.export(op, objects, normals, angle_deg, path),
+            } => self.export(
+                op,
+                objects,
+                normals,
+                angle_deg,
+                path,
+                apply_modifiers.unwrap_or(true),
+            ),
             Command::SetLimits { max_faces } => {
                 if let Some(n) = max_faces {
                     if !(1..=MAX_FACES_CEILING).contains(&n) {
@@ -1564,7 +2102,7 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices and validate need an object",
+                    "counts, bbox, selection, faces, vertices, validate and modifiers need an object",
                 ));
             };
             let o = &self.objects[i];
@@ -1640,6 +2178,7 @@ impl Session {
                     );
                 }
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
+                QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }
@@ -1681,6 +2220,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::DeleteFaces { object, .. }
         | Command::Decimate { object, .. }
         | Command::Transform { object, .. }
+        | Command::Bevel { object, .. }
+        | Command::Array { object, .. }
+        | Command::Solidify { object, .. }
+        | Command::AddModifier { object, .. }
+        | Command::SetModifier { object, .. }
+        | Command::RemoveModifier { object, .. }
+        | Command::MoveModifier { object, .. }
+        | Command::ApplyModifier { object, .. }
+        | Command::SetModifiers { object, .. }
         | Command::Select { object, .. }
         | Command::UvUnwrap { object, .. }
         | Command::Inset { object, .. }
@@ -1719,6 +2267,26 @@ fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
         }
     }
     o
+}
+
+/// Edges whose two ends are both in `vs`.
+fn edges_between(m: &Mesh, vs: &[VertId]) -> Vec<crate::EdgeId> {
+    let mut sel = vec![false; m.vertex_slots()];
+    for v in vs {
+        sel[v.index()] = true;
+    }
+    m.edges()
+        .filter(|&e| {
+            let h = e.halfedge(0);
+            sel[m.from_vertex(h).index()] && sel[m.to_vertex(h).index()]
+        })
+        .collect()
+}
+
+fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {
+    m.kind
+        .validate()
+        .map_err(|e| CommandError::invalid(&format!("modifier.{}", e.field), e.reason))
 }
 
 /// JSON form of an error: its fields, `code`, and a readable `message`.

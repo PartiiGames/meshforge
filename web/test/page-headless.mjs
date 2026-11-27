@@ -114,6 +114,45 @@ try {
   console.log(`40k-quad transform, median wasm apply + buffer update: ${times[5].toFixed(2)} ms`);
   await run({ op: 'delete_object', object: 'plane' });
 
+  // Modifier stack: the surface shows the evaluated mesh, the cage carries
+  // the selection and picking; edits only rewrite buffers.
+  r = await run({ op: 'add_modifier', object: 'box', modifier: { type: 'bevel', width: 0.1, segments: 3, angle_deg: 30 } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const cageState = () => page.evaluate(() => {
+    const o = window.__meshforge.objects.get('box');
+    const col = o.cage.geometry.getAttribute('color').array;
+    let sel = 0;
+    for (let i = 0; i < col.length; i += 9) if (col[i] > 0.9) sel++;
+    return { visible: o.cage.visible, verts: o.cage.geometry.getAttribute('position').count, sel, mods: o.mods };
+  });
+  s = await state();
+  assert.ok(s.out.box.verts > 36 * 4, `evaluated bevel drawn (${s.out.box.verts} render verts)`);
+  assert.equal(s.out.box.geometryUuid, uuid, 'same BufferGeometry after add_modifier');
+  let c = await cageState();
+  assert.deepEqual([c.visible, c.verts, c.mods], [true, 36, 1], 'cage drawn over the evaluated mesh');
+  await run({ op: 'select', object: 'box', select: { faces_facing: [0, 1, 0] } });
+  c = await cageState();
+  s = await state();
+  assert.equal(c.sel, 2, 'selection painted on the cage');
+  assert.equal(s.out.box.selectedTris, 0, 'evaluated surface stays neutral');
+  const mtimes = [];
+  for (let i = 0; i < 10; i++) {
+    await run({ op: 'transform', object: 'box', translate: [0, 0.01, 0] });
+    s = await state();
+    mtimes.push(s.last.apply + s.last.buffers);
+  }
+  mtimes.sort((a, b) => a - b);
+  console.log(`bevelled cube, cage edit + re-evaluate + buffer update: median ${mtimes[5].toFixed(2)} ms`);
+  assert.equal(s.out.box.geometryUuid, uuid, 'same BufferGeometry during modifier edits');
+  const hidden = await page.evaluate(() => { document.getElementById('cage').click(); const o = window.__meshforge.objects.get('box'); return !o.cage.visible && !o.cageWire.visible; });
+  assert.equal(hidden, true, 'cage toggle hides the cage');
+  await page.evaluate(() => document.getElementById('cage').click());
+  r = await run({ op: 'remove_modifier', object: 'box', index: 0 });
+  s = await state();
+  c = await cageState();
+  assert.equal(s.out.box.verts, 36);
+  assert.equal(c.visible, false, 'no cage without modifiers');
+
   r = await run({ op: 'extrude', object: 'box', faces: [3], distance: 0.3 });
   assert.ok(r.ok || r.error.code === 'not_implemented');
   const wire = await page.evaluate(() => { document.getElementById('wire').click(); return [...window.__meshforge.objects.values()].every((o) => o.wire.visible); });

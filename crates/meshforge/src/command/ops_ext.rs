@@ -157,6 +157,7 @@ impl Session {
         normals: Option<NormalsArg>,
         angle_deg: Option<f32>,
         path: Option<String>,
+        apply_modifiers: bool,
     ) -> Result<CommandResult, CommandError> {
         let idxs: Vec<usize> = match objects {
             Some(names) => {
@@ -224,7 +225,11 @@ impl Session {
                 },
                 None => None,
             };
-            let mut mesh = o.mesh.clone();
+            let mut mesh = if apply_modifiers {
+                (*o.evaluated()).clone()
+            } else {
+                o.mesh.clone()
+            };
             if let Some(l) = mesh
                 .attr_mut(AttrDomain::Face, MATERIAL)
                 .and_then(|a| a.as_i32_mut())
