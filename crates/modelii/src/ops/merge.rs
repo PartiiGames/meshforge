@@ -208,9 +208,9 @@ fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     }
     let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, Scalar::max);
     let mut cell = (2.0 * d).max(ext / (1u32 << 20) as Scalar);
-    if !(cell > 0.0) || !cell.is_finite() {
+    if cell.is_nan() || cell <= 0.0 || cell.is_infinite() {
         cell = Scalar::MIN_POSITIVE.max(ext); // d == 0 and a single point / flat
-        if !(cell > 0.0) {
+        if cell.is_nan() || cell <= 0.0 {
             cell = 1.0;
         }
     }

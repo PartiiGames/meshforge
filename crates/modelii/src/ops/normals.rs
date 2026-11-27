@@ -83,7 +83,7 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
             end.push(face.len() as u32);
         }
         for c in cosv.iter_mut() {
-            *c = acos_fast(c.max(-1.0).min(1.0));
+            *c = acos_fast(c.clamp(-1.0, 1.0));
         }
         let mut k = 0usize;
         for (o, &e) in chunk.iter_mut().zip(&end) {

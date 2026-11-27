@@ -228,6 +228,8 @@ pub(crate) fn dup_face(m: &mut Mesh, src: u32, h: u32) -> u32 {
 /// Fast `acos` for `x` in [-1, 1] (Abramowitz & Stegun 4.4.46, |error| <= 2e-8
 /// in exact arithmetic), branch-free so random-sign inputs cost no
 /// mispredictions.
+// Coefficients exactly as published.
+#[allow(clippy::excessive_precision)]
 #[inline]
 pub(crate) fn acos_fast(x: f32) -> f32 {
     let a = x.abs().min(1.0);
