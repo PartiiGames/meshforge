@@ -18,6 +18,7 @@
 //!
 //! Peak heap is measured by a counting global allocator (this example only;
 //! the library itself has no unsafe code).
+#![allow(clippy::needless_range_loop)]
 
 use modelii::weights::bvh::Bvh;
 use modelii::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};

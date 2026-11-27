@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+rust-version = "1.80"
 description = "W1 gate: times and peak memory of the weights machinery on hlab meshes, native and wasm32-wasip1."
 
 # Standalone (not a workspace member) so it builds for wasm32-wasip1 without
