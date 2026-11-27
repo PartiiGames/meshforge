@@ -1,0 +1,1039 @@
+//! The modifier stack: an ordered, non-destructive list of mesh operations
+//! evaluated on top of a base mesh, with per-stage caching.
+//!
+//! [`ModifierStack::evaluate`] runs the enabled modifiers in order on a copy
+//! of the base mesh. Each stage's result is cached under a key chained from
+//! the base mesh's content hash and the parameters of every enabled stage up
+//! to it, so after an edit only the stages from the first changed one on are
+//! recomputed (changing modifier 3 of 5 reuses stages 1-2; editing the base
+//! mesh recomputes everything; disabling a modifier passes its input
+//! through). A modifier that fails passes its input through and reports the
+//! error on its stage; the rest of the stack still runs.
+//!
+//! New kinds plug in through the small [`Modifier`] trait: wrap an op in a
+//! struct, implement `apply` (and `cache_key`), and add it with
+//! [`ModifierKind::Custom`].
+
+use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
+use crate::attr::{AttrData, AttrDomain, NORMAL};
+use crate::hash::FxHasher;
+use crate::math::{add, Vec3};
+use crate::mesh::Mesh;
+use crate::ops::bevel::assemble::Out;
+use crate::ops::{self, BevelOptions, WidthMode};
+use std::hash::Hasher;
+use std::sync::{Arc, Mutex};
+
+/// What a modifier reports besides the new mesh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModifierOutput {
+    /// Non-fatal notes (e.g. "no edges sharper than 30 degrees").
+    pub warnings: Vec<String>,
+    /// True if element ids were renumbered (so ids of the input no longer
+    /// name the same elements in the output).
+    pub renumbered: bool,
+}
+
+/// One non-destructive mesh operation.
+pub trait Modifier: std::fmt::Debug + Send + Sync {
+    /// Short type name (`"bevel"`, `"array"`, ...).
+    fn type_name(&self) -> &str;
+    /// Applies the modifier to `mesh` in place. On `Err` the stack passes the
+    /// stage's input through unchanged.
+    fn apply(&self, mesh: &mut Mesh) -> Result<ModifierOutput, String>;
+    /// A hash of every parameter that affects the result (cache key).
+    fn cache_key(&self) -> u64;
+    /// Estimated output face count for an input with `faces` faces, when
+    /// cheap to compute (for face budgets).
+    fn predict_faces(&self, _mesh: &Mesh) -> Option<usize> {
+        None
+    }
+}
+
+/// Mirror / axis choice for modifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "command",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum ModAxis {
+    /// X.
+    X,
+    /// Y.
+    Y,
+    /// Z.
+    Z,
+}
+
+impl ModAxis {
+    fn ops(self) -> ops::Axis {
+        match self {
+            ModAxis::X => ops::Axis::X,
+            ModAxis::Y => ops::Axis::Y,
+            ModAxis::Z => ops::Axis::Z,
+        }
+    }
+    /// Unit vector along the axis.
+    pub fn vector(self) -> Vec3 {
+        match self {
+            ModAxis::X => [1.0, 0.0, 0.0],
+            ModAxis::Y => [0.0, 1.0, 0.0],
+            ModAxis::Z => [0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// A rotation axis: a named axis or a direction vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "command",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(untagged, expecting = "\"x\", \"y\", \"z\" or an [x, y, z] direction")
+)]
+pub enum AxisArg {
+    /// A coordinate axis.
+    Named(ModAxis),
+    /// A direction (any length > 0).
+    Vector(Vec3),
+}
+
+impl AxisArg {
+    /// The direction vector.
+    pub fn vector(self) -> Vec3 {
+        match self {
+            AxisArg::Named(a) => a.vector(),
+            AxisArg::Vector(v) => v,
+        }
+    }
+}
+
+#[cfg(feature = "command")]
+fn default_one_u32() -> u32 {
+    1
+}
+#[cfg(feature = "command")]
+fn default_profile() -> f32 {
+    0.5
+}
+#[cfg(feature = "command")]
+fn default_true() -> bool {
+    true
+}
+#[cfg(feature = "command")]
+fn default_merge() -> f32 {
+    1e-4
+}
+#[cfg(feature = "command")]
+fn default_thickness_offset() -> f32 {
+    -1.0
+}
+#[cfg(feature = "command")]
+fn default_scale() -> [f32; 3] {
+    [1.0; 3]
+}
+
+/// The built-in modifier kinds. On the wire (feature `command`) each is a
+/// JSON object tagged by `"type"`, e.g.
+/// `{"type":"bevel","width":0.02,"segments":3,"angle_deg":30}`.
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "command",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)
+)]
+pub enum ModifierKind {
+    /// Catmull-Clark subdivision.
+    Subdivide {
+        /// Levels, 1..=4 (default 1).
+        #[cfg_attr(feature = "command", serde(default = "default_one_u32"))]
+        levels: u32,
+    },
+    /// Mirror across the plane through the origin normal to `axis`.
+    Mirror {
+        /// Mirror axis.
+        axis: ModAxis,
+        /// Weld distance on the mirror plane (default 1e-4).
+        #[cfg_attr(feature = "command", serde(default = "default_merge"))]
+        merge_distance: f32,
+    },
+    /// Bevel of the edges sharper than `angle_deg` (all edges when absent).
+    Bevel {
+        /// Width (meaning set by `width_mode`).
+        width: f32,
+        /// Profile segments, 1..=256 (default 1).
+        #[cfg_attr(feature = "command", serde(default = "default_one_u32"))]
+        segments: u32,
+        /// Profile shape in (0, 1); 0.5 is circular (default).
+        #[cfg_attr(feature = "command", serde(default = "default_profile"))]
+        profile: f32,
+        /// Bevel edges whose faces meet at more than this many degrees
+        /// (default: every edge).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        angle_deg: Option<f32>,
+        /// How `width` is measured (default `offset`).
+        #[cfg_attr(feature = "command", serde(default))]
+        width_mode: WidthMode,
+        /// Limit the width so bevels do not overlap (default true).
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        clamp: bool,
+        /// Write custom normals that keep flat faces flat (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        harden_normals: bool,
+    },
+    /// Weld vertices closer than `distance`.
+    Merge {
+        /// Weld distance (> 0).
+        distance: f32,
+    },
+    /// Scale, then rotate (Euler XYZ degrees), then translate, about the origin.
+    Transform {
+        /// Translation (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        translate: Vec3,
+        /// Rotation in degrees, applied X, then Y, then Z (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        rotate_deg: Vec3,
+        /// Per-axis scale (default 1).
+        #[cfg_attr(feature = "command", serde(default = "default_scale"))]
+        scale: Vec3,
+    },
+    /// Repeated copies: linear (`offset`) or radial (`axis`, `angle_deg`, `center`).
+    Array {
+        /// Copies including the original, 1..=10000.
+        count: u32,
+        /// Linear: translation between copies (default `[1, 0, 0]` when no `axis`).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        offset: Option<Vec3>,
+        /// Radial: rotation axis.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        axis: Option<AxisArg>,
+        /// Radial: total angle in degrees (default 360).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        angle_deg: Option<f32>,
+        /// Radial: a point on the axis (default origin).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        center: Option<Vec3>,
+        /// Weld coincident vertices of neighbouring copies (default 0 = off).
+        #[cfg_attr(feature = "command", serde(default))]
+        merge_distance: f32,
+    },
+    /// Thickness: an inner shell plus rim quads along boundaries.
+    Solidify {
+        /// Wall thickness (> 0).
+        thickness: f32,
+        /// Shell placement in [-1, 1]: -1 inwards (default), 1 outwards.
+        #[cfg_attr(feature = "command", serde(default = "default_thickness_offset"))]
+        offset: f32,
+        /// Keep wall thickness at corners (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        even_thickness: bool,
+        /// Close boundaries with rim quads (default true).
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        fill_rim: bool,
+    },
+    /// A modifier supplied by code (not serializable).
+    #[cfg_attr(feature = "command", serde(skip))]
+    Custom(Arc<dyn Modifier>),
+}
+
+impl PartialEq for ModifierKind {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ModifierKind::Custom(a), ModifierKind::Custom(b)) => {
+                Arc::ptr_eq(a, b)
+                    || (a.type_name() == b.type_name() && a.cache_key() == b.cache_key())
+            }
+            (ModifierKind::Custom(_), _) | (_, ModifierKind::Custom(_)) => false,
+            _ => format!("{self:?}") == format!("{other:?}"),
+        }
+    }
+}
+
+/// A rejected modifier parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifierParamError {
+    /// Field name, e.g. `"width"`.
+    pub field: &'static str,
+    /// What is wrong.
+    pub reason: String,
+}
+
+fn bad(field: &'static str, reason: impl Into<String>) -> ModifierParamError {
+    ModifierParamError {
+        field,
+        reason: reason.into(),
+    }
+}
+
+fn finite3(field: &'static str, v: Vec3) -> Result<(), ModifierParamError> {
+    if v.iter().all(|c| c.is_finite()) {
+        Ok(())
+    } else {
+        Err(bad(field, "must be finite numbers"))
+    }
+}
+
+impl ModifierKind {
+    /// Checks the parameters (ranges, finiteness), naming the bad field.
+    pub fn validate(&self) -> Result<(), ModifierParamError> {
+        match self {
+            ModifierKind::Subdivide { levels } => {
+                if !(1..=4).contains(levels) {
+                    return Err(bad("levels", format!("{levels} is outside 1..=4")));
+                }
+            }
+            ModifierKind::Mirror { merge_distance, .. } => {
+                if !(merge_distance.is_finite() && *merge_distance >= 0.0) {
+                    return Err(bad("merge_distance", "must be >= 0"));
+                }
+            }
+            ModifierKind::Bevel {
+                width,
+                segments,
+                profile,
+                angle_deg,
+                ..
+            } => {
+                if !(width.is_finite() && *width >= 0.0) {
+                    return Err(bad("width", "must be a finite number >= 0"));
+                }
+                if !(1..=ops::MAX_BEVEL_SEGMENTS).contains(segments) {
+                    return Err(bad(
+                        "segments",
+                        format!("{segments} is outside 1..={}", ops::MAX_BEVEL_SEGMENTS),
+                    ));
+                }
+                if !(profile.is_finite() && *profile > 0.0 && *profile < 1.0) {
+                    return Err(bad("profile", "must be in (0, 1); 0.5 is circular"));
+                }
+                if let Some(a) = angle_deg {
+                    if !(a.is_finite() && (0.0..=180.0).contains(a)) {
+                        return Err(bad("angle_deg", "must be in 0..=180"));
+                    }
+                }
+            }
+            ModifierKind::Merge { distance } => {
+                if !(distance.is_finite() && *distance > 0.0) {
+                    return Err(bad("distance", "must be > 0"));
+                }
+            }
+            ModifierKind::Transform {
+                translate,
+                rotate_deg,
+                scale,
+            } => {
+                finite3("translate", *translate)?;
+                finite3("rotate_deg", *rotate_deg)?;
+                finite3("scale", *scale)?;
+            }
+            ModifierKind::Array { .. } => {
+                self.array_options()?;
+            }
+            ModifierKind::Solidify {
+                thickness, offset, ..
+            } => {
+                if !(thickness.is_finite() && *thickness >= 0.0) {
+                    return Err(bad("thickness", "must be a finite number >= 0"));
+                }
+                if !(offset.is_finite() && (-1.0..=1.0).contains(offset)) {
+                    return Err(bad("offset", "must be in [-1, 1]"));
+                }
+            }
+            ModifierKind::Custom(_) => {}
+        }
+        Ok(())
+    }
+
+    /// The array options of an `Array` modifier (checked).
+    pub fn array_options(&self) -> Result<ArrayOptions, ModifierParamError> {
+        let ModifierKind::Array {
+            count,
+            offset,
+            axis,
+            angle_deg,
+            center,
+            merge_distance,
+        } = *self
+        else {
+            return Err(bad("type", "not an array modifier"));
+        };
+        array_options(count, offset, axis, angle_deg, center, merge_distance)
+    }
+}
+
+/// Builds and checks array options from wire arguments: `axis` selects a
+/// radial array (with `angle_deg`, default 360, and `center`, default
+/// origin), otherwise `offset` (default `[1, 0, 0]`) a linear one.
+pub fn array_options(
+    count: u32,
+    offset: Option<Vec3>,
+    axis: Option<AxisArg>,
+    angle_deg: Option<f32>,
+    center: Option<Vec3>,
+    merge_distance: f32,
+) -> Result<ArrayOptions, ModifierParamError> {
+    if !(1..=super::MAX_ARRAY_COUNT).contains(&count) {
+        return Err(bad(
+            "count",
+            format!("{count} is outside 1..={}", super::MAX_ARRAY_COUNT),
+        ));
+    }
+    if !(merge_distance.is_finite() && merge_distance >= 0.0) {
+        return Err(bad("merge_distance", "must be >= 0"));
+    }
+    let mode = match axis {
+        Some(ax) => {
+            if offset.is_some() {
+                return Err(bad(
+                    "offset",
+                    "give offset (linear array) or axis (radial array), not both",
+                ));
+            }
+            let v = ax.vector();
+            finite3("axis", v)?;
+            if v.iter().all(|&c| c == 0.0) {
+                return Err(bad("axis", "must not be the zero vector"));
+            }
+            let angle = angle_deg.unwrap_or(360.0);
+            if !angle.is_finite() {
+                return Err(bad("angle_deg", "must be finite"));
+            }
+            let c = center.unwrap_or([0.0; 3]);
+            finite3("center", c)?;
+            ArrayMode::Radial {
+                axis: v,
+                angle_deg: angle,
+                centre: c,
+            }
+        }
+        None => {
+            if angle_deg.is_some() {
+                return Err(bad(
+                    "angle_deg",
+                    "only applies to a radial array (give axis)",
+                ));
+            }
+            if center.is_some() {
+                return Err(bad("center", "only applies to a radial array (give axis)"));
+            }
+            let o = offset.unwrap_or([1.0, 0.0, 0.0]);
+            finite3("offset", o)?;
+            ArrayMode::Linear { offset: o }
+        }
+    };
+    Ok(ArrayOptions {
+        count,
+        mode,
+        merge_distance,
+    })
+}
+
+/// Reverses every face (vertex and face ids kept; corner layers follow
+/// their vertices).
+fn flip_all(mesh: &mut Mesh) -> Result<(), String> {
+    if mesh.has_garbage() {
+        mesh.compact();
+    }
+    let m: &Mesh = mesh;
+    let mut out = Out::new(m);
+    let mut verts = Vec::new();
+    let mut src = Vec::new();
+    for f in m.faces() {
+        verts.clear();
+        src.clear();
+        let hs: Vec<_> = m.face_halfedges(f).collect();
+        for h in hs.iter().rev() {
+            verts.push(m.from_vertex(*h).0);
+            src.push(h.0);
+        }
+        out.push_face_copy(&verts, &src, f.0);
+    }
+    let (nm, _) = out.finish(false, m.face_slots())?;
+    *mesh = nm;
+    Ok(())
+}
+
+fn strip_normals(m: &mut Mesh) {
+    m.remove_attr(AttrDomain::Corner, NORMAL);
+    m.remove_attr(AttrDomain::Vertex, NORMAL);
+}
+
+fn euler_xyz_deg(r: Vec3) -> [Vec3; 3] {
+    let (sx, cx) = r[0].to_radians().sin_cos();
+    let (sy, cy) = r[1].to_radians().sin_cos();
+    let (sz, cz) = r[2].to_radians().sin_cos();
+    let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+    let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    mat3_mul(&rz, &mat3_mul(&ry, &rx))
+}
+
+fn mat3_mul(a: &[Vec3; 3], b: &[Vec3; 3]) -> [Vec3; 3] {
+    let mut o = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    o
+}
+
+fn mat3_apply(m: &[Vec3; 3], v: Vec3) -> Vec3 {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+impl Modifier for ModifierKind {
+    fn type_name(&self) -> &str {
+        match self {
+            ModifierKind::Subdivide { .. } => "subdivide",
+            ModifierKind::Mirror { .. } => "mirror",
+            ModifierKind::Bevel { .. } => "bevel",
+            ModifierKind::Merge { .. } => "merge",
+            ModifierKind::Transform { .. } => "transform",
+            ModifierKind::Array { .. } => "array",
+            ModifierKind::Solidify { .. } => "solidify",
+            ModifierKind::Custom(c) => c.type_name(),
+        }
+    }
+
+    fn cache_key(&self) -> u64 {
+        let mut h = FxHasher::default();
+        match self {
+            ModifierKind::Custom(c) => {
+                h.write(c.type_name().as_bytes());
+                h.write_u64(c.cache_key());
+            }
+            // Debug output of f32 is the shortest exact round trip, so equal
+            // strings mean equal parameters.
+            _ => h.write(format!("{self:?}").as_bytes()),
+        }
+        h.finish()
+    }
+
+    fn predict_faces(&self, mesh: &Mesh) -> Option<usize> {
+        let f = mesh.num_faces();
+        match self {
+            ModifierKind::Subdivide { levels } => Some(
+                (mesh.num_edges() * 2)
+                    .saturating_mul(4usize.saturating_pow(levels.saturating_sub(1))),
+            ),
+            ModifierKind::Mirror { .. } => Some(f * 2),
+            ModifierKind::Merge { .. } | ModifierKind::Transform { .. } => Some(f),
+            ModifierKind::Bevel {
+                segments,
+                angle_deg,
+                ..
+            } => {
+                let e = match angle_deg {
+                    Some(a) => ops::edges_by_angle(mesh, *a).len(),
+                    None => mesh.num_edges(),
+                };
+                Some(ops::predict_bevel_edge_faces(f, e, *segments))
+            }
+            ModifierKind::Array { count, .. } => Some(super::predict_array_faces(f, *count)),
+            ModifierKind::Solidify { fill_rim, .. } => {
+                let b: usize = mesh.boundary_loops().iter().map(|l| l.len()).sum();
+                Some(super::predict_solidify_faces(f, b, *fill_rim))
+            }
+            ModifierKind::Custom(c) => c.predict_faces(mesh),
+        }
+    }
+
+    fn apply(&self, mesh: &mut Mesh) -> Result<ModifierOutput, String> {
+        self.validate()
+            .map_err(|e| format!("{}: {}", e.field, e.reason))?;
+        let mut out = ModifierOutput::default();
+        match self {
+            ModifierKind::Subdivide { levels } => {
+                ops::subdivide_catmull_clark(mesh, *levels);
+                strip_normals(mesh);
+                out.renumbered = true;
+            }
+            ModifierKind::Mirror {
+                axis,
+                merge_distance,
+            } => {
+                ops::mirror(mesh, &ops::MirrorOptions::new(axis.ops(), *merge_distance));
+                strip_normals(mesh);
+            }
+            ModifierKind::Bevel {
+                width,
+                segments,
+                profile,
+                angle_deg,
+                width_mode,
+                clamp,
+                harden_normals,
+            } => {
+                let edges = match angle_deg {
+                    Some(a) => ops::edges_by_angle(mesh, *a),
+                    None => mesh.edges().collect(),
+                };
+                if edges.is_empty() {
+                    out.warnings.push(match angle_deg {
+                        Some(a) => {
+                            format!("no edges are sharper than {a} degrees; nothing to bevel")
+                        }
+                        None => "the mesh has no edges; nothing to bevel".into(),
+                    });
+                    return Ok(out);
+                }
+                if *width == 0.0 {
+                    out.warnings.push("width is 0; nothing to bevel".into());
+                    return Ok(out);
+                }
+                let o = BevelOptions {
+                    width_mode: *width_mode,
+                    clamp_overlap: *clamp,
+                    harden_normals: *harden_normals,
+                };
+                let r = ops::bevel_edges(mesh, &edges, *width, *segments, *profile, &o)
+                    .map_err(|e| e.to_string())?;
+                if !harden_normals {
+                    strip_normals(mesh);
+                }
+                out.renumbered = r.remap.is_some();
+                if r.skipped_edges > 0 {
+                    out.warnings.push(format!(
+                        "{} boundary edges cannot be bevelled",
+                        r.skipped_edges
+                    ));
+                }
+                if r.clamp_factor < 1.0 {
+                    out.warnings.push(format!(
+                        "width clamped to {:.0}% to avoid overlap",
+                        r.clamp_factor * 100.0
+                    ));
+                }
+            }
+            ModifierKind::Merge { distance } => {
+                let r = ops::merge_by_distance(mesh, *distance);
+                out.renumbered = r.merged_vertices > 0;
+            }
+            ModifierKind::Transform {
+                translate,
+                rotate_deg,
+                scale,
+            } => {
+                let r = euler_xyz_deg(*rotate_deg);
+                for p in mesh.positions_mut() {
+                    let s = [p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]];
+                    *p = add(mat3_apply(&r, s), *translate);
+                }
+                // Normals: inverse-transpose of R*S is R*S^-1.
+                let inv = [1.0 / scale[0], 1.0 / scale[1], 1.0 / scale[2]];
+                let mirrored = scale[0] * scale[1] * scale[2] < 0.0;
+                for d in [AttrDomain::Vertex, AttrDomain::Corner] {
+                    if let Some(AttrData::Vec3(ns)) = mesh.attr_mut(d, NORMAL) {
+                        for n in ns.iter_mut() {
+                            let v = mat3_apply(&r, [n[0] * inv[0], n[1] * inv[1], n[2] * inv[2]]);
+                            *n = crate::math::normalize(v);
+                        }
+                    }
+                }
+                if mirrored {
+                    // A negative determinant turns faces inside out.
+                    flip_all(mesh)?;
+                }
+                if !inv.iter().all(|c| c.is_finite()) {
+                    strip_normals(mesh);
+                }
+            }
+            ModifierKind::Array { .. } => {
+                let o = self.array_options().map_err(|e| e.reason)?;
+                let r = array(mesh, &o).map_err(|e| e.to_string())?;
+                out.renumbered = r.remap.is_some() || r.merged > 0;
+                if o.count == 1 {
+                    out.warnings.push("count is 1; nothing to copy".into());
+                }
+            }
+            ModifierKind::Solidify {
+                thickness,
+                offset,
+                even_thickness,
+                fill_rim,
+            } => {
+                let o = SolidifyOptions {
+                    thickness: *thickness,
+                    offset: *offset,
+                    even_thickness: *even_thickness,
+                    fill_rim: *fill_rim,
+                };
+                if *thickness == 0.0 {
+                    out.warnings.push("thickness is 0; nothing to do".into());
+                }
+                let r = solidify(mesh, &o).map_err(|e| e.to_string())?;
+                strip_normals(mesh);
+                out.renumbered = r.remap.is_some();
+            }
+            ModifierKind::Custom(c) => return c.apply(mesh),
+        }
+        Ok(out)
+    }
+}
+
+/// One entry of a stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierEntry {
+    /// The operation.
+    pub kind: ModifierKind,
+    /// Disabled entries pass their input through.
+    pub enabled: bool,
+}
+
+impl ModifierEntry {
+    /// An enabled entry.
+    pub fn new(kind: ModifierKind) -> Self {
+        ModifierEntry {
+            kind,
+            enabled: true,
+        }
+    }
+}
+
+#[cfg(feature = "command")]
+impl serde::Serialize for ModifierEntry {
+    /// The kind's object with an extra `"enabled"` key.
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error;
+        let mut v = serde_json::to_value(&self.kind).map_err(S::Error::custom)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("enabled".into(), serde_json::Value::Bool(self.enabled));
+        }
+        v.serialize(s)
+    }
+}
+
+#[cfg(feature = "command")]
+impl<'de> serde::Deserialize<'de> for ModifierEntry {
+    /// A kind object, optionally with `"enabled"` (default true).
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut v = serde_json::Value::deserialize(d)?;
+        let enabled = match v.as_object_mut().and_then(|o| o.remove("enabled")) {
+            None => true,
+            Some(serde_json::Value::Bool(b)) => b,
+            Some(_) => return Err(D::Error::custom("enabled must be true or false")),
+        };
+        let kind = ModifierKind::deserialize(v).map_err(D::Error::custom)?;
+        Ok(ModifierEntry { kind, enabled })
+    }
+}
+
+/// Per-stage report of an evaluation.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "command", derive(serde::Serialize))]
+pub struct StageInfo {
+    /// Modifier type name.
+    #[cfg_attr(feature = "command", serde(rename = "type"))]
+    pub type_name: String,
+    /// Whether the stage ran (false = disabled, passed through).
+    pub enabled: bool,
+    /// Faces after this stage.
+    pub faces: usize,
+    /// Vertices after this stage.
+    pub vertices: usize,
+    /// True if the result came from the cache.
+    #[cfg_attr(feature = "command", serde(skip))]
+    pub cached: bool,
+    /// The modifier's error (the stage passed its input through).
+    #[cfg_attr(feature = "command", serde(skip_serializing_if = "Option::is_none"))]
+    pub error: Option<String>,
+    /// Non-fatal notes.
+    #[cfg_attr(feature = "command", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub warnings: Vec<String>,
+}
+
+/// Result of [`ModifierStack::evaluate`].
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// The evaluated mesh (shared with the cache).
+    pub mesh: Arc<Mesh>,
+    /// One report per entry, in stack order.
+    pub stages: Vec<StageInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct Cached {
+    key: u64,
+    mesh: Arc<Mesh>,
+    out: Result<ModifierOutput, String>,
+}
+
+/// An ordered list of modifiers with a per-stage cache.
+#[derive(Default)]
+pub struct ModifierStack {
+    entries: Vec<ModifierEntry>,
+    cache: Mutex<Vec<Cached>>,
+}
+
+impl Clone for ModifierStack {
+    fn clone(&self) -> Self {
+        ModifierStack {
+            entries: self.entries.clone(),
+            cache: Mutex::new(self.cache.lock().map(|c| c.clone()).unwrap_or_default()),
+        }
+    }
+}
+
+impl PartialEq for ModifierStack {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl std::fmt::Debug for ModifierStack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModifierStack")
+            .field("entries", &self.entries)
+            .finish()
+    }
+}
+
+/// Content hash of a mesh: topology, positions, layers and skin weights.
+pub fn mesh_content_hash(m: &Mesh) -> u64 {
+    let mut h = FxHasher::default();
+    h.write_usize(m.v_he.len());
+    for &x in &m.v_he {
+        h.write_u32(x);
+    }
+    for p in &m.pos {
+        for c in p {
+            h.write_u32(c.to_bits());
+        }
+    }
+    h.write_usize(m.he.len());
+    for e in &m.he {
+        h.write_u32(e.from);
+        h.write_u32(e.next);
+        h.write_u32(e.face);
+    }
+    for &x in &m.f_he {
+        h.write_u32(x);
+    }
+    for layers in [&m.vattrs, &m.cattrs, &m.fattrs] {
+        for (name, d) in &layers.layers {
+            h.write(name.as_bytes());
+            h.write_u8(0xff);
+            match d {
+                AttrData::F32(v) => v.iter().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::I32(v) => v.iter().for_each(|x| h.write_i32(*x)),
+                AttrData::Vec2(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::Vec3(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::Vec4(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+            }
+        }
+        h.write_u8(0xfe);
+    }
+    if let Some(w) = m.skin_weights() {
+        for v in 0..w.len() {
+            for i in w.get(v) {
+                h.write_u16(i.bone);
+                h.write_u32(i.weight.to_bits());
+            }
+            h.write_u8(0xfd);
+        }
+    }
+    h.finish()
+}
+
+fn chain(prev: u64, key: u64) -> u64 {
+    let mut h = FxHasher::default();
+    h.write_u64(prev);
+    h.write_u64(key);
+    h.finish()
+}
+
+impl ModifierStack {
+    /// An empty stack.
+    pub fn new() -> Self {
+        ModifierStack::default()
+    }
+
+    /// A stack with these entries.
+    pub fn from_entries(entries: Vec<ModifierEntry>) -> Self {
+        ModifierStack {
+            entries,
+            cache: Mutex::default(),
+        }
+    }
+
+    /// The entries in order.
+    pub fn entries(&self) -> &[ModifierEntry] {
+        &self.entries
+    }
+
+    /// Mutable access to the entries (the cache keys on content, so edits
+    /// here are picked up by the next [`evaluate`](Self::evaluate)).
+    pub fn entries_mut(&mut self) -> &mut Vec<ModifierEntry> {
+        &mut self.entries
+    }
+
+    /// Number of entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True if there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// True if any entry is enabled.
+    pub fn has_enabled(&self) -> bool {
+        self.entries.iter().any(|e| e.enabled)
+    }
+
+    /// Appends an enabled modifier.
+    pub fn push(&mut self, kind: ModifierKind) {
+        self.entries.push(ModifierEntry::new(kind));
+    }
+
+    /// Moves entry `from` to position `to` (both `< len`).
+    pub fn move_entry(&mut self, from: usize, to: usize) {
+        let e = self.entries.remove(from);
+        self.entries.insert(to, e);
+    }
+
+    /// Drops every cached stage.
+    pub fn clear_cache(&self) {
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+    }
+
+    /// Evaluates the stack on `base`. Stages whose chained key matches a
+    /// cached stage are reused; the cache then holds exactly the stages of
+    /// this evaluation.
+    pub fn evaluate(&self, base: &Mesh) -> Evaluation {
+        self.evaluate_until(base, self.entries.len())
+    }
+
+    /// Evaluates the first `n` entries only.
+    pub fn evaluate_until(&self, base: &Mesh, n: usize) -> Evaluation {
+        let n = n.min(self.entries.len());
+        let mut cache = match self.cache.lock() {
+            Ok(c) => c,
+            Err(p) => p.into_inner(),
+        };
+        let mut key = mesh_content_hash(base);
+        let mut cur: Option<Arc<Mesh>> = None;
+        let mut stages = Vec::with_capacity(n);
+        let mut keep: Vec<Cached> = Vec::new();
+        for e in &self.entries[..n] {
+            let type_name = e.kind.type_name().to_string();
+            if !e.enabled {
+                let m = cur.as_deref().unwrap_or(base);
+                stages.push(StageInfo {
+                    type_name,
+                    enabled: false,
+                    faces: m.num_faces(),
+                    vertices: m.num_vertices(),
+                    cached: false,
+                    error: None,
+                    warnings: Vec::new(),
+                });
+                continue;
+            }
+            key = chain(key, e.kind.cache_key());
+            let hit = cache.iter().find(|c| c.key == key).cloned();
+            let (c, cached) = match hit {
+                Some(c) => (c, true),
+                None => {
+                    let input = cur.as_deref().unwrap_or(base);
+                    let mut m = input.clone();
+                    let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
+                    let (mesh, out) = match e.kind.apply(&mut m) {
+                        Ok(o) => match m.validate() {
+                            Ok(()) => (Arc::new(m), Ok(o)),
+                            Err(errs) => (
+                                pass(),
+                                Err(format!(
+                                    "left an invalid mesh: {:?}",
+                                    &errs[..errs.len().min(4)]
+                                )),
+                            ),
+                        },
+                        Err(s) => (pass(), Err(s)),
+                    };
+                    (Cached { key, mesh, out }, false)
+                }
+            };
+            let (error, warnings) = match &c.out {
+                Ok(o) => (None, o.warnings.clone()),
+                Err(s) => (Some(s.clone()), Vec::new()),
+            };
+            stages.push(StageInfo {
+                type_name,
+                enabled: true,
+                faces: c.mesh.num_faces(),
+                vertices: c.mesh.num_vertices(),
+                cached,
+                error,
+                warnings,
+            });
+            cur = Some(c.mesh.clone());
+            keep.push(c);
+        }
+        // Keep this evaluation's stages, plus older ones up to a small cap
+        // (so toggling back and forth stays cheap).
+        for old in cache.drain(..) {
+            if keep.len() >= 2 * n.max(4) {
+                break;
+            }
+            if !keep.iter().any(|k| k.key == old.key) {
+                keep.push(old);
+            }
+        }
+        *cache = keep;
+        let mesh = cur.unwrap_or_else(|| Arc::new(base.clone()));
+        Evaluation { mesh, stages }
+    }
+
+    /// Applies entry `index` alone to `base` (like applying a modifier in
+    /// Blender: the modifiers before it are not baked in) and removes it
+    /// from the stack.
+    pub fn apply_entry(&mut self, base: &mut Mesh, index: usize) -> Result<ModifierOutput, String> {
+        let e = self.entries.get(index).ok_or("no such modifier")?;
+        let mut m = base.clone();
+        let out = e.kind.apply(&mut m)?;
+        m.validate()
+            .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
+        *base = m;
+        self.entries.remove(index);
+        Ok(out)
+    }
+
+    /// Bakes the whole stack into `base` and empties it. Returns the stage
+    /// reports.
+    pub fn apply_all(&mut self, base: &mut Mesh) -> Vec<StageInfo> {
+        let ev = self.evaluate(base);
+        *base = (*ev.mesh).clone();
+        self.entries.clear();
+        self.clear_cache();
+        ev.stages
+    }
+}
+
+#[cfg(test)]
+mod tests;

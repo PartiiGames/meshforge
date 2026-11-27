@@ -85,11 +85,11 @@
 
     {
       "name": "bevel",
-      "status": "planned",
-      "phase": "M2",
-      "input": { "generator": "cube", "params": { "n": 32, "size": 2.0 } },
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
       "op": "bevel",
-      "op_params": { "target": "edges", "edge_set": "all", "offset": 0.02, "segments": 3 }
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 3, "profile": 0.5, "clamp": true },
+      "expect": { "verts": 26934, "edges": 53868, "faces": 26936 }
     },
     {
       "name": "boolean_union",
