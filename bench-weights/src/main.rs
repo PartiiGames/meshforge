@@ -88,6 +88,27 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
+fn live_mb() -> f64 {
+    CUR.load(Relaxed) as f64 / (1 << 20) as f64
+}
+
+/// wasm linear memory size in MB (it only grows: the high-water mark so
+/// far); `None` on native.
+fn linmem_mb() -> Option<f64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(core::arch::wasm32::memory_size(0) as f64 * 65536.0 / (1 << 20) as f64)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+fn fmt_lin() -> String {
+    linmem_mb().map_or("-".into(), |m| format!("{m:.1}"))
+}
+
 struct Bone {
     a: Point3,
     b: Point3,
@@ -534,13 +555,14 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
 }
 
 /// W2: auto_weights end to end; best time of `repeat`, peak heap of the call.
-fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
+fn run_auto(name: &str, a: &AutoInput, repeat: usize, dump_weights: bool) {
     let mesh = TriMeshRef::new(&a.pos, &a.idx);
     let opts = AutoWeightsOptions::default();
     let mut best = f64::INFINITY;
     let mut peak = 0f64;
     let mut out = None;
     for _ in 0..repeat.max(1) {
+        drop(out.take());
         let base = mark();
         let t = Instant::now();
         let o = auto_weights_with(&mesh, &a.skel, &opts).expect("auto_weights");
@@ -549,11 +571,28 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         out = Some(o);
     }
     let o = out.unwrap();
+    if dump_weights {
+        // Raw f32 weights (4 joints u16 + 4 weights f32 per vertex) on
+        // stdout's side channel: the file given by BENCH_WEIGHTS_OUT.
+        if let Ok(path) = std::env::var("BENCH_WEIGHTS_OUT") {
+            let mut b = Vec::with_capacity(o.weights.len() * 24);
+            for (j, w) in &o.weights {
+                for x in j {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+                for x in w {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            let f = format!("{path}.{}.w4", name.replace('/', "_"));
+            std::fs::write(&f, b).expect("write weights");
+        }
+    }
     let r = &o.report;
     let stage = |n: &str| r.timings_ms.iter().find(|x| x.0 == n).map_or(0.0, |x| x.1);
     let tier_ok = |t: f64, mb: f64| if best <= t && peak <= mb { "ok" } else { "--" };
     println!(
-        "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8.1} {:>7.1} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} | {:>5} {:>4} {:>4}",
+        "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8.1} {:>7.1} {:>6} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} | {:>5} {:>4} {:>4}",
         name,
         a.idx.len() / 3,
         a.pos.len(),
@@ -561,6 +600,7 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         r.shells.len(),
         best,
         peak,
+        fmt_lin(),
         stage("attach"),
         stage("factor"),
         stage("solve"),
@@ -571,6 +611,79 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         tier_ok(150.0, 30.0),
         tier_ok(1000.0, 80.0),
     );
+}
+
+
+
+/// Raw in-memory input (positions, indices, skeleton), little-endian, so
+/// wasm can run auto_weights without the GLB import in the same instance
+/// (hlab passes in-memory meshes). Written by `--auto --dump-raw`.
+fn raw_write(a: &AutoInput) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"MWR1");
+    for n in [a.pos.len(), a.idx.len(), a.skel.len()] {
+        b.extend_from_slice(&(n as u32).to_le_bytes());
+    }
+    for p in &a.pos {
+        for x in p {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    for i in &a.idx {
+        b.extend_from_slice(&i.to_le_bytes());
+    }
+    for bone in &a.skel.bones {
+        b.extend_from_slice(&(bone.name.len() as u32).to_le_bytes());
+        b.extend_from_slice(bone.name.as_bytes());
+        b.extend_from_slice(&bone.parent.map_or(-1i32, |p| p as i32).to_le_bytes());
+        for x in bone.bind {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    b
+}
+
+fn raw_read(b: &[u8]) -> Option<AutoInput> {
+    let mut o = 4usize;
+    if b.get(..4)? != b"MWR1" {
+        return None;
+    }
+    let u32_at = |o: &mut usize| -> Option<u32> {
+        let v = u32::from_le_bytes(b.get(*o..*o + 4)?.try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let (np, ni, nb) = (u32_at(&mut o)?, u32_at(&mut o)?, u32_at(&mut o)?);
+    let f = |o: &mut usize| -> Option<f32> {
+        let v = f32::from_le_bytes(b.get(*o..*o + 4)?.try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let mut a = AutoInput {
+        pos: Vec::with_capacity(np as usize),
+        idx: Vec::with_capacity(ni as usize),
+        skel: modelii::Skeleton::new(),
+    };
+    for _ in 0..np {
+        a.pos.push([f(&mut o)?, f(&mut o)?, f(&mut o)?]);
+    }
+    for _ in 0..ni {
+        a.idx.push(u32_at(&mut o)?);
+    }
+    for _ in 0..nb {
+        let l = u32_at(&mut o)? as usize;
+        let name = std::str::from_utf8(b.get(o..o + l)?).ok()?.to_string();
+        o += l;
+        let parent = u32_at(&mut o)? as i32;
+        let mut m = [0f32; 16];
+        for x in &mut m {
+            *x = f(&mut o)?;
+        }
+        a.skel
+            .add_bone(&name, (parent >= 0).then_some(parent as u16), m)
+            .ok()?;
+    }
+    Some(a)
 }
 
 fn default_paths() -> Vec<PathBuf> {
@@ -612,6 +725,8 @@ fn main() {
     let mut verbose = false;
     let mut transfer = false;
     let mut auto = false;
+    let mut dump_raw = false;
+    let mut dump_weights = false;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -622,6 +737,8 @@ fn main() {
             "-v" => verbose = true,
             "--transfer" => transfer = true,
             "--auto" => auto = true,
+            "--dump-raw" => dump_raw = true,
+            "--dump-weights" => dump_weights = true,
             _ => paths.push(PathBuf::from(a)),
         }
     }
@@ -631,12 +748,13 @@ fn main() {
             paths.extend(default_paths());
         }
         println!(
-            "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8} {:>7} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>4} {:>4}",
-            "mesh (auto_weights)", "tris", "verts", "jnt", "shell", "total ms", "peak MB",
+            "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8} {:>7} {:>6} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>4} {:>4}",
+            "mesh (auto_weights)", "tris", "verts", "jnt", "shell", "total ms", "peak MB", "lin MB",
             "attach", "factor", "solve", "pass", "shells", "other", "phone", "game", "hero"
         );
         for p in &paths {
             let s = p.to_string_lossy();
+            let ibase = mark();
             let (name, input) = if let Some(tier) = s.strip_prefix("cc0:") {
                 (format!("cc0-makehuman/{tier}+gar"), auto_from_cc0(tier))
             } else {
@@ -650,10 +768,29 @@ fn main() {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_default()
                 );
-                (name, std::fs::read(p).ok().and_then(|b| auto_from_glb(&b)))
+                let input = if s.ends_with(".raw") {
+                    std::fs::read(p).ok().and_then(|b| raw_read(&b))
+                } else {
+                    std::fs::read(p).ok().and_then(|b| auto_from_glb(&b))
+                };
+                (name, input)
             };
+            eprintln!(
+                "  [{name}] input: heap peak {:.1} MB, live {:.1} MB, linear memory {} MB",
+                peak_since(ibase),
+                live_mb() - ibase as f64 / (1 << 20) as f64,
+                fmt_lin()
+            );
+            if dump_raw {
+                if let Some(a) = &input {
+                    let out = p.with_extension("raw");
+                    std::fs::write(&out, raw_write(a)).expect("write raw");
+                    eprintln!("  wrote {}", out.display());
+                    continue;
+                }
+            }
             match input {
-                Some(a) => run_auto(&name, &a, repeat),
+                Some(a) => run_auto(&name, &a, repeat, dump_weights),
                 None => eprintln!("{name}: cannot load (missing file or no skinned mesh)"),
             }
         }
