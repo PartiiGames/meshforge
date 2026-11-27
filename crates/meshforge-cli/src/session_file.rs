@@ -1,0 +1,102 @@
+//! The `.mfs` session file: state that persists between `meshforge apply`
+//! calls, so an agent can make many small edits.
+//!
+//! Format (JSON): `{"format":"meshforge-session","version":1,"meshforge":"0.1.0",
+//! "max_faces":N|null,"log":[command, ...]}`. The log holds every state-changing
+//! command applied so far (file imports are embedded as `import_gltf` /
+//! `import_obj` commands with their data), and loading replays it through
+//! `Session::apply_json`. The kernel is deterministic, so replay rebuilds the
+//! exact state: polygons (quads stay quads), names, face/vertex ids, selections
+//! and the undo/redo history. `query` and `export_glb` are not logged (they
+//! change nothing, and replaying an export would rewrite files).
+
+use crate::error::{read_file, CliError, CliResult};
+use meshforge::command::Session;
+use serde_json::{json, Value};
+
+pub const FORMAT: &str = "meshforge-session";
+pub const VERSION: u64 = 1;
+
+/// Ops that never change session state (skipped in the log).
+const READ_ONLY: &[&str] = &["query", "export_glb"];
+
+pub struct SessionFile {
+    pub path: String,
+    pub log: Vec<Value>,
+    pub max_faces: Option<u64>,
+}
+
+pub fn is_logged(cmd: &Value) -> bool {
+    !cmd.get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| READ_ONLY.contains(&op))
+}
+
+impl SessionFile {
+    /// Opens `path` (a missing file is a new, empty session) and replays it.
+    pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
+        let mut sf = SessionFile {
+            path: path.to_string(),
+            log: Vec::new(),
+            max_faces: None,
+        };
+        let mut session = Session::new();
+        if !std::path::Path::new(path).exists() {
+            return Ok((sf, session));
+        }
+        let bytes = read_file(path)?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            CliError::io(format!("'{path}' is not a meshforge session file: {e}"))
+                .hint("session files are written by 'meshforge apply --session FILE.mfs'; delete it to start over")
+        })?;
+        if v["format"] != json!(FORMAT) {
+            return Err(CliError::io(format!("'{path}' is not a meshforge session file"))
+                .hint("pass a .mfs file written by 'meshforge apply --session', or a new path to start one"));
+        }
+        if v["version"].as_u64() != Some(VERSION) {
+            return Err(CliError::io(format!(
+                "'{path}' is session format version {}, this meshforge reads {VERSION}",
+                v["version"]
+            ))
+            .hint("rebuild the session from its source commands with this meshforge version"));
+        }
+        sf.max_faces = v["max_faces"].as_u64();
+        sf.log = v["log"].as_array().cloned().unwrap_or_default();
+        for (i, cmd) in sf.log.iter().enumerate() {
+            let reply: Value =
+                serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
+            if reply["ok"] != json!(true) {
+                let msg = reply["error"]["message"]
+                    .as_str()
+                    .unwrap_or("unknown error");
+                return Err(CliError::command("session_replay", format!(
+                    "'{path}': replaying logged command {i} ({}) failed: {msg}",
+                    cmd["op"].as_str().unwrap_or("?")
+                ))
+                .hint(format!("the file was written by meshforge {} and this is {}; rebuild the session from your commands", v["meshforge"].as_str().unwrap_or("?"), env!("CARGO_PKG_VERSION"))));
+            }
+        }
+        Ok((sf, session))
+    }
+
+    pub fn push(&mut self, cmd: &Value) {
+        if is_logged(cmd) {
+            self.log.push(cmd.clone());
+        }
+    }
+
+    /// Writes the file atomically (temp file + rename).
+    pub fn save(&self) -> CliResult<()> {
+        let v = json!({
+            "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
+            "max_faces": self.max_faces, "log": self.log,
+        });
+        let tmp = format!("{}.tmp{}", self.path, std::process::id());
+        crate::error::write_file(&tmp, v.to_string().as_bytes())?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            CliError::io(format!("cannot write session '{}': {e}", self.path))
+                .hint("check that the directory is writable")
+        })
+    }
+}
