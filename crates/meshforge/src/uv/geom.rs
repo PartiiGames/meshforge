@@ -62,6 +62,11 @@ pub(crate) fn orient2(a: V2, b: V2, c: V2) -> f64 {
     cross2(sub2(b, a), sub2(c, a))
 }
 
+/// `!(a > b)`, true when either is NaN.
+pub(crate) fn not_gt(a: f64, b: f64) -> bool {
+    a.partial_cmp(&b) != Some(std::cmp::Ordering::Greater)
+}
+
 /// The triangle `p0 p1 p2` laid out isometrically in its own plane:
 /// `p0` at the origin, `p1` on +x, `p2` in the upper half plane.
 /// Returns `None` for (near) degenerate triangles.
@@ -72,7 +77,7 @@ pub(crate) fn local_frame(p: [V3; 3]) -> Option<[V2; 3]> {
     let n = cross3(e1, e2);
     let ln = len3(n);
     let scale = dot3(e1, e1).max(dot3(e2, e2));
-    if !(l1 > 0.0) || !(ln > 1e-12 * scale) {
+    if not_gt(l1, 0.0) || not_gt(ln, 1e-12 * scale) {
         return None;
     }
     let x = scale3(e1, 1.0 / l1);

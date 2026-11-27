@@ -116,7 +116,7 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
         size.push([hi[0] - lo[0], hi[1] - lo[1]]);
         area_tot += if a_uv > 0.0 { c.area3d } else { 0.0 };
     }
-    if !(area_tot > 0.0) {
+    if super::geom::not_gt(area_tot, 0.0) {
         area_tot = size
             .iter()
             .map(|s| (s[0] * s[1]).max(1e-12))

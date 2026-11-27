@@ -87,7 +87,7 @@ pub fn measure(mesh: &Mesh, layer: &str) -> Option<UvMetrics> {
         let a3 = 0.5 * len3(n);
         let scale =
             dot3(sub3(q[1], q[0]), sub3(q[1], q[0])).max(dot3(sub3(q[2], q[0]), sub3(q[2], q[0])));
-        if !(a3 > 1e-12 * scale) || !a3.is_finite() {
+        if super::geom::not_gt(a3, 1e-12 * scale) || !a3.is_finite() {
             continue;
         }
         for p in &s {

@@ -112,7 +112,7 @@ pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2])
         .iter()
         .zip(frames)
         .filter(|(t, f)| match f {
-            Some(f) => !(area(t) > ratio * 0.5 * orient2(f[0], f[1], f[2])),
+            Some(f) => not_gt(area(t), ratio * 0.5 * orient2(f[0], f[1], f[2])),
             None => false,
         })
         .count()
