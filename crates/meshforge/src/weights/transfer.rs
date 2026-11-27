@@ -26,8 +26,10 @@
 //!    the same for every joint: one factorisation, batched right-hand sides.
 //! 5. **Shells with no match at all** (a floating accessory): plain closest
 //!    point without thresholds, then smoothing over the shell. Reported.
-//! 6. **Boundary smoothing** of the non-exact vertices within two rings of
-//!    the matched/inpainted boundary, as [ARMH23] recommends.
+//! 6. **Boundary smoothing** of the inpainted vertices within two rings of
+//!    the matched/inpainted boundary, as [ARMH23] recommends, with the
+//!    matched vertices held fixed (smoothing them too made sleeves poke
+//!    through the shoulder in the W5 evaluation).
 //! 7. **Part rules** ([`PartRule`]): rigid shells, rigid to a joint, capped
 //!    joint shares (mantles), blending into a joint (helmets).
 //! 8. Top-4 (or 8), min-weight cut, normalise ([`super::post`]), scatter back
@@ -725,8 +727,14 @@ pub fn transfer_weights_prepared(
                 }
                 front = next;
             }
+            // Only the inpainted side of the band moves: a matched vertex
+            // already carries the weights of the body under it, and
+            // smoothing it towards an inpainted neighbour makes it follow
+            // other joints than that body (W5: sleeves poking 17–23 mm into
+            // the shoulder with arms overhead). Matched vertices act as the
+            // fixed boundary of the smoothing.
             let mask: Vec<bool> = (0..n)
-                .map(|v| ring[v] != u8::MAX && status[v] != Status::Exact)
+                .map(|v| ring[v] != u8::MAX && unknown[v])
                 .collect();
             if mask.iter().any(|&m| m) {
                 smooth(

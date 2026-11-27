@@ -115,7 +115,7 @@ Geodesic voxel binding [DL13, DL14] is **excluded**: Partii's legal call (2026-1
 2. **Match.** For each target vertex, find the closest source point and its barycentric weights. Accept the match if `dist < d_max` (default 0.05 × source bbox diagonal) and `angle(n_dst, n_src) < θ` (default 35°). With `allow_flipped_normals` (default on, for double-sided or inverted garment shells) also accept `angle(−n_dst, n_src) < θ`. The matched weight is the barycentric blend of the source vertex weights. Vertices with `dist < d_exact` (default 0.5 × median garment-to-body offset, capped at 5 mm) are marked *exact*: they are never smoothed.
 3. **Inpaint.** The unmatched vertices U solve `min Σ_j w_jᵀ Q w_j` with matched vertices as Dirichlet constraints. Q is built from the robust Laplacian of the **target** [SC20]: biharmonic `K M⁻¹ K` by default, or Laplacian `K` as an option that is cheaper and more diffuse. The system matrix `Q_UU` is the same for every bone: factor once and batch the right-hand sides as in 4.1.
 4. **Shells with no matched vertex** (a pocket flap, a floating button): use plain closest point for the whole shell, no thresholds, then smooth. Report it.
-5. **Smooth** non-exact vertices that lie within 2 rings of the matched/unmatched boundary (explicit, 10 iterations), as [ARMH23] recommends.
+5. **Smooth** the inpainted vertices that lie within 2 rings of the matched/unmatched boundary (explicit, 10 iterations), as [ARMH23] recommends, with matched vertices held fixed. (W5: smoothing matched vertices as well pulled torso weights onto loose sleeves, which then poked 17–23 mm into the shoulder with arms overhead; see §11.)
 6. **Rigid shells** (option, by selector): every vertex gets the area-weighted mean of that shell's transferred weights, then top-K.
 7. Shared post-processing (§3.5).
 
@@ -179,7 +179,7 @@ Against Blender: the 5–20× target is measured, not assumed (§6.4). Our hero 
 - **Balloon:** 95th percentile of garment-to-body distance, posed divided by bind.
 - **Timing:** wall time per call, native 1 thread, native `rayon`, wasm (node, single thread).
 
-**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
+**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
 
 For each character × tier, compare these columns:
 - **A, current:** hlab's weights as given.
