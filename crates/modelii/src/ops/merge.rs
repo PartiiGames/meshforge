@@ -1,0 +1,448 @@
+//! Merge by distance: weld vertices closer than a threshold.
+//!
+//! 1. Vertices are binned into a uniform grid of cells (side `2 * distance`,
+//!    grown if the bounding box would need more than 2^20 cells per axis).
+//!    Cells get a linear key; a radix sort groups each cell's vertices.
+//! 2. Candidate pairs are found within a cell and between each cell and its 13
+//!    "forward" neighbours (two-pointer walks over the sorted cell keys, no
+//!    hash map), and every pair within `distance` is joined in a union-find.
+//!    Merging is therefore transitive: a chain of close vertices becomes one.
+//! 3. Each cluster collapses onto its lowest-slot vertex (position, vertex
+//!    layers and skin weights come from that vertex). Faces are re-emitted
+//!    over the cluster representatives and rebuilt with the standard builder
+//!    policy, which drops faces that collapsed below 3 corners, collapses
+//!    repeated consecutive corners and repairs anything non-manifold the weld
+//!    created.
+//!
+//! Corner layers follow their corners and face layers their faces, so UV seams
+//! survive the weld as differing corner values. If nothing merges, the mesh is
+//! left untouched (handles stay valid); otherwise vertices, edges and faces
+//! are renumbered and [`MergeResult::vertex_map`] translates vertex handles.
+
+use super::util::collect;
+use crate::attr::AttrLayers;
+use crate::handles::{FaceId, VertId};
+use crate::math::{Point3, Scalar};
+use crate::mesh::{Mesh, DEAD, NONE};
+
+/// What [`merge_by_distance`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeResult {
+    /// For each old vertex slot, the vertex it became (`None` if it was
+    /// deleted before the call). Several old vertices may share one.
+    pub vertex_map: Vec<Option<VertId>>,
+    /// For each old face slot, the face it became (`None` if it was deleted
+    /// before the call or collapsed).
+    pub face_map: Vec<Option<FaceId>>,
+    /// Number of vertices removed by welding.
+    pub merged_vertices: usize,
+    /// Number of faces dropped because they collapsed.
+    pub removed_faces: usize,
+}
+
+/// Welds vertices within `distance` of each other (see module docs).
+pub fn merge_by_distance(mesh: &mut Mesh, distance: Scalar) -> MergeResult {
+    merge_vertices_by_distance(mesh, distance, None)
+}
+
+/// Like [`merge_by_distance`], but only the given vertices (when `Some`) may
+/// weld, and only with each other. Dead or repeated handles are ignored.
+pub fn merge_vertices_by_distance(
+    mesh: &mut Mesh,
+    distance: Scalar,
+    only: Option<&[VertId]>,
+) -> MergeResult {
+    let nv = mesh.v_he.len();
+    let live: Vec<u32> = match only {
+        None => (0..nv as u32)
+            .filter(|&v| mesh.v_he[v as usize] != DEAD)
+            .collect(),
+        Some(vs) => {
+            let mut l: Vec<u32> = vs
+                .iter()
+                .map(|v| v.raw())
+                .filter(|&v| (v as usize) < nv && mesh.v_he[v as usize] != DEAD)
+                .collect();
+            l.sort_unstable();
+            l.dedup();
+            l
+        }
+    };
+    let rep = clusters(&mesh.pos, &live, distance.max(0.0));
+
+    let identity = |mesh: &Mesh| MergeResult {
+        vertex_map: (0..nv as u32)
+            .map(|v| (mesh.v_he[v as usize] != DEAD).then_some(VertId(v)))
+            .collect(),
+        face_map: (0..mesh.f_he.len() as u32)
+            .map(|f| (mesh.f_he[f as usize] != DEAD).then_some(FaceId(f)))
+            .collect(),
+        merged_vertices: 0,
+        removed_faces: 0,
+    };
+    // rep is indexed like `live`; rep[i] is the live index of the cluster root.
+    let n_roots = rep.iter().enumerate().filter(|&(i, &r)| r as usize == i).count();
+    if n_roots == live.len() {
+        return identity(mesh);
+    }
+
+    // Cluster root slot per old vertex slot (vertices outside `live` are
+    // their own root).
+    let mut root_of: Vec<u32> = (0..nv as u32).collect();
+    for i in 0..live.len() {
+        root_of[live[i] as usize] = live[rep[i] as usize];
+    }
+    // New vertex numbering: roots in slot order.
+    let mut new_id = vec![NONE; nv];
+    let mut root_slot: Vec<u32> = Vec::with_capacity(nv);
+    for v in 0..nv {
+        if mesh.v_he[v] != DEAD && root_of[v] as usize == v {
+            new_id[v] = root_slot.len() as u32;
+            root_slot.push(v as u32);
+        }
+    }
+    let mut vertex_map_raw = vec![NONE; nv];
+    for v in 0..nv {
+        if mesh.v_he[v] != DEAD {
+            vertex_map_raw[v] = new_id[root_of[v] as usize];
+        }
+    }
+
+    // Faces over representatives.
+    let mut corners: Vec<u32> = Vec::with_capacity(mesh.he.len() / 2 + 8);
+    let mut corner_he: Vec<u32> = Vec::with_capacity(corners.capacity());
+    let mut offsets: Vec<u32> = Vec::with_capacity(mesh.f_he.len() + 1);
+    let mut face_src: Vec<u32> = Vec::with_capacity(mesh.f_he.len());
+    offsets.push(0);
+    for f in 0..mesh.f_he.len() {
+        let h0 = mesh.f_he[f];
+        if h0 == DEAD {
+            continue;
+        }
+        let mut h = h0;
+        loop {
+            corners.push(vertex_map_raw[mesh.he[h as usize].from as usize]);
+            corner_he.push(h);
+            h = mesh.he[h as usize].next;
+            if h == h0 {
+                break;
+            }
+        }
+        offsets.push(corners.len() as u32);
+        face_src.push(f as u32);
+    }
+    let positions: Vec<Point3> = root_slot.iter().map(|&v| mesh.pos[v as usize]).collect();
+    let (mut out, report) = Mesh::from_flat_polygons(&positions, &corners, &offsets)
+        .expect("indices and positions come from a valid mesh");
+
+    // Attributes through the build report.
+    let vsrc: Vec<u32> = report
+        .vertex_origin
+        .iter()
+        .map(|&i| root_slot[i as usize])
+        .collect();
+    let csrc: Vec<u32> = report
+        .corner_origin
+        .iter()
+        .map(|&c| if c == NONE { NONE } else { corner_he[c as usize] })
+        .collect();
+    let fsrc: Vec<u32> = report
+        .face_origin
+        .iter()
+        .map(|&i| face_src[i as usize])
+        .collect();
+    let gather = |l: &AttrLayers, src: &[u32]| AttrLayers {
+        layers: l
+            .layers
+            .iter()
+            .map(|(n, d)| (n.clone(), d.gather(src)))
+            .collect(),
+    };
+    out.vattrs = gather(&mesh.vattrs, &vsrc);
+    out.cattrs = gather(&mesh.cattrs, &csrc);
+    out.fattrs = gather(&mesh.fattrs, &fsrc);
+    out.weights = mesh.weights.as_ref().map(|w| w.gather(&vsrc));
+
+    // Old slot -> new vertex. Builder copies (fan splits) keep the first one.
+    let mut first_copy = vec![NONE; root_slot.len()];
+    for (nvx, &o) in report.vertex_origin.iter().enumerate() {
+        if first_copy[o as usize] == NONE {
+            first_copy[o as usize] = nvx as u32;
+        }
+    }
+    let vertex_map = vertex_map_raw
+        .iter()
+        .map(|&r| (r != NONE).then(|| VertId(first_copy[r as usize])))
+        .collect();
+    let mut face_map = vec![None; mesh.f_he.len()];
+    for (nf, &i) in report.face_origin.iter().enumerate() {
+        face_map[face_src[i as usize] as usize] = Some(FaceId(nf as u32));
+    }
+    let res = MergeResult {
+        vertex_map,
+        face_map,
+        merged_vertices: live.len() - n_roots,
+        removed_faces: report.dropped_faces.len(),
+    };
+    *mesh = out;
+    res
+}
+
+/// Union-find root per live vertex (as an index into `live`); roots are the
+/// lowest index of their cluster.
+fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
+    let n = live.len();
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    if n < 2 {
+        return parent;
+    }
+    let p = |i: usize| pos[live[i] as usize];
+    let mut lo = [Scalar::INFINITY; 3];
+    let mut hi = [Scalar::NEG_INFINITY; 3];
+    for i in 0..n {
+        let q = p(i);
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, Scalar::max);
+    let mut cell = (2.0 * d).max(ext / (1u32 << 20) as Scalar);
+    if cell.is_nan() || cell <= 0.0 || cell.is_infinite() {
+        cell = Scalar::MIN_POSITIVE.max(ext); // d == 0 and a single point / flat
+        if cell.is_nan() || cell <= 0.0 {
+            cell = 1.0;
+        }
+    }
+    let inv = 1.0 / cell;
+    let dim: [u64; 3] = std::array::from_fn(|k| (((hi[k] - lo[k]) * inv) as u64) + 3);
+    let key_of = |q: Point3| -> u64 {
+        let c: [u64; 3] = std::array::from_fn(|k| (((q[k] - lo[k]) * inv) as u64).min(dim[k] - 3) + 1);
+        (c[0] * dim[1] + c[1]) * dim[2] + c[2]
+    };
+    let mut keys: Vec<(u64, u32)> = collect(n, |i| (key_of(p(i)), i as u32));
+    radix_sort(&mut keys, dim[0] * dim[1] * dim[2]);
+
+    // Unique cells: start offsets into `keys`.
+    let mut cell_key: Vec<u64> = Vec::new();
+    let mut cell_start: Vec<u32> = Vec::new();
+    for (i, &(k, _)) in keys.iter().enumerate() {
+        if cell_key.last() != Some(&k) {
+            cell_key.push(k);
+            cell_start.push(i as u32);
+        }
+    }
+    cell_start.push(n as u32);
+    let nc = cell_key.len();
+
+    let d2 = d * d;
+    let close = |a: u32, b: u32| {
+        let (x, y) = (p(a as usize), p(b as usize));
+        let dx = x[0] - y[0];
+        let dy = x[1] - y[1];
+        let dz = x[2] - y[2];
+        dx * dx + dy * dy + dz * dz <= d2
+    };
+    fn find(parent: &mut [u32], mut x: u32) -> u32 {
+        while parent[x as usize] != x {
+            let g = parent[parent[x as usize] as usize];
+            parent[x as usize] = g;
+            x = g;
+        }
+        x
+    }
+    let union = |parent: &mut Vec<u32>, a: u32, b: u32| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            parent[hi as usize] = lo;
+        }
+    };
+
+    // Within each cell.
+    for c in 0..nc {
+        let (s, e) = (cell_start[c] as usize, cell_start[c + 1] as usize);
+        for i in s..e {
+            for j in i + 1..e {
+                let (a, b) = (keys[i].1, keys[j].1);
+                if close(a, b) {
+                    union(&mut parent, a, b);
+                }
+            }
+        }
+    }
+    // Forward neighbours: offsets (dx, dy, dz) > (0, 0, 0) lexicographically.
+    let (d1, d2s) = (dim[1] as i64, dim[2] as i64);
+    let mut offs: Vec<u64> = Vec::with_capacity(13);
+    for dx in -1i64..=1 {
+        for dy in -1i64..=1 {
+            for dz in -1i64..=1 {
+                if (dx, dy, dz) > (0, 0, 0) {
+                    offs.push(((dx * d1 + dy) * d2s + dz) as u64);
+                }
+            }
+        }
+    }
+    for &off in &offs {
+        let mut j = 0usize;
+        for c in 0..nc {
+            let target = cell_key[c] + off;
+            while j < nc && cell_key[j] < target {
+                j += 1;
+            }
+            if j == nc {
+                break;
+            }
+            if cell_key[j] != target {
+                continue;
+            }
+            let (s, e) = (cell_start[c] as usize, cell_start[c + 1] as usize);
+            let (s2, e2) = (cell_start[j] as usize, cell_start[j + 1] as usize);
+            for a in s..e {
+                for b in s2..e2 {
+                    let (x, y) = (keys[a].1, keys[b].1);
+                    if close(x, y) {
+                        union(&mut parent, x, y);
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..n as u32 {
+        let r = find(&mut parent, i);
+        parent[i as usize] = r;
+    }
+    parent
+}
+
+/// LSD radix sort of `(key, payload)` by key, keys `< bound`.
+fn radix_sort(v: &mut Vec<(u64, u32)>, bound: u64) {
+    let bits = 64 - bound.leading_zeros();
+    if v.len() < 256 {
+        v.sort_unstable_by_key(|x| x.0);
+        return;
+    }
+    const R: u32 = 11;
+    let mut tmp: Vec<(u64, u32)> = vec![(0, 0); v.len()];
+    let mut shift = 0;
+    let mut src_is_v = true;
+    while shift < bits {
+        let (src, dst) = if src_is_v {
+            (&v[..], &mut tmp[..])
+        } else {
+            (&tmp[..], &mut v[..])
+        };
+        let mut count = [0usize; 1 << R];
+        for x in src {
+            count[((x.0 >> shift) & ((1 << R) - 1)) as usize] += 1;
+        }
+        let mut sum = 0;
+        for c in count.iter_mut() {
+            let t = *c;
+            *c = sum;
+            sum += t;
+        }
+        for x in src {
+            let b = ((x.0 >> shift) & ((1 << R) - 1)) as usize;
+            dst[count[b]] = *x;
+            count[b] += 1;
+        }
+        src_is_v = !src_is_v;
+        shift += R;
+    }
+    if !src_is_v {
+        std::mem::swap(v, &mut tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attr::{AttrDomain, UV0};
+    use crate::FaceId;
+
+    fn split_grid(n: u32) -> Mesh {
+        let g = Mesh::grid(n, n, 2.0, 2.0);
+        let mut p = Vec::new();
+        let mut f = Vec::new();
+        for face in g.faces() {
+            let base = p.len() as u32;
+            for v in g.face_vertices(face) {
+                p.push(g.position(v));
+            }
+            f.push([base, base + 1, base + 2, base + 3]);
+        }
+        Mesh::from_polygons(&p, &f).unwrap()
+    }
+
+    #[test]
+    fn split_grid_welds_back() {
+        let n = 16;
+        let mut m = split_grid(n);
+        assert_eq!(m.num_vertices(), (4 * n * n) as usize);
+        let r = merge_by_distance(&mut m, 1e-4);
+        m.validate().unwrap();
+        let w = (n + 1) as usize;
+        assert_eq!(m.num_vertices(), w * w);
+        assert_eq!(m.num_edges(), 2 * n as usize * w);
+        assert_eq!(m.num_faces(), (n * n) as usize);
+        assert_eq!(r.merged_vertices, (4 * n * n) as usize - w * w);
+        assert_eq!(m.euler_characteristic(), 1);
+    }
+
+    #[test]
+    fn subset_only_welds_listed_vertices() {
+        let mut m = split_grid(2);
+        // Only the 4 vertices of face 0 and face 1 near their shared edge.
+        let only: Vec<VertId> = [1u32, 2, 4, 7].iter().map(|&v| VertId(v)).collect();
+        let r = merge_vertices_by_distance(&mut m, 1e-4, Some(&only));
+        m.validate().unwrap();
+        assert_eq!(r.merged_vertices, 2);
+        assert_eq!(m.num_vertices(), 16 - 2);
+        assert!(r.face_map.iter().all(|f| f.is_some()));
+    }
+
+    #[test]
+    fn nothing_to_merge_keeps_handles() {
+        let mut m = Mesh::grid(4, 4, 1.0, 1.0);
+        let before = m.clone();
+        let r = merge_by_distance(&mut m, 1e-3);
+        assert_eq!(m, before);
+        assert_eq!(r.merged_vertices, 0);
+    }
+
+    #[test]
+    fn collapsing_faces_are_removed_and_uvs_kept() {
+        // A thin quad whose two short sides collapse makes it degenerate.
+        let p = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1e-5, 0.0],
+            [0.0, 1e-5, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let mut m = Mesh::from_polygons(&p, &[vec![0u32, 1, 2, 3], vec![1, 4, 5, 2]]).unwrap();
+        m.add_attr(AttrDomain::Corner, UV0, crate::attr::AttrKind::Vec2);
+        let r = merge_by_distance(&mut m, 1e-3);
+        m.validate().unwrap();
+        assert_eq!(r.removed_faces, 1);
+        assert_eq!(m.num_faces(), 1);
+        // Roots 0, 1, 4, 5; vertex 0 is left isolated, the triangle 1-4-5 remains.
+        assert_eq!(m.num_vertices(), 4);
+        assert_eq!(m.face_degree(FaceId(0)), 3);
+        assert!(m.attr(AttrDomain::Corner, UV0).is_some());
+        assert_eq!(r.vertex_map[2], r.vertex_map[1]);
+    }
+
+    #[test]
+    fn chains_merge_transitively_and_radix_sorts() {
+        let pts: Vec<Point3> = (0..10).map(|i| [i as f32 * 0.9e-3, 0.0, 0.0]).collect();
+        let live: Vec<u32> = (0..10).collect();
+        let r = clusters(&pts, &live, 1e-3);
+        assert!(r.iter().all(|&x| x == 0));
+        let mut v: Vec<(u64, u32)> = (0..5000u32).map(|i| (((i * 7919) % 5003) as u64, i)).collect();
+        radix_sort(&mut v, 5003);
+        assert!(v.windows(2).all(|w| w[0].0 <= w[1].0));
+    }
+}

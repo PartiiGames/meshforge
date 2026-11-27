@@ -1,0 +1,1029 @@
+//! Wire types of the command API: [`Command`] (in), [`CommandResult`] and
+//! [`CommandError`] (out). Everything here is plain serde data; the JSON
+//! shape is documented for agents in `docs/command-api.md`.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// One command. Serialized with an `"op"` tag in snake_case, e.g.
+/// `{"op":"extrude","object":"a","distance":0.2}`. Unknown fields are
+/// rejected so a misspelled argument is an error, not a silent default.
+///
+/// Fields named `faces` / `vertices` on edit commands are optional: when
+/// omitted, the object's current selection (from the last `select`) is used.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Adds a new object made from a primitive shape. Kind-specific
+    /// parameters are optional and default as documented on [`PrimitiveKind`].
+    CreatePrimitive {
+        /// Shape.
+        kind: PrimitiveKind,
+        /// Object name. Default: the kind name, made unique (`cube`, `cube.1`, ...).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Cube edge length (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f32>,
+        /// Sphere / cylinder radius (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Cylinder height (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        /// Segments around a sphere or cylinder (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Sphere rings, pole to pole (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rings: Option<u32>,
+        /// Cylinder caps (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capped: Option<bool>,
+        /// Grid quads along X (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nx: Option<u32>,
+        /// Grid quads along Y (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ny: Option<u32>,
+        /// Grid extent along X (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_x: Option<f32>,
+        /// Grid extent along Y (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_y: Option<f32>,
+        /// Translation applied after construction (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+    },
+    /// Removes an object.
+    DeleteObject {
+        /// Object name.
+        object: String,
+    },
+    /// Extrudes faces along their normals (region extrude).
+    Extrude {
+        /// Object name.
+        object: String,
+        /// Face ids; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Distance along the normal (negative = inwards).
+        distance: f32,
+    },
+    /// Catmull-Clark subdivision of the whole object.
+    Subdivide {
+        /// Object name.
+        object: String,
+        /// Levels, 1..=4 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        levels: Option<u32>,
+    },
+    /// Mirrors the object across the plane through the origin normal to `axis`
+    /// and joins the halves.
+    Mirror {
+        /// Object name.
+        object: String,
+        /// Mirror axis.
+        axis: Axis,
+        /// Weld vertices on the mirror plane within this distance (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_distance: Option<f32>,
+    },
+    /// Welds vertices closer than `distance`.
+    MergeByDistance {
+        /// Object name.
+        object: String,
+        /// Weld distance (> 0).
+        distance: f32,
+        /// Restrict to these vertex ids; default: current vertex selection,
+        /// or all vertices when nothing is selected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+    },
+    /// Inserts edge loops across the quad ring through an edge.
+    LoopCut {
+        /// Object name.
+        object: String,
+        /// The edge, named by its two vertex ids.
+        edge: [u32; 2],
+        /// Number of loops (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cuts: Option<u32>,
+    },
+    /// Deletes faces. Edges left without faces are removed; vertices left
+    /// without edges are removed unless `keep_isolated_vertices`.
+    DeleteFaces {
+        /// Object name.
+        object: String,
+        /// Face ids; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Keep vertices that end up without edges (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_isolated_vertices: bool,
+    },
+    /// Scales, then rotates, then translates vertices about a pivot.
+    Transform {
+        /// Object name.
+        object: String,
+        /// What to move when neither `faces` nor `vertices` is given
+        /// (default `selection`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Move the vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Move these vertices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Translation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Euler rotation in degrees, applied X, then Y, then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Uniform (`2`) or per-axis (`[1,2,1]`) scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<ScaleArg>,
+        /// Pivot for scale and rotation (default `centroid` of the moved vertices).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pivot: Option<Pivot>,
+    },
+    /// Changes the object's selection. Not recorded in undo history.
+    Select {
+        /// Object name.
+        object: String,
+        /// What to select.
+        select: Selector,
+        /// How to combine with the current selection (default `replace`).
+        #[serde(default, skip_serializing_if = "SelectMode::is_replace")]
+        mode: SelectMode,
+    },
+    /// Reads information. Without `object`, lists the session's objects.
+    Query {
+        /// Object name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// What to report (default `["counts","bbox","selection"]`, or
+        /// `["objects"]` without an object).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include: Option<Vec<QueryItem>>,
+        /// Faces for `faces` detail; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Vertices for `vertices` detail; default: current selection's vertices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Maximum faces / vertices listed (default 256).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Imports `.glb` / `.gltf` bytes (base64). Adds one object per mesh node
+    /// and one skeleton per skin.
+    ImportGltf {
+        /// Base64 bytes (a `data:...;base64,` prefix is accepted).
+        data: String,
+        /// Name (single object) or name prefix (`name/node`) for the new objects.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Imports Wavefront OBJ bytes (base64) as one object.
+    ImportObj {
+        /// Base64 bytes.
+        data: String,
+        /// Object name (default `obj`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Exports objects (default all) and their skeletons as binary glTF,
+    /// returned base64 in `glb_base64`.
+    ExportGlb {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+    },
+    /// Reverts the last recorded commands.
+    Undo {
+        /// Steps (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+    },
+    /// Re-applies undone commands.
+    Redo {
+        /// Steps (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+    },
+}
+
+/// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
+/// (a test checks each has an example in `docs/command-api.md`).
+pub const ALL_OPS: &[&str] = &[
+    "create_primitive",
+    "delete_object",
+    "extrude",
+    "subdivide",
+    "mirror",
+    "merge_by_distance",
+    "loop_cut",
+    "delete_faces",
+    "transform",
+    "select",
+    "query",
+    "import_gltf",
+    "import_obj",
+    "export_glb",
+    "undo",
+    "redo",
+];
+
+impl Command {
+    /// The `op` tag of this command.
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Command::CreatePrimitive { .. } => "create_primitive",
+            Command::DeleteObject { .. } => "delete_object",
+            Command::Extrude { .. } => "extrude",
+            Command::Subdivide { .. } => "subdivide",
+            Command::Mirror { .. } => "mirror",
+            Command::MergeByDistance { .. } => "merge_by_distance",
+            Command::LoopCut { .. } => "loop_cut",
+            Command::DeleteFaces { .. } => "delete_faces",
+            Command::Transform { .. } => "transform",
+            Command::Select { .. } => "select",
+            Command::Query { .. } => "query",
+            Command::ImportGltf { .. } => "import_gltf",
+            Command::ImportObj { .. } => "import_obj",
+            Command::ExportGlb { .. } => "export_glb",
+            Command::Undo { .. } => "undo",
+            Command::Redo { .. } => "redo",
+        }
+    }
+}
+
+/// Primitive shapes (Y-up; the grid lies in XY facing +Z).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimitiveKind {
+    /// 6 quads; `size`.
+    Cube,
+    /// Subdivided plane; `nx`, `ny`, `size_x`, `size_y`.
+    Grid,
+    /// UV sphere; `radius`, `segments`, `rings`.
+    UvSphere,
+    /// Cylinder along Y; `radius`, `height`, `segments`, `capped`.
+    Cylinder,
+}
+
+impl PrimitiveKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            PrimitiveKind::Cube => "cube",
+            PrimitiveKind::Grid => "grid",
+            PrimitiveKind::UvSphere => "uv_sphere",
+            PrimitiveKind::Cylinder => "cylinder",
+        }
+    }
+}
+
+/// A coordinate axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    /// X.
+    X,
+    /// Y.
+    Y,
+    /// Z.
+    Z,
+}
+
+/// What `transform` moves by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// The current selection (error if empty).
+    Selection,
+    /// The whole object.
+    Object,
+}
+
+/// Uniform or per-axis scale.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "a number or an [x, y, z] array")]
+pub enum ScaleArg {
+    /// Same factor on all axes.
+    Uniform(f32),
+    /// Per-axis factors.
+    PerAxis([f32; 3]),
+}
+
+impl ScaleArg {
+    pub(crate) fn factors(self) -> [f32; 3] {
+        match self {
+            ScaleArg::Uniform(s) => [s; 3],
+            ScaleArg::PerAxis(s) => s,
+        }
+    }
+}
+
+/// Transform pivot.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "\"centroid\", \"bbox_center\", \"origin\" or an [x, y, z] point"
+)]
+pub enum Pivot {
+    /// A named pivot.
+    Named(PivotKind),
+    /// An explicit point.
+    Point([f32; 3]),
+}
+
+/// Named pivots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PivotKind {
+    /// Mean of the moved vertices.
+    Centroid,
+    /// Centre of the moved vertices' bounding box.
+    BboxCenter,
+    /// World origin.
+    Origin,
+}
+
+/// Selection domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Domain {
+    /// Face ids.
+    #[default]
+    Faces,
+    /// Vertex ids.
+    Vertices,
+}
+
+/// How a new selection combines with the current one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectMode {
+    /// Replace the selection.
+    #[default]
+    Replace,
+    /// Union.
+    Add,
+    /// Difference.
+    Subtract,
+    /// Intersection.
+    Intersect,
+}
+
+impl SelectMode {
+    fn is_replace(&self) -> bool {
+        *self == SelectMode::Replace
+    }
+}
+
+/// An axis-aligned box.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoxArg {
+    /// Minimum corner.
+    pub min: [f32; 3],
+    /// Maximum corner.
+    pub max: [f32; 3],
+}
+
+/// What a `select` command selects. On the wire this is a flat object with
+/// exactly one primary key, e.g. `{"faces_facing":[0,1,0],"within_deg":10}`
+/// or `{"in_box":{"min":[..],"max":[..]},"domain":"vertices"}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "SelectorWire", into = "SelectorWire")]
+pub enum Selector {
+    /// Faces whose normal is within `within_deg` degrees of `dir`.
+    FacesFacing {
+        /// Direction (need not be unit length).
+        dir: [f32; 3],
+        /// Cone half-angle in degrees.
+        within_deg: f32,
+    },
+    /// Faces whose centroid, or vertices whose position, lies in a box.
+    InBox {
+        /// The box.
+        bbox: BoxArg,
+        /// Faces or vertices.
+        domain: Domain,
+    },
+    /// Explicit face ids.
+    Faces(Vec<u32>),
+    /// Explicit vertex ids.
+    Vertices(Vec<u32>),
+    /// Every face or vertex.
+    All(Domain),
+    /// Clear the selection.
+    None,
+    /// Complement of the current selection (same domain).
+    Invert,
+    /// Grow the current selection by n rings (faces sharing a vertex /
+    /// neighbouring vertices).
+    Grow(u32),
+    /// Shrink the current selection by n rings.
+    Shrink(u32),
+}
+
+const SELECTOR_KEYS: &str =
+    "faces_facing, in_box, faces, vertices, all, none, invert, grow, shrink";
+
+/// Flat JSON form of [`Selector`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectorWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    faces_facing: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    within_deg: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_box: Option<BoxArg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    domain: Option<Domain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    faces: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vertices: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    all: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    none: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invert: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grow: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shrink: Option<u32>,
+}
+
+impl TryFrom<SelectorWire> for Selector {
+    type Error = String;
+    fn try_from(w: SelectorWire) -> Result<Self, String> {
+        let mut keys: Vec<&str> = Vec::new();
+        macro_rules! has {
+            ($f:ident) => {
+                if w.$f.is_some() {
+                    keys.push(stringify!($f));
+                }
+            };
+        }
+        has!(faces_facing);
+        has!(in_box);
+        has!(faces);
+        has!(vertices);
+        has!(all);
+        has!(none);
+        has!(invert);
+        has!(grow);
+        has!(shrink);
+        if keys.len() != 1 {
+            return Err(format!(
+                "select needs exactly one of: {SELECTOR_KEYS}; got {}",
+                if keys.is_empty() {
+                    "none".to_string()
+                } else {
+                    keys.join(" and ")
+                }
+            ));
+        }
+        let key = keys[0];
+        if w.within_deg.is_some() && key != "faces_facing" {
+            return Err("within_deg only applies to faces_facing".into());
+        }
+        if w.domain.is_some() && !matches!(key, "in_box" | "all") {
+            return Err("domain only applies to in_box and all".into());
+        }
+        let domain = w.domain.unwrap_or_default();
+        let flag = |b: Option<bool>, k: &str| {
+            if b == Some(false) {
+                Err(format!("{k}:false selects nothing; omit it or use true"))
+            } else {
+                Ok(())
+            }
+        };
+        Ok(match key {
+            "faces_facing" => Selector::FacesFacing {
+                dir: w.faces_facing.unwrap_or_default(),
+                within_deg: w.within_deg.unwrap_or(10.0),
+            },
+            "in_box" => Selector::InBox {
+                bbox: w.in_box.expect("checked"),
+                domain,
+            },
+            "faces" => Selector::Faces(w.faces.unwrap_or_default()),
+            "vertices" => Selector::Vertices(w.vertices.unwrap_or_default()),
+            "all" => {
+                flag(w.all, "all")?;
+                Selector::All(domain)
+            }
+            "none" => {
+                flag(w.none, "none")?;
+                Selector::None
+            }
+            "invert" => {
+                flag(w.invert, "invert")?;
+                Selector::Invert
+            }
+            "grow" => Selector::Grow(w.grow.unwrap_or(1)),
+            _ => Selector::Shrink(w.shrink.unwrap_or(1)),
+        })
+    }
+}
+
+impl From<Selector> for SelectorWire {
+    fn from(s: Selector) -> Self {
+        let mut w = SelectorWire::default();
+        match s {
+            Selector::FacesFacing { dir, within_deg } => {
+                w.faces_facing = Some(dir);
+                w.within_deg = Some(within_deg);
+            }
+            Selector::InBox { bbox, domain } => {
+                w.in_box = Some(bbox);
+                w.domain = Some(domain);
+            }
+            Selector::Faces(f) => w.faces = Some(f),
+            Selector::Vertices(v) => w.vertices = Some(v),
+            Selector::All(d) => {
+                w.all = Some(true);
+                w.domain = Some(d);
+            }
+            Selector::None => w.none = Some(true),
+            Selector::Invert => w.invert = Some(true),
+            Selector::Grow(n) => w.grow = Some(n),
+            Selector::Shrink(n) => w.shrink = Some(n),
+        }
+        w
+    }
+}
+
+/// Items a `query` can report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryItem {
+    /// Live and slot counts, shells, boundary loops.
+    Counts,
+    /// Bounding box.
+    Bbox,
+    /// The current selection.
+    Selection,
+    /// Per-face centroid, normal, area and vertex ids.
+    Faces,
+    /// Per-vertex positions.
+    Vertices,
+    /// Mesh validation.
+    Validate,
+    /// All objects and skeletons in the session.
+    Objects,
+}
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+/// Live element counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    /// Live vertices.
+    pub vertices: usize,
+    /// Live edges.
+    pub edges: usize,
+    /// Live faces.
+    pub faces: usize,
+}
+
+/// A selection as reported to the caller.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SelectionInfo {
+    /// Faces or vertices.
+    pub domain: Domain,
+    /// Number of selected elements.
+    pub count: usize,
+    /// Selected ids, ascending (at most [`MAX_LISTED_IDS`]).
+    pub ids: Vec<u32>,
+    /// True if `ids` was cut short.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// Longest id list put in a result; longer lists are truncated (counts stay exact).
+pub const MAX_LISTED_IDS: usize = 4096;
+
+/// A bounding box as reported to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct BBox {
+    /// Minimum corner.
+    pub min: [f32; 3],
+    /// Maximum corner.
+    pub max: [f32; 3],
+    /// Centre.
+    pub center: [f32; 3],
+    /// Extent.
+    pub size: [f32; 3],
+}
+
+/// Detailed counts from `query`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct QueryCounts {
+    /// Live vertices.
+    pub vertices: usize,
+    /// Live edges.
+    pub edges: usize,
+    /// Live faces.
+    pub faces: usize,
+    /// Triangles after triangulation.
+    pub triangles: usize,
+    /// Vertex slots (ids range over `0..vertex_slots`; some may be deleted).
+    pub vertex_slots: usize,
+    /// Face slots.
+    pub face_slots: usize,
+    /// Connected face shells.
+    pub shells: usize,
+    /// Open boundary loops (0 = closed).
+    pub boundary_loops: usize,
+}
+
+/// One face, from `query`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FaceInfo {
+    /// Face id.
+    pub id: u32,
+    /// Mean of its vertices.
+    pub centroid: [f32; 3],
+    /// Unit normal.
+    pub normal: [f32; 3],
+    /// Area.
+    pub area: f32,
+    /// Vertex ids in loop order (CCW seen from the front).
+    pub vertices: Vec<u32>,
+}
+
+/// One vertex, from `query`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VertexInfo {
+    /// Vertex id.
+    pub id: u32,
+    /// Position.
+    pub position: [f32; 3],
+}
+
+/// Validation outcome from `query`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ValidateInfo {
+    /// True if the mesh passes every invariant.
+    pub valid: bool,
+    /// Problems found (at most 64).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
+
+/// One object in an `objects` listing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ObjectSummary {
+    /// Name.
+    pub name: String,
+    /// Live counts.
+    pub counts: Counts,
+    /// Skeleton name if skinned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<String>,
+    /// Selected element count.
+    pub selected: usize,
+}
+
+/// One skeleton in an `objects` listing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SkeletonSummary {
+    /// Name.
+    pub name: String,
+    /// Bone count.
+    pub bones: usize,
+}
+
+/// Output of `query`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct QueryOutput {
+    /// Objects in the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub objects: Option<Vec<ObjectSummary>>,
+    /// Skeletons in the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skeletons: Option<Vec<SkeletonSummary>>,
+    /// Counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<QueryCounts>,
+    /// Bounding box (absent for an empty mesh).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<BBox>,
+    /// Current selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionInfo>,
+    /// Face details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faces: Option<Vec<FaceInfo>>,
+    /// Vertex details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertices: Option<Vec<VertexInfo>>,
+    /// Validation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validate: Option<ValidateInfo>,
+    /// True if `faces` or `vertices` hit `limit`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// Undo/redo stack depths after a command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HistoryInfo {
+    /// Steps that can be undone.
+    pub undo: usize,
+    /// Steps that can be redone.
+    pub redo: usize,
+}
+
+/// What a command did. Fields that do not apply are omitted from JSON.
+///
+/// Element ids are stable: deleting never renumbers, and new elements get
+/// fresh ids, so ids from earlier results stay valid unless `renumbered`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommandResult {
+    /// The command's `op`.
+    pub op: String,
+    /// The object the command acted on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    /// Objects added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub created_objects: Vec<String>,
+    /// Objects removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted_objects: Vec<String>,
+    /// Objects whose geometry changed (redraw these).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed_objects: Vec<String>,
+    /// Ids of faces created.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_faces: Vec<u32>,
+    /// Ids of vertices created.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_vertices: Vec<u32>,
+    /// Ids of faces deleted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted_faces: Vec<u32>,
+    /// Ids of vertices deleted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted_vertices: Vec<u32>,
+    /// True if an id list above was cut at [`MAX_LISTED_IDS`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ids_truncated: bool,
+    /// Number of vertices moved (`transform`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_vertices: Option<usize>,
+    /// True if the op renumbered ids (old ids are no longer valid).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub renumbered: bool,
+    /// Live counts of `object` after the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Counts>,
+    /// Selection of `object` after the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionInfo>,
+    /// `query` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<QueryOutput>,
+    /// `export_glb` output, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glb_base64: Option<String>,
+    /// `export_glb` output size in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glb_bytes: Option<usize>,
+    /// Labels of the commands undone or redone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reverted: Vec<String>,
+    /// Undo/redo depth.
+    pub history: HistoryInfo,
+    /// Non-fatal notes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Why a command failed. A failed command changes nothing. Serialized with a
+/// `"code"` tag plus a human/LLM-readable `"message"`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum CommandError {
+    /// The input was not valid JSON or not a valid command.
+    Parse {
+        /// Parser message (names the bad field or op).
+        detail: String,
+    },
+    /// No object has this name.
+    UnknownObject {
+        /// Requested name.
+        name: String,
+        /// Existing names.
+        available: Vec<String>,
+    },
+    /// An object with this name exists already.
+    ObjectExists {
+        /// The name.
+        name: String,
+    },
+    /// A face id is out of range or deleted.
+    FaceNotFound {
+        /// Object.
+        object: String,
+        /// The bad id.
+        face: u32,
+        /// Live faces.
+        faces: usize,
+        /// Face slots (ids are `< face_slots`).
+        face_slots: usize,
+    },
+    /// A vertex id is out of range or deleted.
+    VertexNotFound {
+        /// Object.
+        object: String,
+        /// The bad id.
+        vertex: u32,
+        /// Live vertices.
+        vertices: usize,
+        /// Vertex slots.
+        vertex_slots: usize,
+    },
+    /// Two vertex ids do not share an edge.
+    EdgeNotFound {
+        /// Object.
+        object: String,
+        /// The vertex pair.
+        edge: [u32; 2],
+    },
+    /// The command needs a selection (or explicit ids) and there is none.
+    EmptySelection {
+        /// Object.
+        object: String,
+        /// The domain the command needs.
+        needed: Domain,
+        /// The domain of the current selection.
+        current: Domain,
+    },
+    /// An argument has an invalid value.
+    InvalidArgument {
+        /// Field name.
+        field: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The edit op exists in the API but is not wired to the kernel yet.
+    NotImplemented {
+        /// The op.
+        op: String,
+    },
+    /// An edit op refused the input.
+    OpFailed {
+        /// The op.
+        op: String,
+        /// The kernel's reason.
+        reason: String,
+    },
+    /// Import failed.
+    Import {
+        /// `gltf` or `obj`.
+        format: String,
+        /// Decoder message.
+        reason: String,
+    },
+    /// Export failed.
+    Export {
+        /// Encoder message.
+        reason: String,
+    },
+    /// Nothing to undo / redo.
+    NothingTo {
+        /// `undo` or `redo`.
+        action: String,
+    },
+    /// A kernel invariant broke (a bug); the command was rolled back.
+    Internal {
+        /// Details.
+        reason: String,
+    },
+}
+
+impl CommandError {
+    pub(crate) fn invalid(field: &str, reason: impl Into<String>) -> Self {
+        CommandError::InvalidArgument {
+            field: field.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+fn list(names: &[String]) -> String {
+    if names.is_empty() {
+        "the session has no objects".into()
+    } else {
+        format!("objects: {}", names.join(", "))
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CommandError::Parse { detail } => write!(f, "invalid command: {detail}"),
+            CommandError::UnknownObject { name, available } => {
+                write!(f, "object '{name}' does not exist; {}", list(available))
+            }
+            CommandError::ObjectExists { name } => write!(
+                f,
+                "object '{name}' already exists; pick another name or delete_object it first"
+            ),
+            CommandError::FaceNotFound {
+                object,
+                face,
+                faces,
+                face_slots,
+            } => {
+                if faces == face_slots {
+                    write!(
+                        f,
+                        "face {face} does not exist; mesh '{object}' has {faces} faces (ids 0..{})",
+                        faces.saturating_sub(1)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "face {face} does not exist; mesh '{object}' has {faces} faces with ids below {face_slots} (some ids were deleted; query faces to list them)"
+                    )
+                }
+            }
+            CommandError::VertexNotFound {
+                object,
+                vertex,
+                vertices,
+                vertex_slots,
+            } => {
+                if vertices == vertex_slots {
+                    write!(
+                        f,
+                        "vertex {vertex} does not exist; mesh '{object}' has {vertices} vertices (ids 0..{})",
+                        vertices.saturating_sub(1)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "vertex {vertex} does not exist; mesh '{object}' has {vertices} vertices with ids below {vertex_slots} (some ids were deleted)"
+                    )
+                }
+            }
+            CommandError::EdgeNotFound { object, edge } => write!(
+                f,
+                "vertices {} and {} of '{object}' are not joined by an edge; use two consecutive vertices of one face (query faces lists them)",
+                edge[0], edge[1]
+            ),
+            CommandError::EmptySelection {
+                object,
+                needed,
+                current,
+            } => {
+                let n = match needed {
+                    Domain::Faces => "faces",
+                    Domain::Vertices => "vertices",
+                };
+                if needed == current {
+                    write!(f, "object '{object}' has no {n} selected; run select first or pass {n} ids")
+                } else {
+                    write!(f, "this command needs {n}, but the selection of '{object}' is in another domain; select {n} or pass {n} ids")
+                }
+            }
+            CommandError::InvalidArgument { field, reason } => write!(f, "{field}: {reason}"),
+            CommandError::NotImplemented { op } => write!(
+                f,
+                "op '{op}' is defined but not implemented in this build yet; nothing was changed"
+            ),
+            CommandError::OpFailed { op, reason } => write!(f, "{op} failed: {reason}"),
+            CommandError::Import { format, reason } => {
+                write!(f, "{format} import failed: {reason}")
+            }
+            CommandError::Export { reason } => write!(f, "export failed: {reason}"),
+            CommandError::NothingTo { action } => write!(f, "nothing to {action}"),
+            CommandError::Internal { reason } => write!(
+                f,
+                "internal error (the command was rolled back; please report): {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}

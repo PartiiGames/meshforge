@@ -7,6 +7,10 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
 - serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
   - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
     memchr (Unlicense OR MIT), zmij (MIT)
+- serde 1 with derive (MIT OR Apache-2.0), https://github.com/serde-rs/serde  [feature "command", default]
+  - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
+    syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
+    none of their code is linked into the library
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
@@ -25,9 +29,21 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
   - Cargo.lock also lists loom/generator/cc/tracing: they sit behind spindle's cfg(loom) and are
     never built.
 
+Runtime dependencies of crates/modelii-wasm (in addition to the above):
+- wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
+  - wasm-bindgen-shared, once_cell, cfg-if, rustversion (all MIT OR Apache-2.0); build time only:
+    wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
+- Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
+
+web/ preview page:
+- three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from
+  cdn.jsdelivr.net (pinned version); not vendored in this repository.
+
 Development-only dependencies (tests, benches, fuzzing; not shipped):
 - proptest 1 (MIT OR Apache-2.0), https://github.com/proptest-rs/proptest
 - criterion 0.5 (Apache-2.0 OR MIT), https://github.com/bheisler/criterion.rs
+- Playwright (Apache-2.0), used only by web/test/page-headless.mjs when installed globally; not a
+  dependency of the repository.
 - libfuzzer-sys 0.4 (MIT OR Apache-2.0; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception),
   https://github.com/rust-fuzz/libfuzzer  [fuzz/ crate only]
 
@@ -37,8 +53,17 @@ Specifications implemented from their published text (no code copied):
   decoder in crates/modelii/src/io/meshopt.rs was written from the specification; no
   meshoptimizer source was used.
 
-Algorithms implemented from their published papers (no code read or copied):
+Algorithms implemented from published papers and references (no code copied):
+- Catmull-Clark subdivision: E. Catmull, J. Clark, "Recursively generated B-spline surfaces
+  on arbitrary topological meshes", Computer-Aided Design 10(6), 1978.
+- Angle-weighted vertex normals: G. Thürmer, C. Wüthrich, "Computing vertex normals from
+  polygonal facets", Journal of Graphics Tools 3(1), 1998.
+- acos polynomial: M. Abramowitz, I. Stegun, Handbook of Mathematical Functions, 4.4.46
+  (US government work, public domain).
 - N. Sharp, K. Crane, "A Laplacian for Nonmanifold Triangle Meshes", SGP 2020: tufted cover,
   intrinsic mollification and intrinsic Delaunay Laplacian (crates/modelii/src/weights/laplacian.rs).
 - A. Bobenko, B. Springborn, "A Discrete Laplace-Beltrami Operator for Simplicial Surfaces", 2007:
   intrinsic Delaunay edge flips.
+
+crates/modelii-bench (publish = false) uses only rayon and serde_json, listed above, and its
+own SHA-256 (FIPS 180-4).

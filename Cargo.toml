@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/modelii", "crates/modelii-wasm"]
+members = ["crates/modelii", "crates/modelii-wasm", "crates/modelii-bench"]
 exclude = ["fuzz"]
 
 [workspace.package]
