@@ -755,3 +755,54 @@ fn preview_is_deterministic_and_draws_the_mesh() {
         .count();
     assert!(orange > 20, "selected faces should be orange ({orange} px)");
 }
+
+/// The worked example in docs/cli.md must keep working.
+#[test]
+fn docs_worked_chair_example() {
+    let doc = include_str!("../../../docs/cli.md");
+    let start = doc.find("`legs.json`:").expect("legs.json in docs");
+    let block = &doc[start..];
+    let json = &block[block.find("```json").unwrap() + 7..];
+    let json = &json[..json.find("```").unwrap()];
+    let d = tmpdir("chair");
+    std::fs::write(d.join("legs.json"), json).unwrap();
+    let seat = r#"[{"op":"create_primitive","kind":"cube","name":"chair"},{"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "chair.mfs", "-e", seat], None).code,
+        0
+    );
+    let r = run_in(&d, &["apply", "legs.json", "--session", "chair.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][8]["counts"]["faces"], 54);
+    let r = run_in(
+        &d,
+        &[
+            "preview",
+            "chair.mfs",
+            "-o",
+            "chair.png",
+            "--wireframe",
+            "--size",
+            "96",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        run_in(
+            &d,
+            &["apply", "--session", "chair.mfs", "-o", "chair.glb"],
+            None
+        )
+        .code,
+        0
+    );
+    let j = run_in(&d, &["validate", "chair.glb", "--json"], None).json();
+    assert_eq!(j["valid"], Value::Bool(true));
+    assert_eq!(
+        j["problems"].as_array().unwrap().len(),
+        0,
+        "a closed chair has no problems: {j}"
+    );
+}
