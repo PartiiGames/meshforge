@@ -17,9 +17,11 @@
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
+mod extrude;
 mod normals;
 mod subdivide;
 pub(crate) mod util;
 
+pub use extrude::{extrude_faces, ExtrudeResult};
 pub use normals::{recompute_normals, vertex_normals};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
