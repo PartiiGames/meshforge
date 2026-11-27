@@ -27,7 +27,7 @@
 //!
 //! and update the matching `docs/command-api.md` entry if the semantics differ.
 
-use super::types::{Axis, CommandError};
+use super::types::{Axis, BooleanMode, CommandError};
 use crate::mesh::{Mesh, Remap};
 use crate::{FaceId, HalfEdgeId, VertId};
 
@@ -134,4 +134,37 @@ pub(crate) fn merge_by_distance(
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
     crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
     Ok(OpOutcome::default())
+}
+
+/// Replaces `mesh` by `mesh <mode> other` (both closed). Renumbers everything:
+/// no old id survives, so the selection is cleared. `max_faces` is a strict
+/// output bound checked before re-triangulating.
+pub(crate) fn boolean(
+    mesh: &mut Mesh,
+    other: &Mesh,
+    mode: BooleanMode,
+    max_faces: usize,
+) -> OpResult {
+    let op = match mode {
+        BooleanMode::Union => crate::ops::BooleanOp::Union,
+        BooleanMode::Difference => crate::ops::BooleanOp::Difference,
+        BooleanMode::Intersection => crate::ops::BooleanOp::Intersection,
+    };
+    let opts = crate::ops::BooleanOptions {
+        max_faces: Some(max_faces),
+        ..Default::default()
+    };
+    let r = crate::ops::boolean_with_report(mesh, other, op, &opts)
+        .map_err(|e| failed("boolean", e))?;
+    let remap = Remap {
+        vertices: vec![u32::MAX; mesh.vertex_slots()],
+        halfedges: Vec::new(),
+        faces: vec![u32::MAX; mesh.face_slots()],
+    };
+    *mesh = r.mesh;
+    Ok(OpOutcome {
+        remap: Some(remap),
+        warnings: r.warnings,
+        ..Default::default()
+    })
 }
