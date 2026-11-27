@@ -180,8 +180,7 @@ pub fn dominant(weights: &[Influences4]) -> Vec<u16> {
         .map(|(j, w)| {
             let mut best = 0;
             for k in 1..4 {
-                if w[k] > w[best] + 1e-3 || (w[k] > w[best] - 1e-3 && j[k] < j[best] && w[k] > 0.0)
-                {
+                if w[k] > w[best] + 1e-3 || (w[k] > w[best] - 1e-3 && j[k] < j[best] && w[k] > 0.0) {
                     best = k;
                 }
             }
@@ -196,10 +195,7 @@ pub fn dominant(weights: &[Influences4]) -> Vec<u16> {
 /// with many bones has a floor of such vertices; [`dominant_islands`] is the
 /// salt-and-pepper measure. Boundary and non-manifold vertices are skipped.
 pub fn dominant_flip_vertices(n: usize, tris: &[[u32; 3]], weights: &[Influences4]) -> usize {
-    dominant_flip_mask(n, tris, weights)
-        .iter()
-        .filter(|&&b| b)
-        .count()
+    dominant_flip_mask(n, tris, weights).iter().filter(|&&b| b).count()
 }
 
 /// Per vertex: does the dominant joint change more than twice around its
@@ -455,11 +451,7 @@ mod tests {
     #[test]
     fn cube_volume_and_section() {
         let m = crate::Mesh::cube(2.0).to_tri_mesh();
-        let tris: Vec<[u32; 3]> = m
-            .indices
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let tris: Vec<[u32; 3]> = m.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         assert!((volume(&m.positions, &tris).abs() - 8.0).abs() < 1e-5);
         let a = cross_section_area(&m.positions, &tris, [0.0, 0.0, 0.1], [0.0, 0.0, 1.0], 10.0);
         assert!((a - 4.0).abs() < 1e-4, "{a}");

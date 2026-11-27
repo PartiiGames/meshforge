@@ -22,9 +22,9 @@
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
-pub mod boolean;
 mod corner_normals;
 mod displace;
+pub mod boolean;
 mod extrude;
 mod inset;
 mod join;
@@ -35,12 +35,12 @@ mod normals;
 mod subdivide;
 pub(crate) mod util;
 
+pub use corner_normals::{corner_normals, NormalMode};
+pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
     BooleanOptions, BooleanOutput, BooleanStats,
 };
-pub use corner_normals::{corner_normals, NormalMode};
-pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};

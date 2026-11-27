@@ -99,9 +99,7 @@ pub fn auto_weights_with(
     let n_in = mesh.positions.len();
     if mesh.indices.is_empty() || n_in == 0 {
         let w = nearest_bone_rows(mesh.positions, &rig);
-        report
-            .warnings
-            .push("no triangles: nearest bone per vertex".into());
+        report.warnings.push("no triangles: nearest bone per vertex".into());
         report.fallback_used = true;
         return Ok(WeightsOutput {
             weights8: (k_out == 8).then(|| w.iter().map(widen).collect()),
@@ -191,9 +189,9 @@ pub fn auto_weights_with(
                         methods[s] = ShellMethod::Transfer;
                     }
                 }
-                Err(e) => report.warnings.push(format!(
-                    "transfer to non-body shells failed ({e}); closest point used"
-                )),
+                Err(e) => report
+                    .warnings
+                    .push(format!("transfer to non-body shells failed ({e}); closest point used")),
             }
         }
         for &s in &others {
@@ -466,10 +464,7 @@ fn inside_body(
 /// Start of the bone that ends at `Head` (the neck), if any.
 fn neck_of_head(rig: &Rig) -> Option<Point3> {
     let hp = rig.pos[rig.head? as usize];
-    rig.bones
-        .iter()
-        .find(|b| b.b == hp && b.a != hp)
-        .map(|b| b.a)
+    rig.bones.iter().find(|b| b.b == hp && b.a != hp).map(|b| b.a)
 }
 
 /// Role of every shell (design §3.1, §4.4).
@@ -1180,8 +1175,7 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
     let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
     let mut palm_hw: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
     if dorsal > 0.0 && dorsal.is_finite() {
-        let mut near: Vec<Vec<Vec<f32>>> =
-            knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
+        let mut near: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
         for v in 0..n {
             let c = vchain[v];
             if c == u32::MAX || rig.finger_palm[c as usize].is_none() {
@@ -1342,7 +1336,9 @@ fn chain_weights(ch: &Chain, p: Point3, blend: f32, base_frac: f32, out: &mut Ve
     let mut prof = Vec::new();
     chain_profile(s, &kn, &h, None, &mut prof);
     let base_w = match ch.base {
-        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => 1.0 - smoothstep(s / (base_frac * lens[0])),
+        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => {
+            1.0 - smoothstep(s / (base_frac * lens[0]))
+        }
         _ => 0.0,
     };
     for (k, &j) in ch.joints.iter().enumerate() {
@@ -1387,12 +1383,7 @@ fn weight_other_shell(
         v
     };
     let c = shell_centroid(s, wd, shells);
-    let one = |j: u16| {
-        [Influence {
-            bone: j,
-            weight: 1.0,
-        }]
-    };
+    let one = |j: u16| [Influence { bone: j, weight: 1.0 }];
     match role {
         ShellRole::Eye => {
             let e = rig
@@ -1521,11 +1512,7 @@ fn transfer_from_body(
             topts.exclude_joints.push(j as u16);
         }
     }
-    let (out, _) = transfer_weights_prepared(
-        &src,
-        &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()),
-        &topts,
-    )?;
+    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()), &topts)?;
     Ok(out
         .weights
         .iter()

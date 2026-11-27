@@ -70,11 +70,7 @@ fn bend_metrics(
     let q = skin_lbs(p, w, s, &pose);
     let v0 = volume(p, t);
     let v1 = volume(&q, t);
-    let rest_chain = [
-        [0.0, 0.0, 0.0],
-        [joint_x, 0.0, 0.0],
-        [2.0 * joint_x, 0.0, 0.0],
-    ];
+    let rest_chain = [[0.0, 0.0, 0.0], [joint_x, 0.0, 0.0], [2.0 * joint_x, 0.0, 0.0]];
     let jp = |n: &str| {
         let j = s.find(n).unwrap() as usize;
         [pose[j][12], pose[j][13], pose[j][14]]
@@ -129,9 +125,7 @@ fn t1_bend() {
     }
     table(
         "T1 bend (cylinder r=1 L=10, 32 sides; LBS on u8 weights)",
-        &[
-            "dV% 90", "rad 90", "dV% 135", "rad 135", "flips", "max grad",
-        ],
+        &["dV% 90", "rad 90", "dV% 135", "rad 135", "flips", "max grad"],
         &rows,
     );
 }
@@ -162,13 +156,7 @@ fn finger_mesh(rings_per: usize, r: f32) -> (Vec<Point3>, Vec<[u32; 3]>) {
 /// Knuckle collapse in a fist (90° per joint): minimum radius ratio of the
 /// outer-half vertices within one finger radius (along the axis) of the
 /// Index2 and Index3 knuckles.
-fn fist_ratio(
-    p: &[Point3],
-    _t: &[[u32; 3]],
-    s: &Skeleton,
-    w: &[Influences4],
-    r: f32,
-) -> (f64, f64) {
+fn fist_ratio(p: &[Point3], _t: &[[u32; 3]], s: &Skeleton, w: &[Influences4], r: f32) -> (f64, f64) {
     let a = 0.5 * PI;
     let z = [0.0, 0.0, 1.0];
     let pose = pose_of(
@@ -210,11 +198,7 @@ fn t2_finger_low_poly() {
             },
         );
         let naive = nearest_bone_weights(&p, &s);
-        for (name, w) in [
-            ("ours", &ours),
-            ("heat, no finger pass", &heat_only),
-            ("naive", &naive),
-        ] {
+        for (name, w) in [("ours", &ours), ("heat, no finger pass", &heat_only), ("naive", &naive)] {
             let blended = p
                 .iter()
                 .zip(w.iter())
@@ -242,18 +226,12 @@ fn t2_finger_low_poly() {
                 if (q[0] - FX[k]).abs() < 1e-4 && q[1].abs() > 0.0 {
                     let wl = weight_of(&ours[v], s.find(FINGER[k - 1]).unwrap());
                     let wu = weight_of(&ours[v], s.find(FINGER[k]).unwrap());
-                    assert!(
-                        (wl - 0.5).abs() < 0.08 && (wu - 0.5).abs() < 0.08,
-                        "knuckle {k} {wl} {wu}"
-                    );
+                    assert!((wl - 0.5).abs() < 0.08 && (wu - 0.5).abs() < 0.08, "knuckle {k} {wl} {wu}");
                 }
             }
         }
         let blended = |w: &[Influences4]| w.iter().filter(|r| r.1[0] < 0.9).count();
-        assert!(
-            blended(&ours) <= blended(&heat_only),
-            "finger pass widened the blend"
-        );
+        assert!(blended(&ours) <= blended(&heat_only), "finger pass widened the blend");
     }
     table(
         "T2 finger (8 sides, r=0.35; fist = 90° per joint; LBS on u8)",
@@ -273,36 +251,21 @@ fn t2_finger_low_poly() {
 fn t2_finger_dorsal_shift() {
     let r = 0.35;
     let mut s = Skeleton::with_root("Root");
-    let fore = s
-        .add_bone("mixamorig:LeftForeArm", Some(0), at([-4.0, 0.0, 0.0]))
-        .unwrap();
-    let hand = s
-        .add_bone(FINGER[0], Some(fore), at([FX[0], 0.0, 0.0]))
-        .unwrap();
+    let fore = s.add_bone("mixamorig:LeftForeArm", Some(0), at([-4.0, 0.0, 0.0])).unwrap();
+    let hand = s.add_bone(FINGER[0], Some(fore), at([FX[0], 0.0, 0.0])).unwrap();
     for (f, off) in [("Index", [0.0, 0.0, 0.0]), ("Pinky", [0.0, 0.0, -3.0])] {
         let mut parent = hand;
         for k in 1..5 {
             let x = FX[k];
             parent = s
-                .add_bone(
-                    &format!("mixamorig:LeftHand{f}{k}"),
-                    Some(parent),
-                    at([x + off[0], off[1], off[2]]),
-                )
+                .add_bone(&format!("mixamorig:LeftHand{f}{k}"), Some(parent), at([x + off[0], off[1], off[2]]))
                 .unwrap();
         }
     }
     let mut parent = hand;
-    for (k, p) in [[-1.5, 2.5, 0.0], [-0.5, 3.5, 0.0], [0.5, 4.0, 0.0]]
-        .iter()
-        .enumerate()
-    {
+    for (k, p) in [[-1.5, 2.5, 0.0], [-0.5, 3.5, 0.0], [0.5, 4.0, 0.0]].iter().enumerate() {
         parent = s
-            .add_bone(
-                &format!("mixamorig:LeftHandThumb{}", k + 1),
-                Some(parent),
-                at(*p),
-            )
+            .add_bone(&format!("mixamorig:LeftHandThumb{}", k + 1), Some(parent), at(*p))
             .unwrap();
     }
     let mut rows = Vec::new();
@@ -323,21 +286,13 @@ fn t2_finger_dorsal_shift() {
             let (gmax, _) = weight_gradient(&p, &t, w, &bone_lengths(&s));
             rows.push(Row {
                 label: format!("{rings_per} ring/phalanx {name}"),
-                vals: vec![
-                    mn,
-                    mean,
-                    dominant_flip_vertices(p.len(), &t, w) as f64,
-                    gmax as f64,
-                ],
+                vals: vec![mn, mean, dominant_flip_vertices(p.len(), &t, w) as f64, gmax as f64],
             });
         }
         let (mn, _) = fist_ratio(&p, &t, &s, &ours, r);
         let (mn_sym, _) = fist_ratio(&p, &t, &s, &sym, r);
         assert!(mn > 0.8, "{rings_per} rings: fist {mn}");
-        assert!(
-            (mn_sym - 0.707).abs() < 0.02,
-            "{rings_per} rings: symmetric fist {mn_sym}"
-        );
+        assert!((mn_sym - 0.707).abs() < 0.02, "{rings_per} rings: symmetric fist {mn_sym}");
         // The knuckle rings: back leans proximal, palm and sides 50/50.
         for (v, q) in p.iter().enumerate() {
             for k in 2..4 {
@@ -350,10 +305,7 @@ fn t2_finger_dorsal_shift() {
                 if q[1] < -0.99 * r {
                     assert!(wl > 0.8, "{rings_per} rings, knuckle {k} back: {wl}");
                 } else if q[1] > -1e-3 * r {
-                    assert!(
-                        (wl - 0.5).abs() < 0.08,
-                        "{rings_per} rings, knuckle {k} palm/side: {wl}"
-                    );
+                    assert!((wl - 0.5).abs() < 0.08, "{rings_per} rings, knuckle {k} palm/side: {wl}");
                 }
             }
         }
@@ -391,11 +343,7 @@ fn t2_two_fingers_no_leak() {
         let mut ids = Vec::new();
         for (k, x) in [0.0f32, 1.0, 1.8, 2.7].iter().enumerate() {
             parent = s
-                .add_bone(
-                    &format!("mixamorig:LeftHand{f}{}", k + 1),
-                    Some(parent),
-                    at([*x, y, 0.0]),
-                )
+                .add_bone(&format!("mixamorig:LeftHand{f}{}", k + 1), Some(parent), at([*x, y, 0.0]))
                 .unwrap();
             ids.push(parent);
         }
@@ -407,11 +355,7 @@ fn t2_two_fingers_no_leak() {
         if q[0] < 0.3 {
             continue;
         }
-        let mine = if q[1] > 0.0 {
-            &chains[1].1
-        } else {
-            &chains[0].1
-        };
+        let mine = if q[1] > 0.0 { &chains[1].1 } else { &chains[0].1 };
         // Weight of the other finger's joints on this finger's vertices.
         leak += mine.iter().map(|&j| weight_of(&w[v], j)).sum::<f32>();
     }
@@ -492,34 +436,16 @@ fn t3_shoulder_overhead() {
     };
     let (p, t) = voxel_surface(&filled, [-5, -1, -3], [21, 17, 3], h, 4);
     let mut s = Skeleton::with_root("Root");
-    let hips = s
-        .add_bone("mixamorig:Hips", Some(0), at([0.0, 0.15, 0.0]))
-        .unwrap();
-    let sp = s
-        .add_bone("mixamorig:Spine", Some(hips), at([0.0, 0.35, 0.0]))
-        .unwrap();
-    let sp2 = s
-        .add_bone("mixamorig:Spine2", Some(sp), at([0.0, 0.55, 0.0]))
-        .unwrap();
-    let neck = s
-        .add_bone("mixamorig:Neck", Some(sp2), at([0.0, 0.78, 0.0]))
-        .unwrap();
-    s.add_bone("mixamorig:Head", Some(neck), at([0.0, 0.85, 0.0]))
-        .unwrap();
-    let sh = s
-        .add_bone("mixamorig:LeftShoulder", Some(sp2), at([0.05, 0.62, 0.0]))
-        .unwrap();
-    let arm = s
-        .add_bone("mixamorig:LeftArm", Some(sh), at([0.16, 0.62, 0.0]))
-        .unwrap();
-    let tw = s
-        .add_bone("mixamorig:LeftArmTwist", Some(arm), at([0.42, 0.62, 0.0]))
-        .unwrap();
-    let fa = s
-        .add_bone("mixamorig:LeftForeArm", Some(tw), at([0.65, 0.62, 0.0]))
-        .unwrap();
-    s.add_bone("mixamorig:LeftHand", Some(fa), at([0.95, 0.62, 0.0]))
-        .unwrap();
+    let hips = s.add_bone("mixamorig:Hips", Some(0), at([0.0, 0.15, 0.0])).unwrap();
+    let sp = s.add_bone("mixamorig:Spine", Some(hips), at([0.0, 0.35, 0.0])).unwrap();
+    let sp2 = s.add_bone("mixamorig:Spine2", Some(sp), at([0.0, 0.55, 0.0])).unwrap();
+    let neck = s.add_bone("mixamorig:Neck", Some(sp2), at([0.0, 0.78, 0.0])).unwrap();
+    s.add_bone("mixamorig:Head", Some(neck), at([0.0, 0.85, 0.0])).unwrap();
+    let sh = s.add_bone("mixamorig:LeftShoulder", Some(sp2), at([0.05, 0.62, 0.0])).unwrap();
+    let arm = s.add_bone("mixamorig:LeftArm", Some(sh), at([0.16, 0.62, 0.0])).unwrap();
+    let tw = s.add_bone("mixamorig:LeftArmTwist", Some(arm), at([0.42, 0.62, 0.0])).unwrap();
+    let fa = s.add_bone("mixamorig:LeftForeArm", Some(tw), at([0.65, 0.62, 0.0])).unwrap();
+    s.add_bone("mixamorig:LeftHand", Some(fa), at([0.95, 0.62, 0.0])).unwrap();
     let ours = run(&p, &t, &s, &AutoWeightsOptions::default());
     let naive = nearest_bone_weights(&p, &s);
     let a0 = [0.16f32, 0.62, 0.0];
@@ -534,17 +460,11 @@ fn t3_shoulder_overhead() {
         .collect();
     let mut rows = Vec::new();
     for deg in [90.0f32, 135.0] {
-        let pose = pose_of(
-            &s,
-            &[("mixamorig:LeftArm", [0.0, 0.0, 1.0], deg.to_radians())],
-        );
+        let pose = pose_of(&s, &[("mixamorig:LeftArm", [0.0, 0.0, 1.0], deg.to_radians())]);
         let posed_axis = {
             let j = arm as usize;
             let k = fa as usize;
-            (
-                [pose[j][12], pose[j][13], pose[j][14]],
-                [pose[k][12], pose[k][13], pose[k][14]],
-            )
+            ([pose[j][12], pose[j][13], pose[j][14]], [pose[k][12], pose[k][13], pose[k][14]])
         };
         for (name, w) in [("ours", &ours), ("naive", &naive)] {
             let q = skin_lbs(&p, w, &s, &pose);
@@ -571,18 +491,10 @@ fn t3_shoulder_overhead() {
         // e-fold over ~the vertex-bone distance (0.1 m): some arm weight
         // 30 cm down is expected, none at the hips.
         if q[1] < 0.2 {
-            assert!(
-                weight_of(&ours[v], arm) < 1e-3,
-                "v {v} at {q:?}: {:?}",
-                ours[v]
-            );
+            assert!(weight_of(&ours[v], arm) < 1e-3, "v {v} at {q:?}: {:?}", ours[v]);
         }
         if q[1] < 0.3 {
-            assert!(
-                weight_of(&ours[v], arm) < 0.15,
-                "v {v} at {q:?}: {:?}",
-                ours[v]
-            );
+            assert!(weight_of(&ours[v], arm) < 0.15, "v {v} at {q:?}: {:?}", ours[v]);
         }
     }
 }
@@ -599,11 +511,7 @@ fn t5_robustness() {
     for k in 0..seg {
         p.push(p[(3 * seg + k) as usize]);
     }
-    for tri in t
-        .iter_mut()
-        .take((3 * seg * 2) as usize)
-        .skip((2 * seg * 2) as usize)
-    {
+    for tri in t.iter_mut().take((3 * seg * 2) as usize).skip((2 * seg * 2) as usize) {
         for v in tri.iter_mut() {
             if *v >= 3 * seg && *v < 4 * seg {
                 *v = base + (*v - 3 * seg);
@@ -619,17 +527,10 @@ fn t5_robustness() {
     p.push([2.0, 0.0, 3.0]);
     t.push([16, 17, fin]);
     // A floating eyeball-like shell, a garment tube, a far shell with no bone.
-    for (x0, x1, r, off) in [
-        (2.0f32, 2.5f32, 0.2f32, [0.0, 3.0, 0.0]),
-        (3.0, 7.0, 1.1, [0.0; 3]),
-        (50.0, 51.0, 0.5, [0.0; 3]),
-    ] {
+    for (x0, x1, r, off) in [(2.0f32, 2.5f32, 0.2f32, [0.0, 3.0, 0.0]), (3.0, 7.0, 1.1, [0.0; 3]), (50.0, 51.0, 0.5, [0.0; 3])] {
         let (q, u) = cylinder(x0, x1, r, 8, 4);
         let o = p.len() as u32;
-        p.extend(
-            q.iter()
-                .map(|v| [v[0] + off[0], v[1] + off[1], v[2] + off[2]]),
-        );
+        p.extend(q.iter().map(|v| [v[0] + off[0], v[1] + off[1], v[2] + off[2]]));
         t.extend(u.iter().map(|tri| tri.map(|i| i + o)));
     }
     // An unreferenced vertex.
@@ -641,11 +542,7 @@ fn t5_robustness() {
     check_rows(&a.weights, s.len());
     assert_eq!(a.weights, b.weights, "not deterministic");
     for k in 0..seg as usize {
-        assert_eq!(
-            a.weights[3 * seg as usize + k],
-            a.weights[base as usize + k],
-            "seam split"
-        );
+        assert_eq!(a.weights[3 * seg as usize + k], a.weights[base as usize + k], "seam split");
     }
     assert!(a.report.shells.len() >= 4);
     // 8 influences.
@@ -721,3 +618,4 @@ fn rayon_matches_single_thread() {
         .install(|| auto_weights(&mesh, &b.skel));
     assert_eq!(par, one);
 }
+

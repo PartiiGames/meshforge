@@ -206,8 +206,7 @@ impl Rig {
             }
         }
         let name = |j: usize| base_name(&skel.bones[j].name).to_ascii_lowercase();
-        let tip_ok =
-            |j: usize| roles[j] == JointRole::NonDeform && is_tip_name(&skel.bones[j].name);
+        let tip_ok = |j: usize| roles[j] == JointRole::NonDeform && is_tip_name(&skel.bones[j].name);
         let parent = |j: usize| skel.bones[j].parent.map(|p| p as usize).filter(|&p| p < n);
 
         // Primary child: the child that continues the chain.
@@ -265,11 +264,7 @@ impl Rig {
             match parent(j) {
                 Some(p) => {
                     let d = sub(pos[j], pos[p]);
-                    [
-                        pos[j][0] + 0.5 * d[0],
-                        pos[j][1] + 0.5 * d[1],
-                        pos[j][2] + 0.5 * d[2],
-                    ]
+                    [pos[j][0] + 0.5 * d[0], pos[j][1] + 0.5 * d[1], pos[j][2] + 0.5 * d[2]]
                 }
                 None => pos[j],
             }
@@ -314,7 +309,9 @@ impl Rig {
                         twists.push(cur as u16);
                         let next = primary(cur, &|x| body_child(x));
                         match next {
-                            Some(x) if roles[x] == JointRole::Twist && twists.len() < 16 => cur = x,
+                            Some(x) if roles[x] == JointRole::Twist && twists.len() < 16 => {
+                                cur = x
+                            }
                             Some(x) => break pos[x],
                             None => break leaf_ext(cur),
                         }
@@ -441,10 +438,7 @@ pub fn finger_palm_dirs(fingers: &[Chain], thumb: &[bool]) -> Vec<Option<Vec3>> 
                 let n = normalize(n);
                 let mut mid = [0f32; 3];
                 for &k in &others {
-                    mid = crate::math::add(
-                        mid,
-                        scale(fingers[k].points[0], 1.0 / others.len() as f32),
-                    );
+                    mid = crate::math::add(mid, scale(fingers[k].points[0], 1.0 / others.len() as f32));
                 }
                 let tip = fingers[th].points[fingers[th].points.len() - 1];
                 let off = sub(tip, mid);
@@ -459,10 +453,7 @@ pub fn finger_palm_dirs(fingers: &[Chain], thumb: &[bool]) -> Vec<Option<Vec3>> 
             let mut curl = [0f32; 3];
             let mut bend = 0f32;
             for k in 1..c.points.len() - 1 {
-                let (a, b) = (
-                    sub(c.points[k], c.points[k - 1]),
-                    sub(c.points[k + 1], c.points[k]),
-                );
+                let (a, b) = (sub(c.points[k], c.points[k - 1]), sub(c.points[k + 1], c.points[k]));
                 if length(a) > 0.0 && length(b) > 0.0 {
                     let (a, b) = (normalize(a), normalize(b));
                     curl = crate::math::add(curl, sub(b, a));
@@ -522,9 +513,7 @@ mod tests {
     fn finger_palm_from_thumb_and_curl() {
         // Fingers along +X, thumb tip on +Y: the palm is +Y.
         let mut s = Skeleton::with_root("Root");
-        let hand = s
-            .add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0]))
-            .unwrap();
+        let hand = s.add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0])).unwrap();
         for (f, z) in [("Index", 0.5), ("Middle", 0.0), ("Pinky", -0.5)] {
             let mut p = hand;
             for k in 1..4 {
@@ -535,9 +524,7 @@ mod tests {
         }
         let mut p = hand;
         for (k, q) in [[0.5, 0.5, 1.0], [1.0, 1.0, 1.0]].iter().enumerate() {
-            p = s
-                .add_bone(&format!("LeftHandThumb{}", k + 1), Some(p), at(*q))
-                .unwrap();
+            p = s.add_bone(&format!("LeftHandThumb{}", k + 1), Some(p), at(*q)).unwrap();
         }
         let rig = Rig::new(&s, &default_roles(&s));
         assert_eq!(rig.fingers.len(), 4);
@@ -553,19 +540,11 @@ mod tests {
         // straight one gives no answer.
         for (bend, want) in [(0.2f32, Some(-1.0f32)), (0.0, None)] {
             let mut s = Skeleton::with_root("Root");
-            let hand = s
-                .add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0]))
-                .unwrap();
+            let hand = s.add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0])).unwrap();
             let mut p = hand;
             for k in 1..4 {
                 let z = -bend * (k as f32 - 1.0).powi(2);
-                p = s
-                    .add_bone(
-                        &format!("LeftHandIndex{k}"),
-                        Some(p),
-                        at([k as f32, 0.0, z]),
-                    )
-                    .unwrap();
+                p = s.add_bone(&format!("LeftHandIndex{k}"), Some(p), at([k as f32, 0.0, z])).unwrap();
             }
             let rig = Rig::new(&s, &default_roles(&s));
             let got = rig.finger_palm[0].map(|n| n[2].signum());
@@ -576,18 +555,10 @@ mod tests {
     #[test]
     fn twist_group_and_segments() {
         let mut s = Skeleton::with_root("Root");
-        let arm = s
-            .add_bone("mixamorig:LeftArm", Some(0), at([0.0, 0.0, 0.0]))
-            .unwrap();
-        let tw = s
-            .add_bone("mixamorig:LeftArmTwist", Some(arm), at([1.0, 0.0, 0.0]))
-            .unwrap();
-        let fa = s
-            .add_bone("mixamorig:LeftForeArm", Some(tw), at([2.0, 0.0, 0.0]))
-            .unwrap();
-        let _sock = s
-            .add_bone("socket_l", Some(fa), at([2.0, 5.0, 0.0]))
-            .unwrap();
+        let arm = s.add_bone("mixamorig:LeftArm", Some(0), at([0.0, 0.0, 0.0])).unwrap();
+        let tw = s.add_bone("mixamorig:LeftArmTwist", Some(arm), at([1.0, 0.0, 0.0])).unwrap();
+        let fa = s.add_bone("mixamorig:LeftForeArm", Some(tw), at([2.0, 0.0, 0.0])).unwrap();
+        let _sock = s.add_bone("socket_l", Some(fa), at([2.0, 5.0, 0.0])).unwrap();
         let roles = default_roles(&s);
         let rig = Rig::new(&s, &roles);
         assert_eq!(rig.bones.len(), 2);
