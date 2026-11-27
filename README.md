@@ -9,6 +9,7 @@ Status: early development.
 ## Layout
 - `crates/meshforge`: core (half-edge mesh, edit ops, export). No GPU.
 - `crates/meshforge-wasm`: wasm-bindgen bindings.
+- `crates/meshforge-cli`: the `meshforge` command-line tool (apply JSON commands, sessions, PNG previews, info/validate, weights); see `docs/cli.md`.
 - `web/`: three.js preview page (`scripts/build-wasm.sh`, then serve `web/`).
 - `docs/command-api.md`: the JSON command API agents use (`meshforge::command`).
 - `benches/`: criterion benchmarks.

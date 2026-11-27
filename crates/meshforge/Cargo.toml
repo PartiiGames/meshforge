@@ -4,7 +4,6 @@ description = "meshforge: modelling, rigging and mesh editing for Rust and the w
 readme = "README.md"
 keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
 categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
-homepage = "https://github.com/PartiiGames/meshforge"
 documentation = "https://docs.rs/meshforge"
 include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true

@@ -35,6 +35,19 @@ Runtime dependencies of crates/meshforge-wasm (in addition to the above):
     wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
 - Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
 
+Runtime dependencies of crates/meshforge-cli (binary `meshforge`; publish = false), in addition
+to crates/meshforge with features "command" and "rayon" (listed above). All pure Rust, no C:
+- clap 4 (MIT OR Apache-2.0), https://github.com/clap-rs/clap; default features off, features
+  std, help, usage, error-context, suggestions, derive
+  - clap_builder, clap_lex, anstyle (all MIT OR Apache-2.0); strsim (MIT); build time only:
+    clap_derive, heck, syn, quote, proc-macro2 (MIT OR Apache-2.0)
+- serde_json 1 (MIT OR Apache-2.0), listed above
+- miniz_oxide 0.8 (MIT OR Zlib OR Apache-2.0), https://github.com/Frommi/miniz_oxide; zlib
+  compression for the PNG previews (PNG chunks and CRC are written by meshforge-cli itself,
+  from the PNG specification, W3C/ISO 15948)
+  - adler2 (0BSD OR MIT OR Apache-2.0)
+- The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
+
 web/ preview page:
 - three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from
   cdn.jsdelivr.net (pinned version); not vendored in this repository.

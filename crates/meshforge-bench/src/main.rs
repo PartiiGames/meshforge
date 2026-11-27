@@ -395,31 +395,35 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
             ))
         }
         "vertex_normals" => {
-            // Timed: a full recompute of face + vertex normals after a
-            // positions change, what the Blender side measures. Blender keeps
-            // one mesh (with its face/corner arrays and runtime caches) across
-            // all repeats and only tags positions dirty; likewise the
-            // position-independent topology index (`NormalTopology`, built
-            // from connectivity only) is built once, outside the timed region,
-            // and reused for every repeat. Every repeat's input is a fresh copy
-            // of the same base mesh, so the topology is identical (checked).
+            // Timed: a full recompute of face + vertex normals from a plain
+            // Mesh, the no-cache `vertex_normals` (nothing built beforehand,
+            // nothing kept between calls).
             //
-            // `extra` also reports, as medians over all calls but the first:
-            // the index build, a recompute with a freshly built index and the
-            // no-cache `vertex_normals`.
+            // `extra.repeated_edits` times the cached path for repeated edits
+            // of one mesh: Blender keeps one mesh (with its face/corner arrays
+            // and runtime caches) across all repeats and only tags positions
+            // dirty; likewise the position-independent topology index
+            // (`NormalTopology`, built from connectivity only) is built once,
+            // untimed, and reused. Every repeat's input is a fresh copy of the
+            // same base mesh, so the topology is identical (checked). `extra`
+            // also reports the index build and a recompute with a freshly
+            // built index. All `extra` statistics are over all calls but the
+            // first.
             let state: std::cell::RefCell<(Option<NormalTopology>, [Vec<f64>; 3])> =
                 Default::default();
             Ok((
-                "meshforge::ops::NormalTopology::vertex_normals (face + angle-weighted vertex normals; topology index built once, untimed)".into(),
+                "meshforge::ops::vertex_normals (face + angle-weighted vertex normals; no cache, one call from a plain Mesh)".into(),
                 Box::new(move |m| {
+                    // The timed call first, so the extra measurements below
+                    // do not warm its caches.
+                    let (t, n) = timed(|| vertex_normals(black_box(&m)));
+                    black_box(n);
                     let mut st = state.borrow_mut();
                     if st.0.is_none() {
                         st.0 = Some(NormalTopology::new(&m));
                     }
-                    // The timed call first, so the extra measurements below
-                    // do not disturb its caches.
                     let topo = st.0.as_ref().expect("set above");
-                    let (t, n) = timed(|| topo.vertex_normals(black_box(&m)));
+                    let (t_cached, n) = timed(|| topo.vertex_normals(black_box(&m)));
                     black_box(n);
                     let (t_build, fresh) = timed(|| NormalTopology::new(black_box(&m)));
                     if st.0.as_ref() != Some(&fresh) {
@@ -427,19 +431,16 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     }
                     let (t_fresh, n) = timed(|| fresh.vertex_normals(black_box(&m)));
                     black_box(n);
-                    let (t_cold, n) = timed(|| vertex_normals(black_box(&m)));
-                    black_box(n);
-                    st.1[0].push(t_build);
-                    st.1[1].push(t_fresh);
-                    st.1[2].push(t_cold);
-                    let med = |v: &[f64]| {
-                        let v = if v.len() > 1 { &v[1..] } else { v };
-                        stats(v)["median_ms"].clone()
-                    };
+                    st.1[0].push(t_cached);
+                    st.1[1].push(t_build);
+                    st.1[2].push(t_fresh);
+                    let tail = |v: &[f64]| if v.len() > 1 { v[1..].to_vec() } else { v.to_vec() };
+                    let mut cached = stats(&tail(&st.1[0]));
+                    cached["impl"] = json!("meshforge::ops::NormalTopology::vertex_normals (topology index built once, untimed, reused)");
                     let extra = json!({
-                        "topology_build_median_ms": med(&st.1[0]),
-                        "fresh_index_median_ms": med(&st.1[1]),
-                        "uncached_median_ms": med(&st.1[2]),
+                        "repeated_edits": cached,
+                        "topology_build_median_ms": stats(&tail(&st.1[1]))["median_ms"],
+                        "fresh_index_median_ms": stats(&tail(&st.1[2]))["median_ms"],
                     });
                     Ok((t, m, extra))
                 }),
