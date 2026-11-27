@@ -1,0 +1,51 @@
+# meshforge
+
+**meshforge: modelling, rigging and mesh editing for Rust and the web.**
+
+A code-first, CPU-only 3D modelling kernel in pure Rust. It builds for native targets and for `wasm32-unknown-unknown` with no C dependencies, no GPU and no filesystem access, so the same code runs in a server, a game tool or a browser tab.
+
+- **Half-edge mesh** with stable handles, triangles, quads and n-gons, open boundaries, and repair of non-manifold input on import.
+- **Edit ops:** extrude, Catmull-Clark subdivision, mirror, merge by distance, loop cut, vertex normals. All of them carry UVs, attribute layers and skin weights.
+- **Rigging:** `auto_weights` (bone heat diffusion on a robust Laplacian, with twist, finger and hair handling) and `transfer_weights` (robust weight inpainting, for garments, hair and accessories).
+- **I/O:** glTF 2.0 import and export (including `EXT_meshopt_compression` decoding) and OBJ import, bytes in and bytes out.
+- **Agent command API:** a JSON-in, JSON-out `command::Session` with selection, undo and redo, built for AI agents to drive.
+
+## Example
+
+```rust
+use meshforge::weights::{auto_weights, TriMeshRef};
+use meshforge::{math::MAT4_IDENTITY, ops, Mesh, Skeleton};
+
+// A capped cylinder along Y, centred on the origin, 2 units tall.
+let mut mesh = Mesh::cylinder(0.2, 2.0, 16, true);
+// Extrude its top cap 0.5 units along the normal.
+let top: Vec<_> = mesh
+    .faces()
+    .filter(|&f| mesh.face_normal(f)[1] > 0.9)
+    .collect();
+ops::extrude_faces(&mut mesh, &top, 0.5).unwrap();
+
+// Two bones: one at the centre, one halfway up.
+let mut skel = Skeleton::new();
+let root = skel.add_bone("Lower", None, MAT4_IDENTITY).unwrap();
+let mut mid = MAT4_IDENTITY;
+mid[13] = 0.5; // translate y by 0.5 (column-major)
+skel.add_bone("Upper", Some(root), mid).unwrap();
+
+// Skin weights: four joints and four weights per vertex.
+let tris = mesh.to_tri_mesh();
+let weights = auto_weights(&TriMeshRef::from(&tris), &skel);
+assert_eq!(weights.len(), tris.positions.len());
+```
+
+## Features
+
+- `gltf` (default): glTF 2.0 import and export.
+- `command` (default): the agent command API.
+- `rayon` (off): multithreaded kernels. Everything works without it, including in wasm.
+
+## Licence
+
+Dual-licensed under MIT or Apache-2.0, at your option. Third-party notices are in `NOTICE`. Algorithms come from published papers (cited in `NOTICE` and the docs); no GPL code (including Blender's) was read or used.
+
+Repository, benchmarks against Blender and the design docs: <https://github.com/PartiiGames/meshforge>

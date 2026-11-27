@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Print a Markdown score-card from blender.json and modelii.json of one node.
+"""Print a Markdown score-card from blender.json and meshforge.json of one node.
 
   compare.py bench-results/<node>/<date>            # dir holding both files
-  compare.py --blender blender.json --modelii modelii.json [--stat median]
+  compare.py --blender blender.json --meshforge meshforge.json [--stat median]
 
-Speed-up = Blender time / modelii time (above 1 means modelii is faster).
+Speed-up = Blender time / meshforge time (above 1 means meshforge is faster).
 Standard library only.
 """
 
@@ -21,8 +21,8 @@ COUNT_KEYS = ("verts", "edges", "faces")
 def load(path):
     with open(path) as f:
         doc = json.load(f)
-    if not str(doc.get("schema", "")).startswith("modelii-bench-results/"):
-        sys.exit("%s: not a modelii-bench-results file" % path)
+    if not str(doc.get("schema", "")).startswith("meshforge-bench-results/"):
+        sys.exit("%s: not a meshforge-bench-results file" % path)
     return doc
 
 
@@ -44,23 +44,23 @@ def counts_match(a, b):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("dir", nargs="?", help="directory with blender.json and modelii.json")
+    ap.add_argument("dir", nargs="?", help="directory with blender.json and meshforge.json")
     ap.add_argument("--blender")
-    ap.add_argument("--modelii")
+    ap.add_argument("--meshforge")
     ap.add_argument("--stat", choices=("min", "median", "mean"), default="median")
     args = ap.parse_args(argv)
 
     bpath = args.blender or (args.dir and os.path.join(args.dir, "blender.json"))
-    mpath = args.modelii or (args.dir and os.path.join(args.dir, "modelii.json"))
+    mpath = args.meshforge or (args.dir and os.path.join(args.dir, "meshforge.json"))
     if not bpath or not mpath:
-        ap.error("give a directory, or both --blender and --modelii")
+        ap.error("give a directory, or both --blender and --meshforge")
     b, m = load(bpath), load(mpath)
 
     notes = []
     if b.get("node") != m.get("node"):
-        notes.append("node differs: blender=%s modelii=%s" % (b.get("node"), m.get("node")))
+        notes.append("node differs: blender=%s meshforge=%s" % (b.get("node"), m.get("node")))
     if b.get("threads") != m.get("threads"):
-        notes.append("threads differ: blender=%s modelii=%s" % (b.get("threads"), m.get("threads")))
+        notes.append("threads differ: blender=%s meshforge=%s" % (b.get("threads"), m.get("threads")))
     if b.get("cases_sha256") and m.get("cases_sha256") and b["cases_sha256"] != m["cases_sha256"]:
         notes.append("cases.json differs between the two runs (sha256 mismatch)")
 
@@ -69,7 +69,7 @@ def main(argv=None):
     names = list(bcases) + [n for n in mcases if n not in bcases]
     key = args.stat + "_ms"
 
-    print("### modelii vs Blender %s, node `%s`, %s threads (%s time)\n" % (
+    print("### meshforge vs Blender %s, node `%s`, %s threads (%s time)\n" % (
         b.get("tool_version", "?"), b.get("node", "?"), b.get("threads", "?"), args.stat))
     print("| case | ours ms | Blender ms | speed-up | output counts match | node | threads |")
     print("|---|---:|---:|---:|:---:|---|---:|")

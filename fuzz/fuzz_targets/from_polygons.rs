@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use modelii::Mesh;
+use meshforge::Mesh;
 
 fuzz_target!(|data: &[u8]| {
     let mut it = data.iter().copied();

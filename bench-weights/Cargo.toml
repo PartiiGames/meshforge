@@ -8,11 +8,11 @@ rust-version = "1.85"
 description = "W1 gate: times and peak memory of the weights machinery on hlab meshes, native and wasm32-wasip1."
 
 # Standalone (not a workspace member) so it builds for wasm32-wasip1 without
-# modelii's dev-dependencies.
+# meshforge's dev-dependencies.
 [workspace]
 
 [dependencies]
-modelii = { path = "../crates/modelii", default-features = false, features = ["gltf"] }
+meshforge = { path = "../crates/meshforge", default-features = false, features = ["gltf"] }
 
 [profile.release]
 lto = true

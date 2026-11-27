@@ -1,9 +1,9 @@
-modelii
+meshforge
 Copyright 2026 Partii Games. Licensed under MIT OR Apache-2.0.
 
 Third-party components (name, licence, source) are listed below as they are added.
 
-Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
+Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
 - serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
   - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
     memchr (Unlicense OR MIT), zmij (MIT)
@@ -14,7 +14,7 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
-  features "std", "sparse-linalg"; sparse Cholesky for crates/modelii/src/weights]
+  features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,
     nano-gemm-core, nano-gemm-f32, nano-gemm-f64, nano-gemm-c32, nano-gemm-c64, pulp,
     pulp-wasm-simd-flag, dyn-stack, dyn-stack-macros, equator, equator-macro, reborrow, qd,
@@ -29,7 +29,7 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
   - Cargo.lock also lists loom/generator/cc/tracing: they sit behind spindle's cfg(loom) and are
     never built.
 
-Runtime dependencies of crates/modelii-wasm (in addition to the above):
+Runtime dependencies of crates/meshforge-wasm (in addition to the above):
 - wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
   - wasm-bindgen-shared, once_cell, cfg-if, rustversion (all MIT OR Apache-2.0); build time only:
     wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
@@ -50,7 +50,7 @@ Development-only dependencies (tests, benches, fuzzing; not shipped):
 Specifications implemented from their published text (no code copied):
 - glTF 2.0 (Khronos Group).
 - EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
-  decoder in crates/modelii/src/io/meshopt.rs was written from the specification; no
+  decoder in crates/meshforge/src/io/meshopt.rs was written from the specification; no
   meshoptimizer source was used.
 
 Algorithms implemented from published papers and references (no code copied):
@@ -61,22 +61,22 @@ Algorithms implemented from published papers and references (no code copied):
 - acos polynomial: M. Abramowitz, I. Stegun, Handbook of Mathematical Functions, 4.4.46
   (US government work, public domain).
 - N. Sharp, K. Crane, "A Laplacian for Nonmanifold Triangle Meshes", SGP 2020: tufted cover,
-  intrinsic mollification and intrinsic Delaunay Laplacian (crates/modelii/src/weights/laplacian.rs).
+  intrinsic mollification and intrinsic Delaunay Laplacian (crates/meshforge/src/weights/laplacian.rs).
 - A. Bobenko, B. Springborn, "A Discrete Laplace-Beltrami Operator for Simplicial Surfaces", 2007:
   intrinsic Delaunay edge flips.
 - R. Abdrashitov, K. Raichstat, J. Monsen, D. Hill, "Robust Skin Weights Transfer via Weight
   Inpainting", SIGGRAPH Asia 2023 Technical Communications: closest-point matching with distance and
   normal filters, inpainting of unmatched vertices, boundary smoothing
-  (crates/modelii/src/weights/transfer.rs). Written from the paper; no implementation was read.
+  (crates/meshforge/src/weights/transfer.rs). Written from the paper; no implementation was read.
 - A. Jacobson, L. Kavan, O. Sorkine-Hornung, "Robust Inside-Outside Segmentation using Generalized
   Winding Numbers", SIGGRAPH 2013: poke-through metric in the transfer tests, and shell
-  classification in auto_weights (crates/modelii/src/weights/heat.rs).
+  classification in auto_weights (crates/meshforge/src/weights/heat.rs).
 - A. Van Oosterom, J. Strackee, "The Solid Angle of a Plane Triangle", IEEE Trans. Biomedical
   Engineering 30(2), 1983: per-triangle solid angle of the winding number.
 - I. Baran, J. Popović, "Automatic Rigging and Animation of 3D Characters", SIGGRAPH 2007 [BP07]:
   bone heat, (K + M·H) w = M·H·p with H from the nearest visible bone
-  (crates/modelii/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
-  Blender or others) was read. Twist ramp, finger, rigid and hair passes are modelii's own.
+  (crates/meshforge/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
+  Blender or others) was read. Twist ramp, finger, rigid and hair passes are meshforge's own.
 - M. Garland, P. Heckbert, "Surface Simplification Using Quadric Error Metrics", SIGGRAPH 1997:
   decimation in scripts/cc0-makehuman.py (test data generation only).
 
@@ -86,5 +86,5 @@ Test data:
   MakeHuman team (their LICENSE.md, section C). Decimated tiers, garments and skeleton derived by
   scripts/cc0-makehuman.py and released under CC0 as well; see testdata/cc0/makehuman/README.md.
 
-crates/modelii-bench (publish = false) uses only rayon and serde_json, listed above, and its
+crates/meshforge-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).

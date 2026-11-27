@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/modelii", "crates/modelii-wasm", "crates/modelii-bench"]
+members = ["crates/meshforge", "crates/meshforge-wasm", "crates/meshforge-bench"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/PartiiGames/modelii"
+repository = "https://github.com/PartiiGames/meshforge"
 rust-version = "1.85"
 
 [profile.release]

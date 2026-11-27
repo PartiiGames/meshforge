@@ -1,22 +1,22 @@
-# bench-blender: modelii vs Blender
+# bench-blender: meshforge vs Blender
 
-This folder measures modelii against Blender 5.0.1 on a fixed set of mesh operations. Both sides read the same `cases.json`, build the same input meshes, time only the operation, and write results in the same JSON format. `compare.py` turns the two result files into a score-card. The goal is to be at least 2x faster than Blender on every published case.
+This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh operations. Both sides read the same `cases.json`, build the same input meshes, time only the operation, and write results in the same JSON format. `compare.py` turns the two result files into a score-card. The goal is to be at least 2x faster than Blender on every published case.
 
 | File | What it is |
 |---|---|
 | `cases.json` | The benchmark definition: inputs, op, parameters, expected output counts. |
 | `blender_bench.py` | Blender side. Runs inside Blender (`blender -b ... --python`). |
-| `run_farm.sh` | Runs inside a `k2 compute run` job on Linux x86_64: fetches and verifies Blender, runs every case, then runs modelii-bench. |
+| `run_farm.sh` | Runs inside a `k2 compute run` job on Linux x86_64: fetches and verifies Blender, runs every case, then runs meshforge-bench. |
 | `run_mac.sh` | The same on the shared Mac with the installed `Blender.app`, submitted through `macq`. |
 | `bench_lib.sh` | Shell helpers shared by both runners. |
-| `compare.py` | Reads `blender.json` + `modelii.json` and prints a Markdown score-card. |
+| `compare.py` | Reads `blender.json` + `meshforge.json` and prints a Markdown score-card. |
 
 ## Clean-room note
 
 Blender is GPL. We use it only as an external program:
 
 - These scripts are our own code. They call Blender's public Python API (`bpy`, `bmesh`), which is how any user script drives Blender. They contain no Blender code.
-- Nobody working on modelii may read, copy, port or "read and rewrite" Blender source code. That includes looking at how Blender implements an op to match its output. Match outputs by counts and by documented behaviour, not by reading Blender's code.
+- Nobody working on meshforge may read, copy, port or "read and rewrite" Blender source code. That includes looking at how Blender implements an op to match its output. Match outputs by counts and by documented behaviour, not by reading Blender's code.
 - Blender binaries are never committed. `run_farm.sh` downloads the official tarball into a cache outside git (`.cache/` is ignored).
 
 ## Running it
@@ -43,9 +43,9 @@ On the shared Mac, wrap even a one-off in `macq` (see below).
 1. picks a cache dir: `$BLENDER_CACHE`, else `$K2_JOB_CACHE` (from `--cache NAME`), else `$K2_CACHE_DIR`, else `./.cache`;
 2. fetches `blender-5.0.1.sha256` and checks that the line for `blender-5.0.1-linux-x64.tar.xz` matches the sha256 pinned in the script (a mismatch stops the run);
 3. downloads `https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz`, falling back to the official mirrors (clarkson.edu, nluug.nl), and keeps it only if its sha256 matches;
-4. extracts it once into `<cache>/blender-5.0.1-linux-x64/` and writes a `.modelii-verified` marker, so later jobs on the same cache skip steps 2-4;
+4. extracts it once into `<cache>/blender-5.0.1-linux-x64/` and writes a `.meshforge-verified` marker, so later jobs on the same cache skip steps 2-4;
 5. writes `machine.json`, measures Blender's start-up 3 times, runs each active case in its own Blender process, and writes `blender.json`;
-6. runs `target/release/modelii-bench` with the same cases and threads into `modelii.json` if the binary exists (or `$MODELII_BENCH`), then prints the score-card into `scorecard.md`.
+6. runs `target/release/meshforge-bench` with the same cases and threads into `meshforge.json` if the binary exists (or `$MESHFORGE_BENCH`), then prints the score-card into `scorecard.md`.
 
 Results go to `bench-results/<node>/<YYYY-MM-DD>/` (node = short hostname), with one log per case in `logs/`. One run is one thread count; use `--out-dir` to keep several.
 
@@ -54,7 +54,7 @@ Example job (check flags with `k2 compute run --help`):
 ```sh
 k2 compute run --os linux --arch x86_64 --cache blender --cpus 8 --mem 4G \
   --artifact 'bench-results/**' -- \
-  bash -c 'cargo build --release -p modelii-bench; bench-blender/run_farm.sh --threads 8'
+  bash -c 'cargo build --release -p meshforge-bench; bench-blender/run_farm.sh --threads 8'
 ```
 
 Reserve `--cpus` equal to `--threads`. Peak memory measured on the Mac was about 1.3 GB (`gltf_export`), so 4G is plenty. The Blender tarball is 374 MB; keep it in a named cache.
@@ -68,7 +68,7 @@ If Blender does not start on a node, the script prints the shared libraries `ldd
 `run_mac.sh` uses `/Applications/Blender.app/Contents/MacOS/Blender` (override with `--blender` or `$BLENDER`), always with `-b`, so no window opens. Submit it through macq:
 
 ```sh
-macq submit --owner modelii --name blender-bench --kind test \
+macq submit --owner meshforge --name blender-bench --kind test \
   --mem 3G --cpus 4 --cap 20m --clean-gate --out bench-results \
   -- bench-blender/run_mac.sh --threads 4
 ```
@@ -83,7 +83,7 @@ Use `--clean-gate` for numbers you will publish; leave it out for a quick check.
 
 ```sh
 python3 bench-blender/compare.py bench-results/<node>/<date>        # uses median
-python3 bench-blender/compare.py --blender a.json --modelii b.json --stat min
+python3 bench-blender/compare.py --blender a.json --meshforge b.json --stat min
 ```
 
 The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x or more), output counts match, node, threads. Below it: the geometric-mean speed-up, how many cases reach 2x, and Blender's start-up time (which is not included in any op time). A case whose output counts differ has its speed-up shown in brackets and left out of the mean. It warns if the two files come from different nodes, thread counts or `cases.json` versions.
@@ -111,15 +111,15 @@ How each op is set up in Blender:
 - **mirror_x**: modifier `MIRROR`, axis X only, no bisect, `use_mirror_merge=True`, `merge_threshold=0.001`, `use_clip=False`, mirror about the object origin (0,0,0).
 - **merge_by_distance**: `bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)` on a BMesh built from the input before timing.
 - **vertex_normals**: before each repeat one vertex position is written back through RNA, which marks positions changed and drops the cached normals. The timed call reads `mesh.vertex_normals[0]`, which recomputes face normals and angle-weighted vertex normals for the whole mesh (multi-threaded). Reading it again without the reset takes about 0.002 ms, so the reset works.
-  - modelii side: `modelii::ops::NormalTopology::vertex_normals`. `NormalTopology` is an index built from the mesh's connectivity only (face corner arrays in SIMD blocks, grouped by vertex range; never positions). Blender keeps one mesh, with its face/corner arrays and runtime caches, across all repeats and only tags positions dirty, so modelii-bench builds the index once, untimed, and reuses it for every repeat (each repeat's input copy has the same topology; the bench checks this). The index holds no positions or results; the timed call reads the positions, computes face normals, corner angles and vertex normals, and allocates and returns a fresh normals array. `extra` reports, as medians, the index build (`topology_build_median_ms`), a recompute with a freshly built index (`fresh_index_median_ms`) and the no-cache `modelii::ops::vertex_normals` (`uncached_median_ms`), so the comparison can also be read without any reuse. We have not checked (and, clean-room, cannot check from source) which of Blender's own topology caches survive a positions change.
-  - Accuracy: `normals_accuracy.py` measures Blender's normals against a float64 reference on meshes written by modelii's `normals_report` test (see the script header), with the same statistics modelii prints.
+  - meshforge side: `meshforge::ops::NormalTopology::vertex_normals`. `NormalTopology` is an index built from the mesh's connectivity only (face corner arrays in SIMD blocks, grouped by vertex range; never positions). Blender keeps one mesh, with its face/corner arrays and runtime caches, across all repeats and only tags positions dirty, so meshforge-bench builds the index once, untimed, and reuses it for every repeat (each repeat's input copy has the same topology; the bench checks this). The index holds no positions or results; the timed call reads the positions, computes face normals, corner angles and vertex normals, and allocates and returns a fresh normals array. `extra` reports, as medians, the index build (`topology_build_median_ms`), a recompute with a freshly built index (`fresh_index_median_ms`) and the no-cache `meshforge::ops::vertex_normals` (`uncached_median_ms`), so the comparison can also be read without any reuse. We have not checked (and, clean-room, cannot check from source) which of Blender's own topology caches survive a positions change.
+  - Accuracy: `normals_accuracy.py` measures Blender's normals against a float64 reference on meshes written by meshforge's `normals_report` test (see the script header), with the same statistics meshforge prints.
 - **gltf_export**: `export_format="GLB"`, normals on, no UVs, no materials, no tangents or colours, no animation, skins, morphs, cameras, lights or extras, no Draco, +Y up, `use_selection=False`, `export_apply=False`. The result also records the .glb size and the vertex and triangle counts read back from the file.
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
 
 ### Input generators
 
-These definitions are exact. modelii-bench must build the same vertex order and face winding. All faces are counter-clockwise seen from outside (or from +Z for grids). Positions are computed in double precision and stored as float32.
+These definitions are exact. meshforge-bench must build the same vertex order and face winding. All faces are counter-clockwise seen from outside (or from +Z for grids). Positions are computed in double precision and stored as float32.
 
 - **`grid`** `{n, size, center}`: an n x n grid of quads in the plane z = center.z, spanning `center.xy ± size/2`. Vertex `v(i,j) = j*(n+1) + i` for `i, j` in `0..=n`, at `x = center.x - size/2 + size*i/n`, `y = center.y - size/2 + size*j/n`. Face `f(i,j) = j*n + i` for `i, j` in `0..n` has corners `[v(i,j), v(i+1,j), v(i+1,j+1), v(i,j+1)]`. Counts: V = (n+1)², E = 2n(n+1), F = n².
 - **`grid_split`** `{n, size, center}`: the `grid` faces in the same order, but face f owns vertices `4f .. 4f+3`, at the positions of its 4 `grid` corners in corner order. V = 4n², E = 4n², F = n².
@@ -132,15 +132,15 @@ These definitions are exact. modelii-bench must build the same vertex order and 
 
 Each active case has `expect` in `cases.json`. Both sides record `output_counts` and the Blender side sets `expect_match`. All M1 cases match on Blender 5.0.1. Edges are unique undirected edges; faces are polygons (not triangles). For `gltf_export` the counts are the scene mesh's (the export does not change it); file-level counts are in `extra`.
 
-## Results JSON (`modelii-bench-results/1`)
+## Results JSON (`meshforge-bench-results/1`)
 
-`blender.json` and `modelii.json` use the same schema:
+`blender.json` and `meshforge.json` use the same schema:
 
 ```jsonc
 {
-  "schema": "modelii-bench-results/1",
-  "tool": "blender",                 // or "modelii"
-  "tool_version": "5.0.1",           // modelii: crate version, ideally + git sha
+  "schema": "meshforge-bench-results/1",
+  "tool": "blender",                 // or "meshforge"
+  "tool_version": "5.0.1",           // meshforge: crate version, ideally + git sha
   "node": "luzz",                    // short hostname (hostname -s)
   "threads": 4,                      // the thread count the op was allowed
   "cases_sha256": "…",               // sha256 of the cases.json bytes used
@@ -172,13 +172,13 @@ Each active case has `expect` in `cases.json`. Both sides record `output_counts`
 
 `machine.json` (written by the runner through Blender's Python): `hostname`, `os`, `kernel`, `os_release`, `machine`, `cpu_model`, `physical_cores`, `logical_cpus`, `performance_cores` (Mac), `ram_bytes`, `blender_version`, `blender_build_hash`, `python`.
 
-## modelii-bench: the contract for the Rust side
+## meshforge-bench: the contract for the Rust side
 
 The runners call it as:
 
 ```sh
-target/release/modelii-bench --cases bench-blender/cases.json --threads T \
-  [--repeat R] [--warmup W] [--case NAME]... --out modelii.json
+target/release/meshforge-bench --cases bench-blender/cases.json --threads T \
+  [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json
 ```
 
 It must:
@@ -188,7 +188,7 @@ It must:
 - **Inputs**: build each input with the generators above, from `input.generator` and `input.params`, outside the timed region.
 - **Timing**: for each case run `warmup + repeat` iterations; each starts from a fresh copy of the input (copy untimed); time only the op with a monotonic clock (`std::time::Instant`); keep the `repeat` timed values in `times_ms`, in milliseconds as f64, and report `min_ms`, `median_ms` (mean of the middle two for an even count), `mean_ms`, `stdev_ms` (sample standard deviation, 0 for one value).
 - **Ops**: do what `op` + `op_params` say, with the same meaning as the Blender setup above (e.g. `extrude_faces` removes the original faces of the region; `subdivide_cc` with `limit_surface: false` gives level-L Catmull-Clark positions; `mirror` welds the seam within `merge_distance`; `gltf_export` writes a real .glb with positions, normals and indices, no UVs or materials, to a temp file that is deleted afterwards).
-- **Output**: write the schema above with `tool: "modelii"`, `node` = short hostname, `startup_ms: null`, `cases_sha256` of the cases file bytes, and per case `name`, `op`, `status`, `impl` (e.g. `"modelii::ops::extrude_faces"`), `threads`, `warmup`, `repeat`, `input_counts`, `output_counts`, `times_ms` and the stats. `setup_ms`, `expect_match` and `extra` are optional. A failing case gets `"status": "error"` and an `"error"` string; the process still writes the file and exits 1.
+- **Output**: write the schema above with `tool: "meshforge"`, `node` = short hostname, `startup_ms: null`, `cases_sha256` of the cases file bytes, and per case `name`, `op`, `status`, `impl` (e.g. `"meshforge::ops::extrude_faces"`), `threads`, `warmup`, `repeat`, `input_counts`, `output_counts`, `times_ms` and the stats. `setup_ms`, `expect_match` and `extra` are optional. A failing case gets `"status": "error"` and an `"error"` string; the process still writes the file and exits 1.
 - **Counts**: `output_counts` counts vertices, unique undirected edges and polygons after the op, so `compare.py` can check them against Blender's.
 
 ## Local check (2026-11-27)

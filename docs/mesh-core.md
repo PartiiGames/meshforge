@@ -1,7 +1,7 @@
-# modelii mesh core
+# meshforge mesh core
 
 This page is for engineers writing edit ops, auto-weights and I/O on top of
-`crates/modelii`. The API reference is in rustdoc (`cargo doc -p modelii --open`).
+`crates/meshforge`. The API reference is in rustdoc (`cargo doc -p meshforge --open`).
 
 ## Data structure
 
@@ -193,7 +193,7 @@ bytes.
 * `io::gltf::import` and `import_with` (which takes options and a resolver for
   external URIs) read `.glb` and `.gltf`. They support
   `KHR_mesh_quantization`, sparse accessors, triangle strips and fans, and
-  **`EXT_meshopt_compression`**. The hlab GLBs require meshopt, so modelii
+  **`EXT_meshopt_compression`**. The hlab GLBs require meshopt, so meshforge
   includes its own pure-Rust decoder (`io/meshopt.rs`), written from the
   Khronos specification.
   * All triangle primitives of a node become one `Mesh`.
@@ -228,4 +228,4 @@ bytes.
 | glb export | 56 ms (with UVs: 69 ms) |
 | glb import (with UVs, includes weld and rebuild) | 177 ms |
 
-Run them with `cargo bench -p modelii --bench core`.
+Run them with `cargo bench -p meshforge --bench core`.

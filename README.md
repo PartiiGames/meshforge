@@ -1,14 +1,16 @@
-# modelii
+# meshforge
+
+**meshforge: modelling, rigging and mesh editing for Rust and the web.**
 
 A code-first, CPU-only 3D modelling kernel in Rust, for native and wasm. Agents drive it through a small command API ("extrude these faces 0.2", "boolean", "unwrap", "rig to this skeleton"), and a three.js page previews every step.
 
 Status: early development.
 
 ## Layout
-- `crates/modelii`: core (half-edge mesh, edit ops, export). No GPU.
-- `crates/modelii-wasm`: wasm-bindgen bindings.
+- `crates/meshforge`: core (half-edge mesh, edit ops, export). No GPU.
+- `crates/meshforge-wasm`: wasm-bindgen bindings.
 - `web/`: three.js preview page (`scripts/build-wasm.sh`, then serve `web/`).
-- `docs/command-api.md`: the JSON command API agents use (`modelii::command`).
+- `docs/command-api.md`: the JSON command API agents use (`meshforge::command`).
 - `benches/`: criterion benchmarks.
 - `bench-blender/`: headless Blender comparison harness (our own scripts; Blender is run as an external program, none of its code is included).
 

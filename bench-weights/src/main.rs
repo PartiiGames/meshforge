@@ -33,17 +33,17 @@
 //! the library itself has no unsafe code).
 #![allow(clippy::needless_range_loop)]
 
-use modelii::weights::bvh::Bvh;
-use modelii::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
-use modelii::weights::post::TopK;
-use modelii::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
-use modelii::weights::weld::{extract, weld, Shells};
-use modelii::weights::{
+use meshforge::weights::bvh::Bvh;
+use meshforge::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
+use meshforge::weights::post::TopK;
+use meshforge::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
+use meshforge::weights::weld::{extract, weld, Shells};
+use meshforge::weights::{
     auto_weights_with, AutoWeightsOptions,
     transfer_weights_prepared, Influences4, SkinnedMeshRef, TransferOptions, TransferSource,
     TriMeshRef,
 };
-use modelii::Point3;
+use meshforge::Point3;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -123,7 +123,7 @@ struct Bone {
     b: Point3,
 }
 
-fn bones_of(scene: &modelii::Scene) -> Vec<Bone> {
+fn bones_of(scene: &meshforge::Scene) -> Vec<Bone> {
     let Some(sk) = scene.skeletons.first() else {
         return Vec::new();
     };
@@ -357,7 +357,7 @@ struct Part {
     w: Vec<Influences4>,
 }
 
-fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
+fn parts_of(scene: &meshforge::Scene) -> Option<(Part, Vec<Part>)> {
     let obj = scene
         .objects
         .iter()
@@ -366,7 +366,7 @@ fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
     let (j, w) = m.skin_weights()?.to_fixed4();
     let rows: Vec<Influences4> = j.into_iter().zip(w).collect();
     let mat = m
-        .attr(modelii::AttrDomain::Face, "material")
+        .attr(meshforge::AttrDomain::Face, "material")
         .and_then(|a| a.as_i32());
     let mut faces = Vec::new();
     for f in m.faces() {
@@ -408,7 +408,7 @@ fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
 /// W3 transfer timing: prepare the source once, then one call per part.
 /// Two cases: whole mesh -> every material part (matching dominates), and
 /// the cut skin -> clothes (a third of the garment inpainted).
-fn run_transfer(name: &str, scene: &modelii::Scene) {
+fn run_transfer(name: &str, scene: &meshforge::Scene) {
     let Some((all, parts)) = parts_of(scene) else {
         eprintln!("{name}: no skinned mesh");
         return;
@@ -471,15 +471,15 @@ fn run_transfer(name: &str, scene: &modelii::Scene) {
 struct AutoInput {
     pos: Vec<Point3>,
     idx: Vec<u32>,
-    skel: modelii::Skeleton,
+    skel: meshforge::Skeleton,
 }
 
 fn auto_from_glb(bytes: &[u8]) -> Option<AutoInput> {
-    let scene = modelii::io::gltf::import(bytes).ok()?;
+    let scene = meshforge::io::gltf::import(bytes).ok()?;
     let mut a = AutoInput {
         pos: Vec::new(),
         idx: Vec::new(),
-        skel: modelii::Skeleton::new(),
+        skel: meshforge::Skeleton::new(),
     };
     for o in &scene.objects {
         if o.mesh.skin_weights().is_none() {
@@ -540,7 +540,7 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
     let mut a = AutoInput {
         pos: Vec::new(),
         idx: Vec::new(),
-        skel: modelii::Skeleton::new(),
+        skel: meshforge::Skeleton::new(),
     };
     for f in [format!("body_{tier}.obj"), "shorts.obj".into(), "top.obj".into()] {
         obj_into(&std::fs::read_to_string(d.join(f)).ok()?, &mut a);
@@ -552,7 +552,7 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
         let f: Vec<&str> = l.split_whitespace().collect();
         let parent: i32 = f[1].parse().ok()?;
         let p: Vec<f32> = f[2..5].iter().filter_map(|x| x.parse().ok()).collect();
-        let mut m = modelii::math::MAT4_IDENTITY;
+        let mut m = meshforge::math::MAT4_IDENTITY;
         m[12] = p[0];
         m[13] = p[1];
         m[14] = p[2];
@@ -671,7 +671,7 @@ fn raw_read(b: &[u8]) -> Option<AutoInput> {
     let mut a = AutoInput {
         pos: Vec::with_capacity(np as usize),
         idx: Vec::with_capacity(ni as usize),
-        skel: modelii::Skeleton::new(),
+        skel: meshforge::Skeleton::new(),
     };
     for _ in 0..np {
         a.pos.push([f(&mut o)?, f(&mut o)?, f(&mut o)?]);
@@ -832,7 +832,7 @@ fn main() {
                 eprintln!("cannot read {}", p.display());
                 continue;
             };
-            let scene = modelii::io::gltf::import(&bytes).expect("glb import");
+            let scene = meshforge::io::gltf::import(&bytes).expect("glb import");
             drop(bytes);
             let name = format!(
                 "{}/{}",
@@ -860,7 +860,7 @@ fn main() {
             eprintln!("cannot read {}", p.display());
             continue;
         };
-        let scene = modelii::io::gltf::import(&bytes).expect("glb import");
+        let scene = meshforge::io::gltf::import(&bytes).expect("glb import");
         drop(bytes);
         let bones = bones_of(&scene);
         let name = format!(

@@ -6,7 +6,7 @@
 //   node web/test/page-headless.mjs [screenshot.png]
 //
 // Serves web/ on a local port, loads the page in headless Chromium, drives
-// it through window.__modelii, and checks that geometry, selection colours
+// it through window.__meshforge, and checks that geometry, selection colours
 // and timings update without rebuilding the scene.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -50,10 +50,10 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
 try {
   await page.goto(url);
-  await page.waitForFunction(() => window.__modelii?.ready, null, { timeout: 30000 });
+  await page.waitForFunction(() => window.__meshforge?.ready, null, { timeout: 30000 });
 
   const state = () => page.evaluate(() => {
-    const m = window.__modelii;
+    const m = window.__meshforge;
     const out = {};
     for (const [name, o] of m.objects) {
       const g = o.mesh.geometry;
@@ -70,7 +70,7 @@ try {
     }
     return { out, children: m.scene.children.length, last: m.last && { apply: m.last.apply, buffers: m.last.buffers, ok: m.last.reply.ok } };
   });
-  const run = (cmd) => page.evaluate((c) => window.__modelii.run(c), cmd);
+  const run = (cmd) => page.evaluate((c) => window.__meshforge.run(c), cmd);
 
   let s = await state();
   assert.equal(s.out.box.verts, 36, 'cube: 12 flat triangles');
@@ -116,7 +116,7 @@ try {
 
   r = await run({ op: 'extrude', object: 'box', faces: [3], distance: 0.3 });
   assert.ok(r.ok || r.error.code === 'not_implemented');
-  const wire = await page.evaluate(() => { document.getElementById('wire').click(); return [...window.__modelii.objects.values()].every((o) => o.wire.visible); });
+  const wire = await page.evaluate(() => { document.getElementById('wire').click(); return [...window.__meshforge.objects.values()].every((o) => o.wire.visible); });
   assert.equal(wire, true, 'wireframe toggle');
   await run({ op: 'select', object: 'box', select: { faces_facing: [0, 1, 0], within_deg: 60 } });
   await page.waitForTimeout(300);

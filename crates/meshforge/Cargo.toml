@@ -1,0 +1,38 @@
+[package]
+name = "meshforge"
+description = "meshforge: modelling, rigging and mesh editing for Rust and the web. Pure-Rust, CPU-only half-edge mesh kernel with edit ops, auto skin weights, weight transfer and glTF I/O; builds for wasm."
+readme = "README.md"
+keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
+categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
+homepage = "https://github.com/PartiiGames/meshforge"
+documentation = "https://docs.rs/meshforge"
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["gltf", "command"]
+## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
+gltf = ["dep:serde_json"]
+## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf` for import/export.
+command = ["gltf", "dep:serde"]
+## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
+rayon = ["dep:rayon", "faer/rayon"]
+
+[dependencies]
+serde_json = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+rayon = { version = "1", optional = true }
+# Sparse Cholesky for the weights solvers (MIT). Kept behind weights::solver::SpdSolver.
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+
+[dev-dependencies]
+proptest = "1"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "core"
+harness = false

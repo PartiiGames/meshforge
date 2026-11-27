@@ -1,6 +1,6 @@
 # Auto-weights and weight transfer: design
 
-Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and `transfer_weights` in `crates/modelii`. Customer: hlab (humanoid generator). No code yet.
+Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and `transfer_weights` in `crates/meshforge`. Customer: hlab (humanoid generator). No code yet.
 
 ## 0. Summary
 
@@ -179,7 +179,7 @@ Against Blender: the 5–20× target is measured, not assumed (§6.4). Our hero 
 - **Balloon:** 95th percentile of garment-to-body distance, posed divided by bind.
 - **Timing:** wall time per call, native 1 thread, native `rayon`, wasm (node, single thread).
 
-**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
+**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
 
 For each character × tier, compare these columns:
 - **A, current:** hlab's weights as given.

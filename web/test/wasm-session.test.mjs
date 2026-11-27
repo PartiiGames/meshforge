@@ -4,10 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { initSync, Session } from '../pkg/modelii_wasm.js';
+import { initSync, Session } from '../pkg/meshforge_wasm.js';
 import { EXAMPLES } from '../core.js';
 
-const wasm = readFileSync(new URL('../pkg/modelii_wasm_bg.wasm', import.meta.url));
+const wasm = readFileSync(new URL('../pkg/meshforge_wasm_bg.wasm', import.meta.url));
 initSync({ module: wasm });
 
 const run = (s, cmd) => JSON.parse(s.apply_json(JSON.stringify(cmd)));
