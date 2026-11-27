@@ -50,7 +50,10 @@ pub use api::{
 };
 pub use api::{PartMode, PartRule, PartSelector};
 pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
-pub use transfer::{transfer_weights, transfer_weights_detailed, transfer_weights_with};
+pub use transfer::{
+    transfer_weights, transfer_weights_detailed, transfer_weights_prepared, transfer_weights_with,
+    TransferSource,
+};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///

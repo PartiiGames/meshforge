@@ -201,16 +201,65 @@ fn unit_or_zero(n: Vec3) -> Vec3 {
     }
 }
 
-/// The source prepared for queries.
-struct Source<'a> {
+/// A transfer source prepared once (BVH, normals, size) and reused for
+/// every destination: hlab transfers one body onto many garments, hair and
+/// accessories, and the BVH is the largest fixed cost of a call.
+pub struct TransferSource<'a> {
     positions: &'a [Point3],
     indices: &'a [u32],
+    weights: &'a [Influences4],
     bvh: Bvh,
     /// Unit normal per source vertex (zero where unknown).
     normals: Vec<Vec3>,
-    /// Source weights with excluded joints removed; `(joint, weight)` up to 4.
-    weights: &'a [Influences4],
-    excluded: &'a [u16],
+    diag: f32,
+}
+
+impl<'a> TransferSource<'a> {
+    /// Validates `src` and builds its BVH and normals (input normals if
+    /// given, else area-weighted normals smoothed across seams).
+    pub fn new(src: &SkinnedMeshRef<'a>) -> Result<Self, WeightsError> {
+        src.mesh.validate()?;
+        if src.weights.len() != src.mesh.positions.len() {
+            return Err(WeightsError::WeightCount {
+                weights: src.weights.len(),
+                vertices: src.mesh.positions.len(),
+            });
+        }
+        let diag =
+            Aabb::from_points(src.mesh.positions.iter().copied()).map_or(0.0, |b| length(b.size()));
+        let bvh = Bvh::from_indices(src.mesh.positions, src.mesh.indices);
+        let normals = match src.mesh.normals {
+            Some(nr) => nr.iter().map(|&n| unit_or_zero(n)).collect(),
+            None => {
+                let sw = weld(&src.mesh, 1e-5);
+                let wn = vertex_normals(&sw.positions, &sw.tris);
+                sw.scatter(&wn, [0.0; 3])
+            }
+        };
+        Ok(TransferSource {
+            positions: src.mesh.positions,
+            indices: src.mesh.indices,
+            weights: src.weights,
+            bvh,
+            normals,
+            diag,
+        })
+    }
+
+    /// Heap bytes held (BVH and normals).
+    pub fn memory_bytes(&self) -> usize {
+        self.bvh.memory_bytes() + self.normals.len() * 12
+    }
+}
+
+/// The source as seen by one call (with that call's excluded joints).
+struct Source<'s> {
+    positions: &'s [Point3],
+    indices: &'s [u32],
+    bvh: &'s Bvh,
+    normals: &'s [Vec3],
+    weights: &'s [Influences4],
+    excluded: &'s [u16],
     diag: f32,
 }
 
@@ -467,17 +516,21 @@ pub fn transfer_weights_detailed(
     dst: &TriMeshRef,
     opts: &TransferOptions,
 ) -> Result<(WeightsOutput, TransferStats), WeightsError> {
-    src.mesh.validate()?;
+    let prepared = TransferSource::new(src)?;
+    transfer_weights_prepared(&prepared, dst, opts)
+}
+
+/// As [`transfer_weights_detailed`] with a source prepared once by
+/// [`TransferSource::new`] (use it for many destinations of one body).
+pub fn transfer_weights_prepared(
+    src: &TransferSource,
+    dst: &TriMeshRef,
+    opts: &TransferOptions,
+) -> Result<(WeightsOutput, TransferStats), WeightsError> {
     dst.validate()?;
-    if src.weights.len() != src.mesh.positions.len() {
-        return Err(WeightsError::WeightCount {
-            weights: src.weights.len(),
-            vertices: src.mesh.positions.len(),
-        });
-    }
     let mut report = WeightsReport::default();
     let mut stats = TransferStats::default();
-    if src.mesh.positions.is_empty() {
+    if src.positions.is_empty() {
         report
             .warnings
             .push("the source has no vertices: every row bound to joint 0".into());
@@ -494,34 +547,20 @@ pub fn transfer_weights_detailed(
     let mut clock = Clock::start();
     let k_out = if opts.max_influences >= 8 { 8 } else { 4 };
 
-    // --- Source: BVH and normals.
-    let src_bb = Aabb::from_points(src.mesh.positions.iter().copied()).expect("non-empty");
-    let diag = length(src_bb.size());
-    let bvh = Bvh::from_indices(src.mesh.positions, src.mesh.indices);
-    let src_normals = match src.mesh.normals {
-        Some(nr) => nr.iter().map(|&n| unit_or_zero(n)).collect(),
-        None => {
-            // Smooth normals across seams: weld, compute, scatter.
-            let sw = weld(&src.mesh, 1e-5);
-            let wn = vertex_normals(&sw.positions, &sw.tris);
-            sw.scatter(&wn, [0.0; 3])
-        }
-    };
     let source = Source {
-        positions: src.mesh.positions,
-        indices: src.mesh.indices,
-        bvh,
-        normals: src_normals,
+        positions: src.positions,
+        indices: src.indices,
+        bvh: &src.bvh,
+        normals: &src.normals,
         weights: src.weights,
         excluded: &opts.exclude_joints,
-        diag,
+        diag: src.diag,
     };
     if source.bvh.num_triangles() == 0 {
         report
             .warnings
             .push("source has no triangles: nearest source vertex copy".into());
     }
-    clock.lap("source_bvh", &mut report.timings_ms);
 
     // --- Destination: weld, shells, normals.
     let w = weld(dst, opts.weld_epsilon_rel);

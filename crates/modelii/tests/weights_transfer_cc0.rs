@@ -19,8 +19,8 @@ use modelii::weights::laplacian::{robust_laplacian, LaplacianOptions};
 use modelii::weights::post::{finalize4, smooth, FinalizeOptions};
 use modelii::weights::weld::weld;
 use modelii::weights::{
-    transfer_weights_detailed, Influences4, PartMode, PartRule, PartSelector, ShellMethod,
-    SkinnedMeshRef, TransferOptions, TriMeshRef,
+    transfer_weights_detailed, transfer_weights_prepared, Influences4, PartMode, PartRule,
+    PartSelector, ShellMethod, SkinnedMeshRef, TransferOptions, TransferSource, TriMeshRef,
 };
 use modelii::{Influence, Point3, SkinWeights};
 use std::path::PathBuf;
@@ -451,8 +451,24 @@ fn cc0_transfer_timing() {
             mesh: TriMeshRef::new(&body.p, &body.i),
             weights: &bw,
         };
+        let gs = garments(&body, &bw, &rig);
+        // hlab's path: one prepared source, one call per part.
+        let t = Instant::now();
+        let prep = TransferSource::new(&src).unwrap();
+        let t_prep = t.elapsed().as_secs_f64() * 1e3;
+        let t = Instant::now();
+        for g in &gs {
+            let dst = TriMeshRef::new(&g.soup.p, &g.soup.i);
+            let (o, _) = transfer_weights_prepared(&prep, &dst, &g.opts).unwrap();
+            assert_eq!(o.weights.len(), g.soup.p.len());
+        }
+        let t_parts = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "{tier}: prepare source {t_prep:.2} ms, {} parts one by one {t_parts:.2} ms",
+            gs.len()
+        );
         let mut all = Soup::default();
-        for g in garments(&body, &bw, &rig) {
+        for g in &gs {
             all.append(&g.soup);
         }
         let dst = TriMeshRef::new(&all.p, &all.i);
