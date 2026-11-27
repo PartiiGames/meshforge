@@ -650,7 +650,7 @@ def main():
         "schema": SCHEMA,
         "tool": "blender",
         "tool_version": bpy.app.version_string,
-        "node": socket.gethostname(),
+        "node": socket.gethostname().split(".")[0],  # short hostname, same as `hostname -s`
         "threads": threads,
         "blender_argv_threads": argv_threads,
         "render_threads": bpy.context.scene.render.threads,
