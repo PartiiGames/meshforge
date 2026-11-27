@@ -1,0 +1,309 @@
+use super::*;
+use crate::ops::{extrude_faces, loop_cut};
+
+pub(crate) fn mechanical() -> Mesh {
+    let mut m = Mesh::cube(2.0);
+    for axis in 0..3 {
+        let e = m
+            .edges()
+            .find(|&e| {
+                let (a, b) = m.edge_vertices(e);
+                let (p, q) = (m.position(a), m.position(b));
+                (0..3).all(|k| (k == axis) == ((p[k] - q[k]).abs() > 1e-6))
+            })
+            .unwrap();
+        loop_cut(&mut m, e, 2, 0.5).unwrap();
+    }
+    let find = |m: &Mesh, c: [f32; 3]| -> FaceId {
+        m.faces()
+            .min_by(|&a, &b| {
+                let d = |f| {
+                    let p = m.face_centroid(f);
+                    (0..3).map(|k| (p[k] - c[k]).powi(2)).sum::<f32>()
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap()
+    };
+    let top = find(&m, [0.0, 1.0, 0.0]);
+    let r = extrude_faces(&mut m, &[top], 0.8).unwrap();
+    extrude_faces(&mut m, &r.top_faces, 0.3).unwrap();
+    let side = find(&m, [1.0, 0.0, 0.0]);
+    extrude_faces(&mut m, &[side], 0.5).unwrap();
+    let front = find(&m, [0.0, 0.0, 1.0]);
+    extrude_faces(&mut m, &[front], -0.4).unwrap();
+    m.compact();
+    m
+}
+
+fn check(m: &Mesh, layer: &str) -> UvMetrics {
+    m.validate().unwrap();
+    let met = measure(m, layer).expect("layer");
+    assert_eq!(met.flipped, 0, "{met:?}");
+    assert_eq!(met.out_of_bounds, 0, "{met:?}");
+    let uv = m
+        .attr(AttrDomain::Corner, layer)
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            assert!(uv[h.index()].iter().all(|x| x.is_finite()));
+        }
+    }
+    met
+}
+
+#[test]
+fn sphere_unwraps_cleanly() {
+    let mut m = Mesh::uv_sphere(1.0, 32, 16);
+    m.remove_attr(AttrDomain::Corner, "uv0");
+    let r = unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+    let met = check(&m, "uv0");
+    assert_eq!(r.flipped, 0);
+    assert_eq!(r.charts, met.charts);
+    assert!(met.l2_stretch < 1.02, "{met:?}");
+    assert!(met.pack_efficiency > 0.4, "{met:?}");
+    assert!(met.overlap < 1e-3, "{met:?}");
+    assert!(r.charts < 20, "{r:?}");
+}
+
+#[test]
+fn mechanical_part_is_isometric() {
+    let mut m = mechanical();
+    let r = unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+    let met = check(&m, "uv0");
+    assert!(met.max_stretch < 1.01, "{met:?} {r:?}");
+    assert!(met.overlap < 1e-3);
+}
+
+#[test]
+fn conformal_mode_and_named_layer() {
+    let mut m = Mesh::cylinder(0.5, 2.0, 24, true);
+    let opts = UnwrapOptions {
+        layer: "uv1".into(),
+        flatten: Flatten::Conformal,
+        rotation: PackRotation::Ninety,
+        margin: 0.02,
+        ..Default::default()
+    };
+    unwrap(&mut m, &opts).unwrap();
+    let met = check(&m, "uv1");
+    assert!(met.angle_distortion_deg < 2.0, "{met:?}");
+    assert!(met.l2_stretch < 1.05, "{met:?}");
+    // The original uv0 is untouched.
+    assert!(m.attr(AttrDomain::Corner, "uv0").is_some());
+}
+
+#[test]
+fn seams_mode_respects_seams_and_splits_closed_shells() {
+    // A closed cube with no seams: charts must still be disks.
+    let mut m = Mesh::cube(1.0);
+    let opts = UnwrapOptions {
+        charts: ChartMode::Seams,
+        ..Default::default()
+    };
+    let r = unwrap(&mut m, &opts).unwrap();
+    check(&m, "uv0");
+    assert!(r.splits + r.topology_cuts > 0);
+    // Seams given on every edge: six charts, one per face.
+    let mut m = Mesh::cube(1.0);
+    let seams: Vec<EdgeId> = m.edges().collect();
+    let opts = UnwrapOptions {
+        charts: ChartMode::Seams,
+        seams,
+        ..Default::default()
+    };
+    let r = unwrap(&mut m, &opts).unwrap();
+    let met = check(&m, "uv0");
+    assert_eq!(r.charts, 6);
+    assert_eq!(met.charts, 6);
+    assert!(met.max_stretch < 1.001);
+}
+
+#[test]
+fn keep_existing_seams() {
+    // The primitive sphere's UVs have seams; keeping them, every old seam
+    // edge must still be a seam.
+    let mut m = Mesh::uv_sphere(1.0, 16, 8);
+    let old = seams_from_layer(&m, "uv0");
+    assert!(!old.is_empty());
+    let opts = UnwrapOptions {
+        keep_existing_seams: true,
+        ..Default::default()
+    };
+    unwrap(&mut m, &opts).unwrap();
+    check(&m, "uv0");
+    let new = seams_from_layer(&m, "uv0");
+    for e in old {
+        assert!(new.contains(&e), "seam {e:?} lost");
+    }
+}
+
+#[cfg(feature = "gltf")]
+#[test]
+fn glb_export_splits_at_seams() {
+    use crate::io::gltf::{export_glb, import_with, ImportOptions};
+    let mut m = mechanical();
+    let r = unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+    assert!(r.seam_edges > 0);
+    let glb = export_glb(&crate::Scene::from_mesh("m", m.clone())).unwrap();
+    let (s, _) = import_with(&glb, &ImportOptions { weld: false }, None).unwrap();
+    let back = &s.objects[0].mesh;
+    assert!(back.num_vertices() > m.num_vertices());
+    // UVs survive the round trip.
+    let a = measure(&m, "uv0").unwrap();
+    let b = measure(back, "uv0").unwrap();
+    assert_eq!(a.charts, b.charts);
+    assert!((a.pack_efficiency - b.pack_efficiency).abs() < 1e-4);
+}
+
+#[test]
+fn margin_is_respected_between_charts() {
+    let mut m = mechanical();
+    let margin = 0.02;
+    unwrap(
+        &mut m,
+        &UnwrapOptions {
+            margin,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let margin = margin as f64;
+    // Per-chart UV bounding boxes can overlap for concave charts, so check
+    // vertex-to-triangle distances between different charts instead.
+    let uv = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap()
+        .to_vec();
+    let mut parent: Vec<u32> = (0..m.face_slots() as u32).collect();
+    for e in m.edges() {
+        let h = e.halfedge(0);
+        let t = h.twin();
+        if let (Some(f), Some(g)) = (m.face(h), m.face(t)) {
+            if uv[h.index()] == uv[m.next(t).index()] && uv[m.next(h).index()] == uv[t.index()] {
+                metrics::uf_union(&mut parent, f.raw(), g.raw());
+            }
+        }
+    }
+    let tris = m.triangulate();
+    let chart: Vec<u32> = tris
+        .iter()
+        .map(|t| metrics::uf_find(&mut parent, m.face(t[0]).unwrap().raw()))
+        .collect();
+    let pts: Vec<([f64; 2], u32)> = tris
+        .iter()
+        .zip(&chart)
+        .flat_map(|(t, &c)| t.map(|h| ([uv[h.index()][0] as f64, uv[h.index()][1] as f64], c)))
+        .collect();
+    for (t, &c) in tris.iter().zip(&chart) {
+        let q = t.map(|h| [uv[h.index()][0] as f64, uv[h.index()][1] as f64]);
+        for (p, pc) in &pts {
+            if *pc != c {
+                let d = point_tri_dist(*p, q);
+                assert!(d > margin * 0.999, "charts {c} and {pc} are {d} apart");
+            }
+        }
+    }
+    for p in &pts {
+        assert!(p
+            .0
+            .iter()
+            .all(|&x| x >= margin * 0.999 && x <= 1.0 - margin * 0.999));
+    }
+}
+
+fn point_tri_dist(p: [f64; 2], t: [[f64; 2]; 3]) -> f64 {
+    let o = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let s = o(t[0], t[1], t[2]).signum();
+    if s != 0.0 && (0..3).all(|k| o(t[k], t[(k + 1) % 3], p) * s >= 0.0) {
+        return 0.0;
+    }
+    (0..3)
+        .map(|k| {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l2 = d[0] * d[0] + d[1] * d[1];
+            let u = if l2 > 0.0 {
+                (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let c = [a[0] + u * d[0] - p[0], a[1] + u * d[1] - p[1]];
+            (c[0] * c[0] + c[1] * c[1]).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn rejects_bad_options() {
+    let mut m = Mesh::cube(1.0);
+    assert!(unwrap(
+        &mut m,
+        &UnwrapOptions {
+            margin: 0.5,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(unwrap(
+        &mut m,
+        &UnwrapOptions {
+            seams: vec![EdgeId::new(9999)],
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(unwrap(
+        &mut m,
+        &UnwrapOptions {
+            max_deviation_deg: 0.0,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn open_and_degenerate_inputs() {
+    // Grid (open, planar), a single triangle, a mesh with a degenerate face,
+    // and an empty mesh.
+    let mut g = Mesh::grid(8, 4, 2.0, 1.0);
+    let r = unwrap(&mut g, &UnwrapOptions::default()).unwrap();
+    let met = check(&g, "uv0");
+    assert_eq!(r.charts, 1);
+    assert!(met.max_stretch < 1.001);
+    let mut t =
+        Mesh::from_triangles(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[0, 1, 2]).unwrap();
+    unwrap(&mut t, &UnwrapOptions::default()).unwrap();
+    check(&t, "uv0");
+    let p = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let mut d = Mesh::from_triangles(&p, &[0, 1, 2, 0, 2, 3]).unwrap();
+    unwrap(&mut d, &UnwrapOptions::default()).unwrap();
+    check(&d, "uv0");
+    let mut e = Mesh::new();
+    let r = unwrap(&mut e, &UnwrapOptions::default()).unwrap();
+    assert_eq!(r.charts, 0);
+}
+
+#[test]
+fn deterministic() {
+    let mut a = Mesh::uv_sphere(1.0, 24, 12);
+    let mut b = a.clone();
+    unwrap(&mut a, &UnwrapOptions::default()).unwrap();
+    unwrap(&mut b, &UnwrapOptions::default()).unwrap();
+    assert_eq!(
+        a.attr(AttrDomain::Corner, "uv0"),
+        b.attr(AttrDomain::Corner, "uv0")
+    );
+}

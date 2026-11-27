@@ -80,6 +80,7 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
+| `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted` | `undo` / `redo`: labels of the steps reverted |
 | `history` | `{undo, redo}`: steps available |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
@@ -431,6 +432,35 @@ whole evaluated stack. Ids may be renumbered (`renumbered`); query again.
 ```json
 {"op":"apply_modifier","object":"rounded","all":true}
 ```
+
+### uv_unwrap
+
+UV-unwraps the whole object into a corner UV layer (default `uv0`; glTF
+convention, v down) and packs the charts into the unit square. Seams are
+corners with different UVs; `export_glb` splits vertices there, so ids do
+not change.
+
+* `method`: `auto` (default) cuts the mesh into low-distortion charts
+  automatically and also cuts the given `seams`; `seams` cuts only along
+  `seams` (plus mesh boundaries; charts that are not disks are still cut).
+* `seams`: edges to cut, each as two vertex ids (`[[0,2],[2,3]]`).
+* `keep_seams`: also keep the seams already in `layer` (default false).
+* `margin`: gap between charts and to the border, UV units (default 0.005, max 0.2).
+* `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+* `rotate`: `arbitrary` (default), `ninety` or `none`.
+* `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
+* `layer`: the corner layer to write (`uv0`, `uv1`, ...).
+
+```json
+{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
+```
+
+Result: `uv` = `{layer, charts, seam_edges, flipped, pack_efficiency,
+l2_stretch, max_stretch, angle_distortion_deg}`. `flipped` is 0: a chart that
+would fold is split. `l2_stretch` is 1.0 for a distortion-free unwrap.
+`warnings` says when `layer` already had UVs (replaced, or its seams kept
+with `keep_seams`) and when `method: "seams"` gave a single chart. The face
+count does not change, so `max_faces` never blocks it.
 
 ### query
 

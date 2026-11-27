@@ -111,11 +111,12 @@
     },
     {
       "name": "uv_unwrap_pack",
-      "status": "planned",
+      "status": "active",
       "phase": "M4",
       "input": { "generator": "uv_sphere", "params": { "segments": 256, "rings": 128, "radius": 1.0 } },
       "op": "uv_unwrap_pack",
-      "op_params": { "method": "angle_based", "seams": "auto", "margin": 0.001 }
+      "op_params": { "method": "auto", "seams": "auto", "margin": 0.001 },
+      "expect": { "verts": 32514, "edges": 65280, "faces": 32768 }
     },
     {
       "name": "decimate_50pct",

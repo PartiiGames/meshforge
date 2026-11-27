@@ -35,6 +35,7 @@ mod primitives;
 pub mod scene;
 pub mod skin;
 pub mod trimesh;
+pub mod uv;
 pub mod weights;
 
 pub use attr::{AttrData, AttrDomain, AttrKind};

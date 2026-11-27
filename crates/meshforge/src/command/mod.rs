@@ -853,6 +853,7 @@ impl Session {
         res.ids_truncated = truncated;
         res.renumbered = renumbered;
         res.warnings = outcome.warnings;
+        res.uv = outcome.uv;
         Ok(res)
     }
 
@@ -1601,6 +1602,76 @@ impl Session {
                 res.modifiers = Some(o.modifiers_info());
                 Ok(res)
             }
+            Command::UvUnwrap {
+                object,
+                method,
+                seams,
+                keep_seams,
+                margin,
+                layer,
+                flatten,
+                rotate,
+                max_deviation_deg,
+            } => {
+                let idx = self.require(&object)?;
+                let o = &self.objects[idx];
+                let mut opts = crate::uv::UnwrapOptions::default();
+                if let Some(mth) = method {
+                    opts.charts = match mth {
+                        UvMethod::Auto => crate::uv::ChartMode::Auto,
+                        UvMethod::Seams => crate::uv::ChartMode::Seams,
+                    };
+                }
+                for pair in seams.unwrap_or_default() {
+                    select::check_vertices(&o.mesh, &o.name, &pair)?;
+                    let h = o
+                        .mesh
+                        .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
+                        .ok_or_else(|| CommandError::EdgeNotFound {
+                            object: o.name.clone(),
+                            edge: pair,
+                        })?;
+                    opts.seams.push(h.edge());
+                }
+                opts.keep_existing_seams = keep_seams.unwrap_or(false);
+                if let Some(mg) = margin {
+                    if !mg.is_finite() || !(0.0..=0.2).contains(&mg) {
+                        return Err(CommandError::invalid("margin", "must be in 0 ..= 0.2"));
+                    }
+                    opts.margin = mg;
+                }
+                if let Some(l) = layer {
+                    if l.is_empty() || l == NORMAL {
+                        return Err(CommandError::invalid("layer", "must be a UV layer name such as uv0 or uv1"));
+                    }
+                    opts.layer = l;
+                }
+                if let Some(fl) = flatten {
+                    opts.flatten = match fl {
+                        UvFlatten::Isometric => crate::uv::Flatten::Isometric,
+                        UvFlatten::Conformal => crate::uv::Flatten::Conformal,
+                    };
+                }
+                if let Some(r) = rotate {
+                    opts.rotation = match r {
+                        UvRotate::None => crate::uv::PackRotation::None,
+                        UvRotate::Ninety => crate::uv::PackRotation::Ninety,
+                        UvRotate::Arbitrary => crate::uv::PackRotation::Arbitrary,
+                    };
+                }
+                if let Some(d) = max_deviation_deg {
+                    if !d.is_finite() || !(d > 0.0 && d <= 90.0) {
+                        return Err(CommandError::invalid("max_deviation_deg", "must be in (0, 90]"));
+                    }
+                    opts.max_deviation_deg = d;
+                }
+                if let Some(a) = o.mesh.attr(AttrDomain::Corner, &opts.layer) {
+                    if a.kind() != crate::attr::AttrKind::Vec2 {
+                        return Err(CommandError::invalid("layer", "exists and is not a Vec2 layer"));
+                    }
+                }
+                self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts))
+            }
             Command::Select {
                 object,
                 select,
@@ -2101,6 +2172,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::ApplyModifier { object, .. }
         | Command::SetModifiers { object, .. }
         | Command::Select { object, .. }
+        | Command::UvUnwrap { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
