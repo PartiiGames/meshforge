@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initSync, Session } from '../pkg/modelii_wasm.js';
+import { EXAMPLES } from '../core.js';
 
 const wasm = readFileSync(new URL('../pkg/modelii_wasm_bg.wasm', import.meta.url));
 initSync({ module: wasm });
@@ -56,5 +57,15 @@ test('short session through the wasm build', () => {
   assert.equal(r.error.message, "face 12 does not exist; mesh 'box' has 6 faces (ids 0..5)");
   assert.deepEqual(Array.from(s.object_names()), ['box']);
   assert.equal(s.mesh_buffers('nope', true), undefined);
+  s.free();
+});
+
+test('every example in the page dropdown runs', () => {
+  const s = new Session();
+  for (const [name, cmd] of EXAMPLES) {
+    const r = JSON.parse(s.apply_json(JSON.stringify(cmd)));
+    const code = r.error?.code;
+    assert.ok(r.ok || code === 'not_implemented', `${name}: ${JSON.stringify(r.error)}`);
+  }
   s.free();
 });

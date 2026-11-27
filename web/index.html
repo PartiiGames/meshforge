@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>modelii preview</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #15171c; --panel: #1d2027; --line: #2d313b; --text: #d8dbe2;
+    --muted: #8a90a0; --ok: #6cc28a; --err: #e8746a; --accent: #ff8a1f;
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { display: grid; grid-template-columns: 1fr 380px; height: 100vh; overflow: hidden; }
+  #view { position: relative; min-width: 0; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #timing {
+    position: absolute; top: 8px; left: 8px; padding: 4px 8px; border-radius: 4px;
+    background: rgba(0,0,0,.55); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre; pointer-events: none;
+  }
+  #toolbar { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+  #panel {
+    display: flex; flex-direction: column; gap: 8px; padding: 10px;
+    background: var(--panel); border-left: 1px solid var(--line); min-height: 0;
+  }
+  h2 { margin: 4px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  textarea, pre, select, button, label.btn {
+    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  }
+  textarea { width: 100%; height: 120px; padding: 6px; resize: vertical; }
+  pre { margin: 0; padding: 6px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  #result { flex: 1 1 40%; min-height: 80px; }
+  #result.err { border-color: var(--err); }
+  button, label.btn { padding: 4px 10px; cursor: pointer; }
+  button:hover:not(:disabled), label.btn:hover { border-color: var(--muted); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { border-color: var(--accent); }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .row select { flex: 1; padding: 4px; }
+  #history { flex: 1 1 30%; min-height: 60px; overflow: auto; margin: 0; padding: 0; list-style: none;
+    border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+  #history li { display: flex; gap: 6px; padding: 3px 6px; border-bottom: 1px solid var(--line); cursor: pointer;
+    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #history li:hover { background: var(--panel); }
+  #history .ok { color: var(--ok); }
+  #history .err { color: var(--err); }
+  #history .ms { margin-left: auto; color: var(--muted); }
+  #status { color: var(--muted); }
+  @media (max-width: 800px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; }
+    #panel { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div id="view">
+  <div id="timing">loading...</div>
+  <div id="toolbar">
+    <label class="btn"><input type="checkbox" id="wire"> wireframe</label>
+    <button id="frame" title="Fit the camera to all objects">frame</button>
+  </div>
+</div>
+<div id="panel">
+  <h2>Command</h2>
+  <div class="row">
+    <select id="examples"><option value="">examples...</option></select>
+  </div>
+  <textarea id="cmd" spellcheck="false" placeholder='{"op":"create_primitive","kind":"cube"}'></textarea>
+  <div class="row">
+    <button id="run" class="primary" title="Ctrl/Cmd+Enter">run</button>
+    <button id="undo">undo</button>
+    <button id="redo">redo</button>
+    <span id="status"></span>
+  </div>
+  <h2>Result</h2>
+  <pre id="result"></pre>
+  <h2>History <span style="text-transform:none">(click to load)</span></h2>
+  <ul id="history"></ul>
+  <div id="status2" style="color:var(--muted)">Click a face to select it, shift-click to add.</div>
+</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

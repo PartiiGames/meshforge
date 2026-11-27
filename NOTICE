@@ -14,9 +14,21 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 
+Runtime dependencies of crates/modelii-wasm (in addition to the above):
+- wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
+  - wasm-bindgen-shared, once_cell, cfg-if, rustversion (all MIT OR Apache-2.0); build time only:
+    wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
+- Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
+
+web/ preview page:
+- three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from
+  cdn.jsdelivr.net (pinned version); not vendored in this repository.
+
 Development-only dependencies (tests, benches, fuzzing; not shipped):
 - proptest 1 (MIT OR Apache-2.0), https://github.com/proptest-rs/proptest
 - criterion 0.5 (Apache-2.0 OR MIT), https://github.com/bheisler/criterion.rs
+- Playwright (Apache-2.0), used only by web/test/page-headless.mjs when installed globally; not a
+  dependency of the repository.
 - libfuzzer-sys 0.4 (MIT OR Apache-2.0; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception),
   https://github.com/rust-fuzz/libfuzzer  [fuzz/ crate only]
 
