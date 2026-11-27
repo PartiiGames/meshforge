@@ -10,6 +10,7 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `run_mac.sh` | The same on the shared Mac with the installed `Blender.app`, submitted through `macq`. |
 | `bench_lib.sh` | Shell helpers shared by both runners. |
 | `compare.py` | Reads `blender.json` + `meshforge.json` and prints a Markdown score-card. |
+| `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note
 
@@ -101,8 +102,9 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `merge_by_distance` | split grid n=512 (4 verts per face) | merge vertices within 1e-4 | `bmesh.ops.remove_doubles` (what Merge by Distance runs) |
 | `vertex_normals` | UV sphere 1024 x 512 | recompute all face + vertex normals | `Mesh.vertex_normals` after a positions change clears the cache |
 | `gltf_export` | grid n=1000 (1M faces) | write a .glb | `bpy.ops.export_scene.gltf` (bundled glTF add-on) |
+| `decimate_50pct` / `decimate_10pct` | UV sphere 1024 x 512 (1,046,528 triangles) | Collapse decimate to 50 % / 10 % of the triangles | Decimate modifier (Collapse) + `bpy.ops.object.modifier_apply` |
 
-Planned: `bevel`, `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
+Planned: `bevel`, `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
 
@@ -113,6 +115,7 @@ How each op is set up in Blender:
 - **vertex_normals**: before each repeat one vertex position is written back through RNA, which marks positions changed and drops the cached normals. The timed call reads `mesh.vertex_normals[0]`, which recomputes face normals and angle-weighted vertex normals for the whole mesh (multi-threaded). Reading it again without the reset takes about 0.002 ms, so the reset works.
   - meshforge side: `meshforge::ops::NormalTopology::vertex_normals`. `NormalTopology` is an index built from the mesh's connectivity only (face corner arrays in SIMD blocks, grouped by vertex range; never positions). Blender keeps one mesh, with its face/corner arrays and runtime caches, across all repeats and only tags positions dirty, so meshforge-bench builds the index once, untimed, and reuses it for every repeat (each repeat's input copy has the same topology; the bench checks this). The index holds no positions or results; the timed call reads the positions, computes face normals, corner angles and vertex normals, and allocates and returns a fresh normals array. `extra` reports, as medians, the index build (`topology_build_median_ms`), a recompute with a freshly built index (`fresh_index_median_ms`) and the no-cache `meshforge::ops::vertex_normals` (`uncached_median_ms`), so the comparison can also be read without any reuse. We have not checked (and, clean-room, cannot check from source) which of Blender's own topology caches survive a positions change.
   - Accuracy: `normals_accuracy.py` measures Blender's normals against a float64 reference on meshes written by meshforge's `normals_report` test (see the script header), with the same statistics meshforge prints.
+- **decimate**: modifier `DECIMATE`, `decimate_type=COLLAPSE`, `ratio` from `op_params`, `use_collapse_triangulate=True` (keep the result triangulated, as meshforge's is; otherwise Blender rejoins triangles into quads and face counts stop being comparable), `use_symmetry=False`, no vertex group. Adding the modifier is untimed; `modifier_apply` is timed. meshforge side: `meshforge::ops::decimate` with `DecimateTarget::Ratio` and default options. Both read the ratio as a fraction of the input's triangles. Two simplifiers need not stop on the same triangle, so these cases carry `"count_tolerance": {"verts": 0.01, "edges": 0.01, "faces": 0.01}` (relative); both runners copy it into their result and `compare.py` accepts counts within it (on Blender 5.0.1 the counts were in fact identical). Speed alone says little here: compare quality with `decimate-quality` too.
 - **gltf_export**: `export_format="GLB"`, normals on, no UVs, no materials, no tangents or colours, no animation, skins, morphs, cameras, lights or extras, no Draco, +Y up, `use_selection=False`, `export_apply=False`. The result also records the .glb size and the vertex and triangle counts read back from the file.
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
@@ -131,6 +134,39 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 ### Expected output counts
 
 Each active case has `expect` in `cases.json`. Both sides record `output_counts` and the Blender side sets `expect_match`. All M1 cases match on Blender 5.0.1. Edges are unique undirected edges; faces are polygons (not triangles). For `gltf_export` the counts are the scene mesh's (the export does not change it); file-level counts are in `extra`.
+
+## Decimation quality (`decimate-quality`)
+
+Timing a simplifier without its output quality is meaningless, so decimation
+also has a quality comparison:
+
+```sh
+cargo build --release -p meshforge-bench
+target/release/decimate-quality --threads 4 --samples 100000 \
+  [--only sphere,noisy_sphere,seam_grid,bench_sphere,body,hlab] [--json out.json] [--work DIR]
+```
+
+For each input it writes `input.glb`, runs `decimate_quality.py` in headless
+Blender (`-b --factory-startup`, never a window) which imports it with
+`merge_vertices=True` (so UV seams are corner data, as in meshforge, not open
+borders), applies the Collapse modifier (`use_collapse_triangulate=True`, no
+symmetry) to one object and exports the result. meshforge then decimates the
+same input to **Blender's exact triangle count**, and both results (plus, for
+hlab samples, hlab's own shipped tier at that count) are measured against the
+input with `meshforge::ops::decimate::quality::compare`: two-sided sampled
+Hausdorff, mean and RMS distance (relative to the bounding-box diagonal),
+normal deviation, faces facing away from the input, Sander L2 UV stretch,
+boundary and UV-seam deviation and length, and skin-weight error (Blender's
+joints are matched to the input's by bone name). The table also lists Blender's
+modifier-apply time and meshforge's decimate time for each input. Temporary
+files are deleted. Inputs: `sphere` (UV sphere 128 x 64, with its UV seam and
+poles), `noisy_sphere` (1 % radial noise), `seam_grid` (wavy 100 x 100 grid
+with two UV charts), `bench_sphere` (the timed case's input), `body` (the CC0
+MakeHuman body, written only together with its base-layer shorts and top;
+only the body is decimated and measured; nothing is rendered) and `hlab/*`
+(the hero of each sample in the git-ignored `testdata/hlab/`, or `$HLAB_DIR`,
+decimated to the triangle counts of the sample's own mobile, game, phone and
+crowd tiers).
 
 ## Results JSON (`meshforge-bench-results/1`)
 

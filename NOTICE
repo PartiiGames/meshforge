@@ -78,7 +78,20 @@ Algorithms implemented from published papers and references (no code copied):
   (crates/meshforge/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
   Blender or others) was read. Twist ramp, finger, rigid and hair passes are meshforge's own.
 - M. Garland, P. Heckbert, "Surface Simplification Using Quadric Error Metrics", SIGGRAPH 1997:
-  decimation in scripts/cc0-makehuman.py (test data generation only).
+  decimation in scripts/cc0-makehuman.py (test data generation only), and the position quadrics,
+  boundary planes and edge-collapse loop of crates/meshforge/src/ops/decimate.
+- M. Garland, P. Heckbert, "Simplifying Surfaces with Color and Texture using Quadric Error
+  Metrics", IEEE Visualization 1998, and H. Hoppe, "New Quadric Metric for Simplifying Meshes with
+  Appearance Attributes", IEEE Visualization 1999: per-face linear attribute fields and the
+  memory-efficient attribute quadric, kept per wedge (crates/meshforge/src/ops/decimate/quadric.rs).
+- T. Dey, H. Edelsbrunner, S. Guha, D. Nekhayev, "Topology Preserving Edge Contraction", 1999:
+  the link condition checked before each collapse.
+- P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
+  the L2 texture stretch metric in crates/meshforge/src/ops/decimate/quality.rs.
+- meshoptimizer (MIT, Arseny Kapoulkine), https://github.com/zeux/meshoptimizer: the idea of
+  classifying vertices by their boundary/seam edges and letting seam and border vertices collapse
+  only along their line follows its publicly documented simplifier design. No meshoptimizer code
+  was read, copied or linked (it is C++).
 
 Test data:
 - testdata/cc0/makehuman: base mesh and helper geometry from MakeHuman
