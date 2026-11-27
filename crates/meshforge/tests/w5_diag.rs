@@ -549,7 +549,7 @@ fn w5_volume_why() {
         for t in &skin {
             // Bucket by B's dominant joint, symmetric names merged.
             let d = jn(wb[t[0] as usize].0[0]).replace("Left", "").replace("Right", "");
-            let key = format!("{d}");
+            let key = d;
             let e = buckets.entry(key).or_default();
             e.0 += tv(&qa, t) - tv(&pos, t);
             e.1 += tv(&qb, t) - tv(&pos, t);

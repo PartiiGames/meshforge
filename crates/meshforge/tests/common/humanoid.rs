@@ -139,14 +139,16 @@ pub fn knuckle_ratio(
     (mn, if n > 0 { sum / n as f32 } else { 1.0 })
 }
 
-/// Per finger of `side`: (finger, knuckle mask, rest polyline, posed
-/// polyline) as [`knuckle_ratio`] uses them.
+/// (finger, knuckle mask, rest polyline, posed polyline).
+pub type FingerMask = (&'static str, Vec<bool>, Vec<Point3>, Vec<Point3>);
+
+/// Per finger of `side`: the masks and polylines [`knuckle_ratio`] uses.
 pub fn knuckle_masks(
     pos: &[Point3],
     s: &Skeleton,
     side: &str,
     pose: &[Mat4],
-) -> Vec<(&'static str, Vec<bool>, Vec<Point3>, Vec<Point3>)> {
+) -> Vec<FingerMask> {
     let mut out = Vec::new();
     for f in FINGERS {
         let Some(ch) = finger_chain(s, side, f) else { continue };

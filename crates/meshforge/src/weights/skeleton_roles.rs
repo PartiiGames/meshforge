@@ -400,7 +400,7 @@ impl Rig {
     pub fn fit_leaf_bones(&mut self, bvh: &super::bvh::Bvh, frac: f32) {
         let pos = &self.pos;
         for b in &mut self.bones {
-            if pos.iter().any(|&p| p == b.b) {
+            if pos.contains(&b.b) {
                 continue;
             }
             let l = b.len();
