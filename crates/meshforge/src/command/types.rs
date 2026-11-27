@@ -816,9 +816,12 @@ pub struct CommandResult {
     /// `export_glb` output size in bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
-    /// Labels of the commands undone or redone.
+    /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
+    /// Labels of the commands re-applied (`redo`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reapplied: Vec<String>,
     /// Undo/redo depth.
     pub history: HistoryInfo,
     /// Non-fatal notes.
@@ -921,11 +924,10 @@ pub enum CommandError {
         /// Encoder message.
         reason: String,
     },
-    /// Nothing to undo / redo.
-    NothingTo {
-        /// `undo` or `redo`.
-        action: String,
-    },
+    /// `undo` with an empty undo history.
+    NothingToUndo,
+    /// `redo` with an empty redo history.
+    NothingToRedo,
     /// A kernel invariant broke (a bug); the command was rolled back.
     Internal {
         /// Details.
@@ -1029,7 +1031,8 @@ impl fmt::Display for CommandError {
                 write!(f, "{format} import failed: {reason}")
             }
             CommandError::Export { reason } => write!(f, "export failed: {reason}"),
-            CommandError::NothingTo { action } => write!(f, "nothing to {action}"),
+            CommandError::NothingToUndo => write!(f, "nothing to undo"),
+            CommandError::NothingToRedo => write!(f, "nothing to redo"),
             CommandError::Internal { reason } => write!(
                 f,
                 "internal error (the command was rolled back; please report): {reason}"

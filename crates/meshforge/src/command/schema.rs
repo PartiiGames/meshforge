@@ -1,0 +1,828 @@
+//! Machine-readable schema of the command API: every op with its fields
+//! (type, required, default, range, allowed values), an example, the
+//! `select` selector keys and every error code. `meshforge ops --json`
+//! prints it; agents learn the API from it.
+//!
+//! The tables here sit next to the parser ([`Command`]) and the tests below
+//! probe the parser with them, so they cannot drift:
+//!
+//! * every op in [`ALL_OPS`] has exactly one entry, and nothing else does;
+//! * each entry's field names equal the fields the deserializer accepts;
+//! * `required` matches the deserializer (dropping a required field fails,
+//!   a command with only the required fields parses);
+//! * each `enum` list equals the variants the deserializer names;
+//! * defaults, a value of each declared type, and each example parse;
+//! * the selector keys equal the wire keys of [`Selector`];
+//! * every [`CommandError`] variant has an entry (an exhaustive `match` in
+//!   the `errors!` macro fails to compile otherwise).
+//!
+//! **Adding an op or a field:** add the variant to [`Command`] and the name
+//! to [`ALL_OPS`] as usual, then add (or extend) its [`OpSpec`] in [`OPS`]
+//! below. Adding a [`CommandError`] variant: add one line to the `errors!`
+//! invocation. `cargo test -p meshforge schema` says what is missing.
+
+use super::types::*;
+use serde_json::{json, Map, Value};
+
+/// A numeric range a field must lie in (checked by the op, not the parser).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    /// Smallest allowed value.
+    pub min: Option<f64>,
+    /// Largest allowed value.
+    pub max: Option<f64>,
+    /// `min` itself is not allowed (`> min`).
+    pub min_exclusive: bool,
+}
+
+/// One field of an op.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Field {
+    /// JSON key.
+    pub name: &'static str,
+    /// Type, from the vocabulary in [`TYPES`].
+    pub ty: &'static str,
+    /// The command fails to parse without it.
+    pub required: bool,
+    /// Default as JSON text, when it is a plain value.
+    pub default: Option<&'static str>,
+    /// Allowed numeric range.
+    pub range: Option<Range>,
+    /// Allowed string values (empty = any).
+    pub enum_values: &'static [&'static str],
+    /// What it does, and the default when it is not a plain value.
+    pub doc: &'static str,
+}
+
+impl Field {
+    const fn new(name: &'static str, ty: &'static str, required: bool, doc: &'static str) -> Self {
+        Field {
+            name,
+            ty,
+            required,
+            default: None,
+            range: None,
+            enum_values: &[],
+            doc,
+        }
+    }
+    const fn req(name: &'static str, ty: &'static str, doc: &'static str) -> Self {
+        Self::new(name, ty, true, doc)
+    }
+    const fn opt(name: &'static str, ty: &'static str, doc: &'static str) -> Self {
+        Self::new(name, ty, false, doc)
+    }
+    const fn def(mut self, json: &'static str) -> Self {
+        self.default = Some(json);
+        self
+    }
+    const fn enums(mut self, values: &'static [&'static str]) -> Self {
+        self.enum_values = values;
+        self
+    }
+    const fn range(mut self, min: f64, max: f64) -> Self {
+        self.range = Some(Range {
+            min: Some(min),
+            max: Some(max),
+            min_exclusive: false,
+        });
+        self
+    }
+    const fn at_least(mut self, min: f64) -> Self {
+        self.range = Some(Range {
+            min: Some(min),
+            max: None,
+            min_exclusive: false,
+        });
+        self
+    }
+    const fn positive(mut self) -> Self {
+        self.range = Some(Range {
+            min: Some(0.0),
+            max: None,
+            min_exclusive: true,
+        });
+        self
+    }
+}
+
+/// One op.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpSpec {
+    /// The `op` tag.
+    pub op: &'static str,
+    /// One or two sentences.
+    pub summary: &'static str,
+    /// Every field besides `op`.
+    pub fields: &'static [Field],
+    /// A complete, valid command (JSON text).
+    pub example: &'static str,
+}
+
+/// The type vocabulary used in [`Field::ty`].
+pub const TYPES: &[(&str, &str)] = &[
+    ("string", "JSON string"),
+    ("number", "JSON number (finite)"),
+    ("int", "non-negative integer"),
+    ("bool", "true or false"),
+    ("number[3]", "[x, y, z] array of 3 numbers"),
+    ("int[]", "array of non-negative integer ids"),
+    ("int[2]", "array of 2 non-negative integer ids"),
+    ("string[]", "array of strings"),
+    (
+        "number | number[3]",
+        "a number (uniform) or an [x, y, z] array",
+    ),
+    (
+        "string | number[3]",
+        "one of the enum names, or an [x, y, z] point",
+    ),
+    (
+        "base64",
+        "base64 string (a data:...;base64, prefix is accepted)",
+    ),
+    (
+        "selector",
+        "an object with exactly one selector key; see \"selector\"",
+    ),
+];
+
+const OBJECT: Field = Field::req("object", "string", "Object name.");
+const FACES_SEL: Field = Field::opt(
+    "faces",
+    "int[]",
+    "Face ids (non-empty). Default: the object's current face selection.",
+);
+const STEPS: Field = Field::opt("steps", "int", "How many steps.")
+    .def("1")
+    .at_least(1.0);
+
+/// Every op, in [`ALL_OPS`] order.
+pub const OPS: &[OpSpec] = &[
+    OpSpec {
+        op: "create_primitive",
+        summary: "Adds an object made from a primitive shape. Y is up; passing a parameter the kind does not take is an error.",
+        fields: &[
+            Field::req("kind", "string", "Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped).")
+                .enums(&["cube", "grid", "uv_sphere", "cylinder"]),
+            Field::opt("name", "string", "Object name (must be new). Default: the kind, made unique (cube, cube.1, ...)."),
+            Field::opt("size", "number", "cube: edge length.").def("1").positive(),
+            Field::opt("radius", "number", "uv_sphere, cylinder: radius.").def("0.5").positive(),
+            Field::opt("height", "number", "cylinder: height along Y.").def("1").positive(),
+            Field::opt("segments", "int", "uv_sphere, cylinder: segments around Y.").def("16").range(3.0, 4096.0),
+            Field::opt("rings", "int", "uv_sphere: rings from pole to pole.").def("8").range(2.0, 4096.0),
+            Field::opt("capped", "bool", "cylinder: close the ends.").def("true"),
+            Field::opt("nx", "int", "grid: quads along X.").def("1").range(1.0, 2048.0),
+            Field::opt("ny", "int", "grid: quads along Y.").def("1").range(1.0, 2048.0),
+            Field::opt("size_x", "number", "grid: extent along X.").def("1").positive(),
+            Field::opt("size_y", "number", "grid: extent along Y.").def("1").positive(),
+            Field::opt("center", "number[3]", "Moves the new object here.").def("[0,0,0]"),
+        ],
+        example: r#"{"op":"create_primitive","kind":"cube","name":"box","size":2}"#,
+    },
+    OpSpec {
+        op: "delete_object",
+        summary: "Removes an object from the session (undoable).",
+        fields: &[OBJECT],
+        example: r#"{"op":"delete_object","object":"box"}"#,
+    },
+    OpSpec {
+        op: "extrude",
+        summary: "Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.",
+        fields: &[
+            OBJECT,
+            FACES_SEL,
+            Field::req("distance", "number", "Distance along the normals; negative extrudes inwards."),
+        ],
+        example: r#"{"op":"extrude","object":"box","faces":[3],"distance":0.2}"#,
+    },
+    OpSpec {
+        op: "subdivide",
+        summary: "Catmull-Clark subdivision of the whole object; each level multiplies the face count by about 4.",
+        fields: &[
+            OBJECT,
+            Field::opt("levels", "int", "Subdivision levels.").def("1").range(1.0, 4.0),
+        ],
+        example: r#"{"op":"subdivide","object":"box","levels":2}"#,
+    },
+    OpSpec {
+        op: "mirror",
+        summary: "Mirrors the object across the plane through the origin normal to axis and joins the halves, welding vertices on the plane.",
+        fields: &[
+            OBJECT,
+            Field::req("axis", "string", "Mirror axis (the plane is normal to it).").enums(&["x", "y", "z"]),
+            Field::opt("merge_distance", "number", "Weld vertices on the mirror plane within this distance.").def("0.0001").at_least(0.0),
+        ],
+        example: r#"{"op":"mirror","object":"box","axis":"x","merge_distance":0.001}"#,
+    },
+    OpSpec {
+        op: "merge_by_distance",
+        summary: "Welds vertices closer than distance: the given vertices, else the selection's vertices, else all.",
+        fields: &[
+            OBJECT,
+            Field::req("distance", "number", "Weld distance.").positive(),
+            Field::opt("vertices", "int[]", "Restrict to these vertex ids. Default: the current selection's vertices, or all vertices when nothing is selected."),
+        ],
+        example: r#"{"op":"merge_by_distance","object":"box","distance":0.0001}"#,
+    },
+    OpSpec {
+        op: "loop_cut",
+        summary: "Inserts edge loops across the ring of quads through an edge, named by two vertex ids consecutive in a face (query faces lists them).",
+        fields: &[
+            OBJECT,
+            Field::req("edge", "int[2]", "The edge as its two vertex ids."),
+            Field::opt("cuts", "int", "Number of loops.").def("1").range(1.0, 64.0),
+        ],
+        example: r#"{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}"#,
+    },
+    OpSpec {
+        op: "delete_faces",
+        summary: "Deletes faces; edges left without faces go too, and vertices left without edges unless keep_isolated_vertices.",
+        fields: &[
+            OBJECT,
+            FACES_SEL,
+            Field::opt("keep_isolated_vertices", "bool", "Keep vertices that end up without edges.").def("false"),
+        ],
+        example: r#"{"op":"delete_faces","object":"box","faces":[3]}"#,
+    },
+    OpSpec {
+        op: "transform",
+        summary: "Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.",
+        fields: &[
+            OBJECT,
+            Field::opt("target", "string", "What moves when neither faces nor vertices is given: the selection (an error if empty) or the whole object.")
+                .def("\"selection\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Move the vertices of these faces (not with vertices)."),
+            Field::opt("vertices", "int[]", "Move these vertices (not with faces)."),
+            Field::opt("translate", "number[3]", "Translation."),
+            Field::opt("rotate_deg", "number[3]", "Euler rotation in degrees, applied X, then Y, then Z."),
+            Field::opt("scale", "number | number[3]", "Uniform (2) or per-axis ([1,2,1]) scale."),
+            Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point.")
+                .def("\"centroid\"")
+                .enums(&["centroid", "bbox_center", "origin"]),
+        ],
+        example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}"#,
+    },
+    OpSpec {
+        op: "select",
+        summary: "Sets the object's selection (faces or vertices) by direction, region, ids or topology; edit ops then act on it. Not recorded in undo history.",
+        fields: &[
+            OBJECT,
+            Field::req("select", "selector", "What to select: an object with exactly one selector key (see \"selector\")."),
+            Field::opt("mode", "string", "How the new set combines with the current selection: replace, add (union), subtract, intersect (add/subtract/intersect need the same domain; none/invert/grow/shrink only with replace).")
+                .def("\"replace\"")
+                .enums(&["replace", "add", "subtract", "intersect"]),
+        ],
+        example: r#"{"op":"select","object":"box","select":{"faces_facing":[0,1,0],"within_deg":10}}"#,
+    },
+    OpSpec {
+        op: "query",
+        summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
+        fields: &[
+            Field::opt("object", "string", "Object name. Default: none (session listing)."),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects"]),
+            Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
+            Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
+            Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
+        ],
+        example: r#"{"op":"query","object":"box","include":["counts","bbox","faces"],"limit":50}"#,
+    },
+    OpSpec {
+        op: "import_gltf",
+        summary: "Imports .glb / .gltf (embedded buffers) given as base64: one object per mesh node, one skeleton per skin.",
+        fields: &[
+            Field::req("data", "base64", "The file bytes."),
+            Field::opt("name", "string", "Name of a single object, or prefix (name/node) for several. Default: the node names."),
+        ],
+        example: r#"{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}"#,
+    },
+    OpSpec {
+        op: "import_obj",
+        summary: "Imports Wavefront OBJ text given as base64, as one object (quads stay quads).",
+        fields: &[
+            Field::req("data", "base64", "The file bytes."),
+            Field::opt("name", "string", "Object name.").def("\"obj\""),
+        ],
+        example: r#"{"op":"import_obj","data":"diAwIDAgMAp2IDEgMCAwCnYgMSAxIDAKdiAwIDEgMApmIDEgMiAzIDQK","name":"quad"}"#,
+    },
+    OpSpec {
+        op: "export_glb",
+        summary: "Exports objects (default all) with their skeletons as binary glTF, returned base64 in glb_base64 with glb_bytes.",
+        fields: &[Field::opt("objects", "string[]", "Object names. Default: all objects.")],
+        example: r#"{"op":"export_glb","objects":["box"]}"#,
+    },
+    OpSpec {
+        op: "undo",
+        summary: "Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.",
+        fields: &[STEPS],
+        example: r#"{"op":"undo","steps":1}"#,
+    },
+    OpSpec {
+        op: "redo",
+        summary: "Re-applies undone commands; the result lists them in reapplied. A new recorded command clears the redo history.",
+        fields: &[STEPS],
+        example: r#"{"op":"redo","steps":1}"#,
+    },
+    OpSpec {
+        op: "boolean",
+        summary: "Replaces object by object <mode> with (exact arithmetic). Both must be closed; with is left unchanged. Every id of object is renumbered and its selection cleared.",
+        fields: &[
+            Field::req("object", "string", "The object that receives the result."),
+            Field::req("with", "string", "The second operand (unchanged; delete_object it if it was only a cutter)."),
+            Field::req("mode", "string", "union, difference (object minus with) or intersection.")
+                .enums(&["union", "difference", "intersection"]),
+        ],
+        example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
+    },
+];
+
+/// One key of the `select` selector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectorKey {
+    /// The key.
+    pub key: &'static str,
+    /// Type of its value.
+    pub ty: &'static str,
+    /// What it selects.
+    pub doc: &'static str,
+    /// Extra keys that may accompany it.
+    pub options: &'static [Field],
+    /// A complete `select` value using it (JSON text).
+    pub example: &'static str,
+}
+
+const DOMAIN: Field = Field::opt("domain", "string", "Select faces or vertices.")
+    .def("\"faces\"")
+    .enums(&["faces", "vertices"]);
+
+/// The keys of the `select` field: give exactly one of them (plus its
+/// options).
+pub const SELECTOR_KEYS: &[SelectorKey] = &[
+    SelectorKey {
+        key: "all",
+        ty: "bool",
+        doc: "Every face (or vertex, with domain). Must be true.",
+        options: &[DOMAIN],
+        example: r#"{"all":true}"#,
+    },
+    SelectorKey {
+        key: "none",
+        ty: "bool",
+        doc: "Clears the selection. Must be true.",
+        options: &[],
+        example: r#"{"none":true}"#,
+    },
+    SelectorKey {
+        key: "invert",
+        ty: "bool",
+        doc: "Everything not selected now, in the same domain. Must be true.",
+        options: &[],
+        example: r#"{"invert":true}"#,
+    },
+    SelectorKey {
+        key: "faces_facing",
+        ty: "number[3]",
+        doc: "Faces whose normal is within within_deg degrees of this direction ([0,1,0] = up; Y is up; need not be unit length, must be non-zero).",
+        options: &[Field::opt("within_deg", "number", "Cone half-angle in degrees.")
+            .def("10")
+            .at_least(0.0)],
+        example: r#"{"faces_facing":[0,1,0],"within_deg":10}"#,
+    },
+    SelectorKey {
+        key: "in_box",
+        ty: "{\"min\":number[3],\"max\":number[3]}",
+        doc: "Faces whose centroid, or vertices (domain vertices) whose position, lies inside the axis-aligned box.",
+        options: &[DOMAIN],
+        example: r#"{"in_box":{"min":[-1,0.4,-1],"max":[1,1,1]},"domain":"vertices"}"#,
+    },
+    SelectorKey {
+        key: "grow",
+        ty: "int",
+        doc: "Grows the current selection by n rings (faces sharing a vertex / neighbouring vertices).",
+        options: &[],
+        example: r#"{"grow":1}"#,
+    },
+    SelectorKey {
+        key: "shrink",
+        ty: "int",
+        doc: "Shrinks the current selection by n rings.",
+        options: &[],
+        example: r#"{"shrink":1}"#,
+    },
+    SelectorKey {
+        key: "faces",
+        ty: "int[]",
+        doc: "These face ids.",
+        options: &[],
+        example: r#"{"faces":[0,1]}"#,
+    },
+    SelectorKey {
+        key: "vertices",
+        ty: "int[]",
+        doc: "These vertex ids (a vertex selection).",
+        options: &[],
+        example: r#"{"vertices":[0,1,2]}"#,
+    },
+];
+
+/// Declares every [`CommandError`] variant once: a sample value (to read its
+/// wire code and fields) and its meaning. The generated exhaustive `match`
+/// makes a new variant without a line here a compile error.
+macro_rules! errors {
+    ($($v:ident $({ $($f:ident : $val:expr),* $(,)? })? => $meaning:expr;)*) => {
+        fn error_samples() -> Vec<(CommandError, &'static str)> {
+            vec![$((CommandError::$v $({ $($f: $val),* })?, $meaning)),*]
+        }
+        #[allow(dead_code)]
+        fn exhaustive(e: &CommandError) {
+            match e {
+                $(CommandError::$v { .. } => {})*
+            }
+        }
+    };
+}
+
+errors! {
+    Parse { detail: String::new() } =>
+        "not JSON, unknown op, unknown or missing field, or a wrong type; detail names it";
+    UnknownObject { name: String::new(), available: Vec::new() } =>
+        "no object has that name; available lists the names";
+    ObjectExists { name: String::new() } =>
+        "the name is taken; pick another or delete_object it first";
+    FaceNotFound { object: String::new(), face: 0, faces: 0, face_slots: 0 } =>
+        "a face id is out of range or deleted; faces / face_slots give the valid range";
+    VertexNotFound { object: String::new(), vertex: 0, vertices: 0, vertex_slots: 0 } =>
+        "a vertex id is out of range or deleted; vertices / vertex_slots give the valid range";
+    EdgeNotFound { object: String::new(), edge: [0, 0] } =>
+        "the two vertex ids are not joined by an edge";
+    EmptySelection { object: String::new(), needed: Domain::Faces, current: Domain::Faces } =>
+        "the command needs a selection in domain needed (or explicit ids) and there is none";
+    InvalidArgument { field: String::new(), reason: String::new() } =>
+        "a value is out of range or inconsistent; field and reason say which";
+    NotImplemented { op: String::new() } =>
+        "the op is part of the API but not in this build yet";
+    OpFailed { op: String::new(), reason: String::new() } =>
+        "the kernel refused the edit; reason says why";
+    Import { format: String::new(), reason: String::new() } =>
+        "decoding an imported file failed";
+    Export { reason: String::new() } =>
+        "encoding the export failed (e.g. no objects)";
+    NothingToUndo => "undo with an empty undo history (see history.undo in any result)";
+    NothingToRedo => "redo with an empty redo history (see history.redo in any result)";
+    Internal { reason: String::new() } =>
+        "a kernel bug; the command was rolled back";
+}
+
+fn num(x: f64) -> Value {
+    if x.fract() == 0.0 && x.abs() < 1e15 {
+        json!(x as i64)
+    } else {
+        json!(x)
+    }
+}
+
+fn field_json(f: &Field) -> Value {
+    let mut m = Map::new();
+    m.insert("name".into(), json!(f.name));
+    m.insert("type".into(), json!(f.ty));
+    m.insert("required".into(), json!(f.required));
+    if let Some(d) = f.default {
+        m.insert(
+            "default".into(),
+            serde_json::from_str(d).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(r) = f.range {
+        let mut rm = Map::new();
+        if let Some(x) = r.min {
+            rm.insert("min".into(), num(x));
+        }
+        if let Some(x) = r.max {
+            rm.insert("max".into(), num(x));
+        }
+        if r.min_exclusive {
+            rm.insert("min_exclusive".into(), json!(true));
+        }
+        m.insert("range".into(), Value::Object(rm));
+    }
+    if !f.enum_values.is_empty() {
+        m.insert("enum".into(), json!(f.enum_values));
+    }
+    m.insert("doc".into(), json!(f.doc));
+    Value::Object(m)
+}
+
+/// The spec of one op.
+pub fn op_spec(op: &str) -> Option<&'static OpSpec> {
+    OPS.iter().find(|s| s.op == op)
+}
+
+/// One op as JSON: `{"op","summary","fields":[...],"example"}`.
+pub fn op_json(spec: &OpSpec) -> Value {
+    json!({
+        "op": spec.op,
+        "summary": spec.summary,
+        "fields": spec.fields.iter().map(field_json).collect::<Vec<_>>(),
+        "example": serde_json::from_str::<Value>(spec.example).unwrap_or(Value::Null),
+    })
+}
+
+/// The `select` selector schema.
+pub fn selector_schema() -> Value {
+    let keys: Vec<Value> = SELECTOR_KEYS
+        .iter()
+        .map(|k| {
+            let mut m = Map::new();
+            m.insert("key".into(), json!(k.key));
+            m.insert("type".into(), json!(k.ty));
+            m.insert("doc".into(), json!(k.doc));
+            m.insert(
+                "options".into(),
+                json!(k.options.iter().map(field_json).collect::<Vec<_>>()),
+            );
+            m.insert(
+                "example".into(),
+                serde_json::from_str(k.example).unwrap_or(Value::Null),
+            );
+            Value::Object(m)
+        })
+        .collect();
+    json!({
+        "doc": "The value of select's \"select\" field: an object with exactly one of these keys, plus that key's options. Combine with the current selection through select's \"mode\".",
+        "exactly_one_of": keys,
+        "modes": [
+            {"mode": "replace", "doc": "the new set replaces the selection (default)"},
+            {"mode": "add", "doc": "union with the current selection (same domain)"},
+            {"mode": "subtract", "doc": "current selection minus the new set (same domain)"},
+            {"mode": "intersect", "doc": "only elements in both (same domain)"},
+        ],
+    })
+}
+
+/// Every error code of the API: `[{"code","meaning","fields"}]`. `fields`
+/// are the keys of the error object besides `code` and `message`.
+pub fn error_codes() -> Value {
+    let list: Vec<Value> = error_samples()
+        .into_iter()
+        .map(|(e, meaning)| {
+            let v = serde_json::to_value(&e).unwrap_or(Value::Null);
+            let code = v["code"].clone();
+            let fields: Vec<String> = v
+                .as_object()
+                .map(|m| m.keys().filter(|k| *k != "code").cloned().collect())
+                .unwrap_or_default();
+            json!({"code": code, "meaning": meaning, "fields": fields})
+        })
+        .collect();
+    Value::Array(list)
+}
+
+/// The whole schema: `{"ops":[...],"selector":{...},"error_codes":[...],"types":{...}}`.
+pub fn ops_schema() -> Value {
+    let types: Map<String, Value> = TYPES
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), json!(v)))
+        .collect();
+    json!({
+        "ops": OPS.iter().map(op_json).collect::<Vec<_>>(),
+        "selector": selector_schema(),
+        "error_codes": error_codes(),
+        "types": types,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Backticked names after "expected" in a serde message.
+    fn expected_names(msg: &str) -> BTreeSet<String> {
+        let Some(i) = msg.find("expected") else {
+            return BTreeSet::new();
+        };
+        msg[i..]
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn parse(v: &Value) -> Result<Command, String> {
+        serde_json::from_value::<Command>(v.clone()).map_err(|e| e.to_string())
+    }
+
+    /// Fields the parser accepts for `op` (an unknown-field probe).
+    fn parser_fields(op: &str) -> BTreeSet<String> {
+        let probe = json!({"op": op, "__schema_probe__": 0});
+        match parse(&probe) {
+            Ok(_) => panic!("{op}: the parser accepted an unknown field"),
+            Err(m) if m.contains("there are no fields") => BTreeSet::new(),
+            Err(m) => {
+                assert!(m.contains("unknown field"), "{op}: {m}");
+                expected_names(&m)
+            }
+        }
+    }
+
+    fn sample(ty: &str) -> Value {
+        match ty {
+            "string" => json!("x"),
+            "number" => json!(1.5),
+            "int" => json!(1),
+            "bool" => json!(true),
+            "number[3]" => json!([0.0, 1.0, 0.0]),
+            "int[]" => json!([0]),
+            "int[2]" => json!([0, 1]),
+            "string[]" => json!(["x"]),
+            "number | number[3]" => json!(2.0),
+            "string | number[3]" => json!([0.0, 0.0, 0.0]),
+            "base64" => json!("AA=="),
+            "selector" => json!({"all": true}),
+            t => panic!("type {t:?} is not in TYPES' sample list"),
+        }
+    }
+
+    fn minimal(spec: &OpSpec) -> Value {
+        let ex: Value = serde_json::from_str(spec.example).unwrap();
+        let mut m = Map::new();
+        m.insert("op".into(), json!(spec.op));
+        for f in spec.fields.iter().filter(|f| f.required) {
+            let v = ex
+                .get(f.name)
+                .unwrap_or_else(|| panic!("{}: example lacks required {}", spec.op, f.name));
+            m.insert(f.name.into(), v.clone());
+        }
+        Value::Object(m)
+    }
+
+    fn with(base: &Value, k: &str, v: Value) -> Value {
+        let mut b = base.clone();
+        b[k] = v;
+        b
+    }
+
+    #[test]
+    fn schema_covers_every_op_once_in_order() {
+        let ops: Vec<&str> = OPS.iter().map(|s| s.op).collect();
+        assert_eq!(ops, ALL_OPS, "OPS must list ALL_OPS, in order");
+        for s in OPS {
+            assert!(!s.summary.is_empty(), "{}: empty summary", s.op);
+            let names: Vec<&str> = s.fields.iter().map(|f| f.name).collect();
+            let set: BTreeSet<&str> = names.iter().copied().collect();
+            assert_eq!(set.len(), names.len(), "{}: duplicate field", s.op);
+        }
+    }
+
+    #[test]
+    fn schema_fields_match_the_parser() {
+        let types: BTreeSet<&str> = TYPES.iter().map(|t| t.0).collect();
+        for spec in OPS {
+            let op = spec.op;
+            let declared: BTreeSet<String> =
+                spec.fields.iter().map(|f| f.name.to_string()).collect();
+            assert_eq!(
+                declared,
+                parser_fields(op),
+                "{op}: schema fields differ from the fields the parser accepts"
+            );
+            let ex: Value = serde_json::from_str(spec.example)
+                .unwrap_or_else(|e| panic!("{op}: example is not JSON: {e}"));
+            let cmd = parse(&ex).unwrap_or_else(|e| panic!("{op}: example: {e}"));
+            assert_eq!(cmd.op_name(), op);
+
+            let min = minimal(spec);
+            parse(&min).unwrap_or_else(|e| {
+                panic!("{op}: only the required fields should parse ({min}): {e}")
+            });
+            for f in spec.fields {
+                assert!(
+                    types.contains(f.ty),
+                    "{op}.{}: unknown type {}",
+                    f.name,
+                    f.ty
+                );
+                if f.required {
+                    let mut m = min.clone();
+                    m.as_object_mut().unwrap().remove(f.name);
+                    let e = parse(&m).expect_err(&format!(
+                        "{op}.{} is marked required but the parser accepts it missing",
+                        f.name
+                    ));
+                    assert!(e.contains("missing field"), "{op}.{}: {e}", f.name);
+                } else {
+                    let v = f.enum_values.first().map_or_else(
+                        || sample(f.ty),
+                        |e| {
+                            if f.ty == "string[]" {
+                                json!([e])
+                            } else {
+                                json!(e)
+                            }
+                        },
+                    );
+                    parse(&with(&min, f.name, v.clone())).unwrap_or_else(|e| {
+                        panic!("{op}.{}: a {} value ({v}) should parse: {e}", f.name, f.ty)
+                    });
+                    if !f.enum_values.is_empty() && f.ty != "string[]" {
+                        // and a sample of the declared type, for unions.
+                        if f.ty.contains('|') {
+                            parse(&with(&min, f.name, sample(f.ty)))
+                                .unwrap_or_else(|e| panic!("{op}.{}: {e}", f.name));
+                        }
+                    }
+                }
+                if let Some(d) = f.default {
+                    let dv: Value = serde_json::from_str(d)
+                        .unwrap_or_else(|e| panic!("{op}.{} default {d}: {e}", f.name));
+                    parse(&with(&min, f.name, dv))
+                        .unwrap_or_else(|e| panic!("{op}.{} default {d}: {e}", f.name));
+                }
+                if !f.enum_values.is_empty() {
+                    for &val in f.enum_values {
+                        let v = if f.ty == "string[]" {
+                            json!([val])
+                        } else {
+                            json!(val)
+                        };
+                        parse(&with(&min, f.name, v))
+                            .unwrap_or_else(|e| panic!("{op}.{} = {val}: {e}", f.name));
+                    }
+                    let bogus = if f.ty == "string[]" {
+                        json!(["__bogus__"])
+                    } else {
+                        json!("__bogus__")
+                    };
+                    let e = parse(&with(&min, f.name, bogus))
+                        .expect_err(&format!("{op}.{}: accepts any string", f.name));
+                    if e.contains("unknown variant") {
+                        let want: BTreeSet<String> =
+                            f.enum_values.iter().map(|s| s.to_string()).collect();
+                        assert_eq!(
+                            expected_names(&e),
+                            want,
+                            "{op}.{}: enum differs from the parser's variants",
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selector_keys_match_the_parser() {
+        let probe = json!({"__schema_probe__": 0});
+        let e = serde_json::from_value::<SelectorWire>(probe)
+            .err()
+            .expect("unknown key rejected")
+            .to_string();
+        let parser = expected_names(&e);
+        let mut declared = BTreeSet::new();
+        for k in SELECTOR_KEYS {
+            declared.insert(k.key.to_string());
+            for o in k.options {
+                declared.insert(o.name.to_string());
+            }
+            let v: Value = serde_json::from_str(k.example).unwrap();
+            serde_json::from_value::<Selector>(v)
+                .unwrap_or_else(|e| panic!("selector {}: example: {e}", k.key));
+            let cmd = json!({"op":"select","object":"a","select": serde_json::from_str::<Value>(k.example).unwrap()});
+            parse(&cmd).unwrap();
+        }
+        assert_eq!(declared, parser, "selector keys differ from the parser");
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_complete() {
+        let codes = error_codes();
+        let list = codes.as_array().unwrap();
+        let set: BTreeSet<&str> = list.iter().map(|c| c["code"].as_str().unwrap()).collect();
+        assert_eq!(set.len(), list.len());
+        assert!(set.contains("nothing_to_undo") && set.contains("nothing_to_redo"));
+        assert!(set.contains("face_not_found"));
+        let ff = list.iter().find(|c| c["code"] == "face_not_found").unwrap();
+        assert_eq!(
+            ff["fields"],
+            json!(["face", "face_slots", "faces", "object"])
+        );
+    }
+
+    #[test]
+    fn ops_schema_is_complete_json() {
+        let s = ops_schema();
+        assert_eq!(s["ops"].as_array().unwrap().len(), ALL_OPS.len());
+        let ex = s["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["op"] == "extrude")
+            .unwrap();
+        assert_eq!(ex["fields"][2]["name"], "distance");
+        assert_eq!(ex["fields"][2]["required"], true);
+        assert_eq!(s["selector"]["exactly_one_of"].as_array().unwrap().len(), 9);
+    }
+}

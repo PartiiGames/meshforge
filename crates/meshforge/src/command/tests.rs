@@ -506,7 +506,7 @@ fn import_skinned_creates_skeletons_and_undo_removes_them() {
 fn undo_redo() {
     let mut s = Session::new();
     let e = err(&mut s, json!({"op":"undo"}));
-    assert_eq!(e["code"], "nothing_to");
+    assert_eq!(e["code"], "nothing_to_undo");
     cube(&mut s, "a");
     let p0 = mesh(&s, "a").positions().to_vec();
     ok(
@@ -533,12 +533,13 @@ fn undo_redo() {
     // Selection restored with the geometry.
     assert_eq!(s.object("a").unwrap().selection.ids, vec![3]);
     let r = ok(&mut s, json!({"op":"redo","steps":5}));
-    assert_eq!(r["reverted"], json!(["transform a", "delete_faces a"]));
+    assert_eq!(r["reapplied"], json!(["transform a", "delete_faces a"]));
+    assert!(r.get("reverted").is_none());
     assert!(r["warnings"][0].as_str().unwrap().contains("only 2"));
     assert_eq!(mesh(&s, "a").positions(), &p1[..]);
     assert_eq!(mesh(&s, "a").num_faces(), 5);
     let e = err(&mut s, json!({"op":"redo"}));
-    assert_eq!(e["code"], "nothing_to");
+    assert_eq!(e["code"], "nothing_to_redo");
     // Undo all the way removes the object; a new command clears redo.
     let r = ok(&mut s, json!({"op":"undo","steps":3}));
     assert_eq!(r["deleted_objects"], json!(["a"]));

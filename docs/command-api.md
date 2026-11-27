@@ -62,7 +62,7 @@ through JSON commands. The same contract works natively
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `reverted` | `undo` / `redo`: labels of the steps reverted |
+| `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `warnings` | non-fatal notes (repairs on import, ...) |
 
@@ -288,7 +288,9 @@ oldest steps are dropped first).
 {"op":"redo","steps":1}
 ```
 
-Result: `reverted` (labels such as `"transform box"`), `changed_objects`.
+Result: `reverted` for undo, `reapplied` for redo (labels such as
+`"transform box"`), `changed_objects`. With nothing to undo or redo the
+error code is `nothing_to_undo` / `nothing_to_redo`.
 
 ### boolean
 
@@ -332,6 +334,10 @@ Errors: `op_failed` if an operand is open or intersects itself;
 
 ## Error codes
 
+`meshforge ops --json` (or `meshforge::command::schema::ops_schema()`) gives
+every op's fields with types, defaults and ranges, the selector keys and
+these codes with their fields, generated from the parser.
+
 | code | meaning |
 |---|---|
 | `parse` | not JSON, unknown `op`, unknown or missing field, wrong type |
@@ -344,5 +350,5 @@ Errors: `op_failed` if an operand is open or intersects itself;
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
-| `nothing_to` | nothing to undo / redo |
+| `nothing_to_undo`, `nothing_to_redo` | the undo / redo history is empty |
 | `internal` | a kernel bug; the command was rolled back |
