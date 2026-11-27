@@ -13,8 +13,7 @@ use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::Point3;
 use std::fmt;
 
-/// Why an incremental topology edit was refused. The mesh is unchanged
-/// (or, for [`TopologyError::PatchRelinkFailed`], still valid).
+/// Why an incremental topology edit was refused. The mesh is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopologyError {
     /// A face needs at least 3 vertices.
@@ -173,7 +172,16 @@ impl Mesh {
             }
         }
 
-        // Re-order boundary chains so consecutive existing half-edges are linked.
+        // Where two consecutive face edges already exist but are not yet
+        // consecutive in their boundary loop, the boundary chain between them
+        // (the "patch": fans X..Y of the vertex) must move into another gap of
+        // the same vertex. Walking the rotation forward from `inner_next`, the
+        // first boundary gap found is the end of inner_next's own fan. If that
+        // gap is `inner_prev`, both edges bound the same fan and the face would
+        // close it while other fans still touch the vertex: refuse.
+        // All searches run before any mutation (each only reads pointers at
+        // its own vertex), so a refusal leaves the mesh untouched.
+        let mut relinks: Vec<[u32; 6]> = Vec::new();
         for i in 0..n {
             let ii = (i + 1) % n;
             let (inner_prev, inner_next) = (hs[i], hs[ii]);
@@ -185,21 +193,36 @@ impl Mesh {
             }
             let outer_prev = inner_next ^ 1;
             let mut boundary_prev = outer_prev;
+            let mut steps = 0usize;
             loop {
                 boundary_prev = self.he[boundary_prev as usize].next ^ 1;
-                if boundary_prev == outer_prev {
+                steps += 1;
+                if boundary_prev == outer_prev || steps > self.he.len() {
                     return Err(TopologyError::PatchRelinkFailed(verts[ii]));
                 }
-                if self.he[boundary_prev as usize].face == NONE && boundary_prev != inner_prev {
+                if self.he[boundary_prev as usize].face == NONE {
                     break;
                 }
+            }
+            if boundary_prev == inner_prev {
+                return Err(TopologyError::NonManifoldVertex(verts[ii]));
             }
             let boundary_next = self.he[boundary_prev as usize].next;
             let patch_start = self.he[inner_prev as usize].next;
             let patch_end = self.he[inner_next as usize].prev;
-            self.link(boundary_prev, patch_start);
-            self.link(patch_end, boundary_next);
-            self.link(inner_prev, inner_next);
+            relinks.push([
+                boundary_prev,
+                patch_start,
+                patch_end,
+                boundary_next,
+                inner_prev,
+                inner_next,
+            ]);
+        }
+        for [bp, ps, pe, bn, ip, inx] in relinks {
+            self.link(bp, ps);
+            self.link(pe, bn);
+            self.link(ip, inx);
         }
 
         let mut is_new: Vec<bool> = vec![false; n];
@@ -473,6 +496,34 @@ mod tests {
             Err(TopologyError::TooFewVertices)
         );
         m.validate().unwrap();
+    }
+
+    #[test]
+    fn refuses_closing_fan_at_shared_vertex() {
+        // Found by proptest: the last quad would close a disk around vertex 13
+        // while another fan still touches it.
+        let mut m = Mesh::new();
+        let v: Vec<VertId> = (0..16)
+            .map(|i| m.add_vertex([(i % 4) as f32, (i / 4) as f32, 0.0]))
+            .collect();
+        for f in [
+            &[4, 13, 5][..],
+            &[4, 6, 7, 13],
+            &[8, 0, 1],
+            &[2, 0, 3],
+            &[8, 1, 2],
+            &[2, 10, 4],
+            &[9, 5, 0],
+            &[3, 9, 13, 1],
+        ] {
+            let vs: Vec<VertId> = f.iter().map(|&i| v[i]).collect();
+            m.add_face(&vs).unwrap();
+            m.validate().unwrap();
+        }
+        let before = m.clone();
+        let r = m.add_face(&[v[13], v[9], v[10], v[1]]);
+        assert_eq!(r, Err(TopologyError::NonManifoldVertex(v[13])));
+        assert_eq!(m, before, "refusal leaves the mesh untouched");
     }
 
     #[test]
