@@ -50,6 +50,7 @@ pub(super) struct Patch {
 }
 
 /// Faces a patch with `n` sides and `seg` segments creates.
+#[cfg(test)]
 pub(crate) fn patch_faces(n: usize, seg: usize) -> usize {
     match n {
         0 => 0,

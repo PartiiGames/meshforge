@@ -55,6 +55,11 @@ pub const MAX_BEVEL_SEGMENTS: u32 = 256;
 
 /// How the bevel width is measured (see the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "command",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum WidthMode {
     /// Distance of the new edges from the old edge, in each face.
     #[default]
@@ -271,10 +276,12 @@ fn clamped(
     let mut attempt = 0;
     loop {
         let (nm, removed, nv, c) = run_plan(m, opts.harden_normals, |out| plan(out, k))?;
-        if !opts.clamp_overlap || attempt >= 16 || !flips_original(m, &nm) {
+        if !opts.clamp_overlap || attempt >= 48 || !flips_original(m, &nm) {
             return Ok((nm, removed, nv, c * k));
         }
-        k *= 0.75;
+        // Gentle steps first; widths far too large (e.g. depth mode on a
+        // flat edge) shrink fast afterwards.
+        k *= if attempt < 6 { 0.8 } else { 0.5 };
         attempt += 1;
     }
 }

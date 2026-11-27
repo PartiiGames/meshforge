@@ -441,3 +441,15 @@ fn region_border_and_profiles() {
     }
     let _ = (add([0.0; 3], [0.0; 3]), scale([0.0; 3], 1.0));
 }
+
+#[test]
+fn face_outline_matches_reference_counts() {
+    for (seg, want) in [(1, (12, 20, 10)), (2, (16, 28, 14))] {
+        let mut m = Mesh::cube(2.0);
+        let edges = region_border_edges(&m, &[FaceId(3)]);
+        bevel_edges(&mut m, &edges, 0.1, seg, 0.5, &opts()).unwrap();
+        m.validate().unwrap();
+        assert_eq!(counts(&m), want, "segments {seg}");
+        outward(&m, [0.0; 3]);
+    }
+}
