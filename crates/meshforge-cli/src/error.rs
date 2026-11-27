@@ -1,0 +1,127 @@
+//! CLI errors: an exit code class, a machine code, a message and a fix hint.
+
+use serde_json::{json, Map, Value};
+use std::fmt;
+
+/// Exit status classes (documented in docs/cli.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// 1: a command / operation failed (bad ids, invalid mesh, ...).
+    Command = 1,
+    /// 2: the command line itself is wrong.
+    Usage = 2,
+    /// A file could not be read, decoded or written: also 1 (code `io`), as
+    /// Lindii's contract has only 0/1/2.
+    Io = 101,
+}
+
+impl Exit {
+    /// The process exit status.
+    pub fn code(self) -> u8 {
+        match self {
+            Exit::Usage => 2,
+            Exit::Command | Exit::Io => 1,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CliError {
+    pub exit: Exit,
+    /// Machine-readable code (`usage`, `io`, `parse`, `face_not_found`, ...).
+    pub code: String,
+    pub message: String,
+    /// How to fix it.
+    pub hint: Option<String>,
+    /// Extra fields merged into the JSON `error` object.
+    pub fields: Map<String, Value>,
+    /// Extra top-level fields of the JSON reply (e.g. `results`, `failed_index`).
+    pub body: Map<String, Value>,
+}
+
+impl CliError {
+    pub fn new(exit: Exit, code: &str, message: impl Into<String>) -> Self {
+        CliError {
+            exit,
+            code: code.into(),
+            message: message.into(),
+            hint: None,
+            fields: Map::new(),
+            body: Map::new(),
+        }
+    }
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::new(Exit::Usage, "usage", message)
+    }
+    pub fn io(message: impl Into<String>) -> Self {
+        Self::new(Exit::Io, "io", message)
+    }
+    pub fn command(code: &str, message: impl Into<String>) -> Self {
+        Self::new(Exit::Command, code, message)
+    }
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// The JSON reply printed on stdout with `--json`.
+    pub fn to_json(&self) -> Value {
+        let mut err = Map::new();
+        err.insert("code".into(), json!(self.code));
+        err.insert("message".into(), json!(self.message));
+        if let Some(h) = &self.hint {
+            err.insert("hint".into(), json!(h));
+        }
+        for (k, v) in &self.fields {
+            err.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        err.insert("exit_code".into(), json!(self.exit.code()));
+        let mut top = Map::new();
+        top.insert("ok".into(), json!(false));
+        for (k, v) in &self.body {
+            top.insert(k.clone(), v.clone());
+        }
+        top.insert("error".into(), Value::Object(err));
+        Value::Object(top)
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "error: {}", self.message)?;
+        if let Some(h) = &self.hint {
+            for (i, line) in h.lines().enumerate() {
+                if i == 0 {
+                    write!(f, "\n  fix: {line}")?;
+                } else {
+                    write!(f, "\n       {line}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub type CliResult<T> = Result<T, CliError>;
+
+/// Reads a file, mapping failures to exit code 3 with a hint.
+pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
+    std::fs::read(path).map_err(|e| {
+        let hint = match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "check the path (relative paths are resolved from the current directory)"
+            }
+            std::io::ErrorKind::PermissionDenied => "check the file permissions",
+            _ => "check that the path is a readable file",
+        };
+        CliError::io(format!("cannot read '{path}': {e}")).hint(hint)
+    })
+}
+
+/// Writes a file, mapping failures to exit code 3 with a hint.
+pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
+    std::fs::write(path, bytes).map_err(|e| {
+        CliError::io(format!("cannot write '{path}': {e}"))
+            .hint("check that the directory exists and is writable")
+    })
+}

@@ -1,0 +1,388 @@
+//! `render-preview`: a CPU software rasteriser so an agent can look at a mesh.
+//!
+//! Orthographic views framed on the geometry, z-buffer, flat or smooth Lambert
+//! shading with a fill light and a rim light, optional wireframe of the
+//! polygon edges, selection highlight, back faces tinted red (so flipped
+//! normals stand out), a small world-axis gizmo and a label per view. Views are
+//! tiled into one PNG. Single-threaded and free of randomness, so the same
+//! input gives the same bytes.
+
+mod font;
+mod png;
+mod raster;
+
+use crate::apidoc::nearest;
+use crate::error::{CliError, CliResult};
+use meshforge::command::{Domain, Session};
+use raster::{Canvas, Rgb, Sv};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Front,
+    Back,
+    Right,
+    Left,
+    ThreeQuarter,
+    Top,
+    Bottom,
+}
+
+pub const VIEW_NAMES: &[&str] = &["front", "back", "side", "right", "left", "iso", "three-quarter", "top", "bottom"];
+
+impl View {
+    pub fn parse(s: &str) -> CliResult<View> {
+        Ok(match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "front" => View::Front,
+            "back" => View::Back,
+            "side" | "right" => View::Right,
+            "left" => View::Left,
+            "three-quarter" | "threequarter" | "3/4" | "34" | "iso" => View::ThreeQuarter,
+            "top" => View::Top,
+            "bottom" => View::Bottom,
+            other => {
+                let near = nearest(other, VIEW_NAMES.iter().copied(), 2);
+                let mut h = format!("valid views: {}", VIEW_NAMES.join(", "));
+                if !near.is_empty() {
+                    h = format!("did you mean '{}'? {h}", near.join("' or '"));
+                }
+                return Err(CliError::usage(format!("unknown view '{other}'")).hint(h));
+            }
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            View::Front => "FRONT (+Z)",
+            View::Back => "BACK (-Z)",
+            View::Right => "SIDE (+X)",
+            View::Left => "LEFT (-X)",
+            View::ThreeQuarter => "ISO (3/4)",
+            View::Top => "TOP (+Y)",
+            View::Bottom => "BOTTOM (-Y)",
+        }
+    }
+
+    /// Camera basis (right, up, back = towards the camera), world space.
+    fn basis(self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        // Fixed constants (no trig at runtime): identical on every platform.
+        const S: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        // three-quarter: azimuth 45 deg (between +Z and +X), elevation 30 deg.
+        const CE: f32 = 0.866_025_4;
+        const SE: f32 = 0.5;
+        match self {
+            View::Front => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            View::Back => ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            View::Right => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            View::Left => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]),
+            View::Top => ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+            View::Bottom => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+            View::ThreeQuarter => {
+                let back = [S * CE, SE, S * CE];
+                let right = [S, 0.0, -S];
+                // up = back x right
+                let up = [
+                    back[1] * right[2] - back[2] * right[1],
+                    back[2] * right[0] - back[0] * right[2],
+                    back[0] * right[1] - back[1] * right[0],
+                ];
+                (right, up, back)
+            }
+        }
+    }
+}
+
+pub fn parse_views(s: &str) -> CliResult<Vec<View>> {
+    let v: Vec<View> = s.split(',').filter(|x| !x.trim().is_empty()).map(View::parse).collect::<CliResult<_>>()?;
+    if v.is_empty() {
+        return Err(CliError::usage("--views is empty").hint("e.g. --views front,side,three-quarter,top"));
+    }
+    if v.len() > 16 {
+        return Err(CliError::usage("at most 16 views").hint("pick fewer views"));
+    }
+    Ok(v)
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderOptions {
+    /// Pixel size of each (square) view tile.
+    pub size: u32,
+    pub views: Vec<View>,
+    pub wireframe: bool,
+    pub highlight: bool,
+    pub smooth: bool,
+    pub labels: bool,
+    /// One row of views per object.
+    pub per_object: bool,
+}
+
+impl RenderOptions {
+    pub fn default_preview() -> Self {
+        RenderOptions {
+            size: 512,
+            views: vec![View::Front, View::Right, View::Top, View::ThreeQuarter],
+            wireframe: true,
+            highlight: true,
+            smooth: false,
+            labels: true,
+            per_object: false,
+        }
+    }
+}
+
+pub fn check_png_path(p: &str) -> CliResult<()> {
+    if p.to_ascii_lowercase().ends_with(".png") {
+        Ok(())
+    } else {
+        Err(CliError::usage(format!("'{p}': previews are PNG files")).hint("use a .png extension, e.g. --out preview.png"))
+    }
+}
+
+/// Geometry of one object ready to draw.
+struct Item {
+    pos: Vec<[f32; 3]>,
+    nrm: Vec<[f32; 3]>,
+    tris: Vec<[u32; 3]>,
+    tri_sel: Vec<bool>,
+    edges: Vec<[u32; 2]>,
+    sel_verts: Vec<u32>,
+}
+
+pub struct Png {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub triangles: usize,
+}
+
+const BG: [u8; 3] = [52, 55, 61];
+const BORDER: [u8; 3] = [30, 32, 36];
+const WIRE: [u8; 3] = [22, 24, 28];
+const LABEL: [u8; 3] = [205, 209, 216];
+const BASE: Rgb = [0.78, 0.80, 0.84];
+const SELECTED: Rgb = [1.0, 0.56, 0.18];
+const BACKFACE: Rgb = [0.86, 0.32, 0.36];
+const VERT_SEL: [u8; 3] = [255, 196, 40];
+
+fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Vec<Item>> {
+    let mut out = Vec::new();
+    for n in names {
+        let Some(o) = session.object(n) else {
+            let avail: Vec<&str> = session.objects().iter().map(|o| o.name.as_str()).collect();
+            return Err(CliError::usage(format!("no object named '{n}'"))
+                .hint(format!("objects in the file: {}", avail.join(", "))));
+        };
+        let b = session.preview_buffers(n, false).unwrap_or_default();
+        let pos: Vec<[f32; 3]> = b.positions.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let nrm: Vec<[f32; 3]> = b.normals.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let tris: Vec<[u32; 3]> = b.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
+        if opts.highlight {
+            match o.selection.domain {
+                Domain::Faces => {
+                    let mut set = vec![false; o.mesh.face_slots()];
+                    for &f in &o.selection.ids {
+                        if let Some(s) = set.get_mut(f as usize) {
+                            *s = true;
+                        }
+                    }
+                    for (t, &f) in tri_sel.iter_mut().zip(&b.tri_faces) {
+                        *t = set.get(f as usize).copied().unwrap_or(false);
+                    }
+                }
+                Domain::Vertices => sel_verts = o.selection.ids.clone(),
+            }
+        }
+        let mut edges = Vec::new();
+        if opts.wireframe {
+            for e in o.mesh.edges() {
+                let (a, b) = o.mesh.edge_vertices(e);
+                edges.push([a.raw(), b.raw()]);
+            }
+        }
+        out.push(Item { pos, nrm, tris, tri_sel, edges, sel_verts });
+    }
+    Ok(out)
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = dot(a, a).sqrt();
+    if l > 0.0 && l.is_finite() {
+        [a[0] / l, a[1] / l, a[2] / l]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> Canvas {
+    let size = opts.size as usize;
+    let mut cv = Canvas::new(size, size, BG);
+    let (r, u, bk) = view.basis();
+    // Frame: extents of every vertex used by a triangle or an edge.
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for &it in items {
+        let mut used = vec![false; it.pos.len()];
+        for t in &it.tris {
+            for &i in t {
+                used[i as usize] = true;
+            }
+        }
+        for (p, _) in it.pos.iter().zip(&used).filter(|(_, &u)| u) {
+            let q = [dot(*p, r), dot(*p, u), dot(*p, bk)];
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+    }
+    if !lo[0].is_finite() {
+        return cv;
+    }
+    let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
+    let margin = 0.09;
+    let s = size as f32 * (1.0 - 2.0 * margin) / ext;
+    let (cx, cy) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
+    let half = size as f32 * 0.5;
+    let project = |p: [f32; 3]| Sv { x: (dot(p, r) - cx) * s + half, y: half - (dot(p, u) - cy) * s, z: dot(p, bk) };
+    let bias = (hi[2] - lo[2]).max(ext) * 0.004;
+
+    let l1 = norm([-0.45 * r[0] + 0.65 * u[0] + 0.62 * bk[0], -0.45 * r[1] + 0.65 * u[1] + 0.62 * bk[1], -0.45 * r[2] + 0.65 * u[2] + 0.62 * bk[2]]);
+    let l2 = norm([0.6 * r[0] - 0.3 * u[0] + 0.5 * bk[0], 0.6 * r[1] - 0.3 * u[1] + 0.5 * bk[1], 0.6 * r[2] - 0.3 * u[2] + 0.5 * bk[2]]);
+    let light = |n: [f32; 3], albedo: Rgb| -> Rgb {
+        let d1 = dot(n, l1).max(0.0);
+        let d2 = dot(n, l2).max(0.0);
+        let f = 1.0 - dot(n, bk).max(0.0);
+        let rim = f * f * f * 0.30;
+        let i = 0.22 + 0.68 * d1 + 0.18 * d2;
+        [albedo[0] * i + rim, albedo[1] * i + rim, albedo[2] * i + rim]
+    };
+
+    for &it in items {
+        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p)).collect();
+        for (ti, t) in it.tris.iter().enumerate() {
+            let [a, b, c] = t.map(|i| i as usize);
+            let (pa, pb, pc) = (it.pos[a], it.pos[b], it.pos[c]);
+            let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let gn = norm([e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]);
+            let front = dot(gn, bk) >= 0.0;
+            let sign = if front { 1.0 } else { -1.0 };
+            let albedo = if it.tri_sel[ti] {
+                SELECTED
+            } else if front {
+                BASE
+            } else {
+                BACKFACE
+            };
+            if opts.smooth {
+                let (na, nb, nc) = (it.nrm[a], it.nrm[b], it.nrm[c]);
+                cv.triangle([sv[a], sv[b], sv[c]], |w0, w1, w2| {
+                    let n = norm([
+                        (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
+                        (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
+                        (na[2] * w0 + nb[2] * w1 + nc[2] * w2) * sign,
+                    ]);
+                    light(n, albedo)
+                });
+            } else {
+                let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
+                cv.triangle([sv[a], sv[b], sv[c]], |_, _, _| col);
+            }
+        }
+        for e in &it.edges {
+            let (a, b) = (e[0] as usize, e[1] as usize);
+            if a < sv.len() && b < sv.len() {
+                cv.line(sv[a], sv[b], bias, WIRE);
+            }
+        }
+        let rad = (size / 160).max(1) as i64;
+        for &v in &it.sel_verts {
+            if let Some(&p) = sv.get(v as usize) {
+                cv.dot(p, rad, bias, VERT_SEL);
+            }
+        }
+    }
+
+    // World-axis gizmo, bottom-left: X red, Y green, Z blue.
+    let len = (size as f32 / 14.0).max(8.0);
+    let o = Sv { x: len + 8.0, y: size as f32 - len - 8.0, z: 0.0 };
+    let axes: [([f32; 3], [u8; 3]); 3] =
+        [([1.0, 0.0, 0.0], [230, 80, 80]), ([0.0, 1.0, 0.0], [110, 210, 110]), ([0.0, 0.0, 1.0], [100, 150, 255])];
+    let mut order: Vec<usize> = (0..3).collect();
+    order.sort_by(|&i, &j| dot(axes[i].0, bk).total_cmp(&dot(axes[j].0, bk)));
+    for i in order {
+        let (ax, col) = axes[i];
+        let end = Sv { x: o.x + dot(ax, r) * len, y: o.y - dot(ax, u) * len, z: 0.0 };
+        cv.line(o, end, f32::INFINITY, col);
+        cv.line(Sv { x: o.x + 1.0, ..o }, Sv { x: end.x + 1.0, ..end }, f32::INFINITY, col);
+    }
+    if opts.labels {
+        let scale = if size >= 384 { 2 } else { 1 };
+        cv.text(6 * scale, 6 * scale, scale, label, LABEL);
+    }
+    cv
+}
+
+/// Renders `names` (objects of `session`) into a PNG.
+pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Png> {
+    if !(16..=4096).contains(&opts.size) {
+        return Err(CliError::usage(format!("--size {} is out of range", opts.size)).hint("use a tile size between 16 and 4096 pixels"));
+    }
+    let items = items(session, names, opts)?;
+    let triangles: usize = items.iter().map(|i| i.tris.len()).sum();
+    if triangles == 0 {
+        return Err(CliError::command("empty", "nothing to render: the objects have no faces")
+            .hint("check the file with 'meshforge info'; render-preview draws faces, not points or lines"));
+    }
+    // Tiles: (objects drawn, view, label).
+    let mut tiles: Vec<(Vec<&Item>, View, String)> = Vec::new();
+    let cols = if opts.per_object {
+        for (it, name) in items.iter().zip(names) {
+            for &v in &opts.views {
+                tiles.push((vec![it], v, format!("{} {}", name.to_ascii_uppercase(), v.label())));
+            }
+        }
+        opts.views.len()
+    } else {
+        let all: Vec<&Item> = items.iter().collect();
+        for &v in &opts.views {
+            tiles.push((all.clone(), v, v.label().to_string()));
+        }
+        match opts.views.len() {
+            1 => 1,
+            2 | 4 => 2,
+            3 | 5 | 6 | 9 => 3,
+            n => (n as f32).sqrt().ceil() as usize,
+        }
+    };
+    let rows = tiles.len().div_ceil(cols);
+    let size = opts.size as usize;
+    let (w, h) = (cols * size, rows * size);
+    if w * h > 64 << 20 {
+        return Err(CliError::usage(format!("the sheet would be {w}x{h} pixels")).hint("use a smaller --size, fewer --views, or --object to pick objects"));
+    }
+    let mut img = Canvas::new(w, h, BG);
+    for (k, (its, v, label)) in tiles.iter().enumerate() {
+        let tile = render_view(its, *v, label, opts);
+        let (ox, oy) = ((k % cols) * size, (k / cols) * size);
+        for y in 0..size {
+            let src = &tile.rgb[y * size * 3..(y + 1) * size * 3];
+            let d = ((oy + y) * w + ox) * 3;
+            img.rgb[d..d + size * 3].copy_from_slice(src);
+        }
+    }
+    for c in 1..cols {
+        for y in 0..h {
+            img.put(c * size, y, BORDER);
+        }
+    }
+    for rr in 1..rows {
+        for x in 0..w {
+            img.put(x, rr * size, BORDER);
+        }
+    }
+    Ok(Png { bytes: png::encode_rgb(w as u32, h as u32, &img.rgb), width: w as u32, height: h as u32, triangles })
+}

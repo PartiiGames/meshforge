@@ -1,0 +1,341 @@
+//! `meshforge`: command-line front end of the meshforge modelling kernel.
+//!
+//! Every subcommand prints human text by default and one JSON object with
+//! `--json` (`apply` always prints JSON). Diagnostics go to stderr. Exit codes:
+//! 0 ok, 1 command error, 2 usage error. See docs/cli.md.
+#![forbid(unsafe_code)]
+
+mod apidoc;
+mod b64;
+mod commands;
+mod error;
+mod hints;
+mod inspect;
+mod load;
+mod limits;
+mod objwrite;
+mod session_file;
+mod render;
+mod run;
+mod weights;
+
+use clap::{Parser, Subcommand};
+use error::{CliError, CliResult};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::process::ExitCode;
+
+/// Result of a subcommand: JSON for `--json`, text otherwise.
+pub struct Out {
+    pub json: Value,
+    pub text: String,
+}
+
+const TOP_HELP: &str = "\
+Examples:
+  meshforge ops                                       list every JSON command with its fields
+  meshforge apply crate.json -o out/crate.glb         run a batch, write the GLB
+  meshforge apply crate.json --dry-run                validate + counts/bbox, write nothing
+  cat steps.json | meshforge apply - --session crate.mfs
+  meshforge apply --session crate.mfs -e '{\"op\":\"extrude\",\"object\":\"crate\",\"distance\":0.1}'
+  meshforge preview crate.mfs -o out/crate.png --wireframe
+  meshforge info chair.glb --json
+  meshforge validate chair.glb
+  meshforge weights body.glb --skeleton-from rig.glb --out skinned.glb
+  meshforge transfer skinned.glb jacket.glb --out jacket_skinned.glb
+
+Exit codes: 0 ok, 1 command error (incl. unreadable files; JSON error on stdout), 2 usage error.
+'apply' always prints JSON on stdout; the others print text, or one JSON object with --json
+({\"ok\":false,\"error\":{...}} on failure). Logs and diagnostics go to stderr.";
+
+#[derive(Parser)]
+#[command(name = "meshforge", version, about = "meshforge: modelling, rigging and mesh editing from the shell (pure Rust, CPU only).", after_help = TOP_HELP)]
+struct Cli {
+    /// Print one machine-readable JSON object on stdout.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Apply JSON commands (the command API) to a session and write results. Alias: run.
+    #[command(visible_alias = "run", after_help = "\
+Examples:
+  meshforge apply crate.json -o out/crate.glb               run a batch, write the GLB
+  meshforge apply crate.json --dry-run                       validate + counts/bbox, write nothing
+  cat steps.json | meshforge apply - --session crate.mfs     state persists between calls
+  meshforge apply --session crate.mfs -e '{\"op\":\"extrude\",\"object\":\"crate\",\"distance\":0.1}'
+  meshforge apply -e '{\"op\":\"query\"}' --in chair.glb        load a file first (object 'chair')
+  meshforge apply --in model.obj -o model.glb                 convert, no commands
+
+stdout is the JSON reply of the command API (apply_json), with exported files written to disk
+and reported as \"glb_path\" instead of base64. Logs go to stderr. A batch stops at the first
+failure (\"failed_index\"); earlier commands stay applied (and are saved to --session).
+Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects loaded with --in
+are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
+omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
+ids, selections and undo history between calls (a GLB round trip triangulates).
+'meshforge ops' lists every command.")]
+    Apply {
+        /// Commands: a .json file, or '-' for stdin.
+        commands: Option<String>,
+        /// Inline command JSON (object or array); repeatable, applied after FILE.
+        #[arg(short = 'e', long = "eval", value_name = "JSON")]
+        exprs: Vec<String>,
+        /// Persist state in this .mfs session file (created if missing).
+        #[arg(long, value_name = "FILE.mfs")]
+        session: Option<String>,
+        /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
+        #[arg(long)]
+        dry_run: bool,
+        /// Input .glb/.gltf/.obj to load first (repeatable). NAME=path names the object.
+        #[arg(long = "in", short = 'i', value_name = "[NAME=]PATH")]
+        inputs: Vec<String>,
+        /// After the commands, write every object here (.glb; or .obj to keep quads).
+        #[arg(long, short = 'o', value_name = "OUT.glb")]
+        out: Option<String>,
+        /// Default object for commands that need one and do not name it.
+        #[arg(long, value_name = "NAME")]
+        object: Option<String>,
+        /// Face budget for this session (stored in --session). Enforced by the core.
+        #[arg(long, value_name = "N")]
+        max_faces: Option<u64>,
+        /// Also render a preview PNG contact sheet.
+        #[arg(long, value_name = "OUT.png")]
+        preview: Option<String>,
+        /// Keep export_glb's base64 in the reply when it has no path (elided by default).
+        #[arg(long)]
+        keep_base64: bool,
+    },
+    /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file.
+    #[command(after_help = "Examples:\n  meshforge info chair.glb\n  meshforge info chair.glb --json")]
+    Info {
+        /// .glb, .gltf or .obj file.
+        file: String,
+    },
+    /// Import a file and report problems, each with how to fix it (exit 1 if any error).
+    #[command(after_help = "Examples:\n  meshforge validate chair.glb\n  meshforge validate chair.glb --json")]
+    Validate {
+        /// .glb, .gltf or .obj file.
+        file: String,
+    },
+    /// Automatic skin weights (bone heat) for a mesh against a skeleton.
+    #[command(after_help = "\
+Examples:
+  meshforge weights robot.glb --skeleton-from rig.glb --out robot_skinned.glb
+  meshforge weights robot_rigged.glb --out robot_skinned.glb      (skeleton from the same file)
+
+All meshes of the first file are weighted together. The skeleton is the first glTF skin of
+--skeleton-from (or --skin N). Prints the weights report; writes a skinned .glb with --out.")]
+    Weights {
+        /// Mesh to weight (.glb/.gltf/.obj).
+        body: String,
+        /// glTF whose skin provides the skeleton (default: the body file).
+        #[arg(long, value_name = "FILE")]
+        skeleton_from: Option<String>,
+        /// Which skin of that file (default 0).
+        #[arg(long, default_value_t = 0)]
+        skin: usize,
+        /// Write the skinned result here.
+        #[arg(long, short = 'o', value_name = "OUT.glb")]
+        out: Option<String>,
+    },
+    /// Transfer skin weights from a skinned mesh onto another mesh (e.g. a prop or garment).
+    #[command(after_help = "\
+Examples:
+  meshforge transfer skinned_robot.glb backpack.glb --out backpack_skinned.glb
+  meshforge transfer skinned_robot.glb antenna.obj --exclude-joints arm_ --out antenna_skinned.glb
+
+--exclude-joints takes joint-name prefixes (repeatable or comma-separated); those joints get no weight.")]
+    Transfer {
+        /// Skinned source .glb/.gltf.
+        src: String,
+        /// Destination mesh (.glb/.gltf/.obj); every object in it is weighted.
+        dst: String,
+        /// Write the skinned destination here.
+        #[arg(long, short = 'o', value_name = "OUT.glb")]
+        out: Option<String>,
+        /// Joint-name prefixes to exclude.
+        #[arg(long, value_name = "PREFIX")]
+        exclude_joints: Vec<String>,
+    },
+    /// Render a PNG contact sheet on the CPU (labelled views tiled in one image). Alias: render-preview.
+    #[command(visible_alias = "render-preview", after_help = "\
+Examples:
+  meshforge preview crate.mfs -o out/crate.png
+  meshforge preview out/tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
+  meshforge preview chair.glb -o rows.png --per-object
+  meshforge preview crate.mfs -o sel.png --highlight-selection
+
+Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z), back,
+side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
+Back faces are drawn red: red means flipped normals or open geometry seen from inside.
+Selected faces are orange (selected vertices: yellow dots). The gizmo shows X red, Y green, Z blue.")]
+    Preview {
+        /// .mfs session, or .glb/.gltf/.obj file.
+        file: String,
+        /// Output .png.
+        #[arg(long, short = 'o', value_name = "OUT.png")]
+        out: String,
+        /// Pixel size of each view tile.
+        #[arg(long, default_value_t = 512)]
+        size: u32,
+        /// Comma-separated views.
+        #[arg(long, default_value = "front,side,top,iso")]
+        views: String,
+        /// Overlay polygon edges.
+        #[arg(long)]
+        wireframe: bool,
+        /// Colour the current selection (from a session, or set with --commands).
+        #[arg(long)]
+        highlight_selection: bool,
+        /// Smooth shading (default: flat, which shows the faces).
+        #[arg(long)]
+        smooth: bool,
+        /// One row of views per object, labelled with its name.
+        #[arg(long)]
+        per_object: bool,
+        /// No view labels.
+        #[arg(long)]
+        no_labels: bool,
+        /// Only these objects (repeatable; default all).
+        #[arg(long, value_name = "NAME")]
+        object: Vec<String>,
+        /// JSON commands to apply before rendering (file, '-' or inline); not saved.
+        #[arg(long, value_name = "JSON")]
+        commands: Option<String>,
+    },
+    /// List every command of the JSON command API, with fields and an example. Alias: commands.
+    #[command(visible_alias = "commands", after_help = "Examples:\n  meshforge ops\n  meshforge ops extrude\n  meshforge ops --json")]
+    Ops {
+        /// Show one op in detail.
+        op: Option<String>,
+    },
+}
+
+fn render_preview(
+    file: &str,
+    out: &str,
+    opts: render::RenderOptions,
+    objects: Vec<String>,
+    commands: Option<String>,
+) -> CliResult<Out> {
+    render::check_png_path(out)?;
+    let mut session = if file.to_ascii_lowercase().ends_with(".mfs") {
+        if !std::path::Path::new(file).exists() {
+            return Err(CliError::io(format!("session '{file}' does not exist")).hint("create it with 'meshforge apply ... --session FILE.mfs'"));
+        }
+        session_file::SessionFile::open(file)?.1
+    } else {
+        let f = load::read_model(file)?;
+        let mut s = meshforge::command::Session::new();
+        load::load_into(&mut s, &f, &load::stem(file))?;
+        s
+    };
+    let created: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
+    if let Some(src) = commands {
+        let (text, origin) = run::read_commands(&src)?;
+        let v = run::parse_json(&text, &origin)?;
+        let reply: Value = serde_json::from_str(&session.apply_json(&v.to_string())).unwrap_or(Value::Null);
+        if reply["ok"] != json!(true) {
+            let err = &reply["error"];
+            let ctx = hints::HintCtx { inputs: created.iter().map(|o| (o.clone(), file.to_string())).collect() };
+            let cmd = match (&v, reply["failed_index"].as_u64()) {
+                (Value::Array(a), Some(i)) => a.get(i as usize),
+                (Value::Array(_), None) => None,
+                (c, _) => Some(c),
+            };
+            return Err(CliError::command(err["code"].as_str().unwrap_or("error"), format!("--commands failed: {}", err["message"].as_str().unwrap_or("")))
+                .hint(hints::for_api_error(err, cmd, &ctx)));
+        }
+    }
+    let names = if objects.is_empty() { session.objects().iter().map(|o| o.name.clone()).collect() } else { objects };
+    let t0 = std::time::Instant::now();
+    let png = render::render_session(&session, &names, &opts)?;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    error::write_file(out, &png.bytes)?;
+    let views: Vec<String> = opts.views.iter().map(|v| format!("{v:?}").to_ascii_lowercase()).collect();
+    Ok(Out {
+        json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
+            "triangles": png.triangles, "views": views, "objects": names, "ms": (ms * 10.0).round() / 10.0}),
+        text: format!("wrote {out} ({}x{}, {} views, {} triangles, {ms:.0} ms)\n", png.width, png.height, opts.views.len(), png.triangles),
+    })
+}
+
+fn dispatch(cmd: Cmd) -> CliResult<Out> {
+    match cmd {
+        Cmd::Apply { commands, exprs, session, dry_run, inputs, out, object, max_faces, preview, keep_base64 } => {
+            run::run(run::RunArgs { commands, exprs, session, dry_run, max_faces, inputs, out, object, preview, keep_base64 })
+        }
+        Cmd::Info { file } => inspect::info(&file),
+        Cmd::Validate { file } => inspect::validate(&file),
+        Cmd::Weights { body, skeleton_from, skin, out } => weights::weights(&body, skeleton_from.as_deref(), skin, out.as_deref()),
+        Cmd::Transfer { src, dst, out, exclude_joints } => weights::transfer(&src, &dst, out.as_deref(), &exclude_joints),
+        Cmd::Preview { file, out, size, views, wireframe, highlight_selection, smooth, per_object, no_labels, object, commands } => {
+            let opts = render::RenderOptions {
+                size,
+                views: render::parse_views(&views)?,
+                wireframe,
+                highlight: highlight_selection,
+                smooth,
+                labels: !no_labels,
+                per_object,
+            };
+            render_preview(&file, &out, opts, object, commands)
+        }
+        Cmd::Ops { op } => commands::commands(op.as_deref()),
+    }
+}
+
+fn print_stdout(s: &str) {
+    let mut o = std::io::stdout().lock();
+    let _ = o.write_all(s.as_bytes());
+    let _ = o.flush();
+}
+
+fn main() -> ExitCode {
+    let wants_json = std::env::args().skip(1).any(|a| a == "--json" || a == "apply" || a == "run");
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
+                let code = if e.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { 2 } else { 0 };
+                let _ = e.print();
+                return ExitCode::from(code);
+            }
+            let msg = e.render().to_string();
+            let first = msg.lines().next().unwrap_or("").trim_start_matches("error: ").to_string();
+            let err = CliError::usage(first).hint("see 'meshforge --help' or 'meshforge <subcommand> --help' for usage and examples");
+            if wants_json {
+                print_stdout(&format!("{}\n", err.to_json()));
+            }
+            eprint!("{msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let json_mode = cli.json || matches!(cli.cmd, Cmd::Apply { .. });
+    match dispatch(cli.cmd) {
+        Ok(out) => {
+            if json_mode {
+                let mut j = out.json;
+                if let Value::Object(m) = &mut j {
+                    m.entry("ok").or_insert(json!(true));
+                }
+                print_stdout(&format!("{j}\n"));
+            } else {
+                print_stdout(&out.text);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if json_mode {
+                print_stdout(&format!("{}\n", e.to_json()));
+            }
+            eprintln!("{e}");
+            ExitCode::from(e.exit.code())
+        }
+    }
+}
