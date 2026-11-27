@@ -1,0 +1,4 @@
+target/
+web/pkg/
+*.blend1
+bench-results/local/

@@ -1,0 +1,10 @@
+[package]
+name = "modelii"
+description = "Code-first, CPU-only 3D modelling kernel for native and wasm, built to be driven by agents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

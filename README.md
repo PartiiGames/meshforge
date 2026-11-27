@@ -1,0 +1,18 @@
+# modelii
+
+A code-first, CPU-only 3D modelling kernel in Rust, for native and wasm. Agents drive it through a small command API ("extrude these faces 0.2", "boolean", "unwrap", "rig to this skeleton"), and a three.js page previews every step.
+
+Status: early development.
+
+## Layout
+- `crates/modelii`: core (half-edge mesh, edit ops, export). No GPU.
+- `crates/modelii-wasm`: wasm-bindgen bindings.
+- `web/`: three.js preview page.
+- `benches/`: criterion benchmarks.
+- `bench-blender/`: headless Blender comparison harness (our own scripts; Blender is run as an external program, none of its code is included).
+
+## Clean-room rule
+Blender is GPL. Contributors must not copy, port, or read-and-rewrite Blender source. Use papers and permissively licensed libraries, and record each licence in `NOTICE`.
+
+## Licence
+Dual-licensed under MIT or Apache-2.0, at your option.
