@@ -3,17 +3,17 @@
 //! [`vertex_normals`] (also behind [`Mesh::vertex_normals`]) computes
 //! angle-weighted normals (Thürmer & Wüthrich 1998): face normals come from
 //! closed forms for triangles and quads (Newell for larger faces), and the
-//! per-vertex pass walks the one-ring once, taking each corner angle as
-//! `atan2(|a x b|, a . b)` with a branch-free polynomial (relative error
-//! 1.5e-7, so small angles stay accurate). Each vertex is an independent
-//! gather, so with the `rayon` feature it runs in parallel.
+//! per-vertex pass walks the one-ring once, reusing each edge length for
+//! the two corners it bounds and taking corner angles with a polynomial
+//! `acos` accurate to 2e-8 rad. Each vertex is an independent gather, so
+//! with the `rayon` feature it runs in parallel.
 //!
 //! [`NormalTopology`] caches the position-independent part (face corners in
 //! SIMD-friendly blocks, grouped by vertex range) so that recomputing after a
 //! positions change is one flat, vectorised, parallel pass. Use it when the
 //! same mesh is re-normalised many times (deformation, animation, sculpting).
 
-use super::util::{fill, fill_chunks};
+use super::util::{acos_fast, fill, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{cross, dot, normalize, sub, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -52,12 +52,11 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
     let pos = &mesh.pos;
     let mut out = vec![[0.0f32; 3]; mesh.v_he.len()];
     fill_chunks(&mut out, 4096, |base, chunk| {
-        // Pass 1 walks the rings and stores, per corner, |e_next x e_prev|^2,
-        // e_next . e_prev and the face; pass 2 turns them into angles in a
-        // branch-free loop the compiler vectorises; pass 3 sums the weighted
-        // face normals per vertex.
-        let mut s2v: Vec<f32> = Vec::with_capacity(chunk.len() * 5);
-        let mut dv: Vec<f32> = Vec::with_capacity(chunk.len() * 5);
+        // Pass 1 walks the rings and stores each corner's cosine and face;
+        // pass 2 turns the cosines into angles in a branch-free loop the
+        // compiler vectorises (the acos polynomial is the expensive part);
+        // pass 3 sums the weighted face normals per vertex.
+        let mut cosv: Vec<f32> = Vec::with_capacity(chunk.len() * 5);
         let mut face: Vec<u32> = Vec::with_capacity(chunk.len() * 5);
         let mut end: Vec<u32> = Vec::with_capacity(chunk.len());
         for v in base..base + chunk.len() {
@@ -66,18 +65,20 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
                 let p = pos[v];
                 let x0 = he[h0 as usize];
                 let mut ep = sub(pos[he[x0.prev as usize].from as usize], p);
+                let mut lp = dot(ep, ep);
                 let mut h = h0;
                 loop {
                     let x = he[h as usize];
                     let t = he[(h ^ 1) as usize];
                     let en = sub(pos[t.from as usize], p);
+                    let ln = dot(en, en);
                     if x.face != NONE {
-                        let c = cross(en, ep);
-                        s2v.push(dot(c, c));
-                        dv.push(dot(en, ep));
+                        // Degenerate corners: 0 / tiny = 0 (their face normal is zero too).
+                        cosv.push(dot(en, ep) / (ln * lp).max(1e-30).sqrt());
                         face.push(x.face);
                     }
                     ep = en;
+                    lp = ln;
                     h = t.next;
                     if h == h0 {
                         break;
@@ -86,10 +87,9 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
             }
             end.push(face.len() as u32);
         }
-        for (s, &d) in s2v.iter_mut().zip(&dv) {
-            *s = atan2_pos(s.sqrt(), d);
+        for c in cosv.iter_mut() {
+            *c = acos_fast(c.clamp(-1.0, 1.0));
         }
-        let cosv = s2v;
         let mut k = 0usize;
         for (o, &e) in chunk.iter_mut().zip(&end) {
             let mut acc = [0.0f32; 3];
