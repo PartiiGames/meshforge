@@ -28,6 +28,7 @@
 // `!(x > 0.0)` is deliberate throughout: it is true for NaN as well.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod laplacian;
 pub mod solver;
 pub mod sparse;
 pub mod weld;
@@ -168,3 +169,5 @@ impl From<solver::SolverError> for WeightsError {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod testmesh;
