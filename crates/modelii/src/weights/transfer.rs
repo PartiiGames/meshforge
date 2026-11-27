@@ -380,24 +380,30 @@ fn run_matches(
     positions: &[Point3],
     normals: &[Vec3],
     mp: &MatchParams,
-) -> Vec<(Status, f32, Row8)> {
+) -> (Vec<Status>, Vec<Row8>) {
     #[cfg(feature = "rayon")]
     {
         use rayon::prelude::*;
         positions
             .par_iter()
             .zip(normals.par_iter())
-            .map_init(Blend::default, |b, (&p, &n)| match_vertex(src, p, n, mp, b))
-            .collect()
+            .map_init(Blend::default, |b, (&p, &n)| {
+                let m = match_vertex(src, p, n, mp, b);
+                (m.0, m.2)
+            })
+            .unzip()
     }
     #[cfg(not(feature = "rayon"))]
     {
         let mut b = Blend::default();
-        positions
-            .iter()
-            .zip(normals)
-            .map(|(&p, &n)| match_vertex(src, p, n, mp, &mut b))
-            .collect()
+        let mut status = Vec::with_capacity(positions.len());
+        let mut rows = Vec::with_capacity(positions.len());
+        for (&p, &n) in positions.iter().zip(normals) {
+            let m = match_vertex(src, p, n, mp, &mut b);
+            status.push(m.0);
+            rows.push(m.2);
+        }
+        (status, rows)
     }
 }
 
@@ -596,7 +602,7 @@ pub fn transfer_weights_prepared(
             .cos(),
         flipped: opts.allow_flipped_normals,
     };
-    let matches = if source.bvh.num_triangles() == 0 {
+    let (mut status, mut rows): (Vec<Status>, Vec<Row8>) = if source.bvh.num_triangles() == 0 {
         w.positions
             .iter()
             .map(|&p| {
@@ -606,15 +612,13 @@ pub fn transfer_weights_prepared(
                 } else {
                     Status::Unmatched
                 };
-                (st, 0.0, r)
+                (st, r)
             })
-            .collect()
+            .unzip()
     } else {
         run_matches(&source, &w.positions, &normals, &mp)
     };
-    let mut status: Vec<Status> = matches.iter().map(|m| m.0).collect();
-    let mut rows: Vec<Row8> = matches.iter().map(|m| m.2).collect();
-    drop(matches);
+    drop(normals);
     clock.lap("match", &mut report.timings_ms);
 
     // --- Shells with no match: closest point, no thresholds.
@@ -665,16 +669,16 @@ pub fn transfer_weights_prepared(
         || opts.fallback_smoothing_iters > 0 && fallback_shells > 0
         || !opts.parts.is_empty()
         || !opts.rigid_shells.is_empty();
-    let lap: Option<Laplacian> = (n_unknown > 0 || need_smoothing)
-        .then(|| robust_laplacian(&w.positions, &w.tris, &LaplacianOptions::default()));
-    clock.lap("laplacian", &mut report.timings_ms);
-
     let mut weights = SkinWeights::default();
     for r in &rows {
         weights
             .push(&r.as_influences())
             .map_err(|_| WeightsError::NonFinitePosition(0))?;
     }
+    drop(rows);
+    let lap: Option<Laplacian> = (n_unknown > 0 || need_smoothing)
+        .then(|| robust_laplacian(&w.positions, &w.tris, &LaplacianOptions::default()));
+    clock.lap("laplacian", &mut report.timings_ms);
     if n_unknown > 0 {
         let lap = lap.as_ref().expect("built when there are unknowns");
         let st = inpaint::inpaint(lap, &unknown, opts.energy, &mut weights)?;

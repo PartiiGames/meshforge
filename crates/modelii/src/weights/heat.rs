@@ -153,7 +153,8 @@ pub fn auto_weights_with(
         .collect();
     let mut methods = vec![ShellMethod::Heat; shells.count()];
     if !others.is_empty() {
-        let bvh = Bvh::new(&body.positions, &body.tris);
+        // Only the closest-point fallback reads it; most inputs never do.
+        let bvh = std::cell::OnceCell::new();
         let teeth_shells: Vec<usize> = others
             .iter()
             .copied()
@@ -1253,10 +1254,11 @@ fn weight_other_shell(
     opts: &AutoWeightsOptions,
     body: &SubMesh,
     body_w: &SkinWeights,
-    bvh: &Bvh,
+    bvh: &std::cell::OnceCell<Bvh>,
     teeth: (Point3, usize),
     out: &mut SkinWeights,
 ) -> ShellMethod {
+    let bvh = || bvh.get_or_init(|| Bvh::new(&body.positions, &body.tris));
     let verts: Vec<u32> = {
         let mut v: Vec<u32> = shells
             .shell_tris(s)
@@ -1287,7 +1289,7 @@ fn weight_other_shell(
         }
         ShellRole::Teeth => {
             let (Some(head), Some(jaw)) = (rig.head, rig.jaw) else {
-                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+                return closest_point_shell(&verts, wd, body, body_w, bvh(), out);
             };
             // Upper rows go to Head, lower rows to Jaw. With several teeth
             // shells the mouth plane passes through their joint centroid
@@ -1311,7 +1313,7 @@ fn weight_other_shell(
         }
         ShellRole::Tongue => {
             let Some(ch) = rig.tongues.first() else {
-                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+                return closest_point_shell(&verts, wd, body, body_w, bvh(), out);
             };
             let mut buf = Vec::new();
             for &v in &verts {
@@ -1354,7 +1356,7 @@ fn weight_other_shell(
             }
             ShellMethod::Chain
         }
-        _ => closest_point_shell(&verts, wd, body, body_w, bvh, out),
+        _ => closest_point_shell(&verts, wd, body, body_w, bvh(), out),
     }
 }
 
@@ -1379,8 +1381,7 @@ fn transfer_from_body(
             min_weight: opts.min_weight,
         },
     );
-    let idx: Vec<u32> = body.tris.iter().flatten().copied().collect();
-    let src_mesh = TriMeshRef::new(&body.positions, &idx);
+    let src_mesh = TriMeshRef::new(&body.positions, body.tris.as_flattened());
     let src = TransferSource::new(&SkinnedMeshRef {
         mesh: src_mesh,
         weights: &rows,
@@ -1390,7 +1391,6 @@ fn transfer_from_body(
         .flat_map(|&s| shells.shell_tris(s).iter().copied())
         .collect();
     let dst = extract(&wd.positions, &wd.tris, &tri_ids);
-    let didx: Vec<u32> = dst.tris.iter().flatten().copied().collect();
     let mut topts = opts.transfer.clone();
     for (j, r) in rig.roles.iter().enumerate() {
         if matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue)
@@ -1399,7 +1399,7 @@ fn transfer_from_body(
             topts.exclude_joints.push(j as u16);
         }
     }
-    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, &didx), &topts)?;
+    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()), &topts)?;
     Ok(out
         .weights
         .iter()
