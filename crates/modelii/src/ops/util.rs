@@ -21,6 +21,26 @@ pub(crate) fn fill<T: Send, F: Fn(usize) -> T + Sync + Send>(out: &mut [T], f: F
     }
 }
 
+/// Calls `f(start, chunk)` for consecutive chunks of `out` of length `len`
+/// (in parallel with the `rayon` feature).
+pub(crate) fn fill_chunks<T: Send, F: Fn(usize, &mut [T]) + Sync + Send>(
+    out: &mut [T],
+    len: usize,
+    f: F,
+) {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(len)
+            .enumerate()
+            .for_each(|(i, c)| f(i * len, c));
+    }
+    #[cfg(not(feature = "rayon"))]
+    for (i, c) in out.chunks_mut(len).enumerate() {
+        f(i * len, c);
+    }
+}
+
 /// `(0..n).map(f).collect()`, in parallel with the `rayon` feature.
 pub(crate) fn collect<T: Send, F: Fn(usize) -> T + Sync + Send>(n: usize, f: F) -> Vec<T> {
     #[cfg(feature = "rayon")]
@@ -205,10 +225,11 @@ pub(crate) fn dup_face(m: &mut Mesh, src: u32, h: u32) -> u32 {
     f
 }
 
-/// Fast `acos` for `x` in [-1, 1] (Abramowitz & Stegun 4.4.46, |error| <= 2e-8).
+/// Fast `acos` for `x` in [-1, 1] (Abramowitz & Stegun 4.4.46, |error| <= 2e-8
+/// in exact arithmetic), branch-free so random-sign inputs cost no
+/// mispredictions.
 #[inline]
 pub(crate) fn acos_fast(x: f32) -> f32 {
-    let neg = x < 0.0;
     let a = x.abs().min(1.0);
     let p = ((((((-0.001_262_491_1 * a + 0.006_670_090_1) * a - 0.017_088_125_6) * a
         + 0.030_891_881_0)
@@ -221,11 +242,9 @@ pub(crate) fn acos_fast(x: f32) -> f32 {
         * a
         + 1.570_796_305_0;
     let r = (1.0 - a).sqrt() * p;
-    if neg {
-        std::f32::consts::PI - r
-    } else {
-        r
-    }
+    // x >= 0: r; x < 0: pi - r.
+    let s = 1.0f32.copysign(x);
+    std::f32::consts::FRAC_PI_2 * (1.0 - s) + s * r
 }
 
 #[cfg(test)]

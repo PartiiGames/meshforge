@@ -8,7 +8,7 @@
 //! angles with a polynomial `acos` accurate to 2e-8 rad. Each vertex is an
 //! independent gather, so with the `rayon` feature it runs in parallel.
 
-use super::util::{acos_fast, fill};
+use super::util::{acos_fast, fill, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{cross, dot, normalize, sub, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -46,39 +46,58 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
     let he = &mesh.he;
     let pos = &mesh.pos;
     let mut out = vec![[0.0f32; 3]; mesh.v_he.len()];
-    fill(&mut out, |v| {
-        let h0 = mesh.v_he[v];
-        if h0 >= DEAD {
-            return [0.0; 3];
+    fill_chunks(&mut out, 4096, |base, chunk| {
+        // Pass 1 walks the rings and stores each corner's cosine and face;
+        // pass 2 turns the cosines into angles in a branch-free loop the
+        // compiler vectorises (the acos polynomial is the expensive part);
+        // pass 3 sums the weighted face normals per vertex.
+        let mut cosv: Vec<f32> = Vec::with_capacity(chunk.len() * 5);
+        let mut face: Vec<u32> = Vec::with_capacity(chunk.len() * 5);
+        let mut end: Vec<u32> = Vec::with_capacity(chunk.len());
+        for v in base..base + chunk.len() {
+            let h0 = mesh.v_he[v];
+            if h0 < DEAD {
+                let p = pos[v];
+                let x0 = he[h0 as usize];
+                let mut ep = sub(pos[he[x0.prev as usize].from as usize], p);
+                let mut lp = dot(ep, ep);
+                let mut h = h0;
+                loop {
+                    let x = he[h as usize];
+                    let t = he[(h ^ 1) as usize];
+                    let en = sub(pos[t.from as usize], p);
+                    let ln = dot(en, en);
+                    if x.face != NONE {
+                        // Degenerate corners: 0 / tiny = 0 (their face normal is zero too).
+                        cosv.push(dot(en, ep) / (ln * lp).max(1e-30).sqrt());
+                        face.push(x.face);
+                    }
+                    ep = en;
+                    lp = ln;
+                    h = t.next;
+                    if h == h0 {
+                        break;
+                    }
+                }
+            }
+            end.push(face.len() as u32);
         }
-        let p = pos[v];
-        let x0 = he[h0 as usize];
-        // Unit edge toward the previous corner's far vertex.
-        let mut ep = if x0.face != NONE {
-            normalize(sub(pos[he[x0.prev as usize].from as usize], p))
-        } else {
-            [0.0; 3]
-        };
-        let mut acc = [0.0f32; 3];
-        let mut h = h0;
-        loop {
-            let x = he[h as usize];
-            let t = he[(h ^ 1) as usize];
-            let en = normalize(sub(pos[t.from as usize], p));
-            if x.face != NONE {
-                let a = acos_fast(dot(en, ep).clamp(-1.0, 1.0));
-                let n = fnorm[x.face as usize];
+        for c in cosv.iter_mut() {
+            *c = acos_fast(c.max(-1.0).min(1.0));
+        }
+        let mut k = 0usize;
+        for (o, &e) in chunk.iter_mut().zip(&end) {
+            let mut acc = [0.0f32; 3];
+            while k < e as usize {
+                let n = fnorm[face[k] as usize];
+                let a = cosv[k];
                 acc[0] += n[0] * a;
                 acc[1] += n[1] * a;
                 acc[2] += n[2] * a;
+                k += 1;
             }
-            ep = en;
-            h = t.next;
-            if h == h0 {
-                break;
-            }
+            *o = normalize(acc);
         }
-        normalize(acc)
     });
     out
 }
