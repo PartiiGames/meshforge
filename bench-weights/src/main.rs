@@ -3,6 +3,7 @@
 //!
 //! Native (single thread, release):
 //!   cargo run --release --manifest-path bench-weights/Cargo.toml -- [--pcg] [paths.glb...]
+//!   ... -- --transfer [paths.glb...]   W3: transfer_weights per part (prepared source)
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
@@ -25,7 +26,10 @@ use modelii::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions}
 use modelii::weights::post::TopK;
 use modelii::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
 use modelii::weights::weld::{extract, weld, Shells};
-use modelii::weights::TriMeshRef;
+use modelii::weights::{
+    transfer_weights_prepared, Influences4, SkinnedMeshRef, TransferOptions, TransferSource,
+    TriMeshRef,
+};
 use modelii::Point3;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
@@ -312,6 +316,123 @@ fn run(
     row
 }
 
+/// One material's triangles with weights (hlab GLBs: skin, clothes, hair).
+struct Part {
+    p: Vec<Point3>,
+    i: Vec<u32>,
+    w: Vec<Influences4>,
+}
+
+fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
+    let obj = scene
+        .objects
+        .iter()
+        .find(|o| o.mesh.skin_weights().is_some())?;
+    let m = &obj.mesh;
+    let (j, w) = m.skin_weights()?.to_fixed4();
+    let rows: Vec<Influences4> = j.into_iter().zip(w).collect();
+    let mat = m
+        .attr(modelii::AttrDomain::Face, "material")
+        .and_then(|a| a.as_i32());
+    let mut faces = Vec::new();
+    for f in m.faces() {
+        let vs: Vec<u32> = m.face_vertices(f).map(|v| v.index() as u32).collect();
+        let k = mat.map_or(0, |a| a[f.index()]);
+        for t in 1..vs.len().saturating_sub(1) {
+            faces.push((k, [vs[0], vs[t], vs[t + 1]]));
+        }
+    }
+    let pos = m.positions();
+    let sub = |keep: &dyn Fn(i32) -> bool| {
+        let mut map = vec![u32::MAX; pos.len()];
+        let mut part = Part {
+            p: Vec::new(),
+            i: Vec::new(),
+            w: Vec::new(),
+        };
+        for (k, t) in &faces {
+            if keep(*k) {
+                for &v in t {
+                    if map[v as usize] == u32::MAX {
+                        map[v as usize] = part.p.len() as u32;
+                        part.p.push(pos[v as usize]);
+                        part.w.push(rows[v as usize]);
+                    }
+                    part.i.push(map[v as usize]);
+                }
+            }
+        }
+        part
+    };
+    let nmat = faces.iter().map(|f| f.0).max().unwrap_or(0).max(0) + 1;
+    Some((
+        sub(&|_| true),
+        (0..nmat).map(|k| sub(&|x| x == k)).collect(),
+    ))
+}
+
+/// W3 transfer timing: prepare the source once, then one call per part.
+/// Two cases: whole mesh -> every material part (matching dominates), and
+/// the cut skin -> clothes (a third of the garment inpainted).
+fn run_transfer(name: &str, scene: &modelii::Scene) {
+    let Some((all, parts)) = parts_of(scene) else {
+        eprintln!("{name}: no skinned mesh");
+        return;
+    };
+    let opts = TransferOptions::default();
+    let base = mark();
+    let t = Instant::now();
+    let src = SkinnedMeshRef {
+        mesh: TriMeshRef::new(&all.p, &all.i),
+        weights: &all.w,
+    };
+    let prep = TransferSource::new(&src).expect("valid source");
+    let prep_ms = ms(t);
+    let t = Instant::now();
+    let mut verts = 0;
+    for part in &parts {
+        let dst = TriMeshRef::new(&part.p, &part.i);
+        let (o, _) = transfer_weights_prepared(&prep, &dst, &opts).expect("transfer");
+        verts += o.weights.len();
+        std::hint::black_box(&o);
+    }
+    let parts_ms = ms(t);
+    let peak = peak_since(base);
+    drop(prep);
+    // Cut skin -> clothes: inpainting-heavy.
+    let (mut inp_ms, mut inp_peak, mut inp_n) = (0.0, 0.0, 0);
+    if parts.len() > 1 {
+        let skin = &parts[0];
+        let b0 = mark();
+        let t = Instant::now();
+        let src = SkinnedMeshRef {
+            mesh: TriMeshRef::new(&skin.p, &skin.i),
+            weights: &skin.w,
+        };
+        let prep = TransferSource::new(&src).expect("valid source");
+        let dst = TriMeshRef::new(&parts[1].p, &parts[1].i);
+        let (o, st) = transfer_weights_prepared(&prep, &dst, &opts).expect("transfer");
+        inp_ms = ms(t);
+        inp_peak = peak_since(b0);
+        inp_n = st.shells.iter().map(|s| s.inpainted).sum::<usize>();
+        std::hint::black_box(&o);
+    }
+    println!(
+        "{:<26} {:>7} {:>6} | {:>7.2} {:>3} {:>6} {:>8.2} {:>7.1} | {:>8.2} {:>6} {:>7.1}",
+        name,
+        all.i.len() / 3,
+        all.p.len(),
+        prep_ms,
+        parts.len(),
+        verts,
+        parts_ms,
+        peak,
+        inp_ms,
+        inp_n,
+        inp_peak
+    );
+}
+
 fn default_paths() -> Vec<PathBuf> {
     let roots = [
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testdata/hlab"),
@@ -349,6 +470,7 @@ fn main() {
     let mut nrhs = 80;
     let mut repeat = 1usize;
     let mut verbose = false;
+    let mut transfer = false;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -357,6 +479,7 @@ fn main() {
             "--rhs" => nrhs = args.next().and_then(|s| s.parse().ok()).unwrap_or(80),
             "--repeat" => repeat = args.next().and_then(|s| s.parse().ok()).unwrap_or(1),
             "-v" => verbose = true,
+            "--transfer" => transfer = true,
             _ => paths.push(PathBuf::from(a)),
         }
     }
@@ -365,6 +488,44 @@ fn main() {
     }
     if paths.is_empty() {
         eprintln!("SKIP: no hlab samples (run scripts/fetch-hlab-samples.sh)");
+        return;
+    }
+    if transfer {
+        println!(
+            "{:<26} {:>7} {:>6} | {:>7} {:>3} {:>6} {:>8} {:>7} | {:>8} {:>6} {:>7}",
+            "mesh (transfer)",
+            "tris",
+            "verts",
+            "prep ms",
+            "prt",
+            "dst v",
+            "parts ms",
+            "peak MB",
+            "skin->cl",
+            "inp v",
+            "peak MB"
+        );
+        for p in &paths {
+            let Ok(bytes) = std::fs::read(p) else {
+                eprintln!("cannot read {}", p.display());
+                continue;
+            };
+            let scene = modelii::io::gltf::import(&bytes).expect("glb import");
+            drop(bytes);
+            let name = format!(
+                "{}/{}",
+                p.parent()
+                    .and_then(Path::file_name)
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            );
+            for _ in 0..repeat {
+                run_transfer(&name, &scene);
+            }
+        }
         return;
     }
     println!(
