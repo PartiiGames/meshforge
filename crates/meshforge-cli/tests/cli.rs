@@ -917,6 +917,34 @@ fn preview_is_deterministic_and_draws_the_mesh() {
         ),
         2,
     );
+    // A modifier stack is drawn evaluated (as exported); --cage draws the cage.
+    let stack = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"add_modifier","object":"crate","modifier":{"type":"array","count":3,"offset":[1.5,0,0]}}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "m.mfs", "-e", stack], None).code,
+        0
+    );
+    let ev = run_in(
+        &d,
+        &["preview", "m.mfs", "-o", "m.png", "--size", "64", "--json"],
+        None,
+    );
+    assert_eq!(ev.code, 0, "{}", ev.stderr);
+    assert_eq!(ev.json()["triangles"], 36);
+    assert_eq!(ev.json()["modifiers"], "evaluated");
+    let cage = run_in(
+        &d,
+        &[
+            "preview", "m.mfs", "-o", "c.png", "--size", "64", "--cage", "--json",
+        ],
+        None,
+    );
+    assert_eq!(cage.json()["triangles"], 12);
+    let r = run_in(&d, &["ops", "add_modifier"], None);
+    assert!(r.json()["modifier"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["type"] == "bevel"));
     let a = std::fs::read(d.join("a.png")).unwrap();
     run_in(
         &d,

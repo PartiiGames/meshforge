@@ -265,6 +265,9 @@ pub struct RenderOptions {
     pub wireframe: bool,
     pub highlight: bool,
     pub shading: Shading,
+    /// Draw each object's own mesh (the cage) instead of its evaluated
+    /// modifier stack.
+    pub cage: bool,
     pub labels: bool,
     /// One row of views per object.
     pub per_object: bool,
@@ -278,6 +281,7 @@ impl RenderOptions {
             wireframe: true,
             highlight: true,
             shading: Shading::export_default(),
+            cage: false,
             labels: true,
             per_object: false,
         }
@@ -328,7 +332,17 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             return Err(CliError::usage(format!("no object named '{n}'"))
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
-        let m = &o.mesh;
+        // What export writes: the modifier stack evaluated (unless --cage).
+        // Selection ids name cage elements, so they are only highlighted
+        // when the drawn mesh is the cage.
+        let evaluated;
+        let on_cage = opts.cage || o.modifiers.is_empty();
+        let m: &Mesh = if on_cage {
+            &o.mesh
+        } else {
+            evaluated = o.evaluated();
+            &evaluated
+        };
         let pos: Vec<[f32; 3]> = m.positions().to_vec();
         let ht = m.triangulate();
         let tris: Vec<[u32; 3]> = ht
@@ -348,10 +362,10 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 .collect()
         };
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
-        if opts.highlight {
+        if opts.highlight && on_cage {
             match o.selection.domain {
                 Domain::Faces => {
-                    let mut set = vec![false; o.mesh.face_slots()];
+                    let mut set = vec![false; m.face_slots()];
                     for &f in &o.selection.ids {
                         if let Some(s) = set.get_mut(f as usize) {
                             *s = true;
@@ -366,8 +380,8 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
         }
         let mut edges = Vec::new();
         if opts.wireframe {
-            for e in o.mesh.edges() {
-                let (a, b) = o.mesh.edge_vertices(e);
+            for e in m.edges() {
+                let (a, b) = m.edge_vertices(e);
                 edges.push([a.raw(), b.raw()]);
             }
         }

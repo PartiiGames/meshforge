@@ -192,7 +192,8 @@ Shading uses the normals the GLB export writes (default: export_glb's default, a
 hard edges above 30 degrees), so the sheet looks like the asset in the game; --shading flat
 shows the facets. The reply reports \"shading\" (and \"angle_deg\").
 Back faces are drawn red: red means flipped normals or open geometry seen from inside.
-Selected faces are orange (selected vertices: yellow dots). The gizmo shows X red, Y green, Z blue."
+Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
+drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
     )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.
@@ -222,6 +223,10 @@ Selected faces are orange (selected vertices: yellow dots). The gizmo shows X re
         /// Same as --shading smooth (kept for compatibility).
         #[arg(long, hide = true, conflicts_with = "shading")]
         smooth: bool,
+        /// Draw the objects' own meshes (the cages edit commands act on) instead of
+        /// their evaluated modifier stacks (what export writes; the default).
+        #[arg(long)]
+        cage: bool,
         /// One row of views per object, labelled with its name.
         #[arg(long)]
         per_object: bool,
@@ -310,6 +315,7 @@ fn render_preview(
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names,
             "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+            "modifiers": if opts.cage { "cage" } else { "evaluated" },
             "ms": (ms * 10.0).round() / 10.0}),
         text: format!(
             "wrote {out} ({}x{}, {} views, {} triangles, {} shading, {ms:.0} ms)\n",
@@ -378,6 +384,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             shading,
             angle_deg,
             smooth,
+            cage,
             per_object,
             no_labels,
             object,
@@ -396,6 +403,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                     },
                     angle_deg,
                 )?,
+                cage,
                 labels: !no_labels,
                 per_object,
             };

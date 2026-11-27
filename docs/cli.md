@@ -151,7 +151,7 @@ selection) and history.
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
-                  [--highlight-selection]
+                  [--highlight-selection] [--cage]
                   [--per-object] [--object NAME]... [--no-labels] [--commands JSON]
 ```
 
@@ -175,6 +175,13 @@ export options of the same name, and `--angle-deg N` changes the `auto`
 threshold. The JSON reply (`--json`) says what was used:
 `"shading":"auto","angle_deg":30`.
 
+**Modifiers are drawn evaluated**, as `export_glb` writes them (its
+`apply_modifiers` default): an object with an `array` modifier shows every
+copy. `--cage` draws the objects' own meshes instead (the cage that edit
+commands and selection ids refer to); selection highlighting only applies
+to the cage, so an object with modifiers shows its selection with `--cage`.
+The reply says `"modifiers":"evaluated"` or `"cage"`.
+
 ```sh
 meshforge preview crate.mfs -o crate.png
 meshforge preview tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
@@ -191,8 +198,8 @@ whether it is required, default, range and allowed values; the full
 examples come from `docs/command-api.md`.
 
 ```sh
-meshforge ops               # JSON: {"commands":[...],"selector":{...},"error_codes":[...],"types":{...},...}
-meshforge ops extrude       # one op (JSON; "select" includes the selector schema)
+meshforge ops               # JSON: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
+meshforge ops extrude       # one op (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops --text        # human-readable
 ```
 
@@ -203,7 +210,7 @@ One entry:
 ```
 
 Types: `string`, `number`, `int`, `bool`, `number[3]`, `int[]`, `int[2]`,
-`string[]`, `int[2][]`, `number | number[3]`, `string | number[3]`, `number[3|4]`,
+`string[]`, `int[2][]`, `modifier`, `modifier[]` (see `"modifier"`), `number | number[3]`, `string | number[3]`, `number[3|4]`,
 `object` (keys under `fields`), `base64`, `selector` (see `"selector"`).
 `range` is `{"min","max","min_exclusive"}`.
 

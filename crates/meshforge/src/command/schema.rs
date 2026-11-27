@@ -146,6 +146,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ("string[]", "array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
     (
+        "modifier",
+        "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
+    ),
+    ("modifier[]", "array of modifier objects (a whole stack)"),
+    (
         "number | number[3]",
         "a number (uniform) or an [x, y, z] array",
     ),
@@ -290,6 +295,114 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}"#,
     },
     OpSpec {
+        op: "bevel",
+        summary: "Rounds or chamfers edges (or cuts off vertices) into strips of segments faces with corner patches. Name the target with exactly one of edges, faces (their region's border), vertices or select; default: the current selection. Selects the new faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("faces", "int[]", "Bevel the border edges of this face region."),
+            Field::opt("vertices", "int[]", "With affect vertices: cut these off; otherwise bevel the edges between two of them."),
+            Field::opt("select", "object", "Edges by rule: exactly one key.").children(&[
+                Field::opt("sharper_than_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
+                Field::opt("all", "bool", "Every edge (must be true)."),
+            ]),
+            Field::opt("affect", "string", "Bevel edges, or cut off vertices.")
+                .def("\"edges\"")
+                .enums(&["edges", "vertices"]),
+            Field::req("width", "number", "Bevel size, measured per width_mode (0 = no-op with a warning).").at_least(0.0),
+            Field::opt("width_mode", "string", "offset (from the old edge along each face), width (across the strip), depth (from the old edge to the strip) or percent (of the neighbouring edge lengths).")
+                .def("\"offset\"")
+                .enums(&["offset", "width", "depth", "percent"]),
+            Field::opt("segments", "int", "Profile segments (1 = flat chamfer).").def("1").range(1.0, 256.0),
+            Field::opt("profile", "number", "Profile shape: 0.5 circular, 0.25 straight, towards 1 boxy.").def("0.5").above_up_to(0.0, 1.0),
+            Field::opt("clamp", "bool", "Shrink the width where bevels would overlap (with a warning).").def("true"),
+            Field::opt("harden_normals", "bool", "Store normals that keep the big faces flat-shaded.").def("false"),
+        ],
+        example: r#"{"op":"bevel","object":"chest","select":{"sharper_than_deg":30},"width":0.05,"segments":3}"#,
+    },
+    OpSpec {
+        op: "array",
+        summary: "Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center). The original keeps its ids; the copies' faces are selected.",
+        fields: &[
+            OBJECT,
+            Field::req("count", "int", "Copies including the original.").range(1.0, 10000.0),
+            Field::opt("offset", "number[3]", "Linear: translation between copies.").def("[1,0,0]"),
+            Field::opt("axis", "string | number[3]", "Radial: rotation axis, a name or a direction (makes the array radial).").enums(&["x", "y", "z"]),
+            Field::opt("angle_deg", "number", "Radial: total angle; a full turn spaces copies 360/count apart, a partial one puts the last copy at the angle.").def("360"),
+            Field::opt("center", "number[3]", "Radial: a point on the axis.").def("[0,0,0]"),
+            Field::opt("merge_distance", "number", "Weld coincident vertices where copies touch (0 = off).").def("0").at_least(0.0),
+        ],
+        example: r#"{"op":"array","object":"chest","count":3,"offset":[1.5,0,0]}"#,
+    },
+    OpSpec {
+        op: "solidify",
+        summary: "Gives a surface thickness: a reversed inner shell plus rim quads along open boundaries. Selects the inner shell.",
+        fields: &[
+            OBJECT,
+            Field::req("thickness", "number", "Wall thickness.").positive(),
+            Field::opt("offset", "number", "Wall placement: -1 grows inwards, 1 outwards, 0 centred.").def("-1").range(-1.0, 1.0),
+            Field::opt("even_thickness", "bool", "Keep the wall thickness at corners.").def("false"),
+            Field::opt("fill_rim", "bool", "Close open boundaries with rim quads.").def("true"),
+        ],
+        example: r#"{"op":"solidify","object":"sheet","thickness":0.05}"#,
+    },
+    OpSpec {
+        op: "add_modifier",
+        summary: "Adds a modifier to the object's non-destructive stack (evaluated on top of the mesh for preview and export; edits keep acting on the cage). Returns modifiers {stack, stages, evaluated}.",
+        fields: &[
+            OBJECT,
+            Field::req("modifier", "modifier", "The modifier, e.g. {\"type\":\"bevel\",\"width\":0.02,\"segments\":3,\"angle_deg\":30}."),
+            Field::opt("index", "int", "Position in the stack. Default: the end."),
+        ],
+        example: r#"{"op":"add_modifier","object":"rounded","modifier":{"type":"bevel","width":0.05,"segments":3,"angle_deg":30}}"#,
+    },
+    OpSpec {
+        op: "set_modifier",
+        summary: "Replaces the modifier at index and/or switches it on or off.",
+        fields: &[
+            OBJECT,
+            Field::req("index", "int", "Stack position."),
+            Field::opt("modifier", "modifier", "New definition. Default: keep."),
+            Field::opt("enabled", "bool", "Enable or disable. Default: keep."),
+        ],
+        example: r#"{"op":"set_modifier","object":"rounded","index":1,"enabled":false}"#,
+    },
+    OpSpec {
+        op: "remove_modifier",
+        summary: "Removes the modifier at index from the stack.",
+        fields: &[OBJECT, Field::req("index", "int", "Stack position.")],
+        example: r#"{"op":"remove_modifier","object":"rounded","index":2}"#,
+    },
+    OpSpec {
+        op: "move_modifier",
+        summary: "Moves the modifier at from to position to.",
+        fields: &[
+            OBJECT,
+            Field::req("from", "int", "Current position."),
+            Field::req("to", "int", "New position."),
+        ],
+        example: r#"{"op":"move_modifier","object":"rounded","from":1,"to":0}"#,
+    },
+    OpSpec {
+        op: "apply_modifier",
+        summary: "Bakes a modifier into the object's mesh and removes it from the stack: the one at index on its own, or the whole evaluated stack with all. Ids may be renumbered.",
+        fields: &[
+            OBJECT,
+            Field::opt("index", "int", "Stack position.").def("0"),
+            Field::opt("all", "bool", "Bake the whole evaluated stack and clear it.").def("false"),
+        ],
+        example: r#"{"op":"apply_modifier","object":"rounded","all":true}"#,
+    },
+    OpSpec {
+        op: "set_modifiers",
+        summary: "Replaces the object's whole modifier stack (e.g. a stack saved from query include modifiers); an empty list clears it.",
+        fields: &[
+            OBJECT,
+            Field::req("modifiers", "modifier[]", "The stack, as query with include [\"modifiers\"] returns it."),
+        ],
+        example: r#"{"op":"set_modifiers","object":"rounded","modifiers":[{"type":"bevel","width":0.05,"segments":2,"angle_deg":30},{"type":"subdivide","levels":1}]}"#,
+    },
+    OpSpec {
         op: "uv_unwrap",
         summary: "UV-unwraps the whole object into a corner UV layer (glTF convention, v down) and packs the charts into the unit square; the result's uv reports charts, seams and stretch. Ids do not change.",
         fields: &[
@@ -329,7 +442,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
             Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects"]),
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -364,6 +477,7 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["auto", "flat", "smooth", "keep"]),
             Field::opt("angle_deg", "number", "auto only: edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
+            Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -558,6 +672,162 @@ pub const SELECTOR_KEYS: &[SelectorKey] = &[
     },
 ];
 
+/// One modifier type of the stack (`add_modifier` etc.).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModifierSpec {
+    /// The `"type"` tag.
+    pub ty: &'static str,
+    /// What it does.
+    pub summary: &'static str,
+    /// Its parameters (besides `type` and the common `enabled`).
+    pub fields: &'static [Field],
+    /// A complete modifier object (JSON text).
+    pub example: &'static str,
+}
+
+/// Every built-in modifier type.
+pub const MODIFIER_TYPES: &[ModifierSpec] = &[
+    ModifierSpec {
+        ty: "subdivide",
+        summary: "Catmull-Clark subdivision.",
+        fields: &[Field::opt("levels", "int", "Levels.")
+            .def("1")
+            .range(1.0, 4.0)],
+        example: r#"{"type":"subdivide","levels":2}"#,
+    },
+    ModifierSpec {
+        ty: "mirror",
+        summary: "Mirror across the plane through the origin normal to axis, welding on the plane.",
+        fields: &[
+            Field::req("axis", "string", "Mirror axis.").enums(&["x", "y", "z"]),
+            Field::opt("merge_distance", "number", "Weld distance on the plane.")
+                .def("0.0001")
+                .at_least(0.0),
+        ],
+        example: r#"{"type":"mirror","axis":"x"}"#,
+    },
+    ModifierSpec {
+        ty: "bevel",
+        summary: "Bevel of the edges sharper than angle_deg (every edge when absent).",
+        fields: &[
+            Field::req("width", "number", "Width, measured per width_mode.").at_least(0.0),
+            Field::opt("segments", "int", "Profile segments.")
+                .def("1")
+                .range(1.0, 256.0),
+            Field::opt("profile", "number", "Profile shape (0.5 circular).")
+                .def("0.5")
+                .above_up_to(0.0, 1.0),
+            Field::opt(
+                "angle_deg",
+                "number",
+                "Only edges whose faces meet at more than this many degrees. Default: every edge.",
+            )
+            .range(0.0, 180.0),
+            Field::opt("width_mode", "string", "How width is measured.")
+                .def("\"offset\"")
+                .enums(&["offset", "width", "depth", "percent"]),
+            Field::opt("clamp", "bool", "Limit the width so bevels do not overlap.").def("true"),
+            Field::opt(
+                "harden_normals",
+                "bool",
+                "Custom normals that keep flat faces flat.",
+            )
+            .def("false"),
+        ],
+        example: r#"{"type":"bevel","width":0.02,"segments":3,"angle_deg":30}"#,
+    },
+    ModifierSpec {
+        ty: "merge",
+        summary: "Weld vertices closer than distance.",
+        fields: &[Field::req("distance", "number", "Weld distance.").positive()],
+        example: r#"{"type":"merge","distance":0.0001}"#,
+    },
+    ModifierSpec {
+        ty: "transform",
+        summary: "Scale, then rotate (Euler X, Y, Z degrees), then translate, about the origin.",
+        fields: &[
+            Field::opt("translate", "number[3]", "Translation.").def("[0,0,0]"),
+            Field::opt(
+                "rotate_deg",
+                "number[3]",
+                "Rotation in degrees, X then Y then Z.",
+            )
+            .def("[0,0,0]"),
+            Field::opt("scale", "number[3]", "Per-axis scale.").def("[1,1,1]"),
+        ],
+        example: r#"{"type":"transform","translate":[0,1,0]}"#,
+    },
+    ModifierSpec {
+        ty: "array",
+        summary: "Repeated copies: linear (offset) or radial (axis, angle_deg, center).",
+        fields: &[
+            Field::req("count", "int", "Copies including the original.").range(1.0, 10000.0),
+            Field::opt(
+                "offset",
+                "number[3]",
+                "Linear: translation between copies (default [1,0,0] without axis).",
+            ),
+            Field::opt(
+                "axis",
+                "string | number[3]",
+                "Radial: rotation axis, a name or a direction.",
+            )
+            .enums(&["x", "y", "z"]),
+            Field::opt("angle_deg", "number", "Radial: total angle (default 360)."),
+            Field::opt(
+                "center",
+                "number[3]",
+                "Radial: a point on the axis (default origin).",
+            ),
+            Field::opt(
+                "merge_distance",
+                "number",
+                "Weld coincident vertices of neighbouring copies (0 = off).",
+            )
+            .def("0")
+            .at_least(0.0),
+        ],
+        example: r#"{"type":"array","count":4,"offset":[1.2,0,0]}"#,
+    },
+    ModifierSpec {
+        ty: "solidify",
+        summary: "Thickness: an inner shell plus rim quads along boundaries.",
+        fields: &[
+            Field::req("thickness", "number", "Wall thickness.").positive(),
+            Field::opt(
+                "offset",
+                "number",
+                "Placement: -1 inwards, 1 outwards, 0 centred.",
+            )
+            .def("-1")
+            .range(-1.0, 1.0),
+            Field::opt("even_thickness", "bool", "Keep wall thickness at corners.").def("false"),
+            Field::opt("fill_rim", "bool", "Close boundaries with rim quads.").def("true"),
+        ],
+        example: r#"{"type":"solidify","thickness":0.02}"#,
+    },
+];
+
+/// The modifier object schema (`"modifier"` / `"modifier[]"` field types).
+pub fn modifier_schema() -> Value {
+    let types: Vec<Value> = MODIFIER_TYPES
+        .iter()
+        .map(|m| {
+            json!({
+                "type": m.ty,
+                "summary": m.summary,
+                "fields": m.fields.iter().map(field_json).collect::<Vec<_>>(),
+                "example": serde_json::from_str::<Value>(m.example).unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    json!({
+        "doc": "A modifier is a JSON object with \"type\" and that type's fields, plus optional \"enabled\" (default true; a disabled modifier passes its input through). The stack is evaluated in order on top of the object's mesh (the cage); preview and export_glb show the result.",
+        "common": [field_json(&Field::opt("enabled", "bool", "Run this modifier.").def("true"))],
+        "types": types,
+    })
+}
+
 /// Declares every [`CommandError`] variant once: a sample value (to read its
 /// wire code and fields) and its meaning. The generated exhaustive `match`
 /// makes a new variant without a line here a compile error.
@@ -727,6 +997,7 @@ pub fn ops_schema() -> Value {
     json!({
         "ops": OPS.iter().map(op_json).collect::<Vec<_>>(),
         "selector": selector_schema(),
+        "modifier": modifier_schema(),
         "error_codes": error_codes(),
         "types": types,
     })
@@ -778,6 +1049,8 @@ mod tests {
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
             "int[2][]" => json!([[0, 1]]),
+            "modifier" => json!({"type": "subdivide"}),
+            "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),
@@ -942,6 +1215,78 @@ mod tests {
                             f.name
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modifier_types_match_the_parser() {
+        use crate::modifiers::ModifierEntry;
+        let e = serde_json::from_value::<ModifierEntry>(json!({"type": "__bogus__"}))
+            .expect_err("unknown type rejected")
+            .to_string();
+        let declared: BTreeSet<String> = MODIFIER_TYPES.iter().map(|m| m.ty.to_string()).collect();
+        assert_eq!(
+            expected_names(&e),
+            declared,
+            "modifier types differ from the parser"
+        );
+        let types: BTreeSet<&str> = TYPES.iter().map(|t| t.0).collect();
+        for m in MODIFIER_TYPES {
+            let ty = m.ty;
+            let e =
+                serde_json::from_value::<ModifierEntry>(json!({"type": ty, "__schema_probe__": 0}))
+                    .expect_err("unknown field rejected")
+                    .to_string();
+            let mut parser = expected_names(&e);
+            parser.remove("type");
+            let names: BTreeSet<String> = m.fields.iter().map(|f| f.name.to_string()).collect();
+            assert_eq!(
+                names, parser,
+                "modifier {ty}: fields differ from the parser"
+            );
+            let ex: Value = serde_json::from_str(m.example).unwrap();
+            assert_eq!(ex["type"], ty);
+            serde_json::from_value::<ModifierEntry>(ex.clone())
+                .unwrap_or_else(|e| panic!("modifier {ty}: example: {e}"));
+            let mut min = json!({"type": ty, "enabled": false});
+            for f in m.fields.iter().filter(|f| f.required) {
+                min[f.name] = ex
+                    .get(f.name)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("modifier {ty}: example lacks {}", f.name));
+            }
+            serde_json::from_value::<ModifierEntry>(min.clone())
+                .unwrap_or_else(|e| panic!("modifier {ty}: required only: {e}"));
+            for f in m.fields {
+                assert!(
+                    types.contains(f.ty),
+                    "modifier {ty}.{}: type {}",
+                    f.name,
+                    f.ty
+                );
+                let mut v = min.clone();
+                if f.required {
+                    v.as_object_mut().unwrap().remove(f.name);
+                    let e = serde_json::from_value::<ModifierEntry>(v)
+                        .expect_err(&format!("modifier {ty}.{} required", f.name))
+                        .to_string();
+                    assert!(e.contains("missing field"), "{e}");
+                    continue;
+                }
+                v[f.name] = match (f.default, f.enum_values.first()) {
+                    (Some(d), _) => serde_json::from_str(d).unwrap(),
+                    (None, Some(e)) => json!(e),
+                    (None, None) => sample(f.ty),
+                };
+                serde_json::from_value::<ModifierEntry>(v)
+                    .unwrap_or_else(|e| panic!("modifier {ty}.{}: {e}", f.name));
+                for &val in f.enum_values {
+                    let mut v = min.clone();
+                    v[f.name] = json!(val);
+                    serde_json::from_value::<ModifierEntry>(v)
+                        .unwrap_or_else(|e| panic!("modifier {ty}.{} = {val}: {e}", f.name));
                 }
             }
         }

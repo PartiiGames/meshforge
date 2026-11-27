@@ -68,6 +68,16 @@ fn op_entry(op: &str, docs: Option<&apidoc::OpDoc>, detail: bool) -> Value {
     if op == "select" {
         v["selector"] = schema::selector_schema();
     }
+    let uses_modifiers = v["fields"].as_array().is_some_and(|f| {
+        f.iter().any(|f| {
+            f["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("modifier"))
+        })
+    });
+    if uses_modifiers {
+        v["modifier"] = schema::modifier_schema();
+    }
     v
 }
 
@@ -196,6 +206,7 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
         "version": env!("CARGO_PKG_VERSION"),
         "commands": list,
         "selector": core["selector"],
+        "modifier": core["modifier"],
         "types": core["types"],
         "batch_example": apidoc::batch_example(),
         "error_codes": codes,
