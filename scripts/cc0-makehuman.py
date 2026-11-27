@@ -268,7 +268,10 @@ def skeleton(verts, groups):
     add(m + 'Neck', m + 'Spine2', J('neck'))
     add(m + 'Head', m + 'Neck', J('head'))
     add(m + 'HeadTop_End', m + 'Head', J('head-2'))
-    add('Jaw', m + 'Head', J('jaw'))
+    # joint-mouth is the jaw pivot inside the head; joint-jaw is the chin
+    # tip on the skin, so the end marker is pulled 15% back inside.
+    add('Jaw', m + 'Head', J('mouth'))
+    add('Jaw_End', 'Jaw', lerp(J('mouth'), J('jaw'), 0.85))
     for k in range(4):
         add('tongue%02d' % k, 'Jaw' if k == 0 else 'tongue%02d' % (k - 1), J('tongue-%d' % (k + 1)))
     add('LeftEye', m + 'Head', J('l-eye'))
@@ -284,7 +287,11 @@ def skeleton(verts, groups):
         for f, fname in enumerate(('Thumb', 'Index', 'Middle', 'Ring', 'Pinky')):
             for k in range(4):
                 parent = m + side + 'Hand' if k == 0 else m + side + 'Hand%s%d' % (fname, k)
-                add(m + side + 'Hand%s%d' % (fname, k + 1), parent, J('%s-finger-%d-%d' % (s, f + 1, k + 1)))
+                p = J('%s-finger-%d-%d' % (s, f + 1, k + 1))
+                if k == 3:
+                    # Joint 4 sits on the fingertip skin; keep the end marker inside.
+                    p = lerp(J('%s-finger-%d-3' % (s, f + 1)), p, 0.9)
+                add(m + side + 'Hand%s%d' % (fname, k + 1), parent, p)
         add('socket_hand_' + s, m + side + 'Hand', J(s + '-hand-2'))
         add('hand_%s_weapon' % s, m + side + 'Hand', J(s + '-hand-3'))
         hip, kn, an = J(s + '-upper-leg'), J(s + '-knee'), J(s + '-ankle')
@@ -293,8 +300,10 @@ def skeleton(verts, groups):
         add(m + side + 'Leg', m + side + 'UpLegTwist', kn)
         add(m + side + 'LegTwist', m + side + 'Leg', lerp(kn, an, 0.5))
         add(m + side + 'Foot', m + side + 'LegTwist', an)
-        add(m + side + 'ToeBase', m + side + 'Foot', J(s + '-foot-1'))
-        add(m + side + 'Toe_End', m + side + 'ToeBase', J(s + '-foot-2'))
+        # joint-foot-1/2 lie on the sole and beyond the toes; the toe helpers
+        # of toes 2 and 3 (base and tip) are inside the foot.
+        add(m + side + 'ToeBase', m + side + 'Foot', lerp(J(s + '-toe-2-1'), J(s + '-toe-3-1'), 0.5))
+        add(m + side + 'Toe_End', m + side + 'ToeBase', lerp(J(s + '-toe-2-4'), J(s + '-toe-3-4'), 0.5))
         add('ik_foot_' + s, 'Root', an)
     names = [j[0] for j in joints]
     return [(n, -1 if p is None else names.index(p), q) for n, p, q in joints]
