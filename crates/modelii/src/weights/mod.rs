@@ -30,6 +30,7 @@
 
 pub mod bvh;
 pub mod laplacian;
+pub mod post;
 pub mod solver;
 pub mod sparse;
 pub mod weld;
@@ -38,6 +39,7 @@ use crate::math::{Point3, Vec3};
 use crate::trimesh::TriMesh;
 use std::fmt;
 
+pub use post::{joints_to_u8, quantize_u8_255, Influences4};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///
