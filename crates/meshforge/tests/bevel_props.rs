@@ -160,7 +160,9 @@ proptest! {
         // stick out past the strip's end on a curved surface and fold a
         // sliver triangle; the topology there is the standard one).
         let no_kept_terminals = matches!(b, Base::Cube) || (by_angle && matches!(b, Base::Cylinder(_)));
-        check_flips(&before, &m, convex(&b) && no_kept_terminals);
+        // Profiles below 0.25 are concave (the bevel dents inwards), so
+        // their corner patches may legitimately face the centre.
+        check_flips(&before, &m, convex(&b) && no_kept_terminals && profile >= 0.25);
         for f in &r.new_faces {
             prop_assert!(m.is_face_alive(*f));
         }
@@ -187,6 +189,6 @@ proptest! {
         let vs: Vec<VertId> = m.vertices().filter(|v| pick[v.index() % pick.len()]).collect();
         bevel_vertices(&mut m, &vs, width, segments, profile, &BevelOptions::default()).unwrap();
         check_common(&before, &m);
-        check_flips(&before, &m, matches!(b, Base::Cube));
+        check_flips(&before, &m, matches!(b, Base::Cube) && profile >= 0.25);
     }
 }

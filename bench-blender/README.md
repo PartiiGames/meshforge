@@ -101,14 +101,16 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `merge_by_distance` | split grid n=512 (4 verts per face) | merge vertices within 1e-4 | `bmesh.ops.remove_doubles` (what Merge by Distance runs) |
 | `vertex_normals` | UV sphere 1024 x 512 | recompute all face + vertex normals | `Mesh.vertex_normals` after a positions change clears the cache |
 | `gltf_export` | grid n=1000 (1M faces) | write a .glb | `bpy.ops.export_scene.gltf` (bundled glTF add-on) |
+| `bevel` | cube n=64 (24576 quads) | bevel the edges sharper than 30 degrees (the 768 cube-edge segments), offset 0.02, 3 segments, profile 0.5, clamp on | Bevel modifier (limit method Angle) + `bpy.ops.object.modifier_apply` |
 
-Planned: `bevel`, `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
+Planned: `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
 
 - **extrude_faces**: the object is put in edit mode and the face block is selected before timing. The timed call is `bpy.ops.mesh.extrude_region_shrink_fatten(TRANSFORM_OT_shrink_fatten={"value": 0.2, "use_even_offset": False})`. It runs Blender's region extrude, moves the new faces, removes the original faces and refreshes the edit mesh, all in C. `--impl bmesh` times `bmesh.ops.extrude_face_region` + `bmesh.ops.delete` (the original faces) + `bmesh.ops.translate` instead. It gives the same counts and was about 5-10% slower on the Mac, so the edit-mode operator is the default.
 - **subdivide_cc**: modifier `SUBSURF` with `subdivision_type=CATMULL_CLARK`, `levels` = render levels = L, `use_limit_surface=False` (plain Catmull-Clark positions at level L, not the limit surface), `use_creases=False`. Adding the modifier is untimed; `modifier_apply` is timed.
 - **mirror_x**: modifier `MIRROR`, axis X only, no bisect, `use_mirror_merge=True`, `merge_threshold=0.001`, `use_clip=False`, mirror about the object origin (0,0,0).
+- **bevel**: modifier `BEVEL`, `affect=EDGES`, `offset_type=OFFSET`, `width=0.02`, `segments=3`, `profile=0.5`, `limit_method=ANGLE` with `angle_limit=30 deg`, `use_clamp_overlap=True`, `harden_normals=False`; adding the modifier is untimed, `modifier_apply` is timed. meshforge side, timed: `meshforge::ops::edges_by_angle(mesh, 30)` + `meshforge::ops::bevel_edges(mesh, edges, 0.02, 3, 0.5, default options)` (selection included, as the modifier's angle limit is).
 - **merge_by_distance**: `bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)` on a BMesh built from the input before timing.
 - **vertex_normals**: before each repeat one vertex position is written back through RNA, which marks positions changed and drops the cached normals. The timed call reads `mesh.vertex_normals[0]`, which recomputes face normals and angle-weighted vertex normals for the whole mesh (multi-threaded). Reading it again without the reset takes about 0.002 ms, so the reset works.
   - meshforge side, timed (the score-card number): `meshforge::ops::vertex_normals`, one call from a plain `Mesh` with no cache of any kind (nothing built beforehand, nothing kept between calls). It reads the half-edge loops and positions, computes face normals, corner angles and vertex normals, and allocates and returns a fresh normals array.
