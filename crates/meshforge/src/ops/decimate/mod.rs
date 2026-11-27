@@ -86,20 +86,28 @@ pub enum DecimateTarget {
 /// Options for [`decimate`]. `Default` suits characters and props.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecimateOptions {
-    /// Weight of UV layers (`uv*` corner layers) in the quadric. Positions
-    /// are measured relative to the bounding-box diagonal, UVs in texture
-    /// units. Default `1.0`. `0` interpolates UVs without steering collapses.
+    /// Weight of UV layers (`uv*` corner layers) in the Hoppe attribute
+    /// quadric. Positions are measured relative to the bounding-box diagonal,
+    /// UVs in texture units. Default `0.1`: it steers collapses away from UV
+    /// distortion and gives the merged wedges quadric-optimal UVs, at little
+    /// cost in shape (at `1.0` the hlab hero's game tier had 3x the
+    /// Hausdorff error for no measurable gain in UV stretch). `0` still
+    /// interpolates UVs, linearly along the collapsed edge.
     pub uv_weight: f32,
-    /// Weight of `normal` corner layers. Default `0.02` (geometry already
-    /// accounts for curvature; larger values keep shading closer at the cost
-    /// of shape).
+    /// Weight of `normal` corner layers. Default `0`: normals are then
+    /// interpolated along the collapsed edge and renormalised. Measured on
+    /// the hlab hero, even `0.005` made both the shape *and* the normal
+    /// deviation worse (geometry already follows curvature; authored normals
+    /// are noisier than the surface).
     pub normal_weight: f32,
-    /// Weight of `color*` corner layers. Default `0.1`.
+    /// Weight of `color*` corner layers. Default `0` (interpolated).
     pub color_weight: f32,
-    /// Weight of other float corner layers. Default `0` (interpolated only).
+    /// Weight of other float corner layers. Default `0` (interpolated).
     pub other_weight: f32,
     /// Weight of the boundary / seam / feature planes (Garland & Heckbert's
-    /// perpendicular planes, times edge length squared). Default `1.0`.
+    /// perpendicular planes, times edge length squared). Default `0.3`.
+    /// Boundary and seam vertices only ever slide along their line, so the
+    /// planes only decide how freely they slide.
     pub boundary_weight: f32,
     /// Edges whose dihedral angle exceeds this (degrees) are feature edges and
     /// are kept like seams. `None` (default): no feature edges.
@@ -118,6 +126,11 @@ pub struct DecimateOptions {
     pub lock_bone_threshold: f32,
     /// Influences kept per vertex when skin weights are merged (1..=8). Default 8.
     pub max_influences: usize,
+    /// Never remove a shell (connected piece) entirely. By default small open
+    /// shells, e.g. hair cards, may erode away when that is the cheapest
+    /// way to reach the target (the error charged is the distance from the
+    /// vanished geometry to the surviving point). Closed shells never vanish.
+    pub keep_shells: bool,
     /// Also stop once the error (as in [`DecimateTarget::Error`]) would exceed
     /// this, whatever the target. Default `None`.
     pub max_error: Option<f32>,
@@ -126,11 +139,11 @@ pub struct DecimateOptions {
 impl Default for DecimateOptions {
     fn default() -> Self {
         DecimateOptions {
-            uv_weight: 1.0,
-            normal_weight: 0.02,
-            color_weight: 0.1,
+            uv_weight: 0.1,
+            normal_weight: 0.0,
+            color_weight: 0.0,
             other_weight: 0.0,
-            boundary_weight: 1.0,
+            boundary_weight: 0.3,
             feature_angle_deg: None,
             lock_boundary: false,
             locked_vertices: Vec::new(),
@@ -138,6 +151,7 @@ impl Default for DecimateOptions {
             locked_bones: Vec::new(),
             lock_bone_threshold: 0.5,
             max_influences: MAX_INFLUENCES,
+            keep_shells: false,
             max_error: None,
         }
     }
@@ -554,12 +568,14 @@ pub fn decimate(
     }
     let params = Params {
         cos_flip: 0.0,
+        cos_orig: 0.0,
         boundary_weight: opts.boundary_weight as f64,
         feature_cos: opts
             .feature_angle_deg
             .map(|a| (a as f64).to_radians().cos()),
         uv: uv_off,
         max_influences: opts.max_influences,
+        erode: !opts.keep_shells,
     };
     let mut work = Work::new(
         Input {

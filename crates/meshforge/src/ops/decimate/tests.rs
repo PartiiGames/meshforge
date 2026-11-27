@@ -321,8 +321,18 @@ fn tiny_meshes_never_degenerate() {
         .unwrap();
         check_consistent(&m);
         assert!(m.num_faces() >= 4);
-        let mut t = Mesh::from_triangles(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[0, 1, 2])
+        let tri = Mesh::from_triangles(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[0, 1, 2])
             .unwrap();
+        let keep = DecimateOptions {
+            keep_shells: true,
+            ..Default::default()
+        };
+        let mut t = tri.clone();
+        decimate(&mut t, DecimateTarget::Triangles(target), &keep).unwrap();
+        check_consistent(&t);
+        assert_eq!(t.num_faces(), 1);
+        // Without keep_shells an open shell may erode away entirely.
+        let mut t = tri.clone();
         decimate(
             &mut t,
             DecimateTarget::Triangles(target),
@@ -330,7 +340,7 @@ fn tiny_meshes_never_degenerate() {
         )
         .unwrap();
         check_consistent(&t);
-        assert_eq!(t.num_faces(), 1);
+        assert_eq!(t.num_faces(), if target == 0 { 0 } else { 1 });
     }
     let mut e = Mesh::new();
     let r = decimate(

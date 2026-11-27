@@ -14,9 +14,10 @@
 //!   from the reference face nearest to their centroid. Thin features (e.g.
 //!   fingers) can produce a few false positives for any simplifier.
 //! * **UV stretch.** Sander et al. 2001 L2 texture stretch of the first UV
-//!   set, normalised so 1 = no stretch beyond a global scale.
+//!   set, normalised so 1 = no stretch beyond a global scale. Triangles with
+//!   a (near-)zero UV area are counted separately (`uv_degenerate`).
 //! * **Boundary / seam preservation.** Total length of boundary and UV-seam
-//!   edges, and the largest distance from a simplified boundary (seam) vertex to
+//!   edges (UVs differ across the edge at both ends), and the largest distance from a simplified boundary (seam) vertex to
 //!   the reference boundary (seam) polyline.
 //! * **Weight error.** For skinned meshes: at each simplified vertex, half the
 //!   L1 difference between its weights and the reference weights interpolated
@@ -72,6 +73,8 @@ pub struct QualityReport {
     pub uv_stretch_reference: Option<f32>,
     /// L2 stretch of the first UV set of the simplified mesh.
     pub uv_stretch_simplified: Option<f32>,
+    /// UV-degenerate triangles (reference, simplified), left out of the stretch.
+    pub uv_degenerate: (usize, usize),
     /// Boundary length (reference, simplified), in mesh units.
     pub boundary_length: (f32, f32),
     /// Largest distance of a simplified boundary vertex to the reference boundary.
@@ -189,7 +192,9 @@ fn special_edges(m: &Mesh) -> (Vec<[Point3; 2]>, Vec<[Point3; 2]>) {
             // Corner of `from(h)` in face(h) is h; in face(t) it is next(t).
             let a_differs = uv[h.index()] != uv[m.next(t).index()];
             let b_differs = uv[m.next(h).index()] != uv[t.index()];
-            if a_differs || b_differs {
+            // Both ends cut: a seam along the edge (one end only, e.g. a
+            // UV-sphere pole, is a point singularity, not a seam).
+            if a_differs && b_differs {
                 seam.push(seg);
             }
         }
@@ -239,20 +244,31 @@ fn seg_len(s: &[[Point3; 2]]) -> f32 {
     s.iter().map(|x| length(sub(x[1], x[0]))).sum()
 }
 
-/// Sander et al. 2001 L2 stretch of the first UV set, normalised.
-fn uv_stretch(m: &Mesh, t: &Tris) -> Option<f32> {
+/// UV triangles smaller than this (in UV units², about a twentieth of a
+/// texel at 4k) are degenerate: their stretch is unbounded, so they are
+/// counted instead of averaged.
+const UV_DEGENERATE: f64 = 3e-9;
+
+/// Sander et al. 2001 L2 stretch of the first UV set, normalised, and the
+/// number of UV-degenerate triangles.
+fn uv_stretch(m: &Mesh, t: &Tris) -> Option<(f32, usize)> {
     let name = m
         .attr_names(AttrDomain::Corner)
         .find(|n| n.starts_with("uv"))?;
     let uv = m.attr(AttrDomain::Corner, name)?.as_vec2()?;
     let (mut num, mut a3, mut auv) = (0f64, 0f64, 0f64);
+    let mut degenerate = 0;
     for (c, idx) in t.corners.iter().zip(&t.idx) {
         let q = idx.map(|v| m.positions()[v as usize]);
         let st = c.map(|h| uv[h.index()]);
         let (s1, t1, s2, t2, s3, t3) = (st[0][0], st[0][1], st[1][0], st[1][1], st[2][0], st[2][1]);
         let a = ((s2 - s1) * (t3 - t1) - (s3 - s1) * (t2 - t1)) as f64 / 2.0;
         let area3 = 0.5 * length(tri_normal(m, *idx)) as f64;
-        if a.abs() < 1e-14 || area3 <= 0.0 {
+        if area3 <= 0.0 {
+            continue;
+        }
+        if a.abs() < UV_DEGENERATE {
+            degenerate += 1;
             continue;
         }
         let ss: [f64; 3] = std::array::from_fn(|k| {
@@ -276,7 +292,7 @@ fn uv_stretch(m: &Mesh, t: &Tris) -> Option<f32> {
     if a3 <= 0.0 || auv <= 0.0 {
         return None;
     }
-    Some(((num / a3).sqrt() * (auv / a3).sqrt()) as f32)
+    Some((((num / a3).sqrt() * (auv / a3).sqrt()) as f32, degenerate))
 }
 
 /// Compares `simplified` against `reference`. See the [module docs](self).
@@ -349,8 +365,10 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
         }
     }
 
-    rep.uv_stretch_reference = uv_stretch(reference, &tr);
-    rep.uv_stretch_simplified = uv_stretch(simplified, &ts);
+    let (a, b) = (uv_stretch(reference, &tr), uv_stretch(simplified, &ts));
+    rep.uv_stretch_reference = a.map(|x| x.0);
+    rep.uv_stretch_simplified = b.map(|x| x.0);
+    rep.uv_degenerate = (a.map_or(0, |x| x.1), b.map_or(0, |x| x.1));
 
     let (br, sr_) = special_edges(reference);
     let (bs, ss_) = special_edges(simplified);

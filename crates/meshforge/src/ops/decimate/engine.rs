@@ -67,6 +67,8 @@ enum Mode {
 pub(super) struct Params {
     /// Minimum cosine between a face normal before and after a collapse.
     pub cos_flip: f64,
+    /// Minimum cosine between a face normal and its input normal.
+    pub cos_orig: f64,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -75,6 +77,8 @@ pub(super) struct Params {
     pub uv: Option<usize>,
     /// Influences kept per vertex when merging skin weights.
     pub max_influences: usize,
+    /// Let collapses remove the last triangles of small open shells.
+    pub erode: bool,
 }
 
 /// Everything the engine needs, in compact indices and normalised positions.
@@ -164,6 +168,7 @@ pub(super) struct Work {
     vq: Vec<Quadric>,
     pub kind: Vec<Kind>,
     border: Vec<bool>,
+    locked: Vec<bool>,
     pub stamp: Vec<u32>,
     adj: Vec<u32>,
     adj_start: Vec<u32>,
@@ -172,6 +177,9 @@ pub(super) struct Work {
     adj_initial: usize,
     pub tv: Vec<[u32; 3]>,
     pub tw: Vec<[u32; 3]>,
+    /// Unit normal of each triangle in the input (triangles keep their slot
+    /// through collapses), so drift over many collapses cannot flip a face.
+    n0: Vec<[f32; 3]>,
     pub live_tris: usize,
     pub na: usize,
     pub wattr: Vec<f64>,
@@ -346,6 +354,7 @@ impl Work {
             adj_initial: 0,
             tv: inp.tv,
             tw: inp.tw,
+            n0: Vec::new(),
             live_tris: nt,
             na: inp.na,
             wattr: inp.wattr,
@@ -353,6 +362,7 @@ impl Work {
             m,
             wq,
             features: params.feature_cos.map(|_| HashSet::default()),
+            locked: Vec::new(),
             mark: vec![0; nv],
             gen: 0,
             tmp: Vec::new(),
@@ -362,6 +372,19 @@ impl Work {
             params,
         };
         work.adj_initial = work.adj.len();
+        work.locked = inp.locked.clone();
+        let mut n0 = vec![[0f32; 3]; nt];
+        {
+            let w = &work;
+            par_fill(&mut n0, |t, out| {
+                let n = w.tri_normal(t as u32);
+                let l = dot(n, n).sqrt();
+                if l > 0.0 {
+                    *out = [(n[0] / l) as f32, (n[1] / l) as f32, (n[2] / l) as f32];
+                }
+            });
+        }
+        work.n0 = n0;
         for v in 0..nv {
             if work.adj_len[v] == 0 {
                 work.stamp[v] = NONE;
@@ -454,8 +477,13 @@ impl Work {
         cross(sub(b, a), sub(c, a))
     }
 
+    /// A seam edge: the attribute is cut along the whole edge, i.e. *both*
+    /// end points have different wedges in the two triangles. If only one end
+    /// differs, the discontinuity is a point (e.g. the pole of a UV sphere,
+    /// where every triangle has its own UV); that vertex then has many wedges
+    /// and is Fixed, and the wedge map refuses collapses into it.
     fn is_seam(&self, t1: u32, t2: u32, a: u32, b: u32) -> bool {
-        self.wedge_at(t1, a) != self.wedge_at(t2, a) || self.wedge_at(t1, b) != self.wedge_at(t2, b)
+        self.wedge_at(t1, a) != self.wedge_at(t2, a) && self.wedge_at(t1, b) != self.wedge_at(t2, b)
     }
 
     fn is_feature_dihedral(&self, t1: u32, t2: u32) -> bool {
@@ -690,11 +718,48 @@ impl Work {
                 1.0
             }
         };
+        // Erosion: border vertices opposite the edge whose only triangles are
+        // on the edge vanish with them (a small shell shrinks or disappears);
+        // charge the squared distance from what vanishes to the new point.
+        let mut erode = [[0f64; 3]; 4];
+        let mut nerode = 0;
+        for &t in &adj[..nadj] {
+            let o = self.tv[t as usize]
+                .into_iter()
+                .find(|&x| x != a && x != b)
+                .unwrap_or(NONE);
+            if o == NONE {
+                continue;
+            }
+            let removed = adj[..nadj]
+                .iter()
+                .filter(|&&x| self.tv[x as usize].contains(&o))
+                .count();
+            if self.live_count(o) == removed {
+                if !self.can_erode(o) {
+                    return None;
+                }
+                erode[nerode] = self.pos[o as usize];
+                nerode += 1;
+            }
+        }
+        if self.live_count(a) + self.live_count(b) <= 2 * nadj {
+            if !self.can_erode(keep) || !self.can_erode(gone) {
+                return None;
+            }
+            erode[nerode] = pg;
+            erode[nerode + 1] = pk;
+            nerode += 2;
+        }
         let mut cands = [Cand::default(); 4];
         let mut ncand = 0;
         let mut push = |p: [f64; 3], t: f64, cands: &mut [Cand; 4]| {
+            let lost = erode[..nerode]
+                .iter()
+                .map(|x| dot(sub(*x, p), sub(*x, p)))
+                .fold(0.0, f64::max);
             cands[ncand] = Cand {
-                cost: q.eval(p) / wsum,
+                cost: q.eval(p) / wsum + lost,
                 p,
                 t,
             };
@@ -778,6 +843,11 @@ impl Work {
         self.gen
     }
 
+    /// May `v` lose all its triangles (shell erosion)?
+    fn can_erode(&self, v: u32) -> bool {
+        self.params.erode && self.border[v as usize] && !self.locked[v as usize]
+    }
+
     fn live_count(&self, v: u32) -> usize {
         self.tris_of(v)
             .iter()
@@ -835,11 +905,16 @@ impl Work {
                 .filter(|&&t| self.tv[t as usize].contains(&o))
                 .count();
             let after = self.live_count(o) - removed;
+            if after == 0 && self.can_erode(o) {
+                continue;
+            }
             if after < if self.border[o as usize] { 1 } else { 3 } {
                 return false;
             }
         }
-        if self.live_count(g) + self.live_count(k) <= 2 * pl.nadj {
+        if self.live_count(g) + self.live_count(k) <= 2 * pl.nadj
+            && !(self.can_erode(g) && self.can_erode(k))
+        {
             return false;
         }
         // Normal flips and degenerate triangles.
@@ -865,6 +940,10 @@ impl Work {
                     return false;
                 }
                 if l0 > 0.0 && dot(n0, n1) <= self.params.cos_flip * l0 * l1 {
+                    return false;
+                }
+                let o = self.n0[t as usize].map(f64::from);
+                if dot(o, n1) <= self.params.cos_orig * l1 {
                     return false;
                 }
             }
@@ -958,6 +1037,15 @@ impl Work {
             }
         }
 
+        // Vertices opposite the edge (before their triangles die).
+        let mut opp = [NONE; 2];
+        for (i, &t) in pl.adj[..pl.nadj].iter().enumerate() {
+            opp[i] = self.tv[t as usize]
+                .into_iter()
+                .find(|&x| x != g && x != k)
+                .unwrap_or(NONE);
+        }
+
         // Triangles.
         let mut tmp = std::mem::take(&mut self.tmp);
         tmp.clear();
@@ -1047,6 +1135,15 @@ impl Work {
         self.stamp[ku] = self.stamp[ku].wrapping_add(1);
         if self.stamp[ku] == NONE {
             self.stamp[ku] = 0;
+        }
+        // Vertices left without triangles (eroded shells) die.
+        for x in opp {
+            if x != NONE && self.live_count(x) == 0 {
+                self.stamp[x as usize] = NONE;
+            }
+        }
+        if self.adj_len[ku] == 0 {
+            self.stamp[ku] = NONE;
         }
     }
 
