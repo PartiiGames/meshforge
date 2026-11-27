@@ -334,8 +334,8 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
             // of the same base mesh, so the topology is identical (checked).
             //
             // `extra` also reports, as medians over all calls but the first:
-            // the index build, a recompute with a freshly built index (no
-            // warm scratch memory) and the no-cache `vertex_normals`.
+            // the index build, a recompute with a freshly built index and the
+            // no-cache `vertex_normals`.
             let state: std::cell::RefCell<(Option<NormalTopology>, [Vec<f64>; 3])> =
                 Default::default();
             Ok((

@@ -17,7 +17,6 @@ use super::util::{fill, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{cross, dot, normalize, sub, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
-use std::sync::Mutex;
 
 /// Unit face normals by face slot (zero for deleted or degenerate faces).
 pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
@@ -152,7 +151,7 @@ type L = [f32; W];
 /// one. [`NormalTopology::vertex_normals`] panics if the element slot counts
 /// no longer match, and debug builds check the whole cache, but an edit that
 /// keeps every count (an edge flip, say) is only caught in debug builds.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NormalTopology {
     counts: [usize; 3],
     /// Vertex slots per partition (the last one may be shorter).
@@ -166,35 +165,6 @@ pub struct NormalTopology {
     /// Corners of n-gon `k` are `ngon_v[ngon_off[k]..ngon_off[k + 1]]`.
     ngon_off: Vec<u32>,
     ngon_v: Vec<u32>,
-    /// Positions as structure-of-arrays, kept between calls so a recompute
-    /// does not pay for fresh pages (scratch, never results).
-    scratch: Mutex<Vec<f32>>,
-}
-
-impl Clone for NormalTopology {
-    fn clone(&self) -> Self {
-        NormalTopology {
-            counts: self.counts,
-            part_len: self.part_len,
-            part: self.part.clone(),
-            cv: self.cv.clone(),
-            ngon_off: self.ngon_off.clone(),
-            ngon_v: self.ngon_v.clone(),
-            scratch: Mutex::default(),
-        }
-    }
-}
-
-impl PartialEq for NormalTopology {
-    /// Same topology index (the scratch memory is ignored).
-    fn eq(&self, o: &Self) -> bool {
-        self.counts == o.counts
-            && self.part_len == o.part_len
-            && self.part == o.part
-            && self.cv == o.cv
-            && self.ngon_off == o.ngon_off
-            && self.ngon_v == o.ngon_v
-    }
 }
 
 impl NormalTopology {
@@ -324,7 +294,6 @@ impl NormalTopology {
             cv,
             ngon_off,
             ngon_v,
-            scratch: Mutex::default(),
         }
     }
 
@@ -353,44 +322,10 @@ impl NormalTopology {
         );
         assert_eq!(out.len(), mesh.v_he.len());
         let pos = &mesh.pos[..];
-        let nv = pos.len();
-        if nv == 0 {
+        if pos.is_empty() {
             return;
         }
-        // Positions as structure-of-arrays, so a block loads each lane with
-        // one scalar load per axis. Reuses the cache's buffer unless another
-        // thread holds it; every element is overwritten.
-        let mut guard = self.scratch.try_lock().ok();
-        let mut local = Vec::new();
-        let soa = guard.as_deref_mut().unwrap_or(&mut local);
-        soa.resize(3 * nv, 0.0);
-        {
-            let (x, yz) = soa.split_at_mut(nv);
-            let (y, z) = yz.split_at_mut(nv);
-            const CH: usize = 16384;
-            let job = |((x, y), z): ((&mut [f32], &mut [f32]), &mut [f32]), b: usize| {
-                for (i, p) in pos[b..b + x.len()].iter().enumerate() {
-                    x[i] = p[0];
-                    y[i] = p[1];
-                    z[i] = p[2];
-                }
-            };
-            #[cfg(feature = "rayon")]
-            {
-                use rayon::prelude::*;
-                x.par_chunks_mut(CH)
-                    .zip(y.par_chunks_mut(CH))
-                    .zip(z.par_chunks_mut(CH))
-                    .enumerate()
-                    .for_each(|(k, c)| job(c, k * CH));
-            }
-            #[cfg(not(feature = "rayon"))]
-            for (k, c) in x.chunks_mut(CH).zip(y.chunks_mut(CH)).zip(z.chunks_mut(CH)).enumerate() {
-                job(c, k * CH);
-            }
-        }
-        let soa = Soa { x: &soa[..nv], y: &soa[nv..2 * nv], z: &soa[2 * nv..] };
-        let run = |p: usize, o: &mut [Vec3]| self.partition(p, &soa, pos, o);
+        let run = |p: usize, o: &mut [Vec3]| self.partition(p, pos, o);
         #[cfg(feature = "rayon")]
         {
             use rayon::prelude::*;
@@ -403,7 +338,7 @@ impl NormalTopology {
     }
 
     /// Normals of the vertices of partition `p` into `o`.
-    fn partition(&self, p: usize, soa: &Soa, pos: &[Vec3], o: &mut [Vec3]) {
+    fn partition(&self, p: usize, pos: &[Vec3], o: &mut [Vec3]) {
         let lo = p * self.part_len;
         let [b0, b1, b2, n0, n1] = self.part[p].map(|x| x as usize);
         o.fill([0.0; 3]);
@@ -412,7 +347,7 @@ impl NormalTopology {
         for b in b0..b2 {
             let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS].try_into().expect("block");
             let k = if b < b1 { 3 } else { 4 };
-            gather(soa, c, k, &mut q);
+            gather(pos, c, k, &mut q);
             if k == 3 {
                 tri_math(&q, &mut w);
             } else {
@@ -471,27 +406,19 @@ fn counts(mesh: &Mesh) -> [usize; 3] {
     [mesh.v_he.len(), mesh.he.len(), mesh.f_he.len()]
 }
 
-/// Positions as structure-of-arrays.
-struct Soa<'a> {
-    x: &'a [f32],
-    y: &'a [f32],
-    z: &'a [f32],
-}
-
 /// Loads the positions of the first `k` corners of a block into `p`
 /// (corner, axis, lane).
 #[inline(always)]
-fn gather(soa: &Soa, c: &[u32; SLOTS], k: usize, p: &mut [[L; 3]; 4]) {
+fn gather(pos: &[Vec3], c: &[u32; SLOTS], k: usize, p: &mut [[L; 3]; 4]) {
     // Indices are valid by construction; the clamp (a select, not a branch)
     // lets the compiler drop the bounds checks.
-    let last = soa.x.len() - 1;
-    let (x, y, z) = (&soa.x[..=last], &soa.y[..=last], &soa.z[..=last]);
+    let last = pos.len() - 1;
     for (i, pi) in p.iter_mut().enumerate().take(k) {
         for j in 0..W {
-            let v = (c[i * W + j] as usize).min(last);
-            pi[0][j] = x[v];
-            pi[1][j] = y[v];
-            pi[2][j] = z[v];
+            let q = pos[(c[i * W + j] as usize).min(last)];
+            pi[0][j] = q[0];
+            pi[1][j] = q[1];
+            pi[2][j] = q[2];
         }
     }
 }
@@ -818,7 +745,7 @@ mod tests {
                     assert_eq!(cached[v], [0.0; 3]);
                 }
             }
-            // Reuse (warm scratch) and a clone give the same result.
+            // Repeated calls and a clone give the same result.
             assert_eq!(topo.vertex_normals(&m), cached);
             assert_eq!(topo.clone().vertex_normals(&m), cached);
             // Many small partitions (faces spanning several of them).
