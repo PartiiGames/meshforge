@@ -1,0 +1,50 @@
+//! Wavefront OBJ output. glTF stores triangles only, so a .glb round trip
+//! turns quads into triangle pairs; OBJ keeps the polygons (and `uv0`), which
+//! matters between editing steps (loop_cut needs quads). Skin weights,
+//! skeletons and materials are not written.
+
+use meshforge::attr::{AttrDomain, UV0};
+use meshforge::command::Session;
+use std::fmt::Write;
+
+pub fn write_obj(session: &Session) -> String {
+    let mut s = String::from("# written by meshforge\n");
+    let (mut vbase, mut tbase) = (1usize, 1usize);
+    for o in session.objects() {
+        let m = &o.mesh;
+        let _ = writeln!(s, "o {}", o.name);
+        let mut remap = vec![0usize; m.vertex_slots()];
+        let mut n = 0;
+        for v in m.vertices() {
+            let p = m.position(v);
+            let _ = writeln!(s, "v {} {} {}", p[0], p[1], p[2]);
+            remap[v.index()] = vbase + n;
+            n += 1;
+        }
+        vbase += n;
+        let uv = m.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2());
+        let mut t = 0;
+        for f in m.faces() {
+            let hs: Vec<_> = m.face_halfedges(f).collect();
+            if let Some(uv) = uv {
+                for h in &hs {
+                    let c = uv.get(h.index()).copied().unwrap_or([0.0, 0.0]);
+                    let _ = writeln!(s, "vt {} {}", c[0], 1.0 - c[1]);
+                }
+                s.push('f');
+                for h in &hs {
+                    let _ = write!(s, " {}/{}", remap[m.from_vertex(*h).index()], tbase + t);
+                    t += 1;
+                }
+            } else {
+                s.push('f');
+                for h in &hs {
+                    let _ = write!(s, " {}", remap[m.from_vertex(*h).index()]);
+                }
+            }
+            s.push('\n');
+        }
+        tbase += t;
+    }
+    s
+}
