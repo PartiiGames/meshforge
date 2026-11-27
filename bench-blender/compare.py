@@ -40,6 +40,17 @@ def fmt_ms(v):
     return "%.3f" % v
 
 
+def output_match(bc, mc):
+    """Counts must match, except for cases that check closedness + volume
+    (booleans: triangulations differ), where both must be closed and the
+    volumes agree to 1e-3 relative."""
+    be, me = (bc or {}).get("extra") or {}, (mc or {}).get("extra") or {}
+    if "volume" in be and "volume" in me:
+        vb, vm = be["volume"], me["volume"]
+        return bool(be.get("closed")) and bool(me.get("closed")) and abs(vb - vm) <= 1e-3 * max(abs(vb), 1e-12)
+    return counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"))
+
+
 def counts_match(a, b):
     if not a or not b:
         return None
@@ -75,7 +86,7 @@ def main(argv=None):
 
     print("### meshforge vs Blender %s, node `%s`, %s threads (%s time)\n" % (
         b.get("tool_version", "?"), b.get("node", "?"), b.get("threads", "?"), args.stat))
-    print("| case | ours ms | Blender ms | speed-up | output counts match | node | threads |")
+    print("| case | ours ms | Blender ms | speed-up | output match | node | threads |")
     print("|---|---:|---:|---:|:---:|---|---:|")
     speedups = []
     mismatches = 0
@@ -84,7 +95,7 @@ def main(argv=None):
         bc, mc = bcases.get(n), mcases.get(n)
         bt = bc.get(key) if bc and bc.get("status") == "ok" else None
         mt = mc.get(key) if mc and mc.get("status") == "ok" else None
-        cm = counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"))
+        cm = output_match(bc, mc)
         if cm is False:
             mismatches += 1
         if bt and mt:

@@ -1,6 +1,7 @@
 //! Command API tests.
 
 use super::*;
+use crate::Scene;
 use serde_json::Value;
 
 fn ok(s: &mut Session, cmd: Value) -> Value {
@@ -560,6 +561,7 @@ fn undo_redo() {
 #[test]
 fn undo_memory_cap_and_step_limit() {
     let mut s = Session::with_options(SessionOptions {
+        max_faces: DEFAULT_MAX_FACES,
         undo_memory_cap: 1 << 20,
         undo_max_steps: 3,
     });
@@ -652,6 +654,7 @@ fn command_json_roundtrip() {
             name: Some("p".into()),
             size: None,
             radius: Some(0.5),
+            minor_radius: None,
             height: Some(2.0),
             segments: Some(8),
             rings: None,
@@ -724,6 +727,28 @@ fn command_json_roundtrip() {
             cuts: Some(2),
         },
         Command::Undo { steps: None },
+        Command::ExportGlb {
+            objects: Some(vec!["p".into()]),
+            normals: Some(NormalsArg::Flat),
+            angle_deg: None,
+            path: Some("out/p.glb".into()),
+            apply_modifiers: None,
+        },
+        Command::Displace {
+            object: "p".into(),
+            noise: NoiseArg {
+                seed: Some(7),
+                amplitude: Some(0.08),
+                ..Default::default()
+            },
+            faces: None,
+            vertices: None,
+        },
+        Command::Join {
+            objects: vec!["a".into(), "b".into()],
+            name: Some("ab".into()),
+            keep_sources: true,
+        },
     ];
     for c in cmds {
         let s = serde_json::to_string(&c).unwrap();
@@ -864,4 +889,61 @@ fn doc_examples_run_in_sequence() {
             code == "not_implemented" || (op["op"] == "import_gltf" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
     }
+}
+
+#[test]
+fn boolean_command() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":2,"center":[1,1,0]}),
+    );
+    let out = ok(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"b","mode":"difference"}),
+    );
+    assert_eq!(out["renumbered"], true);
+    let m = &s.object("a").unwrap().mesh;
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(
+        s.object("b").unwrap().mesh.num_faces(),
+        6,
+        "with is unchanged"
+    );
+    // Undo restores the cube.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.object("a").unwrap().mesh.num_faces(), 6);
+    // No-op warning.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"far","center":[9,0,0]}),
+    );
+    let out = ok(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"far","mode":"difference"}),
+    );
+    assert!(
+        out["warnings"][0].as_str().unwrap().contains("B misses A"),
+        "{out}"
+    );
+    // Open operand: structured error, mesh untouched.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"g","mode":"union"}),
+    );
+    assert_eq!(e["code"], "op_failed");
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"b","mode":"xor"}),
+    );
+    assert_eq!(e["code"], "parse");
 }

@@ -101,9 +101,11 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `merge_by_distance` | split grid n=512 (4 verts per face) | merge vertices within 1e-4 | `bmesh.ops.remove_doubles` (what Merge by Distance runs) |
 | `vertex_normals` | UV sphere 1024 x 512 | recompute all face + vertex normals | `Mesh.vertex_normals` after a positions change clears the cache |
 | `gltf_export` | grid n=1000 (1M faces) | write a .glb | `bpy.ops.export_scene.gltf` (bundled glTF add-on) |
+| `boolean_union` | two UV spheres 128 x 64, r=1, B offset by (0.5, 0, 0) | A ∪ B | Boolean modifier (Exact solver) + `bpy.ops.object.modifier_apply` |
+| `boolean_difference` | UV sphere 128 x 64 minus a 5 x 5 grid of 32-segment cylinders (r=0.1, h=3, spacing 0.35, along z) | A − B | same |
 | `bevel` | cube n=64 (24576 quads) | bevel the edges sharper than 30 degrees (the 768 cube-edge segments), offset 0.02, 3 segments, profile 0.5, clamp on | Bevel modifier (limit method Angle) + `bpy.ops.object.modifier_apply` |
 
-Planned: `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
+Planned: `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
 
@@ -120,6 +122,9 @@ How each op is set up in Blender:
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
 
+- **boolean** (`boolean_union`, `boolean_difference`): the first operand (A) is built as the input mesh; the second (B, the cutter) is built once as a separate object before timing. Modifier `BOOLEAN` on A with `operation` = UNION / DIFFERENCE, `object` = B, `solver` = EXACT, `use_self` = False, `use_hole_tolerant` = False; adding the modifier is untimed, `modifier_apply` is timed. `--impl fast` times the Fast solver (called `FLOAT` in Blender 5) and `--impl manifold` Blender 5's Manifold solver, for reference. meshforge-bench times `meshforge::ops::boolean_with_report` on A and B (both built untimed).
+  - **Output check: closedness + volume, not counts.** Blender keeps cut faces as n-gons and triangulates differently, so vertex/edge/face counts legitimately differ. Both sides record in `extra`: `closed` (Blender: every edge `is_manifold`; meshforge: no boundary loops and `validate()` passes) and `volume` (signed, divergence theorem: Blender's `BMesh.calc_volume(signed=True)`, meshforge's own f64 sum). `expect` in `cases.json` pins `closed: true` and the volume (relative tolerance 1e-3); `compare.py` counts a boolean case as matching when both outputs are closed and the volumes agree to 1e-3. On Blender 5.0.1 the Exact, Fast and Manifold solvers and meshforge agree to about 1e-8 relative.
+
 ### Input generators
 
 These definitions are exact. meshforge-bench must build the same vertex order and face winding. All faces are counter-clockwise seen from outside (or from +Z for grids). Positions are computed in double precision and stored as float32.
@@ -128,6 +133,10 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 - **`grid_split`** `{n, size, center}`: the `grid` faces in the same order, but face f owns vertices `4f .. 4f+3`, at the positions of its 4 `grid` corners in corner order. V = 4n², E = 4n², F = n².
 - **`cube`** `{n, size}`: axis-aligned cube centred at the origin, half-size h = size/2. For n = 1: vertex `k = ix + 2*iy + 4*iz` (each bit picks -h or +h for that axis) and faces, in this order, `-X [0,4,6,2]`, `+X [1,3,7,5]`, `-Y [0,1,5,4]`, `+Y [2,6,7,3]`, `-Z [0,2,3,1]`, `+Z [4,5,7,6]`. For n > 1 (planned cases only): each of those 6 quads A,B,C,D is split into an n x n grid with point `(1-u)(1-v)A + u(1-v)B + uvC + (1-u)vD`, `u = i/n`, `v = j/n`, faces row-major `[(i,j), (i+1,j), (i+1,j+1), (i,j+1)]`; vertices are numbered in first-seen order (side order, then j, then i) and shared border vertices are welded.
 - **`uv_sphere`** `{segments s, rings r, radius}`: vertex 0 is the north pole (0,0,radius); then rings k = 1..r-1, each with s vertices `1 + (k-1)*s + j` at `θ = πk/r`, `φ = 2πj/s`, position `radius*(sinθ cosφ, sinθ sinφ, cosθ)`; the last vertex `1 + s(r-1)` is the south pole. Faces, in order: s top triangles `[0, ring1[j], ring1[j+1]]`; then for k = 1..r-2 and j = 0..s-1 the quads `[ring_k[j], ring_k+1[j], ring_k+1[j+1], ring_k[j+1]]`; then s bottom triangles `[south, ring_r-1[j+1], ring_r-1[j]]` (j+1 wraps to 0). V = s(r-1)+2, F = sr, E = V+F-2.
+
+- **`uv_sphere_pair`** `{segments, rings, radius, offset}` (boolean cases): A = `uv_sphere`, B = the same sphere translated by `offset`.
+- **`sphere_cylinder_grid`** `{segments, rings, radius, grid_n, spacing, cyl_segments, cyl_radius, cyl_height}` (boolean cases): A = `uv_sphere`; B = one mesh holding `grid_n²` disjoint `cylinder`s, row-major over `j` then `i`, centred at `((i - (n-1)/2)·spacing, (j - (n-1)/2)·spacing, 0)`.
+- **`cylinder`** `{segments s, radius r, height h, center}` (part of the above): along z; bottom ring vertex `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then the top ring at `+h/2`; faces: s side quads `[b_j, b_j+1, t_j+1, t_j]`, the bottom cap `[b_s-1, ..., b_0]`, the top cap `[t_0, ..., t_s-1]`.
 
 `blender_bench.py` (functions `gen_*`) is the reference implementation.
 
@@ -214,3 +223,14 @@ Apple M5 MacBook Pro (10 cores: 4 performance + 6 efficiency, 24 GB, macOS 27.2.
 Blender start-up (`blender -b --factory-startup --python-expr pass`): 369-422 ms. The whole suite takes about 16 s.
 
 The cube cases run in well under 1 ms, so their timings are noisy and mostly overhead. They stay because they were asked for; the sphere cases are the meaningful Catmull-Clark numbers.
+
+### Boolean cases (2026-11-27, local, not published)
+
+Same M5 MacBook Pro, Blender 5.0.1, `-t 4` / `--threads 4`, warm-up 1 + 5 repeats, run directly (not through macq) on a busy machine (load average 15-27 during the run), median ms:
+
+| case | meshforge | Blender Exact | Blender Fast | Blender Manifold | speed-up vs Exact | output match |
+|---|---:|---:|---:|---:|---:|:---:|
+| boolean_union | 9.0 | 226 | 41.3 | 39.4 | 25x | closed, volume within 1e-8 |
+| boolean_difference | 14.2 | 936 | 52.4 | 39.0 | 66x | closed, volume within 1e-8 |
+
+An earlier run at load ~6-9 measured meshforge at 5.7 / 8.5 ms (Exact 182 / 853 ms). Single-threaded meshforge: 8.9 / 16.2 ms.

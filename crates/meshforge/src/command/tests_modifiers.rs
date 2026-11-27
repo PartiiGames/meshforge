@@ -425,3 +425,72 @@ fn apply_and_export() {
     );
     assert_eq!(r["query"]["modifiers"]["evaluated"]["faces"], 24);
 }
+
+#[test]
+fn materials_survive_bevel_array_and_modifiers() {
+    use crate::attr::MATERIAL;
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"grey"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"red","color":[1,0,0],"faces":[3]}),
+    );
+    let mat = |s: &Session, m: &Mesh, f: u32| -> i32 {
+        let _ = s;
+        m.attr(AttrDomain::Face, MATERIAL)
+            .unwrap()
+            .as_i32()
+            .unwrap()[f as usize]
+    };
+    let red = mat(&s, &s.object("a").unwrap().mesh, 3);
+    let grey = mat(&s, &s.object("a").unwrap().mesh, 0);
+    assert_ne!(red, grey);
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"all":true},"width":0.1,"segments":2}),
+    );
+    let m = &s.object("a").unwrap().mesh;
+    assert_eq!(mat(&s, m, 3), red);
+    // New faces take a material of an adjacent original face.
+    for f in ids(&r["new_faces"]) {
+        let v = mat(&s, m, f);
+        assert!(v == red || v == grey);
+    }
+    let nf = m.face_slots() as u32;
+    ok(
+        &mut s,
+        json!({"op":"array","object":"a","count":2,"offset":[3,0,0]}),
+    );
+    let m = &s.object("a").unwrap().mesh;
+    assert_eq!(
+        mat(&s, m, nf + 3),
+        red,
+        "copy of the top face keeps its material"
+    );
+    ok(
+        &mut s,
+        json!({"op":"solidify","object":"a","thickness":0.02}),
+    );
+    // Evaluated modifiers keep it too.
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.01,"angle_deg":30}}),
+    );
+    let ev = s.object("a").unwrap().evaluated();
+    let l = ev
+        .attr(AttrDomain::Face, MATERIAL)
+        .unwrap()
+        .as_i32()
+        .unwrap();
+    assert_eq!(l[3], red);
+}
+
+fn ids(v: &Value) -> Vec<u32> {
+    v.as_array()
+        .map(|a| a.iter().map(|x| x.as_u64().unwrap() as u32).collect())
+        .unwrap_or_default()
+}

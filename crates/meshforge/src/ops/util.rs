@@ -146,13 +146,17 @@ impl WeightAcc {
                 self.n += 1;
             } else {
                 // Full: replace the smallest entry if this one is larger.
-                let (k, min) = self.buf.iter().enumerate().fold((0, f32::INFINITY), |a, (k, b)| {
-                    if b.weight < a.1 {
-                        (k, b.weight)
-                    } else {
-                        a
-                    }
-                });
+                let (k, min) = self
+                    .buf
+                    .iter()
+                    .enumerate()
+                    .fold((0, f32::INFINITY), |a, (k, b)| {
+                        if b.weight < a.1 {
+                            (k, b.weight)
+                        } else {
+                            a
+                        }
+                    });
                 if w > min {
                     self.buf[k] = Influence {
                         bone: i.bone,
@@ -177,7 +181,10 @@ impl WeightAcc {
 }
 
 /// Blends weights of vertices `srcs` with coefficients, renormalised.
-pub(crate) fn blend_weights(w: &SkinWeights, srcs: &[(u32, f32)]) -> ([Influence; MAX_INFLUENCES], u8) {
+pub(crate) fn blend_weights(
+    w: &SkinWeights,
+    srcs: &[(u32, f32)],
+) -> ([Influence; MAX_INFLUENCES], u8) {
     let mut acc = WeightAcc::new();
     for &(v, s) in srcs {
         acc.add(s, w.get(v as usize));
@@ -246,12 +253,25 @@ mod tests {
     #[test]
     fn weight_blend_normalises() {
         let mut w = SkinWeights::new(2);
-        w.set(0, &[Influence { bone: 1, weight: 1.0 }]).unwrap();
+        w.set(
+            0,
+            &[Influence {
+                bone: 1,
+                weight: 1.0,
+            }],
+        )
+        .unwrap();
         w.set(
             1,
             &[
-                Influence { bone: 1, weight: 0.5 },
-                Influence { bone: 2, weight: 0.5 },
+                Influence {
+                    bone: 1,
+                    weight: 0.5,
+                },
+                Influence {
+                    bone: 2,
+                    weight: 0.5,
+                },
             ],
         )
         .unwrap();

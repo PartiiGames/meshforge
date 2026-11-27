@@ -219,7 +219,7 @@ fn rings(out: &mut Out<'_>, p: &Patch, table: &ProfileTable) {
     let surf = |l: &[f32]| -> Point3 {
         if p.cap {
             let tot: f32 = l.iter().map(|x| x.max(0.0)).sum();
-            if !(tot > 0.0) {
+            if tot <= 0.0 || tot.is_nan() {
                 return o;
             }
             let mut q = [0.0; 3];

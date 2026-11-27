@@ -94,3 +94,34 @@ test('every example in the page dropdown runs', () => {
   }
   s.free();
 });
+
+// Lindii's acceptance batch: the same JSON must run in the game (wasm) as in
+// the shell (CLI), with the same bytes (seeded noise is platform-independent).
+test('tree batch, face budget and warnings through wasm', () => {
+  const s = new Session();
+  const tree = [
+    { op: 'create_primitive', kind: 'cylinder', name: 'trunk', radius: 0.12, height: 1, segments: 8 },
+    { op: 'create_primitive', kind: 'cone', name: 'leaves', radius: 0.6, height: 1.4, segments: 8, center: [0, 1.4, 0] },
+    { op: 'displace', object: 'leaves', noise: { seed: 7, amplitude: 0.08 } },
+    { op: 'set_material', object: 'trunk', color: [0.45, 0.3, 0.15] },
+    { op: 'set_material', object: 'leaves', color: [0.2, 0.55, 0.2] },
+    { op: 'join', objects: ['trunk', 'leaves'], name: 'tree' },
+    { op: 'export_glb', objects: ['tree'], normals: 'flat', path: 'out/tree.glb' },
+  ];
+  const r = run(s, tree);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const ex = r.results[6];
+  assert.equal(ex.path, 'out/tree.glb');
+  assert.equal(ex.stats.tris, 42);
+  assert.ok(ex.glb_bytes > 500);
+
+  const e = run(s, { op: 'create_primitive', kind: 'uv_sphere', segments: 4096, rings: 4096 });
+  assert.equal(e.ok, false);
+  assert.equal(e.error.code, 'budget_exceeded');
+  assert.equal(e.error.estimated_faces, 16777216);
+
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  run(s, { op: 'select', object: 'box', select: { all: true } });
+  const w = run(s, { op: 'extrude', object: 'box', distance: 0.2 });
+  assert.match(w.result.warnings[0], /whole closed surface/);
+});

@@ -135,11 +135,54 @@ def gen_uv_sphere(segments, rings, radius=1.0):
     return pos, sizes, corners
 
 
+def gen_cylinder(segments, radius, height, center=(0.0, 0.0, 0.0)):
+    # Along z: bottom ring, then top ring; side quads, bottom cap, top cap.
+    s = int(segments)
+    phi = 2.0 * np.pi * np.arange(s) / s
+    cx, cy, cz = center
+    ring = np.stack([cx + radius * np.cos(phi), cy + radius * np.sin(phi)], axis=1)
+    pos = np.vstack([np.column_stack([ring, np.full(s, cz - height / 2.0)]),
+                     np.column_stack([ring, np.full(s, cz + height / 2.0)])])
+    j = np.arange(s)
+    k = (j + 1) % s
+    sides = np.stack([j, k, s + k, s + j], axis=1).ravel()
+    corners = np.concatenate([sides, j[::-1], s + j])
+    sizes = np.concatenate([np.full(s, 4), [s, s]])
+    return pos, sizes, corners
+
+
+def gen_boolean_a(segments, rings, radius=1.0, **_):
+    # Boolean cases: the first operand is a UV sphere.
+    return gen_uv_sphere(segments, rings, radius)
+
+
+def gen_boolean_b(generator, params):
+    """Second operand of a boolean case (meshforge-bench builds the same)."""
+    if generator == "uv_sphere_pair":
+        pos, sizes, corners = gen_uv_sphere(params["segments"], params["rings"], params.get("radius", 1.0))
+        return pos + np.asarray(params["offset"], dtype=float), sizes, corners
+    if generator == "sphere_cylinder_grid":
+        n, sp = int(params["grid_n"]), float(params["spacing"])
+        all_pos, all_sizes, all_corners, off = [], [], [], 0
+        for jj in range(n):
+            for ii in range(n):
+                c = ((ii - (n - 1) / 2.0) * sp, (jj - (n - 1) / 2.0) * sp, 0.0)
+                pos, sizes, corners = gen_cylinder(params["cyl_segments"], params["cyl_radius"], params["cyl_height"], c)
+                all_pos.append(pos)
+                all_sizes.append(sizes)
+                all_corners.append(corners + off)
+                off += len(pos)
+        return np.vstack(all_pos), np.concatenate(all_sizes), np.concatenate(all_corners)
+    raise ValueError("generator %r has no second operand" % generator)
+
+
 GENERATORS = {
     "grid": gen_grid,
     "grid_split": gen_grid_split,
     "cube": gen_cube,
     "uv_sphere": gen_uv_sphere,
+    "uv_sphere_pair": gen_boolean_a,
+    "sphere_cylinder_grid": gen_boolean_a,
 }
 
 
@@ -433,6 +476,58 @@ class GltfExport:
             pass
 
 
+class BooleanModifier(ModifierApply):
+    """Boolean modifier against a second object, applied (timed). Output is
+    checked by closedness and volume, not counts (see README)."""
+    solver = "EXACT"
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        inp = case["input"]
+        pos, sizes, corners = gen_boolean_b(inp["generator"], inp["params"])
+        self.cutter = new_object("cutter", build_mesh("cutter", pos, sizes, corners))
+        self.cutter.hide_render = True
+        self.impl = "Boolean modifier (%s solver, %s) + bpy.ops.object.modifier_apply" % (
+            self.solver, case["op_params"]["operation"])
+
+    def setup_modifier(self, obj):
+        m = obj.modifiers.new("boolean", "BOOLEAN")
+        m.operation = self.case["op_params"]["operation"].upper()
+        solvers = m.bl_rna.properties["solver"].enum_items.keys()
+        want = self.solver
+        if want == "FAST" and "FAST" not in solvers:
+            want = "FLOAT"  # renamed in newer Blender versions
+        m.solver = want
+        m.object = self.cutter
+        if hasattr(m, "use_self"):
+            m.use_self = False
+        if hasattr(m, "use_hole_tolerant"):
+            m.use_hole_tolerant = False
+        self.solver_used = want
+        return m
+
+    def finish(self):
+        me = self.obj.data
+        c = mesh_counts(me)
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        nonmanifold = sum(1 for e in bm.edges if not e.is_manifold)
+        boundary = sum(1 for e in bm.edges if e.is_boundary)
+        vol = bm.calc_volume(signed=True)
+        bm.free()
+        remove_object(self.obj)
+        return c, {"closed": nonmanifold == 0, "nonmanifold_edges": nonmanifold,
+                   "boundary_edges": boundary, "volume": vol, "solver": self.solver_used}
+
+
+class BooleanFast(BooleanModifier):
+    solver = "FAST"
+
+
+class BooleanManifold(BooleanModifier):
+    solver = "MANIFOLD"
+
+
 def glb_summary(path):
     """Read the GLB JSON chunk and report vertex/index counts actually written."""
     with open(path, "rb") as f:
@@ -460,6 +555,8 @@ OPS = {
     "merge_by_distance": {"default": MergeByDistance},
     "vertex_normals": {"default": VertexNormals},
     "gltf_export": {"default": GltfExport},
+    "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
+                "manifold": BooleanManifold},
 }
 
 
@@ -557,7 +654,13 @@ def run_case(case, threads, repeat, warmup, impl_name):
     }
     res.update(summarize(times))
     exp = case.get("expect")
-    if exp:
+    if exp and "volume" in (extra or {}):
+        # Boolean cases: closed output, volume within tolerance if pinned.
+        ok = extra.get("closed") == exp.get("closed", extra.get("closed"))
+        if exp.get("volume") is not None:
+            ok = ok and abs(extra["volume"] - exp["volume"]) <= exp.get("volume_rel_tol", 1e-3) * abs(exp["volume"])
+        res["expect_match"] = ok
+    elif exp:
         res["expect_match"] = all(out_counts.get(k) == v for k, v in exp.items())
     if extra:
         res["extra"] = extra
