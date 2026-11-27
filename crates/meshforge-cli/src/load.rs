@@ -134,16 +134,30 @@ pub fn read_model(path: &str) -> CliResult<ModelFile> {
     Ok(ModelFile { path: path.to_string(), format, bytes })
 }
 
-/// The API command that imports `file` as `name`.
-pub fn import_command(file: &ModelFile, name: &str) -> Value {
-    let op = if file.format == Format::Obj { "import_obj" } else { "import_gltf" };
-    json!({"op": op, "data": b64::encode(&file.bytes), "name": name})
+/// Number of nodes with a mesh in a glTF file.
+fn mesh_nodes(file: &ModelFile) -> usize {
+    gltf_doc(file)
+        .and_then(|d| d["nodes"].as_array().map(|n| n.iter().filter(|n| n.get("mesh").is_some()).count()))
+        .unwrap_or(0)
+}
+
+/// The API command that imports `file`. A single-mesh file becomes object
+/// `name`; a multi-mesh file keeps its node names, or `name/node` when the
+/// name was given explicitly (`--in name=path`).
+pub fn import_command(file: &ModelFile, name: &str, explicit: bool) -> Value {
+    if file.format == Format::Obj {
+        return json!({"op": "import_obj", "data": b64::encode(&file.bytes), "name": name});
+    }
+    if !explicit && mesh_nodes(file) > 1 {
+        return json!({"op": "import_gltf", "data": b64::encode(&file.bytes)});
+    }
+    json!({"op": "import_gltf", "data": b64::encode(&file.bytes), "name": name})
 }
 
 /// Imports a file into the session through the JSON API. Returns the API's
 /// result object (`created_objects`, `warnings`, ...).
 pub fn load_into(session: &mut Session, file: &ModelFile, name: &str) -> CliResult<Value> {
-    let cmd = import_command(file, name);
+    let cmd = import_command(file, name, false);
     import_with(session, file, &cmd)
 }
 

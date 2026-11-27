@@ -264,8 +264,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     for spec in &a.inputs {
         let (name, path) = load::split_named(spec);
         let file = load::read_model(&path)?;
+        let explicit = name.is_some();
         let name = name.unwrap_or_else(|| load::stem(&path));
-        let cmd = load::import_command(&file, &name);
+        let cmd = load::import_command(&file, &name, explicit);
         let res = load::import_with(&mut session, &file, &cmd)?;
         if let Some(f) = sfile.as_mut() {
             f.push(&cmd);

@@ -1,0 +1,507 @@
+//! Integration tests: run the built `meshforge` binary. Content rule: only
+//! primitives, props and furniture (a synthetic tube stands in for a
+//! deformable part).
+
+use meshforge::io::gltf;
+use meshforge::math::MAT4_IDENTITY;
+use meshforge::{Mesh, Scene, Skeleton, SkinWeights};
+use serde_json::Value;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_meshforge");
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn json(&self) -> Value {
+        serde_json::from_str(self.stdout.trim()).unwrap_or_else(|e| {
+            panic!("stdout is not JSON ({e}): {}\nstderr: {}", self.stdout, self.stderr)
+        })
+    }
+}
+
+fn run_in(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
+    let mut c = Command::new(BIN);
+    c.args(args)
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped());
+    let mut child = c.spawn().expect("spawn meshforge");
+    {
+        let mut si = child.stdin.take().unwrap();
+        if let Some(s) = stdin {
+            si.write_all(s.as_bytes()).unwrap();
+        }
+    }
+    let o = child.wait_with_output().unwrap();
+    Run {
+        code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+fn tmpdir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("meshforge-cli-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// An error must exit with `code`, print `fix:` on stderr and carry a `hint`
+/// in the JSON error on stdout.
+fn assert_fixable(r: &Run, code: i32) -> Value {
+    assert_eq!(r.code, code, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("fix:"), "no fix hint on stderr: {}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(false));
+    assert!(
+        j["error"]["hint"].as_str().is_some_and(|h| !h.is_empty()),
+        "no hint: {j}"
+    );
+    j
+}
+
+const CUBE: &str = r#"{"op":"create_primitive","kind":"cube","name":"box"}"#;
+
+#[test]
+fn version_and_help() {
+    let d = tmpdir("version");
+    let r = run_in(&d, &["--version"], None);
+    assert_eq!(r.code, 0);
+    assert!(r.stdout.contains(env!("CARGO_PKG_VERSION")));
+    for sub in ["apply", "preview", "ops", "info", "validate", "weights", "transfer"] {
+        let r = run_in(&d, &[sub, "--help"], None);
+        assert_eq!(r.code, 0, "{sub} --help");
+        assert!(r.stdout.contains("Examples:"), "{sub} --help has no examples");
+    }
+}
+
+#[test]
+fn apply_file_and_stdin_write_glb() {
+    let d = tmpdir("apply");
+    let cmds = format!(
+        r#"[{CUBE},{{"op":"select","object":"box","select":{{"faces_facing":[0,1,0]}}}},{{"op":"extrude","object":"box","distance":0.5}}]"#
+    );
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "box.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(true));
+    assert_eq!(j["results"].as_array().unwrap().len(), 3);
+    assert_eq!(j["results"][2]["counts"]["faces"], 10);
+    assert_eq!(j["glb_path"], "box.glb");
+    assert!(d.join("box.glb").exists());
+
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "box.glb"],
+        Some(r#"{"op":"query","object":"box","include":["counts"]}"#),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["result"]["query"]["counts"]["triangles"], 20);
+
+    // `run` alias, --in NAME=path, and "object" filled in automatically.
+    let r = run_in(&d, &["run", "-e", r#"{"op":"subdivide"}"#, "--in", "prop=box.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["result"]["object"], "prop");
+}
+
+#[test]
+fn session_keeps_quads_ids_and_history() {
+    let d = tmpdir("session");
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", CUBE], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"loop_cut","edge":[0,1],"cuts":1}"#],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.json()["result"]["counts"]["faces"],
+        10,
+        "loop_cut needs quads: the session must keep them"
+    );
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"select","select":{"faces":[3]}}"#],
+        None,
+    );
+    assert_eq!(r.code, 0);
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"query","object":"box","include":["selection"]}"#],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["result"]["query"]["selection"]["ids"], serde_json::json!([3]));
+    assert_eq!(j["result"]["history"]["undo"], 2);
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", r#"{"op":"undo"}"#], None);
+    assert_eq!(r.json()["result"]["reverted"], serde_json::json!(["loop_cut box"]));
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", r#"{"op":"query","object":"box","include":["counts"]}"#], None);
+    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 6);
+    let r = run_in(&d, &["preview", "s.mfs", "-o", "s.png", "--size", "64"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A failed batch keeps the commands before the failure (API semantics).
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"[{"op":"subdivide"},{"op":"subdivide","levels":9}]"#],
+        None,
+    );
+    assert_eq!(r.code, 1);
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", r#"{"op":"query","object":"box","include":["counts"]}"#], None);
+    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 24);
+}
+
+#[test]
+fn dry_run_writes_nothing_and_export_path_writes_file() {
+    let d = tmpdir("dry");
+    let batch = format!(r#"[{CUBE},{{"op":"export_glb","path":"e.glb"}}]"#);
+    let r = run_in(
+        &d,
+        &["apply", "-e", &batch, "-o", "o.glb", "--session", "s.mfs", "--dry-run"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["dry_run"]["objects"][0]["counts"]["faces"], 6);
+    assert!(j["dry_run"]["objects"][0]["bbox"]["size"].is_array());
+    assert!(!d.join("e.glb").exists() && !d.join("o.glb").exists() && !d.join("s.mfs").exists());
+
+    let r = run_in(&d, &["apply", "-e", &batch], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let ex = &j["results"][1];
+    assert_eq!(ex["glb_path"], "e.glb");
+    assert!(ex.get("glb_base64").is_none());
+    assert_eq!(
+        ex["glb_bytes"].as_u64().unwrap() as usize,
+        std::fs::read(d.join("e.glb")).unwrap().len()
+    );
+    // Without a path, the base64 is elided rather than flooding stdout.
+    let r = run_in(&d, &["apply", "-e", &format!(r#"[{CUBE},{{"op":"export_glb"}}]"#)], None);
+    assert!(r.json()["results"][1]["glb_base64"].as_str().unwrap().starts_with("<elided"));
+}
+
+#[test]
+fn obj_output_keeps_quads() {
+    let d = tmpdir("obj");
+    let r = run_in(&d, &["apply", "-e", CUBE, "-o", "box.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["info", "box.obj", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["totals"]["faces"], 6);
+}
+
+#[test]
+fn error_paths_print_fix_hints() {
+    let d = tmpdir("errors");
+    run_in(&d, &["apply", "-e", CUBE, "-o", "box.glb"], None);
+    let ap = |cmd: &str| run_in(&d, &["apply", "-e", cmd, "--in", "box.glb"], None);
+
+    let j = assert_fixable(&ap(r#"{"op":"extrud","object":"box","distance":1}"#), 1);
+    assert!(j["error"]["hint"].as_str().unwrap().contains("did you mean 'extrude'"));
+
+    let j = assert_fixable(&ap(r#"{"op":"extrude","object":"box","distanse":1}"#), 1);
+    assert!(j["error"]["hint"].as_str().unwrap().contains("did you mean 'distance'"));
+
+    let j = assert_fixable(&ap(r#"{"op":"extrude","object":"box","faces":[99],"distance":1}"#), 1);
+    assert_eq!(j["error"]["code"], "face_not_found");
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.contains("meshforge apply - --in box.glb") && h.contains(r#""include":["faces"]"#),
+        "{h}"
+    );
+
+    let j = assert_fixable(&ap(r#"{"op":"extrude","object":"box","distance":1}"#), 1);
+    assert_eq!(j["error"]["code"], "empty_selection");
+    assert!(j["error"]["hint"].as_str().unwrap().contains(r#""op":"select""#));
+
+    let j = assert_fixable(&ap(r#"{"op":"subdivide","object":"bx"}"#), 1);
+    assert!(j["error"]["hint"].as_str().unwrap().contains("did you mean 'box'"));
+
+    let j = assert_fixable(&ap(r#"{"op":"subdivide","levels":9}"#), 1);
+    assert_eq!(j["error"]["code"], "invalid_argument");
+    assert_eq!(j["error"]["field"], "levels");
+
+    let j = assert_fixable(&run_in(&d, &["apply", "-e", r#"[{"op":"query"},{"op":"subdivide"}]"#], None), 1);
+    assert_eq!(j["failed_index"], 1);
+    assert!(j["error"]["message"].as_str().unwrap().starts_with("command 1 (subdivide) failed"));
+    assert_eq!(j["results"].as_array().unwrap().len(), 1);
+
+    let j = assert_fixable(
+        &run_in(&d, &["apply", "-"], Some("[\n  {\"op\":\"query\"},\n  {\"op\": 'query'}\n]")),
+        1,
+    );
+    assert_eq!(j["error"]["code"], "parse");
+    assert_eq!(j["error"]["line"], 3);
+    assert!(j["error"]["column"].as_u64().unwrap() > 0);
+    assert!(j["error"]["hint"].as_str().unwrap().contains("double quotes"));
+
+    let j = assert_fixable(&run_in(&d, &["apply", "missing.json"], None), 1);
+    assert_eq!(j["error"]["code"], "io");
+    let j = assert_fixable(&run_in(&d, &["info", "missing.glb", "--json"], None), 1);
+    assert_eq!(j["error"]["code"], "io");
+    std::fs::write(d.join("junk.glb"), b"not a model").unwrap();
+    assert_fixable(&run_in(&d, &["validate", "junk.glb", "--json"], None), 1);
+    std::fs::write(d.join("bad.mfs"), b"{}").unwrap();
+    assert_fixable(&run_in(&d, &["apply", "--session", "bad.mfs", "-e", CUBE], None), 1);
+
+    let r = run_in(&d, &["apply", "--bogus"], None);
+    assert_eq!(r.code, 2);
+    assert_eq!(r.json()["error"]["code"], "usage");
+    assert_fixable(&run_in(&d, &["apply", "-e", CUBE, "-o", "x.fbx"], None), 2);
+    assert_fixable(&run_in(&d, &["apply", "-e", CUBE, "--session", "s.glb"], None), 2);
+    assert_fixable(
+        &run_in(&d, &["preview", "box.glb", "-o", "p.png", "--views", "frnt", "--json"], None),
+        2,
+    );
+    assert_fixable(&run_in(&d, &["ops", "extrdue", "--json"], None), 2);
+}
+
+#[test]
+fn ops_lists_every_api_command() {
+    let d = tmpdir("ops");
+    let r = run_in(&d, &["ops", "--json"], None);
+    assert_eq!(r.code, 0);
+    let j = r.json();
+    let listed: Vec<&str> = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, meshforge::command::ALL_OPS);
+    let ex = j["commands"].as_array().unwrap().iter().find(|c| c["op"] == "extrude").unwrap();
+    assert!(ex["fields"].as_array().unwrap().iter().any(|f| f == "distance"));
+    assert!(!ex["examples"].as_array().unwrap().is_empty());
+    assert!(!j["error_codes"].as_array().unwrap().is_empty());
+    let r = run_in(&d, &["commands", "loop_cut"], None);
+    assert_eq!(r.code, 0);
+    assert!(r.stdout.contains("edge"));
+}
+
+#[test]
+fn info_and_validate() {
+    let d = tmpdir("info");
+    let batch = r#"[{"op":"create_primitive","kind":"cylinder","name":"pillar","segments":12},{"op":"create_primitive","kind":"grid","name":"floor","nx":4,"ny":4,"size_x":3,"size_y":3}]"#;
+    run_in(&d, &["apply", "-e", batch, "-o", "scene.glb"], None);
+    let r = run_in(&d, &["info", "scene.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["objects"], 2);
+    assert!(j["totals"]["triangles"].as_u64().unwrap() > 0);
+    assert!(j["bbox"]["size"].is_array());
+    let floor = j["object_details"].as_array().unwrap().iter().find(|o| o["name"] == "floor").unwrap();
+    assert_eq!(floor["closed"], Value::Bool(false));
+    assert_eq!(floor["boundary_loops"], 1);
+    let r = run_in(&d, &["info", "scene.glb"], None);
+    assert!(r.stdout.contains("boundary loop"));
+
+    let r = run_in(&d, &["validate", "scene.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["valid"], Value::Bool(true));
+    assert!(j["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["kind"] == "open_mesh" && p["fix"].is_string()));
+
+    // Three triangles on one edge (a fin): non-manifold, repaired on import.
+    std::fs::write(
+        d.join("fin.obj"),
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 -1 0\nv 0 0 1\nf 1 2 3\nf 2 1 4\nf 1 2 5\n",
+    )
+    .unwrap();
+    let r = run_in(&d, &["validate", "fin.obj", "--json"], None);
+    let j = r.json();
+    let p = j["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "non_manifold")
+        .expect("non_manifold reported");
+    assert!(p["fix"].as_str().unwrap().contains("source"));
+}
+
+/// A capped tube along +Y (rings x segments), as a stand-in deformable part.
+fn tube(radius: f32, height: f32, rings: u32, segs: u32) -> Mesh {
+    let mut pos = Vec::new();
+    for r in 0..=rings {
+        let y = height * r as f32 / rings as f32;
+        for s in 0..segs {
+            let a = std::f32::consts::TAU * s as f32 / segs as f32;
+            pos.push([radius * a.cos(), y, -radius * a.sin()]);
+        }
+    }
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for r in 0..rings {
+        for s in 0..segs {
+            let (a, b) = (r * segs + s, r * segs + (s + 1) % segs);
+            faces.push(vec![a, b, b + segs, a + segs]);
+        }
+    }
+    faces.push((0..segs).rev().collect());
+    faces.push((0..segs).map(|s| rings * segs + s).collect());
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+fn two_bone_skeleton() -> Skeleton {
+    let mut s = Skeleton::new();
+    s.add_bone("lower", None, MAT4_IDENTITY).unwrap();
+    let mut m = MAT4_IDENTITY;
+    m[13] = 1.0;
+    s.add_bone("upper", Some(0), m).unwrap();
+    s
+}
+
+#[test]
+fn weights_and_transfer_on_a_synthetic_tube() {
+    let d = tmpdir("weights");
+    let body = Scene::from_mesh("tube", tube(0.2, 2.0, 10, 12));
+    std::fs::write(d.join("tube.glb"), gltf::export_glb(&body).unwrap()).unwrap();
+    // Rig file: a small block skinned to the 2-bone skeleton (glTF keeps
+    // skeletons in skins, which need a mesh).
+    let mut block = tube(0.05, 0.1, 1, 4);
+    let n = block.vertex_slots();
+    let w = SkinWeights::from_fixed(&vec![[0u16; 4]; n], &vec![[1.0f32, 0.0, 0.0, 0.0]; n]).unwrap();
+    block.set_skin_weights(w).unwrap();
+    let mut rig = Scene::new();
+    let k = rig.add_skeleton(two_bone_skeleton());
+    rig.add_object("block", block, Some(k));
+    std::fs::write(d.join("rig.glb"), gltf::export_glb(&rig).unwrap()).unwrap();
+
+    let r = run_in(
+        &d,
+        &["weights", "tube.glb", "--skeleton-from", "rig.glb", "--out", "skinned.glb", "--json"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["joints"], 2);
+    assert!(j["report"]["shells"].as_array().is_some_and(|s| !s.is_empty()));
+    let cov = &j["dominant_joint_vertices"];
+    assert!(cov["lower"].as_u64().unwrap() > 0 && cov["upper"].as_u64().unwrap() > 0, "{cov}");
+    let r = run_in(&d, &["weights", "tube.glb", "--skeleton-from", "rig.glb"], None);
+    assert!(r.stdout.contains("auto_weights") && r.stdout.contains("nothing written"));
+    let j = run_in(&d, &["info", "skinned.glb", "--json"], None).json();
+    assert_eq!(j["joints"], 2);
+    assert_eq!(j["object_details"][0]["skinned"], Value::Bool(true));
+
+    // Transfer onto a slightly larger sleeve given as OBJ.
+    let sleeve = tube(0.23, 1.6, 8, 10);
+    let mut obj = String::new();
+    for v in sleeve.vertices() {
+        let p = sleeve.position(v);
+        obj.push_str(&format!("v {} {} {}\n", p[0], p[1] + 0.2, p[2]));
+    }
+    for f in sleeve.faces() {
+        obj.push('f');
+        for v in sleeve.face_vertices(f) {
+            obj.push_str(&format!(" {}", v.index() + 1));
+        }
+        obj.push('\n');
+    }
+    std::fs::write(d.join("sleeve.obj"), obj).unwrap();
+    let r = run_in(&d, &["transfer", "skinned.glb", "sleeve.obj", "--out", "sleeve.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.json()["objects"][0]["matched"].as_u64().unwrap() > 0);
+    let r = run_in(&d, &["validate", "sleeve.glb", "--json"], None);
+    assert_eq!(r.json()["valid"], Value::Bool(true), "{}", r.stdout);
+    let r = run_in(
+        &d,
+        &["transfer", "skinned.glb", "sleeve.obj", "--exclude-joints", "upper", "--json"],
+        None,
+    );
+    assert_eq!(r.json()["objects"][0]["dominant_joint_vertices"]["upper"], 0);
+
+    assert_fixable(&run_in(&d, &["weights", "tube.glb", "--json"], None), 1);
+    assert_fixable(&run_in(&d, &["transfer", "tube.glb", "sleeve.obj", "--json"], None), 1);
+    assert_fixable(
+        &run_in(&d, &["transfer", "skinned.glb", "sleeve.obj", "--exclude-joints", "nope_", "--json"], None),
+        2,
+    );
+}
+
+/// Decodes our own PNGs (RGB8, Sub filter): (width, height, rgb).
+fn decode_png(b: &[u8]) -> (usize, usize, Vec<u8>) {
+    assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+    let (mut w, mut h, mut z) = (0, 0, Vec::new());
+    let mut o = 8;
+    while o + 8 <= b.len() {
+        let len = u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+        let ty = &b[o + 4..o + 8];
+        let data = &b[o + 8..o + 8 + len];
+        if ty == b"IHDR" {
+            w = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+            h = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        } else if ty == b"IDAT" {
+            z.extend_from_slice(data);
+        }
+        o += 12 + len;
+    }
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&z).unwrap();
+    let stride = w * 3;
+    let mut rgb = vec![0u8; w * h * 3];
+    for y in 0..h {
+        let row = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+        assert_eq!(row[0], 1);
+        for i in 0..stride {
+            let left = if i >= 3 { rgb[y * stride + i - 3] } else { 0 };
+            rgb[y * stride + i] = row[1 + i].wrapping_add(left);
+        }
+    }
+    (w, h, rgb)
+}
+
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3))
+}
+
+#[test]
+fn preview_is_deterministic_and_draws_the_mesh() {
+    let d = tmpdir("preview");
+    let batch = r#"[{"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":24,"rings":12},{"op":"create_primitive","kind":"cube","name":"crate","size":0.8,"center":[1.2,0,0]}]"#;
+    run_in(&d, &["apply", "-e", batch, "-o", "props.glb"], None);
+    let r = run_in(&d, &["preview", "props.glb", "-o", "a.png", "--size", "128", "--wireframe", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!((j["width"].as_u64(), j["height"].as_u64()), (Some(256), Some(256)));
+    let a = std::fs::read(d.join("a.png")).unwrap();
+    run_in(&d, &["preview", "props.glb", "-o", "b.png", "--size", "128", "--wireframe"], None);
+    let b = std::fs::read(d.join("b.png")).unwrap();
+    assert_eq!(fnv(&a), fnv(&b), "same input must give the same PNG bytes");
+
+    let (w, h, rgb) = decode_png(&a);
+    assert_eq!((w, h), (256, 256));
+    let i = (2 * w + 60) * 3;
+    let bg = [rgb[i], rgb[i + 1], rgb[i + 2]];
+    let non_bg = rgb.chunks_exact(3).filter(|p| *p != bg).count();
+    let frac = non_bg as f64 / (w * h) as f64;
+    assert!(frac > 0.10 && frac < 0.90, "mesh covers {:.1}% of the sheet", frac * 100.0);
+
+    // Per-object rows, selection highlight from --commands.
+    let sel = r#"{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}"#;
+    let r = run_in(
+        &d,
+        &["preview", "props.glb", "-o", "rows.png", "--size", "64", "--per-object", "--highlight-selection", "--commands", sel, "--json"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!((r.json()["width"].as_u64(), r.json()["height"].as_u64()), (Some(256), Some(128)));
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("rows.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 180 && p[1] > 70 && p[1] < 170 && p[2] < 90)
+        .count();
+    assert!(orange > 20, "selected faces should be orange ({orange} px)");
+}
