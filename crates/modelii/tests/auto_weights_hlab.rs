@@ -1,0 +1,336 @@
+//! auto_weights on hlab data (all-rights-reserved, never committed; tests
+//! skip when absent). Numeric only: nothing here renders or exports a body.
+//!
+//! 1. The shipped samples (`testdata/hlab/<char>/<tier>.glb`, fetched by
+//!    `scripts/fetch-hlab-samples.sh`): body CUT under the clothes (head and
+//!    hands only) merged with the garments. Used for validity, timing and the
+//!    hands: fist knuckle collapse, our weights vs hlab's shipped weights.
+//! 2. The uncut baseline (`~/NonCloud/PAZA/Projects/humanoid-lab/out/
+//!    modelii-baseline/`, or `MODELII_BASELINE`): per tier `body.glb` with
+//!    hlab's current weights and the base layer fused in, plus the clips
+//!    `test_arms_overhead`, `test_fist_curl`, `grip_fist`,
+//!    `test_forearm_twist`. Metrics at 9 evenly spaced frames of each clip
+//!    (worst reported): A = hlab's weights, B = auto_weights on the body.
+#![cfg(feature = "gltf")]
+#![allow(clippy::needless_range_loop)]
+
+mod common;
+#[path = "support/gltf_anim.rs"]
+mod gltf_anim;
+
+use common::humanoid::*;
+use common::*;
+use gltf_anim::Glb;
+use modelii::io::gltf::{import_with, ImportOptions};
+use modelii::math::Mat4;
+use modelii::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
+use modelii::{Point3, Skeleton};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+struct Body {
+    pos: Vec<Point3>,
+    tris: Vec<[u32; 3]>,
+    w: Vec<Influences4>,
+    skel: Skeleton,
+}
+
+/// Every skinned object merged (positions, triangles, shipped weights).
+fn load(bytes: &[u8]) -> Option<Body> {
+    let (scene, _) = import_with(bytes, &ImportOptions::default(), None).ok()?;
+    let mut b = Body {
+        pos: Vec::new(),
+        tris: Vec::new(),
+        w: Vec::new(),
+        skel: Skeleton::new(),
+    };
+    for o in &scene.objects {
+        let Some(sw) = o.mesh.skin_weights() else { continue };
+        if b.skel.is_empty() {
+            b.skel = scene.skeletons[o.skeleton?].clone();
+        }
+        let m = &o.mesh;
+        let off = b.pos.len() as u32;
+        let (j, w) = sw.to_fixed4();
+        b.pos.extend_from_slice(m.positions());
+        b.w.extend(j.into_iter().zip(w));
+        for f in m.faces() {
+            let vs: Vec<u32> = m.face_vertices(f).map(|v| v.index() as u32 + off).collect();
+            for t in 1..vs.len().saturating_sub(1) {
+                b.tris.push([vs[0], vs[t], vs[t + 1]]);
+            }
+        }
+    }
+    (!b.pos.is_empty()).then_some(b)
+}
+
+fn shell_summary(r: &modelii::weights::WeightsReport) -> String {
+    let mut m: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for s in &r.shells {
+        let e = m.entry(format!("{:?}/{:?}", s.role, s.method)).or_default();
+        e.0 += 1;
+        e.1 += s.vertices;
+    }
+    m.iter().map(|(k, (n, v))| format!("{k}: {n} shells {v}v")).collect::<Vec<_>>().join(", ")
+}
+
+fn sample_paths(tiers: &[&str]) -> Vec<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/hlab");
+    let Ok(rd) = std::fs::read_dir(&root) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = rd.filter_map(|d| d.ok()).map(|d| d.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for d in dirs {
+        for t in tiers {
+            let p = d.join(format!("{t}.glb"));
+            if p.exists() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn label(p: &Path) -> String {
+    format!(
+        "{}/{}",
+        p.parent().and_then(|d| d.file_name()).unwrap().to_string_lossy(),
+        p.file_stem().unwrap().to_string_lossy()
+    )
+}
+
+/// Vertices that mix two fingers' joints while a finger dominates.
+fn cross_finger(w: &[Influences4], s: &Skeleton) -> usize {
+    let chains: Vec<Vec<usize>> = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+        .iter()
+        .flat_map(|f| ["Left", "Right"].map(|side| finger_chain(s, side, f)))
+        .flatten()
+        .map(|c| c[1..].to_vec())
+        .collect();
+    let chain_of = |j: u16| chains.iter().position(|c| c.contains(&(j as usize)));
+    w.iter()
+        .filter(|row| {
+            chain_of(row.0[0]).is_some() && {
+                let f: Vec<usize> = (0..4).filter(|&k| row.1[k] > 0.0).filter_map(|k| chain_of(row.0[k])).collect();
+                f.windows(2).any(|p| p[0] != p[1])
+            }
+        })
+        .count()
+}
+
+#[test]
+fn hlab_samples_auto_weights() {
+    let tiers: &[&str] = if cfg!(debug_assertions) { &["phone"] } else { &["phone", "game", "hero"] };
+    let paths = sample_paths(tiers);
+    if paths.is_empty() {
+        eprintln!("SKIP: testdata/hlab not found (run scripts/fetch-hlab-samples.sh)");
+        return;
+    }
+    eprintln!(
+        "\n{:<26} {:>7} {:>7} {:>6} {:>8} | {:>9} {:>9} {:>9} {:>9} | {:>7} {:>7}",
+        "sample (cut body + garments)", "tris", "verts", "unatt%", "ms", "A fist mn", "A fist av", "B fist mn", "B fist av", "A xfing", "B xfing"
+    );
+    for p in paths {
+        let b = load(&std::fs::read(&p).unwrap()).unwrap();
+        let idx = flat(&b.tris);
+        let mesh = TriMeshRef::new(&b.pos, &idx);
+        let t = Instant::now();
+        let out = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default()).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        check_rows(&out.weights, b.skel.len());
+        let mut fist_a = (f32::INFINITY, 0f32);
+        let mut fist_b = (f32::INFINITY, 0f32);
+        for side in ["Left", "Right"] {
+            let pose = posed(&b.skel, &fist_pose(&b.skel, side, 90.0));
+            let a = knuckle_ratio(&b.pos, &b.w, &b.skel, side, &pose);
+            let o = knuckle_ratio(&b.pos, &out.weights, &b.skel, side, &pose);
+            fist_a = (fist_a.0.min(a.0), fist_a.1 + 0.5 * a.1);
+            fist_b = (fist_b.0.min(o.0), fist_b.1 + 0.5 * o.1);
+        }
+        eprintln!(
+            "{:<26} {:>7} {:>7} {:>6.1} {:>8.1} | {:>9.3} {:>9.3} {:>9.3} {:>9.3} | {:>7} {:>7}",
+            label(&p),
+            b.tris.len(),
+            b.pos.len(),
+            100.0 * out.report.unattached_vertices as f32 / b.pos.len() as f32,
+            ms,
+            fist_a.0,
+            fist_a.1,
+            fist_b.0,
+            fist_b.1,
+            cross_finger(&b.w, &b.skel),
+            cross_finger(&out.weights, &b.skel),
+        );
+        eprintln!(
+            "    shells: {}; timings {:?}",
+            shell_summary(&out.report),
+            out.report.timings_ms.iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>()
+        );
+        assert_eq!(cross_finger(&out.weights, &b.skel), 0, "{}", label(&p));
+    }
+}
+
+// ---------------------------------------------------------------- baseline
+
+fn baseline_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("MODELII_BASELINE") {
+        return PathBuf::from(p);
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline")
+}
+
+fn body_dirs(d: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(d) else { return };
+    let mut e: Vec<PathBuf> = rd.filter_map(|x| x.ok()).map(|x| x.path()).collect();
+    e.sort();
+    if e.iter().any(|p| p.file_name().is_some_and(|n| n == "body.glb")) {
+        out.push(d.to_path_buf());
+    }
+    for p in e {
+        if p.is_dir() {
+            body_dirs(&p, out);
+        }
+    }
+}
+
+/// A clip GLB next to the body (or one level up).
+fn clip_glb(dir: &Path, root: &Path) -> Option<Glb> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    for d in [Some(dir), dir.parent().filter(|p| p.starts_with(root))].into_iter().flatten() {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            let mut v: Vec<PathBuf> = rd
+                .filter_map(|x| x.ok())
+                .map(|x| x.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "glb"))
+                .collect();
+            v.sort();
+            cands.extend(v);
+        }
+    }
+    cands.into_iter().find_map(|p| {
+        let g = Glb::parse(&std::fs::read(&p).ok()?)?;
+        g.animation_names()
+            .iter()
+            .any(|a| a.starts_with("test_") || a == "grip_fist")
+            .then_some(g)
+    })
+}
+
+/// Posed world matrices per skeleton joint at 9 frames of clip `name`.
+fn clip_frames(g: &Glb, name: &str, s: &Skeleton) -> Vec<Vec<Mat4>> {
+    let names = g.animation_names();
+    let Some(ai) = names.iter().position(|n| n == name) else { return Vec::new() };
+    let dur = g.duration(ai).unwrap_or(0.0);
+    let nodes = g.node_names();
+    (0..9)
+        .filter_map(|k| {
+            let world = g.world_at(Some(ai), dur * k as f32 / 8.0)?;
+            Some(
+                s.bones
+                    .iter()
+                    .map(|b| nodes.iter().position(|n| *n == b.name).map(|i| world[i]).unwrap_or(b.bind))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn hlab_baseline_auto_weights() {
+    let root = baseline_root();
+    let mut dirs = Vec::new();
+    body_dirs(&root, &mut dirs);
+    if dirs.is_empty() {
+        eprintln!("SKIP: hlab baseline not found at {} (set MODELII_BASELINE)", root.display());
+        return;
+    }
+    eprintln!(
+        "\n{:<28} {:>3} | {:>8} {:>8} | {:>8} {:>8} | {:>8} {:>8} | {:>7} {:>7} | {:>7} {:>7} | {:>6} {:>6}",
+        "baseline body (uncut)", "", "bal mx", "bal p95", "fist mn", "fist av", "grip mn", "grip av", "twist", "dV% up", "islnd", "grad99", "ms", "unat%"
+    );
+    for dir in dirs {
+        let lab = dir.strip_prefix(&root).unwrap_or(&dir).display().to_string();
+        let Ok(bytes) = std::fs::read(dir.join("body.glb")) else { continue };
+        let Some(b) = load(&bytes) else { continue };
+        let idx = flat(&b.tris);
+        let t = Instant::now();
+        let out = match auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &AutoWeightsOptions::default()) {
+            Ok(o) => o,
+            Err(e) => panic!("{lab}: {e}"),
+        };
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        check_rows(&out.weights, b.skel.len());
+        let clips = clip_glb(&dir, &root);
+        for (col, w) in [("A", &b.w), ("B", &out.weights)] {
+            let worst = |clip: &str, f: &dyn Fn(&[Mat4]) -> (f32, f32), lower_is_worse: bool| -> (f32, f32) {
+                let frames = clips.as_ref().map(|g| clip_frames(g, clip, &b.skel)).unwrap_or_default();
+                let mut acc = if lower_is_worse { (f32::INFINITY, f32::INFINITY) } else { (0.0, 0.0) };
+                for pose in &frames {
+                    let v = f(pose);
+                    acc = if lower_is_worse { (acc.0.min(v.0), acc.1.min(v.1)) } else { (acc.0.max(v.0), acc.1.max(v.1)) };
+                }
+                if frames.is_empty() {
+                    (f32::NAN, f32::NAN)
+                } else {
+                    acc
+                }
+            };
+            let bal = worst(
+                "test_arms_overhead",
+                &|p| {
+                    let l = shoulder_balloon(&b.pos, w, &b.skel, "Left", p);
+                    let r = shoulder_balloon(&b.pos, w, &b.skel, "Right", p);
+                    (l.0.max(r.0), l.1.max(r.1))
+                },
+                false,
+            );
+            let fist_of = |p: &[Mat4]| {
+                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", p);
+                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", p);
+                (l.0.min(r.0), 0.5 * (l.1 + r.1))
+            };
+            let fist = worst("test_fist_curl", &fist_of, true);
+            let grip = worst("grip_fist", &fist_of, true);
+            let twist = worst(
+                "test_forearm_twist",
+                &|p| {
+                    let l = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Left", p);
+                    let r = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Right", p);
+                    (l.min(r), 0.0)
+                },
+                true,
+            );
+            let dv = worst(
+                "test_arms_overhead",
+                &|p| ((100.0 * volume_change(&b.pos, &b.tris, w, &b.skel, p)) as f32, 0.0),
+                false,
+            );
+            let (_, islands, _, g99) = rest_quality(&b.pos, &b.tris, w, &b.skel);
+            eprintln!(
+                "{:<28} {:>3} | {:>8.1} {:>8.1} | {:>8.3} {:>8.3} | {:>8.3} {:>8.3} | {:>7.3} {:>7.2} | {:>7} {:>7.2} | {:>6} {:>6}",
+                lab,
+                col,
+                1000.0 * bal.0,
+                1000.0 * bal.1,
+                fist.0,
+                fist.1,
+                grip.0,
+                grip.1,
+                twist.0,
+                dv.0,
+                islands,
+                g99,
+                if col == "B" { format!("{ms:.0}") } else { String::new() },
+                if col == "B" {
+                    format!("{:.1}", 100.0 * out.report.unattached_vertices as f32 / b.pos.len() as f32)
+                } else {
+                    String::new()
+                },
+            );
+        }
+        eprintln!("    shells: {}", shell_summary(&out.report));
+    }
+}
