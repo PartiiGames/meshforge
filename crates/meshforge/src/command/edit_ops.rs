@@ -110,11 +110,20 @@ pub(crate) fn merge_by_distance(
 ) -> OpResult {
     let r = crate::ops::merge_vertices_by_distance(mesh, distance, vertices);
     if r.merged_vertices == 0 {
-        return Ok(OpOutcome::default());
+        return Ok(OpOutcome {
+            warnings: vec![format!(
+                "merge_by_distance: no vertices were closer than {distance}; nothing merged"
+            )],
+            ..Default::default()
+        });
     }
     let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
     let remap = Remap {
-        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
         halfedges: Vec::new(),
         faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
     };
