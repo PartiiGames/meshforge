@@ -9,6 +9,21 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
     memchr (Unlicense OR MIT), zmij (MIT)
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
+- faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
+  features "std", "sparse-linalg"; sparse Cholesky for crates/modelii/src/weights]
+  - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,
+    nano-gemm-core, nano-gemm-f32, nano-gemm-f64, nano-gemm-c32, nano-gemm-c64, pulp,
+    pulp-wasm-simd-flag, dyn-stack, dyn-stack-macros, equator, equator-macro, reborrow, qd,
+    libm, raw-cpuid, sysctl
+  - MIT OR Apache-2.0: num-complex, num-traits, generativity, bitflags, cfg-if, libc,
+    once_cell, thiserror, paste, seq-macro, enum-as-inner (and proc-macro build deps syn, quote,
+    proc-macro2, heck; unicode-ident is (MIT OR Apache-2.0) AND Unicode-3.0)
+  - Zlib OR Apache-2.0 OR MIT: bytemuck. Unlicense OR MIT: byteorder.
+  - x86_64 only: private-gemm-x86 (MIT; its build script generates Rust, no C), num_cpus
+    (MIT OR Apache-2.0), build deps defer (MIT OR Apache-2.0) and interpol (MIT).
+  - With feature "rayon": spindle (MIT), atomic-wait (BSD-2-Clause), crossbeam (MIT OR Apache-2.0).
+  - Cargo.lock also lists loom/generator/cc/tracing: they sit behind spindle's cfg(loom) and are
+    never built.
 
 Development-only dependencies (tests, benches, fuzzing; not shipped):
 - proptest 1 (MIT OR Apache-2.0), https://github.com/proptest-rs/proptest
@@ -21,3 +36,9 @@ Specifications implemented from their published text (no code copied):
 - EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
   decoder in crates/modelii/src/io/meshopt.rs was written from the specification; no
   meshoptimizer source was used.
+
+Algorithms implemented from their published papers (no code read or copied):
+- N. Sharp, K. Crane, "A Laplacian for Nonmanifold Triangle Meshes", SGP 2020: tufted cover,
+  intrinsic mollification and intrinsic Delaunay Laplacian (crates/modelii/src/weights/laplacian.rs).
+- A. Bobenko, B. Springborn, "A Discrete Laplace-Beltrami Operator for Simplicial Surfaces", 2007:
+  intrinsic Delaunay edge flips.

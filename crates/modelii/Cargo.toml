@@ -12,11 +12,13 @@ default = ["gltf"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
-rayon = ["dep:rayon"]
+rayon = ["dep:rayon", "faer/rayon"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
 rayon = { version = "1", optional = true }
+# Sparse Cholesky for the weights solvers (MIT). Kept behind weights::solver::SpdSolver.
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
 
 [dev-dependencies]
 proptest = "1"
