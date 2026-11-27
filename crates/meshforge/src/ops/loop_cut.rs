@@ -195,7 +195,12 @@ pub(crate) fn split_edge(m: &mut Mesh, h: u32, t: Scalar) -> u32 {
     let tn = m.he[t1 as usize].next;
     let tp = m.he[t1 as usize].prev;
     // New vertex with interpolated data.
-    let mv = m.add_vertex(add(m.pos[a as usize], scale(sub(m.pos[b as usize], m.pos[a as usize]), t))).0;
+    let mv = m
+        .add_vertex(add(
+            m.pos[a as usize],
+            scale(sub(m.pos[b as usize], m.pos[a as usize]), t),
+        ))
+        .0;
     lerp_layers(&mut m.vattrs, a as usize, b as usize, t, mv as usize);
     if let Some(w) = &mut m.weights {
         let (buf, n) = blend_weights(w, &[(a, 1.0 - t), (b, t)]);
@@ -215,7 +220,11 @@ pub(crate) fn split_edge(m: &mut Mesh, h: u32, t: Scalar) -> u32 {
     if m.v_he[b as usize] == t1 {
         m.v_he[b as usize] = gt;
     }
-    m.v_he[mv as usize] = if m.he[t1 as usize].face == NONE { t1 } else { g };
+    m.v_he[mv as usize] = if m.he[t1 as usize].face == NONE {
+        t1
+    } else {
+        g
+    };
     // Corners: g sits at m in h's face; gt takes t1's old corner (at b);
     // t1 now starts at m, between tn (at a) and its old value (at b).
     for (_, d) in &mut m.cattrs.layers {
@@ -336,7 +345,14 @@ mod tests {
         let mut m = Mesh::grid(1, 1, 1.0, 1.0);
         let mut w = SkinWeights::new(4);
         for v in 0..4 {
-            w.set(v, &[Influence { bone: v as u16, weight: 1.0 }]).unwrap();
+            w.set(
+                v,
+                &[Influence {
+                    bone: v as u16,
+                    weight: 1.0,
+                }],
+            )
+            .unwrap();
         }
         m.set_skin_weights(w).unwrap();
         let h = m.find_halfedge(VertId(0), VertId(1)).unwrap();

@@ -889,3 +889,60 @@ fn doc_examples_run_in_sequence() {
         assert!(expected, "{ex} -> {out}");
     }
 }
+
+#[test]
+fn boolean_command() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":2,"center":[1,1,0]}),
+    );
+    let out = ok(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"b","mode":"difference"}),
+    );
+    assert_eq!(out["renumbered"], true);
+    let m = &s.object("a").unwrap().mesh;
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(
+        s.object("b").unwrap().mesh.num_faces(),
+        6,
+        "with is unchanged"
+    );
+    // Undo restores the cube.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.object("a").unwrap().mesh.num_faces(), 6);
+    // No-op warning.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"far","center":[9,0,0]}),
+    );
+    let out = ok(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"far","mode":"difference"}),
+    );
+    assert!(
+        out["warnings"][0].as_str().unwrap().contains("B misses A"),
+        "{out}"
+    );
+    // Open operand: structured error, mesh untouched.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"g","mode":"union"}),
+    );
+    assert_eq!(e["code"], "op_failed");
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"b","mode":"xor"}),
+    );
+    assert_eq!(e["code"], "parse");
+}

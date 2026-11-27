@@ -288,6 +288,17 @@ impl Session {
                         .hint("reduce the mesh before mirroring"),
                 )
             }
+            Command::Boolean { object, with, .. } => {
+                let a = mesh(object)?;
+                let b = mesh(with)?;
+                // An estimate (faces(A) + faces(B) + intersection allowance),
+                // see `ops::boolean::predict_faces`; the op re-checks strictly.
+                Some(
+                    Prediction::grow(a, crate::ops::predict_faces(a, b) as u64)
+                        .field("with")
+                        .hint("use lower-resolution operands"),
+                )
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(

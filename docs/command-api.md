@@ -449,6 +449,36 @@ oldest steps are dropped first).
 
 Result: `reverted` (labels such as `"transform box"`), `changed_objects`.
 
+### boolean
+
+Replaces `object` by `object` `mode` `with`: `union`, `difference` (`object`
+minus `with`) or `intersection`. Both objects must be closed (watertight);
+`with` is left unchanged (delete it with `delete_object` if it was only a
+cutter). The result is closed and manifold, robust to coplanar faces, shared
+edges and touching solids (exact arithmetic). Faces the other object does not
+cut keep their polygons; cut faces are triangulated. UVs and other corner
+layers are interpolated on cut faces, face layers such as `material` are
+copied from the source face. Every id of `object` is renumbered and its
+selection is cleared.
+
+```json
+{"op":"create_primitive","kind":"cube","name":"plate","size":1}
+```
+
+```json
+{"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":2,"segments":24}
+```
+
+```json
+{"op":"boolean","object":"plate","with":"drill","mode":"difference"}
+```
+
+Result: `renumbered: true`, `warnings` when the result is a no-op (e.g.
+`"boolean difference: the operands do not overlap; B misses A, so the result
+is A unchanged"`, or an intersection of disjoint objects, which is empty).
+Errors: `op_failed` if an operand is open or intersects itself;
+`invalid_argument` (field `with`) if the result could exceed the face limit.
+
 ## Batches
 
 ```json

@@ -16,6 +16,7 @@
 //! | [`displace`] | moves vertices only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
+//! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -23,6 +24,7 @@
 
 mod corner_normals;
 mod displace;
+pub mod boolean;
 mod extrude;
 mod inset;
 mod join;
@@ -35,6 +37,10 @@ pub(crate) mod util;
 
 pub use corner_normals::{corner_normals, NormalMode};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
+pub use boolean::{
+    boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
+    BooleanOptions, BooleanOutput, BooleanStats,
+};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};

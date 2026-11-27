@@ -1035,6 +1035,15 @@ impl Session {
                     })?;
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
+            Command::Boolean { object, with, mode } => {
+                // The face budget was checked in `predict` before dispatch;
+                // the op also enforces it strictly after the intersection pass.
+                let idx = self.require(&object)?;
+                let widx = self.require(&with)?;
+                let other = self.objects[widx].mesh.clone();
+                let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
+                self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))
+            }
             Command::DeleteFaces {
                 object,
                 faces,
@@ -1547,7 +1556,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
-        | Command::Duplicate { object, .. } => Some(object),
+        | Command::Duplicate { object, .. }
+        | Command::Boolean { object, .. } => Some(object),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }

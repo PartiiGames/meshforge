@@ -183,7 +183,11 @@ pub fn extrude_faces(
     for k in 0..nb {
         let h = bhe[k] as usize;
         let n = nbr[k].1 as usize;
-        let (t, up, down) = (top[k] as usize, vert[end_fan[k] as usize] as usize, (vert[k] ^ 1) as usize);
+        let (t, up, down) = (
+            top[k] as usize,
+            vert[end_fan[k] as usize] as usize,
+            (vert[k] ^ 1) as usize,
+        );
         for (_, d) in &mut mesh.cattrs.layers {
             d.copy_value(h, t);
             d.copy_value(h, down);
@@ -330,7 +334,10 @@ mod tests {
         let mut c = Mesh::cube(2.0);
         let r = extrude_faces(&mut c, &[FaceId(5)], 0.5).unwrap();
         c.validate().unwrap();
-        assert_eq!((c.num_vertices(), c.num_edges(), c.num_faces()), (12, 20, 10));
+        assert_eq!(
+            (c.num_vertices(), c.num_edges(), c.num_faces()),
+            (12, 20, 10)
+        );
         assert_eq!(r.moved_vertices.len(), 4);
         assert_eq!(c.euler_characteristic(), 2);
     }
@@ -353,7 +360,14 @@ mod tests {
         let n = m.vertex_slots();
         let mut w = SkinWeights::new(n);
         for v in 0..n {
-            w.set(v, &[Influence { bone: v as u16, weight: 1.0 }]).unwrap();
+            w.set(
+                v,
+                &[Influence {
+                    bone: v as u16,
+                    weight: 1.0,
+                }],
+            )
+            .unwrap();
         }
         m.set_skin_weights(w).unwrap();
         m.add_attr(AttrDomain::Face, "material", AttrKind::I32)
@@ -374,11 +388,19 @@ mod tests {
                 .unwrap();
             assert_eq!(w.get(v.index()), w.get(src));
         }
-        let mat = m.attr(AttrDomain::Face, "material").unwrap().as_i32().unwrap();
+        let mat = m
+            .attr(AttrDomain::Face, "material")
+            .unwrap()
+            .as_i32()
+            .unwrap();
         for &f in &r.side_faces {
             assert_eq!(mat[f.index()], 7);
         }
-        let nl = m.attr(AttrDomain::Corner, NORMAL).unwrap().as_vec3().unwrap();
+        let nl = m
+            .attr(AttrDomain::Corner, NORMAL)
+            .unwrap()
+            .as_vec3()
+            .unwrap();
         for &f in &r.side_faces {
             for h in m.face_halfedges(f) {
                 assert!((dot(nl[h.index()], m.face_normal(f)) - 1.0).abs() < 1e-5);
