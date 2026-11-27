@@ -606,19 +606,61 @@ impl Work {
         if self.stamp[a as usize] == NONE || self.stamp[b as usize] == NONE || a == b {
             return None;
         }
+        // One pass over each end's triangles: live counts, the triangles on
+        // the edge, and each end's wedges.
         let mut adj = [NONE; 2];
         let mut nadj = 0;
+        let mut wa = [0u32; MAX_WEDGES];
+        let mut na = 0;
+        let mut la = 0;
         for &t in self.tris_of(a) {
-            if self.alive_tri(t) && self.tv[t as usize].contains(&b) {
+            if !self.alive_tri(t) {
+                continue;
+            }
+            la += 1;
+            let tv = self.tv[t as usize];
+            if tv.contains(&b) {
                 if nadj == 2 {
                     return None;
                 }
                 adj[nadj] = t;
                 nadj += 1;
             }
+            let k = if tv[0] == a {
+                0
+            } else if tv[1] == a {
+                1
+            } else {
+                2
+            };
+            let w = self.tw[t as usize][k];
+            if !wa[..na].contains(&w) {
+                if na == MAX_WEDGES {
+                    return None;
+                }
+                wa[na] = w;
+                na += 1;
+            }
         }
         if nadj == 0 {
             return None;
+        }
+        let mut wb = [0u32; MAX_WEDGES];
+        let mut nb = 0;
+        let mut lb = 0;
+        for &t in self.tris_of(b) {
+            if !self.alive_tri(t) {
+                continue;
+            }
+            lb += 1;
+            let w = self.wedge_at(t, b);
+            if !wb[..nb].contains(&w) {
+                if nb == MAX_WEDGES {
+                    return None;
+                }
+                wb[nb] = w;
+                nb += 1;
+            }
         }
         let constraint = nadj == 1
             || self.is_seam(adj[0], adj[1], a, b)
@@ -675,16 +717,17 @@ impl Work {
             pairs[npairs] = p;
             npairs += 1;
         }
-        let mut wg = [0u32; MAX_WEDGES];
-        let ng = self.wedges_of(gone, &mut wg)?;
+        let ((wg, ng), (wk, nk)) = if gone == a {
+            ((wa, na), (wb, nb))
+        } else {
+            ((wb, nb), (wa, na))
+        };
         if !wg[..ng]
             .iter()
             .all(|w| pairs[..npairs].iter().any(|p| p.0 == *w))
         {
             return None;
         }
-        let mut wk = [0u32; MAX_WEDGES];
-        let nk = self.wedges_of(keep, &mut wk)?;
         if mode != Mode::Half
             && !wk[..nk]
                 .iter()
@@ -728,7 +771,9 @@ impl Work {
                 .into_iter()
                 .find(|&x| x != a && x != b)
                 .unwrap_or(NONE);
-            if o == NONE {
+            if o == NONE || !self.border[o as usize] {
+                // Interior vertices keep at least three triangles (checked
+                // when the collapse is validated); only border ones erode.
                 continue;
             }
             let removed = adj[..nadj]
@@ -743,7 +788,7 @@ impl Work {
                 nerode += 1;
             }
         }
-        if self.live_count(a) + self.live_count(b) <= 2 * nadj {
+        if la + lb <= 2 * nadj {
             if !self.can_erode(keep) || !self.can_erode(gone) {
                 return None;
             }
