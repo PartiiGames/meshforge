@@ -30,8 +30,11 @@
 
 pub mod api;
 pub mod bvh;
+pub mod heat;
 pub mod laplacian;
+pub mod metrics;
 pub mod post;
+pub mod skeleton_roles;
 pub mod solver;
 pub mod sparse;
 pub mod weld;
@@ -45,6 +48,7 @@ pub use api::{
     AutoWeightsOptions, InpaintEnergy, JointRole, Method, ShellMethod, ShellReport, ShellRole,
     ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput, WeightsReport,
 };
+pub use heat::{auto_weights, auto_weights_with};
 pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
