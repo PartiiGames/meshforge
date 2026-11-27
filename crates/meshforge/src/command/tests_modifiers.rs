@@ -494,3 +494,20 @@ fn ids(v: &Value) -> Vec<u32> {
         .map(|a| a.iter().map(|x| x.as_u64().unwrap() as u32).collect())
         .unwrap_or_default()
 }
+
+#[test]
+fn face_budget_covers_new_ops() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    ok(&mut s, json!({"op":"set_limits","max_faces":500}));
+    let e = err(&mut s, json!({"op":"bevel","object":"a","select":{"all":true},"width":0.1,"segments":10}));
+    assert_eq!((e["code"].as_str(), e["field"].as_str()), (Some("budget_exceeded"), Some("segments")));
+    let e = err(&mut s, json!({"op":"array","object":"a","count":100}));
+    assert_eq!(e["field"], "count");
+    let e = err(&mut s, json!({"op":"add_modifier","object":"a","modifier":{"type":"subdivide","levels":4}}));
+    assert_eq!(e["code"], "budget_exceeded");
+    ok(&mut s, json!({"op":"add_modifier","object":"a","modifier":{"type":"array","count":10}}));
+    let e = err(&mut s, json!({"op":"set_modifier","object":"a","index":0,"modifier":{"type":"array","count":1000}}));
+    assert_eq!(e["code"], "budget_exceeded");
+    assert_eq!(s.predict_faces(&serde_json::from_value(json!({"op":"array","object":"a","count":3})).unwrap()), Some(18));
+}
