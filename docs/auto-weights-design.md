@@ -1,0 +1,361 @@
+# Auto-weights and weight transfer: design
+
+Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and `transfer_weights` in `crates/modelii`. Customer: hlab (humanoid generator). No code yet.
+
+## 0. Summary
+
+| Problem | Method chosen | Fallback |
+|---|---|---|
+| `auto_weights` on a body | Bone heat diffusion [BP07], solved on a robust intrinsic Laplacian [SC20], with a ray-cast visibility test, run **per body shell only**. Then hlab-specific passes for twist bones, finger chains and hair chains. | Geodesic voxel binding [DL13, DL14] when heat cannot run: no closed body shell, or too many vertices with no visible bone. |
+| Every other shell (garments, eyes, teeth, lashes, merged GLB parts) | **Not heat.** Take weights from the weighted body with the transfer method below. Rigid shells (eyes, bracers if asked) get one weight set per shell. | Closest point without thresholds, for a shell that has no matched vertex. |
+| `transfer_weights` | Robust transfer by weight inpainting [ARMH23]: closest-point matches filtered by distance and normal angle, then the unmatched vertices are filled by a smooth energy solve on the target mesh (robust Laplacian, so non-manifold open shells are fine). | Per-shell closest point when a shell has no match. |
+| Candy-wrapper | Weights: use hlab's in-chain twist joints, with a linear ramp along the limb (§4.3). Runtime: dual-quaternion skinning [KCZO08] is a renderer change, not a weights change. three.js 0.170 (hlab's loader) only does linear blend skinning, so DQS would need a custom shader. We report LBS vs DQS numbers so hlab can decide. | — |
+| Rejected | Bounded biharmonic weights [JBPS11]: they need a tet mesh and one constrained QP per handle (~70–100 here). That is too slow for 2 s in wasm, and there is no permissive pure-Rust tetrahedraliser. | — |
+
+Solver: sparse Cholesky from **faer** (MIT). Factor once, then solve all bones as a batch of right-hand sides. I checked that it builds for `wasm32-unknown-unknown` with `default-features = false`. Our own Jacobi/IC(0) preconditioned CG is kept as a low-memory path. Hero tier (110k tris) is estimated at ~0.3 s native and ≤1.2 s in wasm, single thread (§5).
+
+## 1. Inputs, assumptions, facts from the hlab samples
+
+I read the skin JSON of the hlab rc7.1 samples (hero-man game/hero, hero-woman hero). The samples are not committed: they are all-rights-reserved, see `scripts/fetch-hlab-samples.sh`. Facts the design depends on:
+
+- **One skinned mesh, several primitives** (3–5 materials): body and garments are merged. The baseline set that is on its way gives body and each garment as separate GLBs. The API takes either.
+- **Joint counts:** 102 in hero-man and **128 in hero-woman** (26 `hair_N_M` joints in 8 chains of 3–4). That is more than the 73–102 in the brief. We size for 128.
+- **Deforming joints:** `mixamorig:*` (with the extra `hl_spine02/04` and `hl_neck02/03`), `Jaw`, `tongue00..04`, `LeftEye`/`RightEye`, `hair_*`.
+- **Non-deforming joints:** `Root` (index 0), `ik_*`, `socket_*`, `hand_[lr]_weapon`. These never receive weight.
+- **Twist joints are in the chain, not siblings.** `LeftArm → LeftArmTwist → LeftForeArm` and `LeftForeArm → LeftForeArmTwist → LeftHand`, and the same for `UpLeg`/`Leg`. This decides §4.3.
+- **Tiers** (tris): crowd 1.9k, phone 7.7k, game 14.4k, mobile 47.9k, hero 109.5k. Vertex count is about tris/2 × 1.2 (seam splits): ~1.1k, 4.6k, 8.6k, 29k, 66k.
+- Bind: A-pose, world bind `Mat4` per joint. Joints sit at vertex-group centroids, so they are inside the body, which is what heat diffusion wants.
+- The client loads with three.js 0.170 GLTFLoader with `KHR_mesh_quantization`. It skins with LBS, 4 influences, u8 weights.
+
+Performance assumption: **≤ 2 s per body or garment for the hero tier in wasm on one thread on a mid-range laptop.** Native with `rayon` should be well under that.
+
+## 2. Why each current failure happens, and what fixes it
+
+1. **Tops balloon at the shoulder with arms overhead.** The garment's weights do not match the body under it: auto-weighted on its own, or copied from a nearest vertex that sits on the torso. So the cloth follows `Spine2` while the arm under it follows `LeftArm`. *Fix:* garments never get their own heat solve. Their weights come from the body by transfer, so they inherit the body's shoulder blend (`Spine2`/`LeftShoulder`/`LeftArm`/`LeftArmTwist`). The normal-angle filter rejects armpit vertices that would match across the gap to the torso, and inpainting fills them smoothly. On the body, visibility keeps torso bones from leaking into the arm. The test compares 4 against 8 influences here (§6).
+2. **Low-poly fingers: 1–2 split-weight vertices, knuckles collapse in a fist.** Heat gives a blend about one bone length wide. With 1–2 rings per phalanx, the whole knuckle ring lands near 50/50. Under LBS at 90° that ring contracts by cos 45° ≈ 0.71. *Fix:* finger-chain reprojection with a blend width tied to ring spacing (§4.2), plus visibility so weights do not cross between fingers. Weights cannot fully fix a one-ring knuckle; §4.2 states the geometric limit.
+3. **Candy-wrapper at the forearm twist, tears at bracers.** All the twist sits at one joint, and the bracer gets weights that do not match the forearm under it. *Fix:* a twist ramp across `ForeArm`/`ForeArmTwist` (§4.3). Bracers get transferred weights, then strong per-shell smoothing or optional rigid mode. Seam welding (below) removes the "tear" from split vertices.
+4. **Collars and wraps tore with raw nearest-vertex copy.** Two causes. (a) Neighbouring garment vertices snap to different body regions, for example a collar rolled out over neck and shoulder, so the weight field jumps. (b) **Vertices split at UV or normal seams get different weights and pull apart.** The input is positions, normals and indices, so seams are always split. *Fix:* weld by position before any solve and scatter the result back afterwards, so split copies get identical weights. Inpainting plus smoothing removes the jumps (a).
+5. **Garment pokes through at extreme poses.** The garment and the body under it use different weights. *Fix:* garment vertices within `d_exact` of the body copy the interpolated body weights exactly, unsmoothed, so the offset stays rigid under the same LBS. Inpainting is used only further away. The test measures poke-through on quantised u8 weights, as shipped. Weights cannot remove LBS self-collision on the body itself, for example the armpit at 135° abduction. We report it rather than hide it. Common practice, which we recommend to hlab, is to delete body triangles fully covered by a garment.
+
+## 3. Shared machinery
+
+**3.1 Weld and shells.** Weld vertices within `ε = 1e-5 × bbox diagonal` (spatial hash). Then build connected components with union-find on welded triangles. Each component is a *shell*, sorted by role:
+- *Body*: the shell that contains the most deforming-joint positions, tested with a generalised winding number [JKS13] so it works when the shell is not watertight. Its area must also be ≥ 20% of the total. The caller can override this.
+- *Attached small shells*: eyes, teeth, tongue, lashes, brows.
+- *Garments*: everything else.
+
+Drop degenerate triangles (area < ε²). Mark non-manifold edges (3+ faces) for the tufted cover.
+
+**3.2 Robust Laplacian.** The plain cotangent Laplacian [PP93] has negative off-diagonal weights on obtuse or sliver triangles. Heat weights then go outside [0,1] and oscillate, and garments made by solidify or boolean are full of slivers. We use the construction of Sharp & Crane [SC20]:
+1. *Intrinsic mollification*: add a small δ to all edge lengths so every triangle satisfies the triangle inequality by a margin.
+2. *Tufted cover* for non-manifold edges and vertices.
+3. *Intrinsic Delaunay* edge flips [BS07] on edge lengths only; the mesh is not changed.
+
+The result is a non-negative-weight (M-matrix) cotangent stiffness `K` and a lumped mass `M`. That gives a discrete maximum principle, so heat weights stay in [0,1]. Cost: O(n) flips in practice, a few ms. We write this ourselves (~600 lines) from the paper. No code was read.
+
+**3.3 BVH.** Binned-SAH BVH over triangles, our own (~300 lines; m1-core will want it for booleans too). It answers ray-segment hit queries (visibility) and closest point with barycentrics (transfer). parry3d (Apache-2.0) could do this, but it is a heavy dependency for two queries.
+
+**3.4 Sparse SPD solver.** Wrapped in an internal trait so faer's API churn stays in one file:
+`trait SpdSolver { fn factor(a: &Csc) -> Result<Self>; fn solve_in_place(&self, rhs: &mut [f64], ncols: usize); }`
+- `FaerLlt` (default): supernodal or simplicial Cholesky with faer's built-in fill-reducing ordering, f64.
+- `Pcg` (ours): IC(0) or Jacobi preconditioner. Used when the factor would be larger than `opts.max_factor_bytes`, or by explicit choice. Cholesky is the right default because one matrix serves 70–128 right-hand sides. PCG would repeat its iterations for every bone, and the heat system is poorly conditioned where `H` is small.
+
+**3.5 Post-processing** (shared by both entry points):
+1. Clamp to ≥ 0. This should be a no-op with the robust Laplacian; count it in the report.
+2. Optional smoothing: `s` explicit Laplacian iterations restricted to vertices where the dominant bone changes within the one-ring, or one implicit `(M + λK) W = M W₀` solve that reuses the factor pattern.
+3. Top-K prune (K = 4, or 8 with `max_influences = 8`). Drop weights below `min_weight` (0.01). Renormalise to sum 1 in f64.
+4. Scatter back to split (seam) vertices.
+5. Output order: weights descending, unused slots `(0, 0.0)`. Joint indices are skeleton indices; `Root` (0) is never a real influence.
+6. `quantize_u8_255(w) -> [u8; 4]` uses largest remainder: floor `w·255`, then give the leftover units to the largest fractional parts. The sum is exactly 255 and each slot is off by at most 1/255. Ties break by slot order, so the result is deterministic. The metrics in §6 are computed after this step.
+
+Output is deterministic with and without `rayon`. Parallel work is split into fixed chunks, and reductions run in a fixed order.
+
+## 4. `auto_weights` algorithm
+
+**4.1 Heat diffusion on the body shell(s)** [BP07]
+1. **Skeleton to bones.** Joint position = translation of the world bind matrix. Roles come from a built-in Mixamo/hlab name table and can be overridden by the caller: `Deform`, `Twist`, `Finger`, `Hair`, `NonDeform`. Each deforming joint j owns the segment from j to its *primary child*: the deforming child that continues the chain. That is the name table, or else the child best aligned with parent→j. Children that are `NonDeform` (sockets, IK) are ignored. A leaf deformer (`HeadTop` absent, `tongue04`, `hair_*_3`, `*Hand*3`) gets the segment `j → j + 0.5·(j − parent)`.
+2. **Excluded from the body solve:** `NonDeform`, `Hair`, `LeftEye`/`RightEye`, `tongue*`. They are handled per shell in 4.4. `Jaw` stays in.
+3. **Visibility and attachment.** For each welded body vertex v, sort bone segments by distance. Take the nearest one whose closest point c can be reached from `v − ε·n_v` to `c` without crossing the mesh (BVH ray test). Test at most 6 candidates. Then set `d_v = |v − c|`, `p_v = e_bone`, and `H_vv = c_heat / d_v²` (c_heat = 1.0 by default). Bones whose distance is within 1% of the nearest visible one share `p_v` equally, as in [BP07]. Vertices with no visible bone get `H_vv = 0` and are counted as *unattached*.
+4. **Solve.** `(K + M H) W = M H P`. This is SPD on every shell that has at least one attached vertex. Shells with none are not put into the system, which removes the singular-matrix failure on disconnected input. Factor once. Solve right-hand sides in **batches of 16 bones**, and fold each batch straight into a running per-vertex top-8 heap. Peak memory is then O(n·16), not O(n·128).
+5. **Open boundaries.** The cotangent operator gives natural (Neumann) boundaries, which is right for the neck hole, eye sockets and mouth. Rays that leave through a hole count as visible, which is the right answer for a vertex on the hole's rim.
+6. **Fallback trigger.** If unattached vertices are more than 2% of the body, or no body shell is found, run §4.5 on the whole input instead and say so in the report.
+
+**4.2 Finger chains.** After the heat solve, take each vertex whose top bones (weight > 0.05) all belong to one finger chain plus `Hand`:
+- Project it onto that chain's polyline to get an arc-length parameter s.
+- Rebuild the weights between consecutive phalanges with a smoothstep centred on each knuckle. Half-width: `h = max(β·L_phalanx, 0.6·ring_spacing)`, with β = 0.15 by default. `ring_spacing` is the median edge length along the chain axis near that knuckle.
+- This puts at least one ring fully on each side of the knuckle. The knuckle ring itself gets a clean 50/50 at the pivot, not a smear over two rings.
+- The blend between `Hand` and finger 1 keeps the heat result, because the palm is not a cylinder.
+
+Visibility already stops weight crossing between fingers. As a check, any weight from a bone in another finger chain is zeroed and the rest renormalised. **Geometric limit:** with one ring at a knuckle, LBS cannot keep the volume at a 90° bend; no weights can. The test plan measures the residual. We will tell hlab the minimum loop count per knuckle that the metric needs (expected: 2 loops around the pivot).
+
+**4.3 Twist joints (in-chain).** A pair `A → ATwist → B` (Arm/ArmTwist/ForeArm, ForeArm/ForeArmTwist/Hand, UpLeg, Leg) is treated as one limb segment from A to B:
+- Heat runs with A owning the whole segment A→B and ATwist left out.
+- The weight A received is then split by the axial parameter t ∈ [0,1] along A→B: `w_ATwist = w_A · r(t)` and `w_A ← w_A · (1 − r(t))`. r is a linear ramp from 0 at t = t0 to 1 at t = t1, with defaults t0 = 0.15 and t1 = 0.85.
+- This spreads roll along the limb instead of concentrating it at the elbow or wrist, which is the classic LBS candy-wrapper cure.
+- It assumes hlab drives the twist joints with roll only, or mostly roll. If they also bend, the ramp should follow their twist fraction. That is an open question.
+
+Bracers then take their weights from this ramp by transfer.
+
+**4.4 Other shells inside `auto_weights`.** Once the body is done, every remaining shell is weighted by §4.6 transfer from the body, with the exceptions below:
+- **Eyes** become rigid to `LeftEye`/`RightEye`, whichever is nearest to the shell centroid.
+- **Teeth and tongue:** shells inside the head near `Jaw` take a chain projection onto `Jaw` and `tongue*` for the tongue shell. Upper teeth go rigid to `Head`, lower teeth to `Jaw`, split by the side of the mouth plane.
+- **Hair shells (hero):**
+  - Find them as shells whose closest deforming bones are `hair_*`, or that the caller tagged.
+  - Project each vertex onto the nearest hair chain (nearest segment over all chains). Blend consecutive chain joints with the same smoothstep as fingers, h = 0.25·L.
+  - The root segment blends into `Head` over the first 30% of `hair_k_0`.
+  - With two chains about equally near (ratio < 1.3), split by inverse distance so the card does not tear between chains.
+  - Scalp vertices never get hair weight, because hair is excluded from the body solve.
+
+**4.5 Fallback: geodesic voxel binding** [DL13, DL14]
+1. Voxelise the input bounds at R = 256 on the longest axis by default; `opts.voxel_resolution` sets 384 for fingers. Mark surface voxels with conservative triangle–box overlap.
+2. Fill the interior with a 6-connected **flood fill from outside**, not parity. Openings smaller than one voxel close themselves, so open garments, intersecting shells and missing faces still give a solid. Only filled voxels are stored, in a hash map or brick map, as in [DL14].
+3. Rasterise each bone segment into voxels.
+4. Run one Dijkstra (26-neighbourhood, Euclidean step lengths) per bone through solid voxels, **bounded** at `2·L_bone + 0.2·body_height`. That keeps the per-bone work local.
+5. Each vertex reads the geodesic distance of its own voxel for every bone that reached it. Weights use the distance falloff described in the paper. The parameters (falloff, max influences) are exposed. Then come the visibility-free smoothing and the shared post-processing.
+
+Expected cost at R = 256: about 0.3–0.6 M solid voxels, 128 bounded Dijkstras, ~0.5–1.5 s in wasm. It is a fallback because it gives softer, less anatomical blends than heat on clean bodies. *Patent check needed before release.* Autodesk ships this method and may hold patents on it; this needs verifying.
+
+**4.6 Transfer, used inside `auto_weights` and by `transfer_weights`** [ARMH23]
+1. Weld and build shells on the target (§3.1). Build the source BVH over the source surface (body only, or all source shells, option).
+2. **Match.** For each target vertex, find the closest source point and its barycentric weights. Accept the match if `dist < d_max` (default 0.05 × source bbox diagonal) and `angle(n_dst, n_src) < θ` (default 35°). With `allow_flipped_normals` (default on, for double-sided or inverted garment shells) also accept `angle(−n_dst, n_src) < θ`. The matched weight is the barycentric blend of the source vertex weights. Vertices with `dist < d_exact` (default 0.5 × median garment-to-body offset, capped at 5 mm) are marked *exact*: they are never smoothed.
+3. **Inpaint.** The unmatched vertices U solve `min Σ_j w_jᵀ Q w_j` with matched vertices as Dirichlet constraints. Q is built from the robust Laplacian of the **target** [SC20]: biharmonic `K M⁻¹ K` by default, or Laplacian `K` as an option that is cheaper and more diffuse. The system matrix `Q_UU` is the same for every bone: factor once and batch the right-hand sides as in 4.1.
+4. **Shells with no matched vertex** (a pocket flap, a floating button): use plain closest point for the whole shell, no thresholds, then smooth. Report it.
+5. **Smooth** non-exact vertices that lie within 2 rings of the matched/unmatched boundary (explicit, 10 iterations), as [ARMH23] recommends.
+6. **Rigid shells** (option, by selector): every vertex gets the area-weighted mean of that shell's transferred weights, then top-K.
+7. Shared post-processing (§3.5).
+
+The problem has no global topology requirement, so open, non-manifold and disconnected garment shells are all fine. The robust Laplacian gives an SPD `Q_UU` on every shell that has at least one constraint.
+
+**4.7 8 influences.** Off by default. three.js 0.170 reads only `JOINTS_0`/`WEIGHTS_0`, so 8 would only help non-web outputs. We turn it on for a region only if the T3 shoulder and T2 finger metrics improve by ≥ 10% over top-4 after u8 quantisation. Otherwise top-4 is enough. T3 also measures how much weight the 5th to 8th influences hold; we expect it to be small but have not measured it.
+
+## 5. Cost estimate
+
+I measured faer 0.24.4 sparse Cholesky on mesh-like Laplacians (6-neighbour triangulated grid, n = vertices). Native, Apple M5, single thread, 80 right-hand sides:
+
+| Tier | tris | n (welded verts) | factor | solve 80 rhs |
+|---|---|---|---|---|
+| crowd | 1.9k | ~1k | 0.4 ms | 0.6 ms |
+| phone | 7.7k | ~3.8k | 1.9 ms | 3.2 ms |
+| game | 14.4k | ~7.2k | 4.1 ms | 7.2 ms |
+| mobile | 47.9k | ~24k | 20 ms | 30 ms |
+| hero | 109.5k | ~55k | 37 ms | 75 ms |
+
+Projected hero-tier `auto_weights`, native, one thread:
+
+| Step | Estimate | Basis |
+|---|---|---|
+| Weld and shells | 10 ms | |
+| Robust Laplacian | 20 ms | |
+| BVH build | 15 ms | |
+| Visibility | 40 ms | 55k × ≤6 rays |
+| Factor | 110 ms | 37 ms × 3 for real-mesh fill, which is worse than a grid |
+| Solve | 280 ms | ~100 deforming bones in the solve |
+| Finger, twist and hair passes plus post-processing | 30 ms | |
+| **Total** | **~0.5 s** | |
+
+wasm on one thread with simd128 is about 2–2.5× slower: **~1–1.2 s for hero**, < 0.3 s for mobile and below. `transfer_weights` for a garment is smaller: BVH queries plus one solve on the unmatched set, < 0.3 s even at hero. Peak memory for hero: factor ~40–80 MB f64 plus 16-column batches. If this is too much for a phone browser, the PCG path cuts it to ~10 MB.
+
+Against Blender: the 5–20× target is measured, not assumed (§6.4). Our hero estimate is ~0.5 s native, so we need Blender's bone heat to take ≥ 2.5–10 s on the same hero mesh. We will publish whatever the harness measures.
+
+## 6. Test plan
+
+**6.1 Synthetic cases** (in-repo, generated, no assets)
+- **T1 Bend:** capped cylinder, r = 1, L = 10, 32 segments, ring counts {4, 8, 16, 64}, 2 bones meeting at the middle. Bend to 30/60/90/120/150°.
+- **T2 Fingers:**
+  - Single finger: a 3-phalanx chain with 1, 2 and 3 rings per knuckle, curled to a fist (90° per joint).
+  - Two parallel fingers 2 mm apart, joined at a palm block: tests leakage between fingers.
+- **T3 T-shape shoulder:**
+  - Body: torso plus an arm on `Spine2 → LeftShoulder → LeftArm → LeftArmTwist → LeftForeArm`, bound in A-pose. Pose 90° and 135° (overhead).
+  - Garment shell: 1 cm offset sleeve-top, open at neck, sleeve and hem, with split seam vertices, one injected non-manifold edge and flipped normals on half the shell. Transferred from the body.
+- **T4 Twist:** forearm cylinder with an in-chain twist joint, rolled 90° and 180°. Run as LBS without the ramp, LBS with the ramp, and DQS. DQS is implemented only in the test harness.
+- **T5 Robustness:**
+  - Input: disconnected shells (body + floating eyeballs + garment), holes, zero-area and sliver triangles, duplicate vertices, a 3-face edge, a shell with no bones.
+  - Asserts: no NaN, every row sums to 1 ± 1e-6, no zero rows, split seam vertices get identical weights, output identical across 2 runs and with/without `rayon`, no panic.
+- **T6 Quantisation property tests:** sum == 255, |error| ≤ 1/255, idempotent.
+
+**6.2 Metrics** (all computed on u8-quantised weights, LBS unless noted)
+- **Volume loss:** `V_posed / V_rest − 1` on closed shells (capped primitives; the body shell when closed).
+- **Cross-section ratio:** minimum section area divided by rest area, at knuckles (T2) and along the forearm (T4, candy-wrapper).
+- **Smoothness:** Dirichlet energy `Σ_j w_jᵀ K w_j / area`, using the robust K.
+- **Max weight gradient:** max over triangles of `|∇w_j| · L_bone(j)` (dimensionless), plus the 99th percentile.
+- **Dominant-bone flip vertices:** vertices where walking around the one-ring, the argmax bone changes more than 2 times. A clean boundary crosses twice. Also islands of the same dominant bone with < 3 vertices.
+- **Leakage:** total weight that bones from another finger chain, or from the torso, put on arm-only or finger-only vertices.
+- **Poke-through:** skin body + garment with the same pose and count garment vertices inside the body. Use the generalised winding number [JKS13] against the posed body, so the body need not be watertight. Report the count, the % of garment vertices, and the maximum depth. The bind-pose count is subtracted.
+- **Balloon:** 95th percentile of garment-to-body distance, posed divided by bind.
+- **Timing:** wall time per call, native 1 thread, native `rayon`, wasm (node, single thread).
+
+**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
+
+For each character × tier, compare these columns:
+- **A, current:** hlab's weights as given.
+- **B, ours full:** `auto_weights(body)`, then `transfer_weights(body → each garment)`.
+- **C, ours transfer only:** hlab's body weights kept, garments re-transferred. This isolates the garment fix (failures 1, 4, 5).
+- **D, Blender:** bone heat on each part separately (§6.4).
+
+Poses: from each clip, the extreme frame (overhead peak, fist closed, twist max) plus 5 evenly spaced frames. Every metric in §6.2 is reported per column, per pose. The headline is a table showing failures 1–5 each with one primary metric:
+1. balloon
+2. knuckle section ratio
+3. forearm section ratio and bracer poke-through
+4. dominant-bone flips and max gradient on collar/wrap shells
+5. poke-through count
+
+**6.4 Blender comparison.** Blender runs as an external program, as in the README clean-room rule. Script `bench-blender/auto_weights.py`, run with `blender -b --factory-startup --python auto_weights.py -- in.glb out.glb`:
+1. Import the glTF.
+2. Clear the existing weights.
+3. Select the mesh, make the armature active, and time only `bpy.ops.object.parent_set(type='ARMATURE_AUTO')` with `time.perf_counter()`.
+4. Limit to 4 influences and normalise (`vertex_group_limit_total(limit=4)`, `vertex_group_normalize_all`).
+5. Export GLB.
+
+Record Blender version, CPU and thread count, and the "failed to find solution" warnings as a failure count per part. Run it on the body alone, each garment alone, and the merged mesh (the known failure case). Confounder to note: Blender's glTF importer guesses bone tails, and bone heat uses those segments, so Blender sees a slightly different skeleton geometry. We report it as-is, because that is what an hlab user gets. Use the same metrics and poses as §6.3, plus timing on all 5 tiers.
+
+**6.5 Bend-test renders: blind council of 3 judges**
+- **Images.** For each case (T1–T4 and each §6.3 character/pose) render the same fixed cameras for every column: front, side, 3/4, and a close-up on the joint under test. Same lighting, a neutral matte material, plus a wireframe-overlay variant. Columns are relabelled with random letters per case, and the order is shuffled.
+- **Judges.** Three independent judges: vision-capable subagents, or people. Each sees only the images and a rubric, never metrics, method names or another judge's scores. They score 1–5 on volume preservation, artifacts (tears, candy-wrapper, collapse, poke-through, balloon) and overall plausibility, and give a forced-choice ranking.
+- **Aggregation.** Median score per criterion and majority ranking. A case where the judges' rankings disagree by ≥ 2 places is flagged for a human look. The letter-to-method key is revealed only after all scores are in. Metrics and the council verdict are reported side by side; neither overrides the other.
+- **No-nudity rule (owner's hard rule):** no render, council image, preview, thumbnail or debug export of a body is ever nude. Every body render includes hlab's base-layer mesh: shorts, plus a top for female bodies. The base layer is weighted the same way as the column under test: hlab's own weights in A, our transfer in B/C, Blender heat in D. The render and export scripts enforce this:
+  - The render script refuses to start (non-zero exit) unless a base-layer mesh is loaded with each body mesh.
+  - Debug GLB exports of a body always bundle the base layer.
+  - Synthetic primitives (cylinders, T-shapes) are exempt, because they are not bodies.
+
+## 7. API
+
+```rust
+pub type Influences4 = ([u16; 4], [f32; 4]);
+
+pub struct TriMeshRef<'a> {            // borrowed view; no half-edge build needed
+    pub positions: &'a [[f32; 3]],
+    pub normals: &'a [[f32; 3]],
+    pub indices: &'a [u32],            // triangle list
+}
+pub struct Joint { pub name: String, pub parent: Option<u16>, pub bind_world: [[f32; 4]; 4] }
+pub struct Skeleton { pub joints: Vec<Joint> }   // index 0 = Root
+pub struct SkinnedMeshRef<'a> { pub mesh: TriMeshRef<'a>, pub weights: &'a [Influences4] }
+
+// Customer signatures: never panic, always return n rows; diagnostics are dropped.
+pub fn auto_weights(mesh: &TriMeshRef, skel: &Skeleton) -> Vec<Influences4>;
+pub fn transfer_weights(src: &SkinnedMeshRef, dst: &TriMeshRef, opts: &TransferOptions) -> Vec<Influences4>;
+
+// Full versions with report and errors (bad indices, NaN input, skeleton/mesh mismatch).
+pub fn auto_weights_with(mesh: &TriMeshRef, skel: &Skeleton, opts: &AutoWeightsOptions)
+    -> Result<WeightsOutput, WeightsError>;
+pub fn transfer_weights_with(src: &SkinnedMeshRef, dst: &TriMeshRef, opts: &TransferOptions)
+    -> Result<WeightsOutput, WeightsError>;
+pub fn quantize_u8_255(w: &[f32; 4]) -> [u8; 4];
+
+pub struct WeightsOutput { pub weights: Vec<Influences4>, pub weights8: Option<Vec<([u16; 8], [f32; 8])>>, pub report: WeightsReport }
+pub struct WeightsReport {
+    pub shells: Vec<ShellReport>,      // role, vertex count, method used (Heat/Voxel/Transfer/Rigid/ClosestPoint)
+    pub unattached_vertices: usize, pub fallback_used: bool,
+    pub negative_clamped: usize, pub timings_ms: Vec<(&'static str, f32)>, pub warnings: Vec<String>,
+}
+
+pub enum Method { Auto, Heat, GeodesicVoxel }
+pub enum JointRole { Deform, Twist, Finger, Hair, Eye, Tongue, NonDeform }
+pub enum ShellSelector { Index(u32), TriangleRange(std::ops::Range<u32>), ContainsVertex(u32) }
+
+pub struct AutoWeightsOptions {
+    pub method: Method,                         // Auto = heat, voxel fallback
+    pub max_influences: u8,                     // 4 | 8
+    pub min_weight: f32,                        // 0.01
+    pub heat_c: f32,                            // 1.0
+    pub unattached_fallback_ratio: f32,         // 0.02
+    pub weld_epsilon_rel: f32,                  // 1e-5
+    pub joint_roles: Option<Vec<JointRole>>,    // None = Mixamo/hlab name table
+    pub body_shells: Option<Vec<ShellSelector>>,// None = auto-detect
+    pub rigid_shells: Vec<ShellSelector>,
+    pub finger_blend: f32,                      // β = 0.15
+    pub twist_ramp: (f32, f32),                 // (0.15, 0.85)
+    pub hair_blend: f32,                        // 0.25
+    pub voxel_resolution: u32,                  // 256
+    pub smoothing: Smoothing,                   // { iterations: 0, lambda: 0.5 }
+    pub transfer: TransferOptions,              // used for non-body shells
+    pub max_factor_bytes: usize,                // above this, PCG
+}
+pub struct TransferOptions {
+    pub max_distance_rel: f32,                  // 0.05 of src bbox diagonal
+    pub max_normal_angle_deg: f32,              // 35
+    pub allow_flipped_normals: bool,            // true
+    pub exact_distance: Option<f32>,            // None = auto (≤ 5 mm)
+    pub energy: InpaintEnergy,                  // Biharmonic | Laplacian
+    pub boundary_smoothing_iters: u32,          // 10
+    pub rigid_shells: Vec<ShellSelector>,
+    pub exclude_joints: Vec<u16>,               // e.g. hair when transferring to a shirt
+    pub max_influences: u8, pub min_weight: f32,
+}
+```
+
+All options implement `Default`. The crate stays `#![forbid(unsafe_code)]`; faer's internal `unsafe` is outside our crate. Nothing touches the filesystem. Cargo features: `rayon` (forwarded to faer's `rayon`), on by default for native and off for wasm. The wasm bindings expose flat typed arrays: `Float32Array` positions/normals, `Uint32Array` indices, joint names plus bind matrices. They return `Uint16Array`/`Float32Array`, plus a `Uint8Array` u8 variant.
+
+## 8. Dependencies and licences
+
+| Crate | Licence | Use | wasm32 |
+|---|---|---|---|
+| **faer 0.24** (`default-features=false`, `std,linalg,sparse`) | MIT | sparse Cholesky with ordering | Verified: builds for `wasm32-unknown-unknown`. Its whole dependency tree is MIT, MIT/Apache-2.0, or Zlib/BSD-2 alternatives. wasm binary size still to be measured. |
+| rayon (optional) | MIT OR Apache-2.0 | parallel batches and rays | off in wasm |
+| glam (or whatever m1-core picks) | MIT OR Apache-2.0 | vector math | yes |
+| *Not used:* nalgebra-sparse | Apache-2.0 | has a CSC Cholesky but no fill-reducing ordering, so far more fill | n/a |
+| *Excluded:* sprs-ldl | **LGPL-2.1** | the Cholesky for sprs (sprs itself is MIT/Apache) | licence |
+| *Excluded:* sprs_suitesparse_ldl, russell_sparse | permissive wrappers | bind C libraries (SuiteSparse, MUMPS) | C deps |
+| *Not needed:* amd | BSD-3-Clause | AMD ordering; faer has its own | — |
+| *Not needed:* clarabel | Apache-2.0 | QP solver, only if BBW were chosen | — |
+
+faer is MIT only, not dual. That is compatible with our MIT OR Apache-2.0: downstream users receive faer under MIT. Add it to `NOTICE` when the dependency lands. faer's API changes between minor versions, so it stays behind `SpdSolver` (§3.4) and is pinned in `Cargo.lock`.
+
+**Reference implementations: checked by licence metadata only, no source read.**
+
+| Implementation | Licence | Status |
+|---|---|---|
+| rin-23/RobustSkinWeightsTransferCode | MIT | readable, not needed |
+| nmwsharp/geometry-central and robust-laplacians-py | MIT | readable, not needed |
+| gptoolbox | Apache-2.0 | readable, not needed |
+| libigl | MPL-2.0 core, GitHub reports GPL-3.0 | **do not read** |
+| Pinocchio (Baran's implementation of [BP07]) | LGPL as distributed | **do not read** |
+| Blender | GPL | **do not read** |
+
+The design rests on the papers alone.
+
+## 9. Milestones (subagent-sized)
+
+1. **W1 Foundations:**
+   - Scope: `TriMeshRef`, weld and shell detection, robust Laplacian (mollification, tufted cover, intrinsic Delaunay flips, mass), BVH (ray and closest point), `SpdSolver` (faer and PCG), post-processing and `quantize_u8_255`.
+   - Tests: Laplacian properties (non-negative weights, constants in the null space, SPD with a mass shift), T6.
+   - Done when: native and wasm builds pass.
+2. **W2 Heat `auto_weights`:**
+   - Scope: skeleton roles (hlab name table), bone segments, visibility, batched heat solve, finger/twist/eye/teeth/hair passes, `WeightsReport`.
+   - Tests: T1, T2, T4, T5 (body parts).
+   - Done when: hero-sized synthetic runs < 0.6 s native.
+3. **W3 `transfer_weights`:**
+   - Scope: match filters, exact band, biharmonic inpainting, no-match shells, boundary smoothing, rigid shells. Wired into `auto_weights` for non-body shells.
+   - Tests: T3 garment, T5.
+4. **W4 Voxel fallback:**
+   - Scope: sparse voxeliser, flood fill, bounded Dijkstra, falloff, auto-trigger.
+   - Tests: T5 cases that defeat heat, timing at R = 256 and 384. Includes the patent check note.
+5. **W5 Evaluation:**
+   - Scope: metrics module and CLI bench, the Blender script, the §6.3 baseline run, the renderer with the base-layer guard, the council protocol, the wasm timing harness (node).
+   - Output: a results table in `bench-results/local/` and a summary for hlab.
+   - Depends on W2 and W3. W4 can run in parallel with W3.
+
+## 10. Open questions for hlab
+
+1. Are the twist joints driven by **roll only** (procedural twist split), or do clips rotate them freely? This decides the linear ramp in §4.3.
+2. Joint counts: hero-woman has 128 joints (26 hair). Is 128 the real upper bound? Are hair chains always named `hair_<chain>_<index>`?
+3. Do you want `auto_weights` on the **merged** GLB mesh, or will you call it per part (body, then garments) before merging? Per part is more reliable and gives better reports. Merged works through shell detection.
+4. Can you tag the base-layer, eye, teeth and accessory shells (for example by primitive or material), rather than us guessing?
+5. Should bracers, buckles and armour plates be **rigid** (one bone set per shell) or deform smoothly with the limb?
+6. Phone-tier hands: can the generator guarantee ≥ 2 edge loops around each knuckle pivot if the metric shows weights alone cannot fix the fist?
+7. Would you take a custom three.js DQS shader (better twist, but it bulges, needs scale-free joints, and must be used on body and garments together)? Or stay with LBS plus twist ramps?
+8. Is deleting body triangles hidden under garments acceptable in your pipeline? It is the usual cure for poke-through that weights cannot fix.
+9. Is the target machine for "< 2 s" a phone browser or a desktop browser, and is a ~40–80 MB peak acceptable at hero tier?
+
+## References
+
+- [BP07] I. Baran, J. Popović. *Automatic Rigging and Animation of 3D Characters.* ACM Trans. Graph. 26(3), Article 72 (SIGGRAPH 2007).
+- [DL13] O. Dionne, M. de Lasa. *Geodesic Voxel Binding for Production Character Meshes.* Proc. ACM SIGGRAPH/Eurographics Symposium on Computer Animation (SCA), 2013, pp. 173–180.
+- [DL14] O. Dionne, M. de Lasa. *Geodesic Binding for Degenerate Character Geometry Using Sparse Voxelization.* IEEE Trans. Visualization and Computer Graphics 20(10), 2014.
+- [JBPS11] A. Jacobson, I. Baran, J. Popović, O. Sorkine. *Bounded Biharmonic Weights for Real-Time Deformation.* ACM Trans. Graph. 30(4), Article 78 (SIGGRAPH 2011).
+- [ARMH23] R. Abdrashitov, K. Raichstat, J. Monsen, D. Hill. *Robust Skin Weights Transfer via Weight Inpainting.* SIGGRAPH Asia 2023 Technical Communications.
+- [KCZO08] L. Kavan, S. Collins, J. Žára, C. O'Sullivan. *Geometric Skinning with Approximate Dual Quaternion Blending.* ACM Trans. Graph. 27(4), Article 105, 2008.
+- [SC20] N. Sharp, K. Crane. *A Laplacian for Nonmanifold Triangle Meshes.* Computer Graphics Forum 39(5) (SGP 2020).
+- [BS07] A. Bobenko, B. Springborn. *A Discrete Laplace–Beltrami Operator for Simplicial Surfaces.* Discrete & Computational Geometry 38(4), 2007.
+- [PP93] U. Pinkall, K. Polthier. *Computing Discrete Minimal Surfaces and Their Conjugates.* Experimental Mathematics 2(1), 1993.
+- [JKS13] A. Jacobson, L. Kavan, O. Sorkine-Hornung. *Robust Inside-Outside Segmentation using Generalized Winding Numbers.* ACM Trans. Graph. 32(4), Article 33 (SIGGRAPH 2013).
