@@ -174,6 +174,145 @@ impl Mesh {
         assign_uvs(&mut m, &uvs);
         m
     }
+    /// Cone along Y, centred on its bounding box: base circle of `radius` at
+    /// `y = -height/2`, apex at `y = +height/2`, `segments` (>= 3) side
+    /// triangles; `capped` closes the base with an n-gon.
+    pub fn cone(radius: f32, height: f32, segments: u32, capped: bool) -> Mesh {
+        let seg = segments.max(3);
+        let h = height * 0.5;
+        let mut p: Vec<Point3> = Vec::with_capacity(seg as usize + 1);
+        for s in 0..seg {
+            let t = 2.0 * PI * s as f32 / seg as f32;
+            p.push([radius * t.sin(), -h, radius * t.cos()]);
+        }
+        let apex = seg;
+        p.push([0.0, h, 0.0]);
+        let b = |s: u32| s % seg;
+        let u = |s: u32| s as f32 / seg as f32;
+        let mut faces: Vec<Vec<u32>> = Vec::new();
+        let mut uvs: Vec<[f32; 2]> = Vec::new();
+        for s in 0..seg {
+            faces.push(vec![b(s), b(s + 1), apex]);
+            uvs.extend([
+                [u(s), 1.0],
+                [u(s + 1), 1.0],
+                [(s as f32 + 0.5) / seg as f32, 0.0],
+            ]);
+        }
+        if capped {
+            let cap_uv = |s: u32| {
+                let a = 2.0 * PI * s as f32 / seg as f32;
+                [0.5 + 0.5 * a.sin(), 0.5 + 0.5 * a.cos()]
+            };
+            faces.push((0..seg).rev().map(b).collect());
+            uvs.extend((0..seg).rev().map(cap_uv));
+        }
+        let mut m = Mesh::from_polygons(&p, &faces).expect("valid cone");
+        assign_uvs(&mut m, &uvs);
+        m
+    }
+
+    /// Torus around the Y axis: ring `radius` (centre of the tube) and tube
+    /// `minor_radius` (< `radius`), `segments` (>= 3) around Y and `rings`
+    /// (>= 3) around the tube. All quads.
+    pub fn torus(radius: f32, minor_radius: f32, segments: u32, rings: u32) -> Mesh {
+        let (seg, rings) = (segments.max(3), rings.max(3));
+        let mut p: Vec<Point3> = Vec::with_capacity((seg * rings) as usize);
+        for i in 0..seg {
+            let a = 2.0 * PI * i as f32 / seg as f32;
+            for j in 0..rings {
+                let b = 2.0 * PI * j as f32 / rings as f32;
+                let r = radius + minor_radius * b.cos();
+                p.push([r * a.sin(), minor_radius * b.sin(), r * a.cos()]);
+            }
+        }
+        let id = |i: u32, j: u32| (i % seg) * rings + (j % rings);
+        let mut faces: Vec<[u32; 4]> = Vec::with_capacity((seg * rings) as usize);
+        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity((seg * rings * 4) as usize);
+        let uv = |i: u32, j: u32| [i as f32 / seg as f32, 1.0 - j as f32 / rings as f32];
+        for i in 0..seg {
+            for j in 0..rings {
+                faces.push([id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)]);
+                uvs.extend([uv(i, j), uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1)]);
+            }
+        }
+        let mut m = Mesh::from_polygons(&p, &faces).expect("valid torus");
+        assign_uvs(&mut m, &uvs);
+        m
+    }
+
+    /// Capsule along Y: a cylinder of `radius` with hemispherical ends,
+    /// `height` from tip to tip (>= 2 x `radius`; equal gives a sphere),
+    /// `segments` (>= 3) around and `rings` (>= 1) per hemisphere. Poles are
+    /// triangle fans, the rest quads.
+    pub fn capsule(radius: f32, height: f32, segments: u32, rings: u32) -> Mesh {
+        let (seg, rings) = (segments.max(3), rings.max(1));
+        let hc = (height * 0.5 - radius).max(0.0);
+        // Latitude rings from top to bottom: (y, ring radius).
+        let mut lat: Vec<(f32, f32)> = Vec::new();
+        for k in 1..=rings {
+            let phi = 0.5 * PI * k as f32 / rings as f32;
+            lat.push((hc + radius * phi.cos(), radius * phi.sin()));
+        }
+        if hc > 0.0 {
+            lat.push((-hc, radius));
+        }
+        for k in (1..rings).rev() {
+            let phi = 0.5 * PI * k as f32 / rings as f32;
+            lat.push((-hc - radius * phi.cos(), radius * phi.sin()));
+        }
+        let nl = lat.len() as u32;
+        let mut p: Vec<Point3> = vec![[0.0, hc + radius, 0.0]];
+        for &(y, rr) in &lat {
+            for s in 0..seg {
+                let t = 2.0 * PI * s as f32 / seg as f32;
+                p.push([rr * t.sin(), y, rr * t.cos()]);
+            }
+        }
+        let bottom = p.len() as u32;
+        p.push([0.0, -hc - radius, 0.0]);
+        let ring = |r: u32, s: u32| 1 + r * seg + (s % seg);
+        let u = |s: u32| s as f32 / seg as f32;
+        let v = |r: u32| r as f32 / (nl + 1) as f32;
+        let mut faces: Vec<Vec<u32>> = Vec::new();
+        let mut uvs: Vec<[f32; 2]> = Vec::new();
+        for s in 0..seg {
+            faces.push(vec![0, ring(0, s), ring(0, s + 1)]);
+            uvs.extend([
+                [(s as f32 + 0.5) / seg as f32, 0.0],
+                [u(s), v(1)],
+                [u(s + 1), v(1)],
+            ]);
+        }
+        for r in 0..nl - 1 {
+            for s in 0..seg {
+                faces.push(vec![
+                    ring(r, s),
+                    ring(r + 1, s),
+                    ring(r + 1, s + 1),
+                    ring(r, s + 1),
+                ]);
+                uvs.extend([
+                    [u(s), v(r + 1)],
+                    [u(s), v(r + 2)],
+                    [u(s + 1), v(r + 2)],
+                    [u(s + 1), v(r + 1)],
+                ]);
+            }
+        }
+        let l = nl - 1;
+        for s in 0..seg {
+            faces.push(vec![ring(l, s), bottom, ring(l, s + 1)]);
+            uvs.extend([
+                [u(s), v(nl)],
+                [(s as f32 + 0.5) / seg as f32, 1.0],
+                [u(s + 1), v(nl)],
+            ]);
+        }
+        let mut m = Mesh::from_polygons(&p, &faces).expect("valid capsule");
+        assign_uvs(&mut m, &uvs);
+        m
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +338,11 @@ mod tests {
             (Mesh::cylinder(1.0, 2.0, 12, true), 2, 0),
             (Mesh::cylinder(1.0, 2.0, 12, false), 0, 2),
             (Mesh::grid(4, 3, 2.0, 1.0), 1, 1),
+            (Mesh::cone(1.0, 2.0, 8, true), 2, 0),
+            (Mesh::cone(1.0, 2.0, 8, false), 1, 1),
+            (Mesh::torus(1.0, 0.25, 12, 8), 0, 0),
+            (Mesh::capsule(0.5, 2.0, 12, 4), 2, 0),
+            (Mesh::capsule(0.5, 1.0, 12, 4), 2, 0),
         ] {
             m.validate().unwrap();
             assert_eq!(m.euler_characteristic(), chi);
@@ -208,6 +352,22 @@ mod tests {
         outward(&Mesh::cube(1.0));
         outward(&Mesh::uv_sphere(1.0, 16, 8));
         outward(&Mesh::cylinder(1.0, 2.0, 12, true));
+        outward(&Mesh::cone(1.0, 2.0, 12, true));
+        outward(&Mesh::capsule(0.5, 2.0, 12, 3));
+        // Torus: outward = away from the tube centre line.
+        let t = Mesh::torus(1.0, 0.25, 16, 8);
+        for f in t.faces() {
+            let c = t.face_centroid(f);
+            let r = (c[0] * c[0] + c[2] * c[2]).sqrt();
+            let tube = [c[0] / r, 0.0, c[2] / r];
+            assert!(dot(t.face_normal(f), sub(c, tube)) > 0.0);
+        }
+        assert_eq!(Mesh::cone(1.0, 1.0, 8, true).num_faces(), 9);
+        assert_eq!(Mesh::torus(1.0, 0.2, 8, 6).num_faces(), 48);
+        assert_eq!(Mesh::capsule(0.5, 2.0, 8, 3).num_faces(), 8 * 7);
+        assert_eq!(Mesh::capsule(0.5, 1.0, 8, 3).num_faces(), 8 * 6);
+        let b = Mesh::capsule(0.5, 2.0, 8, 3).bounding_box().unwrap();
+        assert!((b.max[1] - 1.0).abs() < 1e-6 && (b.min[1] + 1.0).abs() < 1e-6);
         let g = Mesh::grid(4, 3, 2.0, 1.0);
         assert_eq!((g.num_vertices(), g.num_faces()), (20, 12));
         assert!(g.faces().all(|f| g.face_normal(f)[2] > 0.99));

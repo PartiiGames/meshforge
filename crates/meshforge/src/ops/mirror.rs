@@ -342,7 +342,11 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
             }
         }
     };
-    flip(mesh.attr_mut(AttrDomain::Vertex, NORMAL), nv..nv + vsrc.len(), &[]);
+    flip(
+        mesh.attr_mut(AttrDomain::Vertex, NORMAL),
+        nv..nv + vsrc.len(),
+        &[],
+    );
     let seam_slots: Vec<usize> = seam_corner.iter().map(|&(s, _)| s as usize).collect();
     flip(
         mesh.attr_mut(AttrDomain::Corner, NORMAL),
@@ -498,7 +502,14 @@ mod tests {
             .for_each(|x| *x = [1.0, 0.0, 0.0]);
         let mut w = SkinWeights::new(n);
         for v in 0..n {
-            w.set(v, &[Influence { bone: 1, weight: 1.0 }]).unwrap();
+            w.set(
+                v,
+                &[Influence {
+                    bone: 1,
+                    weight: 1.0,
+                }],
+            )
+            .unwrap();
         }
         m.set_skin_weights(w).unwrap();
         let opts = MirrorOptions {
@@ -507,7 +518,11 @@ mod tests {
         };
         let r = mirror(&mut m, &opts);
         m.validate().unwrap();
-        let nl = m.attr(AttrDomain::Vertex, NORMAL).unwrap().as_vec3().unwrap();
+        let nl = m
+            .attr(AttrDomain::Vertex, NORMAL)
+            .unwrap()
+            .as_vec3()
+            .unwrap();
         let w = m.skin_weights().unwrap();
         for v in 0..n {
             let mv = r.vertex_map[v].unwrap();

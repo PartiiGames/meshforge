@@ -1,0 +1,527 @@
+//! Boolean tests: fixed cases, degenerate configurations and proptests.
+//!
+//! Every result must validate, be closed (no boundary), have an even Euler
+//! characteristic of at most twice its shell count, satisfy the volume
+//! identities, and (on a sample) contain no crossing triangles.
+
+use super::*;
+use crate::attr::{AttrDomain, AttrKind, MATERIAL, UV0};
+use crate::math::Point3;
+use crate::weights::bvh::Bvh;
+use proptest::prelude::*;
+
+fn opts() -> BooleanOptions {
+    BooleanOptions::default()
+}
+
+/// Signed volume by the divergence theorem (f64).
+pub(crate) fn volume(m: &Mesh) -> f64 {
+    let p = m.positions();
+    m.to_triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| p[v as usize].map(|x| x as f64));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+fn transformed(mut m: Mesh, rot: [f32; 3], scale: f32, t: [f32; 3]) -> Mesh {
+    let (sx, cx) = rot[0].sin_cos();
+    let (sy, cy) = rot[1].sin_cos();
+    let (sz, cz) = rot[2].sin_cos();
+    for p in m.positions_mut() {
+        let [x, y, z] = p.map(|v| v * scale);
+        let (y, z) = (cx * y - sx * z, sx * y + cx * z);
+        let (x, z) = (cy * x + sy * z, -sy * x + cy * z);
+        let (x, y) = (cz * x - sz * y, sz * x + cz * y);
+        *p = [x + t[0], y + t[1], z + t[2]];
+    }
+    m
+}
+
+fn moved(m: Mesh, t: [f32; 3]) -> Mesh {
+    transformed(m, [0.0; 3], 1.0, t)
+}
+
+/// Asserts the structural guarantees; returns the volume.
+pub(crate) fn check(m: &Mesh, what: &str) -> f64 {
+    if let Err(e) = m.validate() {
+        panic!("{what}: invalid mesh: {:?}", &e[..e.len().min(5)]);
+    }
+    let bl = m.boundary_loops();
+    assert!(bl.is_empty(), "{what}: {} boundary loops", bl.len());
+    let chi = m.euler_characteristic();
+    let shells = m.shells().len() as i64;
+    assert!(
+        chi % 2 == 0 && chi <= 2 * shells,
+        "{what}: chi {chi}, shells {shells}"
+    );
+    volume(m)
+}
+
+/// Float tri/tri crossing test for triangles sharing no vertex: true if an
+/// edge of one passes through the interior of the other by a clear margin.
+fn tris_cross(a: [[f64; 3]; 3], b: [[f64; 3]; 3], eps: f64) -> bool {
+    let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let cross = |u: [f64; 3], v: [f64; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let edge_hits = |t: [[f64; 3]; 3], s: [[f64; 3]; 3]| {
+        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let nl = dot(n, n).sqrt();
+        if nl < 1e-12 {
+            return false;
+        }
+        for i in 0..3 {
+            let (p, q) = (s[i], s[(i + 1) % 3]);
+            let dp = dot(n, sub(p, t[0])) / nl;
+            let dq = dot(n, sub(q, t[0])) / nl;
+            if !((dp > eps && dq < -eps) || (dp < -eps && dq > eps)) {
+                continue;
+            }
+            let x = dp / (dp - dq);
+            let r = [
+                p[0] + x * (q[0] - p[0]),
+                p[1] + x * (q[1] - p[1]),
+                p[2] + x * (q[2] - p[2]),
+            ];
+            let inside = (0..3).all(|k| {
+                let e = sub(t[(k + 1) % 3], t[k]);
+                let c = cross(e, sub(r, t[k]));
+                let el = dot(e, e).sqrt();
+                dot(c, n) / (nl * el.max(1e-30)) > eps
+            });
+            if inside {
+                return true;
+            }
+        }
+        false
+    };
+    edge_hits(a, b) || edge_hits(b, a)
+}
+
+/// Checks up to `sample` triangles of `m` against all others for crossings.
+fn assert_no_self_intersections(m: &Mesh, sample: usize, what: &str) {
+    let tris = m.to_triangles();
+    let pos = m.positions();
+    let bvh = Bvh::new(pos, &tris);
+    let step = (tris.len() / sample.max(1)).max(1);
+    let size = m
+        .bounding_box()
+        .map_or(1.0, |b| crate::math::length(b.size()) as f64);
+    let eps = size * 1e-5;
+    for i in (0..tris.len()).step_by(step) {
+        let t = tris[i];
+        let p = t.map(|v| pos[v as usize]);
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for q in &p {
+            for k in 0..3 {
+                mn[k] = mn[k].min(q[k]);
+                mx[k] = mx[k].max(q[k]);
+            }
+        }
+        bvh.for_each_box_overlap(mn, mx, |j| {
+            let u = tris[j as usize];
+            if j as usize == i || u.iter().any(|v| t.contains(v)) {
+                return;
+            }
+            let a = p.map(|q| q.map(|x| x as f64));
+            let b = u.map(|v| pos[v as usize].map(|x| x as f64));
+            assert!(
+                !tris_cross(a, b, eps),
+                "{what}: triangles {i} and {j} cross"
+            );
+        });
+    }
+}
+
+fn run(a: &Mesh, b: &Mesh, op: BooleanOp) -> Mesh {
+    boolean(a, b, op, &opts()).unwrap_or_else(|e| panic!("{}: {e}", op.as_str()))
+}
+
+/// Runs all three ops, checks structure and the volume identities.
+fn all_three(a: &Mesh, b: &Mesh, tol: f64, what: &str) -> [f64; 3] {
+    let u = run(a, b, BooleanOp::Union);
+    let d = run(a, b, BooleanOp::Difference);
+    let i = run(a, b, BooleanOp::Intersection);
+    let vu = check(&u, &format!("{what} union"));
+    let vd = check(&d, &format!("{what} difference"));
+    let vi = check(&i, &format!("{what} intersection"));
+    let (va, vb) = (volume(a), volume(b));
+    let scale = va.abs().max(vb.abs()).max(1e-9);
+    assert!(
+        (vu - (va + vb - vi)).abs() <= tol * scale,
+        "{what}: |A∪B| {vu} vs {va}+{vb}-{vi}"
+    );
+    assert!(
+        (vd - (va - vi)).abs() <= tol * scale,
+        "{what}: |A−B| {vd} vs {va}-{vi}"
+    );
+    assert!(
+        vi >= -tol * scale && vi <= va.min(vb) + tol * scale,
+        "{what}: |A∩B| {vi}"
+    );
+    [vu, vd, vi]
+}
+
+#[test]
+fn overlapping_cubes() {
+    let a = Mesh::cube(2.0);
+    let b = moved(Mesh::cube(2.0), [1.0, 0.5, 0.25]);
+    let [vu, vd, vi] = all_three(&a, &b, 1e-6, "cubes");
+    let inter = 1.0 * 1.5 * 1.75;
+    assert!((vi - inter).abs() < 1e-5, "{vi}");
+    assert!((vd - (8.0 - inter)).abs() < 1e-5);
+    assert!((vu - (16.0 - inter)).abs() < 1e-5);
+}
+
+#[test]
+fn rotated_cubes_and_spheres() {
+    let a = Mesh::uv_sphere(1.0, 24, 12);
+    let b = transformed(Mesh::cube(1.5), [0.3, 0.7, 0.1], 1.0, [0.4, 0.2, -0.1]);
+    all_three(&a, &b, 1e-5, "sphere/cube");
+    let c = moved(Mesh::uv_sphere(1.0, 24, 12), [0.5, 0.0, 0.0]);
+    let u = run(&a, &c, BooleanOp::Union);
+    check(&u, "spheres");
+    assert_no_self_intersections(&u, 400, "spheres union");
+    let d = run(&a, &c, BooleanOp::Difference);
+    assert_no_self_intersections(&d, 400, "spheres difference");
+}
+
+#[test]
+fn coplanar_stacked_cubes() {
+    // Face-to-face contact: union fuses, intersection is empty, difference is A.
+    let a = Mesh::cube(2.0);
+    let b = moved(Mesh::cube(2.0), [0.0, 2.0, 0.0]);
+    let [vu, vd, vi] = all_three(&a, &b, 1e-6, "stacked");
+    assert!((vu - 16.0).abs() < 1e-5 && (vd - 8.0).abs() < 1e-5 && vi.abs() < 1e-6);
+    let u = run(&a, &b, BooleanOp::Union);
+    assert_eq!(u.shells().len(), 1, "fused into one shell");
+    // Offset contact (partial overlap of the touching faces).
+    let c = moved(Mesh::cube(2.0), [0.7, 2.0, -0.4]);
+    all_three(&a, &c, 1e-6, "stacked offset");
+}
+
+#[test]
+fn coplanar_flush_faces() {
+    // B shares A's top face plane and sticks out of it.
+    let a = Mesh::cube(2.0);
+    let b = moved(Mesh::cube(1.0), [0.0, 0.5, 0.0]); // top at y = 1, same as A
+    let [vu, vd, vi] = all_three(&a, &b, 1e-6, "flush");
+    assert!((vi - 1.0).abs() < 1e-6 && (vd - 7.0).abs() < 1e-6 && (vu - 8.0).abs() < 1e-6);
+    // Flush on three faces (corner notch).
+    let c = moved(Mesh::cube(1.0), [0.5, 0.5, 0.5]);
+    let [_, vd, _] = all_three(&a, &c, 1e-6, "notch");
+    assert!((vd - 7.0).abs() < 1e-6);
+}
+
+#[test]
+fn identical_meshes() {
+    for m in [
+        Mesh::cube(2.0),
+        Mesh::uv_sphere(1.0, 16, 8),
+        Mesh::cylinder(0.5, 1.0, 12, true),
+    ] {
+        let v = volume(&m);
+        let u = run(&m, &m, BooleanOp::Union);
+        let i = run(&m, &m, BooleanOp::Intersection);
+        let d = run(&m, &m, BooleanOp::Difference);
+        assert!((check(&u, "same union") - v).abs() < 1e-6 * v);
+        assert!((check(&i, "same inter") - v).abs() < 1e-6 * v);
+        check(&d, "same diff");
+        assert_eq!(d.num_faces(), 0);
+    }
+}
+
+#[test]
+fn nested_and_disjoint() {
+    let a = Mesh::cube(4.0);
+    let b = Mesh::uv_sphere(1.0, 16, 8);
+    let vb = volume(&b);
+    let o = boolean_with_report(&a, &b, BooleanOp::Difference, &opts()).unwrap();
+    let vd = check(&o.mesh, "cavity");
+    assert!((vd - (64.0 - vb)).abs() < 1e-4);
+    assert_eq!(o.mesh.shells().len(), 2);
+    assert!(
+        o.warnings.iter().any(|w| w.contains("inside")),
+        "{:?}",
+        o.warnings
+    );
+    let i = run(&a, &b, BooleanOp::Intersection);
+    assert!((check(&i, "inner") - vb).abs() < 1e-5);
+    // Disjoint.
+    let c = moved(Mesh::cube(1.0), [10.0, 0.0, 0.0]);
+    let o = boolean_with_report(&a, &c, BooleanOp::Intersection, &opts()).unwrap();
+    assert_eq!(o.mesh.num_faces(), 0);
+    assert!(
+        o.warnings.iter().any(|w| w.contains("do not overlap")),
+        "{:?}",
+        o.warnings
+    );
+    let o = boolean_with_report(&a, &c, BooleanOp::Difference, &opts()).unwrap();
+    assert!(
+        o.warnings.iter().any(|w| w.contains("B misses A")),
+        "{:?}",
+        o.warnings
+    );
+    assert_eq!(o.mesh.num_faces(), 6, "untouched faces stay quads");
+    let u = run(&a, &c, BooleanOp::Union);
+    assert!((check(&u, "disjoint union") - 65.0).abs() < 1e-5);
+}
+
+#[test]
+fn touching_edge_and_vertex() {
+    // Cubes sharing only an edge, then only a vertex.
+    let a = Mesh::cube(2.0);
+    for t in [[2.0, 2.0, 0.0], [2.0, 2.0, 2.0]] {
+        let b = moved(Mesh::cube(2.0), t);
+        let [vu, vd, vi] = all_three(&a, &b, 1e-6, "touching");
+        assert!((vu - 16.0).abs() < 1e-5 && (vd - 8.0).abs() < 1e-5 && vi.abs() < 1e-6);
+    }
+    // Edge-touching union keeps two closed sheets.
+    let b = moved(Mesh::cube(2.0), [2.0, 2.0, 0.0]);
+    let u = run(&a, &b, BooleanOp::Union);
+    assert_eq!(u.shells().len(), 2);
+}
+
+#[test]
+fn shared_vertices_and_edges() {
+    // B's vertices lie exactly on A's edges and faces.
+    let a = Mesh::cube(2.0);
+    let b = transformed(
+        Mesh::cube(2.0),
+        [0.0, std::f32::consts::FRAC_PI_4, 0.0],
+        1.0,
+        [0.0; 3],
+    );
+    all_three(&a, &b, 1e-5, "rotated 45");
+    let c = moved(Mesh::cube(2.0), [1.0, 1.0, 1.0]);
+    all_three(&a, &c, 1e-6, "corner overlap");
+    // Pyramid-ish: a scaled cube whose corners touch A's faces.
+    let d = transformed(Mesh::cube(2.0), [0.0, 0.0, 0.0], 0.5, [0.0, 0.5, 0.0]);
+    all_three(&a, &d, 1e-6, "inside touching");
+}
+
+#[test]
+fn attributes_are_carried() {
+    let mut a = Mesh::cube(2.0);
+    let mut b = moved(Mesh::cube(2.0), [1.0, 1.0, 0.3]);
+    // UVs: u = x, v = y at every corner (so interpolation is checkable).
+    for m in [&mut a, &mut b] {
+        let hs: Vec<_> = m.halfedges().collect();
+        let mut uv = vec![[0f32; 2]; m.halfedge_slots()];
+        for h in hs {
+            let p = m.position(m.from_vertex(h));
+            uv[h.index()] = [p[0], p[1]];
+        }
+        m.set_attr(AttrDomain::Corner, UV0, crate::AttrData::Vec2(uv))
+            .unwrap();
+    }
+    let mat = a.add_attr(AttrDomain::Face, MATERIAL, AttrKind::I32);
+    if let crate::AttrData::I32(v) = mat {
+        v.fill(3);
+    }
+    let r = run(&a, &b, BooleanOp::Union);
+    check(&r, "attrs");
+    let uv = r.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+    for h in r.halfedges() {
+        if r.face(h).is_none() {
+            continue;
+        }
+        let p = r.position(r.from_vertex(h));
+        let w = uv[h.index()];
+        assert!(
+            (w[0] - p[0]).abs() < 1e-4 && (w[1] - p[1]).abs() < 1e-4,
+            "{w:?} at {p:?}"
+        );
+    }
+    let m = r
+        .attr(AttrDomain::Face, MATERIAL)
+        .unwrap()
+        .as_i32()
+        .unwrap();
+    let (mut n3, mut nn) = (0, 0);
+    for f in r.faces() {
+        match m[f.index()] {
+            3 => n3 += 1,
+            -1 => nn += 1,
+            x => panic!("material {x}"),
+        }
+    }
+    assert!(n3 > 0 && nn > 0);
+}
+
+#[test]
+fn open_input_is_an_error() {
+    let a = Mesh::cube(2.0);
+    let g = Mesh::grid(2, 2, 1.0, 1.0);
+    let e = boolean(&a, &g, BooleanOp::Union, &opts()).unwrap_err();
+    assert!(matches!(
+        e,
+        BooleanError::NotClosed {
+            operand: BooleanOperand::B,
+            ..
+        }
+    ));
+    let c = Mesh::cylinder(0.5, 1.0, 8, false);
+    assert!(boolean(&c, &a, BooleanOp::Union, &opts()).is_err());
+}
+
+#[test]
+fn budget_is_checked() {
+    let a = Mesh::uv_sphere(1.0, 32, 16);
+    let b = moved(Mesh::uv_sphere(1.0, 32, 16), [0.5, 0.0, 0.0]);
+    let o = BooleanOptions {
+        max_faces: Some(100),
+        ..opts()
+    };
+    assert!(matches!(
+        boolean(&a, &b, BooleanOp::Union, &o),
+        Err(BooleanError::BudgetExceeded { limit: 100, .. })
+    ));
+    let r = run(&a, &b, BooleanOp::Union);
+    assert!(
+        predict_faces(&a, &b) >= r.num_faces(),
+        "{} {}",
+        predict_faces(&a, &b),
+        r.num_faces()
+    );
+}
+
+#[test]
+fn near_degenerate_slivers() {
+    // Nearly coplanar faces and a nearly touching cube.
+    let a = Mesh::cube(2.0);
+    let b = moved(Mesh::cube(2.0), [1.0, 1e-6, 0.0]);
+    all_three(&a, &b, 1e-5, "almost flush");
+    let c = transformed(Mesh::cube(2.0), [1e-5, 0.0, 2e-5], 1.0, [0.3, 0.0, 0.0]);
+    all_three(&a, &c, 1e-5, "almost coplanar");
+    let d = moved(Mesh::cube(2.0), [2.0 + 1e-6, 0.0, 0.0]);
+    all_three(&a, &d, 1e-5, "almost touching");
+}
+
+#[test]
+fn grid_of_cylinders() {
+    let mut s = Mesh::uv_sphere(1.0, 32, 16);
+    let mut vol = volume(&s);
+    for i in 0..3 {
+        for j in 0..3 {
+            let c = moved(
+                Mesh::cylinder(0.12, 3.0, 12, true),
+                [-0.6 + 0.6 * i as f32, 0.0, -0.6 + 0.6 * j as f32],
+            );
+            s = run(&s, &c, BooleanOp::Difference);
+            let v = check(&s, "drilled");
+            assert!(v < vol + 1e-9);
+            vol = v;
+        }
+    }
+    assert_no_self_intersections(&s, 500, "drilled");
+}
+
+#[derive(Clone, Debug)]
+enum Shape {
+    Cube(f32),
+    Sphere(u32, u32),
+    Cyl(u32),
+}
+
+fn shape() -> impl Strategy<Value = Shape> {
+    prop_oneof![
+        (0.5f32..2.0).prop_map(Shape::Cube),
+        (4u32..14, 3u32..8).prop_map(|(s, r)| Shape::Sphere(s, r)),
+        (3u32..14).prop_map(Shape::Cyl),
+    ]
+}
+
+fn make(s: &Shape) -> Mesh {
+    match *s {
+        Shape::Cube(x) => Mesh::cube(x),
+        Shape::Sphere(s, r) => Mesh::uv_sphere(0.8, s, r),
+        Shape::Cyl(s) => Mesh::cylinder(0.6, 1.2, s, true),
+    }
+}
+
+fn xform() -> impl Strategy<Value = ([f32; 3], f32, [f32; 3])> {
+    (
+        prop::array::uniform3(-3.2f32..3.2),
+        0.5f32..1.5,
+        prop::array::uniform3(-1.0f32..1.0),
+    )
+}
+
+/// Lattice-snapped transforms: axis-aligned rotations and offsets on a
+/// 0.25 grid, so coplanar faces, shared edges and touching are common.
+fn lattice() -> impl Strategy<Value = ([f32; 3], [f32; 3])> {
+    (
+        prop::array::uniform3(0u8..4),
+        prop::array::uniform3(-6i8..7),
+    )
+        .prop_map(|(r, t)| {
+            (
+                r.map(|k| k as f32 * std::f32::consts::FRAC_PI_2),
+                t.map(|k| k as f32 * 0.25),
+            )
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(48),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn random_transforms(sa in shape(), sb in shape(), ta in xform(), tb in xform()) {
+        let a = transformed(make(&sa), ta.0, ta.1, ta.2);
+        let b = transformed(make(&sb), tb.0, tb.1, tb.2);
+        all_three(&a, &b, 1e-4, "random");
+    }
+
+    #[test]
+    fn lattice_configurations(sa in shape(), sb in shape(), la in lattice(), lb in lattice()) {
+        let fix = |s: &Shape| match s { Shape::Cube(_) => Shape::Cube(1.0), x => x.clone() };
+        let a = transformed(make(&fix(&sa)), la.0, 1.0, la.1);
+        let b = transformed(make(&fix(&sb)), lb.0, 1.0, lb.1);
+        all_three(&a, &b, 1e-4, "lattice");
+    }
+
+    #[test]
+    fn coplanar_stacks(n in 2usize..5, dx in -2i8..3, dz in -2i8..3) {
+        // A column of unit cubes, each offset on a 0.25 grid, unioned in turn.
+        let mut acc = Mesh::cube(1.0);
+        let mut expect_min = 1.0f64;
+        for k in 1..n {
+            let c = moved(Mesh::cube(1.0), [dx as f32 * 0.25 * k as f32, k as f32, dz as f32 * 0.25 * k as f32]);
+            acc = run(&acc, &c, BooleanOp::Union);
+            let v = check(&acc, "stack");
+            expect_min += 1.0;
+            prop_assert!((v - expect_min).abs() < 1e-5, "volume {} vs {}", v, expect_min);
+        }
+    }
+
+    #[test]
+    fn never_panics(pa in prop::collection::vec(prop::array::uniform3(-2i8..3), 4..12),
+                    t in prop::array::uniform3(-2i8..3)) {
+        // Arbitrary closed soups (via the builder) must give Ok or Err, never panic.
+        let p: Vec<Point3> = pa.iter().map(|q| q.map(|x| x as f32 * 0.5)).collect();
+        let n = p.len() as u32;
+        let faces: Vec<[u32; 3]> = (0..n).map(|i| [i, (i + 1) % n, (i + 2) % n]).collect();
+        if let Ok(m) = Mesh::from_polygons(&p, &faces) {
+            let c = moved(Mesh::cube(1.0), t.map(|x| x as f32 * 0.5));
+            for op in [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection] {
+                let _ = boolean(&m, &c, op, &opts());
+                let _ = boolean(&c, &c, op, &opts());
+            }
+        }
+    }
+}

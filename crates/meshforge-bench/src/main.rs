@@ -13,8 +13,9 @@ mod sha256;
 
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
-    decimate, extrude_faces, merge_by_distance, mirror, subdivide_catmull_clark, vertex_normals,
-    Axis, DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
+    boolean_with_report, decimate, extrude_faces, merge_by_distance, mirror,
+    subdivide_catmull_clark, vertex_normals, Axis, BooleanOp, BooleanOptions, DecimateOptions,
+    DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -211,6 +212,71 @@ fn gen_uv_sphere(s: u32, r: u32, radius: f64) -> Input {
     g
 }
 
+/// `cylinder {segments s, radius, height, center}` along z (boolean cases):
+/// bottom ring `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then
+/// the top ring at `+h/2`; side quads `[b_j, b_j+1, t_j+1, t_j]`, then the
+/// bottom cap `[b_s-1 .. b_0]` and the top cap `[t_0 .. t_s-1]`.
+fn gen_cylinder(g: &mut Input, s: u32, r: f64, h: f64, c: [f64; 3]) {
+    use std::f64::consts::PI;
+    let o = g.pos.len() as u32;
+    for z in [c[2] - h / 2.0, c[2] + h / 2.0] {
+        for j in 0..s {
+            let ph = 2.0 * PI * j as f64 / s as f64;
+            g.p(c[0] + r * ph.cos(), c[1] + r * ph.sin(), z);
+        }
+    }
+    for j in 0..s {
+        let k = (j + 1) % s;
+        g.face(&[o + j, o + k, o + s + k, o + s + j]);
+    }
+    let bottom: Vec<u32> = (0..s).rev().map(|j| o + j).collect();
+    g.face(&bottom);
+    let top: Vec<u32> = (0..s).map(|j| o + s + j).collect();
+    g.face(&top);
+}
+
+/// The second operand of a boolean case (the first is built by `gen_input`).
+fn gen_input_b(input: &Value) -> Result<Input, String> {
+    let gen = input.get("generator").and_then(Value::as_str).unwrap_or("");
+    let p = input.get("params").cloned().unwrap_or(json!({}));
+    match gen {
+        "uv_sphere_pair" => {
+            let mut g = gen_uv_sphere(u(&p, "segments")?, u(&p, "rings")?, f(&p, "radius", 1.0));
+            let off: [f64; 3] =
+                std::array::from_fn(|i| p["offset"].get(i).and_then(Value::as_f64).unwrap_or(0.0));
+            for q in &mut g.pos {
+                for k in 0..3 {
+                    q[k] = (q[k] as f64 + off[k]) as f32;
+                }
+            }
+            Ok(g)
+        }
+        "sphere_cylinder_grid" => {
+            let n = u(&p, "grid_n")?;
+            let sp = f(&p, "spacing", 0.5);
+            let mut g = Input::new();
+            for j in 0..n {
+                for i in 0..n {
+                    let c = [
+                        (i as f64 - (n - 1) as f64 / 2.0) * sp,
+                        (j as f64 - (n - 1) as f64 / 2.0) * sp,
+                        0.0,
+                    ];
+                    gen_cylinder(
+                        &mut g,
+                        u(&p, "cyl_segments")?,
+                        f(&p, "cyl_radius", 0.1),
+                        f(&p, "cyl_height", 3.0),
+                        c,
+                    );
+                }
+            }
+            Ok(g)
+        }
+        g => Err(format!("generator {g} has no second operand")),
+    }
+}
+
 fn gen_input(input: &Value) -> Result<Input, String> {
     let gen = input
         .get("generator")
@@ -222,6 +288,12 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
+            u(&p, "segments")?,
+            u(&p, "rings")?,
+            f(&p, "radius", 1.0),
+        )),
+        // Boolean inputs: the first operand is a UV sphere (gen_input_b builds B).
+        "uv_sphere_pair" | "sphere_cylinder_grid" => Ok(gen_uv_sphere(
             u(&p, "segments")?,
             u(&p, "rings")?,
             f(&p, "radius", 1.0),
@@ -324,31 +396,35 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
             ))
         }
         "vertex_normals" => {
-            // Timed: a full recompute of face + vertex normals after a
-            // positions change, what the Blender side measures. Blender keeps
-            // one mesh (with its face/corner arrays and runtime caches) across
-            // all repeats and only tags positions dirty; likewise the
-            // position-independent topology index (`NormalTopology`, built
-            // from connectivity only) is built once, outside the timed region,
-            // and reused for every repeat. Every repeat's input is a fresh copy
-            // of the same base mesh, so the topology is identical (checked).
+            // Timed: a full recompute of face + vertex normals from a plain
+            // Mesh, the no-cache `vertex_normals` (nothing built beforehand,
+            // nothing kept between calls).
             //
-            // `extra` also reports, as medians over all calls but the first:
-            // the index build, a recompute with a freshly built index and the
-            // no-cache `vertex_normals`.
+            // `extra.repeated_edits` times the cached path for repeated edits
+            // of one mesh: Blender keeps one mesh (with its face/corner arrays
+            // and runtime caches) across all repeats and only tags positions
+            // dirty; likewise the position-independent topology index
+            // (`NormalTopology`, built from connectivity only) is built once,
+            // untimed, and reused. Every repeat's input is a fresh copy of the
+            // same base mesh, so the topology is identical (checked). `extra`
+            // also reports the index build and a recompute with a freshly
+            // built index. All `extra` statistics are over all calls but the
+            // first.
             let state: std::cell::RefCell<(Option<NormalTopology>, [Vec<f64>; 3])> =
                 Default::default();
             Ok((
-                "meshforge::ops::NormalTopology::vertex_normals (face + angle-weighted vertex normals; topology index built once, untimed)".into(),
+                "meshforge::ops::vertex_normals (face + angle-weighted vertex normals; no cache, one call from a plain Mesh)".into(),
                 Box::new(move |m| {
+                    // The timed call first, so the extra measurements below
+                    // do not warm its caches.
+                    let (t, n) = timed(|| vertex_normals(black_box(&m)));
+                    black_box(n);
                     let mut st = state.borrow_mut();
                     if st.0.is_none() {
                         st.0 = Some(NormalTopology::new(&m));
                     }
-                    // The timed call first, so the extra measurements below
-                    // do not disturb its caches.
                     let topo = st.0.as_ref().expect("set above");
-                    let (t, n) = timed(|| topo.vertex_normals(black_box(&m)));
+                    let (t_cached, n) = timed(|| topo.vertex_normals(black_box(&m)));
                     black_box(n);
                     let (t_build, fresh) = timed(|| NormalTopology::new(black_box(&m)));
                     if st.0.as_ref() != Some(&fresh) {
@@ -356,19 +432,16 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     }
                     let (t_fresh, n) = timed(|| fresh.vertex_normals(black_box(&m)));
                     black_box(n);
-                    let (t_cold, n) = timed(|| vertex_normals(black_box(&m)));
-                    black_box(n);
-                    st.1[0].push(t_build);
-                    st.1[1].push(t_fresh);
-                    st.1[2].push(t_cold);
-                    let med = |v: &[f64]| {
-                        let v = if v.len() > 1 { &v[1..] } else { v };
-                        stats(v)["median_ms"].clone()
-                    };
+                    st.1[0].push(t_cached);
+                    st.1[1].push(t_build);
+                    st.1[2].push(t_fresh);
+                    let tail = |v: &[f64]| if v.len() > 1 { v[1..].to_vec() } else { v.to_vec() };
+                    let mut cached = stats(&tail(&st.1[0]));
+                    cached["impl"] = json!("meshforge::ops::NormalTopology::vertex_normals (topology index built once, untimed, reused)");
                     let extra = json!({
-                        "topology_build_median_ms": med(&st.1[0]),
-                        "fresh_index_median_ms": med(&st.1[1]),
-                        "uncached_median_ms": med(&st.1[2]),
+                        "repeated_edits": cached,
+                        "topology_build_median_ms": stats(&tail(&st.1[1]))["median_ms"],
+                        "fresh_index_median_ms": stats(&tail(&st.1[2]))["median_ms"],
                     });
                     Ok((t, m, extra))
                 }),
@@ -423,8 +496,79 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
+        "uv_unwrap_pack" => {
+            let opts = meshforge::uv::UnwrapOptions {
+                margin: f(&p, "margin", 0.001) as f32,
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::uv::unwrap (auto charts, LSCM + ARAP, skyline raster packing)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::unwrap(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let q = meshforge::uv::measure(&m, &opts.layer).ok_or("no uv layer")?;
+                    let extra = json!({
+                        "charts": r.charts, "flipped": q.flipped, "l2_stretch": q.l2_stretch,
+                        "max_stretch": q.max_stretch, "pack_efficiency": q.pack_efficiency,
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "boolean" => {
+            let mode = match p
+                .get("operation")
+                .and_then(Value::as_str)
+                .unwrap_or("union")
+            {
+                "union" => BooleanOp::Union,
+                "difference" => BooleanOp::Difference,
+                "intersection" => BooleanOp::Intersection,
+                o => return Err(format!("bad boolean operation {o}")),
+            };
+            // B is built once, untimed (Blender also builds its cutter object
+            // before timing the modifier).
+            let b = gen_input_b(input)?.mesh()?;
+            let b_counts = counts(&b);
+            Ok((
+                format!("meshforge::ops::boolean ({})", mode.as_str()),
+                Box::new(move |m| {
+                    let (t, r) =
+                        timed(|| boolean_with_report(&m, &b, mode, &BooleanOptions::default()));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let out = r.mesh;
+                    // Blender triangulates differently, so the comparison is
+                    // closedness + volume, not counts.
+                    let extra = json!({
+                        "input_b_counts": b_counts,
+                        "closed": out.boundary_loops().is_empty() && out.validate().is_ok(),
+                        "volume": signed_volume(&out),
+                        "input_volume_a": signed_volume(&m),
+                        "input_volume_b": signed_volume(&b),
+                        "warnings": r.warnings,
+                        "new_points": r.stats.new_points,
+                        "split_triangles": r.stats.split_triangles,
+                    });
+                    Ok((t, out, extra))
+                }),
+            ))
+        }
         o => Err(format!("unknown op {o}")),
     }
+}
+
+/// Signed volume (divergence theorem over the triangulated faces, f64).
+fn signed_volume(m: &Mesh) -> f64 {
+    let p = m.positions();
+    m.to_triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| p[v as usize].map(|x| x as f64));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
 }
 
 /// Vertex and triangle counts read back from a .glb's JSON chunk.
@@ -503,6 +647,19 @@ fn run_case(case: &Value, threads: usize, warmup: usize, repeat: usize) -> Value
             res["expect_match"] = json!(["verts", "edges", "faces"]
                 .iter()
                 .all(|k| e.get(k).is_none() || e.get(k) == oc.get(k)));
+        }
+        // Boolean cases: closed output and volume within tolerance (counts
+        // depend on triangulation, so they are not compared).
+        if let (Some(e), Some(v)) = (
+            case.get("expect"),
+            extra.get("volume").and_then(Value::as_f64),
+        ) {
+            let closed_ok = e.get("closed").is_none() || e.get("closed") == extra.get("closed");
+            let vol_ok = match e.get("volume").and_then(Value::as_f64) {
+                Some(x) => (v - x).abs() <= f(e, "volume_rel_tol", 1e-3) * x.abs(),
+                None => true,
+            };
+            res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
         if let Some(tol) = case.get("count_tolerance") {

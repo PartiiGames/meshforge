@@ -13,7 +13,7 @@
 //! positions change is one flat, vectorised, parallel pass. Use it when the
 //! same mesh is re-normalised many times (deformation, animation, sculpting).
 
-use super::util::{acos_fast, fill, fill_chunks};
+use super::util::fill;
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{cross, dot, normalize, sub, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -47,64 +47,483 @@ pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
 
 /// Angle-weighted vertex normals by vertex slot (zero for isolated/deleted).
 pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
-    let fnorm = face_normals(mesh);
-    let he = &mesh.he;
-    let pos = &mesh.pos;
-    let mut out = vec![[0.0f32; 3]; mesh.v_he.len()];
-    fill_chunks(&mut out, 4096, |base, chunk| {
-        // Pass 1 walks the rings and stores each corner's cosine and face;
-        // pass 2 turns the cosines into angles in a branch-free loop the
-        // compiler vectorises (the acos polynomial is the expensive part);
-        // pass 3 sums the weighted face normals per vertex.
-        let mut cosv: Vec<f32> = Vec::with_capacity(chunk.len() * 5);
-        let mut face: Vec<u32> = Vec::with_capacity(chunk.len() * 5);
-        let mut end: Vec<u32> = Vec::with_capacity(chunk.len());
-        for v in base..base + chunk.len() {
-            let h0 = mesh.v_he[v];
-            if h0 < DEAD {
-                let p = pos[v];
-                let x0 = he[h0 as usize];
-                let mut ep = sub(pos[he[x0.prev as usize].from as usize], p);
-                let mut lp = dot(ep, ep);
-                let mut h = h0;
-                loop {
-                    let x = he[h as usize];
-                    let t = he[(h ^ 1) as usize];
-                    let en = sub(pos[t.from as usize], p);
-                    let ln = dot(en, en);
-                    if x.face != NONE {
-                        // Degenerate corners: 0 / tiny = 0 (their face normal is zero too).
-                        cosv.push(dot(en, ep) / (ln * lp).max(1e-30).sqrt());
-                        face.push(x.face);
-                    }
-                    ep = en;
-                    lp = ln;
-                    h = t.next;
-                    if h == h0 {
-                        break;
-                    }
+    let nch = mesh.f_he.len().div_ceil(CHUNK_FACES).max(1);
+    vertex_normals_chunked(mesh, nch, None)
+}
+
+// ---------------------------------------------------------------------------
+// Uncached kernel
+// ---------------------------------------------------------------------------
+//
+// One pass over the faces in storage order, no index. The faces are cut into
+// chunks; chunk `c` owns the vertex range starting at the first corner of
+// its first face, up to where chunk `c + 1`'s range starts. A chunk walks its
+// faces' half-edge loops into the same 8-face SIMD blocks the cached kernel
+// uses, computes face normals and corner angles vectorised, and adds each
+// corner's weighted normal
+//
+// * into its own range of the output (no other chunk writes there),
+// * else into a private window over the vertices just above its range (in
+//   meshes whose faces and vertices both run in rows, faces reach about one
+//   row past their chunk's range),
+// * else onto a list of stray contributions.
+//
+// Each chunk normalises its range except a prefix of the window's length,
+// which the windows of the chunks below may reach. A second, short pass adds
+// those windows and the strays to the prefixes and normalises them; a stray
+// that lands past a prefix (meshes without that locality) has its vertex
+// recomputed from scratch by a walk around its one-ring. The result does
+// not depend on the thread count.
+
+/// Faces per chunk of the uncached kernel.
+const CHUNK_FACES: usize = 8192;
+/// Blocks of each kind the half-edge walk fills before they are computed
+/// (a tight walk loop overlaps its loads better than one interleaved with
+/// the math).
+const BATCH: usize = 16;
+
+/// Corner contributions a chunk could not place in its range or window.
+type Strays = Vec<(u32, Vec3)>;
+
+/// Where a chunk adds corner contributions: vertex `lo + i` at `o[i]`, and
+/// vertex `lo + o.len() + k` at `win[k]`.
+struct Dest<'a> {
+    lo: usize,
+    o: &'a mut [Vec3],
+    win: &'a mut [Vec3],
+}
+
+/// The first pass's output for one chunk.
+struct ChunkOut {
+    /// Window sums (only the used prefix of the window).
+    win: Vec<Vec3>,
+    /// Sorted by vertex.
+    strays: Strays,
+}
+
+/// [`vertex_normals`] with `nch` chunks and the window length `kw` (`None`:
+/// estimated from the mesh).
+pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>) -> Vec<Vec3> {
+    let nv = mesh.v_he.len();
+    let nf = mesh.f_he.len();
+    let mut out = vec![[0.0f32; 3]; nv];
+    if nv == 0 {
+        return out;
+    }
+    let fr = |c: usize| c * nf / nch;
+    // Vertex ranges: from the first corner of the chunk's first live face,
+    // made non-decreasing.
+    let mut b = vec![0usize; nch + 1];
+    for c in 1..nch {
+        let first = mesh.f_he[fr(c)..fr(c + 1)]
+            .iter()
+            .find(|&&h| h != DEAD)
+            .map_or(0, |&h| mesh.he[h as usize].from as usize);
+        b[c] = first.clamp(b[c - 1], nv);
+    }
+    b[nch] = nv;
+    let kw = kw.unwrap_or_else(|| window_len(mesh, nv / nch)).max(1);
+    let pass1 = |scratch: &mut Vec<Vec3>, (c, o): (usize, &mut [Vec3])| -> ChunkOut {
+        if scratch.len() < kw {
+            scratch.resize(kw, [0.0; 3]);
+        }
+        let mut d = Dest { lo: b[c], o, win: &mut scratch[..kw] };
+        let mut strays = Vec::new();
+        let used = chunk(mesh, fr(c), fr(c + 1), &mut d, &mut strays);
+        let win = d.win[..used].to_vec();
+        d.win[..used].fill([0.0; 3]);
+        let p = kw.min(d.o.len());
+        normalize_all(&mut d.o[p..]);
+        strays.sort_by_key(|x| x.0);
+        ChunkOut { win, strays }
+    };
+    #[cfg(feature = "rayon")]
+    let outs: Vec<ChunkOut> = {
+        use rayon::prelude::*;
+        split_ranges(&mut out, &b).into_par_iter().map_init(Vec::new, pass1).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let outs: Vec<ChunkOut> = {
+        let mut scratch = Vec::new();
+        split_ranges(&mut out, &b).into_iter().map(|x| pass1(&mut scratch, x)).collect()
+    };
+    let pass2 = |(c, o): (usize, &mut [Vec3])| {
+        let (lo, hi) = (b[c], b[c + 1]);
+        let p = kw.min(o.len());
+        // Windows start at or below `lo`, so they reach at most `kw` in.
+        for s in (0..c).rev() {
+            let w0 = b[s + 1];
+            if w0 + kw <= lo {
+                break;
+            }
+            let win = &outs[s].win;
+            for v in lo.max(w0)..hi.min(w0 + win.len()) {
+                add(&mut o[v - lo], win[v - w0]);
+            }
+        }
+        let mut redo: Vec<u32> = Vec::new();
+        for co in &outs {
+            let st = &co.strays;
+            let i0 = st.partition_point(|x| (x.0 as usize) < lo);
+            let i1 = st.partition_point(|x| (x.0 as usize) < hi);
+            for &(v, x) in &st[i0..i1] {
+                match o[..p].get_mut(v as usize - lo) {
+                    Some(a) => add(a, x),
+                    None => redo.push(v),
                 }
             }
-            end.push(face.len() as u32);
         }
-        for c in cosv.iter_mut() {
-            *c = acos_fast(c.clamp(-1.0, 1.0));
+        normalize_all(&mut o[..p]);
+        redo.sort_unstable();
+        redo.dedup();
+        for v in redo {
+            o[v as usize - lo] = ring_normal(mesh, v);
         }
-        let mut k = 0usize;
-        for (o, &e) in chunk.iter_mut().zip(&end) {
-            let mut acc = [0.0f32; 3];
-            while k < e as usize {
-                let n = fnorm[face[k] as usize];
-                let a = cosv[k];
-                acc[0] += n[0] * a;
-                acc[1] += n[1] * a;
-                acc[2] += n[2] * a;
-                k += 1;
-            }
-            *o = normalize(acc);
-        }
-    });
+    };
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        split_ranges(&mut out, &b).into_par_iter().for_each(pass2);
+    }
+    #[cfg(not(feature = "rayon"))]
+    split_ranges(&mut out, &b).into_iter().for_each(pass2);
     out
+}
+
+/// `out` cut at the boundaries `b` (non-decreasing, `b[last] == out.len()`).
+fn split_ranges<'a>(out: &'a mut [Vec3], b: &[usize]) -> Vec<(usize, &'a mut [Vec3])> {
+    let mut v = Vec::with_capacity(b.len() - 1);
+    let mut rest = out;
+    for c in 0..b.len() - 1 {
+        let (a, r) = rest.split_at_mut(b[c + 1] - b[c]);
+        v.push((c, a));
+        rest = r;
+    }
+    v
+}
+
+/// Window length: a quarter more than the largest vertex-index span of a
+/// sample of faces (how far a face reaches past a chunk's range), clamped to
+/// [256, `max`] (`max` at least 256).
+fn window_len(mesh: &Mesh, max: usize) -> usize {
+    let he = &mesh.he;
+    let step = (mesh.f_he.len() / 4096).max(1);
+    let mut span = 0usize;
+    for &h0 in mesh.f_he.iter().step_by(step) {
+        if h0 == DEAD {
+            continue;
+        }
+        let (mut mn, mut mx) = (u32::MAX, 0u32);
+        let mut h = h0;
+        loop {
+            let x = he[h as usize];
+            mn = mn.min(x.from);
+            mx = mx.max(x.from);
+            h = x.next;
+            if h == h0 {
+                break;
+            }
+        }
+        span = span.max((mx - mn) as usize);
+    }
+    (span + span / 4 + 16).clamp(256, max.max(256))
+}
+
+#[inline(always)]
+fn add(a: &mut Vec3, x: Vec3) {
+    a[0] += x[0];
+    a[1] += x[1];
+    a[2] += x[2];
+}
+
+/// Normalises every vector (zero for zero sums, like [`normalize`]),
+/// branch-free.
+fn normalize_all(o: &mut [Vec3]) {
+    for a in o.iter_mut() {
+        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() { 1.0 / l } else { 0.0 };
+        *a = [a[0] * s, a[1] * s, a[2] * s];
+    }
+}
+
+/// Faces `f0..f1` of one chunk into `d`; returns the window entries used.
+fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -> usize {
+    let pos = &mesh.pos[..];
+    let mut w = [0.0f32; 3 * SLOTS];
+    let mut used = 0usize;
+    let mut ngons: Vec<u32> = Vec::new();
+    let mut corners: Vec<u32> = Vec::new();
+    let mut qb = [0u32; BATCH * SLOTS];
+    let mut tb = [0u32; BATCH * SLOTS];
+    let (mut qn, mut tn) = (0usize, 0usize);
+    let mut f = f0;
+    loop {
+        walk(mesh, &mut f, f1, [&mut qb, &mut tb], [&mut qn, &mut tn], &mut ngons);
+        let last = f >= f1;
+        if last {
+            // Pad the partial blocks: padding lanes repeat lane 0's first
+            // corner (zero area, so zero weights).
+            for (bl, n) in [(&mut qb, &mut qn), (&mut tb, &mut tn)] {
+                if *n % W != 0 {
+                    let c = &mut bl[*n / W * SLOTS..];
+                    for j in *n % W..W {
+                        for i in 0..4 {
+                            c[i * W + j] = c[0];
+                        }
+                    }
+                    *n = n.next_multiple_of(W);
+                }
+            }
+        }
+        for k in 0..qn / W {
+            let c: &[u32; SLOTS] = qb[k * SLOTS..(k + 1) * SLOTS].try_into().expect("block");
+            quad_weights(pos, c, &mut w);
+            let (u, miss) = scatter_quads::<true>(d, c, &w);
+            used = used.max(u);
+            if miss {
+                push_strays(d, c, 4, &w, strays);
+            }
+        }
+        for k in 0..tn / W {
+            let c: &[u32; SLOTS] = tb[k * SLOTS..(k + 1) * SLOTS].try_into().expect("block");
+            tri_weights(pos, c, &mut w);
+            let (u, miss) = scatter_tris::<true>(d, c, &w);
+            used = used.max(u);
+            if miss {
+                push_strays(d, c, 3, &w, strays);
+            }
+        }
+        // Carry the partial blocks over to the next round.
+        for (bl, n) in [(&mut qb, &mut qn), (&mut tb, &mut tn)] {
+            if *n % W != 0 {
+                let s = *n / W * SLOTS;
+                bl.copy_within(s..s + SLOTS, 0);
+            }
+            *n %= W;
+        }
+        for &fc in &ngons {
+            corners.clear();
+            let h0 = mesh.f_he[fc as usize];
+            let mut h = h0;
+            loop {
+                corners.push(mesh.he[h as usize].from);
+                h = mesh.he[h as usize].next;
+                if h == h0 {
+                    break;
+                }
+            }
+            ngon_weights(pos, &corners, |v, x| {
+                if !place::<true>(d, v, x, &mut used) {
+                    strays.push((v, x));
+                }
+            });
+        }
+        ngons.clear();
+        if last {
+            return used;
+        }
+    }
+}
+
+/// Walks faces from `*f` (up to `f1`) into the quad and triangle blocks
+/// `bl` from entry `n[0]` / `n[1]` on, until either kind fills `BATCH`
+/// blocks; n-gon face slots go to `ngons`.
+#[inline(never)]
+fn walk(mesh: &Mesh, f: &mut usize, f1: usize, bl: [&mut [u32; BATCH * SLOTS]; 2], n: [&mut usize; 2], ngons: &mut Vec<u32>) {
+    let he = &mesh.he[..];
+    let f_he = &mesh.f_he[..f1];
+    let [qb, tb] = bl;
+    let (mut q, mut t) = (*n[0], *n[1]);
+    let mut i = *f;
+    while i < f_he.len() && q < BATCH * W && t < BATCH * W {
+        let h0 = f_he[i];
+        i += 1;
+        if h0 == DEAD {
+            continue;
+        }
+        // All four corners from two levels of loads: the twin of a
+        // half-edge (its pair neighbour) starts where the next one does.
+        let x0 = he[h0 as usize];
+        let x1 = he[x0.next as usize];
+        let t1 = he[(x0.next ^ 1) as usize];
+        let x3 = he[x0.prev as usize];
+        if x1.next == x3.prev {
+            let (s, j) = (q / W * SLOTS, q % W);
+            qb[s + j] = x0.from;
+            qb[s + W + j] = x1.from;
+            qb[s + 2 * W + j] = t1.from;
+            qb[s + 3 * W + j] = x3.from;
+            q += 1;
+        } else if x1.next == x0.prev {
+            let (s, j) = (t / W * SLOTS, t % W);
+            tb[s + j] = x0.from;
+            tb[s + W + j] = x1.from;
+            tb[s + 2 * W + j] = t1.from;
+            t += 1;
+        } else {
+            ngons.push((i - 1) as u32);
+        }
+    }
+    *f = i;
+    *n[0] = q;
+    *n[1] = t;
+}
+
+/// Adds `x` to vertex `v` in `d` if it is in the range or (with `WIN`) the
+/// window (tracking the window entries used); false if it is in neither.
+/// The cached kernel has no window and passes `WIN = false`, which drops
+/// the second test from its scatter loops.
+#[inline(always)]
+fn place<const WIN: bool>(d: &mut Dest, v: u32, x: Vec3, used: &mut usize) -> bool {
+    let i = (v as usize).wrapping_sub(d.lo);
+    if let Some(a) = d.o.get_mut(i) {
+        add(a, x);
+        return true;
+    }
+    if !WIN {
+        return false;
+    }
+    let k = i.wrapping_sub(d.o.len());
+    if let Some(a) = d.win.get_mut(k) {
+        *used = (*used).max(k + 1);
+        add(a, x);
+        return true;
+    }
+    false
+}
+
+/// Weighted normal of corner `i`, lane `j` of a block's weights.
+#[inline(always)]
+fn wget(w: &[f32; 3 * SLOTS], i: usize, j: usize) -> Vec3 {
+    [w[3 * i * W + j], w[(3 * i + 1) * W + j], w[(3 * i + 2) * W + j]]
+}
+
+/// Adds corners `0..K` of a block (all lanes; padding lanes add zero) to
+/// `d`. Returns the window entries used and whether a corner fell outside
+/// the range and the window (see [`push_strays`]).
+#[inline(always)]
+fn scatter<const K: usize, const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+    let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
+    let (mut used, mut miss) = (0usize, false);
+    for i in 0..K {
+        for j in 0..W {
+            miss |= !place::<WIN>(&mut d, c[i * W + j], wget(w, i, j), &mut used);
+        }
+    }
+    (used, miss)
+}
+
+#[inline(never)]
+fn scatter_tris<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+    scatter::<3, WIN>(d, c, w)
+}
+
+/// [`scatter`] for quads. When the block is a strip (lane `j + 1` continues
+/// lane `j` across its edge 2-3, as in row-ordered grids) the corners that
+/// consecutive lanes share are summed first: 18 vertices instead of 32.
+#[inline(never)]
+fn scatter_quads<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+    let mut strip = true;
+    for j in 0..W - 1 {
+        strip &= (c[3 * W + j] == c[j + 1]) & (c[2 * W + j] == c[W + j + 1]);
+    }
+    if !strip {
+        return scatter::<4, WIN>(d, c, w);
+    }
+    let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
+    let (mut used, mut miss) = (0usize, false);
+    // Corners 0 and 3 run along one side of the strip, 1 and 2 the other.
+    for (a, z) in [(0, 3), (1, 2)] {
+        miss |= !place::<WIN>(&mut d, c[a * W], wget(w, a, 0), &mut used);
+        for j in 1..W {
+            let (p, q) = (wget(w, a, j), wget(w, z, j - 1));
+            miss |= !place::<WIN>(&mut d, c[a * W + j], [p[0] + q[0], p[1] + q[1], p[2] + q[2]], &mut used);
+        }
+        miss |= !place::<WIN>(&mut d, c[z * W + W - 1], wget(w, z, W - 1), &mut used);
+    }
+    (used, miss)
+}
+
+/// The corners of a block (corners `0..k`) outside `d`'s range and window,
+/// as strays (after [`scatter`] placed the others).
+#[cold]
+#[inline(never)]
+fn push_strays(d: &Dest, c: &[u32; SLOTS], k: usize, w: &[f32; 3 * SLOTS], strays: &mut Strays) {
+    let end = d.o.len() + d.win.len();
+    for i in 0..k {
+        for j in 0..W {
+            let v = c[i * W + j];
+            if (v as usize).wrapping_sub(d.lo) >= end {
+                strays.push((v, wget(w, i, j)));
+            }
+        }
+    }
+}
+
+/// Weighted corner normals of an n-gon (scalar): Newell normal (relative to
+/// the first corner, for precision on small faces) times corner angle,
+/// passed to `f(vertex, weighted normal)`.
+fn ngon_weights(pos: &[Vec3], c: &[u32], mut f: impl FnMut(u32, Vec3)) {
+    let q = c[0] as usize;
+    let mut n = [0.0f32; 3];
+    for (i, &v) in c.iter().enumerate() {
+        let a = sub(pos[v as usize], pos[q]);
+        let b = sub(pos[c[(i + 1) % c.len()] as usize], pos[q]);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let n = normalize(n);
+    for (i, &v) in c.iter().enumerate() {
+        let pv = pos[v as usize];
+        let a = sub(pos[c[(i + 1) % c.len()] as usize], pv);
+        let b = sub(pos[c[(i + c.len() - 1) % c.len()] as usize], pv);
+        let x = cross(a, b);
+        let ang = atan2_pos(dot(x, x).sqrt(), dot(a, b));
+        f(v, [n[0] * ang, n[1] * ang, n[2] * ang]);
+    }
+}
+
+/// Angle-weighted normal of vertex `v` from a walk around its one-ring,
+/// with the face normals and corner angles of the block kernels.
+fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
+    let he = &mesh.he;
+    let pos = &mesh.pos;
+    let h0 = mesh.v_he[v as usize];
+    if h0 >= DEAD {
+        return [0.0; 3];
+    }
+    let p = |h: u32| pos[he[h as usize].from as usize];
+    let mut acc = [0.0f32; 3];
+    let mut h = h0;
+    loop {
+        let x = he[h as usize];
+        if x.face != NONE {
+            let s0 = mesh.f_he[x.face as usize];
+            let s1 = he[s0 as usize].next;
+            let s2 = he[s1 as usize].next;
+            let s3 = he[s2 as usize].next;
+            let n = if s3 == s0 {
+                cross(sub(p(s1), p(s0)), sub(p(s2), p(s0)))
+            } else if he[s3 as usize].next == s0 {
+                cross(sub(p(s2), p(s0)), sub(p(s3), p(s1)))
+            } else {
+                mesh.face_newell(crate::FaceId(x.face))
+            };
+            let n = normalize(n);
+            let pv = pos[v as usize];
+            let a = sub(p(h ^ 1), pv);
+            let b = sub(p(x.prev), pv);
+            let c = cross(a, b);
+            let ang = atan2_pos(dot(c, c).sqrt(), dot(a, b));
+            add(&mut acc, [n[0] * ang, n[1] * ang, n[2] * ang]);
+        }
+        h = he[(h ^ 1) as usize].next;
+        if h == h0 {
+            break;
+        }
+    }
+    normalize(acc)
 }
 
 /// Recomputes angle-weighted vertex normals into the vertex layer `normal`
@@ -344,54 +763,28 @@ impl NormalTopology {
         o.fill([0.0; 3]);
         let mut w = [0.0f32; 3 * SLOTS];
         let mut q = [[[0.0f32; W]; 3]; 4];
+        // Corners outside the partition are skipped (no window: `false`):
+        // their faces are also listed by the partitions that own them.
+        let mut d = Dest { lo, o: &mut *o, win: &mut [] };
         for b in b0..b2 {
             let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS].try_into().expect("block");
-            let k = if b < b1 { 3 } else { 4 };
-            gather(pos, c, k, &mut q);
-            if k == 3 {
-                tri_math(&q, &mut w);
+            if b < b1 {
+                gather(pos, c, 3, &mut q);
+                tri_math_outlined(&q, &mut w);
+                scatter_tris::<false>(&mut d, c, &w);
             } else {
-                quad_math(&q, &mut w);
-            }
-            for i in 0..k {
-                for j in 0..W {
-                    let v = (c[i * W + j] as usize).wrapping_sub(lo);
-                    if let Some(a) = o.get_mut(v) {
-                        let s = 3 * i * W + j;
-                        a[0] += w[s];
-                        a[1] += w[s + W];
-                        a[2] += w[s + 2 * W];
-                    }
-                }
+                gather(pos, c, 4, &mut q);
+                quad_math_outlined(&q, &mut w);
+                scatter_quads::<false>(&mut d, c, &w);
             }
         }
-        // N-gons (scalar): Newell normal (relative to the first corner, for
-        // precision on small faces) times corner angle.
         for k in n0..n1 {
             let c = &self.ngon_v[self.ngon_off[k] as usize..self.ngon_off[k + 1] as usize];
-            let q = c[0] as usize;
-            let mut n = [0.0f32; 3];
-            for (i, &v) in c.iter().enumerate() {
-                let a = sub(pos[v as usize], pos[q]);
-                let b = sub(pos[c[(i + 1) % c.len()] as usize], pos[q]);
-                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
-            }
-            let n = normalize(n);
-            for (i, &v) in c.iter().enumerate() {
-                let Some(acc) = o.get_mut((v as usize).wrapping_sub(lo)) else {
-                    continue;
-                };
-                let pv = pos[v as usize];
-                let a = sub(pos[c[(i + 1) % c.len()] as usize], pv);
-                let b = sub(pos[c[(i + c.len() - 1) % c.len()] as usize], pv);
-                let x = cross(a, b);
-                let ang = atan2_pos(dot(x, x).sqrt(), dot(a, b));
-                for d in 0..3 {
-                    acc[d] += n[d] * ang;
+            ngon_weights(pos, c, |v, x| {
+                if let Some(a) = o.get_mut((v as usize).wrapping_sub(lo)) {
+                    add(a, x);
                 }
-            }
+            });
         }
         // Branch-free normalisation (zero for zero sums, like `normalize`).
         for a in o.iter_mut() {
@@ -412,7 +805,9 @@ fn counts(mesh: &Mesh) -> [usize; 3] {
 fn gather(pos: &[Vec3], c: &[u32; SLOTS], k: usize, p: &mut [[L; 3]; 4]) {
     // Indices are valid by construction; the clamp (a select, not a branch)
     // lets the compiler drop the bounds checks.
-    let last = pos.len() - 1;
+    // (`checked_sub`, not `- 1`: that wraps for an empty slice in release
+    // builds, and then the bounds checks stay.)
+    let Some(last) = pos.len().checked_sub(1) else { return };
     for (i, pi) in p.iter_mut().enumerate().take(k) {
         for j in 0..W {
             let q = pos[(c[i * W + j] as usize).min(last)];
@@ -438,9 +833,9 @@ fn lsub(a: &[L; 3], b: &[L; 3]) -> [L; 3] {
 fn lcross(a: &[L; 3], b: &[L; 3]) -> [L; 3] {
     let mut r = [[0.0f32; W]; 3];
     for j in 0..W {
-        r[0][j] = a[1][j] * b[2][j] - a[2][j] * b[1][j];
-        r[1][j] = a[2][j] * b[0][j] - a[0][j] * b[2][j];
-        r[2][j] = a[0][j] * b[1][j] - a[1][j] * b[0][j];
+        r[0][j] = madd(a[1][j], b[2][j], -(a[2][j] * b[1][j]));
+        r[1][j] = madd(a[2][j], b[0][j], -(a[0][j] * b[2][j]));
+        r[2][j] = madd(a[0][j], b[1][j], -(a[1][j] * b[0][j]));
     }
     r
 }
@@ -449,7 +844,7 @@ fn lcross(a: &[L; 3], b: &[L; 3]) -> [L; 3] {
 fn ldot(a: &[L; 3], b: &[L; 3]) -> L {
     let mut r = [0.0f32; W];
     for j in 0..W {
-        r[j] = a[0][j] * b[0][j] + a[1][j] * b[1][j] + a[2][j] * b[2][j];
+        r[j] = madd(a[2][j], b[2][j], madd(a[1][j], b[1][j], a[0][j] * b[0][j]));
     }
     r
 }
@@ -469,6 +864,18 @@ fn lunit(m: &[L; 3]) -> [L; 3] {
     r
 }
 
+/// Corner angles `atan2(sqrt(s2), -d)` per lane: `s2` is the squared norm
+/// of the cross product of the corner's edges, `d` their dot product (one
+/// edge pointing into the corner, one out of it).
+#[inline(always)]
+fn langle(s2: &L, d: &L) -> L {
+    let mut a = [0.0f32; W];
+    for j in 0..W {
+        a[j] = atan2_pos(s2[j].sqrt(), -d[j]);
+    }
+    a
+}
+
 /// Writes `n * angle` for corner `i` of the block.
 #[inline(always)]
 fn put(w: &mut [f32; 3 * SLOTS], n: &[L; 3], i: usize, ang: &L) {
@@ -481,8 +888,8 @@ fn put(w: &mut [f32; 3 * SLOTS], n: &[L; 3], i: usize, ang: &L) {
 
 /// Weighted normals (unit face normal times corner angle) of a block of W
 /// triangles, per corner (layout: corner `i`, axis `k`, lane `j` at
-/// `(3 * i + k) * W + j`). Out of line for the reason given at `quad_math`.
-#[inline(never)]
+/// `(3 * i + k) * W + j`).
+#[inline(always)]
 fn tri_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let e = [lsub(&p[1], &p[0]), lsub(&p[2], &p[1]), lsub(&p[0], &p[2])];
     let m = lcross(&e[0], &lsub(&p[2], &p[0]));
@@ -491,16 +898,13 @@ fn tri_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let l2 = ldot(&m, &m);
     for i in 0..3 {
         let d = ldot(&e[i], &e[(i + 2) % 3]);
-        let a: L = std::array::from_fn(|j| atan2_pos(l2[j].sqrt(), -d[j]));
+        let a = langle(&l2, &d);
         put(w, &n, i, &a);
     }
 }
 
 /// Weighted normals of a block of W quads, laid out as in `tri_math`.
-// Kept out of line: inlined into the gathers, the compiler subtracts the
-// gathered scalars before packing them into vectors, which costs more
-// than the call.
-#[inline(never)]
+#[inline(always)]
 fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let n = lunit(&lcross(&lsub(&p[2], &p[0]), &lsub(&p[3], &p[1])));
     let e = [lsub(&p[1], &p[0]), lsub(&p[2], &p[1]), lsub(&p[3], &p[2]), lsub(&p[0], &p[3])];
@@ -509,9 +913,45 @@ fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
         let x = lcross(ep, &e[i]);
         let s2 = ldot(&x, &x);
         let d = ldot(&e[i], ep);
-        let a: L = std::array::from_fn(|j| atan2_pos(s2[j].sqrt(), -d[j]));
+        let a = langle(&s2, &d);
         put(w, &n, i, &a);
     }
+}
+
+/// [`tri_math`] out of line, for the cached kernel, which gathers in its
+/// own loop. On x86-64 (SSE2, 16 vector registers) the fused
+/// [`tri_weights`] spills heavily and made the cached path 15-30% slower
+/// on Zen 2 than this split; on aarch64 the two are about even.
+#[inline(never)]
+fn tri_math_outlined(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+    tri_math(p, w)
+}
+
+/// [`quad_math`] out of line (see [`tri_math_outlined`]).
+#[inline(never)]
+fn quad_math_outlined(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+    quad_math(p, w)
+}
+
+/// Gathers the corner positions of a block of triangles (vertex indices
+/// `c`) and computes its weighted corner normals (see `tri_math`), for the
+/// uncached kernel. Gather and math in one out-of-line function: the
+/// positions go straight into vector registers instead of through a stack
+/// buffer (measured slightly faster than the split of the cached kernel
+/// there, on both Zen 2 and the M5).
+#[inline(never)]
+fn tri_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
+    let mut p = [[[0.0f32; W]; 3]; 4];
+    gather(pos, c, 3, &mut p);
+    tri_math(&p, w);
+}
+
+/// [`tri_weights`] for quads.
+#[inline(never)]
+fn quad_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
+    let mut p = [[[0.0f32; W]; 3]; 4];
+    gather(pos, c, 4, &mut p);
+    quad_math(&p, w);
 }
 
 /// `a * b + c`, fused where the target has a fast FMA (aarch64, or x86 built
@@ -713,6 +1153,22 @@ mod tests {
         for seed in 1..6 {
             v.push(("soup", soup(seed)));
         }
+        // Vertices in random order: faces reach far outside their chunk's range.
+        let g = Mesh::grid(40, 30, 3.0, 2.0);
+        let mut r = Rng(17);
+        let nv = g.v_he.len();
+        let mut perm: Vec<u32> = (0..nv as u32).collect();
+        for i in (1..nv).rev() {
+            let j = ((r.next() + 1.0) * 0.5 * (i + 1) as f32) as usize % (i + 1);
+            perm.swap(i, j);
+        }
+        let mut pos = vec![[0.0f32; 3]; nv];
+        for v in 0..nv {
+            let p = g.pos[v];
+            pos[perm[v] as usize] = [p[0], p[1], 0.05 * (p[0] * 3.0).sin()];
+        }
+        let faces: Vec<Vec<u32>> = g.faces().map(|f| g.face_vertices(f).map(|v| perm[v.index()]).collect()).collect();
+        v.push(("shuffled grid", Mesh::from_polygons(&pos, &faces).unwrap()));
         // Tombstones and isolated vertices.
         let mut g = Mesh::grid(6, 6, 1.0, 1.0);
         jitter(&mut g, 0.01, 3);
@@ -733,7 +1189,13 @@ mod tests {
             let topo = NormalTopology::new(&m);
             let cached = topo.vertex_normals(&m);
             let (e1, n) = max_err(&m, &cached);
-            let (e2, _) = max_err(&m, &vertex_normals(&m));
+            let uncached = vertex_normals(&m);
+            let (e2, _) = max_err(&m, &uncached);
+            for v in 0..m.v_he.len() {
+                if m.v_he[v] >= DEAD {
+                    assert_eq!(uncached[v], [0.0; 3]);
+                }
+            }
             let (e3, _) = max_err(&m, &m.vertex_normals());
             eprintln!("{name}: {n} vertices, max error cached {e1:.2e} uncached {e2:.2e} core {e3:.2e} rad");
             assert!(e1 < 2e-6, "{name}: cached {e1}");
@@ -752,6 +1214,20 @@ mod tests {
             for r in [1, 3, 7] {
                 let (e, _) = max_err(&m, &NormalTopology::build(&m, Some(r)).vertex_normals(&m));
                 assert!(e < 2e-6, "{name}: {r} per partition: {e}");
+            }
+            // Uncached: many chunks, tiny windows (strays, one-ring recomputes).
+            let nf = m.f_he.len();
+            for nch in [2, 3, 7, nf.max(1)] {
+                for kw in [Some(1), Some(4), None] {
+                    let n = vertex_normals_chunked(&m, nch, kw);
+                    let (e, _) = max_err(&m, &n);
+                    assert!(e < 2e-6, "{name}: {nch} chunks, window {kw:?}: {e}");
+                    for v in 0..m.v_he.len() {
+                        if m.v_he[v] >= DEAD {
+                            assert_eq!(n[v], [0.0; 3]);
+                        }
+                    }
+                }
             }
         }
     }
@@ -781,9 +1257,11 @@ mod tests {
     fn empty_and_isolated() {
         let m = Mesh::new();
         assert!(NormalTopology::new(&m).vertex_normals(&m).is_empty());
+        assert!(vertex_normals(&m).is_empty());
         let mut m = Mesh::new();
         m.add_vertex([1.0, 2.0, 3.0]);
         assert_eq!(NormalTopology::new(&m).vertex_normals(&m), vec![[0.0; 3]]);
+        assert_eq!(vertex_normals(&m), vec![[0.0; 3]]);
     }
 
     #[test]
