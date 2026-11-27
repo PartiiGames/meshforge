@@ -16,6 +16,8 @@
 //! - [`sparse`] and [`solver`]: a symmetric sparse matrix and the
 //!   [`solver::SpdSolver`] trait, with a faer sparse Cholesky backend and a
 //!   preconditioned CG fallback for when the factor would be too big.
+//! - [`transfer`]: `transfer_weights`, robust transfer by weight inpainting
+//!   (Abdrashitov et al. 2023), milestone W3.
 //! - [`post`]: top-k accumulation, smoothing, pruning, normalisation and the
 //!   `u8` export helpers.
 //!
@@ -33,6 +35,7 @@ pub mod laplacian;
 pub mod post;
 pub mod solver;
 pub mod sparse;
+pub mod transfer;
 pub mod weld;
 
 use crate::math::{Point3, Vec3};
@@ -40,6 +43,11 @@ use crate::trimesh::TriMesh;
 use std::fmt;
 
 pub use post::{joints_to_u8, quantize_u8_255, Influences4};
+pub use transfer::{
+    transfer_weights, transfer_weights_with, InpaintEnergy, PartMode, PartRule, ShellMethod,
+    ShellReport, ShellRole, ShellSelector, SkinnedMeshRef, TransferOptions, WeightsOutput,
+    WeightsReport,
+};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///
@@ -146,6 +154,15 @@ pub enum WeightsError {
     },
     /// The linear solver failed.
     Solver(solver::SolverError),
+    /// The source of a transfer has a different number of weight rows than vertices.
+    WeightCount {
+        /// Number of weight rows.
+        weights: usize,
+        /// Number of positions.
+        positions: usize,
+    },
+    /// The source of a transfer has no vertices.
+    EmptySource,
 }
 
 impl fmt::Display for WeightsError {
@@ -160,6 +177,10 @@ impl fmt::Display for WeightsError {
                 write!(f, "{normals} normals for {positions} positions")
             }
             WeightsError::Solver(e) => write!(f, "solver: {e}"),
+            WeightsError::WeightCount { weights, positions } => {
+                write!(f, "{weights} weight rows for {positions} source positions")
+            }
+            WeightsError::EmptySource => write!(f, "the transfer source has no vertices"),
         }
     }
 }
