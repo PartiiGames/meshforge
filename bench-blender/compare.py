@@ -6,6 +6,10 @@
   compare.py --blender blender.json --modelii modelii.json [--stat median]
 
 Speed-up = Blender time / modelii time (above 1 means modelii is faster).
+A case whose modelii result has `extra.repeated_edits` (vertex_normals: the
+cached path, topology index reused) gets a second row, "<case> (repeated
+edits)", against the same Blender time; that row is informational and is not
+counted in the geometric mean or the 2x tally.
 Standard library only.
 """
 
@@ -75,6 +79,7 @@ def main(argv=None):
     print("|---|---:|---:|---:|:---:|---|---:|")
     speedups = []
     mismatches = 0
+    extra_rows = []
     for n in names:
         bc, mc = bcases.get(n), mcases.get(n)
         bt = bc.get(key) if bc and bc.get("status") == "ok" else None
@@ -95,12 +100,26 @@ def main(argv=None):
         threads = (bc or mc).get("threads", b.get("threads"))
         print("| %s | %s | %s | %s | %s | %s | %s |" % (
             n, fmt_ms(mt), fmt_ms(bt), sp, cms, b.get("node", "?"), threads))
+        rep = mc.get("extra", {}).get("repeated_edits") if mc and mc.get("status") == "ok" else None
+        if isinstance(rep, dict):
+            rt = rep.get(key)
+            if bt and rt:
+                s = bt / rt
+                rsp = ("(%.2fx)" if cm is False else "%.2fx") % s
+            else:
+                rsp = "–"
+            print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s |" % (
+                n, fmt_ms(rt), fmt_ms(bt), rsp, cms, b.get("node", "?"), threads))
+            extra_rows.append(n)
 
     print()
     if speedups:
         geo = math.exp(sum(math.log(s) for s in speedups) / len(speedups))
         print("Geometric-mean speed-up over %d cases: **%.2fx**; %d of %d at 2x or better." % (
             len(speedups), geo, sum(s >= 2.0 for s in speedups), len(speedups)))
+    if extra_rows:
+        print("Rows marked (repeated edits) reuse a topology index built once, untimed (the cached path for "
+              "re-normalising one mesh after each edit); they are not counted above.")
     if mismatches:
         print("%d case(s) have different output counts; their speed-up is shown in brackets and left out of the mean." % mismatches)
     st = b.get("startup_ms")
