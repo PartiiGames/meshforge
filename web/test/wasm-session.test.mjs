@@ -1,0 +1,60 @@
+// Loads the built wasm (run scripts/build-wasm.sh first) and drives a short
+// session through the same API the preview page uses.
+// Run: node --test web/test/*.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { initSync, Session } from '../pkg/modelii_wasm.js';
+
+const wasm = readFileSync(new URL('../pkg/modelii_wasm_bg.wasm', import.meta.url));
+initSync({ module: wasm });
+
+const run = (s, cmd) => JSON.parse(s.apply_json(JSON.stringify(cmd)));
+
+test('short session through the wasm build', () => {
+  const s = new Session();
+  let r = run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.result.counts, { vertices: 8, edges: 12, faces: 6 });
+
+  r = run(s, { op: 'select', object: 'box', select: { faces_facing: [0, 1, 0] } });
+  assert.deepEqual(r.result.selection.ids, [3]);
+  assert.deepEqual(Array.from(s.selection('box')), [3]);
+  assert.equal(s.selection_domain('box'), 'faces');
+
+  r = run(s, { op: 'transform', object: 'box', translate: [0, 1, 0] });
+  assert.equal(r.result.moved_vertices, 4);
+
+  const b = s.mesh_buffers('box', true);
+  assert.equal(b.triangle_count(), 12);
+  const pos = b.positions();
+  const nrm = b.normals();
+  const idx = b.indices();
+  const triFaces = b.tri_faces();
+  const uvs = b.uvs();
+  assert.ok(pos instanceof Float32Array && nrm instanceof Float32Array);
+  assert.ok(idx instanceof Uint32Array && triFaces instanceof Uint32Array);
+  assert.equal(pos.length, 36 * 3);
+  assert.equal(uvs.length, 36 * 2);
+  assert.equal(Math.max(...pos.filter((_, i) => i % 3 === 1)), 1.5);
+  b.free();
+
+  r = run(s, { op: 'export_glb' });
+  assert.ok(r.result.glb_bytes > 100);
+  r = run(s, { op: 'import_gltf', data: r.result.glb_base64, name: 'copy' });
+  assert.deepEqual(r.result.created_objects, ['copy']);
+
+  r = run(s, { op: 'undo' });
+  assert.deepEqual(r.result.deleted_objects, ['copy']);
+  // Stubbed until the edit ops land; once wired it must succeed.
+  r = run(s, { op: 'extrude', object: 'box', distance: 0.2 });
+  if (!r.ok) assert.equal(r.error.code, 'not_implemented', r.error.message);
+  else run(s, { op: 'undo' });
+
+  r = run(s, { op: 'select', object: 'box', select: { faces: [12] } });
+  assert.equal(r.error.code, 'face_not_found');
+  assert.equal(r.error.message, "face 12 does not exist; mesh 'box' has 6 faces (ids 0..5)");
+  assert.deepEqual(Array.from(s.object_names()), ['box']);
+  assert.equal(s.mesh_buffers('nope', true), undefined);
+  s.free();
+});
