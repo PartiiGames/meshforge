@@ -13,7 +13,8 @@ mod sha256;
 
 use modelii::io::gltf::export_glb;
 use modelii::ops::{
-    extrude_faces, merge_by_distance, mirror, subdivide_catmull_clark, Axis, MirrorOptions,
+    extrude_faces, merge_by_distance, mirror, subdivide_catmull_clark, vertex_normals, Axis,
+    MirrorOptions, NormalTopology,
 };
 use modelii::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -322,14 +323,57 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
-        "vertex_normals" => Ok((
-            "modelii::ops::vertex_normals (face + angle-weighted vertex normals)".into(),
-            Box::new(move |m| {
-                let (t, n) = timed(|| modelii::ops::vertex_normals(black_box(&m)));
-                black_box(n);
-                Ok((t, m, json!({})))
-            }),
-        )),
+        "vertex_normals" => {
+            // Timed: a full recompute of face + vertex normals after a
+            // positions change, what the Blender side measures. Blender keeps
+            // one mesh (with its face/corner arrays and runtime caches) across
+            // all repeats and only tags positions dirty; likewise the
+            // position-independent topology index (`NormalTopology`, built
+            // from connectivity only) is built once, outside the timed region,
+            // and reused for every repeat. Every repeat's input is a fresh copy
+            // of the same base mesh, so the topology is identical (checked).
+            //
+            // `extra` also reports, as medians over all calls but the first:
+            // the index build, a recompute with a freshly built index and the
+            // no-cache `vertex_normals`.
+            let state: std::cell::RefCell<(Option<NormalTopology>, [Vec<f64>; 3])> =
+                Default::default();
+            Ok((
+                "modelii::ops::NormalTopology::vertex_normals (face + angle-weighted vertex normals; topology index built once, untimed)".into(),
+                Box::new(move |m| {
+                    let mut st = state.borrow_mut();
+                    if st.0.is_none() {
+                        st.0 = Some(NormalTopology::new(&m));
+                    }
+                    // The timed call first, so the extra measurements below
+                    // do not disturb its caches.
+                    let topo = st.0.as_ref().expect("set above");
+                    let (t, n) = timed(|| topo.vertex_normals(black_box(&m)));
+                    black_box(n);
+                    let (t_build, fresh) = timed(|| NormalTopology::new(black_box(&m)));
+                    if st.0.as_ref() != Some(&fresh) {
+                        return Err("topology changed between repeats".into());
+                    }
+                    let (t_fresh, n) = timed(|| fresh.vertex_normals(black_box(&m)));
+                    black_box(n);
+                    let (t_cold, n) = timed(|| vertex_normals(black_box(&m)));
+                    black_box(n);
+                    st.1[0].push(t_build);
+                    st.1[1].push(t_fresh);
+                    st.1[2].push(t_cold);
+                    let med = |v: &[f64]| {
+                        let v = if v.len() > 1 { &v[1..] } else { v };
+                        stats(v)["median_ms"].clone()
+                    };
+                    let extra = json!({
+                        "topology_build_median_ms": med(&st.1[0]),
+                        "fresh_index_median_ms": med(&st.1[1]),
+                        "uncached_median_ms": med(&st.1[2]),
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         "gltf_export" => {
             if p.get("uvs").and_then(Value::as_bool) == Some(true) {
                 return Err("uvs = true is not supported by this case".into());

@@ -1,17 +1,20 @@
 //! Read-only queries: normals, bounds, topology statistics, triangulation.
 
 use super::{Mesh, DEAD, NONE};
-use crate::handles::{FaceId, HalfEdgeId, VertId};
-use crate::math::{add, angle, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
+use crate::handles::{FaceId, HalfEdgeId};
+use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
 
 impl Mesh {
     /// Newell vector of face `f`: direction = face normal, length = 2 x area.
-    /// Robust for non-planar and concave polygons.
+    /// Robust for non-planar and concave polygons. Computed relative to the
+    /// face's first vertex, so small faces far from the origin keep their
+    /// precision.
     pub fn face_newell(&self, f: FaceId) -> Vec3 {
+        let o = self.pos[self.he[self.f_he[f.index()] as usize].from as usize];
         let mut n = [0.0; 3];
         for h in self.face_halfedges(f) {
-            let a = self.pos[self.he[h.index()].from as usize];
-            let b = self.pos[self.he[h.index() ^ 1].from as usize];
+            let a = sub(self.pos[self.he[h.index()].from as usize], o);
+            let b = sub(self.pos[self.he[h.index() ^ 1].from as usize], o);
             n[0] += (a[1] - b[1]) * (a[2] + b[2]);
             n[1] += (a[2] - b[2]) * (a[0] + b[0]);
             n[2] += (a[0] - b[0]) * (a[1] + b[1]);
@@ -71,72 +74,11 @@ impl Mesh {
     }
 
     /// Angle-weighted vertex normals (Thürmer & Wüthrich 1998), indexed by
-    /// vertex slot. Isolated/deleted vertices get zero.
+    /// vertex slot. Isolated/deleted vertices get zero. Same as
+    /// [`crate::ops::vertex_normals`]; for repeated recomputes while only
+    /// positions change, see [`crate::ops::NormalTopology`].
     pub fn vertex_normals(&self) -> Vec<Vec3> {
-        let fnorm = self.face_normals();
-        #[cfg(feature = "rayon")]
-        {
-            use rayon::prelude::*;
-            let mut out = vec![[0.0f32; 3]; self.v_he.len()];
-            out.par_iter_mut()
-                .enumerate()
-                .for_each(|(v, o)| *o = self.vertex_normal_with(v as u32, &fnorm));
-            out
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            let mut acc = vec![[0.0f32; 3]; self.v_he.len()];
-            for (f, &h0) in self.f_he.iter().enumerate() {
-                if h0 == DEAD {
-                    continue;
-                }
-                let n = fnorm[f];
-                let mut h = h0;
-                let mut p_prev =
-                    self.pos[self.he[self.he[h0 as usize].prev as usize].from as usize];
-                let mut v = self.he[h as usize].from;
-                let mut p = self.pos[v as usize];
-                loop {
-                    let hn = self.he[h as usize].next;
-                    let vn = self.he[hn as usize].from;
-                    let p_next = self.pos[vn as usize];
-                    let a = angle(sub(p_next, p), sub(p_prev, p));
-                    let s = &mut acc[v as usize];
-                    s[0] += n[0] * a;
-                    s[1] += n[1] * a;
-                    s[2] += n[2] * a;
-                    if hn == h0 {
-                        break;
-                    }
-                    h = hn;
-                    p_prev = p;
-                    p = p_next;
-                    v = vn;
-                }
-            }
-            for n in &mut acc {
-                *n = normalize(*n);
-            }
-            acc
-        }
-    }
-
-    /// Angle-weighted normal of one vertex given precomputed face normals.
-    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
-    fn vertex_normal_with(&self, v: u32, fnorm: &[Vec3]) -> Vec3 {
-        let mut acc = [0.0f32; 3];
-        let p = self.pos[v as usize];
-        for h in self.vertex_outgoing(VertId(v)) {
-            let x = self.he[h.index()];
-            if x.face == NONE {
-                continue;
-            }
-            let p_next = self.pos[self.he[h.index() ^ 1].from as usize];
-            let p_prev = self.pos[self.he[x.prev as usize].from as usize];
-            let a = angle(sub(p_next, p), sub(p_prev, p));
-            acc = add(acc, scale(fnorm[x.face as usize], a));
-        }
-        normalize(acc)
+        crate::ops::vertex_normals(self)
     }
 
     /// Bounding box of the live vertices, `None` if there are none.
