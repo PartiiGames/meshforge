@@ -64,6 +64,12 @@ Algorithms implemented from published papers and references (no code copied):
   intrinsic mollification and intrinsic Delaunay Laplacian (crates/modelii/src/weights/laplacian.rs).
 - A. Bobenko, B. Springborn, "A Discrete Laplace-Beltrami Operator for Simplicial Surfaces", 2007:
   intrinsic Delaunay edge flips.
+- R. Abdrashitov, K. Raichstat, J. Monsen, D. Hill, "Robust Skin Weights Transfer via Weight
+  Inpainting", SIGGRAPH Asia 2023 Technical Communications: closest-point matching with distance and
+  normal filters, inpainting of unmatched vertices, boundary smoothing
+  (crates/modelii/src/weights/transfer.rs). Written from the paper; no implementation was read.
+- A. Jacobson, L. Kavan, O. Sorkine-Hornung, "Robust Inside-Outside Segmentation using Generalized
+  Winding Numbers", SIGGRAPH 2013: poke-through metric in the transfer tests.
 
 crates/modelii-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).
