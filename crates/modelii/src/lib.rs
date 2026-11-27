@@ -27,10 +27,14 @@ pub(crate) mod hash;
 pub mod math;
 pub mod mesh;
 mod primitives;
+pub mod scene;
 pub mod skin;
+pub mod trimesh;
 
 pub use attr::{AttrData, AttrDomain, AttrKind};
 pub use handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 pub use math::{Aabb, Mat4, Point3, Scalar, Vec3};
 pub use mesh::{BuildError, BuildReport, Mesh, Remap, TopologyError, ValidationError};
+pub use scene::{Object, Scene};
 pub use skin::{Bone, Influence, Skeleton, SkinWeights};
+pub use trimesh::TriMesh;
