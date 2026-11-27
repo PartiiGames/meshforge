@@ -299,7 +299,8 @@ pub fn boolean_with_report(
         }
     }
     let scale = input::grid_scale(a, b);
-    let ops = [Operand::new(a, scale), Operand::new(b, scale)];
+    let (oa, ob) = join(|| Operand::new(a, scale), || Operand::new(b, scale));
+    let ops = [oa, ob];
     let nva = a.vertex_slots() as u32;
     let nvb = b.vertex_slots() as u32;
     let ctx = Ctx {
@@ -457,10 +458,11 @@ pub fn boolean_with_report(
     rep.truncate(nv);
 
     // --- classify and assemble ---------------------------------------------
-    let labels = [
-        classify::label(&ops, &subs, &pts, 0),
-        classify::label(&ops, &subs, &pts, 1),
-    ];
+    let (la, lb) = join(
+        || classify::label(&ops, &subs, &pts, 0),
+        || classify::label(&ops, &subs, &pts, 1),
+    );
+    let labels = [la, lb];
     let (mesh, warn) = assemble::assemble(
         &ops, &subs, &labels, &pts, &ploc, &rep, nva, scale, op, opts,
     )?;
@@ -474,6 +476,18 @@ pub fn boolean_with_report(
         warnings,
         stats,
     })
+}
+
+/// `(f(), g())`, concurrently with the `rayon` feature.
+fn join<A: Send, B: Send>(f: impl FnOnce() -> A + Send, g: impl FnOnce() -> B + Send) -> (A, B) {
+    #[cfg(feature = "rayon")]
+    {
+        rayon::join(f, g)
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        (f(), g())
+    }
 }
 
 /// Warning for operands whose surfaces never cross.

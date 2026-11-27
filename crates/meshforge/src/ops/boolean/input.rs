@@ -123,7 +123,7 @@ pub(crate) fn grid_scale(a: &Mesh, b: &Mesh) -> f64 {
             }
         }
     }
-    if !(m > 0.0) {
+    if m <= 0.0 || !m.is_finite() {
         return 1.0;
     }
     // Smallest e with 2^e >= m.

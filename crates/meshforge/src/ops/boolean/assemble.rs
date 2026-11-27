@@ -36,14 +36,13 @@ impl Src {
 /// Whether mesh `s`'s sub-triangle with `label` is kept, and flipped.
 fn keep(op: BooleanOp, s: usize, l: Label) -> Option<bool> {
     use Label::*;
-    let k = match (op, s, l) {
+    match (op, s, l) {
         (BooleanOp::Union, 0, Out | Same) | (BooleanOp::Union, 1, Out) => Some(false),
         (BooleanOp::Intersection, 0, In | Same) | (BooleanOp::Intersection, 1, In) => Some(false),
         (BooleanOp::Difference, 0, Out | Opposite) => Some(false),
         (BooleanOp::Difference, 1, In) => Some(true),
         _ => None,
-    };
-    k
+    }
 }
 
 /// Barycentric weights of point `p` in the triangle `c` (projected on the
@@ -55,7 +54,7 @@ fn bary(c: [&HPoint; 3], p: &HPoint, i: usize, j: usize) -> [f32; 3] {
         (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
     };
     let tot = area(a, b, cc);
-    if !(tot.abs() > 0.0) {
+    if tot == 0.0 || !tot.is_finite() {
         return [1.0 / 3.0; 3];
     }
     let w = [
@@ -64,7 +63,7 @@ fn bary(c: [&HPoint; 3], p: &HPoint, i: usize, j: usize) -> [f32; 3] {
         (area(a, b, pp) / tot).max(0.0),
     ];
     let s = w[0] + w[1] + w[2];
-    if !(s > 0.0) {
+    if s <= 0.0 || !s.is_finite() {
         return [1.0 / 3.0; 3];
     }
     w.map(|x| (x / s) as f32)
@@ -75,7 +74,7 @@ fn along(a: &HPoint, b: &HPoint, p: &HPoint) -> f32 {
     let d: [f64; 3] = std::array::from_fn(|k| b.approx[k] - a.approx[k]);
     let e: [f64; 3] = std::array::from_fn(|k| p.approx[k] - a.approx[k]);
     let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    if !(dd > 0.0) {
+    if dd <= 0.0 || !dd.is_finite() {
         return 0.0;
     }
     (((d[0] * e[0] + d[1] * e[1] + d[2] * e[2]) / dd).clamp(0.0, 1.0)) as f32
