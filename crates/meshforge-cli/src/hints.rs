@@ -3,22 +3,46 @@
 
 use crate::apidoc;
 use meshforge::command::ALL_OPS;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Where session objects came from, to write runnable hint commands.
 #[derive(Default)]
 pub struct HintCtx {
     /// (object name, `--in` spec that loads it).
     pub inputs: Vec<(String, String)>,
+    /// The `--session` file, if any.
+    pub session: Option<String>,
 }
 
 impl HintCtx {
-    fn run_with(&self, object: &str, cmd: &Value) -> String {
+    fn run_with(&self, object: &str, cmd: &str) -> String {
+        if let Some(s) = &self.session {
+            return format!("Run meshforge apply --session {s} -e '{cmd}'");
+        }
         match self.inputs.iter().find(|(o, _)| o == object) {
             Some((_, spec)) => format!("Run 'meshforge apply - --in {spec}' with {cmd} on stdin"),
             None => format!("Add {cmd} to your commands before the failing one"),
         }
     }
+}
+
+/// JSON string literal.
+fn js(s: &str) -> String {
+    Value::String(s.to_string()).to_string()
+}
+
+fn query_cmd(object: &str, what: &str) -> String {
+    format!(
+        r#"{{"op":"query","object":{},"include":["{what}"]}}"#,
+        js(object)
+    )
+}
+
+fn select_cmd(object: &str, sel: &str) -> String {
+    format!(
+        r#"{{"op":"select","object":{},"select":{sel}}}"#,
+        js(object)
+    )
 }
 
 fn example_line(op: &str) -> Option<String> {
@@ -69,29 +93,29 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
             }
         }
         "object_exists" => format!(
-            "choose a new \"name\", or remove the old one first with {}",
-            json!({"op":"delete_object","object": err["name"]})
+            "choose a new \"name\", or remove the old one first with {{\"op\":\"delete_object\",\"object\":{}}}",
+            js(err["name"].as_str().unwrap_or("NAME"))
         ),
         "face_not_found" => format!(
             "{} to list faces, or select by direction instead of ids: {}",
-            ctx.run_with(object, &json!({"op":"query","object":object,"include":["faces"]})),
-            json!({"op":"select","object":object,"select":{"faces_facing":[0,1,0]}})
+            ctx.run_with(object, &query_cmd(object, "faces")),
+            select_cmd(object, r#"{"faces_facing":[0,1,0]}"#)
         ),
         "vertex_not_found" => format!(
             "{} to list vertices, or select by region: {}",
-            ctx.run_with(object, &json!({"op":"query","object":object,"include":["vertices"]})),
-            json!({"op":"select","object":object,"select":{"in_box":{"min":[-1,-1,-1],"max":[1,1,1]},"domain":"vertices"}})
+            ctx.run_with(object, &query_cmd(object, "vertices")),
+            select_cmd(object, r#"{"in_box":{"min":[-1,-1,-1],"max":[1,1,1]},"domain":"vertices"}"#)
         ),
         "edge_not_found" => format!(
             "an edge is two vertex ids next to each other in one face's vertex list. {} to see each face's vertices",
-            ctx.run_with(object, &json!({"op":"query","object":object,"include":["faces"]}))
+            ctx.run_with(object, &query_cmd(object, "faces"))
         ),
         "empty_selection" => {
             let needed = err["needed"].as_str().unwrap_or("faces");
             let sel = if needed == "vertices" {
-                json!({"op":"select","object":object,"select":{"all":true,"domain":"vertices"}})
+                select_cmd(object, r#"{"all":true,"domain":"vertices"}"#)
             } else {
-                json!({"op":"select","object":object,"select":{"faces_facing":[0,1,0]}})
+                select_cmd(object, r#"{"faces_facing":[0,1,0]}"#)
             };
             format!("put a select before this command, e.g. {sel}, or pass \"{needed}\":[ids] in the command")
         }
@@ -108,8 +132,8 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
             err["op"].as_str().unwrap_or(op.unwrap_or("?"))
         ),
         "op_failed" => format!(
-            "the kernel refused this edit (nothing changed). Try other values or a different selection; check the mesh with {}",
-            json!({"op":"query","object":object,"include":["counts","validate"]})
+            "the kernel refused this edit (nothing changed). Try other values or a different selection; check the mesh with {{\"op\":\"query\",\"object\":{},\"include\":[\"counts\",\"validate\"]}}",
+            js(object)
         ),
         "import" => "check the data is a valid .glb/.gltf (import_gltf) or OBJ text (import_obj), base64-encoded; or load files with --in instead".into(),
         "export" => "make sure the session has objects ({\"op\":\"query\"} lists them)".into(),

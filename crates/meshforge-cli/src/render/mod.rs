@@ -62,6 +62,19 @@ impl View {
         )
     }
 
+    /// Canonical name.
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Front => "front",
+            View::Back => "back",
+            View::Right => "side",
+            View::Left => "left",
+            View::ThreeQuarter => "iso",
+            View::Top => "top",
+            View::Bottom => "bottom",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             View::Front => "FRONT (+Z)",

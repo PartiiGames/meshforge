@@ -261,6 +261,7 @@ fn render_preview(
                     .iter()
                     .map(|o| (o.clone(), file.to_string()))
                     .collect(),
+                session: None,
             };
             let cmd = match (&v, reply["failed_index"].as_u64()) {
                 (Value::Array(a), Some(i)) => a.get(i as usize),
@@ -286,11 +287,7 @@ fn render_preview(
     let png = render::render_session(&session, &names, &opts)?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
-    let views: Vec<String> = opts
-        .views
-        .iter()
-        .map(|v| format!("{v:?}").to_ascii_lowercase())
-        .collect();
+    let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
     Ok(Out {
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names, "ms": (ms * 10.0).round() / 10.0}),

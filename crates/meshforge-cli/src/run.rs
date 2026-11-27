@@ -288,7 +288,10 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         crate::limits::apply(&mut session, m);
     }
 
-    let mut ctx = HintCtx::default();
+    let mut ctx = HintCtx {
+        session: a.session.clone(),
+        ..HintCtx::default()
+    };
     for spec in &a.inputs {
         let (name, path) = load::split_named(spec);
         let file = load::read_model(&path)?;
