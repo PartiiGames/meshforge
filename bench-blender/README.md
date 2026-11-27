@@ -271,3 +271,30 @@ Same M5 MacBook Pro, Blender 5.0.1, `-t 4` / `--threads 4`, warm-up 1 + 5 repeat
 | boolean_difference | 14.2 | 936 | 52.4 | 39.0 | 66x | closed, volume within 1e-8 |
 
 An earlier run at load ~6-9 measured meshforge at 5.7 / 8.5 ms (Exact 182 / 853 ms). Single-threaded meshforge: 8.9 / 16.2 ms.
+
+### Local decimation results (2026-11-27)
+
+Same M5 MacBook Pro, Blender 5.0.1, `-t 4` / `--threads 4`, run directly on a
+busy machine (`uptime` load average 32-35 during the timing run, 42-80 during
+the quality run). Output counts identical to Blender's.
+
+| case | meshforge median ms | Blender median ms | speed-up |
+|---|---:|---:|---:|
+| decimate_50pct | 788 | 2280 | 2.90x |
+| decimate_10pct | 2380 | 3729 | 1.57x |
+
+`decimate-quality --samples 100000`, two-sided Hausdorff in % of the bbox
+diagonal (meshforge / Blender), same triangle count:
+
+| input | 50 % | 10 % |
+|---|---|---|
+| UV sphere 128 x 64 (seam + poles) | 0.027 / 0.020 | 0.146 / 0.116 |
+| same, no UVs | 0.032 / 0.020 | 0.117 / 0.116 |
+| noisy sphere | 0.295 / 0.358 | 0.562 / 0.532 |
+| seam grid | 0.004 / 0.004 | 0.029 / 0.026 |
+| CC0 body (numeric only) | 0.034 / 0.039 | 0.207 / 0.246 |
+
+Blender does not keep UV seams (seam deviation 1-4.5 % of the diagonal,
+UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
+gap on UV meshes is that constraint. Per-tier hlab results are in the
+decimate report, not here (hlab data stays out of git).
