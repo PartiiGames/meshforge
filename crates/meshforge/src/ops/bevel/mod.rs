@@ -35,7 +35,7 @@
 //! Boundary edges cannot be bevelled and are skipped (counted in
 //! [`BevelResult::skipped_edges`]).
 
-mod assemble;
+pub(crate) mod assemble;
 mod edges;
 mod patch;
 mod profile;
@@ -257,6 +257,36 @@ fn finish(
     r
 }
 
+/// Runs `plan` with width scale 1 and, when clamping and an original face
+/// came out flipped (the local edge-length clamp is not enough on narrow
+/// faces, e.g. pole triangles with every edge bevelled), again with smaller
+/// scales until no original face flips. The returned clamp factor includes
+/// the scale.
+fn clamped(
+    m: &Mesh,
+    opts: &BevelOptions,
+    plan: impl Fn(&mut Out<'_>, f32) -> f32,
+) -> Result<(Mesh, Vec<bool>, usize, f32), BevelError> {
+    let mut k = 1.0f32;
+    let mut attempt = 0;
+    loop {
+        let (nm, removed, nv, c) = run_plan(m, opts.harden_normals, |out| plan(out, k))?;
+        if !opts.clamp_overlap || attempt >= 16 || !flips_original(m, &nm) {
+            return Ok((nm, removed, nv, c * k));
+        }
+        k *= 0.75;
+        attempt += 1;
+    }
+}
+
+/// Whether an original face that survived points the other way now.
+fn flips_original(m: &Mesh, nm: &Mesh) -> bool {
+    m.faces().any(|f| {
+        let a = m.face_newell(f);
+        nm.is_face_alive(f) && dot(a, a) > 1e-20 && dot(a, nm.face_newell(f)) <= 0.0
+    })
+}
+
 /// Runs a planner on `mesh` and rebuilds; returns the new mesh, the
 /// replaced-vertex mask, the original vertex slot count and the clamp scale.
 fn run_plan(
@@ -363,12 +393,13 @@ pub fn bevel_edges(
         })
         .collect();
     let table = ProfileTable::new(profile, segments);
-    let (nm, removed, nv, c) = run_plan(m, opts.harden_normals, |out| {
+    let (nm, removed, nv, c) = clamped(m, opts, |out, k| {
+        let ds: Vec<f32> = d.iter().map(|x| x * k).collect();
         edges::plan(
             out,
             &edges::EdgeBevel {
                 bev: &bev,
-                d: &d,
+                d: &ds,
                 table: &table,
                 clamp: opts.clamp_overlap,
             },
@@ -432,12 +463,13 @@ pub fn bevel_vertices(
             width
         }
     };
-    let (nm, removed, nv, c) = run_plan(m, opts.harden_normals, |out| {
+    let (nm, removed, nv, c) = clamped(m, opts, |out, k| {
+        let dk = |e: usize, v: u32| dist(e, v) * k;
         verts::plan(
             out,
             &verts::VertBevel {
                 sel: &sel,
-                dist: &dist,
+                dist: &dk,
                 table: &table,
                 clamp: opts.clamp_overlap,
             },

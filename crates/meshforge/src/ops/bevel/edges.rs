@@ -532,7 +532,8 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         let mut pt = Patch {
             sides: Vec::with_capacity(nb),
             chains: Vec::with_capacity(nb),
-            centers: Vec::with_capacity(nb),
+            apex: m.pos[vp.v as usize],
+            cap: false,
             corner_frame: vec![0; nb],
             e: p.table.e,
         };
@@ -546,11 +547,10 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         }
         for s in 0..nb {
             let i = nb - 1 - s;
-            let (ids, o) = vp.prof[vp.bidx[i]].as_ref().expect("profile");
+            let (ids, _) = vp.prof[vp.bidx[i]].as_ref().expect("profile");
             let mut side = ids.clone();
             side.reverse();
             pt.sides.push(side);
-            pt.centers.push(*o);
             let mut ch = vp.comb[(i + nb - 1) % nb].clone();
             ch.reverse();
             pt.chains.push(ch);

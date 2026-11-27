@@ -143,16 +143,16 @@ pub(super) fn plan(out: &mut Out<'_>, p: &VertBevel<'_>) -> f32 {
         let mut pt = Patch {
             sides: Vec::with_capacity(nfs),
             chains: Vec::with_capacity(nfs),
-            centers: Vec::with_capacity(nfs),
+            apex: m.pos[vp.v as usize],
+            cap: true,
             corner_frame: vec![0; nfs],
             e: p.table.e,
         };
         for (s, &k) in order.iter().enumerate() {
-            let (ids, o) = vp.prof[k].as_ref().expect("profile");
+            let (ids, _) = vp.prof[k].as_ref().expect("profile");
             let mut side = ids.clone();
             side.reverse();
             pt.sides.push(side);
-            pt.centers.push(*o);
             // From node k back (against rotation) to the next face sector's end.
             let next = order[(s + 1) % nfs];
             let mut ch = vec![vp.nodes[k]];

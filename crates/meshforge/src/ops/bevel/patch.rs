@@ -20,7 +20,8 @@
 //!   6 quads and a triangle.
 //!
 //! Interior positions come from a superellipsoid spanned by the corners
-//! around the mean profile centre `O`: a ring point's place in a regular
+//! `N_s` around the centre `O = (sum N_s - V) / (n - 1)` (`V` the original
+//! vertex, so the square limit of the patch is the old corner): a ring point's place in a regular
 //! `n`-gon domain gives mean value coordinates `l`, normalised to
 //! `x = l / (sum l^e)^(1/e)`, and the point is `O + sum x_s (N_s - O)`. On a
 //! side this reproduces the profile's own superellipse, so for a cube corner
@@ -30,17 +31,22 @@
 
 use super::assemble::Out;
 use super::profile::ProfileTable;
-use crate::math::{add, scale, sub, Point3};
+use crate::math::{add, dot, scale, sub, Point3};
 
 pub(super) struct Patch {
     pub(super) sides: Vec<Vec<u32>>,
     pub(super) chains: Vec<Vec<u32>>,
-    pub(super) centers: Vec<Point3>,
+    /// The original vertex the patch replaces (its corner control point).
+    pub(super) apex: Point3,
     /// Corner frame half-edge for faces nearest corner `s` (its face also
     /// provides the face layers).
     pub(super) corner_frame: Vec<u32>,
     /// Superellipsoid exponent for interior points.
     pub(super) e: f32,
+    /// Vertex-bevel cap: the corners do not span an octant around a centre,
+    /// so interior points come from the flat corner polygon lifted towards
+    /// the old vertex by the profiles' mean bulge.
+    pub(super) cap: bool,
 }
 
 /// Faces a patch with `n` sides and `seg` segments creates.
@@ -171,11 +177,19 @@ fn rings(out: &mut Out<'_>, p: &Patch, table: &ProfileTable) {
         scale(acc, 1.0 / c.len() as f32)
     };
     let corners: Vec<Point3> = (0..n).map(|s| corner_pos(out, s)).collect();
-    let mut o = [0.0; 3];
-    for c in &p.centers {
-        o = add(o, *c);
+    // Frame centre: chosen so that O + sum (N_s - O) is the original vertex,
+    // i.e. the square-profile limit of the patch is the old corner. For a
+    // cube corner this is the exact centre of the rounding sphere.
+    let mut sum = [0.0; 3];
+    for c in &corners {
+        sum = add(sum, *c);
     }
-    let o = scale(o, 1.0 / n as f32);
+    let cmean = scale(sum, 1.0 / n as f32);
+    let o = if p.cap {
+        cmean
+    } else {
+        scale(sub(sum, p.apex), 1.0 / (n - 1) as f32)
+    };
     let a: Vec<Point3> = corners.iter().map(|c| sub(*c, o)).collect();
     let dom: Vec<[f32; 2]> = (0..n)
         .map(|s| {
@@ -183,7 +197,40 @@ fn rings(out: &mut Out<'_>, p: &Patch, table: &ProfileTable) {
             [t.cos(), t.sin()]
         })
         .collect();
+    // Cap lift: mean fraction of the way from each side's chord midpoint to
+    // the old vertex that the side's middle profile point reaches.
+    let lift = sub(p.apex, cmean);
+    let h = if p.cap && dot(lift, lift) > 1e-20 {
+        let mut acc = 0.0;
+        for s in 0..n {
+            let base = scale(add(corners[s], corners[(s + 1) % n]), 0.5);
+            let mid = out.pos[p.sides[s][seg / 2] as usize];
+            let d = sub(p.apex, base);
+            let dd = dot(d, d);
+            if dd > 1e-20 {
+                acc += (dot(sub(mid, base), d) / dd).clamp(0.0, 1.0);
+            }
+        }
+        acc / n as f32
+    } else {
+        0.0
+    };
     let surf = |l: &[f32]| -> Point3 {
+        if p.cap {
+            let tot: f32 = l.iter().map(|x| x.max(0.0)).sum();
+            if !(tot > 0.0) {
+                return o;
+            }
+            let mut q = [0.0; 3];
+            let mut lo = f32::INFINITY;
+            for s in 0..n {
+                let w = l[s].max(0.0) / tot;
+                lo = lo.min(w);
+                q = add(q, scale(corners[s], w));
+            }
+            let k = 1.0 - (1.0 - (n as f32 * lo).min(1.0)).powi(2);
+            return add(q, scale(lift, h * k));
+        }
         let norm: f32 = l
             .iter()
             .map(|x| x.max(0.0).powf(e))

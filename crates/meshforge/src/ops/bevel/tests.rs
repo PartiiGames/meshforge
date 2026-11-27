@@ -441,3 +441,20 @@ fn region_border_and_profiles() {
     }
     let _ = (add([0.0; 3], [0.0; 3]), scale([0.0; 3], 1.0));
 }
+
+#[test]
+fn debug_cube() {
+    let mut m = Mesh::cube(2.0);
+    let nf = m.num_faces();
+    bevel_vertices(&mut m, &[VertId(6)], 0.01, 3, 0.73919785, &opts()).unwrap();
+    for f in m.faces() {
+        let n = m.face_newell(f);
+        let c = m.face_centroid(f);
+        let vs: Vec<_> = m.face_vertices(f).map(|v| m.position(v)).collect();
+        eprintln!(
+            "{} {f:?} (orig {}) n {n:?} {vs:?}",
+            if dot(n, c) <= 0.0 { "BAD" } else { "ok" },
+            f.index() < nf
+        );
+    }
+}
