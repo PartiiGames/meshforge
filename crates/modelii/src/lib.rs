@@ -31,6 +31,7 @@ mod primitives;
 pub mod scene;
 pub mod skin;
 pub mod trimesh;
+pub mod weights;
 
 pub use attr::{AttrData, AttrDomain, AttrKind};
 pub use handles::{EdgeId, FaceId, HalfEdgeId, VertId};
