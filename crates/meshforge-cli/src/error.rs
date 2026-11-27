@@ -34,9 +34,9 @@ pub struct CliError {
     /// How to fix it.
     pub hint: Option<String>,
     /// Extra fields merged into the JSON `error` object.
-    pub fields: Map<String, Value>,
+    pub fields: Box<Map<String, Value>>,
     /// Extra top-level fields of the JSON reply (e.g. `results`, `failed_index`).
-    pub body: Map<String, Value>,
+    pub body: Box<Map<String, Value>>,
 }
 
 impl CliError {
@@ -46,8 +46,8 @@ impl CliError {
             code: code.into(),
             message: message.into(),
             hint: None,
-            fields: Map::new(),
-            body: Map::new(),
+            fields: Box::default(),
+            body: Box::default(),
         }
     }
     pub fn usage(message: impl Into<String>) -> Self {
@@ -72,13 +72,13 @@ impl CliError {
         if let Some(h) = &self.hint {
             err.insert("hint".into(), json!(h));
         }
-        for (k, v) in &self.fields {
+        for (k, v) in self.fields.iter() {
             err.entry(k.clone()).or_insert_with(|| v.clone());
         }
         err.insert("exit_code".into(), json!(self.exit.code()));
         let mut top = Map::new();
         top.insert("ok".into(), json!(false));
-        for (k, v) in &self.body {
+        for (k, v) in self.body.iter() {
             top.insert(k.clone(), v.clone());
         }
         top.insert("error".into(), Value::Object(err));

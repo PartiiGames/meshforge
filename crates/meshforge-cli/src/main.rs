@@ -11,12 +11,12 @@ mod commands;
 mod error;
 mod hints;
 mod inspect;
-mod load;
 mod limits;
+mod load;
 mod objwrite;
-mod session_file;
 mod render;
 mod run;
+mod session_file;
 mod weights;
 
 use clap::{Parser, Subcommand};
@@ -61,7 +61,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Apply JSON commands (the command API) to a session and write results. Alias: run.
-    #[command(visible_alias = "run", after_help = "\
+    #[command(
+        visible_alias = "run",
+        after_help = "\
 Examples:
   meshforge apply crate.json -o out/crate.glb               run a batch, write the GLB
   meshforge apply crate.json --dry-run                       validate + counts/bbox, write nothing
@@ -77,7 +79,8 @@ Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects lo
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
 omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
-'meshforge ops' lists every command.")]
+'meshforge ops' lists every command."
+    )]
     Apply {
         /// Commands: a .json file, or '-' for stdin.
         commands: Option<String>,
@@ -110,13 +113,17 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         keep_base64: bool,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file.
-    #[command(after_help = "Examples:\n  meshforge info chair.glb\n  meshforge info chair.glb --json")]
+    #[command(
+        after_help = "Examples:\n  meshforge info chair.glb\n  meshforge info chair.glb --json"
+    )]
     Info {
         /// .glb, .gltf or .obj file.
         file: String,
     },
     /// Import a file and report problems, each with how to fix it (exit 1 if any error).
-    #[command(after_help = "Examples:\n  meshforge validate chair.glb\n  meshforge validate chair.glb --json")]
+    #[command(
+        after_help = "Examples:\n  meshforge validate chair.glb\n  meshforge validate chair.glb --json"
+    )]
     Validate {
         /// .glb, .gltf or .obj file.
         file: String,
@@ -162,7 +169,9 @@ Examples:
         exclude_joints: Vec<String>,
     },
     /// Render a PNG contact sheet on the CPU (labelled views tiled in one image). Alias: render-preview.
-    #[command(visible_alias = "render-preview", after_help = "\
+    #[command(
+        visible_alias = "render-preview",
+        after_help = "\
 Examples:
   meshforge preview crate.mfs -o out/crate.png
   meshforge preview out/tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
@@ -172,7 +181,8 @@ Examples:
 Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z), back,
 side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
 Back faces are drawn red: red means flipped normals or open geometry seen from inside.
-Selected faces are orange (selected vertices: yellow dots). The gizmo shows X red, Y green, Z blue.")]
+Selected faces are orange (selected vertices: yellow dots). The gizmo shows X red, Y green, Z blue."
+    )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.
         file: String,
@@ -208,7 +218,10 @@ Selected faces are orange (selected vertices: yellow dots). The gizmo shows X re
         commands: Option<String>,
     },
     /// List every command of the JSON command API, with fields and an example. Alias: commands.
-    #[command(visible_alias = "commands", after_help = "Examples:\n  meshforge ops\n  meshforge ops extrude\n  meshforge ops --json")]
+    #[command(
+        visible_alias = "commands",
+        after_help = "Examples:\n  meshforge ops\n  meshforge ops extrude\n  meshforge ops --json"
+    )]
     Ops {
         /// Show one op in detail.
         op: Option<String>,
@@ -225,7 +238,8 @@ fn render_preview(
     render::check_png_path(out)?;
     let mut session = if file.to_ascii_lowercase().ends_with(".mfs") {
         if !std::path::Path::new(file).exists() {
-            return Err(CliError::io(format!("session '{file}' does not exist")).hint("create it with 'meshforge apply ... --session FILE.mfs'"));
+            return Err(CliError::io(format!("session '{file}' does not exist"))
+                .hint("create it with 'meshforge apply ... --session FILE.mfs'"));
         }
         session_file::SessionFile::open(file)?.1
     } else {
@@ -238,42 +252,110 @@ fn render_preview(
     if let Some(src) = commands {
         let (text, origin) = run::read_commands(&src)?;
         let v = run::parse_json(&text, &origin)?;
-        let reply: Value = serde_json::from_str(&session.apply_json(&v.to_string())).unwrap_or(Value::Null);
+        let reply: Value =
+            serde_json::from_str(&session.apply_json(&v.to_string())).unwrap_or(Value::Null);
         if reply["ok"] != json!(true) {
             let err = &reply["error"];
-            let ctx = hints::HintCtx { inputs: created.iter().map(|o| (o.clone(), file.to_string())).collect() };
+            let ctx = hints::HintCtx {
+                inputs: created
+                    .iter()
+                    .map(|o| (o.clone(), file.to_string()))
+                    .collect(),
+            };
             let cmd = match (&v, reply["failed_index"].as_u64()) {
                 (Value::Array(a), Some(i)) => a.get(i as usize),
                 (Value::Array(_), None) => None,
                 (c, _) => Some(c),
             };
-            return Err(CliError::command(err["code"].as_str().unwrap_or("error"), format!("--commands failed: {}", err["message"].as_str().unwrap_or("")))
-                .hint(hints::for_api_error(err, cmd, &ctx)));
+            return Err(CliError::command(
+                err["code"].as_str().unwrap_or("error"),
+                format!(
+                    "--commands failed: {}",
+                    err["message"].as_str().unwrap_or("")
+                ),
+            )
+            .hint(hints::for_api_error(err, cmd, &ctx)));
         }
     }
-    let names = if objects.is_empty() { session.objects().iter().map(|o| o.name.clone()).collect() } else { objects };
+    let names = if objects.is_empty() {
+        session.objects().iter().map(|o| o.name.clone()).collect()
+    } else {
+        objects
+    };
     let t0 = std::time::Instant::now();
     let png = render::render_session(&session, &names, &opts)?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
-    let views: Vec<String> = opts.views.iter().map(|v| format!("{v:?}").to_ascii_lowercase()).collect();
+    let views: Vec<String> = opts
+        .views
+        .iter()
+        .map(|v| format!("{v:?}").to_ascii_lowercase())
+        .collect();
     Ok(Out {
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names, "ms": (ms * 10.0).round() / 10.0}),
-        text: format!("wrote {out} ({}x{}, {} views, {} triangles, {ms:.0} ms)\n", png.width, png.height, opts.views.len(), png.triangles),
+        text: format!(
+            "wrote {out} ({}x{}, {} views, {} triangles, {ms:.0} ms)\n",
+            png.width,
+            png.height,
+            opts.views.len(),
+            png.triangles
+        ),
     })
 }
 
 fn dispatch(cmd: Cmd) -> CliResult<Out> {
     match cmd {
-        Cmd::Apply { commands, exprs, session, dry_run, inputs, out, object, max_faces, preview, keep_base64 } => {
-            run::run(run::RunArgs { commands, exprs, session, dry_run, max_faces, inputs, out, object, preview, keep_base64 })
-        }
+        Cmd::Apply {
+            commands,
+            exprs,
+            session,
+            dry_run,
+            inputs,
+            out,
+            object,
+            max_faces,
+            preview,
+            keep_base64,
+        } => run::run(run::RunArgs {
+            commands,
+            exprs,
+            session,
+            dry_run,
+            max_faces,
+            inputs,
+            out,
+            object,
+            preview,
+            keep_base64,
+        }),
         Cmd::Info { file } => inspect::info(&file),
         Cmd::Validate { file } => inspect::validate(&file),
-        Cmd::Weights { body, skeleton_from, skin, out } => weights::weights(&body, skeleton_from.as_deref(), skin, out.as_deref()),
-        Cmd::Transfer { src, dst, out, exclude_joints } => weights::transfer(&src, &dst, out.as_deref(), &exclude_joints),
-        Cmd::Preview { file, out, size, views, wireframe, highlight_selection, smooth, per_object, no_labels, object, commands } => {
+        Cmd::Weights {
+            body,
+            skeleton_from,
+            skin,
+            out,
+        } => weights::weights(&body, skeleton_from.as_deref(), skin, out.as_deref()),
+        Cmd::Transfer {
+            src,
+            dst,
+            out,
+            exclude_joints,
+        } => weights::transfer(&src, &dst, out.as_deref(), &exclude_joints),
+        Cmd::Preview {
+            file,
+            out,
+            size,
+            views,
+            wireframe,
+            highlight_selection,
+            smooth,
+            per_object,
+            no_labels,
+            object,
+            commands,
+        } => {
             let opts = render::RenderOptions {
                 size,
                 views: render::parse_views(&views)?,
@@ -296,19 +378,37 @@ fn print_stdout(s: &str) {
 }
 
 fn main() -> ExitCode {
-    let wants_json = std::env::args().skip(1).any(|a| a == "--json" || a == "apply" || a == "run");
+    let wants_json = std::env::args()
+        .skip(1)
+        .any(|a| a == "--json" || a == "apply" || a == "run");
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
             use clap::error::ErrorKind;
-            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
-                let code = if e.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { 2 } else { 0 };
+            if matches!(
+                e.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                let code = if e.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+                    2
+                } else {
+                    0
+                };
                 let _ = e.print();
                 return ExitCode::from(code);
             }
             let msg = e.render().to_string();
-            let first = msg.lines().next().unwrap_or("").trim_start_matches("error: ").to_string();
-            let err = CliError::usage(first).hint("see 'meshforge --help' or 'meshforge <subcommand> --help' for usage and examples");
+            let first = msg
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("error: ")
+                .to_string();
+            let err = CliError::usage(first).hint(
+                "see 'meshforge --help' or 'meshforge <subcommand> --help' for usage and examples",
+            );
             if wants_json {
                 print_stdout(&format!("{}\n", err.to_json()));
             }

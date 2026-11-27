@@ -5,9 +5,10 @@
 
 use meshforge::command::Session;
 
-
 pub fn apply(_session: &mut Session, max_faces: u64) {
     // TODO(lindii-api): call the core's session limit setter once it lands,
     // e.g. `session.set_max_faces(max_faces)`.
-    eprintln!("note: --max-faces {max_faces} is stored but not enforced by this meshforge core build yet");
+    eprintln!(
+        "note: --max-faces {max_faces} is stored but not enforced by this meshforge core build yet"
+    );
 }

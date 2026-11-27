@@ -27,7 +27,12 @@ impl Canvas {
         for px in rgb.chunks_exact_mut(3) {
             px.copy_from_slice(&bg);
         }
-        Canvas { w, h, rgb, z: vec![f32::NEG_INFINITY; w * h] }
+        Canvas {
+            w,
+            h,
+            rgb,
+            z: vec![f32::NEG_INFINITY; w * h],
+        }
     }
 
     #[inline]
@@ -67,7 +72,11 @@ impl Canvas {
                 if z > self.z[i] {
                     self.z[i] = z;
                     let col = shade(w0, w1, w2);
-                    self.put(px as usize, py as usize, [to_u8(col[0]), to_u8(col[1]), to_u8(col[2])]);
+                    self.put(
+                        px as usize,
+                        py as usize,
+                        [to_u8(col[0]), to_u8(col[1]), to_u8(col[2])],
+                    );
                 }
             }
         }
@@ -104,7 +113,8 @@ impl Canvas {
     /// A filled square of side `2r+1` centred on `p`, depth-tested.
     pub fn dot(&mut self, p: Sv, r: i64, bias: f32, col: [u8; 3]) {
         let (cx, cy) = (p.x as i64, p.y as i64);
-        let ci = (cy.clamp(0, self.h as i64 - 1) as usize) * self.w + cx.clamp(0, self.w as i64 - 1) as usize;
+        let ci = (cy.clamp(0, self.h as i64 - 1) as usize) * self.w
+            + cx.clamp(0, self.w as i64 - 1) as usize;
         if p.z + bias < self.z[ci] {
             return;
         }

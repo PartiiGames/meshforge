@@ -27,13 +27,19 @@ pub struct SessionFile {
 }
 
 pub fn is_logged(cmd: &Value) -> bool {
-    !cmd.get("op").and_then(Value::as_str).is_some_and(|op| READ_ONLY.contains(&op))
+    !cmd.get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| READ_ONLY.contains(&op))
 }
 
 impl SessionFile {
     /// Opens `path` (a missing file is a new, empty session) and replays it.
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
-        let mut sf = SessionFile { path: path.to_string(), log: Vec::new(), max_faces: None };
+        let mut sf = SessionFile {
+            path: path.to_string(),
+            log: Vec::new(),
+            max_faces: None,
+        };
         let mut session = Session::new();
         if !std::path::Path::new(path).exists() {
             return Ok((sf, session));
@@ -48,15 +54,21 @@ impl SessionFile {
                 .hint("pass a .mfs file written by 'meshforge apply --session', or a new path to start one"));
         }
         if v["version"].as_u64() != Some(VERSION) {
-            return Err(CliError::io(format!("'{path}' is session format version {}, this meshforge reads {VERSION}", v["version"]))
-                .hint("rebuild the session from its source commands with this meshforge version"));
+            return Err(CliError::io(format!(
+                "'{path}' is session format version {}, this meshforge reads {VERSION}",
+                v["version"]
+            ))
+            .hint("rebuild the session from its source commands with this meshforge version"));
         }
         sf.max_faces = v["max_faces"].as_u64();
         sf.log = v["log"].as_array().cloned().unwrap_or_default();
         for (i, cmd) in sf.log.iter().enumerate() {
-            let reply: Value = serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
+            let reply: Value =
+                serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
             if reply["ok"] != json!(true) {
-                let msg = reply["error"]["message"].as_str().unwrap_or("unknown error");
+                let msg = reply["error"]["message"]
+                    .as_str()
+                    .unwrap_or("unknown error");
                 return Err(CliError::command("session_replay", format!(
                     "'{path}': replaying logged command {i} ({}) failed: {msg}",
                     cmd["op"].as_str().unwrap_or("?")
@@ -83,7 +95,8 @@ impl SessionFile {
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
-            CliError::io(format!("cannot write session '{}': {e}", self.path)).hint("check that the directory is writable")
+            CliError::io(format!("cannot write session '{}': {e}", self.path))
+                .hint("check that the directory is writable")
         })
     }
 }

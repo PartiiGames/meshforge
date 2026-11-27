@@ -36,8 +36,10 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "glb" => Err(CliError::io(format!("'{path}' is named .glb but is not binary glTF (no 'glTF' magic)"))
-            .hint("re-export it as binary glTF 2.0 (.glb), or rename it if it is really .gltf/.obj")),
+        "glb" => Err(CliError::io(format!(
+            "'{path}' is named .glb but is not binary glTF (no 'glTF' magic)"
+        ))
+        .hint("re-export it as binary glTF 2.0 (.glb), or rename it if it is really .gltf/.obj")),
         "gltf" => Ok(Format::Gltf),
         "obj" => Ok(Format::Obj),
         _ => {
@@ -45,8 +47,11 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
             if head == Some(&b'{') {
                 Ok(Format::Gltf)
             } else {
-                Err(CliError::io(format!("cannot tell the format of '{path}'"))
-                    .hint("meshforge reads .glb, .gltf and .obj files; use one of those extensions"))
+                Err(
+                    CliError::io(format!("cannot tell the format of '{path}'")).hint(
+                        "meshforge reads .glb, .gltf and .obj files; use one of those extensions",
+                    ),
+                )
             }
         }
     }
@@ -84,21 +89,33 @@ fn inline_external(path: &str, bytes: &[u8]) -> CliResult<Vec<u8>> {
     for key in ["buffers", "images"] {
         if let Some(arr) = doc.get_mut(key).and_then(Value::as_array_mut) {
             for b in arr {
-                let Some(uri) = b.get("uri").and_then(Value::as_str) else { continue };
+                let Some(uri) = b.get("uri").and_then(Value::as_str) else {
+                    continue;
+                };
                 if uri.starts_with("data:") {
                     continue;
                 }
                 let file = dir.join(percent_decode(uri));
                 let data = std::fs::read(&file).map_err(|e| {
-                    CliError::io(format!("'{path}' refers to '{}', which cannot be read: {e}", file.display()))
-                        .hint("keep the .bin (and textures) next to the .gltf, or export a single .glb")
+                    CliError::io(format!(
+                        "'{path}' refers to '{}', which cannot be read: {e}",
+                        file.display()
+                    ))
+                    .hint("keep the .bin (and textures) next to the .gltf, or export a single .glb")
                 })?;
-                b["uri"] = json!(format!("data:application/octet-stream;base64,{}", b64::encode(&data)));
+                b["uri"] = json!(format!(
+                    "data:application/octet-stream;base64,{}",
+                    b64::encode(&data)
+                ));
                 changed = true;
             }
         }
     }
-    Ok(if changed { doc.to_string().into_bytes() } else { bytes.to_vec() })
+    Ok(if changed {
+        doc.to_string().into_bytes()
+    } else {
+        bytes.to_vec()
+    })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -130,14 +147,26 @@ pub struct ModelFile {
 pub fn read_model(path: &str) -> CliResult<ModelFile> {
     let raw = read_file(path)?;
     let format = detect(path, &raw)?;
-    let bytes = if format == Format::Gltf { inline_external(path, &raw)? } else { raw };
-    Ok(ModelFile { path: path.to_string(), format, bytes })
+    let bytes = if format == Format::Gltf {
+        inline_external(path, &raw)?
+    } else {
+        raw
+    };
+    Ok(ModelFile {
+        path: path.to_string(),
+        format,
+        bytes,
+    })
 }
 
 /// Number of nodes with a mesh in a glTF file.
 fn mesh_nodes(file: &ModelFile) -> usize {
     gltf_doc(file)
-        .and_then(|d| d["nodes"].as_array().map(|n| n.iter().filter(|n| n.get("mesh").is_some()).count()))
+        .and_then(|d| {
+            d["nodes"]
+                .as_array()
+                .map(|n| n.iter().filter(|n| n.get("mesh").is_some()).count())
+        })
         .unwrap_or(0)
 }
 
@@ -191,7 +220,10 @@ pub fn gltf_doc(file: &ModelFile) -> Option<Value> {
     if !b.starts_with(b"glTF") {
         return serde_json::from_slice(b).ok();
     }
-    let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    let u32_at = |o: usize| {
+        b.get(o..o + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+    };
     let len = u32_at(12)?;
     if u32_at(16)? != 0x4E4F_534A {
         return None;
@@ -221,8 +253,9 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
             Ok((Scene::from_mesh(&name, mesh), vec![st]))
         }
         _ => gltf::import_with(&file.bytes, &gltf::ImportOptions::default(), None).map_err(|e| {
-            CliError::io(format!("cannot import '{path}': {e}"))
-                .hint("check the file is valid glTF 2.0 (binary .glb, or .gltf with its .bin next to it)")
+            CliError::io(format!("cannot import '{path}': {e}")).hint(
+                "check the file is valid glTF 2.0 (binary .glb, or .gltf with its .bin next to it)",
+            )
         }),
     }
 }

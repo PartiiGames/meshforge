@@ -164,12 +164,20 @@ pub fn batch_example() -> Option<Value> {
 /// The error code table from the docs: (code, meaning).
 pub fn error_codes() -> Vec<(String, String)> {
     let secs = sections();
-    let Some(s) = secs.iter().find(|s| s.heading.eq_ignore_ascii_case("error codes")) else {
+    let Some(s) = secs
+        .iter()
+        .find(|s| s.heading.eq_ignore_ascii_case("error codes"))
+    else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for l in &s.prose {
-        let cells: Vec<&str> = l.trim().trim_matches('|').split('|').map(str::trim).collect();
+        let cells: Vec<&str> = l
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
         if cells.len() < 2 || cells[0].starts_with("---") || cells[0] == "code" {
             continue;
         }
@@ -235,14 +243,22 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 /// Up to `max` candidates closest to `name` (edit distance, with substring
 /// matches ranked first).
-pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(name: &str, cands: I, max: usize) -> Vec<String> {
+pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(
+    name: &str,
+    cands: I,
+    max: usize,
+) -> Vec<String> {
     let lname = name.to_ascii_lowercase();
     let mut scored: Vec<(usize, String)> = cands
         .into_iter()
         .map(|c| {
             let lc = c.to_ascii_lowercase();
             let d = levenshtein(&lname, &lc);
-            let bonus = if !lname.is_empty() && (lc.contains(&lname) || lname.contains(&lc)) { 0 } else { 1 };
+            let bonus = if !lname.is_empty() && (lc.contains(&lname) || lname.contains(&lc)) {
+                0
+            } else {
+                1
+            };
             (bonus * 100 + d, c.to_string())
         })
         .collect();
@@ -265,7 +281,11 @@ mod tests {
         let ops = ops();
         assert_eq!(ops.len(), ALL_OPS.len());
         let ex = ops.iter().find(|o| o.op == "extrude").unwrap();
-        assert!(ex.fields.contains(&"distance".to_string()), "{:?}", ex.fields);
+        assert!(
+            ex.fields.contains(&"distance".to_string()),
+            "{:?}",
+            ex.fields
+        );
         assert!(!ex.examples.is_empty());
         let undo = ops.iter().find(|o| o.op == "undo").unwrap();
         assert!(!undo.examples.is_empty());
@@ -273,8 +293,14 @@ mod tests {
 
     #[test]
     fn nearest_ops() {
-        assert_eq!(nearest("extrud", ALL_OPS.iter().copied(), 1), vec!["extrude"]);
-        assert_eq!(nearest("subdiv", ALL_OPS.iter().copied(), 1), vec!["subdivide"]);
+        assert_eq!(
+            nearest("extrud", ALL_OPS.iter().copied(), 1),
+            vec!["extrude"]
+        );
+        assert_eq!(
+            nearest("subdiv", ALL_OPS.iter().copied(), 1),
+            vec!["subdivide"]
+        );
         assert!(!error_codes().is_empty());
     }
 }

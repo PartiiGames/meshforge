@@ -41,8 +41,9 @@ pub fn read_commands(src: &str) -> CliResult<(String, String)> {
     let bytes = read_file(src).map_err(|e| {
         e.hint("pass a commands .json file, '-' to read stdin, or -e '<json>' for inline commands")
     })?;
-    let s = String::from_utf8(bytes)
-        .map_err(|_| CliError::io(format!("'{src}' is not UTF-8 text")).hint("commands must be JSON text"))?;
+    let s = String::from_utf8(bytes).map_err(|_| {
+        CliError::io(format!("'{src}' is not UTF-8 text")).hint("commands must be JSON text")
+    })?;
     Ok((s, src.to_string()))
 }
 
@@ -89,7 +90,9 @@ fn snippet(line: &str, col: usize) -> (String, String) {
 /// command requires it is asked from the API's own deserializer, so new ops
 /// work without a list here.
 fn inject_object(cmd: &mut Value, default: &str) -> bool {
-    let Some(map) = cmd.as_object() else { return false };
+    let Some(map) = cmd.as_object() else {
+        return false;
+    };
     if map.contains_key("object") || !map.contains_key("op") {
         return false;
     }
@@ -109,7 +112,10 @@ pub fn elide_base64(v: &mut Value) {
             for (k, x) in m.iter_mut() {
                 if k == "glb_base64" {
                     if let Value::String(s) = x {
-                        *s = format!("<elided {} base64 chars; use --out FILE.glb or --keep-base64>", s.len());
+                        *s = format!(
+                            "<elided {} base64 chars; use --out FILE.glb or --keep-base64>",
+                            s.len()
+                        );
                     }
                 } else {
                     elide_base64(x);
@@ -130,14 +136,23 @@ pub fn summarize(r: &Value) -> String {
         if a.is_empty() {
             return None;
         }
-        Some(a.iter().map(|x| x.as_str().map_or(x.to_string(), str::to_string)).collect::<Vec<_>>().join(", "))
+        Some(
+            a.iter()
+                .map(|x| x.as_str().map_or(x.to_string(), str::to_string))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
     };
     let mut head = s("op").and_then(Value::as_str).unwrap_or("?").to_string();
     if let Some(o) = s("object").and_then(Value::as_str) {
         head.push_str(&format!(" '{o}'"));
     }
     parts.push(head);
-    for (k, label) in [("created_objects", "created"), ("deleted_objects", "deleted"), ("reverted", "reverted")] {
+    for (k, label) in [
+        ("created_objects", "created"),
+        ("deleted_objects", "deleted"),
+        ("reverted", "reverted"),
+    ] {
         if let Some(l) = list(k) {
             parts.push(format!("{label}: {l}"));
         }
@@ -156,7 +171,10 @@ pub fn summarize(r: &Value) -> String {
         parts.push(format!("moved {n} vertices"));
     }
     if let Some(c) = s("counts") {
-        parts.push(format!("{} verts, {} edges, {} faces", c["vertices"], c["edges"], c["faces"]));
+        parts.push(format!(
+            "{} verts, {} edges, {} faces",
+            c["vertices"], c["edges"], c["faces"]
+        ));
     }
     if let Some(sel) = s("selection") {
         let ids = sel["ids"].as_array().map(|a| {
@@ -180,7 +198,11 @@ pub fn summarize(r: &Value) -> String {
     let mut out = parts.join("; ");
     if let Some(q) = s("query") {
         out.push_str("\n    query: ");
-        out.push_str(&serde_json::to_string_pretty(q).unwrap_or_default().replace('\n', "\n    "));
+        out.push_str(
+            &serde_json::to_string_pretty(q)
+                .unwrap_or_default()
+                .replace('\n', "\n    "),
+        );
     }
     if let Some(w) = s("warnings").and_then(Value::as_array) {
         for x in w {
@@ -236,8 +258,14 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     }
     if let Some(s) = &a.session {
         if !s.to_ascii_lowercase().ends_with(".mfs") {
-            return Err(CliError::usage(format!("--session '{s}': session files end in .mfs"))
-                .hint(format!("e.g. --session {}.mfs (it is meshforge's own format, not glTF)", load::stem(s))));
+            return Err(
+                CliError::usage(format!("--session '{s}': session files end in .mfs")).hint(
+                    format!(
+                        "e.g. --session {}.mfs (it is meshforge's own format, not glTF)",
+                        load::stem(s)
+                    ),
+                ),
+            );
         }
     }
     // Read the commands before loading anything, so JSON errors come first.
@@ -271,7 +299,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         if let Some(f) = sfile.as_mut() {
             f.push(&cmd);
         }
-        for o in res["created_objects"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for o in res["created_objects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             ctx.inputs.push((o.to_string(), spec.clone()));
         }
         eprintln!("loaded {path} -> {}", join_strs(&res["created_objects"]));
@@ -305,13 +338,26 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
     }
     for p in paths.iter().flatten() {
-        check_glb_path(p).map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
+        check_glb_path(p)
+            .map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
     }
 
-    let batch = if lone { cmds[0].clone() } else { Value::Array(cmds.clone()) };
-    let mut reply = if cmds.is_empty() { json!({"ok": true, "results": []}) } else { apply_reply(&mut session, &batch)? };
+    let batch = if lone {
+        cmds[0].clone()
+    } else {
+        Value::Array(cmds.clone())
+    };
+    let mut reply = if cmds.is_empty() {
+        json!({"ok": true, "results": []})
+    } else {
+        apply_reply(&mut session, &batch)?
+    };
     let ok = reply["ok"] == json!(true);
-    let applied = if ok { cmds.len() } else { reply["failed_index"].as_u64().map_or(0, |i| i as usize) };
+    let applied = if ok {
+        cmds.len()
+    } else {
+        reply["failed_index"].as_u64().map_or(0, |i| i as usize)
+    };
     if let Some(f) = sfile.as_mut() {
         for c in &cmds[..applied] {
             f.push(c);
@@ -322,16 +368,32 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     let mut written = Vec::new();
     {
         let results: Vec<&mut Value> = match &mut reply {
-            Value::Object(m) if m.contains_key("results") => m.get_mut("results").and_then(Value::as_array_mut).map(|a| a.iter_mut().collect()).unwrap_or_default(),
+            Value::Object(m) if m.contains_key("results") => m
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .map(|a| a.iter_mut().collect())
+                .unwrap_or_default(),
             Value::Object(m) => m.get_mut("result").into_iter().collect(),
             _ => Vec::new(),
         };
         for (i, r) in results.into_iter().enumerate() {
-            let Some(b64s) = r.get("glb_base64").and_then(Value::as_str).map(str::to_string) else { continue };
-            let path = paths.get(i).cloned().flatten().or_else(|| r.get("path").and_then(Value::as_str).map(str::to_string));
+            let Some(b64s) = r
+                .get("glb_base64")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let path = paths
+                .get(i)
+                .cloned()
+                .flatten()
+                .or_else(|| r.get("path").and_then(Value::as_str).map(str::to_string));
             match path {
                 Some(p) if !a.dry_run => {
-                    let bytes = b64::decode(&b64s).ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))?;
+                    let bytes = b64::decode(&b64s).ok_or_else(|| {
+                        CliError::command("internal", "export_glb returned invalid base64")
+                    })?;
                     write_file(&p, &bytes)?;
                     if let Some(m) = r.as_object_mut() {
                         m.remove("glb_base64");
@@ -370,16 +432,30 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     let mut extra = Map::new();
     if a.dry_run {
         let mut objs = Vec::new();
-        for o in session.objects().iter().map(|o| o.name.clone()).collect::<Vec<_>>() {
-            let q = apply_reply(&mut session, &json!({"op":"query","object":o,"include":["counts","bbox"]}))?;
+        for o in session
+            .objects()
+            .iter()
+            .map(|o| o.name.clone())
+            .collect::<Vec<_>>()
+        {
+            let q = apply_reply(
+                &mut session,
+                &json!({"op":"query","object":o,"include":["counts","bbox"]}),
+            )?;
             objs.push(json!({"name": o, "counts": q["result"]["query"]["counts"], "bbox": q["result"]["query"]["bbox"]}));
         }
-        extra.insert("dry_run".into(), json!({"objects": objs, "note": "nothing was written"}));
+        extra.insert(
+            "dry_run".into(),
+            json!({"objects": objs, "note": "nothing was written"}),
+        );
     } else {
         if let Some(path) = &a.out {
             let bytes = if path.to_ascii_lowercase().ends_with(".obj") {
                 if session.objects().len() > 1 {
-                    eprintln!("note: {path} holds {} objects; importing an OBJ gives one merged object", session.objects().len());
+                    eprintln!(
+                        "note: {path} holds {} objects; importing an OBJ gives one merged object",
+                        session.objects().len()
+                    );
                 }
                 crate::objwrite::write_obj(&session).into_bytes()
             } else {
@@ -413,12 +489,20 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     if let Value::Object(m) = &mut reply {
         m.extend(extra);
     }
-    Ok(Out { json: reply, text: String::new() })
+    Ok(Out {
+        json: reply,
+        text: String::new(),
+    })
 }
 
 fn join_strs(v: &Value) -> String {
     v.as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
         .unwrap_or_default()
 }
 
@@ -437,8 +521,14 @@ pub fn check_glb_path(p: &str) -> CliResult<()> {
     if p.to_ascii_lowercase().ends_with(".glb") {
         Ok(())
     } else {
-        Err(CliError::usage(format!("--out '{p}': meshforge writes binary glTF only"))
-            .hint(format!("name the output with a .glb extension, e.g. --out {}.glb", load::stem(p))))
+        Err(
+            CliError::usage(format!("--out '{p}': meshforge writes binary glTF only")).hint(
+                format!(
+                    "name the output with a .glb extension, e.g. --out {}.glb",
+                    load::stem(p)
+                ),
+            ),
+        )
     }
 }
 
@@ -447,23 +537,33 @@ pub fn export_glb(session: &mut Session) -> CliResult<Vec<u8>> {
     let reply: Value = serde_json::from_str(&session.apply_json(r#"{"op":"export_glb"}"#))
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
-        let msg = reply["error"]["message"].as_str().unwrap_or("export failed").to_string();
+        let msg = reply["error"]["message"]
+            .as_str()
+            .unwrap_or("export failed")
+            .to_string();
         return Err(CliError::command("export", format!("cannot write output: {msg}"))
             .hint("the session has no objects to export; load one with --in or create one with create_primitive"));
     }
     let s = reply["result"]["glb_base64"].as_str().unwrap_or("");
-    b64::decode(s).ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))
+    b64::decode(s)
+        .ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))
 }
 
 fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
-    let api_msg = err["message"].as_str().unwrap_or("command failed").to_string();
+    let api_msg = err["message"]
+        .as_str()
+        .unwrap_or("command failed")
+        .to_string();
     let (failed_cmd, prefix) = match (cmds, reply.get("failed_index").and_then(Value::as_u64)) {
         (Value::Array(arr), _) if lone => (arr.first(), String::new()),
         (Value::Array(arr), Some(i)) => {
             let c = arr.get(i as usize);
-            let op = c.and_then(|c| c.get("op")).and_then(Value::as_str).unwrap_or("?");
+            let op = c
+                .and_then(|c| c.get("op"))
+                .and_then(Value::as_str)
+                .unwrap_or("?");
             (c, format!("command {i} ({op}) failed: "))
         }
         (Value::Array(_), None) => (None, String::new()),
@@ -490,6 +590,6 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
         body.insert("note".into(), json!("commands before failed_index were applied (and saved to --session); -o was not written"));
     }
-    e.body = body;
+    e.body = Box::new(body);
     e
 }

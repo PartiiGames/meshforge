@@ -64,9 +64,7 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
                 if !near.is_empty() {
                     s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
                 }
-                s.push_str(&format!(
-                    "Objects are named after the --in file stem (or --in name=path); list them with {{\"op\":\"query\"}}"
-                ));
+                s.push_str("Objects are named after the --in file stem (or --in name=path); list them with {\"op\":\"query\"}");
                 s
             }
         }
@@ -141,7 +139,10 @@ fn parse_hint(detail: &str, cmd: Option<&Value>) -> String {
         if !near.is_empty() {
             s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
         }
-        s.push_str(&format!("Valid ops: {}. Run 'meshforge ops' for examples", ALL_OPS.join(", ")));
+        s.push_str(&format!(
+            "Valid ops: {}. Run 'meshforge ops' for examples",
+            ALL_OPS.join(", ")
+        ));
         return s;
     }
     if detail.contains("unknown field") {
@@ -166,7 +167,9 @@ fn parse_hint(detail: &str, cmd: Option<&Value>) -> String {
         let f = apidoc::first_backticked(detail).unwrap_or_default();
         let mut s = format!("add \"{f}\". ");
         if f == "object" {
-            s.push_str("(Or pass --object NAME to 'meshforge apply' to fill it in for every command.) ");
+            s.push_str(
+                "(Or pass --object NAME to 'meshforge apply' to fill it in for every command.) ",
+            );
         }
         if let Some(e) = op.and_then(example_line) {
             s.push_str(&e);

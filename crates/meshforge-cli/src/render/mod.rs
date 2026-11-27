@@ -27,27 +27,39 @@ pub enum View {
     Bottom,
 }
 
-pub const VIEW_NAMES: &[&str] = &["front", "back", "side", "right", "left", "iso", "three-quarter", "top", "bottom"];
+pub const VIEW_NAMES: &[&str] = &[
+    "front",
+    "back",
+    "side",
+    "right",
+    "left",
+    "iso",
+    "three-quarter",
+    "top",
+    "bottom",
+];
 
 impl View {
     pub fn parse(s: &str) -> CliResult<View> {
-        Ok(match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-            "front" => View::Front,
-            "back" => View::Back,
-            "side" | "right" => View::Right,
-            "left" => View::Left,
-            "three-quarter" | "threequarter" | "3/4" | "34" | "iso" => View::ThreeQuarter,
-            "top" => View::Top,
-            "bottom" => View::Bottom,
-            other => {
-                let near = nearest(other, VIEW_NAMES.iter().copied(), 2);
-                let mut h = format!("valid views: {}", VIEW_NAMES.join(", "));
-                if !near.is_empty() {
-                    h = format!("did you mean '{}'? {h}", near.join("' or '"));
+        Ok(
+            match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+                "front" => View::Front,
+                "back" => View::Back,
+                "side" | "right" => View::Right,
+                "left" => View::Left,
+                "three-quarter" | "threequarter" | "3/4" | "34" | "iso" => View::ThreeQuarter,
+                "top" => View::Top,
+                "bottom" => View::Bottom,
+                other => {
+                    let near = nearest(other, VIEW_NAMES.iter().copied(), 2);
+                    let mut h = format!("valid views: {}", VIEW_NAMES.join(", "));
+                    if !near.is_empty() {
+                        h = format!("did you mean '{}'? {h}", near.join("' or '"));
+                    }
+                    return Err(CliError::usage(format!("unknown view '{other}'")).hint(h));
                 }
-                return Err(CliError::usage(format!("unknown view '{other}'")).hint(h));
-            }
-        })
+            },
+        )
     }
 
     fn label(self) -> &'static str {
@@ -92,9 +104,15 @@ impl View {
 }
 
 pub fn parse_views(s: &str) -> CliResult<Vec<View>> {
-    let v: Vec<View> = s.split(',').filter(|x| !x.trim().is_empty()).map(View::parse).collect::<CliResult<_>>()?;
+    let v: Vec<View> = s
+        .split(',')
+        .filter(|x| !x.trim().is_empty())
+        .map(View::parse)
+        .collect::<CliResult<_>>()?;
     if v.is_empty() {
-        return Err(CliError::usage("--views is empty").hint("e.g. --views front,side,three-quarter,top"));
+        return Err(
+            CliError::usage("--views is empty").hint("e.g. --views front,side,three-quarter,top")
+        );
     }
     if v.len() > 16 {
         return Err(CliError::usage("at most 16 views").hint("pick fewer views"));
@@ -133,7 +151,8 @@ pub fn check_png_path(p: &str) -> CliResult<()> {
     if p.to_ascii_lowercase().ends_with(".png") {
         Ok(())
     } else {
-        Err(CliError::usage(format!("'{p}': previews are PNG files")).hint("use a .png extension, e.g. --out preview.png"))
+        Err(CliError::usage(format!("'{p}': previews are PNG files"))
+            .hint("use a .png extension, e.g. --out preview.png"))
     }
 }
 
@@ -172,9 +191,21 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
         let b = session.preview_buffers(n, false).unwrap_or_default();
-        let pos: Vec<[f32; 3]> = b.positions.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
-        let nrm: Vec<[f32; 3]> = b.normals.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
-        let tris: Vec<[u32; 3]> = b.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let pos: Vec<[f32; 3]> = b
+            .positions
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let nrm: Vec<[f32; 3]> = b
+            .normals
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let tris: Vec<[u32; 3]> = b
+            .indices
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]])
+            .collect();
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
         if opts.highlight {
             match o.selection.domain {
@@ -199,7 +230,14 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 edges.push([a.raw(), b.raw()]);
             }
         }
-        out.push(Item { pos, nrm, tris, tri_sel, edges, sel_verts });
+        out.push(Item {
+            pos,
+            nrm,
+            tris,
+            tri_sel,
+            edges,
+            sel_verts,
+        });
     }
     Ok(out)
 }
@@ -246,18 +284,34 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
     let s = size as f32 * (1.0 - 2.0 * margin) / ext;
     let (cx, cy) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
     let half = size as f32 * 0.5;
-    let project = |p: [f32; 3]| Sv { x: (dot(p, r) - cx) * s + half, y: half - (dot(p, u) - cy) * s, z: dot(p, bk) };
+    let project = |p: [f32; 3]| Sv {
+        x: (dot(p, r) - cx) * s + half,
+        y: half - (dot(p, u) - cy) * s,
+        z: dot(p, bk),
+    };
     let bias = (hi[2] - lo[2]).max(ext) * 0.004;
 
-    let l1 = norm([-0.45 * r[0] + 0.65 * u[0] + 0.62 * bk[0], -0.45 * r[1] + 0.65 * u[1] + 0.62 * bk[1], -0.45 * r[2] + 0.65 * u[2] + 0.62 * bk[2]]);
-    let l2 = norm([0.6 * r[0] - 0.3 * u[0] + 0.5 * bk[0], 0.6 * r[1] - 0.3 * u[1] + 0.5 * bk[1], 0.6 * r[2] - 0.3 * u[2] + 0.5 * bk[2]]);
+    let l1 = norm([
+        -0.45 * r[0] + 0.65 * u[0] + 0.62 * bk[0],
+        -0.45 * r[1] + 0.65 * u[1] + 0.62 * bk[1],
+        -0.45 * r[2] + 0.65 * u[2] + 0.62 * bk[2],
+    ]);
+    let l2 = norm([
+        0.6 * r[0] - 0.3 * u[0] + 0.5 * bk[0],
+        0.6 * r[1] - 0.3 * u[1] + 0.5 * bk[1],
+        0.6 * r[2] - 0.3 * u[2] + 0.5 * bk[2],
+    ]);
     let light = |n: [f32; 3], albedo: Rgb| -> Rgb {
         let d1 = dot(n, l1).max(0.0);
         let d2 = dot(n, l2).max(0.0);
         let f = 1.0 - dot(n, bk).max(0.0);
         let rim = f * f * f * 0.30;
         let i = 0.22 + 0.68 * d1 + 0.18 * d2;
-        [albedo[0] * i + rim, albedo[1] * i + rim, albedo[2] * i + rim]
+        [
+            albedo[0] * i + rim,
+            albedo[1] * i + rim,
+            albedo[2] * i + rim,
+        ]
     };
 
     for &it in items {
@@ -267,7 +321,11 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
             let (pa, pb, pc) = (it.pos[a], it.pos[b], it.pos[c]);
             let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
             let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-            let gn = norm([e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]);
+            let gn = norm([
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ]);
             let front = dot(gn, bk) >= 0.0;
             let sign = if front { 1.0 } else { -1.0 };
             let albedo = if it.tri_sel[ti] {
@@ -308,16 +366,35 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
 
     // World-axis gizmo, bottom-left: X red, Y green, Z blue.
     let len = (size as f32 / 14.0).max(8.0);
-    let o = Sv { x: len + 8.0, y: size as f32 - len - 8.0, z: 0.0 };
-    let axes: [([f32; 3], [u8; 3]); 3] =
-        [([1.0, 0.0, 0.0], [230, 80, 80]), ([0.0, 1.0, 0.0], [110, 210, 110]), ([0.0, 0.0, 1.0], [100, 150, 255])];
+    let o = Sv {
+        x: len + 8.0,
+        y: size as f32 - len - 8.0,
+        z: 0.0,
+    };
+    let axes: [([f32; 3], [u8; 3]); 3] = [
+        ([1.0, 0.0, 0.0], [230, 80, 80]),
+        ([0.0, 1.0, 0.0], [110, 210, 110]),
+        ([0.0, 0.0, 1.0], [100, 150, 255]),
+    ];
     let mut order: Vec<usize> = (0..3).collect();
     order.sort_by(|&i, &j| dot(axes[i].0, bk).total_cmp(&dot(axes[j].0, bk)));
     for i in order {
         let (ax, col) = axes[i];
-        let end = Sv { x: o.x + dot(ax, r) * len, y: o.y - dot(ax, u) * len, z: 0.0 };
+        let end = Sv {
+            x: o.x + dot(ax, r) * len,
+            y: o.y - dot(ax, u) * len,
+            z: 0.0,
+        };
         cv.line(o, end, f32::INFINITY, col);
-        cv.line(Sv { x: o.x + 1.0, ..o }, Sv { x: end.x + 1.0, ..end }, f32::INFINITY, col);
+        cv.line(
+            Sv { x: o.x + 1.0, ..o },
+            Sv {
+                x: end.x + 1.0,
+                ..end
+            },
+            f32::INFINITY,
+            col,
+        );
     }
     if opts.labels {
         let scale = if size >= 384 { 2 } else { 1 };
@@ -329,7 +406,10 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
 /// Renders `names` (objects of `session`) into a PNG.
 pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Png> {
     if !(16..=4096).contains(&opts.size) {
-        return Err(CliError::usage(format!("--size {} is out of range", opts.size)).hint("use a tile size between 16 and 4096 pixels"));
+        return Err(
+            CliError::usage(format!("--size {} is out of range", opts.size))
+                .hint("use a tile size between 16 and 4096 pixels"),
+        );
     }
     let items = items(session, names, opts)?;
     let triangles: usize = items.iter().map(|i| i.tris.len()).sum();
@@ -342,7 +422,11 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
     let cols = if opts.per_object {
         for (it, name) in items.iter().zip(names) {
             for &v in &opts.views {
-                tiles.push((vec![it], v, format!("{} {}", name.to_ascii_uppercase(), v.label())));
+                tiles.push((
+                    vec![it],
+                    v,
+                    format!("{} {}", name.to_ascii_uppercase(), v.label()),
+                ));
             }
         }
         opts.views.len()
@@ -362,7 +446,10 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
     let size = opts.size as usize;
     let (w, h) = (cols * size, rows * size);
     if w * h > 64 << 20 {
-        return Err(CliError::usage(format!("the sheet would be {w}x{h} pixels")).hint("use a smaller --size, fewer --views, or --object to pick objects"));
+        return Err(
+            CliError::usage(format!("the sheet would be {w}x{h} pixels"))
+                .hint("use a smaller --size, fewer --views, or --object to pick objects"),
+        );
     }
     let mut img = Canvas::new(w, h, BG);
     for (k, (its, v, label)) in tiles.iter().enumerate() {
@@ -384,5 +471,10 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
             img.put(x, rr * size, BORDER);
         }
     }
-    Ok(Png { bytes: png::encode_rgb(w as u32, h as u32, &img.rgb), width: w as u32, height: h as u32, triangles })
+    Ok(Png {
+        bytes: png::encode_rgb(w as u32, h as u32, &img.rgb),
+        width: w as u32,
+        height: h as u32,
+        triangles,
+    })
 }

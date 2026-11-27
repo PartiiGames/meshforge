@@ -23,21 +23,36 @@ fn load(path: &str) -> CliResult<Loaded> {
     let res = load::load_into(&mut session, &file, &load::stem(path))?;
     let names = res["created_objects"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let (_, stats) = load::load_scene(&file)?;
     let doc = load::gltf_doc(&file);
-    Ok(Loaded { file, session, names, stats, doc })
+    Ok(Loaded {
+        file,
+        session,
+        names,
+        stats,
+        doc,
+    })
 }
 
 fn query(session: &mut Session, cmd: Value) -> Value {
-    let r: Value = serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
+    let r: Value =
+        serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
     r["result"]["query"].clone()
 }
 
 fn attr_layers(m: &Mesh) -> Value {
     let mut o = serde_json::Map::new();
-    for (d, k) in [(AttrDomain::Vertex, "vertex"), (AttrDomain::Corner, "corner"), (AttrDomain::Face, "face")] {
+    for (d, k) in [
+        (AttrDomain::Vertex, "vertex"),
+        (AttrDomain::Corner, "corner"),
+        (AttrDomain::Face, "face"),
+    ] {
         let names: Vec<&str> = m.attr_names(d).collect();
         if !names.is_empty() {
             o.insert(k.into(), json!(names));
@@ -50,7 +65,12 @@ fn materials_used(m: &Mesh) -> Vec<i32> {
     let mut v: Vec<i32> = m
         .attr(AttrDomain::Face, MATERIAL)
         .and_then(|a| a.as_i32())
-        .map(|a| m.faces().filter_map(|f| a.get(f.index()).copied()).filter(|&x| x >= 0).collect())
+        .map(|a| {
+            m.faces()
+                .filter_map(|f| a.get(f.index()).copied())
+                .filter(|&x| x >= 0)
+                .collect()
+        })
         .unwrap_or_default();
     v.sort_unstable();
     v.dedup();
@@ -62,12 +82,19 @@ fn boundary_edges(m: &Mesh) -> usize {
 }
 
 fn doc_len(doc: &Option<Value>, key: &str) -> usize {
-    doc.as_ref().and_then(|d| d.get(key)).and_then(Value::as_array).map_or(0, Vec::len)
+    doc.as_ref()
+        .and_then(|d| d.get(key))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
 }
 
 /// (meshes with morph targets, total targets) from the glTF JSON.
 fn morph_targets(doc: &Option<Value>) -> (usize, usize) {
-    let Some(meshes) = doc.as_ref().and_then(|d| d.get("meshes")).and_then(Value::as_array) else {
+    let Some(meshes) = doc
+        .as_ref()
+        .and_then(|d| d.get("meshes"))
+        .and_then(Value::as_array)
+    else {
         return (0, 0);
     };
     let mut with = 0;
@@ -75,7 +102,12 @@ fn morph_targets(doc: &Option<Value>) -> (usize, usize) {
     for m in meshes {
         let n = m["primitives"]
             .as_array()
-            .map(|p| p.iter().map(|p| p["targets"].as_array().map_or(0, Vec::len)).max().unwrap_or(0))
+            .map(|p| {
+                p.iter()
+                    .map(|p| p["targets"].as_array().map_or(0, Vec::len))
+                    .max()
+                    .unwrap_or(0)
+            })
             .unwrap_or(0);
         if n > 0 {
             with += 1;
@@ -88,7 +120,10 @@ fn morph_targets(doc: &Option<Value>) -> (usize, usize) {
 fn fmt3(v: &Value) -> String {
     v.as_array()
         .map(|a| {
-            let s: Vec<String> = a.iter().map(|x| format!("{:.4}", x.as_f64().unwrap_or(0.0))).collect();
+            let s: Vec<String> = a
+                .iter()
+                .map(|x| format!("{:.4}", x.as_f64().unwrap_or(0.0)))
+                .collect();
             format!("[{}]", s.join(", "))
         })
         .unwrap_or_else(|| "?".into())
@@ -101,7 +136,10 @@ pub fn info(path: &str) -> CliResult<Out> {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut mats_all: Vec<i32> = Vec::new();
     for (i, name) in l.names.clone().iter().enumerate() {
-        let q = query(&mut l.session, json!({"op":"query","object":name,"include":["counts","bbox"]}));
+        let q = query(
+            &mut l.session,
+            json!({"op":"query","object":name,"include":["counts","bbox"]}),
+        );
         let o = l.session.object(name).expect("just imported");
         let c = &q["counts"];
         tv += c["vertices"].as_u64().unwrap_or(0);
@@ -139,7 +177,11 @@ pub fn info(path: &str) -> CliResult<Out> {
     mats_all.dedup();
     let objs = query(&mut l.session, json!({"op":"query"}));
     let skeletons = objs["skeletons"].clone();
-    let materials = if l.doc.is_some() { doc_len(&l.doc, "materials") } else { mats_all.len() };
+    let materials = if l.doc.is_some() {
+        doc_len(&l.doc, "materials")
+    } else {
+        mats_all.len()
+    };
     let (morph_meshes, morph_total) = morph_targets(&l.doc);
     let bbox = if lo[0].is_finite() {
         let size: Vec<f64> = (0..3).map(|k| hi[k] - lo[k]).collect();
@@ -149,7 +191,11 @@ pub fn info(path: &str) -> CliResult<Out> {
         Value::Null
     };
     let skins = doc_len(&l.doc, "skins");
-    let joints: usize = skeletons.as_array().map_or(0, |a| a.iter().map(|s| s["bones"].as_u64().unwrap_or(0) as usize).sum());
+    let joints: usize = skeletons.as_array().map_or(0, |a| {
+        a.iter()
+            .map(|s| s["bones"].as_u64().unwrap_or(0) as usize)
+            .sum()
+    });
     let j = json!({
         "file": path,
         "format": l.file.format.name(),
@@ -168,34 +214,81 @@ pub fn info(path: &str) -> CliResult<Out> {
     });
 
     let mut t = String::new();
-    t.push_str(&format!("{path} ({}, {} bytes)\n", l.file.format.name(), l.file.bytes.len()));
+    t.push_str(&format!(
+        "{path} ({}, {} bytes)\n",
+        l.file.format.name(),
+        l.file.bytes.len()
+    ));
     t.push_str(&format!(
         "  {} object(s): {tv} vertices, {te} edges, {tf} faces, {tt} triangles; {materials} material(s)\n",
         j["objects"]
     ));
     if !bbox.is_null() {
-        t.push_str(&format!("  bbox min {} max {} size {}\n", fmt3(&bbox["min"]), fmt3(&bbox["max"]), fmt3(&bbox["size"])));
+        t.push_str(&format!(
+            "  bbox min {} max {} size {}\n",
+            fmt3(&bbox["min"]),
+            fmt3(&bbox["max"]),
+            fmt3(&bbox["size"])
+        ));
     }
     for o in j["object_details"].as_array().into_iter().flatten() {
         let closed = if o["closed"] == json!(true) {
             "closed".to_string()
         } else {
-            format!("open: {} boundary loop(s), {} boundary edges", o["boundary_loops"], o["boundary_edges"])
+            format!(
+                "open: {} boundary loop(s), {} boundary edges",
+                o["boundary_loops"], o["boundary_edges"]
+            )
         };
         t.push_str(&format!(
             "  '{}': {} verts, {} edges, {} faces ({} tris); {} shell(s), {closed}\n",
-            o["name"].as_str().unwrap_or(""), o["vertices"], o["edges"], o["faces"], o["triangles"], o["shells"]
+            o["name"].as_str().unwrap_or(""),
+            o["vertices"],
+            o["edges"],
+            o["faces"],
+            o["triangles"],
+            o["shells"]
         ));
         let attrs: Vec<String> = o["attributes"]
             .as_object()
-            .map(|m| m.iter().map(|(k, v)| format!("{k}[{}]", v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{k}[{}]",
+                            v.as_array()
+                                .map(|a| a
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", "))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        t.push_str(&format!("      attributes: {}\n", if attrs.is_empty() { "none".into() } else { attrs.join(" ") }));
+        t.push_str(&format!(
+            "      attributes: {}\n",
+            if attrs.is_empty() {
+                "none".into()
+            } else {
+                attrs.join(" ")
+            }
+        ));
         if o["skinned"] == json!(true) {
-            t.push_str(&format!("      skinned to '{}', up to {} influences/vertex\n", o["skeleton"].as_str().unwrap_or("?"), o["max_influences"]));
+            t.push_str(&format!(
+                "      skinned to '{}', up to {} influences/vertex\n",
+                o["skeleton"].as_str().unwrap_or("?"),
+                o["max_influences"]
+            ));
         }
         let im = &o["import"];
-        if im["nonmanifold_edges_cut"].as_u64().unwrap_or(0) + im["split_vertices"].as_u64().unwrap_or(0) + im["dropped_degenerate_faces"].as_u64().unwrap_or(0) > 0 {
+        if im["nonmanifold_edges_cut"].as_u64().unwrap_or(0)
+            + im["split_vertices"].as_u64().unwrap_or(0)
+            + im["dropped_degenerate_faces"].as_u64().unwrap_or(0)
+            > 0
+        {
             t.push_str(&format!(
                 "      repaired on import: {} non-manifold edges cut, {} vertices split, {} degenerate faces dropped\n",
                 im["nonmanifold_edges_cut"], im["split_vertices"], im["dropped_degenerate_faces"]
@@ -205,7 +298,11 @@ pub fn info(path: &str) -> CliResult<Out> {
     match skeletons.as_array().filter(|a| !a.is_empty()) {
         Some(a) => {
             for s in a {
-                t.push_str(&format!("  skeleton '{}': {} joints\n", s["name"].as_str().unwrap_or(""), s["bones"]));
+                t.push_str(&format!(
+                    "  skeleton '{}': {} joints\n",
+                    s["name"].as_str().unwrap_or(""),
+                    s["bones"]
+                ));
             }
         }
         None => t.push_str("  skeletons: none\n"),
@@ -216,7 +313,10 @@ pub fn info(path: &str) -> CliResult<Out> {
         t.push_str("  morph targets: none\n");
     }
     if j["animations"] != json!(0) {
-        t.push_str(&format!("  animations: {} (not imported)\n", j["animations"]));
+        t.push_str(&format!(
+            "  animations: {} (not imported)\n",
+            j["animations"]
+        ));
     }
     Ok(Out { json: j, text: t })
 }
@@ -267,7 +367,12 @@ fn skin_checks(name: &str, m: &Mesh, skel: Option<&Skeleton>, out: &mut Vec<Prob
         out.push(p("warning", "unweighted_vertices", format!("{unweighted} vertices of '{name}' have no skin weights and will not follow any bone"), "re-weight with 'meshforge weights body.glb --skeleton-from rig.glb --out fixed.glb'"));
     }
     if bad_sum > 0 {
-        out.push(p("warning", "weights_not_normalized", format!("{bad_sum} vertices of '{name}' have weights that do not sum to 1"), "normalize weights in the source, or re-weight with 'meshforge weights'"));
+        out.push(p(
+            "warning",
+            "weights_not_normalized",
+            format!("{bad_sum} vertices of '{name}' have weights that do not sum to 1"),
+            "normalize weights in the source, or re-weight with 'meshforge weights'",
+        ));
     }
 }
 
@@ -275,7 +380,10 @@ pub fn validate(path: &str) -> CliResult<Out> {
     let mut l = load(path)?;
     let mut probs: Vec<Problem> = Vec::new();
     for (i, name) in l.names.clone().iter().enumerate() {
-        let q = query(&mut l.session, json!({"op":"query","object":name,"include":["counts","bbox","validate"]}));
+        let q = query(
+            &mut l.session,
+            json!({"op":"query","object":name,"include":["counts","bbox","validate"]}),
+        );
         let o = l.session.object(name).expect("just imported");
         let m = &o.mesh;
         let obj = Some(name.clone());
@@ -298,19 +406,38 @@ pub fn validate(path: &str) -> CliResult<Out> {
                     fix: "this should not happen after import; please report the file. Re-exporting from the source tool may help".into() });
             }
         }
-        let nonfinite = m.vertices().filter(|&v| m.position(v).iter().any(|x| !x.is_finite())).count();
+        let nonfinite = m
+            .vertices()
+            .filter(|&v| m.position(v).iter().any(|x| !x.is_finite()))
+            .count();
         if nonfinite > 0 {
-            probs.push(Problem { severity: "error", kind: "non_finite_positions", object: obj.clone(),
+            probs.push(Problem {
+                severity: "error",
+                kind: "non_finite_positions",
+                object: obj.clone(),
                 message: format!("{nonfinite} vertices of '{name}' have NaN or infinite positions"),
-                fix: "fix or delete those vertices in the source".into() });
+                fix: "fix or delete those vertices in the source".into(),
+            });
         }
-        let isolated = m.vertices().filter(|&v| m.vertex_halfedge(v).is_none()).count();
+        let isolated = m
+            .vertices()
+            .filter(|&v| m.vertex_halfedge(v).is_none())
+            .count();
         if isolated > 0 {
-            probs.push(Problem { severity: "warning", kind: "isolated_vertices", object: obj.clone(),
+            probs.push(Problem {
+                severity: "warning",
+                kind: "isolated_vertices",
+                object: obj.clone(),
                 message: format!("{isolated} vertices of '{name}' belong to no face"),
-                fix: "delete loose vertices in the source".into() });
+                fix: "delete loose vertices in the source".into(),
+            });
         }
-        let diag = q["bbox"]["size"].as_array().map_or(0.0, |s| s.iter().map(|x| x.as_f64().unwrap_or(0.0).powi(2)).sum::<f64>().sqrt());
+        let diag = q["bbox"]["size"].as_array().map_or(0.0, |s| {
+            s.iter()
+                .map(|x| x.as_f64().unwrap_or(0.0).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        });
         let tiny = (diag * diag * 1e-12).max(1e-30);
         let zero_area = m
             .faces()
@@ -354,9 +481,13 @@ pub fn validate(path: &str) -> CliResult<Out> {
     }
     let anims = doc_len(&l.doc, "animations");
     if anims > 0 {
-        probs.push(Problem { severity: "warning", kind: "animations_dropped", object: None,
+        probs.push(Problem {
+            severity: "warning",
+            kind: "animations_dropped",
+            object: None,
             message: format!("the file has {anims} animation(s); meshforge does not import them"),
-            fix: "they are lost if this file is re-exported by meshforge".into() });
+            fix: "they are lost if this file is re-exported by meshforge".into(),
+        });
     }
     let errors = probs.iter().filter(|p| p.severity == "error").count();
     let warnings = probs.iter().filter(|p| p.severity == "warning").count();
@@ -364,16 +495,22 @@ pub fn validate(path: &str) -> CliResult<Out> {
         .iter()
         .map(|p| json!({"severity": p.severity, "kind": p.kind, "object": p.object, "message": p.message, "fix": p.fix}))
         .collect();
-    let mut t = format!("{path}: {} ({errors} error(s), {warnings} warning(s))\n", if errors == 0 { "valid" } else { "INVALID" });
+    let mut t = format!(
+        "{path}: {} ({errors} error(s), {warnings} warning(s))\n",
+        if errors == 0 { "valid" } else { "INVALID" }
+    );
     for p in &probs {
-        t.push_str(&format!("  {}: {}\n      fix: {}\n", p.severity, p.message, p.fix));
+        t.push_str(&format!(
+            "  {}: {}\n      fix: {}\n",
+            p.severity, p.message, p.fix
+        ));
     }
     let j = json!({"file": path, "valid": errors == 0, "errors": errors, "warnings": warnings, "objects": l.names, "problems": list});
     if errors > 0 {
         let mut e = CliError::command("invalid", format!("{path} has {errors} error(s)"))
             .hint("see each problem's fix; 'meshforge validate --json' lists them as data");
         if let Value::Object(m) = j {
-            e.body = m;
+            e.body = Box::new(m);
         }
         eprint!("{t}");
         return Err(e);
