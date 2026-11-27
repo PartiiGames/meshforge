@@ -23,6 +23,7 @@ import datetime
 import gc
 import hashlib
 import json
+import math
 import os
 import platform
 import socket
@@ -411,6 +412,61 @@ class GltfExport:
             pass
 
 
+class UvSmartProject:
+    """uv_unwrap_pack, default impl: Smart UV Project (charts, flattening by
+    projection and packing in one operator)."""
+    impl = "bpy.ops.uv.smart_project (angle_limit 66 deg, margin_method FRACTION) in edit mode"
+
+    def __init__(self, base, case):
+        self.base = base
+        self.margin = float(case["op_params"].get("margin", 0.001))
+
+    def _filtered(self, op, **kw):
+        props = op.get_rna_type().properties.keys()
+        return {k: v for k, v in kw.items() if k in props}
+
+    def _smart(self):
+        bpy.ops.uv.smart_project(**self._filtered(
+            bpy.ops.uv.smart_project, angle_limit=math.radians(66.0), margin_method="FRACTION",
+            island_margin=self.margin, area_weight=0.0, correct_aspect=True, scale_to_bounds=False))
+
+    def prepare(self, i):
+        self.obj = new_object("uv", self.base.copy())
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_mode(type="FACE")
+        bpy.ops.mesh.select_all(action="SELECT")
+
+    def run(self):
+        self._smart()
+
+    def finish(self):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        c = mesh_counts(self.obj.data)
+        remove_object(self.obj)
+        return c, {}
+
+
+class UvAngleBased(UvSmartProject):
+    """uv_unwrap_pack, --impl angle_based: seams from the Smart UV Project
+    islands (untimed), then Unwrap (Angle Based) + Pack Islands (timed)."""
+    impl = ("bpy.ops.uv.unwrap(method='ANGLE_BASED') + bpy.ops.uv.pack_islands "
+            "(seams from smart_project islands, untimed)")
+
+    def prepare(self, i):
+        super().prepare(i)
+        self._smart()
+        bpy.ops.uv.select_all(action="SELECT")
+        bpy.ops.uv.seams_from_islands()
+        bpy.ops.mesh.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.unwrap(**self._filtered(bpy.ops.uv.unwrap, method="ANGLE_BASED", fill_holes=True,
+                                           correct_aspect=True, margin_method="FRACTION", margin=self.margin))
+        bpy.ops.uv.select_all(action="SELECT")
+        bpy.ops.uv.pack_islands(**self._filtered(bpy.ops.uv.pack_islands, rotate=True, scale=True,
+                                                 margin_method="FRACTION", margin=self.margin))
+
+
 def glb_summary(path):
     """Read the GLB JSON chunk and report vertex/index counts actually written."""
     with open(path, "rb") as f:
@@ -437,6 +493,7 @@ OPS = {
     "merge_by_distance": {"default": MergeByDistance},
     "vertex_normals": {"default": VertexNormals},
     "gltf_export": {"default": GltfExport},
+    "uv_unwrap_pack": {"default": UvSmartProject, "angle_based": UvAngleBased},
 }
 
 

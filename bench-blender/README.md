@@ -101,8 +101,9 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `merge_by_distance` | split grid n=512 (4 verts per face) | merge vertices within 1e-4 | `bmesh.ops.remove_doubles` (what Merge by Distance runs) |
 | `vertex_normals` | UV sphere 1024 x 512 | recompute all face + vertex normals | `Mesh.vertex_normals` after a positions change clears the cache |
 | `gltf_export` | grid n=1000 (1M faces) | write a .glb | `bpy.ops.export_scene.gltf` (bundled glTF add-on) |
+| `uv_unwrap_pack` | UV sphere 256 x 128 | automatic charts, flatten, pack into [0,1]² with margin 0.001 | `bpy.ops.uv.smart_project` (`--impl angle_based`: `bpy.ops.uv.unwrap` ANGLE_BASED + `bpy.ops.uv.pack_islands`) |
 
-Planned: `bevel`, `boolean_union`, `boolean_difference`, `uv_unwrap_pack`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
+Planned: `bevel`, `boolean_union`, `boolean_difference`, `decimate_50pct`, `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
 
@@ -114,6 +115,8 @@ How each op is set up in Blender:
   - meshforge side: `meshforge::ops::NormalTopology::vertex_normals`. `NormalTopology` is an index built from the mesh's connectivity only (face corner arrays in SIMD blocks, grouped by vertex range; never positions). Blender keeps one mesh, with its face/corner arrays and runtime caches, across all repeats and only tags positions dirty, so meshforge-bench builds the index once, untimed, and reuses it for every repeat (each repeat's input copy has the same topology; the bench checks this). The index holds no positions or results; the timed call reads the positions, computes face normals, corner angles and vertex normals, and allocates and returns a fresh normals array. `extra` reports, as medians, the index build (`topology_build_median_ms`), a recompute with a freshly built index (`fresh_index_median_ms`) and the no-cache `meshforge::ops::vertex_normals` (`uncached_median_ms`), so the comparison can also be read without any reuse. We have not checked (and, clean-room, cannot check from source) which of Blender's own topology caches survive a positions change.
   - Accuracy: `normals_accuracy.py` measures Blender's normals against a float64 reference on meshes written by meshforge's `normals_report` test (see the script header), with the same statistics meshforge prints.
 - **gltf_export**: `export_format="GLB"`, normals on, no UVs, no materials, no tangents or colours, no animation, skins, morphs, cameras, lights or extras, no Draco, +Y up, `use_selection=False`, `export_apply=False`. The result also records the .glb size and the vertex and triangle counts read back from the file.
+
+- **uv_unwrap_pack**: edit mode, all faces selected (untimed). Default: the timed call is `bpy.ops.uv.smart_project(angle_limit=66°, margin_method="FRACTION", island_margin=0.001, area_weight=0, correct_aspect=True, scale_to_bounds=False)`, which segments, projects and packs in one operator. `--impl angle_based`: Smart UV Project, Seams from Islands and select-all run untimed; the timed calls are `bpy.ops.uv.unwrap(method="ANGLE_BASED", fill_holes=True, margin_method="FRACTION", margin=0.001)` and `bpy.ops.uv.pack_islands(rotate=True, scale=True, margin_method="FRACTION", margin=0.001)`. The two are not the same work: smart_project projects each island flat (fast, more stretch); meshforge's `uv::unwrap` segments, solves LSCM + ARAP per chart and packs, which is closer to the `angle_based` path in quality. Counts do not change. Quality (stretch, flips, packing) is measured separately by `crates/meshforge-bench/src/bin/uv_quality.rs` with `uv_quality.py` on several inputs.
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
 
