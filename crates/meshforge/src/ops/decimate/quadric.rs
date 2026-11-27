@@ -135,7 +135,7 @@ impl Quadric {
         let tr = m00 + m11 + m22;
         // Relative test: det against trace³ (all three eigenvalues must be
         // non-negligible compared with the largest).
-        if !(det > 1e-9 * tr * tr * tr) || !det.is_finite() {
+        if !det.is_finite() || !tr.is_finite() || det <= 1e-9 * tr * tr * tr {
             return None;
         }
         let c11 = m00 * m22 - m02 * m02;

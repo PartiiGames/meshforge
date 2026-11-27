@@ -1070,14 +1070,16 @@ impl Work {
         self.vq[k as usize].add(&qg);
 
         // Feature edges of g move to k.
-        if pl.mode == Mode::Line && self.features.is_some() {
-            if let Some((ring, n)) = self.ring(g) {
-                let f = self.features.as_mut().expect("checked");
-                f.remove(&edge_key(g, k));
-                for &(x, ..) in &ring[..n] {
-                    if x != k && f.remove(&edge_key(g, x)) {
-                        f.insert(edge_key(k, x));
-                    }
+        let ring = if pl.mode == Mode::Line && self.features.is_some() {
+            self.ring(g)
+        } else {
+            None
+        };
+        if let (Some((ring, n)), Some(f)) = (ring, self.features.as_mut()) {
+            f.remove(&edge_key(g, k));
+            for &(x, ..) in &ring[..n] {
+                if x != k && f.remove(&edge_key(g, x)) {
+                    f.insert(edge_key(k, x));
                 }
             }
         }
