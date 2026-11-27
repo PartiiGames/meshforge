@@ -316,6 +316,24 @@ class Mirror(ModifierApply):
         return m
 
 
+class Decimate(ModifierApply):
+    impl = ("Decimate modifier (Collapse, use_collapse_triangulate=True, no symmetry)"
+            " + bpy.ops.object.modifier_apply")
+
+    def setup_modifier(self, obj):
+        p = self.case["op_params"]
+        if p.get("method", "collapse") != "collapse":
+            raise ValueError("only method = collapse is supported")
+        m = obj.modifiers.new("decimate", "DECIMATE")
+        m.decimate_type = "COLLAPSE"
+        m.ratio = float(p["ratio"])
+        # Keep the result triangulated (meshforge outputs triangles), so
+        # face counts compare triangle for triangle.
+        m.use_collapse_triangulate = bool(p.get("triangulate", True))
+        m.use_symmetry = False
+        return m
+
+
 class MergeByDistance:
     impl = "bmesh.ops.remove_doubles (same op as Mesh > Clean Up > Merge by Distance)"
 
@@ -437,6 +455,7 @@ OPS = {
     "merge_by_distance": {"default": MergeByDistance},
     "vertex_normals": {"default": VertexNormals},
     "gltf_export": {"default": GltfExport},
+    "decimate": {"default": Decimate},
 }
 
 
@@ -533,6 +552,8 @@ def run_case(case, threads, repeat, warmup, impl_name):
         "times_ms": times,
     }
     res.update(summarize(times))
+    if case.get("count_tolerance"):
+        res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")
     if exp:
         res["expect_match"] = all(out_counts.get(k) == v for k, v in exp.items())
