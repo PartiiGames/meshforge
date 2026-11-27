@@ -7,6 +7,10 @@ Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
 - serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
   - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
     memchr (Unlicense OR MIT), zmij (MIT)
+- serde 1 with derive (MIT OR Apache-2.0), https://github.com/serde-rs/serde  [feature "command", default]
+  - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
+    syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
+    none of their code is linked into the library
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 
