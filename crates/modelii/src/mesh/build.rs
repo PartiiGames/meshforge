@@ -1,0 +1,599 @@
+//! Batch construction from polygon soups, with the non-manifold import policy.
+//!
+//! # Policy
+//!
+//! Real-world input (garment hems, merged body+garment GLBs, scanner output)
+//! is often not a 2-manifold. The builder never panics and never drops a
+//! non-degenerate face. Instead it applies, in order:
+//!
+//! 1. **Degenerate faces**: consecutive repeated indices are collapsed
+//!    (`[a, a, b, c]` -> `[a, b, c]`); faces left with fewer than 3 vertices
+//!    are dropped and listed in [`BuildReport::dropped_faces`].
+//! 2. **Repeated vertex inside one face** (`[a, b, a, c]`): the later
+//!    occurrence gets a fresh copy of the vertex.
+//! 3. **Edge pairing**: an undirected edge used by exactly one face in each
+//!    direction becomes a shared (manifold) edge. Any other usage (3+ faces,
+//!    or 2 faces with the same direction, i.e. inconsistent winding) is
+//!    *cut*: each use becomes its own boundary edge. Counted in
+//!    [`BuildReport::nonmanifold_edges`].
+//! 4. **Vertex fans**: after pairing, the faces around each vertex form one or
+//!    more fans. Every fan beyond the first gets its own copy of the vertex
+//!    (same position), so every vertex ends up with a single disk or
+//!    half-disk neighbourhood. Counted in [`BuildReport::split_vertices`].
+//!
+//! [`BuildReport::vertex_origin`] maps every output vertex (copies included)
+//! back to its input index, so callers can carry per-vertex data across;
+//! [`BuildReport::corner_origin`] does the same for face corners.
+
+use super::{HalfEdge, Mesh, DEAD, NONE};
+use crate::math::Point3;
+use std::fmt;
+
+/// Why a polygon soup could not be turned into a mesh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// A face references a vertex index `>= positions.len()`.
+    IndexOutOfRange {
+        /// Input face index.
+        face: usize,
+        /// The offending vertex index.
+        index: u32,
+    },
+    /// A position has a NaN or infinite coordinate.
+    NonFinitePosition {
+        /// Input vertex index.
+        vertex: usize,
+    },
+    /// A triangle index list whose length is not a multiple of 3.
+    BadIndexCount(usize),
+    /// More elements than `u32` handles can address.
+    TooLarge,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildError::IndexOutOfRange { face, index } => {
+                write!(
+                    f,
+                    "face {face} references vertex {index}, which does not exist"
+                )
+            }
+            BuildError::NonFinitePosition { vertex } => {
+                write!(f, "vertex {vertex} has a non-finite coordinate")
+            }
+            BuildError::BadIndexCount(n) => {
+                write!(f, "{n} triangle indices is not a multiple of 3")
+            }
+            BuildError::TooLarge => write!(f, "mesh too large for 32-bit handles"),
+        }
+    }
+}
+impl std::error::Error for BuildError {}
+
+/// What the builder did to the input. All maps are indexed by output slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildReport {
+    /// Input vertex index of each output vertex (split copies share their origin).
+    pub vertex_origin: Vec<u32>,
+    /// Input face index of each output face.
+    pub face_origin: Vec<u32>,
+    /// Index into the flattened input corner list (face 0's corners, then
+    /// face 1's, ...) for each half-edge slot; `u32::MAX` on boundary half-edges.
+    pub corner_origin: Vec<u32>,
+    /// Input faces dropped as degenerate (fewer than 3 distinct consecutive vertices).
+    pub dropped_faces: Vec<u32>,
+    /// Number of vertex copies created (repeated-in-face + extra fans).
+    pub split_vertices: usize,
+    /// Number of undirected input edges that were cut because they were not
+    /// used exactly once in each direction.
+    pub nonmanifold_edges: usize,
+}
+
+impl BuildReport {
+    /// True if the input was a clean oriented 2-manifold (with boundary):
+    /// nothing dropped, split or cut.
+    pub fn is_clean(&self) -> bool {
+        self.dropped_faces.is_empty() && self.split_vertices == 0 && self.nonmanifold_edges == 0
+    }
+}
+
+impl Mesh {
+    /// Builds a mesh from positions and polygons (each a list of vertex
+    /// indices, counter-clockwise when seen from outside). Accepts
+    /// `&[Vec<u32>]`, `&[[u32; 3]]`, `&[[u32; 4]]`, ...
+    ///
+    /// Non-manifold input is repaired as described in the module docs; only
+    /// invalid indices or non-finite positions are errors.
+    pub fn from_polygons<F: AsRef<[u32]>>(
+        positions: &[Point3],
+        faces: &[F],
+    ) -> Result<Mesh, BuildError> {
+        let (c, o) = flatten_faces(faces)?;
+        build(positions, &c, &o, false).map(|(m, _)| m)
+    }
+
+    /// Like [`Mesh::from_polygons`], also returning a [`BuildReport`].
+    pub fn from_polygons_with_report<F: AsRef<[u32]>>(
+        positions: &[Point3],
+        faces: &[F],
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        let (c, o) = flatten_faces(faces)?;
+        build(positions, &c, &o, true).map(|(m, r)| (m, r.expect("report requested")))
+    }
+
+    /// Builds a mesh from a flat triangle index list (`indices.len() % 3 == 0`).
+    pub fn from_triangles(positions: &[Point3], indices: &[u32]) -> Result<Mesh, BuildError> {
+        let o = tri_offsets(indices)?;
+        build(positions, indices, &o, false).map(|(m, _)| m)
+    }
+
+    /// Like [`Mesh::from_triangles`], also returning a [`BuildReport`].
+    pub fn from_triangles_with_report(
+        positions: &[Point3],
+        indices: &[u32],
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        let o = tri_offsets(indices)?;
+        build(positions, indices, &o, true).map(|(m, r)| (m, r.expect("report requested")))
+    }
+
+    /// Builds from flat corner indices plus face offsets (`offsets[f]..offsets[f+1]`
+    /// are face `f`'s corners; `offsets[0] == 0`, last == `corners.len()`).
+    pub fn from_flat_polygons(
+        positions: &[Point3],
+        corners: &[u32],
+        offsets: &[u32],
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        build(positions, corners, offsets, true).map(|(m, r)| (m, r.expect("report requested")))
+    }
+}
+
+fn tri_offsets(indices: &[u32]) -> Result<Vec<u32>, BuildError> {
+    if indices.len() % 3 != 0 {
+        return Err(BuildError::BadIndexCount(indices.len()));
+    }
+    if indices.len() >= (DEAD / 2) as usize {
+        return Err(BuildError::TooLarge);
+    }
+    Ok((0..=indices.len() as u32 / 3).map(|i| i * 3).collect())
+}
+
+fn flatten_faces<F: AsRef<[u32]>>(faces: &[F]) -> Result<(Vec<u32>, Vec<u32>), BuildError> {
+    let total: usize = faces.iter().map(|f| f.as_ref().len()).sum();
+    if total >= (DEAD / 2) as usize {
+        return Err(BuildError::TooLarge);
+    }
+    let mut c = Vec::with_capacity(total);
+    let mut o = Vec::with_capacity(faces.len() + 1);
+    o.push(0);
+    for f in faces {
+        c.extend_from_slice(f.as_ref());
+        o.push(c.len() as u32);
+    }
+    Ok((c, o))
+}
+
+pub(crate) fn build(
+    positions: &[Point3],
+    corners: &[u32],
+    offsets: &[u32],
+    want_report: bool,
+) -> Result<(Mesh, Option<BuildReport>), BuildError> {
+    let np = positions.len();
+    if np >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize {
+        return Err(BuildError::TooLarge);
+    }
+    let nf_in = offsets.len().saturating_sub(1);
+    if offsets.first().is_some_and(|&o| o != 0)
+        || offsets.last().is_some_and(|&o| o as usize != corners.len())
+        || offsets.windows(2).any(|w| w[0] > w[1])
+    {
+        return Err(BuildError::BadIndexCount(corners.len()));
+    }
+    for (i, p) in positions.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(BuildError::NonFinitePosition { vertex: i });
+        }
+    }
+    for f in 0..nf_in {
+        for &c in &corners[offsets[f] as usize..offsets[f + 1] as usize] {
+            if c as usize >= np {
+                return Err(BuildError::IndexOutOfRange { face: f, index: c });
+            }
+        }
+    }
+
+    // --- 1+2: clean faces ------------------------------------------------
+    let mut pos = positions.to_vec();
+    let mut vorig: Vec<u32> = if want_report {
+        (0..np as u32).collect()
+    } else {
+        Vec::new()
+    };
+    let mut fv: Vec<u32> = Vec::with_capacity(corners.len());
+    let mut foff: Vec<u32> = Vec::with_capacity(nf_in + 1);
+    foff.push(0);
+    let mut forig: Vec<u32> = Vec::new();
+    let mut corig: Vec<u32> = Vec::new();
+    let mut dropped: Vec<u32> = Vec::new();
+    let mut stamp: Vec<u32> = vec![u32::MAX; np];
+    let mut split_vertices = 0usize;
+    for f in 0..nf_in {
+        let (a, b) = (offsets[f] as usize, offsets[f + 1] as usize);
+        let start = fv.len();
+        for (k, &v) in corners[a..b].iter().enumerate() {
+            if fv.len() > start && fv[fv.len() - 1] == v {
+                continue;
+            }
+            fv.push(v);
+            if want_report {
+                corig.push((a + k) as u32);
+            }
+        }
+        while fv.len() > start + 1 && fv[fv.len() - 1] == fv[start] {
+            fv.pop();
+            if want_report {
+                corig.pop();
+            }
+        }
+        if fv.len() - start < 3 {
+            fv.truncate(start);
+            if want_report {
+                corig.truncate(start);
+            }
+            dropped.push(f as u32);
+            continue;
+        }
+        for i in start..fv.len() {
+            let v = fv[i] as usize;
+            if stamp[v] == f as u32 {
+                let nv = pos.len() as u32;
+                pos.push(pos[v]);
+                if want_report {
+                    vorig.push(vorig[v]);
+                }
+                stamp.push(f as u32);
+                fv[i] = nv;
+                split_vertices += 1;
+            } else {
+                stamp[v] = f as u32;
+            }
+        }
+        foff.push(fv.len() as u32);
+        if want_report {
+            forig.push(f as u32);
+        }
+    }
+    drop(stamp);
+    let nc = fv.len();
+    let nf = foff.len() - 1;
+    let nv0 = pos.len();
+
+    // Target vertex of each corner's directed edge.
+    let mut cto: Vec<u32> = vec![0; nc];
+    for f in 0..nf {
+        let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
+        cto[s..e - 1].copy_from_slice(&fv[s + 1..e]);
+        cto[e - 1] = fv[s];
+    }
+
+    // --- 3: edge pairing (bucket by min endpoint, sort bucket by max) ----
+    let mut cnt: Vec<u32> = vec![0; nv0 + 1];
+    for c in 0..nc {
+        cnt[fv[c].min(cto[c]) as usize + 1] += 1;
+    }
+    for i in 0..nv0 {
+        cnt[i + 1] += cnt[i];
+    }
+    let mut bucket: Vec<u32> = vec![0; nc];
+    {
+        let mut fill = cnt.clone();
+        for c in 0..nc {
+            let k = fv[c].min(cto[c]) as usize;
+            bucket[fill[k] as usize] = c as u32;
+            fill[k] += 1;
+        }
+    }
+    let mut partner: Vec<u32> = vec![NONE; nc];
+    let mut nonmanifold_edges = 0usize;
+    for lo in 0..nv0 {
+        let bk = &mut bucket[cnt[lo] as usize..cnt[lo + 1] as usize];
+        if bk.len() < 2 {
+            continue;
+        }
+        let hi = |c: u32| fv[c as usize].max(cto[c as usize]);
+        bk.sort_unstable_by_key(|&c| hi(c));
+        let mut i = 0;
+        while i < bk.len() {
+            let h = hi(bk[i]);
+            let mut j = i + 1;
+            while j < bk.len() && hi(bk[j]) == h {
+                j += 1;
+            }
+            if j - i == 2 {
+                let (c0, c1) = (bk[i] as usize, bk[i + 1] as usize);
+                if fv[c0] != fv[c1] {
+                    partner[c0] = c1 as u32;
+                    partner[c1] = c0 as u32;
+                } else {
+                    nonmanifold_edges += 1;
+                }
+            } else if j - i > 2 {
+                nonmanifold_edges += 1;
+            }
+            i = j;
+        }
+    }
+    drop(bucket);
+    drop(cnt);
+
+    // Assign edges in corner order: each paired corner couple shares one
+    // edge; each unpaired corner gets an edge with a boundary twin.
+    let mut c2h: Vec<u32> = vec![NONE; nc];
+    let mut ne: u32 = 0;
+    for c in 0..nc {
+        if c2h[c] == NONE {
+            c2h[c] = 2 * ne;
+            if partner[c] != NONE {
+                c2h[partner[c] as usize] = 2 * ne + 1;
+            }
+            ne += 1;
+        }
+    }
+    let nh = 2 * ne as usize;
+    let blank = HalfEdge {
+        from: NONE,
+        next: NONE,
+        prev: NONE,
+        face: NONE,
+    };
+    let mut he: Vec<HalfEdge> = vec![blank; nh];
+    for f in 0..nf {
+        let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
+        for c in s..e {
+            let cn = if c + 1 == e { s } else { c + 1 };
+            let cp = if c == s { e - 1 } else { c - 1 };
+            he[c2h[c] as usize] = HalfEdge {
+                from: fv[c],
+                next: c2h[cn],
+                prev: c2h[cp],
+                face: f as u32,
+            };
+        }
+    }
+    for c in 0..nc {
+        if partner[c] == NONE {
+            let b = (c2h[c] ^ 1) as usize;
+            he[b].from = cto[c];
+        }
+    }
+    drop(partner);
+    drop(cto);
+
+    // --- 4: vertex fans ----------------------------------------------------
+    let mut vcnt: Vec<u32> = vec![0; nv0 + 1];
+    for &v in &fv {
+        vcnt[v as usize + 1] += 1;
+    }
+    for i in 0..nv0 {
+        vcnt[i + 1] += vcnt[i];
+    }
+    let mut vout: Vec<u32> = vec![0; nc];
+    {
+        let mut fill = vcnt.clone();
+        for c in 0..nc {
+            let v = fv[c] as usize;
+            vout[fill[v] as usize] = c2h[c];
+            fill[v] += 1;
+        }
+    }
+    let mut v_he: Vec<u32> = vec![NONE; nv0];
+    let mut visited: Vec<bool> = vec![false; nh];
+    for v in 0..nv0 {
+        let mut first_fan = true;
+        for &h0 in &vout[vcnt[v] as usize..vcnt[v + 1] as usize] {
+            if visited[h0 as usize] {
+                continue;
+            }
+            // Walk backwards (h -> next(twin(h))) to the start of an open fan.
+            let mut h = h0;
+            let mut closed = false;
+            loop {
+                let t = (h ^ 1) as usize;
+                if he[t].face == NONE {
+                    break;
+                }
+                let n = he[t].next;
+                if n == h0 {
+                    closed = true;
+                    break;
+                }
+                h = n;
+            }
+            let start = if closed { h0 } else { h };
+            let vid = if first_fan {
+                v as u32
+            } else {
+                let nv = pos.len() as u32;
+                pos.push(pos[v]);
+                if want_report {
+                    vorig.push(vorig[v]);
+                }
+                v_he.push(NONE);
+                split_vertices += 1;
+                nv
+            };
+            first_fan = false;
+            // Walk forwards (h -> twin(prev(h))) over the whole fan.
+            let mut h = start;
+            let last = loop {
+                visited[h as usize] = true;
+                he[h as usize].from = vid;
+                let t = he[h as usize].prev ^ 1;
+                if he[t as usize].face == NONE || t == start {
+                    break h;
+                }
+                h = t;
+            };
+            if closed {
+                v_he[vid as usize] = start;
+            } else {
+                let bo = he[last as usize].prev ^ 1;
+                let bi = start ^ 1;
+                he[bo as usize].from = vid;
+                he[bi as usize].next = bo;
+                he[bo as usize].prev = bi;
+                v_he[vid as usize] = bo;
+            }
+        }
+    }
+    drop(visited);
+    drop(vout);
+
+    let f_he: Vec<u32> = (0..nf).map(|f| c2h[foff[f] as usize]).collect();
+    let report = if want_report {
+        let mut corner_origin = vec![NONE; nh];
+        for c in 0..nc {
+            corner_origin[c2h[c] as usize] = corig[c];
+        }
+        Some(BuildReport {
+            vertex_origin: vorig,
+            face_origin: forig,
+            corner_origin,
+            dropped_faces: dropped,
+            split_vertices,
+            nonmanifold_edges,
+        })
+    } else {
+        None
+    };
+    let mesh = Mesh {
+        v_he,
+        pos,
+        he,
+        f_he,
+        ..Mesh::default()
+    };
+    Ok((mesh, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VertId;
+
+    fn quad_positions() -> Vec<Point3> {
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ]
+    }
+
+    #[test]
+    fn two_quads() {
+        let m = Mesh::from_polygons(&quad_positions(), &[[0u32, 1, 2, 3], [1, 4, 5, 2]]).unwrap();
+        m.validate().unwrap();
+        assert_eq!((m.num_vertices(), m.num_edges(), m.num_faces()), (6, 7, 2));
+        assert_eq!(m.euler_characteristic(), 1);
+        assert_eq!(m.boundary_loops().len(), 1);
+    }
+
+    #[test]
+    fn errors() {
+        assert_eq!(
+            Mesh::from_polygons(&quad_positions(), &[[0u32, 1, 9]]),
+            Err(BuildError::IndexOutOfRange { face: 0, index: 9 })
+        );
+        let mut p = quad_positions();
+        p[2][1] = f32::NAN;
+        assert!(matches!(
+            Mesh::from_polygons(&p, &[[0u32, 1, 2]]),
+            Err(BuildError::NonFinitePosition { vertex: 2 })
+        ));
+        assert!(matches!(
+            Mesh::from_triangles(&quad_positions(), &[0, 1]),
+            Err(BuildError::BadIndexCount(2))
+        ));
+    }
+
+    #[test]
+    fn degenerate_and_repeated() {
+        let faces: Vec<Vec<u32>> = vec![vec![0, 0, 1], vec![0, 1, 1, 2, 0], vec![0, 1, 2, 1, 3]];
+        let (m, r) = Mesh::from_polygons_with_report(&quad_positions(), &faces).unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.dropped_faces, vec![0]);
+        assert_eq!(m.num_faces(), 2);
+        assert!(r.split_vertices >= 1);
+    }
+
+    #[test]
+    fn nonmanifold_edge_three_faces() {
+        // Three triangles sharing edge 0-1 (a "hem" fin).
+        let p: Vec<Point3> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.5, -1.0, 0.0],
+            [0.5, 0.0, 1.0],
+        ];
+        let (m, r) =
+            Mesh::from_polygons_with_report(&p, &[[0u32, 1, 2], [1, 0, 3], [0, 1, 4]]).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.num_faces(), 3);
+        assert_eq!(r.nonmanifold_edges, 1);
+        // Each face is now its own shell; vertices 0 and 1 got split.
+        assert_eq!(m.shells().len(), 3);
+        assert_eq!(r.vertex_origin.len(), m.vertex_slots());
+        for v in m.vertices() {
+            let o = r.vertex_origin[v.index()] as usize;
+            assert_eq!(m.position(v), p[o]);
+        }
+    }
+
+    #[test]
+    fn bowtie_vertex_split() {
+        let p: Vec<Point3> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [-1.0, -1.0, 0.0],
+        ];
+        let (m, r) = Mesh::from_polygons_with_report(&p, &[[0u32, 1, 2], [0, 4, 3]]).unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.split_vertices, 1);
+        assert_eq!(m.num_vertices(), 6);
+        assert_eq!(m.valence(VertId(0)), 2);
+    }
+
+    #[test]
+    fn flipped_neighbour_is_cut() {
+        let (m, r) = Mesh::from_polygons_with_report(
+            &quad_positions(),
+            &[[0u32, 1, 2], [0, 2, 3], [0, 1, 3]],
+        )
+        .unwrap();
+        m.validate().unwrap();
+        assert!(r.nonmanifold_edges >= 1);
+    }
+
+    #[test]
+    fn corner_origin_maps() {
+        let (m, r) = Mesh::from_polygons_with_report(
+            &quad_positions(),
+            &[vec![0u32, 1, 2, 3], vec![1, 4, 5, 2]],
+        )
+        .unwrap();
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let c = r.corner_origin[h.index()];
+                let flat = [0u32, 1, 2, 3, 1, 4, 5, 2];
+                assert_eq!(flat[c as usize], m.from_vertex(h).raw());
+            }
+        }
+    }
+}

@@ -25,9 +25,12 @@ pub mod attr;
 mod handles;
 pub(crate) mod hash;
 pub mod math;
+pub mod mesh;
+mod primitives;
 pub mod skin;
 
 pub use attr::{AttrData, AttrDomain, AttrKind};
 pub use handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 pub use math::{Aabb, Mat4, Point3, Scalar, Vec3};
+pub use mesh::{BuildError, BuildReport, Mesh, Remap, TopologyError, ValidationError};
 pub use skin::{Bone, Influence, Skeleton, SkinWeights};
