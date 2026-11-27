@@ -16,8 +16,6 @@
 //! - [`sparse`] and [`solver`]: a symmetric sparse matrix and the
 //!   [`solver::SpdSolver`] trait, with a faer sparse Cholesky backend and a
 //!   preconditioned CG fallback for when the factor would be too big.
-//! - [`transfer`]: `transfer_weights`, robust transfer by weight inpainting
-//!   (Abdrashitov et al. 2023), milestone W3.
 //! - [`post`]: top-k accumulation, smoothing, pruning, normalisation and the
 //!   `u8` export helpers.
 //!
@@ -30,24 +28,24 @@
 // `!(x > 0.0)` is deliberate throughout: it is true for NaN as well.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod api;
 pub mod bvh;
 pub mod laplacian;
 pub mod post;
 pub mod solver;
 pub mod sparse;
-pub mod transfer;
 pub mod weld;
 
 use crate::math::{Point3, Vec3};
+use crate::skin::SkeletonError;
 use crate::trimesh::TriMesh;
 use std::fmt;
 
-pub use post::{joints_to_u8, quantize_u8_255, Influences4};
-pub use transfer::{
-    transfer_weights, transfer_weights_with, InpaintEnergy, PartMode, PartRule, ShellMethod,
-    ShellReport, ShellRole, ShellSelector, SkinnedMeshRef, TransferOptions, WeightsOutput,
-    WeightsReport,
+pub use api::{
+    AutoWeightsOptions, InpaintEnergy, JointRole, Method, ShellMethod, ShellReport, ShellRole,
+    ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput, WeightsReport,
 };
+pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///
@@ -133,6 +131,7 @@ impl<'a> From<&'a TriMesh> for TriMeshRef<'a> {
 
 /// Errors from the weights entry points.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum WeightsError {
     /// The index count is not a multiple of 3.
     BadIndexCount(usize),
@@ -154,15 +153,31 @@ pub enum WeightsError {
     },
     /// The linear solver failed.
     Solver(solver::SolverError),
-    /// The source of a transfer has a different number of weight rows than vertices.
-    WeightCount {
-        /// Number of weight rows.
-        weights: usize,
-        /// Number of positions.
-        positions: usize,
+    /// The skeleton is invalid (parent order, singular or non-finite bind).
+    Skeleton(SkeletonError),
+    /// The skeleton has no joint that may receive weight.
+    NoDeformingJoints,
+    /// `joint_roles` has a different length than the skeleton.
+    JointRoleCount {
+        /// Roles given.
+        roles: usize,
+        /// Joints in the skeleton.
+        joints: usize,
     },
-    /// The source of a transfer has no vertices.
-    EmptySource,
+    /// Source weights have a different length than the source positions.
+    WeightCount {
+        /// Weight rows given.
+        weights: usize,
+        /// Source vertices.
+        vertices: usize,
+    },
+    /// A weight row refers to a joint the skeleton does not have.
+    JointOutOfRange {
+        /// Vertex whose row is bad.
+        vertex: usize,
+        /// The joint index.
+        joint: u16,
+    },
 }
 
 impl fmt::Display for WeightsError {
@@ -177,15 +192,28 @@ impl fmt::Display for WeightsError {
                 write!(f, "{normals} normals for {positions} positions")
             }
             WeightsError::Solver(e) => write!(f, "solver: {e}"),
-            WeightsError::WeightCount { weights, positions } => {
-                write!(f, "{weights} weight rows for {positions} source positions")
+            WeightsError::Skeleton(e) => write!(f, "skeleton: {e}"),
+            WeightsError::NoDeformingJoints => write!(f, "the skeleton has no deforming joint"),
+            WeightsError::JointRoleCount { roles, joints } => {
+                write!(f, "{roles} joint roles for {joints} joints")
             }
-            WeightsError::EmptySource => write!(f, "the transfer source has no vertices"),
+            WeightsError::WeightCount { weights, vertices } => {
+                write!(f, "{weights} weight rows for {vertices} vertices")
+            }
+            WeightsError::JointOutOfRange { vertex, joint } => {
+                write!(f, "vertex {vertex} uses missing joint {joint}")
+            }
         }
     }
 }
 
 impl std::error::Error for WeightsError {}
+
+impl From<SkeletonError> for WeightsError {
+    fn from(e: SkeletonError) -> Self {
+        WeightsError::Skeleton(e)
+    }
+}
 
 impl From<solver::SolverError> for WeightsError {
     fn from(e: solver::SolverError) -> Self {

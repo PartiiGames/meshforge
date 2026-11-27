@@ -1,0 +1,286 @@
+//! Public types shared by `auto_weights` (W2) and `transfer_weights` (W3):
+//! options, joint roles, shell selectors, the output and its report
+//! (design §7). Kept small and stable; both entry points build on it.
+
+use super::post::{Influences4, Influences8};
+use super::TriMeshRef;
+use std::ops::Range;
+
+/// A mesh with weights: the source of `transfer_weights`.
+#[derive(Clone, Copy, Debug)]
+pub struct SkinnedMeshRef<'a> {
+    /// The mesh.
+    pub mesh: TriMeshRef<'a>,
+    /// One row per vertex of `mesh` (same length as `mesh.positions`).
+    pub weights: &'a [Influences4],
+}
+
+/// How `auto_weights` weights the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    /// Bone heat, then inpainting of the vertices heat could not attach
+    /// (design §4.1, §4.5). The default.
+    #[default]
+    Auto,
+    /// Bone heat only: unattached vertices keep whatever the heat solve gives
+    /// them (they are still never left empty).
+    Heat,
+}
+
+/// What a joint does for weighting (design §4.1, §10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JointRole {
+    /// An ordinary deforming joint (spine, limbs, head, `Jaw`, ...).
+    Deform,
+    /// A roll-only in-chain twist joint (`LeftForeArmTwist`, ...). It gets
+    /// weight from the twist ramp, not from heat (design §4.3).
+    Twist,
+    /// A finger joint (`LeftHandIndex2`, ...): heat, then the finger pass.
+    Finger,
+    /// A hair chain joint (`hair_*`): never on the body, only on hair shells.
+    Hair,
+    /// An eye joint: rigid on its eyeball shell, never on the body.
+    Eye,
+    /// A tongue joint: chain projection on the tongue shell, never on the body.
+    Tongue,
+    /// Never receives weight: `Root`, `ik_*`, `socket_*`, weapon joints,
+    /// end joints that only mark a tip.
+    NonDeform,
+}
+
+/// Picks a shell of the input mesh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellSelector {
+    /// Shell number, in order of the shell's first triangle in the input.
+    Index(u32),
+    /// Every shell that has a triangle in this range of input triangles.
+    TriangleRange(Range<u32>),
+    /// The shell that contains this input vertex.
+    ContainsVertex(u32),
+}
+
+/// What a shell was taken to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShellRole {
+    /// A body shell: weighted by heat.
+    Body,
+    /// An eyeball.
+    Eye,
+    /// Teeth.
+    Teeth,
+    /// The tongue.
+    Tongue,
+    /// A hair shell (cards or strands).
+    Hair,
+    /// Anything else attached to or around the body (garment, lashes,
+    /// accessory): weighted by transfer from the body.
+    Other,
+}
+
+/// How a shell's weights were made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShellMethod {
+    /// Bone heat diffusion.
+    Heat,
+    /// Inpainted from neighbouring weighted vertices.
+    Inpaint,
+    /// Transferred from a weighted source surface.
+    Transfer,
+    /// One weight set for the whole shell.
+    Rigid,
+    /// Projection onto a joint chain (tongue, hair).
+    Chain,
+    /// Plain closest point (no thresholds).
+    ClosestPoint,
+}
+
+/// Per-shell line of a [`WeightsReport`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellReport {
+    /// Role the shell was given.
+    pub role: ShellRole,
+    /// How its weights were made.
+    pub method: ShellMethod,
+    /// Welded vertex count.
+    pub vertices: usize,
+    /// Triangle count.
+    pub triangles: usize,
+}
+
+/// Diagnostics of one call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WeightsReport {
+    /// One line per shell of the welded input, in shell order.
+    pub shells: Vec<ShellReport>,
+    /// Welded vertices the heat step could not attach to any bone.
+    pub unattached_vertices: usize,
+    /// True if the whole input went through the fallback (inpainting or
+    /// closest point) instead of the main method.
+    pub fallback_used: bool,
+    /// Negative solver values clamped to zero (expected 0 with the robust
+    /// Laplacian).
+    pub negative_clamped: usize,
+    /// Wall time per stage in milliseconds, in pipeline order. Empty on
+    /// targets without a clock (`wasm32-unknown-unknown`).
+    pub timings_ms: Vec<(&'static str, f32)>,
+    /// Human-readable notes about anything unusual.
+    pub warnings: Vec<String>,
+}
+
+impl WeightsReport {
+    /// Sum of all stage timings.
+    pub fn total_ms(&self) -> f32 {
+        self.timings_ms.iter().map(|t| t.1).sum()
+    }
+}
+
+/// Result of the `_with` entry points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightsOutput {
+    /// One row per input vertex: 4 influences, descending, summing to 1.
+    pub weights: Vec<Influences4>,
+    /// The 8-wide rows, when `max_influences` is 8.
+    pub weights8: Option<Vec<Influences8>>,
+    /// Diagnostics.
+    pub report: WeightsReport,
+}
+
+/// Explicit smoothing after the solve (design §3.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smoothing {
+    /// Jacobi iterations (0 = off).
+    pub iterations: u32,
+    /// Step size in `[0, 1]`.
+    pub lambda: f32,
+}
+
+impl Default for Smoothing {
+    fn default() -> Self {
+        Smoothing {
+            iterations: 0,
+            lambda: 0.5,
+        }
+    }
+}
+
+/// Smoothness energy used to inpaint unmatched vertices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InpaintEnergy {
+    /// `K M⁻¹ K`: smoother, the [ARMH23] default.
+    #[default]
+    Biharmonic,
+    /// `K`: cheaper and more diffuse.
+    Laplacian,
+}
+
+/// Options of `transfer_weights` (design §4.6, §7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransferOptions {
+    /// Matches farther than this fraction of the source bbox diagonal are
+    /// rejected. Default 0.05.
+    pub max_distance_rel: f32,
+    /// Matches whose normals differ by more than this are rejected. Default 35°.
+    pub max_normal_angle_deg: f32,
+    /// Also accept matches with opposite normals. Default true.
+    pub allow_flipped_normals: bool,
+    /// Vertices closer than this (model units) copy the source weights
+    /// exactly and are never smoothed. `None` = automatic (≤ 5 mm).
+    pub exact_distance: Option<f32>,
+    /// Inpainting energy.
+    pub energy: InpaintEnergy,
+    /// Smoothing iterations near the matched/unmatched boundary. Default 10.
+    pub boundary_smoothing_iters: u32,
+    /// Shells that get one weight set each.
+    pub rigid_shells: Vec<ShellSelector>,
+    /// Joints that must not appear in the result (e.g. hair on a shirt).
+    pub exclude_joints: Vec<u16>,
+    /// 4 or 8. Default 4.
+    pub max_influences: u8,
+    /// Influences below this are dropped. Default 0.01.
+    pub min_weight: f32,
+}
+
+impl Default for TransferOptions {
+    fn default() -> Self {
+        TransferOptions {
+            max_distance_rel: 0.05,
+            max_normal_angle_deg: 35.0,
+            allow_flipped_normals: true,
+            exact_distance: None,
+            energy: InpaintEnergy::Biharmonic,
+            boundary_smoothing_iters: 10,
+            rigid_shells: Vec::new(),
+            exclude_joints: Vec::new(),
+            max_influences: 4,
+            min_weight: 0.01,
+        }
+    }
+}
+
+/// Options of `auto_weights_with` (design §4, §7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoWeightsOptions {
+    /// Heat with inpainting (default) or heat only.
+    pub method: Method,
+    /// 4 or 8. Default 4.
+    pub max_influences: u8,
+    /// Influences below this are dropped. Default 0.01.
+    pub min_weight: f32,
+    /// Heat constant `c` in `H = c / d²`. Default 1.0.
+    pub heat_c: f32,
+    /// Above this fraction of unattached body vertices the report warns and
+    /// the result is marked as fallback. Default 0.02.
+    pub unattached_fallback_ratio: f32,
+    /// Weld tolerance relative to the bbox diagonal. Default 1e-5.
+    pub weld_epsilon_rel: f32,
+    /// Role per skeleton joint; `None` = the built-in Mixamo/hlab name table.
+    pub joint_roles: Option<Vec<JointRole>>,
+    /// Shells weighted by heat; `None` = auto-detect.
+    pub body_shells: Option<Vec<ShellSelector>>,
+    /// Shells that get one weight set each.
+    pub rigid_shells: Vec<ShellSelector>,
+    /// Finger knuckle blend half-width as a fraction of the phalanx length
+    /// (β, design §4.2). Default 0.15. 0 disables the finger pass.
+    pub finger_blend: f32,
+    /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
+    pub twist_ramp: (f32, f32),
+    /// Hair chain blend half-width as a fraction of the segment length.
+    /// Default 0.25.
+    pub hair_blend: f32,
+    /// Optional smoothing after the solve.
+    pub smoothing: Smoothing,
+    /// Options for shells weighted by transfer from the body.
+    pub transfer: TransferOptions,
+    /// Above this Cholesky peak (bytes) the solver switches to PCG.
+    /// Default 48 MiB.
+    pub max_factor_bytes: usize,
+    /// Bone segments tested for visibility per vertex, nearest first.
+    /// Default 6.
+    pub visibility_candidates: u8,
+}
+
+impl Default for AutoWeightsOptions {
+    fn default() -> Self {
+        AutoWeightsOptions {
+            method: Method::Auto,
+            max_influences: 4,
+            min_weight: 0.01,
+            heat_c: 1.0,
+            unattached_fallback_ratio: 0.02,
+            weld_epsilon_rel: 1e-5,
+            joint_roles: None,
+            body_shells: None,
+            rigid_shells: Vec::new(),
+            finger_blend: 0.15,
+            twist_ramp: (0.15, 0.85),
+            hair_blend: 0.25,
+            smoothing: Smoothing::default(),
+            transfer: TransferOptions::default(),
+            max_factor_bytes: 48 << 20,
+            visibility_candidates: 6,
+        }
+    }
+}
