@@ -1,0 +1,97 @@
+//! ===================================================================
+//! OPS INTEGRATION POINT: the only file to touch when the edit ops land.
+//! ===================================================================
+//!
+//! The command layer ([`super::Session`]) has already
+//!
+//! * resolved the object and checked every id (faces/vertices alive, the
+//!   loop-cut edge exists) and the numeric arguments,
+//! * taken an undo snapshot. If a function here returns `Err` (or leaves an
+//!   invalid mesh in debug builds), the mesh is rolled back, so an op may bail
+//!   out halfway,
+//! * arranged to diff element slots afterwards. New and deleted face/vertex
+//!   ids are reported to the agent automatically, provided the op appends new
+//!   elements and tombstones deleted ones (the core's rules). An op that
+//!   renumbers (calls `Mesh::compact`) must return the `Remap` in
+//!   [`OpOutcome::remap`].
+//!
+//! Each function below is a stub returning [`CommandError::NotImplemented`].
+//! To wire an op, replace its body with a call into `crate::ops`, e.g.
+//!
+//! ```ignore
+//! pub(crate) fn extrude(mesh: &mut Mesh, faces: &[FaceId], distance: f32) -> OpResult {
+//!     let top = crate::ops::extrude_faces(mesh, faces, distance).map_err(|e| failed("extrude", e))?;
+//!     Ok(OpOutcome { select_faces: Some(top), ..Default::default() })
+//! }
+//! ```
+//!
+//! and update the matching `docs/command-api.md` entry if the semantics differ.
+
+use super::types::{Axis, CommandError};
+use crate::mesh::{Mesh, Remap};
+use crate::{FaceId, HalfEdgeId, VertId};
+
+/// What an op reports back beyond the slot diff.
+#[derive(Debug, Default)]
+pub(crate) struct OpOutcome {
+    /// Faces to select afterwards (e.g. the extruded caps, so the agent can
+    /// `transform` them next). `None` keeps the previous selection (minus
+    /// deleted ids).
+    pub select_faces: Option<Vec<FaceId>>,
+    /// Set if the op renumbered elements.
+    pub remap: Option<Remap>,
+    /// Non-fatal notes passed through to the result.
+    pub warnings: Vec<String>,
+}
+
+pub(crate) type OpResult = Result<OpOutcome, CommandError>;
+
+/// Maps a kernel error into a structured command error.
+#[allow(dead_code)]
+pub(crate) fn failed(op: &str, e: impl std::fmt::Display) -> CommandError {
+    CommandError::OpFailed {
+        op: op.into(),
+        reason: e.to_string(),
+    }
+}
+
+fn not_implemented(op: &str) -> OpResult {
+    Err(CommandError::NotImplemented { op: op.into() })
+}
+
+/// Region-extrude `faces` (non-empty, alive) by `distance` along their normals.
+pub(crate) fn extrude(mesh: &mut Mesh, faces: &[FaceId], distance: f32) -> OpResult {
+    let _ = (mesh, faces, distance);
+    not_implemented("extrude")
+}
+
+/// Catmull-Clark subdivide the whole mesh `levels` (1..=4) times.
+pub(crate) fn subdivide(mesh: &mut Mesh, levels: u32) -> OpResult {
+    let _ = (mesh, levels);
+    not_implemented("subdivide")
+}
+
+/// Mirror across the plane `axis = 0` and weld on-plane vertices within
+/// `merge_distance` (>= 0).
+pub(crate) fn mirror(mesh: &mut Mesh, axis: Axis, merge_distance: f32) -> OpResult {
+    let _ = (mesh, axis, merge_distance);
+    not_implemented("mirror")
+}
+
+/// Weld vertices closer than `distance` (> 0). `vertices`: restrict to these
+/// (alive) vertices; `None` = all.
+pub(crate) fn merge_by_distance(
+    mesh: &mut Mesh,
+    distance: f32,
+    vertices: Option<&[VertId]>,
+) -> OpResult {
+    let _ = (mesh, distance, vertices);
+    not_implemented("merge_by_distance")
+}
+
+/// Insert `cuts` (>= 1) edge loops across the quad ring through the edge of
+/// half-edge `edge` (alive).
+pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
+    let _ = (mesh, edge, cuts);
+    not_implemented("loop_cut")
+}

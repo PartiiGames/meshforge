@@ -5,7 +5,7 @@
 //! v grows downwards). The OBJ importer flips v on the way in.
 
 #[cfg(feature = "gltf")]
-mod base64;
+pub(crate) mod base64;
 #[cfg(feature = "gltf")]
 pub mod gltf;
 #[cfg(feature = "gltf")]
