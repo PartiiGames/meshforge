@@ -776,14 +776,16 @@ pub fn transfer_weights_prepared(
 
     // --- Report per shell.
     let mut inpainted = vec![0usize; ns];
+    let mut shell_rigid = vec![false; ns];
     for v in 0..n {
         let s = shells.vert_shell[v];
-        if s != u32::MAX && unknown[v] {
-            inpainted[s as usize] += 1;
+        if s != u32::MAX {
+            inpainted[s as usize] += unknown[v] as usize;
+            shell_rigid[s as usize] |= rigid_vertex[v];
         }
     }
     for s in 0..ns {
-        let rigid = (0..n).any(|v| shells.vert_shell[v] == s as u32 && rigid_vertex[v]);
+        let rigid = shell_rigid[s];
         report.shells.push(ShellReport {
             role: ShellRole::Other,
             vertices: shells.vertex_count[s] as usize,
