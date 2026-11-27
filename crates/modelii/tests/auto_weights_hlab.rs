@@ -167,6 +167,8 @@ fn hlab_samples_auto_weights() {
             out.report.timings_ms.iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>()
         );
         assert_eq!(cross_finger(&out.weights, &b.skel), 0, "{}", label(&p));
+        // The dorsal knuckle shift keeps the fist above a 50/50 knuckle ring.
+        assert!(fist_b.0 > 0.72, "{}: fist min {}", label(&p), fist_b.0);
     }
 }
 

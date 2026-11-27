@@ -38,16 +38,25 @@ fn chain_profile_is_a_partition() {
     let knots = [1.0, 2.0];
     let h = [0.2, 0.1];
     let mut out = Vec::new();
-    for i in 0..=30 {
-        let s = i as f32 * 0.1;
-        chain_profile(s, &knots, &h, &mut out);
-        assert!((out.iter().sum::<f32>() - 1.0).abs() < 1e-6);
-        assert!(out.iter().all(|&w| (0.0..=1.0).contains(&w)));
+    // Unshifted, and shifted so far that the first blend overlaps the
+    // second: still a partition.
+    for shift in [None, Some(&[0.95f32, 0.0][..]), Some(&[0.3f32, 0.1][..])] {
+        for i in 0..=30 {
+            let s = i as f32 * 0.1;
+            chain_profile(s, &knots, &h, shift, &mut out);
+            assert!((out.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{shift:?} {s}: {out:?}");
+            assert!(out.iter().all(|&w| (0.0..=1.0).contains(&w)));
+        }
     }
-    chain_profile(1.0, &knots, &h, &mut out);
+    chain_profile(1.0, &knots, &h, None, &mut out);
     assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6);
-    chain_profile(1.25, &knots, &h, &mut out);
+    chain_profile(1.25, &knots, &h, None, &mut out);
     assert_eq!(out[1], 1.0);
+    // A shift moves the 50/50 point: the knuckle itself leans proximal.
+    chain_profile(1.0, &knots, &h, Some(&[0.1, 0.0]), &mut out);
+    assert!(out[0] > 0.8, "{out:?}");
+    chain_profile(1.1, &knots, &h, Some(&[0.1, 0.0]), &mut out);
+    assert!((out[0] - 0.5).abs() < 1e-6, "{out:?}");
 }
 
 #[test]

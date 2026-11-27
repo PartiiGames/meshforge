@@ -217,8 +217,10 @@ fn t2_finger_low_poly() {
                 ],
             });
         }
-        // With a ring at each knuckle, the knuckle ring is a clean 50/50 and
-        // the rings either side are fully on one phalanx.
+        // This rig does not show the palm side (no thumb, no rest curl), so
+        // the blend is symmetric: with a ring at each knuckle, the knuckle
+        // ring is a clean 50/50 and the rings either side are fully on one
+        // phalanx (see t2_finger_dorsal_shift for the rig that does).
         for (v, q) in p.iter().enumerate() {
             for k in 2..4 {
                 if (q[0] - FX[k]).abs() < 1e-4 && q[1].abs() > 0.0 {
@@ -234,6 +236,87 @@ fn t2_finger_low_poly() {
     table(
         "T2 finger (8 sides, r=0.35; fist = 90° per joint; LBS on u8)",
         &["rad min", "rad mean", "blended", "flips", "max grad"],
+        &rows,
+    );
+}
+
+/// T2 with a palm the rig shows: a forearm, the meshed index finger, an
+/// unmeshed pinky beside it and a thumb on the palm side (+Y, where the
+/// fist curls). hlab's regenerated phone hands have exactly one ring per
+/// finger joint (`1 ring/phalanx`). The dorsal knuckle shift must lift the
+/// fist above the 0.707 of a symmetric 50/50 knuckle ring at every ring
+/// count, lean the back of the knuckle ring to the proximal phalanx and
+/// leave the palm side and the sides at 50/50.
+#[test]
+fn t2_finger_dorsal_shift() {
+    let r = 0.35;
+    let mut s = Skeleton::with_root("Root");
+    let fore = s.add_bone("mixamorig:LeftForeArm", Some(0), at([-4.0, 0.0, 0.0])).unwrap();
+    let hand = s.add_bone(FINGER[0], Some(fore), at([FX[0], 0.0, 0.0])).unwrap();
+    for (f, off) in [("Index", [0.0, 0.0, 0.0]), ("Pinky", [0.0, 0.0, -3.0])] {
+        let mut parent = hand;
+        for k in 1..5 {
+            let x = FX[k];
+            parent = s
+                .add_bone(&format!("mixamorig:LeftHand{f}{k}"), Some(parent), at([x + off[0], off[1], off[2]]))
+                .unwrap();
+        }
+    }
+    let mut parent = hand;
+    for (k, p) in [[-1.5, 2.5, 0.0], [-0.5, 3.5, 0.0], [0.5, 4.0, 0.0]].iter().enumerate() {
+        parent = s
+            .add_bone(&format!("mixamorig:LeftHandThumb{}", k + 1), Some(parent), at(*p))
+            .unwrap();
+    }
+    let mut rows = Vec::new();
+    for rings_per in [1, 2, 3] {
+        let (p, t) = finger_mesh(rings_per, r);
+        let ours = run(&p, &t, &s, &AutoWeightsOptions::default());
+        let sym = run(
+            &p,
+            &t,
+            &s,
+            &AutoWeightsOptions {
+                finger_dorsal_shift: 0.0,
+                ..Default::default()
+            },
+        );
+        for (name, w) in [("dorsal shift", &ours), ("symmetric", &sym)] {
+            let (mn, mean) = fist_ratio(&p, &t, &s, w, r);
+            let (gmax, _) = weight_gradient(&p, &t, w, &bone_lengths(&s));
+            rows.push(Row {
+                label: format!("{rings_per} ring/phalanx {name}"),
+                vals: vec![mn, mean, dominant_flip_vertices(p.len(), &t, w) as f64, gmax as f64],
+            });
+        }
+        let (mn, _) = fist_ratio(&p, &t, &s, &ours, r);
+        let (mn_sym, _) = fist_ratio(&p, &t, &s, &sym, r);
+        assert!(mn > 0.8, "{rings_per} rings: fist {mn}");
+        assert!((mn_sym - 0.707).abs() < 0.02, "{rings_per} rings: symmetric fist {mn_sym}");
+        // The knuckle rings: back leans proximal, palm and sides 50/50.
+        for (v, q) in p.iter().enumerate() {
+            for k in 2..4 {
+                if (q[0] - FX[k]).abs() > 1e-4 {
+                    continue;
+                }
+                let wl = weight_of(&ours[v], s.find(FINGER[k - 1]).unwrap());
+                let wu = weight_of(&ours[v], s.find(FINGER[k]).unwrap());
+                assert!((wl + wu - 1.0).abs() < 0.02, "knuckle {k}: {wl} + {wu}");
+                if q[1] < -0.99 * r {
+                    assert!(wl > 0.8, "{rings_per} rings, knuckle {k} back: {wl}");
+                } else if q[1] > -1e-3 * r {
+                    assert!((wl - 0.5).abs() < 0.08, "{rings_per} rings, knuckle {k} palm/side: {wl}");
+                }
+            }
+        }
+        assert!(
+            dominant_flip_vertices(p.len(), &t, &ours) <= dominant_flip_vertices(p.len(), &t, &sym),
+            "{rings_per} rings: the shift added dominant-bone flips"
+        );
+    }
+    table(
+        "T2 finger with palm (8 sides, r=0.35; fist = 90° per joint; LBS on u8)",
+        &["rad min", "rad mean", "flips", "max grad"],
         &rows,
     );
 }

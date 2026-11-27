@@ -1,4 +1,4 @@
-use super::inpaint::{biharmonic, inpaint};
+use super::inpaint::{biharmonic, inpaint, restrict};
 use super::*;
 use crate::weights::api::InpaintEnergy;
 use crate::weights::testmesh::grid;
@@ -25,6 +25,33 @@ fn biharmonic_is_symmetric_with_constant_null_space() {
     q.mul_vec(&x, &mut qx);
     for i in 0..n {
         assert!((qx[i] - kmkx[i]).abs() < 1e-8 * scale);
+    }
+}
+
+/// `restrict` builds only the unknown columns: it must equal the
+/// submatrix of the full biharmonic, and its coupling the known rows.
+#[test]
+fn restricted_biharmonic_matches_full() {
+    let (p, t) = grid(11, 9, 0.2, 5);
+    let lap = robust_laplacian(&p, &t, &LaplacianOptions::default());
+    let q = biharmonic(&lap);
+    let n = q.n();
+    let unknown: Vec<bool> = (0..n).map(|v| (v * 37) % 5 < 2).collect();
+    let (sub, old_of) = q.submatrix(&unknown);
+    let r = restrict(&lap, InpaintEnergy::Biharmonic, &unknown);
+    assert_eq!(r.old_of, old_of);
+    assert_eq!(r.quu.col_ptr(), sub.col_ptr());
+    assert_eq!(r.quu.row_idx(), sub.row_idx());
+    assert_eq!(r.quu.values(), sub.values());
+    let scale = q.diagonal().iter().fold(0f64, |a, &b| a.max(b));
+    for (li, &u) in old_of.iter().enumerate() {
+        let want: Vec<(usize, f64)> = q.col(u as usize).filter(|e| !unknown[e.0]).collect();
+        let got = &r.coupling[r.cpl_ptr[li] as usize..r.cpl_ptr[li + 1] as usize];
+        assert_eq!(want.len(), got.len());
+        for (w, g) in want.iter().zip(got) {
+            assert_eq!(w.0, g.0 as usize);
+            assert!((w.1 - g.1).abs() <= 1e-12 * scale);
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 //! finger chains, hair chains, the tongue chain, eyes, `Head` and `Jaw`.
 
 use super::api::JointRole;
-use crate::math::{dot, length, sub, Point3};
+use crate::math::{cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use crate::skin::Skeleton;
 
 /// The part of a joint name after any namespace (`mixamorig:LeftArm` → `LeftArm`).
@@ -171,6 +171,11 @@ pub struct Rig {
     pub twists: Vec<TwistGroup>,
     /// Finger chains (one per finger), with `base` = the hand.
     pub fingers: Vec<Chain>,
+    /// Per finger chain: the unit direction from the finger axis towards
+    /// the palm (the side the finger curls to), perpendicular to the
+    /// finger, when the rig shows it (see [`finger_palm_dirs`]). `None` for
+    /// thumbs and when it cannot be told.
+    pub finger_palm: Vec<Option<Vec3>>,
     /// Hair chains, with `base` = the parent of the first hair joint.
     pub hair: Vec<Chain>,
     /// Tongue chain(s), with `base` = their parent (normally `Jaw`).
@@ -368,6 +373,12 @@ impl Rig {
                 _ => rig.tongues.push(c),
             }
         }
+        let thumb: Vec<bool> = rig
+            .fingers
+            .iter()
+            .map(|c| name(c.joints[0] as usize).contains("thumb"))
+            .collect();
+        rig.finger_palm = finger_palm_dirs(&rig.fingers, &thumb);
         rig
     }
 
@@ -376,6 +387,86 @@ impl Rig {
     pub fn bone_index_of_joint(&self, joint: u16) -> Option<usize> {
         self.bones.iter().position(|b| b.joint == joint)
     }
+}
+
+/// Palm side of each finger chain (`thumb[i]` marks thumbs, which get
+/// `None`). Per hand (chains sharing a `base`):
+/// 1. With a thumb and at least two other fingers: the normal of the plane
+///    through the finger direction and the line across the first knuckles,
+///    on the side of the thumb tip. A relaxed or rest-pose thumb opposes
+///    the palm; if its tip is within 10% of its distance from that plane,
+///    this step gives no answer.
+/// 2. Else the rest-pose curl of the finger itself (fingers rest slightly
+///    curled towards the palm), if it bends by more than about 3°.
+/// 3. Else `None`.
+pub fn finger_palm_dirs(fingers: &[Chain], thumb: &[bool]) -> Vec<Option<Vec3>> {
+    let dir = |c: &Chain| {
+        let d = sub(c.points[c.points.len() - 1], c.points[0]);
+        (length(d) > 0.0).then(|| normalize(d))
+    };
+    let perp = |v: Vec3, d: Vec3| -> Option<Vec3> {
+        let q = sub(v, scale(d, dot(v, d)));
+        (length(q) > 1e-6).then(|| normalize(q))
+    };
+    let mut out = vec![None; fingers.len()];
+    for (i, c) in fingers.iter().enumerate() {
+        if thumb[i] {
+            continue;
+        }
+        let Some(d) = dir(c) else { continue };
+        // 1. Thumb side of the knuckle plane.
+        let hand: Vec<usize> = (0..fingers.len())
+            .filter(|&k| fingers[k].base == c.base && c.base.is_some())
+            .collect();
+        let others: Vec<usize> = hand.iter().copied().filter(|&k| !thumb[k]).collect();
+        let th = hand.iter().copied().find(|&k| thumb[k]);
+        let mut palm = None;
+        if let (Some(th), true) = (th, others.len() >= 2) {
+            // The two first knuckles farthest apart.
+            let mut best = (0f32, others[0], others[1]);
+            for &a in &others {
+                for &b in &others {
+                    let l = length(sub(fingers[a].points[0], fingers[b].points[0]));
+                    if l > best.0 {
+                        best = (l, a, b);
+                    }
+                }
+            }
+            let across = sub(fingers[best.1].points[0], fingers[best.2].points[0]);
+            let n = cross(across, d);
+            if length(n) > 1e-9 {
+                let n = normalize(n);
+                let mut mid = [0f32; 3];
+                for &k in &others {
+                    mid = crate::math::add(mid, scale(fingers[k].points[0], 1.0 / others.len() as f32));
+                }
+                let tip = fingers[th].points[fingers[th].points.len() - 1];
+                let off = sub(tip, mid);
+                let side = dot(off, n);
+                if side.abs() > 0.1 * length(off) {
+                    palm = perp(if side > 0.0 { n } else { scale(n, -1.0) }, d);
+                }
+            }
+        }
+        // 2. Rest-pose curl.
+        if palm.is_none() && c.points.len() >= 3 {
+            let mut curl = [0f32; 3];
+            let mut bend = 0f32;
+            for k in 1..c.points.len() - 1 {
+                let (a, b) = (sub(c.points[k], c.points[k - 1]), sub(c.points[k + 1], c.points[k]));
+                if length(a) > 0.0 && length(b) > 0.0 {
+                    let (a, b) = (normalize(a), normalize(b));
+                    curl = crate::math::add(curl, sub(b, a));
+                    bend += length(cross(a, b)).asin();
+                }
+            }
+            if bend > 3f32.to_radians() {
+                palm = perp(curl, d);
+            }
+        }
+        out[i] = palm;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -415,6 +506,49 @@ mod tests {
         ];
         for (n, r) in cases {
             assert_eq!(role_from_name(n), r, "{n}");
+        }
+    }
+
+    #[test]
+    fn finger_palm_from_thumb_and_curl() {
+        // Fingers along +X, thumb tip on +Y: the palm is +Y.
+        let mut s = Skeleton::with_root("Root");
+        let hand = s.add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0])).unwrap();
+        for (f, z) in [("Index", 0.5), ("Middle", 0.0), ("Pinky", -0.5)] {
+            let mut p = hand;
+            for k in 1..4 {
+                p = s
+                    .add_bone(&format!("LeftHand{f}{k}"), Some(p), at([k as f32, 0.0, z]))
+                    .unwrap();
+            }
+        }
+        let mut p = hand;
+        for (k, q) in [[0.5, 0.5, 1.0], [1.0, 1.0, 1.0]].iter().enumerate() {
+            p = s.add_bone(&format!("LeftHandThumb{}", k + 1), Some(p), at(*q)).unwrap();
+        }
+        let rig = Rig::new(&s, &default_roles(&s));
+        assert_eq!(rig.fingers.len(), 4);
+        for (c, palm) in rig.fingers.iter().zip(&rig.finger_palm) {
+            if s.bones[c.joints[0] as usize].name.contains("Thumb") {
+                assert!(palm.is_none());
+            } else {
+                let n = palm.expect("palm side found");
+                assert!(n[1] > 0.99, "{n:?}");
+            }
+        }
+        // One finger, no thumb: its rest curl (towards -Z) decides, and a
+        // straight one gives no answer.
+        for (bend, want) in [(0.2f32, Some(-1.0f32)), (0.0, None)] {
+            let mut s = Skeleton::with_root("Root");
+            let hand = s.add_bone("LeftHand", Some(0), at([0.0, 0.0, 0.0])).unwrap();
+            let mut p = hand;
+            for k in 1..4 {
+                let z = -bend * (k as f32 - 1.0).powi(2);
+                p = s.add_bone(&format!("LeftHandIndex{k}"), Some(p), at([k as f32, 0.0, z])).unwrap();
+            }
+            let rig = Rig::new(&s, &default_roles(&s));
+            let got = rig.finger_palm[0].map(|n| n[2].signum());
+            assert_eq!(got, want, "bend {bend}");
         }
     }
 

@@ -128,7 +128,13 @@ pub fn auto_weights_with(
     // 5. Passes on the body.
     twist_pass(&mut body_w, &body.positions, &rig, opts.twist_ramp);
     if opts.finger_blend > 0.0 {
-        finger_pass(&mut body_w, &body, &rig, opts.finger_blend);
+        finger_pass(
+            &mut body_w,
+            &body,
+            &rig,
+            opts.finger_blend,
+            opts.finger_dorsal_shift,
+        );
     }
     if opts.smoothing.iterations > 0 {
         smooth(
@@ -153,7 +159,8 @@ pub fn auto_weights_with(
         .collect();
     let mut methods = vec![ShellMethod::Heat; shells.count()];
     if !others.is_empty() {
-        let bvh = Bvh::new(&body.positions, &body.tris);
+        // Only the closest-point fallback reads it; most inputs never do.
+        let bvh = std::cell::OnceCell::new();
         let teeth_shells: Vec<usize> = others
             .iter()
             .copied()
@@ -989,19 +996,24 @@ fn twist_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig, ramp: (f32, f32)) 
 
 /// Weights of chain joints along arc length `s` with knuckles at `knots`
 /// (start of segments 1..m) and half-widths `h`: smoothstep blends centred
-/// on each knuckle. Returns one weight per chain joint (sums to 1).
-fn chain_profile(s: f32, knots: &[f32], h: &[f32], out: &mut Vec<f32>) {
+/// on each knuckle, moved by `shift[k]` towards the tip when given.
+/// Returns one weight per chain joint (sums to 1).
+fn chain_profile(s: f32, knots: &[f32], h: &[f32], shift: Option<&[f32]>, out: &mut Vec<f32>) {
     let m = knots.len() + 1;
     out.clear();
     out.resize(m, 0.0);
     let step = |k: usize| -> f32 {
         let hk = h[k].max(1e-12);
-        smoothstep((s - knots[k] + hk) / (2.0 * hk))
+        let c = knots[k] + shift.map_or(0.0, |d| d[k]);
+        smoothstep((s - c + hk) / (2.0 * hk))
     };
+    // Monotone steps (a vertex is never further past knuckle k than past
+    // k − 1), so the weights telescope to exactly 1 even where shifted
+    // blends overlap.
     let mut prev = 1.0;
     for k in 0..m - 1 {
-        let sk = step(k);
-        out[k] = (prev - sk).max(0.0);
+        let sk = step(k).min(prev);
+        out[k] = prev - sk;
         prev = sk;
     }
     out[m - 1] = prev;
@@ -1045,9 +1057,13 @@ fn chain_arc(chain: &Chain, p: Point3) -> (f32, f32) {
 /// Finger chains (design §4.2): vertices whose significant bones (> 0.05)
 /// are all in one finger chain plus its hand get their finger share
 /// re-split along the chain with a smoothstep per knuckle of half-width
-/// `max(β·L, 0.6·ring spacing)`; the hand's share from heat is kept. Then
-/// weight from other fingers' joints is removed from every finger vertex.
-fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
+/// `max(β·L, 0.6·ring spacing)`; the hand's share from heat is kept. Where
+/// the rig shows the palm side ([`Rig::finger_palm`]), the knuckle blend is
+/// centred `dorsal` finger radii towards the tip on the back of the finger
+/// (see [`AutoWeightsOptions::finger_dorsal_shift`]) and widened to a
+/// finger radius on the palm side. Then weight from other fingers' joints
+/// is removed from every finger vertex.
+fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal: f32) {
     if rig.fingers.is_empty() {
         return;
     }
@@ -1063,6 +1079,7 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
     // Eligible vertices and their chain / arc position.
     let mut vchain = vec![u32::MAX; n];
     let mut varc = vec![0f32; n];
+    let mut vrad = vec![0f32; n];
     for v in 0..n {
         let row = w.get(v);
         let mut chain = u32::MAX;
@@ -1089,7 +1106,9 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
             .all(|i| chain_of[i.bone as usize] == chain || Some(i.bone) == base);
         if all_in {
             vchain[v] = chain;
-            varc[v] = chain_arc(&rig.fingers[chain as usize], body.positions[v]).0;
+            let (s, d2) = chain_arc(&rig.fingers[chain as usize], body.positions[v]);
+            varc[v] = s;
+            vrad[v] = d2.sqrt();
         }
     }
     // Knuckle positions and half-widths per chain.
@@ -1147,8 +1166,68 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
             halfw[c][k] = halfw[c][k].max(0.6 * ring).min(cap).max(1e-6);
         }
     }
+    // Dorsal shift per knuckle: `dorsal` × the finger radius there (median
+    // distance of the chain's vertices near the knuckle to its polyline), or
+    // × 0.8 of the blend half-width where rings are sparse (the half-width
+    // is then wider than the finger and sets the knuckle ring's split). The
+    // palm side gets a blend at least one finger radius wide (a wide fold
+    // keeps more of the palm side than a sharp one under LBS).
+    let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
+    let mut palm_hw: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
+    if dorsal > 0.0 && dorsal.is_finite() {
+        let mut near: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
+        for v in 0..n {
+            let c = vchain[v];
+            if c == u32::MAX || rig.finger_palm[c as usize].is_none() {
+                continue;
+            }
+            let ch = &rig.fingers[c as usize];
+            for (k, &kn) in knots[c as usize].iter().enumerate() {
+                if (varc[v] - kn).abs() < 0.5 * ch.seg_len(k).min(ch.seg_len(k + 1)) {
+                    near[c as usize][k].push(vrad[v]);
+                }
+            }
+        }
+        for (c, ch) in rig.fingers.iter().enumerate() {
+            if rig.finger_palm[c].is_none() {
+                continue;
+            }
+            let nk = knots[c].len();
+            let radius: Vec<f32> = (0..nk)
+                .map(|k| {
+                    let r = &mut near[c][k];
+                    if r.is_empty() {
+                        return 0.0;
+                    }
+                    r.sort_by(f32::total_cmp);
+                    r[r.len() / 2]
+                })
+                .collect();
+            let d: Vec<f32> = (0..nk)
+                .map(|k| {
+                    // The shifted blend ends before the next joint (its
+                    // ring stays whole) and its centre in the first half
+                    // of the distal phalanx.
+                    let next = ch.seg_len(k + 1);
+                    (dorsal * radius[k].max(0.8 * halfw[c][k]))
+                        .min(next - halfw[c][k])
+                        .min(0.5 * next)
+                        .max(0.0)
+                })
+                .collect();
+            let hp: Vec<f32> = (0..nk)
+                .map(|k| {
+                    let cap = 0.45 * ch.seg_len(k).min(ch.seg_len(k + 1));
+                    halfw[c][k].max(radius[k].min(cap))
+                })
+                .collect();
+            shift[c] = Some(d);
+            palm_hw[c] = Some(hp);
+        }
+    }
     // Rebuild the finger share.
     let mut prof = Vec::new();
+    let (mut shift_buf, mut hw_buf): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..n {
         let c = vchain[v];
@@ -1162,7 +1241,42 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
             .filter(|i| chain_of[i.bone as usize] == c)
             .map(|i| i.weight)
             .sum();
-        chain_profile(varc[v], &knots[c as usize], &halfw[c as usize], &mut prof);
+        // Side of the finger: `side` is the cosine to the palm direction
+        // (-1 straight away from the palm, 1 towards it). The back takes the
+        // dorsal shift, the palm side the wide blend, in proportion.
+        let side = rig.finger_palm[c as usize].map_or(0.0, |palm| {
+            let p = body.positions[v];
+            let (i, t, _) = ch.project(p);
+            let (a, b) = (ch.points[i], ch.points[i + 1]);
+            let axis = add(a, scale(sub(b, a), t));
+            let d = sub(b, a);
+            let ld = length(d);
+            let off = sub(p, axis);
+            let lo = length(off);
+            if ld <= 0.0 || lo <= 0.0 {
+                return 0.0;
+            }
+            let d = scale(d, 1.0 / ld);
+            let pl = sub(palm, scale(d, dot(palm, d)));
+            let lp = length(pl);
+            if lp <= 1e-6 {
+                return 0.0;
+            }
+            (dot(off, pl) / (lo * lp)).clamp(-1.0, 1.0)
+        });
+        let (back, front) = ((-side).max(0.0), side.max(0.0));
+        let ci = c as usize;
+        shift_buf.clear();
+        hw_buf.clear();
+        hw_buf.extend_from_slice(&halfw[ci]);
+        if let (Some(d), Some(hp)) = (&shift[ci], &palm_hw[ci]) {
+            shift_buf.extend(d.iter().map(|x| x * back));
+            for (h, &p) in hw_buf.iter_mut().zip(hp) {
+                *h += (p - *h) * front;
+            }
+        }
+        let sh = (!shift_buf.is_empty()).then_some(&shift_buf[..]);
+        chain_profile(varc[v], &knots[ci], &hw_buf, sh, &mut prof);
         buf.clear();
         buf.extend(
             row.iter()
@@ -1220,7 +1334,7 @@ fn chain_weights(ch: &Chain, p: Point3, blend: f32, base_frac: f32, out: &mut Ve
         .collect();
     let (s, _) = chain_arc(ch, p);
     let mut prof = Vec::new();
-    chain_profile(s, &kn, &h, &mut prof);
+    chain_profile(s, &kn, &h, None, &mut prof);
     let base_w = match ch.base {
         Some(_) if base_frac > 0.0 && lens[0] > 0.0 => {
             1.0 - smoothstep(s / (base_frac * lens[0]))
@@ -1253,10 +1367,11 @@ fn weight_other_shell(
     opts: &AutoWeightsOptions,
     body: &SubMesh,
     body_w: &SkinWeights,
-    bvh: &Bvh,
+    bvh: &std::cell::OnceCell<Bvh>,
     teeth: (Point3, usize),
     out: &mut SkinWeights,
 ) -> ShellMethod {
+    let bvh = || bvh.get_or_init(|| Bvh::new(&body.positions, &body.tris));
     let verts: Vec<u32> = {
         let mut v: Vec<u32> = shells
             .shell_tris(s)
@@ -1287,7 +1402,7 @@ fn weight_other_shell(
         }
         ShellRole::Teeth => {
             let (Some(head), Some(jaw)) = (rig.head, rig.jaw) else {
-                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+                return closest_point_shell(&verts, wd, body, body_w, bvh(), out);
             };
             // Upper rows go to Head, lower rows to Jaw. With several teeth
             // shells the mouth plane passes through their joint centroid
@@ -1311,7 +1426,7 @@ fn weight_other_shell(
         }
         ShellRole::Tongue => {
             let Some(ch) = rig.tongues.first() else {
-                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+                return closest_point_shell(&verts, wd, body, body_w, bvh(), out);
             };
             let mut buf = Vec::new();
             for &v in &verts {
@@ -1354,7 +1469,7 @@ fn weight_other_shell(
             }
             ShellMethod::Chain
         }
-        _ => closest_point_shell(&verts, wd, body, body_w, bvh, out),
+        _ => closest_point_shell(&verts, wd, body, body_w, bvh(), out),
     }
 }
 
@@ -1379,8 +1494,7 @@ fn transfer_from_body(
             min_weight: opts.min_weight,
         },
     );
-    let idx: Vec<u32> = body.tris.iter().flatten().copied().collect();
-    let src_mesh = TriMeshRef::new(&body.positions, &idx);
+    let src_mesh = TriMeshRef::new(&body.positions, body.tris.as_flattened());
     let src = TransferSource::new(&SkinnedMeshRef {
         mesh: src_mesh,
         weights: &rows,
@@ -1390,7 +1504,6 @@ fn transfer_from_body(
         .flat_map(|&s| shells.shell_tris(s).iter().copied())
         .collect();
     let dst = extract(&wd.positions, &wd.tris, &tri_ids);
-    let didx: Vec<u32> = dst.tris.iter().flatten().copied().collect();
     let mut topts = opts.transfer.clone();
     for (j, r) in rig.roles.iter().enumerate() {
         if matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue)
@@ -1399,7 +1512,7 @@ fn transfer_from_body(
             topts.exclude_joints.push(j as u16);
         }
     }
-    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, &didx), &topts)?;
+    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()), &topts)?;
     Ok(out
         .weights
         .iter()
