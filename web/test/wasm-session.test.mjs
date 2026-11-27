@@ -60,6 +60,31 @@ test('short session through the wasm build', () => {
   s.free();
 });
 
+test('modifier stack: evaluated buffers and cage buffers', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  assert.equal(s.modifier_count('box'), 0);
+  let r = run(s, { op: 'add_modifier', object: 'box', modifier: { type: 'bevel', width: 0.05, segments: 3, angle_deg: 30 } });
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(r.result.modifiers.evaluated.faces, 98);
+  r = run(s, { op: 'add_modifier', object: 'box', modifier: { type: 'array', count: 3, axis: 'y', center: [0, 0, -3] } });
+  assert.equal(r.result.modifiers.evaluated.faces, 294);
+  assert.equal(s.modifier_count('box'), 2);
+  const ev = s.mesh_buffers('box', true);
+  const cage = s.cage_buffers('box', true);
+  assert.equal(cage.triangle_count(), 12);
+  assert.ok(ev.triangle_count() > 3 * 12 * 8);
+  ev.free();
+  cage.free();
+  r = run(s, { op: 'set_modifier', object: 'box', index: 1, enabled: false });
+  assert.equal(s.modifier_count('box'), 1);
+  r = run(s, { op: 'undo' });
+  assert.equal(s.modifier_count('box'), 2);
+  r = run(s, { op: 'bevel', object: 'box', select: { sharper_than_deg: 30 }, width: 0 });
+  assert.match(r.result.warnings[0], /width is 0/);
+  s.free();
+});
+
 test('every example in the page dropdown runs', () => {
   const s = new Session();
   for (const [name, cmd] of EXAMPLES) {
