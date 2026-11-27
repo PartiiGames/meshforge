@@ -190,9 +190,17 @@ pub fn dominant(weights: &[Influences4]) -> Vec<u16> {
 }
 
 /// Vertices where walking once around the one-ring the dominant joint
-/// changes more than twice (a clean boundary crosses twice). Boundary and
-/// non-manifold vertices are skipped.
+/// changes more than twice (a clean boundary crosses twice; design §6.2).
+/// Note that a point where three bone regions meet also counts, so a body
+/// with many bones has a floor of such vertices; [`dominant_islands`] is the
+/// salt-and-pepper measure. Boundary and non-manifold vertices are skipped.
 pub fn dominant_flip_vertices(n: usize, tris: &[[u32; 3]], weights: &[Influences4]) -> usize {
+    dominant_flip_mask(n, tris, weights).iter().filter(|&&b| b).count()
+}
+
+/// Per vertex: does the dominant joint change more than twice around its
+/// one-ring (see [`dominant_flip_vertices`])?
+pub fn dominant_flip_mask(n: usize, tris: &[[u32; 3]], weights: &[Influences4]) -> Vec<bool> {
     let dom = dominant(weights);
     // Opposite edges of each vertex.
     let mut ring: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
@@ -201,7 +209,7 @@ pub fn dominant_flip_vertices(n: usize, tris: &[[u32; 3]], weights: &[Influences
             ring[t[k] as usize].push((t[(k + 1) % 3], t[(k + 2) % 3]));
         }
     }
-    let mut count = 0;
+    let mut out = vec![false; n];
     for v in 0..n {
         let edges = &ring[v];
         if edges.len() < 3 {
@@ -231,11 +239,46 @@ pub fn dominant_flip_vertices(n: usize, tris: &[[u32; 3]], weights: &[Influences
         let changes = (0..m)
             .filter(|&i| dom[order[i] as usize] != dom[order[(i + 1) % m] as usize])
             .count();
-        if changes > 2 {
-            count += 1;
+        out[v] = changes > 2;
+    }
+    out
+}
+
+/// Islands of one dominant joint with fewer than 3 vertices (connected
+/// through edges whose ends share the dominant joint): salt-and-pepper
+/// weights. Vertices no triangle uses are ignored.
+pub fn dominant_islands(n: usize, tris: &[[u32; 3]], weights: &[Influences4]) -> usize {
+    let dom = dominant(weights);
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    fn find(p: &mut [u32], mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            let g = p[p[x as usize] as usize];
+            p[x as usize] = g;
+            x = g;
+        }
+        x
+    }
+    let mut used = vec![false; n];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            used[a as usize] = true;
+            if dom[a as usize] == dom[b as usize] {
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if ra != rb {
+                    parent[ra.max(rb) as usize] = ra.min(rb);
+                }
+            }
         }
     }
-    count
+    let mut size = vec![0u32; n];
+    for v in 0..n {
+        if used[v] {
+            let r = find(&mut parent, v as u32);
+            size[r as usize] += 1;
+        }
+    }
+    size.iter().filter(|&&c| c > 0 && c < 3).count()
 }
 
 /// Largest and 99th-percentile per-triangle weight gradient `|∇w_j| · L_j`

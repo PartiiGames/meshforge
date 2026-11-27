@@ -294,3 +294,4 @@ pub fn joint_pos(s: &Skeleton, name: &str) -> Point3 {
 pub fn weight_of(row: &Influences4, j: u16) -> f32 {
     (0..4).filter(|&k| row.0[k] == j).map(|k| row.1[k]).sum()
 }
+pub mod humanoid;

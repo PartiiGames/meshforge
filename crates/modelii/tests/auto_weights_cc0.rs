@@ -1,27 +1,175 @@
 //! auto_weights on the CC0 MakeHuman base body (testdata/cc0/makehuman).
 //! Numeric only: nothing here renders or exports the (nude) body.
+#![allow(clippy::needless_range_loop)]
 
 mod common;
+use common::humanoid::*;
 use common::*;
-use modelii::weights::{auto_weights_with, AutoWeightsOptions, TriMeshRef};
+use modelii::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
+
+fn weights(b: &Cc0, o: &AutoWeightsOptions) -> (Vec<Influences4>, modelii::weights::WeightsReport) {
+    let idx = flat(&b.tris);
+    let out = auto_weights_with(&TriMeshRef::new(&b.positions, &idx), &b.skel, o).unwrap();
+    check_rows(&out.weights, b.skel.len());
+    (out.weights, out.report)
+}
+
+/// Metric table for one weight set: rest quality, fist, arm raise, twist,
+/// volume. Columns as printed in `cc0_body_metrics`.
+fn metrics(b: &Cc0, w: &[Influences4]) -> Vec<f64> {
+    let s = &b.skel;
+    let (p, t) = (&b.positions, &b.tris);
+    let (flips, islands, g, g99) = rest_quality(p, t, w, s);
+    let fist = posed(s, &fist_pose(s, "Left", 90.0));
+    let (kmin, kmean) = knuckle_ratio(p, w, s, "Left", &fist);
+    let up = posed(s, &arm_raise_pose(s, "Left", 135.0));
+    let (bmax, b95) = shoulder_balloon(p, w, s, "Left", &up);
+    let side = posed(s, &arm_raise_pose(s, "Left", 90.0));
+    let (smax, _) = shoulder_balloon(p, w, s, "Left", &side);
+    let tw = posed(s, &forearm_twist_pose(s, "Left", 90.0));
+    let twr = forearm_section_ratio(p, t, w, s, "Left", &tw);
+    vec![
+        flips as f64,
+        islands as f64,
+        g as f64,
+        g99 as f64,
+        kmin as f64,
+        kmean as f64,
+        1000.0 * smax as f64,
+        1000.0 * bmax as f64,
+        1000.0 * b95 as f64,
+        twr as f64,
+        100.0 * volume_change(p, t, w, s, &up),
+        100.0 * volume_change(p, t, w, s, &fist),
+    ]
+}
 
 #[test]
-fn cc0_body_tiers_basic() {
-    for tier in ["phone", "game"] {
+fn cc0_body_metrics() {
+    let cols = [
+        "flips", "islands", "grad max", "grad p99", "fist min", "fist mean", "bal90 mm", "bal135 mm",
+        "b135p95", "twist90", "dV% up", "dV% fist",
+    ];
+    eprint!("\n{:<28}", "CC0 MakeHuman body");
+    for c in cols {
+        eprint!("{c:>10}");
+    }
+    eprintln!();
+    for tier in ["phone", "game", "full"] {
         let b = cc0_body(tier);
-        let idx = flat(&b.tris);
-        let mesh = TriMeshRef::new(&b.positions, &idx);
-        let out = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default()).unwrap();
-        check_rows(&out.weights, b.skel.len());
-        eprintln!(
-            "cc0 {tier}: {} verts, unattached {} ({:.1}%), negative {}, total {:.1} ms {:?} {:?}",
-            b.positions.len(),
-            out.report.unattached_vertices,
-            100.0 * out.report.unattached_vertices as f32 / b.positions.len() as f32,
-            out.report.negative_clamped,
-            out.report.total_ms(),
-            out.report.timings_ms,
-            out.report.warnings,
+        let (ours, rep) = weights(&b, &AutoWeightsOptions::default());
+        let (heat, _) = weights(
+            &b,
+            &AutoWeightsOptions {
+                finger_blend: 0.0,
+                twist_ramp: (1.0, 1.0001),
+                ..Default::default()
+            },
         );
+        let naive = nearest_bone_weights(&b.positions, &b.skel);
+        for (name, w) in [("ours", &ours), ("heat, no passes", &heat), ("naive", &naive)] {
+            eprint!("{:<28}", format!("{tier} ({}v) {name}", b.positions.len()));
+            for v in metrics(&b, w) {
+                eprint!("{v:>10.3}");
+            }
+            eprintln!();
+        }
+        eprintln!(
+            "    {tier}: unattached {} ({:.1}%), negative {}, {:.1} ms native (debug/release as built)",
+            rep.unattached_vertices,
+            100.0 * rep.unattached_vertices as f32 / b.positions.len() as f32,
+            rep.negative_clamped,
+            rep.total_ms()
+        );
+        let m = metrics(&b, &ours);
+        // Gates: the twist ramp keeps the forearm open, the fist does not
+        // collapse below the 50/50-ring limit, no stray flips.
+        assert!(m[9] > 0.8, "{tier}: forearm twist section {}", m[9]);
+        assert!(m[4] > 0.55, "{tier}: knuckle radius {}", m[4]);
+        assert!(m[1] <= 10.0, "{tier}: {} small dominant islands", m[1]);
     }
 }
+
+/// No finger-dominated vertex takes weight from another finger (the
+/// webbing, dominated by the hand, may blend two finger bases).
+#[test]
+fn cc0_no_cross_finger_weight() {
+    for tier in ["phone", "game"] {
+        let b = cc0_body(tier);
+        let (w, _) = weights(&b, &AutoWeightsOptions::default());
+        let s = &b.skel;
+        let chains: Vec<Vec<usize>> = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+            .iter()
+            .flat_map(|f| ["Left", "Right"].map(|side| finger_chain(s, side, f)))
+            .flatten()
+            .map(|c| c[1..].to_vec())
+            .collect();
+        let chain_of = |j: u16| chains.iter().position(|c| c.contains(&(j as usize)));
+        let mut bad = 0;
+        for row in &w {
+            if chain_of(row.0[0]).is_none() {
+                continue;
+            }
+            let fingers: Vec<usize> = (0..4)
+                .filter(|&k| row.1[k] > 0.0)
+                .filter_map(|k| chain_of(row.0[k]))
+                .collect();
+            if fingers.windows(2).any(|p| p[0] != p[1]) {
+                bad += 1;
+            }
+        }
+        assert_eq!(bad, 0, "{tier}: {bad} vertices mix two fingers");
+    }
+}
+
+/// MakeHuman's own helper shells (eyes, teeth, tongue, lashes) next to the
+/// body: eyes rigid to the eye joints, teeth to Head/Jaw, tongue on the
+/// tongue chain, lashes by closest point.
+#[test]
+fn cc0_helper_shells() {
+    use modelii::weights::{ShellMethod, ShellRole};
+    let (pos, groups) = load_obj_groups(
+        &std::fs::read_to_string(cc0_dir().join("base.obj")).unwrap(),
+        0.1,
+    );
+    let s = cc0_body("phone").skel;
+    let want = [
+        "body",
+        "helper-l-eye",
+        "helper-r-eye",
+        "helper-upper-teeth",
+        "helper-lower-teeth",
+        "helper-tongue",
+        "helper-l-eyelashes-1",
+    ];
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    let mut ranges = Vec::new();
+    for name in want {
+        let g = &groups.iter().find(|g| g.0 == name).unwrap().1;
+        ranges.push((name, tris.len() as u32..(tris.len() + g.len()) as u32));
+        tris.extend_from_slice(g);
+    }
+    let idx = flat(&tris);
+    let out = auto_weights_with(&TriMeshRef::new(&pos, &idx), &s, &AutoWeightsOptions::default()).unwrap();
+    // Unused base.obj vertices (helpers left out) get a row too.
+    assert_eq!(out.weights.len(), pos.len());
+    let roles: Vec<(ShellRole, ShellMethod)> = out.report.shells.iter().map(|r| (r.role, r.method)).collect();
+    eprintln!("helper shells: {roles:?}");
+    let jid = |n: &str| s.find(n).unwrap();
+    let first_vertex = |name: &str| {
+        let r = &ranges.iter().find(|r| r.0 == name).unwrap().1;
+        tris[r.start as usize][0] as usize
+    };
+    assert_eq!(out.weights[first_vertex("helper-l-eye")].0[0], jid("LeftEye"));
+    assert_eq!(out.weights[first_vertex("helper-l-eye")].1[0], 1.0);
+    assert_eq!(out.weights[first_vertex("helper-r-eye")].0[0], jid("RightEye"));
+    assert_eq!(out.weights[first_vertex("helper-upper-teeth")].0[0], jid("mixamorig:Head"));
+    assert_eq!(out.weights[first_vertex("helper-lower-teeth")].0[0], jid("Jaw"));
+    let tongue = out.weights[first_vertex("helper-tongue")];
+    assert!(s.bones[tongue.0[0] as usize].name.starts_with("tongue") || s.bones[tongue.0[0] as usize].name == "Jaw");
+    assert!(roles.contains(&(ShellRole::Body, ShellMethod::Heat)));
+    assert!(roles.contains(&(ShellRole::Tongue, ShellMethod::Chain)));
+    assert!(roles.contains(&(ShellRole::Teeth, ShellMethod::Rigid)));
+    assert!(roles.contains(&(ShellRole::Other, ShellMethod::Transfer)));
+}
+

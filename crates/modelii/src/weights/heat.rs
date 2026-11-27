@@ -25,8 +25,9 @@
 //!    `O(n·joints)`).
 //! 5. Passes: twist ramp (§4.3), finger chains (§4.2), then the non-body
 //!    shells: eyes rigid, teeth rigid to `Head`/`Jaw`, tongue and hair by
-//!    chain projection (§4.4), everything else by closest point on the body
-//!    (W3 replaces this with `transfer_weights`).
+//!    chain projection (§4.4), everything else (garments, lashes,
+//!    accessories) by `transfer_weights` from the weighted body, hair, eye
+//!    and tongue joints excluded (closest point if the transfer fails).
 //! 6. Optional smoothing, top-k, min-weight cut, normalisation, scatter to
 //!    the input vertices. Every row is non-empty.
 
@@ -166,7 +167,30 @@ pub fn auto_weights_with(
             scale(tc, 1.0 / teeth_shells.len().max(1) as f32),
             teeth_shells.len(),
         );
+        let transfer_shells: Vec<usize> = others
+            .iter()
+            .copied()
+            .filter(|&s| shell_roles[s] == ShellRole::Other)
+            .collect();
+        if !transfer_shells.is_empty() {
+            match transfer_from_body(&transfer_shells, &wd, &shells, &rig, opts, &body, &body_w) {
+                Ok(rows) => {
+                    for (wv, row) in rows {
+                        set_row(&mut welded, wv as usize, &row);
+                    }
+                    for &s in &transfer_shells {
+                        methods[s] = ShellMethod::Transfer;
+                    }
+                }
+                Err(e) => report
+                    .warnings
+                    .push(format!("transfer to non-body shells failed ({e}); closest point used")),
+            }
+        }
         for &s in &others {
+            if methods[s] == ShellMethod::Transfer {
+                continue;
+            }
             methods[s] = weight_other_shell(
                 s,
                 shell_roles[s],
@@ -387,6 +411,12 @@ fn resolve_selectors(sel: &[ShellSelector], wd: &Weld, shells: &Shells) -> Vec<u
     out
 }
 
+/// Start of the bone that ends at `Head` (the neck), if any.
+fn neck_of_head(rig: &Rig) -> Option<Point3> {
+    let hp = rig.pos[rig.head? as usize];
+    rig.bones.iter().find(|b| b.b == hp && b.a != hp).map(|b| b.a)
+}
+
 /// Role of every shell (design §3.1, §4.4).
 fn classify_shells(
     wd: &Weld,
@@ -435,10 +465,15 @@ fn classify_shells(
         }
     }
     // Non-body shells: eyes, tongue, teeth, hair, other.
-    let head_jaw = match (rig.head, rig.jaw) {
-        (Some(h), Some(j)) => Some(length(sub(rig.pos[h as usize], rig.pos[j as usize]))),
-        _ => None,
-    };
+    // Head region radius: 1.5 × the neck–head distance (or 2 × head–jaw).
+    let head_size = rig.head.map(|h| {
+        let hp = rig.pos[h as usize];
+        let d = neck_of_head(rig)
+            .map(|n| length(sub(hp, n)))
+            .or(rig.jaw.map(|j| 2.0 * length(sub(hp, rig.pos[j as usize]))))
+            .unwrap_or(0.0);
+        1.5 * d
+    });
     for s in 0..ns {
         if roles[s] == ShellRole::Body {
             continue;
@@ -449,22 +484,28 @@ fn classify_shells(
             roles[s] = ShellRole::Eye;
             continue;
         }
-        if let Some(t) = rig.tongues.iter().find(|t| {
+        // The tongue encloses its chain; teeth arcs next to it do not.
+        let tri_ids = shells.shell_tris(s);
+        let is_tongue = rig.tongues.iter().any(|t| {
             let inside = t
                 .joints
                 .iter()
-                .filter(|&&j| in_box(b, rig.pos[j as usize], pad))
+                .filter(|&&j| {
+                    let p = rig.pos[j as usize];
+                    in_box(b, p, pad)
+                        && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                })
                 .count();
-            4 * inside >= 3 * t.joints.len()
-        }) {
-            debug_assert!(!t.joints.is_empty());
+            2 * inside >= t.joints.len()
+        });
+        if is_tongue {
             roles[s] = ShellRole::Tongue;
             continue;
         }
         let c = shell_centroid(s, wd, shells);
-        if let (Some(hj), Some(jaw)) = (head_jaw, rig.jaw) {
-            let near_jaw = length(sub(c, rig.pos[jaw as usize])) < hj;
-            // Nearest joint among all weighted-or-eye joints.
+        if let (Some(head), Some(jaw), Some(size)) = (rig.head, rig.jaw, head_size) {
+            let (hp, jp) = (rig.pos[head as usize], rig.pos[jaw as usize]);
+            let in_head = length(sub(c, hp)) < size;
             let nearest = (0..rig.pos.len())
                 .filter(|&j| rig.roles[j] != JointRole::NonDeform)
                 .min_by(|&a, &b| {
@@ -473,11 +514,11 @@ fn classify_shells(
                         .then(a.cmp(&b))
                 });
             let mouthy = nearest.is_some_and(|j| {
-                Some(j as u16) == rig.jaw
-                    || Some(j as u16) == rig.head
+                j as u16 == jaw
                     || rig.roles[j] == JointRole::Tongue
+                    || (j as u16 == head && length(sub(c, jp)) < length(sub(c, hp)))
             });
-            if near_jaw && mouthy {
+            if in_head && mouthy {
                 roles[s] = ShellRole::Teeth;
                 continue;
             }
@@ -880,11 +921,39 @@ fn chain_profile(s: f32, knots: &[f32], h: &[f32], out: &mut Vec<f32>) {
     out[m - 1] = prev;
 }
 
-/// Arc-length position of `p` on `chain`, and its squared distance.
+/// Arc-length position of `p` on `chain`, and its squared distance. Near an
+/// interior joint the position is the joint's arc length plus the signed
+/// distance to the joint's bisector plane, so it is continuous across a bent
+/// knuckle (plain closest-point projection maps the whole outside wedge of a
+/// bend onto the corner).
 fn chain_arc(chain: &Chain, p: Point3) -> (f32, f32) {
     let (i, t, d2) = chain.project(p);
-    let s: f32 = (0..i).map(|k| chain.seg_len(k)).sum::<f32>() + t * chain.seg_len(i);
-    (s, d2)
+    let m = chain.joints.len();
+    let start: f32 = (0..i).map(|k| chain.seg_len(k)).sum();
+    let plain = start + t * chain.seg_len(i);
+    // Knuckle nearest in arc terms: the start of segment i, or of i + 1.
+    let (k, sk) = if t < 0.5 {
+        (i, start)
+    } else {
+        (i + 1, start + chain.seg_len(i))
+    };
+    if k == 0 || k >= m {
+        return (plain, d2);
+    }
+    let pts = &chain.points;
+    let d0 = sub(pts[k], pts[k - 1]);
+    let d1 = sub(pts[k + 1], pts[k]);
+    let (l0, l1) = (length(d0), length(d1));
+    if l0 <= 0.0 || l1 <= 0.0 {
+        return (plain, d2);
+    }
+    let n = add(scale(d0, 1.0 / l0), scale(d1, 1.0 / l1));
+    let ln = length(n);
+    if ln <= 1e-6 {
+        return (plain, d2);
+    }
+    let s = sk + dot(sub(p, pts[k]), scale(n, 1.0 / ln));
+    (s.clamp(sk - 0.5 * l0, sk + 0.5 * l1), d2)
 }
 
 /// Finger chains (design §4.2): vertices whose significant bones (> 0.05)
@@ -1136,9 +1205,12 @@ fn weight_other_shell(
             };
             // Upper rows go to Head, lower rows to Jaw. With several teeth
             // shells the mouth plane passes through their joint centroid
-            // (normal = jaw→head); a single shell holding both rows is split
+            // (normal = neck→head); a single shell holding both rows is split
             // per vertex at its own centroid.
-            let up = sub(rig.pos[head as usize], rig.pos[jaw as usize]);
+            let up = match neck_of_head(rig) {
+                Some(n) => sub(rig.pos[head as usize], n),
+                None => sub(rig.pos[head as usize], rig.pos[jaw as usize]),
+            };
             let (plane, count) = teeth;
             for &v in &verts {
                 let p = wd.positions[v as usize];
@@ -1198,6 +1270,65 @@ fn weight_other_shell(
         }
         _ => closest_point_shell(&verts, wd, body, body_w, bvh, out),
     }
+}
+
+/// Weights for the `Other` shells by [`super::transfer::transfer_weights_prepared`]
+/// from the weighted body (design §4.4, §4.6), with hair, eye and tongue
+/// joints excluded. Returns `(welded vertex, influences)`.
+fn transfer_from_body(
+    shell_ids: &[usize],
+    wd: &Weld,
+    shells: &Shells,
+    rig: &Rig,
+    opts: &AutoWeightsOptions,
+    body: &SubMesh,
+    body_w: &SkinWeights,
+) -> Result<Vec<(u32, Vec<Influence>)>, WeightsError> {
+    use super::api::SkinnedMeshRef;
+    use super::transfer::{transfer_weights_prepared, TransferSource};
+    let (rows, _) = finalize4(
+        body_w,
+        &FinalizeOptions {
+            max_influences: 4,
+            min_weight: opts.min_weight,
+        },
+    );
+    let idx: Vec<u32> = body.tris.iter().flatten().copied().collect();
+    let src_mesh = TriMeshRef::new(&body.positions, &idx);
+    let src = TransferSource::new(&SkinnedMeshRef {
+        mesh: src_mesh,
+        weights: &rows,
+    })?;
+    let tri_ids: Vec<u32> = shell_ids
+        .iter()
+        .flat_map(|&s| shells.shell_tris(s).iter().copied())
+        .collect();
+    let dst = extract(&wd.positions, &wd.tris, &tri_ids);
+    let didx: Vec<u32> = dst.tris.iter().flatten().copied().collect();
+    let mut topts = opts.transfer.clone();
+    for (j, r) in rig.roles.iter().enumerate() {
+        if matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue)
+            && !topts.exclude_joints.contains(&(j as u16))
+        {
+            topts.exclude_joints.push(j as u16);
+        }
+    }
+    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, &didx), &topts)?;
+    Ok(out
+        .weights
+        .iter()
+        .zip(&dst.vert_of)
+        .map(|((j, w), &wv)| {
+            let infl = (0..4)
+                .filter(|&k| w[k] > 0.0)
+                .map(|k| Influence {
+                    bone: j[k],
+                    weight: w[k],
+                })
+                .collect();
+            (wv, infl)
+        })
+        .collect())
 }
 
 /// Closest point on the body, barycentric blend of its corner weights.
