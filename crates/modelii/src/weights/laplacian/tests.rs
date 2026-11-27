@@ -27,7 +27,12 @@ fn nasty_meshes() -> Vec<Case> {
     // Zero-area and duplicate triangles plus a disconnected sliver strip.
     let (mut p, mut f) = grid(6, 6, 0.0, 1);
     let base = p.len() as u32;
-    p.extend([[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 1e-7, 0.0]]);
+    p.extend([
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [3.0, 1e-7, 0.0],
+    ]);
     f.push([base, base + 1, base + 3]); // near-zero area
     f.push([base + 1, base + 2, base + 3]);
     f.push([base, base + 1, base + 2]); // exactly zero area (collinear)
@@ -95,10 +100,17 @@ fn check_properties(name: &str, p: &[Point3], f: &[[u32; 3]]) -> Laplacian {
     // Mollification gives an exactly collinear triangle of length L an area of
     // about L²·sqrt(δ/L), so allow a little slack.
     let a = area(p, f);
-    assert!((total - a).abs() <= 5e-3 * a + 1e-9, "{name}: mass {total} vs area {a}");
+    assert!(
+        (total - a).abs() <= 5e-3 * a + 1e-9,
+        "{name}: mass {total} vs area {a}"
+    );
     // SPD with a mass shift: Cholesky succeeds and solves accurately.
     let mut a_shift = k.clone();
-    let shift: Vec<f64> = l.mass.iter().map(|m| 1e-3 * m + if *m == 0.0 { 1.0 } else { 0.0 }).collect();
+    let shift: Vec<f64> = l
+        .mass
+        .iter()
+        .map(|m| 1e-3 * m + if *m == 0.0 { 1.0 } else { 0.0 })
+        .collect();
     a_shift.add_diag(&shift);
     let llt = FaerLlt::factor(&a_shift).unwrap_or_else(|e| panic!("{name}: {e}"));
     let b: Vec<f64> = (0..n).map(|i| (i % 7) as f64 - 3.0).collect();
@@ -107,13 +119,20 @@ fn check_properties(name: &str, p: &[Point3], f: &[[u32; 3]]) -> Laplacian {
     a_shift.mul_vec(&x, &mut y);
     // Backward error: residual relative to ‖A‖·‖x‖ + ‖b‖ (slivers make A
     // badly conditioned, so the forward residual alone says little).
-    let res = y.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0.0, f64::max);
+    let res = y
+        .iter()
+        .zip(&b)
+        .map(|(p, q)| (p - q).abs())
+        .fold(0.0, f64::max);
     let bmax = b.iter().fold(0f64, |a, v| a.max(v.abs()));
     let xmax = x.iter().fold(0f64, |a, v| a.max(v.abs()));
     let amax = (0..n)
         .map(|c| a_shift.col(c).map(|e| e.1.abs()).sum::<f64>())
         .fold(0.0, f64::max);
-    assert!(res <= 1e-12 * (amax * xmax + bmax), "{name}: residual {res}");
+    assert!(
+        res <= 1e-12 * (amax * xmax + bmax),
+        "{name}: residual {res}"
+    );
     l
 }
 
@@ -128,8 +147,14 @@ fn robust_properties_on_nasty_meshes() {
         let l = check_properties(name, &p, &f);
         // The plain operator really is broken on these inputs (so the test means something).
         assert!(plain_neg > 0, "{name}: plain cotan had no negative weights");
-        assert!(l.stats.flips > 0 || l.stats.mollify_shift > 0.0, "{name}: nothing to repair?");
-        eprintln!("{name}: {:?} (plain cotan: {plain_neg} bad weights)", l.stats);
+        assert!(
+            l.stats.flips > 0 || l.stats.mollify_shift > 0.0,
+            "{name}: nothing to repair?"
+        );
+        eprintln!(
+            "{name}: {:?} (plain cotan: {plain_neg} bad weights)",
+            l.stats
+        );
     }
 }
 
@@ -200,7 +225,10 @@ fn linear_precision_on_flat_mesh() {
     assert!(l.stats.flips > 0);
     // (Mollification shifts every length and would break exactness.)
     assert_eq!(l.stats.mollify_shift, 0.0);
-    let u: Vec<f64> = p.iter().map(|q| 2.0 * q[0] as f64 - 3.0 * q[1] as f64).collect();
+    let u: Vec<f64> = p
+        .iter()
+        .map(|q| 2.0 * q[0] as f64 - 3.0 * q[1] as f64)
+        .collect();
     let mut y = vec![0.0; p.len()];
     l.stiffness.mul_vec(&u, &mut y);
     for (v, q) in p.iter().enumerate() {
@@ -271,14 +299,22 @@ fn heat_weights_stay_in_unit_interval() {
         let n = p.len();
         let mut a = l.stiffness.clone();
         // Heat sources: vertices with x < median get p = 1, everyone gets H = 1.
-        let h: Vec<f64> = l.mass.iter().map(|m| if *m > 0.0 { *m } else { 1.0 }).collect();
+        let h: Vec<f64> = l
+            .mass
+            .iter()
+            .map(|m| if *m > 0.0 { *m } else { 1.0 })
+            .collect();
         a.add_diag(&h);
         let mut xs: Vec<f32> = p.iter().map(|q| q[0]).collect();
         xs.sort_by(f32::total_cmp);
         let med = xs[n / 2];
-        let mut w: Vec<f64> = (0..n).map(|v| if p[v][0] < med { h[v] } else { 0.0 }).collect();
+        let mut w: Vec<f64> = (0..n)
+            .map(|v| if p[v][0] < med { h[v] } else { 0.0 })
+            .collect();
         FaerLlt::factor(&a).unwrap().solve_in_place(&mut w, 1);
-        let (lo, hi) = w.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        let (lo, hi) = w
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
         assert!(lo >= -1e-12 && hi <= 1.0 + 1e-12, "{name}: [{lo}, {hi}]");
     }
 }

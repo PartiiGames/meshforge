@@ -196,7 +196,13 @@ pub fn weld(mesh: &TriMeshRef, eps_rel: f32) -> Weld {
     }
     let vert_map = first_map
         .iter()
-        .map(|&r| if r == UNMAPPED { UNMAPPED } else { alive[r as usize] })
+        .map(|&r| {
+            if r == UNMAPPED {
+                UNMAPPED
+            } else {
+                alive[r as usize]
+            }
+        })
         .collect();
 
     Weld {
@@ -411,7 +417,12 @@ mod tests {
 
     #[test]
     fn exact_weld_when_eps_zero() {
-        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1e-9, 0.0, 0.0]];
+        let pos = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1e-9, 0.0, 0.0],
+        ];
         let idx = [0, 1, 2, 3, 1, 2];
         let w = weld(&TriMeshRef::new(&pos, &idx), 0.0);
         assert_eq!(w.num_vertices(), 4);

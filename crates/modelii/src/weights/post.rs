@@ -145,9 +145,19 @@ impl TopK {
 /// the (non-negative) robust stiffness weights. Each vertex keeps its 8
 /// largest influences. With `mask`, only vertices where `mask[v]` is true move
 /// (the rest act as fixed boundary values).
-pub fn smooth(weights: &mut SkinWeights, k: &SymCsc, iterations: usize, lambda: f32, mask: Option<&[bool]>) {
+pub fn smooth(
+    weights: &mut SkinWeights,
+    k: &SymCsc,
+    iterations: usize,
+    lambda: f32,
+    mask: Option<&[bool]>,
+) {
     let n = weights.len();
-    assert_eq!(k.n(), n, "stiffness and weights must cover the same vertices");
+    assert_eq!(
+        k.n(),
+        n,
+        "stiffness and weights must cover the same vertices"
+    );
     let lambda = lambda.clamp(0.0, 1.0);
     let mut acc: Vec<(u16, f32)> = Vec::with_capacity(64);
     for _ in 0..iterations {
@@ -267,16 +277,28 @@ fn finalize_row<const N: usize>(
 
 /// Engine output, 4 influences per vertex: top-k prune, min-weight cut,
 /// renormalise (in `f64`), weights descending, unused slots `(0, 0.0)`.
-pub fn finalize4(weights: &SkinWeights, opts: &FinalizeOptions) -> (Vec<Influences4>, FinalizeReport) {
+pub fn finalize4(
+    weights: &SkinWeights,
+    opts: &FinalizeOptions,
+) -> (Vec<Influences4>, FinalizeReport) {
     let mut rep = FinalizeReport::default();
-    let out = weights.iter().map(|(_, i)| finalize_row::<4>(i, opts, &mut rep)).collect();
+    let out = weights
+        .iter()
+        .map(|(_, i)| finalize_row::<4>(i, opts, &mut rep))
+        .collect();
     (out, rep)
 }
 
 /// As [`finalize4`] with 8 slots (`max_influences` up to 8).
-pub fn finalize8(weights: &SkinWeights, opts: &FinalizeOptions) -> (Vec<Influences8>, FinalizeReport) {
+pub fn finalize8(
+    weights: &SkinWeights,
+    opts: &FinalizeOptions,
+) -> (Vec<Influences8>, FinalizeReport) {
     let mut rep = FinalizeReport::default();
-    let out = weights.iter().map(|(_, i)| finalize_row::<8>(i, opts, &mut rep)).collect();
+    let out = weights
+        .iter()
+        .map(|(_, i)| finalize_row::<8>(i, opts, &mut rep))
+        .collect();
     (out, rep)
 }
 
@@ -310,16 +332,38 @@ mod tests {
     #[test]
     fn finalize_prunes_cuts_normalises() {
         let mut sw = SkinWeights::new(3);
-        sw.set(0, &[inf(1, 0.5), inf(2, 0.3), inf(3, 0.1), inf(4, 0.06), inf(5, 0.04)])
-            .unwrap();
+        sw.set(
+            0,
+            &[
+                inf(1, 0.5),
+                inf(2, 0.3),
+                inf(3, 0.1),
+                inf(4, 0.06),
+                inf(5, 0.04),
+            ],
+        )
+        .unwrap();
         sw.set(1, &[inf(7, 0.995), inf(8, 0.005)]).unwrap();
         let (rows, rep) = finalize4(&sw, &FinalizeOptions::default());
         assert_eq!(rows[0].0, [1, 2, 3, 4]);
         assert!((rows[0].1.iter().sum::<f32>() - 1.0).abs() < 1e-6);
         assert_eq!(rows[1], ([7, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
         assert_eq!(rows[2], ([0; 4], [0.0; 4]));
-        assert_eq!(rep, FinalizeReport { empty_rows: 1, pruned: 1, cut: 1 });
-        let (rows8, _) = finalize8(&sw, &FinalizeOptions { max_influences: 8, min_weight: 0.0 });
+        assert_eq!(
+            rep,
+            FinalizeReport {
+                empty_rows: 1,
+                pruned: 1,
+                cut: 1
+            }
+        );
+        let (rows8, _) = finalize8(
+            &sw,
+            &FinalizeOptions {
+                max_influences: 8,
+                min_weight: 0.0,
+            },
+        );
         assert_eq!(rows8[0].0[..5], [1, 2, 3, 4, 5]);
         let q = quantize_all(&rows);
         assert_eq!(q[1].1, [255, 0, 0, 0]);
@@ -344,7 +388,10 @@ mod tests {
 
     #[test]
     fn u8_joints() {
-        assert_eq!(joints_to_u8(&[[1u16, 255, 0, 3]]), Some(vec![[1u8, 255, 0, 3]]));
+        assert_eq!(
+            joints_to_u8(&[[1u16, 255, 0, 3]]),
+            Some(vec![[1u8, 255, 0, 3]])
+        );
         assert_eq!(joints_to_u8(&[[256u16, 0, 0, 0]]), None);
     }
 

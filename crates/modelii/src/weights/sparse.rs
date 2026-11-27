@@ -142,7 +142,10 @@ impl SymCsc {
 
     /// The diagonal.
     pub fn diagonal(&self) -> Vec<f64> {
-        self.diag_pos.iter().map(|&p| self.values[p as usize]).collect()
+        self.diag_pos
+            .iter()
+            .map(|&p| self.values[p as usize])
+            .collect()
     }
 
     /// Adds `d[i]` to every diagonal entry.
@@ -235,7 +238,10 @@ impl SymCsc {
 
     /// Heap bytes held.
     pub fn memory_bytes(&self) -> usize {
-        self.col_ptr.len() * 4 + self.row_idx.len() * 4 + self.values.len() * 8 + self.diag_pos.len() * 4
+        self.col_ptr.len() * 4
+            + self.row_idx.len() * 4
+            + self.values.len() * 8
+            + self.diag_pos.len() * 4
     }
 }
 

@@ -171,7 +171,9 @@ impl Bvh {
             if !(ext[axis] > 0.0) || depth >= MAX_SAH_DEPTH {
                 // All centroids coincide, or the tree got deep: median split.
                 order[s..e].sort_unstable_by(|&a, &b| {
-                    cen[a as usize][axis].total_cmp(&cen[b as usize][axis]).then(a.cmp(&b))
+                    cen[a as usize][axis]
+                        .total_cmp(&cen[b as usize][axis])
+                        .then(a.cmp(&b))
                 });
                 mid = s + count / 2;
             } else {
@@ -240,6 +242,7 @@ impl Bvh {
             work.push((left + 1, mid, e, depth + 1));
             work.push((left, s, mid, depth + 1));
         }
+        drop((bmin, bmax, cen));
         // Reorder triangles into leaf order.
         let old_verts = std::mem::take(&mut verts);
         let old_ids = std::mem::take(&mut tri_id);
@@ -267,7 +270,9 @@ impl Bvh {
 
     /// Heap bytes held.
     pub fn memory_bytes(&self) -> usize {
-        self.nodes.len() * std::mem::size_of::<Node>() + self.verts.len() * 36 + self.tri_id.len() * 4
+        self.nodes.len() * std::mem::size_of::<Node>()
+            + self.verts.len() * 36
+            + self.tri_id.len() * 4
     }
 
     /// True if the ray `origin + t·dir` hits a triangle for some `t` in
@@ -278,11 +283,24 @@ impl Bvh {
     }
 
     /// The nearest hit with `t` in `(t_min, t_max)`.
-    pub fn intersect_closest(&self, origin: Point3, dir: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
+    pub fn intersect_closest(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
         self.traverse_ray(origin, dir, t_min, t_max, false)
     }
 
-    fn traverse_ray(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32, any: bool) -> Option<RayHit> {
+    fn traverse_ray(
+        &self,
+        o: Point3,
+        d: Vec3,
+        t_min: f32,
+        t_max: f32,
+        any: bool,
+    ) -> Option<RayHit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -390,7 +408,11 @@ impl Bvh {
                 let dl = box_dist2(&self.nodes[l as usize], p);
                 let dr = box_dist2(&self.nodes[r as usize], p);
                 // Push the far child first so the near one is popped next.
-                let (near, dn, far, df) = if dl <= dr { (l, dl, r, dr) } else { (r, dr, l, dl) };
+                let (near, dn, far, df) = if dl <= dr {
+                    (l, dl, r, dr)
+                } else {
+                    (r, dr, l, dl)
+                };
                 if df <= best_d2 && sp < stack.len() {
                     stack[sp] = (far, df);
                     sp += 1;
@@ -567,7 +589,11 @@ mod tests {
 
     fn sphere() -> (Vec<Point3>, Vec<[u32; 3]>) {
         let t = Mesh::uv_sphere(1.0, 24, 16).to_tri_mesh();
-        let tris = t.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let tris = t
+            .indices
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
         (t.positions, tris)
     }
 
@@ -591,7 +617,12 @@ mod tests {
         for p in points(300) {
             let h = bvh.closest_point(p, f32::INFINITY).unwrap();
             let b = brute_closest(&pos, &tris, p);
-            assert!((h.dist2 - b).abs() <= 1e-5 * (1.0 + b), "{} vs {}", h.dist2, b);
+            assert!(
+                (h.dist2 - b).abs() <= 1e-5 * (1.0 + b),
+                "{} vs {}",
+                h.dist2,
+                b
+            );
             // Barycentrics reproduce the point.
             let t = tris[h.tri as usize].map(|i| pos[i as usize]);
             for k in 0..3 {
@@ -622,7 +653,9 @@ mod tests {
             );
         }
         // From the centre every direction hits the sphere at t = 1 (radius).
-        let h = bvh.intersect_closest([0.0; 3], [0.0, 0.0, 1.0], 0.0, 10.0).unwrap();
+        let h = bvh
+            .intersect_closest([0.0; 3], [0.0, 0.0, 1.0], 0.0, 10.0)
+            .unwrap();
         assert!((h.t - 1.0).abs() < 0.02);
         assert!(!bvh.intersect_any([0.0; 3], [0.0, 0.0, 0.5], 0.0, 1.0));
     }
@@ -633,7 +666,12 @@ mod tests {
         assert!(empty.closest_point([0.0; 3], f32::INFINITY).is_none());
         assert!(!empty.intersect_any([0.0; 3], [1.0, 0.0, 0.0], 0.0, 1.0));
         // Many identical triangles (all centroids equal) and a zero-area one.
-        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let pos = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ];
         let mut tris = vec![[0, 1, 2]; 40];
         tris.push([0, 1, 3]);
         let bvh = Bvh::new(&pos, &tris);

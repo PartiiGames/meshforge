@@ -21,9 +21,11 @@ use super::sparse::SymCsc;
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::cholesky::llt::factor::LltRegularization;
 use faer::mat::MatMut;
+use faer::sparse::linalg::cholesky::simplicial::SimplicialLltRef;
+use faer::sparse::linalg::cholesky::supernodal::SupernodalLltRef;
 use faer::sparse::linalg::cholesky::{
-    factorize_symbolic_cholesky, CholeskySymbolicParams, LltRef, SymbolicCholesky,
-    SymbolicCholeskyRaw, SymmetricOrdering,
+    factorize_symbolic_cholesky, CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw,
+    SymmetricOrdering,
 };
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
 use faer::{Conj, Par, Side, Spec};
@@ -170,15 +172,51 @@ pub struct FaerLlt {
 }
 
 impl FaerLlt {
-    fn solve_batch(&self, rhs: &mut [f64], ncols: usize, mem: &mut MemBuffer) {
+    /// Solves one batch. faer's `LltRef::solve_in_place` copies the whole
+    /// batch into an `n × k` temporary to apply the fill-reducing permutation;
+    /// here each column is permuted in place through one `n`-vector instead,
+    /// and the inner (unpermuted) triangular solves run on the batch directly.
+    /// That halves the solve's peak memory.
+    fn solve_batch(&self, rhs: &mut [f64], ncols: usize, mem: &mut MemBuffer, tmp: &mut Vec<f64>) {
         let n = self.symbolic.nrows();
-        let llt = LltRef::new(&self.symbolic, &self.values);
+        let perm = self.symbolic.perm();
+        if let Some(p) = perm {
+            let (fwd, _) = p.arrays();
+            tmp.resize(n, 0.0);
+            for col in rhs.chunks_exact_mut(n) {
+                for (i, &f) in fwd.iter().enumerate() {
+                    tmp[i] = col[f as usize];
+                }
+                col.copy_from_slice(tmp);
+            }
+        }
         let m = MatMut::from_column_major_slice_mut(rhs, n, ncols);
-        llt.solve_in_place_with_conj(Conj::No, m, Par::Seq, MemStack::new(mem));
+        let stack = MemStack::new(mem);
+        match self.symbolic.raw() {
+            SymbolicCholeskyRaw::Simplicial(sym) => SimplicialLltRef::new(sym, &self.values)
+                .solve_in_place_with_conj(Conj::No, m, Par::Seq, stack),
+            SymbolicCholeskyRaw::Supernodal(sym) => SupernodalLltRef::new(sym, &self.values)
+                .solve_in_place_with_conj(Conj::No, m, Par::Seq, stack),
+        }
+        if let Some(p) = perm {
+            let (_, inv) = p.arrays();
+            for col in rhs.chunks_exact_mut(n) {
+                for (i, &v) in inv.iter().enumerate() {
+                    tmp[i] = col[v as usize];
+                }
+                col.copy_from_slice(tmp);
+            }
+        }
     }
 
     fn scratch(&self, ncols: usize) -> MemBuffer {
-        MemBuffer::new(self.symbolic.solve_in_place_scratch::<f64>(ncols, Par::Seq))
+        let req = match self.symbolic.raw() {
+            SymbolicCholeskyRaw::Simplicial(sym) => sym.solve_in_place_scratch::<f64>(ncols),
+            SymbolicCholeskyRaw::Supernodal(sym) => {
+                sym.solve_in_place_scratch::<f64>(ncols, Par::Seq)
+            }
+        };
+        MemBuffer::new(req)
     }
 }
 
@@ -197,10 +235,15 @@ impl SpdSolver for FaerLlt {
         if n == 0 || ncols == 0 {
             return;
         }
-        for_each_batch(rhs, n, |chunk, k, mem: &mut Option<MemBuffer>| {
-            let buf = mem.get_or_insert_with(|| self.scratch(RHS_BATCH));
-            self.solve_batch(chunk, k, buf);
-        });
+        for_each_batch(
+            rhs,
+            n,
+            |chunk, k, scratch: &mut Option<(MemBuffer, Vec<f64>)>| {
+                let (mem, tmp) =
+                    scratch.get_or_insert_with(|| (self.scratch(RHS_BATCH), Vec::new()));
+                self.solve_batch(chunk, k, mem, tmp);
+            },
+        );
     }
 
     fn memory_bytes(&self) -> usize {
@@ -487,7 +530,11 @@ fn ic0(a: &SymCsc) -> Option<Pre> {
         if let Some(val) = ic0_values(&ptr, &col, &aval, shift) {
             return Some(Pre::Ic0 { ptr, col, val });
         }
-        shift = if shift == 0.0 { 1e-6 * dmax } else { shift * 10.0 };
+        shift = if shift == 0.0 {
+            1e-6 * dmax
+        } else {
+            shift * 10.0
+        };
     }
     None
 }
@@ -687,6 +734,40 @@ mod tests {
     }
 
     #[test]
+    fn supernodal_path_solves() {
+        // A 3D 7-point grid has enough fill for faer to go supernodal.
+        let m = 18usize;
+        let n = m * m * m;
+        let id = |x: usize, y: usize, z: usize| ((z * m + y) * m + x) as u32;
+        let mut off = Vec::new();
+        let mut diag = vec![0.01; n];
+        for z in 0..m {
+            for y in 0..m {
+                for x in 0..m {
+                    for (dx, dy, dz) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                        let (a, b, c) = (x + dx, y + dy, z + dz);
+                        if a < m && b < m && c < m {
+                            off.push((id(x, y, z), id(a, b, c), -1.0));
+                            diag[id(x, y, z) as usize] += 1.0;
+                            diag[id(a, b, c) as usize] += 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        let a = SymCsc::from_entries(n, &diag, &off);
+        let an = LltAnalysis::new(&a).unwrap();
+        assert!(an.is_supernodal());
+        let s = an.factor(&a).unwrap();
+        let b = rhs(n, 20);
+        let mut x = b.clone();
+        s.solve_in_place(&mut x, 20);
+        for c in 0..20 {
+            assert!(residual(&a, &x[c * n..(c + 1) * n], &b[c * n..(c + 1) * n]) < 1e-10);
+        }
+    }
+
+    #[test]
     fn pcg_matches_llt() {
         let a = grid(25, 0.05);
         let n = a.n();
@@ -706,7 +787,11 @@ mod tests {
             let mut x2 = b.clone();
             let st = p.solve_in_place_stats(&mut x2, 3);
             assert!(st.converged, "{pre:?}: {st:?}");
-            let err = x1.iter().zip(&x2).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            let err = x1
+                .iter()
+                .zip(&x2)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
             assert!(err < 1e-7, "{pre:?}: {err}");
         }
     }
@@ -716,7 +801,13 @@ mod tests {
         let a = grid(40, 1e-3);
         let b = rhs(a.n(), 1);
         let it = |pre| {
-            let p = Pcg::new(&a, PcgOptions { preconditioner: pre, ..Default::default() });
+            let p = Pcg::new(
+                &a,
+                PcgOptions {
+                    preconditioner: pre,
+                    ..Default::default()
+                },
+            );
             p.solve_in_place_stats(&mut b.clone(), 1).iterations
         };
         assert!(it(Preconditioner::Ic0) < it(Preconditioner::Jacobi));

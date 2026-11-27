@@ -147,7 +147,11 @@ impl Cover {
         let area = tri_area(a, b, c);
         if area <= 0.0 {
             // Cannot happen after mollification; treat as a flat, flippable angle.
-            return if b * b + c * c - a * a >= 0.0 { f64::MAX } else { f64::MIN };
+            return if b * b + c * c - a * a >= 0.0 {
+                f64::MAX
+            } else {
+                f64::MIN
+            };
         }
         (b * b + c * c - a * a) / (4.0 * area)
     }
@@ -303,7 +307,11 @@ fn tufted_cover(positions: &[Point3], tris: &[[u32; 3]]) -> (Cover, LaplacianSta
             let ph = positions[hi as usize];
             let d = [0, 1, 2].map(|c| ph[c] as f64 - pl[c] as f64);
             let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let dn = if dl > 0.0 { d.map(|x| x / dl) } else { [1.0, 0.0, 0.0] };
+            let dn = if dl > 0.0 {
+                d.map(|x| x / dl)
+            } else {
+                [1.0, 0.0, 0.0]
+            };
             let mut e1 = [0.0f64; 3];
             let mut e2 = [0.0f64; 3];
             for (idx, &(_, f, k)) in bucket[i..j].iter().enumerate() {
@@ -311,7 +319,11 @@ fn tufted_cover(positions: &[Point3], tris: &[[u32; 3]]) -> (Cover, LaplacianSta
                 let front = 6 * f + k as u32;
                 let back = 6 * f + 3 + (2 - k as u32);
                 let runs_up = t[k as usize] as usize == lo;
-                let (up, down) = if runs_up { (front, back) } else { (back, front) };
+                let (up, down) = if runs_up {
+                    (front, back)
+                } else {
+                    (back, front)
+                };
                 let mut ang = 0.0;
                 if m >= 3 {
                     let o = positions[t[(k as usize + 2) % 3] as usize];
@@ -320,7 +332,11 @@ fn tufted_cover(positions: &[Point3], tris: &[[u32; 3]]) -> (Cover, LaplacianSta
                     let u = [w[0] - s * dn[0], w[1] - s * dn[1], w[2] - s * dn[2]];
                     if idx == 0 {
                         let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
-                        e1 = if ul > 0.0 { u.map(|x| x / ul) } else { any_perp(dn) };
+                        e1 = if ul > 0.0 {
+                            u.map(|x| x / ul)
+                        } else {
+                            any_perp(dn)
+                        };
                         e2 = [
                             dn[1] * e1[2] - dn[2] * e1[1],
                             dn[2] * e1[0] - dn[0] * e1[2],
@@ -369,7 +385,11 @@ fn tufted_cover(positions: &[Point3], tris: &[[u32; 3]]) -> (Cover, LaplacianSta
 }
 
 fn any_perp(d: [f64; 3]) -> [f64; 3] {
-    let a = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let a = if d[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let c = [
         d[1] * a[2] - d[2] * a[1],
         d[2] * a[0] - d[0] * a[2],
@@ -386,7 +406,11 @@ fn any_perp(d: [f64; 3]) -> [f64; 3] {
 /// accepted: open boundaries, non-manifold edges and vertices, duplicate and
 /// zero-area triangles, inconsistent winding, several components. Vertices
 /// that no triangle uses get an empty row and zero mass.
-pub fn robust_laplacian(positions: &[Point3], tris: &[[u32; 3]], opts: &LaplacianOptions) -> Laplacian {
+pub fn robust_laplacian(
+    positions: &[Point3],
+    tris: &[[u32; 3]],
+    opts: &LaplacianOptions,
+) -> Laplacian {
     let nv = positions.len();
     let (mut cover, mut stats) = tufted_cover(positions, tris);
     let ne = cover.len.len();
@@ -438,6 +462,9 @@ pub fn robust_laplacian(positions: &[Point3], tris: &[[u32; 3]], opts: &Laplacia
         }
     }
 
+    drop(stack);
+    drop(in_stack);
+
     // Cotan stiffness and lumped mass, halved for the double cover.
     let mut off = Vec::with_capacity(ne);
     let mut diag = vec![0f64; nv];
@@ -469,6 +496,8 @@ pub fn robust_laplacian(positions: &[Point3], tris: &[[u32; 3]], opts: &Laplacia
             mass[v as usize] += a;
         }
     }
+    // Free the cover before assembling, to keep the peak down.
+    drop(cover);
     Laplacian {
         stiffness: SymCsc::from_entries(nv, &diag, &off),
         mass,
