@@ -7,7 +7,8 @@ Status: early development.
 ## Layout
 - `crates/modelii`: core (half-edge mesh, edit ops, export). No GPU.
 - `crates/modelii-wasm`: wasm-bindgen bindings.
-- `web/`: three.js preview page.
+- `web/`: three.js preview page (`scripts/build-wasm.sh`, then serve `web/`).
+- `docs/command-api.md`: the JSON command API agents use (`modelii::command`).
 - `benches/`: criterion benchmarks.
 - `bench-blender/`: headless Blender comparison harness (our own scripts; Blender is run as an external program, none of its code is included).
 

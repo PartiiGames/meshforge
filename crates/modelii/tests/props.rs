@@ -23,6 +23,7 @@ fn soup() -> impl Strategy<Value = (Vec<Point3>, Vec<Vec<u32>>)> {
 }
 
 /// Triangle soup with in-range indices.
+#[cfg(feature = "gltf")]
 fn tri_soup() -> impl Strategy<Value = (Vec<Point3>, Vec<[u32; 3]>)> {
     positions(24).prop_flat_map(|p| {
         let n = p.len() as u32;
