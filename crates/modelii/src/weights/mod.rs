@@ -16,6 +16,8 @@
 //! - [`sparse`] and [`solver`]: a symmetric sparse matrix and the
 //!   [`solver::SpdSolver`] trait, with a faer sparse Cholesky backend and a
 //!   preconditioned CG fallback for when the factor would be too big.
+//! - [`transfer`]: `transfer_weights`, robust transfer by weight inpainting
+//!   (Abdrashitov et al. 2023), milestone W3.
 //! - [`post`]: top-k accumulation, smoothing, pruning, normalisation and the
 //!   `u8` export helpers.
 //!
@@ -37,6 +39,7 @@ pub mod post;
 pub mod skeleton_roles;
 pub mod solver;
 pub mod sparse;
+pub mod transfer;
 pub mod weld;
 
 use crate::math::{Point3, Vec3};
@@ -48,8 +51,13 @@ pub use api::{
     AutoWeightsOptions, InpaintEnergy, JointRole, Method, ShellMethod, ShellReport, ShellRole,
     ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput, WeightsReport,
 };
+pub use api::{PartMode, PartRule, PartSelector};
 pub use heat::{auto_weights, auto_weights_with};
 pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
+pub use transfer::{
+    transfer_weights, transfer_weights_detailed, transfer_weights_prepared, transfer_weights_with,
+    TransferSource,
+};
 
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///

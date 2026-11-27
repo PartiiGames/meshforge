@@ -201,6 +201,69 @@ pub struct TransferOptions {
     pub max_influences: u8,
     /// Influences below this are dropped. Default 0.01.
     pub min_weight: f32,
+    /// Per-part handling, applied in order after the transfer (hlab answer 5:
+    /// bracers rigid to a joint, chains keep skin weights, mantles capped,
+    /// helmets blended into the head). Empty by default.
+    pub parts: Vec<PartRule>,
+    /// Weld tolerance relative to the destination bbox diagonal. Default 1e-5.
+    pub weld_epsilon_rel: f32,
+    /// Smoothing iterations over shells that had no match (closest-point
+    /// fallback). Default 10.
+    pub fallback_smoothing_iters: u32,
+}
+
+/// Vertices a [`PartRule`] applies to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PartSelector {
+    /// Whole shells, as for `rigid_shells`.
+    Shell(ShellSelector),
+    /// These input vertices (hlab's `extras.hlab_parts` `[first, count]`).
+    VertexRange(Range<u32>),
+    /// Every vertex (a part passed on its own).
+    All,
+}
+
+/// How a part is weighted after the transfer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartMode {
+    /// Keep the transferred weights (chains, pendants: nearby skin weights).
+    Transfer,
+    /// Each selected shell gets the area-weighted mean of its transferred
+    /// weights (one rigid piece that follows the blend under it).
+    Rigid,
+    /// Every selected vertex is bound fully to this joint (bracers, armour:
+    /// the socket's parent joint).
+    RigidTo(u16),
+    /// Smooth the part, then cap the total share of `joints` per vertex at
+    /// `max_share`; the excess goes to the vertex's other joints in
+    /// proportion, or to `fallback` when it has none (mantles: arm joints
+    /// capped, fallback `Spine2` or the shoulder).
+    CapJoints {
+        /// Joints whose share is capped.
+        joints: Vec<u16>,
+        /// Largest total share of `joints`, in [0, 1].
+        max_share: f32,
+        /// Receives the excess when the vertex has no other joint.
+        fallback: u16,
+        /// Smoothing iterations over the part before capping.
+        smoothing_iters: u32,
+    },
+    /// `w ← (1 − amount)·w + amount·joint` (helmets: blend into `Head`).
+    BlendTo {
+        /// Target joint.
+        joint: u16,
+        /// Blend amount in [0, 1]; 1 is rigid to `joint`.
+        amount: f32,
+    },
+}
+
+/// A part of the destination and how to weight it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartRule {
+    /// Which vertices.
+    pub select: PartSelector,
+    /// What to do with them.
+    pub mode: PartMode,
 }
 
 impl Default for TransferOptions {
@@ -216,6 +279,9 @@ impl Default for TransferOptions {
             exclude_joints: Vec::new(),
             max_influences: 4,
             min_weight: 0.01,
+            parts: Vec::new(),
+            weld_epsilon_rel: 1e-5,
+            fallback_smoothing_iters: 10,
         }
     }
 }
