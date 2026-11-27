@@ -7,4 +7,21 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["gltf"]
+## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
+gltf = ["dep:serde_json"]
+## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
+rayon = ["dep:rayon"]
+
 [dependencies]
+serde_json = { version = "1", optional = true }
+rayon = { version = "1", optional = true }
+
+[dev-dependencies]
+proptest = "1"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "core"
+harness = false

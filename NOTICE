@@ -2,3 +2,22 @@ modelii
 Copyright 2026 Partii Games. Licensed under MIT OR Apache-2.0.
 
 Third-party components (name, licence, source) are listed below as they are added.
+
+Runtime dependencies of crates/modelii (all pure Rust, no C/C++):
+- serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
+  - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
+    memchr (Unlicense OR MIT), zmij (MIT)
+- rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
+  - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
+
+Development-only dependencies (tests, benches, fuzzing; not shipped):
+- proptest 1 (MIT OR Apache-2.0), https://github.com/proptest-rs/proptest
+- criterion 0.5 (Apache-2.0 OR MIT), https://github.com/bheisler/criterion.rs
+- libfuzzer-sys 0.4 (MIT OR Apache-2.0; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception),
+  https://github.com/rust-fuzz/libfuzzer  [fuzz/ crate only]
+
+Specifications implemented from their published text (no code copied):
+- glTF 2.0 (Khronos Group).
+- EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
+  decoder in crates/modelii/src/io/meshopt.rs was written from the specification; no
+  meshoptimizer source was used.

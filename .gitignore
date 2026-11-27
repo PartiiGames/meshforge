@@ -3,3 +3,7 @@ web/pkg/
 *.blend1
 bench-results/local/
 testdata/hlab/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/Cargo.lock

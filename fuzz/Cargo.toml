@@ -1,0 +1,34 @@
+[package]
+name = "modelii-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+modelii = { path = "../crates/modelii" }
+
+# Not part of the main workspace (needs nightly + libFuzzer).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "from_polygons"
+path = "fuzz_targets/from_polygons.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_bytes"
+path = "fuzz_targets/import_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
