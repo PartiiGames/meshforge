@@ -946,3 +946,56 @@ fn boolean_command() {
     );
     assert_eq!(e["code"], "parse");
 }
+
+#[test]
+fn uv_unwrap_command() {
+    let mut s = Session::new();
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"create_primitive","kind":"cube","name":"box"}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true);
+    // The cube primitive already has uv0: replacing it warns.
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"uv_unwrap","object":"box","margin":0.01}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let r = &out["result"];
+    assert_eq!(r["uv"]["flipped"], 0);
+    assert_eq!(r["uv"]["layer"], "uv0");
+    assert!(r["uv"]["charts"].as_u64().unwrap() >= 1);
+    assert!(r["warnings"][0].as_str().unwrap().contains("already had UVs"));
+    assert_eq!(r["counts"]["faces"], 6);
+    // Seams mode with seams that cut nothing: single-chart warning.
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"uv_unwrap","object":"box","method":"seams","layer":"uv1","seams":[[0,4]]}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let w = out["result"]["warnings"].to_string();
+    assert!(!w.contains("already had UVs"), "{w}");
+    // A closed cube cannot be one disk chart, so the seams mode still splits;
+    // the single-chart warning only fires when one chart results.
+    let charts = out["result"]["uv"]["charts"].as_u64().unwrap();
+    assert_eq!(charts == 1, w.contains("single chart"), "{w}");
+    // Bad input is rejected without changes.
+    for bad in [
+        r#"{"op":"uv_unwrap","object":"box","margin":0.5}"#,
+        r#"{"op":"uv_unwrap","object":"box","seams":[[0,7]]}"#,
+        r#"{"op":"uv_unwrap","object":"box","layer":"normal"}"#,
+        r#"{"op":"uv_unwrap","object":"box","method":"lscm"}"#,
+    ] {
+        let out: Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
+        assert_eq!(out["ok"], false, "{bad}");
+    }
+    // The face budget never blocks it: the face count does not change.
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"[{"op":"set_limits","max_faces":1},{"op":"uv_unwrap","object":"box"}]"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    // Undo restores the previous layer state.
+    let out: Value = serde_json::from_str(&s.apply_json(r#"{"op":"undo"}"#)).unwrap();
+    assert_eq!(out["ok"], true);
+}
