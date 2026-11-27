@@ -3,6 +3,8 @@
 //! degenerate-geometry errors and no-op warnings. Everything goes through
 //! `Session::apply_json`, as the CLI and wasm do.
 
+#![cfg(feature = "command")]
+
 use meshforge::command::Session;
 use serde_json::{json, Value};
 
@@ -217,7 +219,10 @@ fn budget_rejects_before_allocating() {
         &mut s,
         json!({"op":"create_primitive","kind":"grid","nx":40,"ny":40}),
     );
-    assert_eq!((e["code"].as_str(), e["hint"].as_str()), (Some("budget_exceeded"), Some("lower nx/ny")));
+    assert_eq!(
+        (e["code"].as_str(), e["hint"].as_str()),
+        (Some("budget_exceeded"), Some("lower nx/ny"))
+    );
     ok(
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"c"}),
@@ -238,8 +243,14 @@ fn budget_rejects_before_allocating() {
     assert_eq!(e["code"], "budget_exceeded");
     let e = err(&mut s, json!({"op":"duplicate","object":"c"}));
     assert_eq!(e["code"], "budget_exceeded");
-    assert_eq!(err(&mut s, json!({"op":"set_limits","max_faces":0}))["field"], "max_faces");
-    assert_eq!(ok(&mut s, json!({"op":"set_limits"}))["limits"]["max_faces"], 100);
+    assert_eq!(
+        err(&mut s, json!({"op":"set_limits","max_faces":0}))["field"],
+        "max_faces"
+    );
+    assert_eq!(
+        ok(&mut s, json!({"op":"set_limits"}))["limits"]["max_faces"],
+        100
+    );
 
     // Overflow-proof predictions.
     let mut s = Session::new();
@@ -248,15 +259,27 @@ fn budget_rejects_before_allocating() {
         json!({"op":"create_primitive","kind":"torus","segments":4294967295u32,"rings":4294967295u32}),
     );
     assert_eq!(e["code"], "budget_exceeded");
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"c"}));
-    // 4^(4294967295) saturates.
-    let e = err(&mut s, json!({"op":"subdivide","object":"c","levels":4294967295u32}));
-    assert_eq!(e["estimated_faces"], u64::MAX);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
+    // Out-of-range levels report the valid range rather than a budget.
+    let e = err(
+        &mut s,
+        json!({"op":"subdivide","object":"c","levels":4294967295u32}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["field"].as_str()),
+        (Some("invalid_argument"), Some("levels"))
+    );
+    assert_eq!(e["valid_range"], "1..=4");
     // Session API used by the CLI.
     s.set_max_faces(10);
     assert_eq!(s.max_faces(), 10);
-    let cmd: meshforge::command::Command =
-        serde_json::from_value(json!({"op":"create_primitive","kind":"torus","segments":8,"rings":4})).unwrap();
+    let cmd: meshforge::command::Command = serde_json::from_value(
+        json!({"op":"create_primitive","kind":"torus","segments":8,"rings":4}),
+    )
+    .unwrap();
     assert_eq!(s.predict_faces(&cmd), Some(32));
 }
 
@@ -268,7 +291,10 @@ fn import_is_checked_from_the_header() {
         json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":64,"rings":32}),
     );
     let _ = r;
-    ok(&mut s, json!({"op":"set_material","object":"ball","color":[1,0,0]}));
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"ball","color":[1,0,0]}),
+    );
     let ex = ok(&mut s, json!({"op":"export_glb"}));
     let data = ex["glb_base64"].as_str().unwrap().to_string();
     let mut t = Session::new();
@@ -277,7 +303,10 @@ fn import_is_checked_from_the_header() {
     assert_eq!(e["code"], "budget_exceeded");
     assert_eq!(e["estimated_faces"], 64 * 2 + 64 * 30 * 2);
     t.set_max_faces(100_000);
-    ok(&mut t, json!({"op":"import_gltf","data":data,"name":"ball"}));
+    ok(
+        &mut t,
+        json!({"op":"import_gltf","data":data,"name":"ball"}),
+    );
     // The file's material came along with its colour.
     let m = &t.materials()[0];
     assert_eq!(m.name, "ball");
@@ -290,7 +319,9 @@ fn import_is_checked_from_the_header() {
         let b = obj.as_bytes();
         let mut o = String::new();
         for c in b.chunks(3) {
-            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
             for i in 0..4 {
                 if i <= c.len() {
                     o.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -308,7 +339,10 @@ fn import_is_checked_from_the_header() {
 #[test]
 fn degenerate_geometry_and_noop_warnings() {
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
     // Zero scale.
     let e = err(
         &mut s,
@@ -324,9 +358,15 @@ fn degenerate_geometry_and_noop_warnings() {
     );
     assert_eq!(e["field"], "scale");
     // Extrude the whole closed cube: nothing to do.
-    ok(&mut s, json!({"op":"select","object":"box","select":{"all":true}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"all":true}}),
+    );
     let undo = s.history().undo;
-    let r = ok(&mut s, json!({"op":"extrude","object":"box","distance":0.2}));
+    let r = ok(
+        &mut s,
+        json!({"op":"extrude","object":"box","distance":0.2}),
+    );
     assert_eq!(
         r["warnings"],
         json!(["extrude: selection covers the whole closed surface; nothing to extrude. Did you mean inset or scale?"])
@@ -338,13 +378,19 @@ fn degenerate_geometry_and_noop_warnings() {
         &mut s,
         json!({"op":"select","object":"box","select":{"in_box":{"min":[5,5,5],"max":[6,6,6]}}}),
     );
-    assert!(r["warnings"][0].as_str().unwrap().starts_with("select: matched nothing"));
+    assert!(r["warnings"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("select: matched nothing"));
     // Merge that removes nothing.
     let r = ok(
         &mut s,
         json!({"op":"merge_by_distance","object":"box","distance":0.0001}),
     );
-    assert!(r["warnings"][0].as_str().unwrap().contains("nothing merged"));
+    assert!(r["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("nothing merged"));
     // Zero distance extrude warns (the caps are meant to move next).
     let r = ok(
         &mut s,
@@ -403,7 +449,10 @@ fn new_primitives_duplicate_join_and_undo() {
             json!({"op":"create_primitive","kind":kind,"name":kind}),
         );
         assert_eq!(r["counts"]["faces"], faces, "{kind}");
-        let q = ok(&mut s, json!({"op":"query","object":kind,"include":["validate"]}));
+        let q = ok(
+            &mut s,
+            json!({"op":"query","object":kind,"include":["validate"]}),
+        );
         assert_eq!(q["query"]["validate"]["valid"], true);
     }
     let e = err(
@@ -429,8 +478,14 @@ fn new_primitives_duplicate_join_and_undo() {
     assert_eq!(r["created_objects"], json!(["cone.1"]));
     let bb = &r["stats"]["bbox"]["center"];
     assert!((bb[0].as_f64().unwrap() - 2.0).abs() < 1e-5);
-    ok(&mut s, json!({"op":"set_material","object":"cone","name":"red","color":[1,0,0,1]}));
-    ok(&mut s, json!({"op":"set_material","object":"cone.1","name":"blue","color":[0,0,1]}));
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"cone","name":"red","color":[1,0,0,1]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"cone.1","name":"blue","color":[0,0,1]}),
+    );
     let before = s.objects().len();
     let r = ok(
         &mut s,
@@ -438,11 +493,22 @@ fn new_primitives_duplicate_join_and_undo() {
     );
     assert_eq!(r["counts"]["faces"], 34);
     assert_eq!(s.objects().len(), before + 1);
-    let mat = s.object("pair").unwrap().mesh.attr(meshforge::AttrDomain::Face, "material").unwrap().as_i32().unwrap().to_vec();
+    let mat = s
+        .object("pair")
+        .unwrap()
+        .mesh
+        .attr(meshforge::AttrDomain::Face, "material")
+        .unwrap()
+        .as_i32()
+        .unwrap()
+        .to_vec();
     assert_eq!(&mat[..17], &[0; 17]);
     assert_eq!(&mat[17..34], &[1; 17]);
     // Updating a material by name recolours every user.
-    let r = ok(&mut s, json!({"op":"set_material","object":"torus","name":"red","color":[0.9,0.1,0.1]}));
+    let r = ok(
+        &mut s,
+        json!({"op":"set_material","object":"torus","name":"red","color":[0.9,0.1,0.1]}),
+    );
     assert_eq!(r["material"]["index"], 0);
     assert_eq!(s.materials().len(), 2);
     ok(&mut s, json!({"op":"undo"}));
@@ -450,16 +516,30 @@ fn new_primitives_duplicate_join_and_undo() {
     // Join removing sources, then undo brings them back.
     ok(&mut s, json!({"op":"join","objects":["torus","capsule"]}));
     assert!(s.object("capsule").is_none());
-    assert_eq!(s.object("torus").unwrap().mesh.num_faces(), 24 * 12 + 16 * 9);
+    assert_eq!(
+        s.object("torus").unwrap().mesh.num_faces(),
+        24 * 12 + 16 * 9
+    );
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(s.object("capsule").unwrap().mesh.num_faces(), 16 * 9);
     assert_eq!(s.object("torus").unwrap().mesh.num_faces(), 24 * 12);
     let e = err(&mut s, json!({"op":"join","objects":["torus"]}));
     assert_eq!(e["field"], "objects");
-    let e = err(&mut s, json!({"op":"join","objects":["torus","capsule"],"name":"cone"}));
+    let e = err(
+        &mut s,
+        json!({"op":"join","objects":["torus","capsule"],"name":"cone"}),
+    );
     assert_eq!(e["code"], "object_exists");
     // Materials survive later edits.
     ok(&mut s, json!({"op":"subdivide","object":"pair"}));
-    let mat = s.object("pair").unwrap().mesh.attr(meshforge::AttrDomain::Face, "material").unwrap().as_i32().unwrap().to_vec();
+    let mat = s
+        .object("pair")
+        .unwrap()
+        .mesh
+        .attr(meshforge::AttrDomain::Face, "material")
+        .unwrap()
+        .as_i32()
+        .unwrap()
+        .to_vec();
     assert!(mat.contains(&0) && mat.contains(&1) && !mat.contains(&-1));
 }

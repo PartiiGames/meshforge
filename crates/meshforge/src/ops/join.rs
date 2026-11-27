@@ -158,7 +158,11 @@ mod tests {
         j.validate().unwrap();
         assert_eq!(j.num_faces(), a.num_faces() + b.num_faces());
         assert_eq!(j.shell_ids().1, 2);
-        let mat = j.attr(AttrDomain::Face, MATERIAL).unwrap().as_i32().unwrap();
+        let mat = j
+            .attr(AttrDomain::Face, MATERIAL)
+            .unwrap()
+            .as_i32()
+            .unwrap();
         assert_eq!(&mat[..6], &[2; 6]);
         assert!(mat[6..].iter().all(|&m| m == -1));
         assert!(j.attr(AttrDomain::Corner, crate::attr::UV0).is_some());

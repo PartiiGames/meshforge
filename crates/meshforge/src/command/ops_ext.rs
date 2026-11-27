@@ -330,23 +330,24 @@ impl Session {
         }
         let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
         let mut res = self.run_edit(tx, op, idx, |m| {
-            let r = crate::ops::inset_faces(m, &fs, thickness, depth, individual).map_err(
-                |e| match e {
-                    crate::ops::InsetError::TooThick {
-                        face,
-                        max_thickness,
-                    } => CommandError::invalid_with(
-                        "thickness",
-                        format!(
-                            "{thickness} folds face {} over itself (degenerate faces)",
-                            face.raw()
+            let r =
+                crate::ops::inset_faces(m, &fs, thickness, depth, individual).map_err(
+                    |e| match e {
+                        crate::ops::InsetError::TooThick {
+                            face,
+                            max_thickness,
+                        } => CommandError::invalid_with(
+                            "thickness",
+                            format!(
+                                "{thickness} folds face {} over itself (degenerate faces)",
+                                face.raw()
+                            ),
+                            format!("< about {max_thickness:.4} for that face"),
+                            "lower thickness",
                         ),
-                        format!("< about {max_thickness:.4} for that face"),
-                        "lower thickness",
-                    ),
-                    e => failed("inset", e),
-                },
-            )?;
+                        e => failed("inset", e),
+                    },
+                )?;
             Ok(OpOutcome {
                 select_faces: Some(r.inner_faces),
                 ..Default::default()
@@ -484,7 +485,10 @@ impl Session {
                         "e.g. [0.2,0.55,0.2] for leaf green",
                     ));
                 }
-                if let Some(x) = c.iter().find(|x| !x.is_finite() || !(0.0..=1.0).contains(*x)) {
+                if let Some(x) = c
+                    .iter()
+                    .find(|x| !x.is_finite() || !(0.0..=1.0).contains(*x))
+                {
                     return Err(CommandError::invalid_with(
                         "color",
                         format!("components must be in 0..=1, got {x}"),
@@ -495,7 +499,9 @@ impl Session {
                 Some([c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)])
             }
         };
-        let metallic = metallic.map(|m| unit("metallic", Some(m), 0.0)).transpose()?;
+        let metallic = metallic
+            .map(|m| unit("metallic", Some(m), 0.0))
+            .transpose()?;
         let roughness = roughness
             .map(|r| unit("roughness", Some(r), 0.8))
             .transpose()?;
@@ -645,7 +651,10 @@ impl Session {
         {
             return Err(CommandError::invalid_with(
                 "objects",
-                format!("'{n}' is skinned to a different skeleton than '{}'", objects[0]),
+                format!(
+                    "'{n}' is skinned to a different skeleton than '{}'",
+                    objects[0]
+                ),
                 "objects that are all unskinned, or all skinned to one skeleton",
                 "join unskinned props, or parts of one rig",
             ));

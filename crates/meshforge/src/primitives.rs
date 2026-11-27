@@ -193,7 +193,11 @@ impl Mesh {
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         for s in 0..seg {
             faces.push(vec![b(s), b(s + 1), apex]);
-            uvs.extend([[u(s), 1.0], [u(s + 1), 1.0], [(s as f32 + 0.5) / seg as f32, 0.0]]);
+            uvs.extend([
+                [u(s), 1.0],
+                [u(s + 1), 1.0],
+                [(s as f32 + 0.5) / seg as f32, 0.0],
+            ]);
         }
         if capped {
             let cap_uv = |s: u32| {
@@ -274,11 +278,20 @@ impl Mesh {
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         for s in 0..seg {
             faces.push(vec![0, ring(0, s), ring(0, s + 1)]);
-            uvs.extend([[(s as f32 + 0.5) / seg as f32, 0.0], [u(s), v(1)], [u(s + 1), v(1)]]);
+            uvs.extend([
+                [(s as f32 + 0.5) / seg as f32, 0.0],
+                [u(s), v(1)],
+                [u(s + 1), v(1)],
+            ]);
         }
         for r in 0..nl - 1 {
             for s in 0..seg {
-                faces.push(vec![ring(r, s), ring(r + 1, s), ring(r + 1, s + 1), ring(r, s + 1)]);
+                faces.push(vec![
+                    ring(r, s),
+                    ring(r + 1, s),
+                    ring(r + 1, s + 1),
+                    ring(r, s + 1),
+                ]);
                 uvs.extend([
                     [u(s), v(r + 1)],
                     [u(s), v(r + 2)],
@@ -290,7 +303,11 @@ impl Mesh {
         let l = nl - 1;
         for s in 0..seg {
             faces.push(vec![ring(l, s), bottom, ring(l, s + 1)]);
-            uvs.extend([[u(s), v(nl)], [(s as f32 + 0.5) / seg as f32, 1.0], [u(s + 1), v(nl)]]);
+            uvs.extend([
+                [u(s), v(nl)],
+                [(s as f32 + 0.5) / seg as f32, 1.0],
+                [u(s + 1), v(nl)],
+            ]);
         }
         let mut m = Mesh::from_polygons(&p, &faces).expect("valid capsule");
         assign_uvs(&mut m, &uvs);

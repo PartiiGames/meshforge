@@ -128,7 +128,10 @@ pub(crate) fn primitive_faces(
         ),
         PrimitiveKind::Capsule => {
             let r = rings.unwrap_or(DEF_CAPSULE_RINGS) as u64;
-            m(seg(DEF_SEGMENTS), m(2, r).saturating_add(capsule_has_cylinder as u64))
+            m(
+                seg(DEF_SEGMENTS),
+                m(2, r).saturating_add(capsule_has_cylinder as u64),
+            )
         }
     }
 }
@@ -212,7 +215,10 @@ impl Session {
             }
             Command::Subdivide { object, levels } => {
                 let m = mesh(object)?;
-                let l = levels.unwrap_or(1).max(1);
+                let l = levels.unwrap_or(1);
+                if !(1..=4).contains(&l) {
+                    return None; // dispatch reports the valid range
+                }
                 let first = degree_sum(m, m.faces());
                 let f = 4u64
                     .checked_pow(l - 1)
@@ -227,7 +233,11 @@ impl Session {
                 let m = mesh(object)?;
                 let fs = self.predict_faces_arg(object, faces)?;
                 let f = (m.num_faces() as u64).saturating_add(region_border_edges(m, &fs));
-                Some(Prediction::grow(m, f).field("faces").hint("extrude fewer faces"))
+                Some(
+                    Prediction::grow(m, f)
+                        .field("faces")
+                        .hint("extrude fewer faces"),
+                )
             }
             Command::Inset {
                 object,

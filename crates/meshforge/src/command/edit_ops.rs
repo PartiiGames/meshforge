@@ -119,7 +119,11 @@ pub(crate) fn merge_by_distance(
     }
     let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
     let remap = Remap {
-        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
         halfedges: Vec::new(),
         faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
     };

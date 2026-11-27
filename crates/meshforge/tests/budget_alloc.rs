@@ -6,6 +6,8 @@
 //! (The `unsafe` here is the test harness's allocator wrapper; the library
 //! itself is `#![forbid(unsafe_code)]`.)
 
+#![cfg(feature = "command")]
+
 use meshforge::command::Session;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

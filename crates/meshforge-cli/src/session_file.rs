@@ -61,6 +61,10 @@ impl SessionFile {
             .hint("rebuild the session from its source commands with this meshforge version"));
         }
         sf.max_faces = v["max_faces"].as_u64();
+        // Replay under the limit the session was built with.
+        if let Some(m) = sf.max_faces {
+            crate::limits::apply(&mut session, m);
+        }
         sf.log = v["log"].as_array().cloned().unwrap_or_default();
         for (i, cmd) in sf.log.iter().enumerate() {
             let reply: Value =

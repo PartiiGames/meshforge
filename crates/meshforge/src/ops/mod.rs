@@ -38,8 +38,9 @@ pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
-pub use loop_cut::{loop_cut, LoopCutResult};
+#[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;
+pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};

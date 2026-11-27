@@ -97,11 +97,7 @@ pub fn noise3(seed: u32, p: [f64; 3]) -> f64 {
     let fy = p[1].floor();
     let fz = p[2].floor();
     // Wrap far-away coordinates instead of saturating, so huge inputs still vary.
-    let (ix, iy, iz) = (
-        (fx as i64) as i32,
-        (fy as i64) as i32,
-        (fz as i64) as i32,
-    );
+    let (ix, iy, iz) = ((fx as i64) as i32, (fy as i64) as i32, (fz as i64) as i32);
     let (x, y, z) = (p[0] - fx, p[1] - fy, p[2] - fz);
     let (u, v, w) = (fade(x), fade(y), fade(z));
     let g = |dx: i32, dy: i32, dz: i32| {
@@ -186,7 +182,11 @@ mod tests {
         let q = NoiseParams { seed: 7, ..p };
         let mut differ = false;
         for i in 0..2000 {
-            let x = [i as f64 * 0.137, i as f64 * 0.071 - 3.0, (i % 17) as f64 * 0.3];
+            let x = [
+                i as f64 * 0.137,
+                i as f64 * 0.071 - 3.0,
+                (i % 17) as f64 * 0.3,
+            ];
             let a = fbm3(&p, x);
             assert!(a.abs() <= 1.2, "{a}");
             differ |= (a - fbm3(&q, x)).abs() > 1e-6;
@@ -216,7 +216,11 @@ mod tests {
         GOLDEN.to_vec()
     }
 
-    const GOLDEN: [u64; 3] = [4593984091436589490, 4595651392020155981, 13806758856233257147];
+    const GOLDEN: [u64; 3] = [
+        4593984091436589490,
+        4595651392020155981,
+        13806758856233257147,
+    ];
 
     #[test]
     fn displace_moves_along_normals() {

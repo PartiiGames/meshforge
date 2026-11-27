@@ -179,7 +179,12 @@ pub fn inset_faces(
             if dot(outer, inner_e) <= 1e-9 * dot(outer, outer) {
                 let (face, max_thickness) = g
                     .iter()
-                    .map(|&f| (f, orig_normal.iter().find(|o| o.0 == f).map_or(0.0, |o| o.2)))
+                    .map(|&f| {
+                        (
+                            f,
+                            orig_normal.iter().find(|o| o.0 == f).map_or(0.0, |o| o.2),
+                        )
+                    })
                     .fold((g[0], f32::INFINITY), |a, b| if b.1 < a.1 { b } else { a });
                 return Err(InsetError::TooThick {
                     face,

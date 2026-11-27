@@ -969,7 +969,8 @@ impl Session {
                     return Ok(res);
                 }
                 let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-                let mut res = self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))?;
+                let mut res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))?;
                 if distance == 0.0 {
                     res.warnings.push(
                         "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
@@ -1328,7 +1329,8 @@ impl Session {
         let mut warnings = Vec::new();
         if t == [0.0; 3] && r == [0.0; 3] && s == [1.0; 3] {
             warnings.push(
-                "transform: identity (no translation, rotation or scale); nothing moved".to_string(),
+                "transform: identity (no translation, rotation or scale); nothing moved"
+                    .to_string(),
             );
         }
         if s.iter().filter(|&&x| x < 0.0).count() % 2 == 1 {
@@ -1546,7 +1548,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::Duplicate { object, .. } => Some(object),
-        Command::Join { name, objects, .. } => name.as_deref().or(objects.first().map(|s| s.as_str())),
+        Command::Join { name, objects, .. } => {
+            name.as_deref().or(objects.first().map(|s| s.as_str()))
+        }
         Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }

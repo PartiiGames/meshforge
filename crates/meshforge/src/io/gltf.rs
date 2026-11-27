@@ -790,7 +790,10 @@ pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
                     .map_or(d, |x| x as f32)
             };
             let mut base_color = [1.0f32; 4];
-            if let Some(c) = pbr.and_then(|p| p.get("baseColorFactor")).and_then(Value::as_array) {
+            if let Some(c) = pbr
+                .and_then(|p| p.get("baseColorFactor"))
+                .and_then(Value::as_array)
+            {
                 for (k, x) in c.iter().take(4).enumerate() {
                     base_color[k] = x.as_f64().unwrap_or(1.0) as f32;
                 }
@@ -1781,7 +1784,11 @@ mod tests {
         // Flat normals really are face normals.
         let back = import(&run(ExportNormals::Flat).0).unwrap();
         let m = &back.objects[0].mesh;
-        let n = m.attr(AttrDomain::Corner, attr::NORMAL).unwrap().as_vec3().unwrap();
+        let n = m
+            .attr(AttrDomain::Corner, attr::NORMAL)
+            .unwrap()
+            .as_vec3()
+            .unwrap();
         for f in m.faces() {
             for h in m.face_halfedges(f) {
                 let d = crate::math::dot(n[h.index()], m.face_normal(f));

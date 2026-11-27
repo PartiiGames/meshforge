@@ -217,13 +217,6 @@ fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))
 }
 
-/// Does the core's `export_glb` take a `path` field yet? (Asked from its
-/// deserializer.) If not, the CLI strips `path` before the call and still
-/// writes the file, so batches written for the agreed shape work today.
-fn core_export_takes_path() -> bool {
-    crate::apidoc::fields_of("export_glb").is_some_and(|f| f.iter().any(|x| x == "path"))
-}
-
 /// Gathers commands from the positional source and `-e` expressions.
 /// Returns the list and whether it was one lone command object.
 fn gather(a: &RunArgs) -> CliResult<(Vec<Value>, bool)> {
@@ -325,18 +318,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             inject_object(c, d);
         }
     }
-    // export_glb "path": pass through if the core takes it, else strip it here.
-    let takes_path = core_export_takes_path();
+    // export_glb "path": the core echoes it in the result; the CLI writes the file.
     let mut paths: Vec<Option<String>> = vec![None; cmds.len()];
-    for (i, c) in cmds.iter_mut().enumerate() {
+    for (i, c) in cmds.iter().enumerate() {
         if c.get("op").and_then(Value::as_str) == Some("export_glb") {
             if let Some(p) = c.get("path").and_then(Value::as_str) {
                 paths[i] = Some(p.to_string());
-                if !takes_path {
-                    if let Some(m) = c.as_object_mut() {
-                        m.remove("path");
-                    }
-                }
             }
         }
     }
