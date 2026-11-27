@@ -6,6 +6,7 @@
 //!
 //! | op | handles |
 //! |---|---|
+//! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
@@ -17,6 +18,7 @@
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
+mod bevel;
 mod extrude;
 mod loop_cut;
 mod merge;
@@ -25,6 +27,11 @@ mod normals;
 mod subdivide;
 pub(crate) mod util;
 
+pub use bevel::{
+    bevel_edges, bevel_vertices, edges_by_angle, predict_bevel_edge_faces,
+    predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
+    WidthMode, MAX_BEVEL_SEGMENTS,
+};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
