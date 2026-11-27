@@ -128,7 +128,7 @@ fn opposite(m: &Mesh, h: u32) -> u32 {
 
 /// The ring through half-edge `h`, as half-edges oriented so that ring[i] is
 /// in quad i and twin(ring[i+1]) is its opposite edge in that quad.
-fn edge_ring(m: &Mesh, h: u32) -> (Vec<u32>, bool) {
+pub(crate) fn edge_ring(m: &Mesh, h: u32) -> (Vec<u32>, bool) {
     let mut seen_face: Vec<u32> = Vec::new();
     let in_ring = |ring: &[u32], x: u32| ring.iter().any(|&r| r >> 1 == x >> 1);
     let mut ring: Vec<u32> = vec![h];
