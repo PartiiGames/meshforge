@@ -22,6 +22,7 @@ mod budget;
 mod edit_ops;
 mod ops_ext;
 mod preview;
+pub mod schema;
 mod select;
 #[cfg(test)]
 mod tests;
@@ -632,8 +633,10 @@ impl Session {
             self.redo.len()
         };
         if available == 0 {
-            return Err(CommandError::NothingTo {
-                action: action.into(),
+            return Err(if undo {
+                CommandError::NothingToUndo
+            } else {
+                CommandError::NothingToRedo
             });
         }
         let mut res = CommandResult {
@@ -676,7 +679,11 @@ impl Session {
             } else {
                 self.undo.push_back(entry);
             }
-            res.reverted.push(e.label);
+            if undo {
+                res.reverted.push(e.label);
+            } else {
+                res.reapplied.push(e.label);
+            }
         }
         if steps as usize > available {
             res.warnings
