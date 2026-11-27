@@ -757,55 +757,26 @@ impl NormalTopology {
         let [b0, b1, b2, n0, n1] = self.part[p].map(|x| x as usize);
         o.fill([0.0; 3]);
         let mut w = [0.0f32; 3 * SLOTS];
-        let mut q = [[[0.0f32; W]; 3]; 4];
+        // Corners outside the partition are skipped: their faces are also
+        // listed by the partitions that own them.
+        let mut d = Dest { lo, o: &mut *o, win: &mut [] };
         for b in b0..b2 {
             let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS].try_into().expect("block");
-            let k = if b < b1 { 3 } else { 4 };
-            gather(pos, c, k, &mut q);
-            if k == 3 {
-                tri_math(&q, &mut w);
+            if b < b1 {
+                tri_weights(pos, c, &mut w);
+                scatter_tris(&mut d, c, &w);
             } else {
-                quad_math(&q, &mut w);
-            }
-            for i in 0..k {
-                for j in 0..W {
-                    let v = (c[i * W + j] as usize).wrapping_sub(lo);
-                    if let Some(a) = o.get_mut(v) {
-                        let s = 3 * i * W + j;
-                        a[0] += w[s];
-                        a[1] += w[s + W];
-                        a[2] += w[s + 2 * W];
-                    }
-                }
+                quad_weights(pos, c, &mut w);
+                scatter_quads(&mut d, c, &w);
             }
         }
-        // N-gons (scalar): Newell normal (relative to the first corner, for
-        // precision on small faces) times corner angle.
         for k in n0..n1 {
             let c = &self.ngon_v[self.ngon_off[k] as usize..self.ngon_off[k + 1] as usize];
-            let q = c[0] as usize;
-            let mut n = [0.0f32; 3];
-            for (i, &v) in c.iter().enumerate() {
-                let a = sub(pos[v as usize], pos[q]);
-                let b = sub(pos[c[(i + 1) % c.len()] as usize], pos[q]);
-                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
-            }
-            let n = normalize(n);
-            for (i, &v) in c.iter().enumerate() {
-                let Some(acc) = o.get_mut((v as usize).wrapping_sub(lo)) else {
-                    continue;
-                };
-                let pv = pos[v as usize];
-                let a = sub(pos[c[(i + 1) % c.len()] as usize], pv);
-                let b = sub(pos[c[(i + c.len() - 1) % c.len()] as usize], pv);
-                let x = cross(a, b);
-                let ang = atan2_pos(dot(x, x).sqrt(), dot(a, b));
-                for d in 0..3 {
-                    acc[d] += n[d] * ang;
+            ngon_weights(pos, c, |v, x| {
+                if let Some(a) = o.get_mut((v as usize).wrapping_sub(lo)) {
+                    add(a, x);
                 }
-            }
+            });
         }
         // Branch-free normalisation (zero for zero sums, like `normalize`).
         for a in o.iter_mut() {
@@ -907,14 +878,9 @@ fn put(w: &mut [f32; 3 * SLOTS], n: &[L; 3], i: usize, ang: &L) {
 
 /// Weighted normals (unit face normal times corner angle) of a block of W
 /// triangles, per corner (layout: corner `i`, axis `k`, lane `j` at
-/// `(3 * i + k) * W + j`). Out of line for the reason given at `quad_math`.
-#[inline(never)]
-fn tri_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
-    tri_body(p, w);
-}
-
+/// `(3 * i + k) * W + j`).
 #[inline(always)]
-fn tri_body(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+fn tri_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let e = [lsub(&p[1], &p[0]), lsub(&p[2], &p[1]), lsub(&p[0], &p[2])];
     let m = lcross(&e[0], &lsub(&p[2], &p[0]));
     let n = lunit(&m);
@@ -928,16 +894,8 @@ fn tri_body(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
 }
 
 /// Weighted normals of a block of W quads, laid out as in `tri_math`.
-// Kept out of line: inlined into the gathers, the compiler subtracts the
-// gathered scalars before packing them into vectors, which costs more
-// than the call.
-#[inline(never)]
-fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
-    quad_body(p, w);
-}
-
 #[inline(always)]
-fn quad_body(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let n = lunit(&lcross(&lsub(&p[2], &p[0]), &lsub(&p[3], &p[1])));
     let e = [lsub(&p[1], &p[0]), lsub(&p[2], &p[1]), lsub(&p[3], &p[2]), lsub(&p[0], &p[3])];
     for i in 0..4 {
@@ -950,13 +908,15 @@ fn quad_body(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     }
 }
 
-/// Gathers a block of triangles and computes its weighted corner normals
-/// (for the uncached kernel; laid out as in `tri_math`).
+/// Gathers the corner positions of a block of triangles (vertex indices
+/// `c`) and computes its weighted corner normals (see `tri_math`). Gather
+/// and math in one out-of-line function: the positions go straight into
+/// vector registers instead of through a stack buffer.
 #[inline(never)]
 fn tri_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
     let mut p = [[[0.0f32; W]; 3]; 4];
     gather(pos, c, 3, &mut p);
-    tri_body(&p, w);
+    tri_math(&p, w);
 }
 
 /// [`tri_weights`] for quads.
@@ -964,7 +924,7 @@ fn tri_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
 fn quad_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
     let mut p = [[[0.0f32; W]; 3]; 4];
     gather(pos, c, 4, &mut p);
-    quad_body(&p, w);
+    quad_math(&p, w);
 }
 
 /// `a * b + c`, fused where the target has a fast FMA (aarch64, or x86 built
