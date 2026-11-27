@@ -18,6 +18,7 @@
 //! mesh that validates.
 
 mod extrude;
+mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
@@ -25,6 +26,7 @@ mod subdivide;
 pub(crate) mod util;
 
 pub use extrude::{extrude_faces, ExtrudeResult};
+pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{recompute_normals, vertex_normals};
