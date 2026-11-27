@@ -1281,7 +1281,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             let added = (g.tris.len() - before) / 3;
-            g.tri_material.extend(std::iter::repeat(mat).take(added));
+            g.tri_material.extend(std::iter::repeat_n(mat, added));
             g.prims += 1;
         }
 
@@ -1321,7 +1321,7 @@ impl<'a> Ctx<'a> {
                 let same_skin = g
                     .skin
                     .as_ref()
-                    .map_or(true, |s| s[uniq_src[u as usize] as usize] == s[i]);
+                    .is_none_or(|s| s[uniq_src[u as usize] as usize] == s[i]);
                 if same_skin {
                     uniq_of.push(u);
                 } else {
