@@ -1,0 +1,1550 @@
+//! `auto_weights`: bone heat diffusion with visibility, then the hlab passes
+//! (design §4, milestone W2).
+//!
+//! Method: I. Baran, J. Popović, *Automatic Rigging and Animation of 3D
+//! Characters*, SIGGRAPH 2007 [BP07], written from the paper (no code read).
+//! Each weight column `w_j` solves `(K + M·H) w_j = M·H·p_j`, where `K` and
+//! `M` are the robust Laplacian of Sharp & Crane 2020 (see [`super::laplacian`]),
+//! `H_vv = c / d_v²` with `d_v` the distance from vertex `v` to the nearest
+//! bone segment it can *see*, and `p_j(v) = 1` when that bone is `j`.
+//!
+//! Pipeline (`auto_weights_with`):
+//! 1. Validate, weld (split seam vertices get identical weights), find shells,
+//!    pick the body shells (design §3.1).
+//! 2. Robust Laplacian on the body shells.
+//! 3. Attachment: per vertex, the `visibility_candidates` nearest bone
+//!    segments are tried in order with a BVH segment test; the first visible
+//!    one (and any within 1% of its distance) is the vertex's bone. Vertices
+//!    that see none get `H = 0` and are filled by the diffusion itself: the
+//!    heat system is then a harmonic (Laplacian-energy) inpainting of them
+//!    from their attached neighbours. A body shell with no visible bone at
+//!    all is attached to its nearest bones without the visibility test, so
+//!    the system stays SPD.
+//! 4. Factor once, solve the bones in batches of [`RHS_BATCH`] right-hand
+//!    sides folded into a per-vertex top-8 (memory `O(n·16)`, never
+//!    `O(n·joints)`).
+//! 5. Passes: twist ramp (§4.3), finger chains (§4.2), then the non-body
+//!    shells: eyes rigid, teeth rigid to `Head`/`Jaw`, tongue and hair by
+//!    chain projection (§4.4), everything else (garments, lashes,
+//!    accessories) by `transfer_weights` from the weighted body, hair, eye
+//!    and tongue joints excluded (closest point if the transfer fails).
+//! 6. Optional smoothing, top-k, min-weight cut, normalisation, scatter to
+//!    the input vertices. Every row is non-empty.
+
+use super::api::{
+    AutoWeightsOptions, JointRole, Method, ShellMethod, ShellReport, ShellRole, ShellSelector,
+    WeightsOutput, WeightsReport,
+};
+use super::bvh::Bvh;
+use super::laplacian::{robust_laplacian, LaplacianOptions};
+use super::post::{finalize4, finalize8, smooth, FinalizeOptions, Influences4, TopK};
+use super::skeleton_roles::{default_roles, Chain, Rig};
+use super::solver::{Solver, SolverOptions, SpdSolver, RHS_BATCH};
+use super::weld::{extract, weld, Shells, SubMesh, Weld, UNMAPPED};
+use super::{TriMeshRef, WeightsError};
+use crate::math::{add, cross, dot, length, scale, sub, Aabb, Point3};
+use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
+
+/// Ray parameter below which a hit counts as the ray's own start vertex.
+const T_MIN: f32 = 1e-4;
+
+/// Locality cut (a modelii addition to [BP07]): heat decays only
+/// exponentially, so a bone that owns a large region leaves ~1% weight far
+/// away (an arm on the hip; see the T-shape test). Influences below [`LOCAL_SMALL`] whose bone is
+/// more than [`LOCAL_FAR`] times farther than the vertex's nearest bone are
+/// dropped before the passes.
+const LOCAL_SMALL: f32 = 0.10;
+const LOCAL_FAR: f32 = 2.0;
+
+/// Automatic skin weights for `mesh` bound to `skel`, with default options.
+///
+/// Never panics and always returns one row per input vertex (4 influences,
+/// descending, summing to 1). On invalid input it falls back to the nearest
+/// deforming bone per vertex (or joint 0). Use [`auto_weights_with`] for the
+/// report and errors.
+pub fn auto_weights(mesh: &TriMeshRef, skel: &Skeleton) -> Vec<Influences4> {
+    match auto_weights_with(mesh, skel, &AutoWeightsOptions::default()) {
+        Ok(o) => o.weights,
+        Err(_) => nearest_bone_fallback(mesh.positions, skel),
+    }
+}
+
+/// Automatic skin weights with options, a [`WeightsReport`] and errors for
+/// invalid input (bad indices, non-finite positions, bad skeleton, wrong
+/// `joint_roles` length, no deforming joint).
+pub fn auto_weights_with(
+    mesh: &TriMeshRef,
+    skel: &Skeleton,
+    opts: &AutoWeightsOptions,
+) -> Result<WeightsOutput, WeightsError> {
+    let mut clock = Clock::start();
+    let mut report = WeightsReport::default();
+    mesh.validate()?;
+    skel.validate()?;
+    let roles = match &opts.joint_roles {
+        Some(r) if r.len() != skel.len() => {
+            return Err(WeightsError::JointRoleCount {
+                roles: r.len(),
+                joints: skel.len(),
+            })
+        }
+        Some(r) => r.clone(),
+        None => default_roles(skel),
+    };
+    let rig = Rig::new(skel, &roles);
+    if rig.bones.is_empty() {
+        return Err(WeightsError::NoDeformingJoints);
+    }
+    let k_out = if opts.max_influences > 4 { 8 } else { 4 };
+    let n_in = mesh.positions.len();
+    if mesh.indices.is_empty() || n_in == 0 {
+        let w = nearest_bone_rows(mesh.positions, &rig);
+        report.warnings.push("no triangles: nearest bone per vertex".into());
+        report.fallback_used = true;
+        return Ok(WeightsOutput {
+            weights8: (k_out == 8).then(|| w.iter().map(widen).collect()),
+            weights: w,
+            report,
+        });
+    }
+
+    // 1. Weld, shells, roles.
+    let wd = weld(mesh, opts.weld_epsilon_rel);
+    let shells = Shells::new(&wd.positions, &wd.tris);
+    clock.lap(&mut report, "weld");
+    let shell_roles = classify_shells(&wd, &shells, &rig, opts);
+    let body_tris: Vec<u32> = (0..shells.count())
+        .filter(|&s| shell_roles[s] == ShellRole::Body)
+        .flat_map(|s| shells.shell_tris(s).iter().copied())
+        .collect();
+    let body = extract(&wd.positions, &wd.tris, &body_tris);
+    drop(body_tris);
+    clock.lap(&mut report, "shells");
+
+    // 2-4. Heat on the body.
+    let heat = heat_solve(&body, &rig, opts, &mut report, &mut clock)?;
+    let mut body_w = heat.weights;
+
+    // 5. Passes on the body.
+    twist_pass(&mut body_w, &body.positions, &rig, opts.twist_ramp);
+    if opts.finger_blend > 0.0 {
+        finger_pass(&mut body_w, &body, &rig, opts.finger_blend);
+    }
+    if opts.smoothing.iterations > 0 {
+        smooth(
+            &mut body_w,
+            &heat.stiffness,
+            opts.smoothing.iterations as usize,
+            opts.smoothing.lambda,
+            None,
+        );
+    }
+    drop(heat.stiffness);
+    clock.lap(&mut report, "passes");
+
+    // Welded weights: body rows, then the other shells.
+    let nw = wd.num_vertices();
+    let mut welded = SkinWeights::new(nw);
+    for (lv, &wv) in body.vert_of.iter().enumerate() {
+        set_row(&mut welded, wv as usize, body_w.get(lv));
+    }
+    let others: Vec<usize> = (0..shells.count())
+        .filter(|&s| shell_roles[s] != ShellRole::Body)
+        .collect();
+    let mut methods = vec![ShellMethod::Heat; shells.count()];
+    if !others.is_empty() {
+        let bvh = Bvh::new(&body.positions, &body.tris);
+        let teeth_shells: Vec<usize> = others
+            .iter()
+            .copied()
+            .filter(|&s| shell_roles[s] == ShellRole::Teeth)
+            .collect();
+        let mut tc = [0f32; 3];
+        for &s in &teeth_shells {
+            tc = add(tc, shell_centroid(s, &wd, &shells));
+        }
+        let teeth = (
+            scale(tc, 1.0 / teeth_shells.len().max(1) as f32),
+            teeth_shells.len(),
+        );
+        let transfer_shells: Vec<usize> = others
+            .iter()
+            .copied()
+            .filter(|&s| shell_roles[s] == ShellRole::Other)
+            .collect();
+        if !transfer_shells.is_empty() {
+            match transfer_from_body(&transfer_shells, &wd, &shells, &rig, opts, &body, &body_w) {
+                Ok(rows) => {
+                    for (wv, row) in rows {
+                        set_row(&mut welded, wv as usize, &row);
+                    }
+                    for &s in &transfer_shells {
+                        methods[s] = ShellMethod::Transfer;
+                    }
+                }
+                Err(e) => report
+                    .warnings
+                    .push(format!("transfer to non-body shells failed ({e}); closest point used")),
+            }
+        }
+        for &s in &others {
+            if methods[s] == ShellMethod::Transfer {
+                continue;
+            }
+            methods[s] = weight_other_shell(
+                s,
+                shell_roles[s],
+                &wd,
+                &shells,
+                &rig,
+                opts,
+                &body,
+                &body_w,
+                &bvh,
+                teeth,
+                &mut welded,
+            );
+        }
+    }
+    drop(body_w);
+    // Rigid shells on request.
+    for s in resolve_selectors(&opts.rigid_shells, &wd, &shells) {
+        make_rigid(s, &wd, &shells, &mut welded);
+        methods[s] = ShellMethod::Rigid;
+    }
+    for s in 0..shells.count() {
+        report.shells.push(ShellReport {
+            role: shell_roles[s],
+            method: methods[s],
+            vertices: shells.vertex_count[s] as usize,
+            triangles: shells.shell_tris(s).len(),
+        });
+    }
+    clock.lap(&mut report, "shell passes");
+
+    // 6. Finalise and scatter.
+    let fopts = FinalizeOptions {
+        max_influences: k_out,
+        min_weight: opts.min_weight,
+    };
+    let (mut rows4, _) = finalize4(&welded, &fopts);
+    fill_empty(&mut rows4, &wd.positions, &rig);
+    let rows8 = (k_out == 8).then(|| {
+        let (mut r8, _) = finalize8(&welded, &fopts);
+        for (r, r4) in r8.iter_mut().zip(&rows4) {
+            if r.1[0] == 0.0 {
+                *r = widen(r4);
+            }
+        }
+        r8
+    });
+    drop(welded);
+    let unmapped_fill = |rows: &[Influences4]| -> Vec<Influences4> {
+        let mut out = wd.scatter(rows, ([0; 4], [0.0; 4]));
+        let any = wd.vert_map.contains(&UNMAPPED);
+        let all_bvh = any.then(|| Bvh::new(&wd.positions, &wd.tris));
+        for (i, r) in out.iter_mut().enumerate() {
+            if wd.vert_map[i] == UNMAPPED {
+                *r = nearest_welded_row(mesh.positions[i], &wd, all_bvh.as_ref(), rows, &rig);
+            }
+        }
+        out
+    };
+    let weights = unmapped_fill(&rows4);
+    let weights8 = rows8.map(|r8| {
+        let mut out = wd.scatter(&r8, ([0; 8], [0.0; 8]));
+        for (i, r) in out.iter_mut().enumerate() {
+            if wd.vert_map[i] == UNMAPPED {
+                *r = widen(&weights[i]);
+            }
+        }
+        out
+    });
+    clock.lap(&mut report, "finalize");
+    Ok(WeightsOutput {
+        weights,
+        weights8,
+        report,
+    })
+}
+
+fn widen(r: &Influences4) -> ([u16; 8], [f32; 8]) {
+    let mut j = [0u16; 8];
+    let mut w = [0f32; 8];
+    j[..4].copy_from_slice(&r.0);
+    w[..4].copy_from_slice(&r.1);
+    (j, w)
+}
+
+// ---------------------------------------------------------------- clock
+
+/// Stage timer. `std::time::Instant` panics on `wasm32-unknown-unknown`, so
+/// there the report simply has no timings.
+struct Clock {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    t: std::time::Instant,
+}
+
+impl Clock {
+    fn start() -> Clock {
+        Clock {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            t: std::time::Instant::now(),
+        }
+    }
+
+    #[allow(unused_variables)]
+    fn lap(&mut self, report: &mut WeightsReport, name: &'static str) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            let now = std::time::Instant::now();
+            report
+                .timings_ms
+                .push((name, (now - self.t).as_secs_f64() as f32 * 1e3));
+            self.t = now;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- parallel helpers
+
+/// `(0..n).map(f).collect()`, in parallel with `rayon` (same result).
+fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(f).collect()
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        (0..n).map(f).collect()
+    }
+}
+
+// ---------------------------------------------------------------- shells
+
+/// Generalised winding number of `p` with respect to the triangles `tri_ids`
+/// (A. Jacobson, L. Kavan, O. Sorkine-Hornung, *Robust Inside-Outside
+/// Segmentation using Generalized Winding Numbers*, SIGGRAPH 2013): the sum
+/// of signed solid angles over 4π, using the formula of Van Oosterom and
+/// Strackee (1983). About 1 inside a closed shell, 0 outside, in between
+/// for open shells. Orientation-dependent, so the caller takes `|w|`.
+fn winding_number(p: Point3, pos: &[Point3], tris: &[[u32; 3]], tri_ids: &[u32]) -> f64 {
+    let mut sum = 0f64;
+    for &t in tri_ids {
+        let [a, b, c] = tris[t as usize].map(|v| {
+            let q = sub(pos[v as usize], p);
+            [q[0] as f64, q[1] as f64, q[2] as f64]
+        });
+        let la = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let lb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+        let lc = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        let d3 = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+        let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        let den = la * lb * lc + d3(a, b) * lc + d3(b, c) * la + d3(c, a) * lb;
+        sum += 2.0 * det.atan2(den);
+    }
+    sum / (4.0 * std::f64::consts::PI)
+}
+
+fn shell_aabb(s: usize, wd: &Weld, shells: &Shells) -> Aabb {
+    Aabb::from_points(
+        shells
+            .shell_tris(s)
+            .iter()
+            .flat_map(|&t| wd.tris[t as usize].map(|v| wd.positions[v as usize])),
+    )
+    .unwrap_or(Aabb {
+        min: [0.0; 3],
+        max: [0.0; 3],
+    })
+}
+
+fn in_box(b: &Aabb, p: Point3, pad: f32) -> bool {
+    (0..3).all(|k| p[k] >= b.min[k] - pad && p[k] <= b.max[k] + pad)
+}
+
+fn shell_centroid(s: usize, wd: &Weld, shells: &Shells) -> Point3 {
+    let mut c = [0f64; 3];
+    let mut a = 0f64;
+    for &t in shells.shell_tris(s) {
+        let p = wd.tris[t as usize].map(|v| wd.positions[v as usize]);
+        let ar = 0.5 * length(cross(sub(p[1], p[0]), sub(p[2], p[0]))) as f64 + 1e-30;
+        for k in 0..3 {
+            c[k] += ar * (p[0][k] + p[1][k] + p[2][k]) as f64 / 3.0;
+        }
+        a += ar;
+    }
+    c.map(|x| (x / a.max(1e-30)) as f32)
+}
+
+/// Shells picked by `sel` (sorted, unique).
+fn resolve_selectors(sel: &[ShellSelector], wd: &Weld, shells: &Shells) -> Vec<usize> {
+    let mut out = Vec::new();
+    for s in sel {
+        match s {
+            ShellSelector::Index(i) => {
+                if (*i as usize) < shells.count() {
+                    out.push(*i as usize);
+                }
+            }
+            ShellSelector::TriangleRange(r) => {
+                for (t, &src) in wd.tri_src.iter().enumerate() {
+                    if r.contains(&src) {
+                        out.push(shells.tri_shell[t] as usize);
+                    }
+                }
+            }
+            ShellSelector::ContainsVertex(v) => {
+                if let Some(&w) = wd.vert_map.get(*v as usize) {
+                    if w != UNMAPPED {
+                        let s = shells.vert_shell[w as usize];
+                        if s != u32::MAX {
+                            out.push(s as usize);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// True if `p` is enclosed by the body: at least 12 of 14 rays (axes and
+/// diagonals) hit a body triangle within `reach`. Teeth sit in the mouth (only the lips
+/// opening lets a ray out); a beard or brows next to the mouth are outside.
+/// (Parity does not work: the mouth cavity is topologically outside.)
+fn inside_body(
+    p: Point3,
+    reach: f32,
+    bvh: &mut Option<Bvh>,
+    wd: &Weld,
+    shells: &Shells,
+    roles: &[ShellRole],
+) -> bool {
+    let bvh = bvh.get_or_insert_with(|| {
+        let tris: Vec<[u32; 3]> = (0..shells.count())
+            .filter(|&s| roles[s] == ShellRole::Body)
+            .flat_map(|s| shells.shell_tris(s).iter().map(|&t| wd.tris[t as usize]))
+            .collect();
+        Bvh::new(&wd.positions, &tris)
+    });
+    let mut dirs: Vec<[f32; 3]> = vec![
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let k = 1.0 / 3f32.sqrt();
+    for sx in [-k, k] {
+        for sy in [-k, k] {
+            for sz in [-k, k] {
+                dirs.push([sx, sy, sz]);
+            }
+        }
+    }
+    dirs.iter()
+        .filter(|&&d| bvh.intersect_any(p, scale(d, reach), 0.0, 1.0))
+        .count()
+        >= 12
+}
+
+/// Start of the bone that ends at `Head` (the neck), if any.
+fn neck_of_head(rig: &Rig) -> Option<Point3> {
+    let hp = rig.pos[rig.head? as usize];
+    rig.bones.iter().find(|b| b.b == hp && b.a != hp).map(|b| b.a)
+}
+
+/// Role of every shell (design §3.1, §4.4).
+fn classify_shells(
+    wd: &Weld,
+    shells: &Shells,
+    rig: &Rig,
+    opts: &AutoWeightsOptions,
+) -> Vec<ShellRole> {
+    let ns = shells.count();
+    let mut roles = vec![ShellRole::Other; ns];
+    if ns == 0 {
+        return roles;
+    }
+    let boxes: Vec<Aabb> = (0..ns).map(|s| shell_aabb(s, wd, shells)).collect();
+    if let Some(sel) = &opts.body_shells {
+        for s in resolve_selectors(sel, wd, shells) {
+            roles[s] = ShellRole::Body;
+        }
+    } else {
+        let total: f64 = shells.area.iter().sum();
+        let body_joints: Vec<Point3> = rig.bones.iter().map(|b| b.a).collect();
+        let big: Vec<usize> = (0..ns).filter(|&s| shells.area[s] >= 0.2 * total).collect();
+        if big.len() > 1 {
+            // Body and garments merged (hlab fuses the base layer into the
+            // skin): several large shells. The body encloses the most
+            // deforming joints; keep shells enclosing at least half as many.
+            let inside: Vec<usize> = big
+                .iter()
+                .map(|&s| {
+                    let tri_ids = shells.shell_tris(s);
+                    body_joints
+                        .iter()
+                        .filter(|&&p| {
+                            in_box(&boxes[s], p, 0.0)
+                                && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                        })
+                        .count()
+                })
+                .collect();
+            let best = inside.iter().copied().max().unwrap_or(0);
+            for (k, &s) in big.iter().enumerate() {
+                if 2 * inside[k] >= best {
+                    roles[s] = ShellRole::Body;
+                }
+            }
+        } else {
+            for &s in &big {
+                roles[s] = ShellRole::Body;
+            }
+        }
+        for s in 0..ns {
+            if big.contains(&s) {
+                continue;
+            }
+            // A small shell is body if it encloses a deforming joint that no
+            // large body shell encloses: the hands and head of a body cut
+            // under its clothes, but not jeans fused over an uncut leg.
+            // Eyes, teeth and tongue enclose no deforming joint.
+            let tri_ids = shells.shell_tris(s);
+            let diag = length(boxes[s].size());
+            if tri_ids.len() < 8 || diag <= 0.0 {
+                continue;
+            }
+            let inside = body_joints.iter().any(|&p| {
+                in_box(&boxes[s], p, 0.0)
+                    && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                    && !big.iter().any(|&b| {
+                        roles[b] == ShellRole::Body
+                            && in_box(&boxes[b], p, 0.0)
+                            && winding_number(p, &wd.positions, &wd.tris, shells.shell_tris(b))
+                                .abs()
+                                > 0.5
+                    })
+            });
+            if inside {
+                roles[s] = ShellRole::Body;
+            }
+        }
+    }
+    if !roles.contains(&ShellRole::Body) {
+        if let Some(s) = shells.largest() {
+            roles[s] = ShellRole::Body;
+        }
+    }
+    // Non-body shells: eyes, tongue, teeth, hair, other. The body BVH for
+    // the teeth inside test is built on first use.
+    let mut body_bvh: Option<Bvh> = None;
+    // Head region radius: 1.5 × the neck–head distance (or 2 × head–jaw).
+    let head_size = rig.head.map(|h| {
+        let hp = rig.pos[h as usize];
+        let d = neck_of_head(rig)
+            .map(|n| length(sub(hp, n)))
+            .or(rig.jaw.map(|j| 2.0 * length(sub(hp, rig.pos[j as usize]))))
+            .unwrap_or(0.0);
+        1.5 * d
+    });
+    for s in 0..ns {
+        if roles[s] == ShellRole::Body {
+            continue;
+        }
+        let b = &boxes[s];
+        let pad = 0.05 * length(b.size());
+        // An eyeball encloses its joint (a hemisphere still gives ~0.5);
+        // lashes and lids around it do not.
+        let tri_ids = shells.shell_tris(s);
+        if rig.eyes.iter().any(|&e| {
+            let p = rig.pos[e as usize];
+            in_box(b, p, 0.0) && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.3
+        }) {
+            roles[s] = ShellRole::Eye;
+            continue;
+        }
+        // The tongue encloses its chain; teeth arcs next to it do not.
+        let is_tongue = rig.tongues.iter().any(|t| {
+            let inside = t
+                .joints
+                .iter()
+                .filter(|&&j| {
+                    let p = rig.pos[j as usize];
+                    in_box(b, p, pad)
+                        && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                })
+                .count();
+            2 * inside >= t.joints.len()
+        });
+        if is_tongue {
+            roles[s] = ShellRole::Tongue;
+            continue;
+        }
+        let c = shell_centroid(s, wd, shells);
+        if let (Some(head), Some(jaw), Some(size)) = (rig.head, rig.jaw, head_size) {
+            let (hp, jp) = (rig.pos[head as usize], rig.pos[jaw as usize]);
+            let in_head = length(sub(c, hp)) < size;
+            let nearest = (0..rig.pos.len())
+                .filter(|&j| rig.roles[j] != JointRole::NonDeform)
+                .min_by(|&a, &b| {
+                    length(sub(c, rig.pos[a]))
+                        .total_cmp(&length(sub(c, rig.pos[b])))
+                        .then(a.cmp(&b))
+                });
+            let mouthy = nearest.is_some_and(|j| {
+                j as u16 == jaw
+                    || rig.roles[j] == JointRole::Tongue
+                    || (j as u16 == head && length(sub(c, jp)) < length(sub(c, hp)))
+            });
+            if in_head && mouthy && inside_body(c, 0.5 * size, &mut body_bvh, wd, shells, &roles) {
+                roles[s] = ShellRole::Teeth;
+                continue;
+            }
+        }
+        if !rig.hair.is_empty() {
+            // Hair if most sampled vertices are nearer a hair segment than any
+            // body bone.
+            let tri_ids = shells.shell_tris(s);
+            let step = (tri_ids.len() / 64).max(1);
+            let (mut hair, mut total) = (0usize, 0usize);
+            for &t in tri_ids.iter().step_by(step) {
+                let p = wd.positions[wd.tris[t as usize][0] as usize];
+                let db = rig
+                    .bones
+                    .iter()
+                    .map(|b| b.closest(p).1)
+                    .fold(f32::INFINITY, f32::min);
+                let dh = rig
+                    .hair
+                    .iter()
+                    .map(|h| h.project(p).2)
+                    .fold(f32::INFINITY, f32::min);
+                total += 1;
+                if dh < db {
+                    hair += 1;
+                }
+            }
+            if 2 * hair > total {
+                roles[s] = ShellRole::Hair;
+                continue;
+            }
+        }
+    }
+    roles
+}
+
+// ---------------------------------------------------------------- heat solve
+
+struct HeatResult {
+    /// Per body vertex, up to 8 influences (not normalised).
+    weights: SkinWeights,
+    /// The heat system matrix `K + M·H`. Its off-diagonal is `K`'s, which is
+    /// all that smoothing reads.
+    stiffness: super::sparse::SymCsc,
+}
+
+/// Attachment of one vertex: its heat and the bones that share it.
+#[derive(Clone, Default)]
+struct Attach {
+    /// `c / d²`, or 0 if unattached.
+    h: f64,
+    /// Bone indices (into `rig.bones`), up to 4, equal shares.
+    bones: [u16; 4],
+    count: u8,
+}
+
+/// The `c` nearest bones of `p`: `(squared distance, bone index)` ascending.
+fn nearest_bones(p: Point3, rig: &Rig, c: usize, out: &mut Vec<(f32, u16)>) {
+    out.clear();
+    for (i, b) in rig.bones.iter().enumerate() {
+        let d2 = b.closest(p).1;
+        if out.len() < c {
+            out.push((d2, i as u16));
+            out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        } else if d2 < out[c - 1].0 {
+            out[c - 1] = (d2, i as u16);
+            out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+    }
+}
+
+fn attach_vertex(
+    p: Point3,
+    rig: &Rig,
+    bvh: Option<&Bvh>,
+    cands: usize,
+    heat_c: f64,
+    d_floor: f32,
+) -> Attach {
+    let mut near = Vec::with_capacity(cands);
+    nearest_bones(p, rig, cands.max(1), &mut near);
+    let visible = |bi: u16| -> bool {
+        let Some(bvh) = bvh else { return true };
+        let b = &rig.bones[bi as usize];
+        let (t, _) = b.closest(p);
+        let c = add(b.a, scale(sub(b.b, b.a), t));
+        !bvh.intersect_any(p, sub(c, p), T_MIN, 1.0)
+    };
+    let mut a = Attach::default();
+    let mut best: Option<f32> = None;
+    for &(d2, bi) in &near {
+        if let Some(bd) = best {
+            // Within 1% of the nearest visible distance: share (as [BP07]).
+            if d2.sqrt() > 1.01 * bd {
+                break;
+            }
+        }
+        if !visible(bi) {
+            continue;
+        }
+        let d = d2.sqrt();
+        if best.is_none() {
+            best = Some(d);
+            let d = d.max(d_floor) as f64;
+            a.h = heat_c / (d * d);
+        }
+        if (a.count as usize) < a.bones.len() {
+            a.bones[a.count as usize] = bi;
+            a.count += 1;
+        }
+    }
+    a
+}
+
+fn heat_solve(
+    body: &SubMesh,
+    rig: &Rig,
+    opts: &AutoWeightsOptions,
+    report: &mut WeightsReport,
+    clock: &mut Clock,
+) -> Result<HeatResult, WeightsError> {
+    let n = body.positions.len();
+    let lap = robust_laplacian(&body.positions, &body.tris, &LaplacianOptions::default());
+    clock.lap(report, "laplacian");
+
+    // Attachment with visibility.
+    let diag = Aabb::from_points(body.positions.iter().copied())
+        .map(|b| length(b.size()))
+        .unwrap_or(1.0);
+    let d_floor = 1e-4 * diag.max(1e-12);
+    let cands = (opts.visibility_candidates as usize).clamp(1, 32);
+    let heat_c = if opts.heat_c > 0.0 && opts.heat_c.is_finite() {
+        opts.heat_c as f64
+    } else {
+        1.0
+    };
+    let bvh = Bvh::new(&body.positions, &body.tris);
+    clock.lap(report, "bvh");
+    let mut att: Vec<Attach> = par_map(n, |v| {
+        attach_vertex(body.positions[v], rig, Some(&bvh), cands, heat_c, d_floor)
+    });
+    drop(bvh);
+    // Shells with no attached vertex, and (Method::Heat) unattached vertices,
+    // attach to their nearest bone without the visibility test.
+    let sub_shells = Shells::new(&body.positions, &body.tris);
+    let mut shell_attached = vec![false; sub_shells.count()];
+    for v in 0..n {
+        let s = sub_shells.vert_shell[v];
+        if s != u32::MAX && att[v].h > 0.0 {
+            shell_attached[s as usize] = true;
+        }
+    }
+    let mut unattached = 0usize;
+    let mut forced_shells = 0usize;
+    for v in 0..n {
+        if att[v].h > 0.0 {
+            continue;
+        }
+        let s = sub_shells.vert_shell[v];
+        let shell_ok = s != u32::MAX && shell_attached[s as usize];
+        if shell_ok {
+            unattached += 1;
+        }
+        if !shell_ok || opts.method == Method::Heat {
+            att[v] = attach_vertex(body.positions[v], rig, None, 1, heat_c, d_floor);
+        }
+    }
+    for (s, &a) in shell_attached.iter().enumerate() {
+        if !a && sub_shells.vertex_count[s] > 0 {
+            forced_shells += 1;
+        }
+    }
+    drop(sub_shells);
+    report.unattached_vertices = unattached;
+    if forced_shells > 0 {
+        report.warnings.push(format!(
+            "{forced_shells} body shell(s) see no bone; attached to the nearest bone without visibility"
+        ));
+    }
+    let ratio = unattached as f32 / n.max(1) as f32;
+    if ratio > opts.unattached_fallback_ratio {
+        report.fallback_used = true;
+        report.warnings.push(format!(
+            "{:.1}% of body vertices see no bone; they were inpainted by the diffusion",
+            100.0 * ratio
+        ));
+    }
+    clock.lap(report, "attach");
+
+    // System matrix K + M·H, in place.
+    let mut a = lap.stiffness;
+    let mh: Vec<f64> = (0..n).map(|v| lap.mass[v] * att[v].h).collect();
+    a.add_diag(&mh);
+    drop(lap.mass);
+    // Right-hand sides per bone: (vertex, value) lists.
+    let nb = rig.bones.len();
+    let mut start = vec![0u32; nb + 1];
+    for at in &att {
+        for &b in &at.bones[..at.count as usize] {
+            start[b as usize + 1] += 1;
+        }
+    }
+    for b in 0..nb {
+        start[b + 1] += start[b];
+    }
+    let mut fill = start.clone();
+    let mut entries = vec![(0u32, 0f64); start[nb] as usize];
+    for (v, at) in att.iter().enumerate() {
+        let share = 1.0 / at.count.max(1) as f64;
+        for &b in &at.bones[..at.count as usize] {
+            entries[fill[b as usize] as usize] = (v as u32, mh[v] * share);
+            fill[b as usize] += 1;
+        }
+    }
+    drop(att);
+    drop(mh);
+    drop(fill);
+    let solver = Solver::new(
+        &a,
+        &SolverOptions {
+            max_factor_bytes: opts.max_factor_bytes,
+            ..Default::default()
+        },
+    )?;
+    clock.lap(report, "factor");
+
+    // Bones that attach to at least one vertex; the rest have zero columns.
+    let active: Vec<u16> = (0..nb)
+        .filter(|&b| start[b + 1] > start[b])
+        .map(|b| b as u16)
+        .collect();
+    #[cfg(feature = "rayon")]
+    let group = rayon::current_num_threads().clamp(1, 4);
+    #[cfg(not(feature = "rayon"))]
+    let group = 1usize;
+    let per = RHS_BATCH * group;
+    let mut topk = TopK::new(n, MAX_INFLUENCES);
+    let mut buf = vec![0f64; n * per.min(active.len().max(1))];
+    for chunk in active.chunks(per) {
+        let cols = &mut buf[..n * chunk.len()];
+        cols.fill(0.0);
+        for (c, &b) in chunk.iter().enumerate() {
+            let col = &mut cols[c * n..(c + 1) * n];
+            for &(v, x) in &entries[start[b as usize] as usize..start[b as usize + 1] as usize] {
+                col[v as usize] = x;
+            }
+        }
+        solver.solve_in_place(cols, chunk.len());
+        let joints: Vec<u16> = chunk.iter().map(|&b| rig.bones[b as usize].joint).collect();
+        topk.fold_batch(&joints, cols, None);
+    }
+    drop(buf);
+    drop(solver);
+    report.negative_clamped += topk.negative_clamped;
+    let mut weights = topk.into_skin_weights();
+    locality_cut(&mut weights, &body.positions, rig);
+    clock.lap(report, "solve");
+    Ok(HeatResult {
+        weights,
+        stiffness: a,
+    })
+}
+
+/// See [`LOCAL_SMALL`].
+fn locality_cut(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) {
+    let mut seg_of = vec![u32::MAX; rig.pos.len()];
+    for (i, b) in rig.bones.iter().enumerate() {
+        seg_of[b.joint as usize] = i as u32;
+    }
+    let rows: Vec<Option<Vec<Influence>>> = par_map(w.len(), |v| {
+        let row = w.get(v);
+        if !row.iter().any(|i| i.weight < LOCAL_SMALL) {
+            return None;
+        }
+        let p = pos[v];
+        let dmin = rig
+            .bones
+            .iter()
+            .map(|b| b.closest(p).1)
+            .fold(f32::INFINITY, f32::min)
+            .sqrt();
+        let far2 = (LOCAL_FAR * dmin) * (LOCAL_FAR * dmin);
+        let keep: Vec<Influence> = row
+            .iter()
+            .filter(|i| {
+                i.weight >= LOCAL_SMALL
+                    || seg_of[i.bone as usize] == u32::MAX
+                    || rig.bones[seg_of[i.bone as usize] as usize].closest(p).1 <= far2
+            })
+            .copied()
+            .collect();
+        (keep.len() < row.len() && !keep.is_empty()).then_some(keep)
+    });
+    for (v, r) in rows.into_iter().enumerate() {
+        if let Some(r) = r {
+            set_row(w, v, &r);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- row helpers
+
+/// Writes up to 8 influences (largest kept), merging duplicate joints.
+fn set_row(w: &mut SkinWeights, v: usize, infl: &[Influence]) {
+    let mut buf: Vec<Influence> = Vec::with_capacity(infl.len());
+    for i in infl {
+        if !(i.weight > 0.0) || !i.weight.is_finite() {
+            continue;
+        }
+        if let Some(e) = buf.iter_mut().find(|e| e.bone == i.bone) {
+            e.weight += i.weight;
+        } else {
+            buf.push(*i);
+        }
+    }
+    buf.sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+    buf.truncate(MAX_INFLUENCES);
+    let _ = w.set(v, &buf);
+}
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+// ---------------------------------------------------------------- twist pass
+
+/// Splits each twist group owner's weight along the limb (design §4.3):
+/// with ramp `r(t)` from 0 at `t0` to 1 at `t1`, and `m` twist joints in
+/// series, the owner's weight goes to the chain `owner, T1, …, Tm` by linear
+/// interpolation at position `r(t)·m`. For one twist joint that is exactly
+/// `w_T = w·r(t)`, `w_owner = w·(1 − r(t))`.
+fn twist_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig, ramp: (f32, f32)) {
+    if rig.twists.is_empty() {
+        return;
+    }
+    let (t0, t1) = if ramp.1 > ramp.0 && ramp.0.is_finite() && ramp.1.is_finite() {
+        ramp
+    } else {
+        (0.15, 0.85)
+    };
+    let mut buf: Vec<Influence> = Vec::with_capacity(16);
+    for v in 0..w.len() {
+        let row = w.get(v);
+        if !rig
+            .twists
+            .iter()
+            .any(|g| row.iter().any(|i| i.bone == g.owner))
+        {
+            continue;
+        }
+        buf.clear();
+        for i in row {
+            let Some(g) = rig.twists.iter().find(|g| g.owner == i.bone) else {
+                buf.push(*i);
+                continue;
+            };
+            let (t, _) = super::skeleton_roles::seg_closest(g.a, g.b, pos[v]);
+            let r = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            let m = g.twists.len();
+            let s = r * m as f32;
+            let k = (s.floor() as usize).min(m);
+            let f = s - k as f32;
+            let chain = |idx: usize| if idx == 0 { g.owner } else { g.twists[idx - 1] };
+            buf.push(Influence {
+                bone: chain(k),
+                weight: i.weight * (1.0 - f),
+            });
+            if k < m && f > 0.0 {
+                buf.push(Influence {
+                    bone: chain(k + 1),
+                    weight: i.weight * f,
+                });
+            }
+        }
+        let b = buf.clone();
+        set_row(w, v, &b);
+    }
+}
+
+// ---------------------------------------------------------------- finger pass
+
+/// Weights of chain joints along arc length `s` with knuckles at `knots`
+/// (start of segments 1..m) and half-widths `h`: smoothstep blends centred
+/// on each knuckle. Returns one weight per chain joint (sums to 1).
+fn chain_profile(s: f32, knots: &[f32], h: &[f32], out: &mut Vec<f32>) {
+    let m = knots.len() + 1;
+    out.clear();
+    out.resize(m, 0.0);
+    let step = |k: usize| -> f32 {
+        let hk = h[k].max(1e-12);
+        smoothstep((s - knots[k] + hk) / (2.0 * hk))
+    };
+    let mut prev = 1.0;
+    for k in 0..m - 1 {
+        let sk = step(k);
+        out[k] = (prev - sk).max(0.0);
+        prev = sk;
+    }
+    out[m - 1] = prev;
+}
+
+/// Arc-length position of `p` on `chain`, and its squared distance. Near an
+/// interior joint the position is the joint's arc length plus the signed
+/// distance to the joint's bisector plane, so it is continuous across a bent
+/// knuckle (plain closest-point projection maps the whole outside wedge of a
+/// bend onto the corner).
+fn chain_arc(chain: &Chain, p: Point3) -> (f32, f32) {
+    let (i, t, d2) = chain.project(p);
+    let m = chain.joints.len();
+    let start: f32 = (0..i).map(|k| chain.seg_len(k)).sum();
+    let plain = start + t * chain.seg_len(i);
+    // Knuckle nearest in arc terms: the start of segment i, or of i + 1.
+    let (k, sk) = if t < 0.5 {
+        (i, start)
+    } else {
+        (i + 1, start + chain.seg_len(i))
+    };
+    if k == 0 || k >= m {
+        return (plain, d2);
+    }
+    let pts = &chain.points;
+    let d0 = sub(pts[k], pts[k - 1]);
+    let d1 = sub(pts[k + 1], pts[k]);
+    let (l0, l1) = (length(d0), length(d1));
+    if l0 <= 0.0 || l1 <= 0.0 {
+        return (plain, d2);
+    }
+    let n = add(scale(d0, 1.0 / l0), scale(d1, 1.0 / l1));
+    let ln = length(n);
+    if ln <= 1e-6 {
+        return (plain, d2);
+    }
+    let s = sk + dot(sub(p, pts[k]), scale(n, 1.0 / ln));
+    (s.clamp(sk - 0.5 * l0, sk + 0.5 * l1), d2)
+}
+
+/// Finger chains (design §4.2): vertices whose significant bones (> 0.05)
+/// are all in one finger chain plus its hand get their finger share
+/// re-split along the chain with a smoothstep per knuckle of half-width
+/// `max(β·L, 0.6·ring spacing)`; the hand's share from heat is kept. Then
+/// weight from other fingers' joints is removed from every finger vertex.
+fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32) {
+    if rig.fingers.is_empty() {
+        return;
+    }
+    let n = w.len();
+    let nj = rig.pos.len();
+    // Chain of each finger joint.
+    let mut chain_of = vec![u32::MAX; nj];
+    for (c, ch) in rig.fingers.iter().enumerate() {
+        for &j in &ch.joints {
+            chain_of[j as usize] = c as u32;
+        }
+    }
+    // Eligible vertices and their chain / arc position.
+    let mut vchain = vec![u32::MAX; n];
+    let mut varc = vec![0f32; n];
+    for v in 0..n {
+        let row = w.get(v);
+        let mut chain = u32::MAX;
+        let mut ok = true;
+        let mut has_finger = false;
+        for i in row.iter().filter(|i| i.weight > 0.05) {
+            let c = chain_of[i.bone as usize];
+            if c != u32::MAX {
+                if chain != u32::MAX && chain != c {
+                    ok = false;
+                    break;
+                }
+                chain = c;
+                has_finger = true;
+            }
+        }
+        if !ok || !has_finger {
+            continue;
+        }
+        let base = rig.fingers[chain as usize].base;
+        let all_in = row
+            .iter()
+            .filter(|i| i.weight > 0.05)
+            .all(|i| chain_of[i.bone as usize] == chain || Some(i.bone) == base);
+        if all_in {
+            vchain[v] = chain;
+            varc[v] = chain_arc(&rig.fingers[chain as usize], body.positions[v]).0;
+        }
+    }
+    // Knuckle positions and half-widths per chain.
+    let mut knots: Vec<Vec<f32>> = Vec::with_capacity(rig.fingers.len());
+    let mut halfw: Vec<Vec<f32>> = Vec::with_capacity(rig.fingers.len());
+    for ch in &rig.fingers {
+        let m = ch.joints.len();
+        let lens: Vec<f32> = (0..m).map(|i| ch.seg_len(i)).collect();
+        let mut kn = Vec::new();
+        let mut acc = 0.0;
+        for len in lens.iter().take(m.saturating_sub(1)) {
+            acc += len;
+            kn.push(acc);
+        }
+        let h: Vec<f32> = (0..kn.len())
+            .map(|k| beta * lens[k].min(lens[k + 1]))
+            .collect();
+        knots.push(kn);
+        halfw.push(h);
+    }
+    // Ring spacing near each knuckle: median axial edge length.
+    let mut spacing: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
+    for t in &body.tris {
+        for e in 0..3 {
+            let (u, v) = (t[e] as usize, t[(e + 1) % 3] as usize);
+            if u > v || vchain[u] == u32::MAX || vchain[u] != vchain[v] {
+                continue;
+            }
+            let c = vchain[u] as usize;
+            let ds = (varc[u] - varc[v]).abs();
+            let el = length(sub(body.positions[u], body.positions[v]));
+            if ds < 0.5 * el {
+                continue;
+            }
+            let ch = &rig.fingers[c];
+            for (k, &kn) in knots[c].iter().enumerate() {
+                let lim = 0.5 * ch.seg_len(k).min(ch.seg_len(k + 1));
+                let mid = 0.5 * (varc[u] + varc[v]);
+                if (mid - kn).abs() < lim {
+                    spacing[c][k].push(ds);
+                }
+            }
+        }
+    }
+    for (c, ch) in rig.fingers.iter().enumerate() {
+        for k in 0..knots[c].len() {
+            let sp = &mut spacing[c][k];
+            let ring = if sp.is_empty() {
+                0.0
+            } else {
+                sp.sort_by(f32::total_cmp);
+                sp[sp.len() / 2]
+            };
+            let cap = 0.45 * ch.seg_len(k).min(ch.seg_len(k + 1));
+            halfw[c][k] = halfw[c][k].max(0.6 * ring).min(cap).max(1e-6);
+        }
+    }
+    // Rebuild the finger share.
+    let mut prof = Vec::new();
+    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    for v in 0..n {
+        let c = vchain[v];
+        if c == u32::MAX {
+            continue;
+        }
+        let ch = &rig.fingers[c as usize];
+        let row = w.get(v);
+        let share: f32 = row
+            .iter()
+            .filter(|i| chain_of[i.bone as usize] == c)
+            .map(|i| i.weight)
+            .sum();
+        chain_profile(varc[v], &knots[c as usize], &halfw[c as usize], &mut prof);
+        buf.clear();
+        buf.extend(
+            row.iter()
+                .filter(|i| chain_of[i.bone as usize] == u32::MAX)
+                .copied(),
+        );
+        for (k, &j) in ch.joints.iter().enumerate() {
+            buf.push(Influence {
+                bone: j,
+                weight: share * prof[k],
+            });
+        }
+        let b = buf.clone();
+        set_row(w, v, &b);
+    }
+    // Leakage: on vertices dominated by a finger joint, drop other fingers.
+    for v in 0..n {
+        let row = w.get(v);
+        let Some(top) = row.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) else {
+            continue;
+        };
+        let c = chain_of[top.bone as usize];
+        if c == u32::MAX {
+            continue;
+        }
+        if row
+            .iter()
+            .any(|i| chain_of[i.bone as usize] != u32::MAX && chain_of[i.bone as usize] != c)
+        {
+            let kept: Vec<Influence> = row
+                .iter()
+                .filter(|i| chain_of[i.bone as usize] == u32::MAX || chain_of[i.bone as usize] == c)
+                .copied()
+                .collect();
+            set_row(w, v, &kept);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- other shells
+
+/// Chain weights with a blend into `base` over the first `base_frac` of the
+/// first segment (hair, tongue).
+fn chain_weights(ch: &Chain, p: Point3, blend: f32, base_frac: f32, out: &mut Vec<Influence>) {
+    let m = ch.joints.len();
+    let lens: Vec<f32> = (0..m).map(|i| ch.seg_len(i)).collect();
+    let mut kn = Vec::new();
+    let mut acc = 0.0;
+    for len in lens.iter().take(m.saturating_sub(1)) {
+        acc += len;
+        kn.push(acc);
+    }
+    let h: Vec<f32> = (0..kn.len())
+        .map(|k| (blend * lens[k].min(lens[k + 1])).max(1e-6))
+        .collect();
+    let (s, _) = chain_arc(ch, p);
+    let mut prof = Vec::new();
+    chain_profile(s, &kn, &h, &mut prof);
+    let base_w = match ch.base {
+        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => {
+            1.0 - smoothstep(s / (base_frac * lens[0]))
+        }
+        _ => 0.0,
+    };
+    for (k, &j) in ch.joints.iter().enumerate() {
+        out.push(Influence {
+            bone: j,
+            weight: prof[k] * (1.0 - base_w),
+        });
+    }
+    if let Some(b) = ch.base {
+        if base_w > 0.0 {
+            out.push(Influence {
+                bone: b,
+                weight: base_w,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn weight_other_shell(
+    s: usize,
+    role: ShellRole,
+    wd: &Weld,
+    shells: &Shells,
+    rig: &Rig,
+    opts: &AutoWeightsOptions,
+    body: &SubMesh,
+    body_w: &SkinWeights,
+    bvh: &Bvh,
+    teeth: (Point3, usize),
+    out: &mut SkinWeights,
+) -> ShellMethod {
+    let verts: Vec<u32> = {
+        let mut v: Vec<u32> = shells
+            .shell_tris(s)
+            .iter()
+            .flat_map(|&t| wd.tris[t as usize])
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let c = shell_centroid(s, wd, shells);
+    let one = |j: u16| [Influence { bone: j, weight: 1.0 }];
+    match role {
+        ShellRole::Eye => {
+            let e = rig
+                .eyes
+                .iter()
+                .copied()
+                .min_by(|&a, &b| {
+                    length(sub(c, rig.pos[a as usize]))
+                        .total_cmp(&length(sub(c, rig.pos[b as usize])))
+                })
+                .unwrap_or(0);
+            for &v in &verts {
+                set_row(out, v as usize, &one(e));
+            }
+            ShellMethod::Rigid
+        }
+        ShellRole::Teeth => {
+            let (Some(head), Some(jaw)) = (rig.head, rig.jaw) else {
+                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+            };
+            // Upper rows go to Head, lower rows to Jaw. With several teeth
+            // shells the mouth plane passes through their joint centroid
+            // (normal = neck→head); a single shell holding both rows is split
+            // per vertex at its own centroid.
+            let up = match neck_of_head(rig) {
+                Some(n) => sub(rig.pos[head as usize], n),
+                None => sub(rig.pos[head as usize], rig.pos[jaw as usize]),
+            };
+            let (plane, count) = teeth;
+            for &v in &verts {
+                let p = wd.positions[v as usize];
+                let side = if count <= 1 {
+                    dot(sub(p, c), up)
+                } else {
+                    dot(sub(c, plane), up)
+                };
+                set_row(out, v as usize, &one(if side >= 0.0 { head } else { jaw }));
+            }
+            ShellMethod::Rigid
+        }
+        ShellRole::Tongue => {
+            let Some(ch) = rig.tongues.first() else {
+                return closest_point_shell(&verts, wd, body, body_w, bvh, out);
+            };
+            let mut buf = Vec::new();
+            for &v in &verts {
+                buf.clear();
+                chain_weights(ch, wd.positions[v as usize], opts.hair_blend, 0.3, &mut buf);
+                set_row(out, v as usize, &buf);
+            }
+            ShellMethod::Chain
+        }
+        ShellRole::Hair => {
+            let mut buf = Vec::new();
+            let mut tmp = Vec::new();
+            for &v in &verts {
+                let p = wd.positions[v as usize];
+                let mut d: Vec<(f32, usize)> = rig
+                    .hair
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| (h.project(p).2.sqrt(), i))
+                    .collect();
+                d.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                buf.clear();
+                let (d0, c0) = d[0];
+                if d.len() > 1 && d[1].0 < 1.3 * d0 {
+                    // Two chains about equally near: inverse-distance split.
+                    let (d1, c1) = d[1];
+                    let (a0, a1) = (1.0 / d0.max(1e-9), 1.0 / d1.max(1e-9));
+                    for (c, wgt) in [(c0, a0 / (a0 + a1)), (c1, a1 / (a0 + a1))] {
+                        tmp.clear();
+                        chain_weights(&rig.hair[c], p, opts.hair_blend, 0.3, &mut tmp);
+                        buf.extend(tmp.iter().map(|i| Influence {
+                            bone: i.bone,
+                            weight: i.weight * wgt,
+                        }));
+                    }
+                } else {
+                    chain_weights(&rig.hair[c0], p, opts.hair_blend, 0.3, &mut buf);
+                }
+                set_row(out, v as usize, &buf);
+            }
+            ShellMethod::Chain
+        }
+        _ => closest_point_shell(&verts, wd, body, body_w, bvh, out),
+    }
+}
+
+/// Weights for the `Other` shells by [`super::transfer::transfer_weights_prepared`]
+/// from the weighted body (design §4.4, §4.6), with hair, eye and tongue
+/// joints excluded. Returns `(welded vertex, influences)`.
+fn transfer_from_body(
+    shell_ids: &[usize],
+    wd: &Weld,
+    shells: &Shells,
+    rig: &Rig,
+    opts: &AutoWeightsOptions,
+    body: &SubMesh,
+    body_w: &SkinWeights,
+) -> Result<Vec<(u32, Vec<Influence>)>, WeightsError> {
+    use super::api::SkinnedMeshRef;
+    use super::transfer::{transfer_weights_prepared, TransferSource};
+    let (rows, _) = finalize4(
+        body_w,
+        &FinalizeOptions {
+            max_influences: 4,
+            min_weight: opts.min_weight,
+        },
+    );
+    let idx: Vec<u32> = body.tris.iter().flatten().copied().collect();
+    let src_mesh = TriMeshRef::new(&body.positions, &idx);
+    let src = TransferSource::new(&SkinnedMeshRef {
+        mesh: src_mesh,
+        weights: &rows,
+    })?;
+    let tri_ids: Vec<u32> = shell_ids
+        .iter()
+        .flat_map(|&s| shells.shell_tris(s).iter().copied())
+        .collect();
+    let dst = extract(&wd.positions, &wd.tris, &tri_ids);
+    let didx: Vec<u32> = dst.tris.iter().flatten().copied().collect();
+    let mut topts = opts.transfer.clone();
+    for (j, r) in rig.roles.iter().enumerate() {
+        if matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue)
+            && !topts.exclude_joints.contains(&(j as u16))
+        {
+            topts.exclude_joints.push(j as u16);
+        }
+    }
+    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, &didx), &topts)?;
+    Ok(out
+        .weights
+        .iter()
+        .zip(&dst.vert_of)
+        .map(|((j, w), &wv)| {
+            let infl = (0..4)
+                .filter(|&k| w[k] > 0.0)
+                .map(|k| Influence {
+                    bone: j[k],
+                    weight: w[k],
+                })
+                .collect();
+            (wv, infl)
+        })
+        .collect())
+}
+
+/// Closest point on the body, barycentric blend of its corner weights.
+fn closest_point_shell(
+    verts: &[u32],
+    wd: &Weld,
+    body: &SubMesh,
+    body_w: &SkinWeights,
+    bvh: &Bvh,
+    out: &mut SkinWeights,
+) -> ShellMethod {
+    let mut buf: Vec<Influence> = Vec::with_capacity(24);
+    for &v in verts {
+        let p = wd.positions[v as usize];
+        let Some(hit) = bvh.closest_point(p, f32::INFINITY) else {
+            continue;
+        };
+        buf.clear();
+        let t = body.tris[hit.tri as usize];
+        for k in 0..3 {
+            for i in body_w.get(t[k] as usize) {
+                buf.push(Influence {
+                    bone: i.bone,
+                    weight: i.weight * hit.bary[k],
+                });
+            }
+        }
+        set_row(out, v as usize, &buf);
+    }
+    ShellMethod::ClosestPoint
+}
+
+/// Area-weighted mean of the shell's rows, given to every vertex.
+fn make_rigid(s: usize, wd: &Weld, shells: &Shells, w: &mut SkinWeights) {
+    let mut acc: Vec<Influence> = Vec::new();
+    let mut verts = Vec::new();
+    for &t in shells.shell_tris(s) {
+        let tri = wd.tris[t as usize];
+        let p = tri.map(|v| wd.positions[v as usize]);
+        let a = 0.5 * length(cross(sub(p[1], p[0]), sub(p[2], p[0]))) / 3.0 + 1e-20;
+        for &v in &tri {
+            verts.push(v);
+            let row = w.get(v as usize);
+            let sum: f32 = row.iter().map(|i| i.weight).sum::<f32>().max(1e-20);
+            for i in row {
+                if let Some(e) = acc.iter_mut().find(|e| e.bone == i.bone) {
+                    e.weight += a * i.weight / sum;
+                } else {
+                    acc.push(Influence {
+                        bone: i.bone,
+                        weight: a * i.weight / sum,
+                    });
+                }
+            }
+        }
+    }
+    verts.sort_unstable();
+    verts.dedup();
+    for v in verts {
+        set_row(w, v as usize, &acc);
+    }
+}
+
+// ---------------------------------------------------------------- fallbacks
+
+/// Nearest bone (by segment distance) as a full-weight row.
+fn nearest_bone_row(p: Point3, rig: &Rig) -> Influences4 {
+    let mut best = (f32::INFINITY, 0u16);
+    for b in &rig.bones {
+        let d = b.closest(p).1;
+        if d < best.0 {
+            best = (d, b.joint);
+        }
+    }
+    ([best.1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+}
+
+fn nearest_bone_rows(pos: &[Point3], rig: &Rig) -> Vec<Influences4> {
+    pos.iter().map(|&p| nearest_bone_row(p, rig)).collect()
+}
+
+fn fill_empty(rows: &mut [Influences4], pos: &[Point3], rig: &Rig) {
+    for (r, &p) in rows.iter_mut().zip(pos) {
+        if !(r.1[0] > 0.0) {
+            *r = nearest_bone_row(p, rig);
+        }
+    }
+}
+
+/// Row for an input vertex no welded triangle uses: the row of the nearest
+/// corner of the closest welded triangle, else the nearest bone.
+fn nearest_welded_row(
+    p: Point3,
+    wd: &Weld,
+    bvh: Option<&Bvh>,
+    rows: &[Influences4],
+    rig: &Rig,
+) -> Influences4 {
+    if !p.iter().all(|c| c.is_finite()) || rows.is_empty() {
+        return nearest_bone_row(p, rig);
+    }
+    let Some(hit) = bvh.and_then(|b| b.closest_point(p, f32::INFINITY)) else {
+        return nearest_bone_row(p, rig);
+    };
+    let t = wd.tris[hit.tri as usize];
+    let k = (0..3)
+        .max_by(|&a, &b| hit.bary[a].total_cmp(&hit.bary[b]).then(b.cmp(&a)))
+        .unwrap_or(0);
+    rows[t[k] as usize]
+}
+
+/// Never-panic fallback of [`auto_weights`]: nearest deforming bone per
+/// vertex, or joint 0 when the skeleton is unusable.
+fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
+    let ok = skel.validate().is_ok() && !skel.is_empty();
+    let rig = if ok {
+        Rig::new(skel, &default_roles(skel))
+    } else {
+        Rig::default()
+    };
+    pos.iter()
+        .map(|&p| {
+            if rig.bones.is_empty() || !p.iter().all(|c| c.is_finite()) {
+                ([0; 4], [1.0, 0.0, 0.0, 0.0])
+            } else {
+                nearest_bone_row(p, &rig)
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

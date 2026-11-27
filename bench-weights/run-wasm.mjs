@@ -2,17 +2,23 @@
 // headless, single thread. Usage:
 //   node bench-weights/run-wasm.mjs <weights_bench.wasm> <testdata/hlab> [/hlab/<char>/<tier>.glb ...]
 // Paths given to the program are inside the WASI sandbox, where <testdata/hlab>
-// is mounted at /hlab. Prints the program's table, then the final size of the
+// is mounted at /hlab (and the sibling testdata/cc0 at /cc0). Prints the program's table, then the final size of the
 // wasm linear memory (it only grows, so it is the run's high-water mark).
 import { WASI } from 'node:wasi';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const [wasmPath, dataDir, ...args] = process.argv.slice(2);
 const wasi = new WASI({
   version: 'preview1',
   args: ['weights_bench', ...args],
   env: {},
-  preopens: { '/hlab': dataDir },
+  // testdata/cc0 (committed CC0 bodies) at /cc0 when present.
+  preopens: Object.assign(
+    existsSync(dataDir) ? { '/hlab': dataDir } : {},
+    existsSync(resolve(dataDir, '../cc0')) ? { '/cc0': resolve(dataDir, '../cc0') } : {},
+  ),
   returnOnExit: true,
 });
 const module = await WebAssembly.compile(await readFile(wasmPath));
