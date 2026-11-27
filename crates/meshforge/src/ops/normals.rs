@@ -278,7 +278,7 @@ fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -
         for k in 0..qn / W {
             let c: &[u32; SLOTS] = qb[k * SLOTS..(k + 1) * SLOTS].try_into().expect("block");
             quad_weights(pos, c, &mut w);
-            let (u, miss) = scatter_quads(d, c, &w);
+            let (u, miss) = scatter_quads::<true>(d, c, &w);
             used = used.max(u);
             if miss {
                 push_strays(d, c, 4, &w, strays);
@@ -287,7 +287,7 @@ fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -
         for k in 0..tn / W {
             let c: &[u32; SLOTS] = tb[k * SLOTS..(k + 1) * SLOTS].try_into().expect("block");
             tri_weights(pos, c, &mut w);
-            let (u, miss) = scatter_tris(d, c, &w);
+            let (u, miss) = scatter_tris::<true>(d, c, &w);
             used = used.max(u);
             if miss {
                 push_strays(d, c, 3, &w, strays);
@@ -313,7 +313,7 @@ fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -
                 }
             }
             ngon_weights(pos, &corners, |v, x| {
-                if !place(d, v, x, &mut used) {
+                if !place::<true>(d, v, x, &mut used) {
                     strays.push((v, x));
                 }
             });
@@ -369,14 +369,19 @@ fn walk(mesh: &Mesh, f: &mut usize, f1: usize, bl: [&mut [u32; BATCH * SLOTS]; 2
     *n[1] = t;
 }
 
-/// Adds `x` to vertex `v` in `d` if it is in the range or the window
-/// (tracking the window entries used); false if it is in neither.
+/// Adds `x` to vertex `v` in `d` if it is in the range or (with `WIN`) the
+/// window (tracking the window entries used); false if it is in neither.
+/// The cached kernel has no window and passes `WIN = false`, which drops
+/// the second test from its scatter loops.
 #[inline(always)]
-fn place(d: &mut Dest, v: u32, x: Vec3, used: &mut usize) -> bool {
+fn place<const WIN: bool>(d: &mut Dest, v: u32, x: Vec3, used: &mut usize) -> bool {
     let i = (v as usize).wrapping_sub(d.lo);
     if let Some(a) = d.o.get_mut(i) {
         add(a, x);
         return true;
+    }
+    if !WIN {
+        return false;
     }
     let k = i.wrapping_sub(d.o.len());
     if let Some(a) = d.win.get_mut(k) {
@@ -397,44 +402,44 @@ fn wget(w: &[f32; 3 * SLOTS], i: usize, j: usize) -> Vec3 {
 /// `d`. Returns the window entries used and whether a corner fell outside
 /// the range and the window (see [`push_strays`]).
 #[inline(always)]
-fn scatter<const K: usize>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+fn scatter<const K: usize, const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
     let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
     let (mut used, mut miss) = (0usize, false);
     for i in 0..K {
         for j in 0..W {
-            miss |= !place(&mut d, c[i * W + j], wget(w, i, j), &mut used);
+            miss |= !place::<WIN>(&mut d, c[i * W + j], wget(w, i, j), &mut used);
         }
     }
     (used, miss)
 }
 
 #[inline(never)]
-fn scatter_tris(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
-    scatter::<3>(d, c, w)
+fn scatter_tris<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+    scatter::<3, WIN>(d, c, w)
 }
 
 /// [`scatter`] for quads. When the block is a strip (lane `j + 1` continues
 /// lane `j` across its edge 2-3, as in row-ordered grids) the corners that
 /// consecutive lanes share are summed first: 18 vertices instead of 32.
 #[inline(never)]
-fn scatter_quads(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+fn scatter_quads<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
     let mut strip = true;
     for j in 0..W - 1 {
         strip &= (c[3 * W + j] == c[j + 1]) & (c[2 * W + j] == c[W + j + 1]);
     }
     if !strip {
-        return scatter::<4>(d, c, w);
+        return scatter::<4, WIN>(d, c, w);
     }
     let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
     let (mut used, mut miss) = (0usize, false);
     // Corners 0 and 3 run along one side of the strip, 1 and 2 the other.
     for (a, z) in [(0, 3), (1, 2)] {
-        miss |= !place(&mut d, c[a * W], wget(w, a, 0), &mut used);
+        miss |= !place::<WIN>(&mut d, c[a * W], wget(w, a, 0), &mut used);
         for j in 1..W {
             let (p, q) = (wget(w, a, j), wget(w, z, j - 1));
-            miss |= !place(&mut d, c[a * W + j], [p[0] + q[0], p[1] + q[1], p[2] + q[2]], &mut used);
+            miss |= !place::<WIN>(&mut d, c[a * W + j], [p[0] + q[0], p[1] + q[1], p[2] + q[2]], &mut used);
         }
-        miss |= !place(&mut d, c[z * W + W - 1], wget(w, z, W - 1), &mut used);
+        miss |= !place::<WIN>(&mut d, c[z * W + W - 1], wget(w, z, W - 1), &mut used);
     }
     (used, miss)
 }
@@ -757,17 +762,20 @@ impl NormalTopology {
         let [b0, b1, b2, n0, n1] = self.part[p].map(|x| x as usize);
         o.fill([0.0; 3]);
         let mut w = [0.0f32; 3 * SLOTS];
-        // Corners outside the partition are skipped: their faces are also
-        // listed by the partitions that own them.
+        let mut q = [[[0.0f32; W]; 3]; 4];
+        // Corners outside the partition are skipped (no window: `false`):
+        // their faces are also listed by the partitions that own them.
         let mut d = Dest { lo, o: &mut *o, win: &mut [] };
         for b in b0..b2 {
             let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS].try_into().expect("block");
             if b < b1 {
-                tri_weights(pos, c, &mut w);
-                scatter_tris(&mut d, c, &w);
+                gather(pos, c, 3, &mut q);
+                tri_math_outlined(&q, &mut w);
+                scatter_tris::<false>(&mut d, c, &w);
             } else {
-                quad_weights(pos, c, &mut w);
-                scatter_quads(&mut d, c, &w);
+                gather(pos, c, 4, &mut q);
+                quad_math_outlined(&q, &mut w);
+                scatter_quads::<false>(&mut d, c, &w);
             }
         }
         for k in n0..n1 {
@@ -797,7 +805,9 @@ fn counts(mesh: &Mesh) -> [usize; 3] {
 fn gather(pos: &[Vec3], c: &[u32; SLOTS], k: usize, p: &mut [[L; 3]; 4]) {
     // Indices are valid by construction; the clamp (a select, not a branch)
     // lets the compiler drop the bounds checks.
-    let last = pos.len() - 1;
+    // (`checked_sub`, not `- 1`: that wraps for an empty slice in release
+    // builds, and then the bounds checks stay.)
+    let Some(last) = pos.len().checked_sub(1) else { return };
     for (i, pi) in p.iter_mut().enumerate().take(k) {
         for j in 0..W {
             let q = pos[(c[i * W + j] as usize).min(last)];
@@ -908,10 +918,27 @@ fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     }
 }
 
+/// [`tri_math`] out of line, for the cached kernel, which gathers in its
+/// own loop. On x86-64 (SSE2, 16 vector registers) the fused
+/// [`tri_weights`] spills heavily and made the cached path 15-30% slower
+/// on Zen 2 than this split; on aarch64 the two are about even.
+#[inline(never)]
+fn tri_math_outlined(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+    tri_math(p, w)
+}
+
+/// [`quad_math`] out of line (see [`tri_math_outlined`]).
+#[inline(never)]
+fn quad_math_outlined(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
+    quad_math(p, w)
+}
+
 /// Gathers the corner positions of a block of triangles (vertex indices
-/// `c`) and computes its weighted corner normals (see `tri_math`). Gather
-/// and math in one out-of-line function: the positions go straight into
-/// vector registers instead of through a stack buffer.
+/// `c`) and computes its weighted corner normals (see `tri_math`), for the
+/// uncached kernel. Gather and math in one out-of-line function: the
+/// positions go straight into vector registers instead of through a stack
+/// buffer (measured slightly faster than the split of the cached kernel
+/// there, on both Zen 2 and the M5).
 #[inline(never)]
 fn tri_weights(pos: &[Vec3], c: &[u32; SLOTS], w: &mut [f32; 3 * SLOTS]) {
     let mut p = [[[0.0f32; W]; 3]; 4];
