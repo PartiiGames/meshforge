@@ -47,6 +47,12 @@ use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
 
 /// Ray parameter below which a hit counts as the ray's own start vertex.
 const T_MIN: f32 = 1e-4;
+/// Hits this close to the bone end of a visibility ray are ignored.
+const T_END: f32 = 1e-3;
+
+/// Leaf bones end at this fraction of the way from their joint to the
+/// surface ([`Rig::fit_leaf_bones`]).
+const LEAF_FIT: f32 = 0.75;
 
 /// Locality cut (a meshforge addition to [BP07]): heat decays only
 /// exponentially, so a bone that owns a large region leaves ~1% weight far
@@ -621,7 +627,7 @@ fn classify_shells(
             // body bone.
             let tri_ids = shells.shell_tris(s);
             let step = (tri_ids.len() / 64).max(1);
-            let (mut hair, mut total) = (0usize, 0usize);
+            let (mut hair, mut total, mut root) = (0usize, 0usize, 0usize);
             for &t in tri_ids.iter().step_by(step) {
                 let p = wd.positions[wd.tris[t as usize][0] as usize];
                 let db = rig
@@ -629,17 +635,27 @@ fn classify_shells(
                     .iter()
                     .map(|b| b.closest(p).1)
                     .fold(f32::INFINITY, f32::min);
-                let dh = rig
+                let (dh, seg) = rig
                     .hair
                     .iter()
-                    .map(|h| h.project(p).2)
-                    .fold(f32::INFINITY, f32::min);
+                    .map(|h| {
+                        let (i, _, d2) = h.project(p);
+                        (d2, i)
+                    })
+                    .fold((f32::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a });
                 total += 1;
                 if dh < db {
                     hair += 1;
+                    if seg == 0 {
+                        root += 1;
+                    }
                 }
             }
-            if 2 * hair > total {
+            // Hair grows from the scalp: a hair shell reaches the chains'
+            // first segments. A collar or hood near the chain tips (hair
+            // hanging to the neck) is nearer the hair than any body bone,
+            // but never reaches the roots.
+            if 2 * hair > total && 10 * root >= hair {
                 roles[s] = ShellRole::Hair;
                 continue;
             }
@@ -683,8 +699,12 @@ fn nearest_bones(p: Point3, rig: &Rig, c: usize, out: &mut Vec<(f32, u16)>) {
     }
 }
 
+/// `origin` is where the visibility rays start: the vertex pushed slightly
+/// inside along its normal (see [`ray_origins`]).
+#[allow(clippy::too_many_arguments)]
 fn attach_vertex(
     p: Point3,
+    origin: Point3,
     rig: &Rig,
     bvh: Option<&Bvh>,
     cands: usize,
@@ -698,7 +718,9 @@ fn attach_vertex(
         let b = &rig.bones[bi as usize];
         let (t, _) = b.closest(p);
         let c = add(b.a, scale(sub(b.b, b.a), t));
-        !bvh.intersect_any(p, sub(c, p), T_MIN, 1.0)
+        // The far end stops just short of the bone: a bone point that lies
+        // on the surface itself (a joint on a cap) still counts as seen.
+        !bvh.intersect_any(origin, sub(c, origin), T_MIN, 1.0 - T_END)
     };
     let mut a = Attach::default();
     let mut best: Option<f32> = None;
@@ -726,6 +748,41 @@ fn attach_vertex(
     a
 }
 
+/// Visibility ray origins: each vertex moved inside along its area-weighted
+/// normal by `RAY_INSET × diag`, at most a quarter of its shortest edge
+/// (design §4.1, `v − ε·n`). From the vertex itself a ray towards a bone
+/// grazes the neighbouring triangles wherever the surface is concave (creases,
+/// knuckles, the sides of the nose) and counts as blocked.
+fn ray_origins(pos: &[Point3], tris: &[[u32; 3]], diag: f32) -> Vec<Point3> {
+    let n = pos.len();
+    let mut nrm = vec![[0f32; 3]; n];
+    let mut short = vec![f32::INFINITY; n];
+    for t in tris {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let f = cross(sub(b, a), sub(c, a));
+        for k in 0..3 {
+            let v = t[k] as usize;
+            nrm[v] = add(nrm[v], f);
+            let e1 = length(sub(pos[t[(k + 1) % 3] as usize], pos[v]));
+            let e2 = length(sub(pos[t[(k + 2) % 3] as usize], pos[v]));
+            short[v] = short[v].min(e1).min(e2);
+        }
+    }
+    (0..n)
+        .map(|v| {
+            let l = length(nrm[v]);
+            if l <= 0.0 || !short[v].is_finite() {
+                return pos[v];
+            }
+            let eps = (RAY_INSET * diag).min(0.25 * short[v]);
+            sub(pos[v], scale(nrm[v], eps / l))
+        })
+        .collect()
+}
+
+/// See [`ray_origins`].
+const RAY_INSET: f32 = 5e-4;
+
 fn heat_solve(
     body: &SubMesh,
     rig: &Rig,
@@ -749,9 +806,14 @@ fn heat_solve(
         1.0
     };
     let bvh = Bvh::new(&body.positions, &body.tris);
+    // Leaf bones (no tip joint) end inside the body, not through it.
+    let mut fitted = rig.clone();
+    fitted.fit_leaf_bones(&bvh, LEAF_FIT);
+    let rig = &fitted;
+    let origins = ray_origins(&body.positions, &body.tris, diag);
     clock.lap(report, "bvh");
     let mut att: Vec<Attach> = par_map(n, |v| {
-        attach_vertex(body.positions[v], rig, Some(&bvh), cands, heat_c, d_floor)
+        attach_vertex(body.positions[v], origins[v], rig, Some(&bvh), cands, heat_c, d_floor)
     });
     drop(bvh);
     // Shells with no attached vertex, and (Method::Heat) unattached vertices,
@@ -776,7 +838,8 @@ fn heat_solve(
             unattached += 1;
         }
         if !shell_ok || opts.method == Method::Heat {
-            att[v] = attach_vertex(body.positions[v], rig, None, 1, heat_c, d_floor);
+            let p = body.positions[v];
+            att[v] = attach_vertex(p, p, rig, None, 1, heat_c, d_floor);
         }
     }
     for (s, &a) in shell_attached.iter().enumerate() {

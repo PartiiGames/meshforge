@@ -6,7 +6,7 @@
 //! finger chains, hair chains, the tongue chain, eyes, `Head` and `Jaw`.
 
 use super::api::JointRole;
-use crate::math::{cross, dot, length, normalize, scale, sub, Point3, Vec3};
+use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use crate::skin::Skeleton;
 
 /// The part of a joint name after any namespace (`mixamorig:LeftArm` → `LeftArm`).
@@ -211,15 +211,17 @@ impl Rig {
 
         // Primary child: the child that continues the chain.
         let primary = |j: usize, allowed: &dyn Fn(usize) -> bool| -> Option<usize> {
+            let nj = name(j);
+            // The jaw branches off the head; it never continues it (a head
+            // bone ending at the jaw leaves the cranium without a bone).
             let cands: Vec<usize> = children[j]
                 .iter()
                 .map(|&c| c as usize)
-                .filter(|&c| allowed(c))
+                .filter(|&c| allowed(c) && !(nj == "head" && name(c) == "jaw"))
                 .collect();
             if cands.is_empty() {
                 return None;
             }
-            let nj = name(j);
             let prefer: Option<&str> = if nj.ends_with("hand") {
                 Some("middle1")
             } else if nj == "hips" {
@@ -260,11 +262,16 @@ impl Rig {
                 .copied()
                 .max_by(|&a, &b| score(a).total_cmp(&score(b)).then(b.cmp(&a)))
         };
+        // A leaf continues its parent's direction for half the parent's
+        // length; the head (no `HeadTop`) for twice the neck's, since the
+        // cranium is far longer than the neck bone. [`Rig::fit_leaf_bones`]
+        // refits both to the mesh when one is known.
         let leaf_ext = |j: usize| -> Point3 {
             match parent(j) {
                 Some(p) => {
                     let d = sub(pos[j], pos[p]);
-                    [pos[j][0] + 0.5 * d[0], pos[j][1] + 0.5 * d[1], pos[j][2] + 0.5 * d[2]]
+                    let f = if name(j) == "head" { 2.0 } else { 0.5 };
+                    [pos[j][0] + f * d[0], pos[j][1] + f * d[1], pos[j][2] + f * d[2]]
                 }
                 None => pos[j],
             }
@@ -380,6 +387,38 @@ impl Rig {
             .collect();
         rig.finger_palm = finger_palm_dirs(&rig.fingers, &thumb);
         rig
+    }
+
+    /// Refits every leaf bone (one whose segment ends at no joint: a leaf
+    /// extension) to the surface in `bvh`: the segment keeps its direction
+    /// and ends at `frac` of the distance from the joint to the first surface
+    /// hit along it. Leaf extensions are guesses (hlab's toes, thumbs, head
+    /// and jaw have no tip joint): too long, they leave the body (a toe bone
+    /// through the toe tip makes the toe vertices see no bone); too short,
+    /// they leave a region far from every bone (the cranium). Bones whose
+    /// joint is not enclosed (the ray escapes) keep their segment.
+    pub fn fit_leaf_bones(&mut self, bvh: &super::bvh::Bvh, frac: f32) {
+        let pos = &self.pos;
+        for b in &mut self.bones {
+            if pos.contains(&b.b) {
+                continue;
+            }
+            let l = b.len();
+            if l <= 0.0 {
+                continue;
+            }
+            let u = scale(sub(b.b, b.a), 1.0 / l);
+            let reach = 20.0 * l;
+            // Must be inside: the ray back along -u hits the surface too.
+            let fwd = bvh.intersect_closest(b.a, scale(u, reach), 0.0, 1.0);
+            let back = bvh.intersect_any(b.a, scale(u, -reach), 0.0, 1.0);
+            if let (Some(h), true) = (fwd, back) {
+                let s = h.t * reach;
+                if s > 0.0 {
+                    b.b = add(b.a, scale(u, frac * s));
+                }
+            }
+        }
     }
 
     /// Bones whose segments meet `bone`'s segment, plus `bone` itself:
