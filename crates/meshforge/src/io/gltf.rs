@@ -78,12 +78,86 @@ pub struct ExportOptions {
     /// Influences written per vertex: 4 (`JOINTS_0`/`WEIGHTS_0`, default) or 8
     /// (adds `JOINTS_1`/`WEIGHTS_1` when any vertex has more than 4).
     pub max_influences: usize,
+    /// Which normals to write (default [`ExportNormals::Keep`]).
+    pub normals: ExportNormals,
+    /// glTF materials, indexed by the face `material` layer. Indices without
+    /// an entry get a plain placeholder material.
+    pub materials: Vec<Material>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { max_influences: 4 }
+        ExportOptions {
+            max_influences: 4,
+            normals: ExportNormals::Keep,
+            materials: Vec::new(),
+        }
     }
+}
+
+/// Normals written by the exporter. Vertices are split wherever corner
+/// normals differ, so hard edges export as hard edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExportNormals {
+    /// The mesh's `normal` layer (corner or vertex) if it has one, else
+    /// smooth vertex normals.
+    Keep,
+    /// Smooth (angle-weighted) across every edge.
+    Smooth,
+    /// One normal per face (faceted).
+    Flat,
+    /// Hard edges where faces meet at more than this many degrees, smooth
+    /// elsewhere ("auto smooth").
+    Auto(f32),
+}
+
+/// A PBR metallic-roughness material.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    /// Material name.
+    pub name: String,
+    /// Linear RGBA base colour (glTF `baseColorFactor`). Alpha < 1 exports
+    /// with `alphaMode` `BLEND`.
+    pub base_color: [f32; 4],
+    /// `metallicFactor`, 0..=1.
+    pub metallic: f32,
+    /// `roughnessFactor`, 0..=1.
+    pub roughness: f32,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Material {
+            name: String::new(),
+            base_color: [1.0; 4],
+            metallic: 1.0,
+            roughness: 1.0,
+        }
+    }
+}
+
+fn material_json(m: &Material) -> Value {
+    let mut v = json!({
+        "name": m.name,
+        "pbrMetallicRoughness": {
+            "baseColorFactor": m.base_color.to_vec(),
+            "metallicFactor": m.metallic,
+            "roughnessFactor": m.roughness,
+        }
+    });
+    if m.base_color[3] < 1.0 {
+        v["alphaMode"] = json!("BLEND");
+    }
+    v
+}
+
+/// Size of what was exported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportStats {
+    /// glTF vertices written (after splitting at seams and hard edges).
+    pub vertices: usize,
+    /// Triangles written.
+    pub triangles: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -93,7 +167,15 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, GltfError> {
 
 /// Exports a scene as binary glTF with options.
 pub fn export_glb_with(scene: &Scene, opts: &ExportOptions) -> Result<Vec<u8>, GltfError> {
-    let (mut doc, bin) = build_document(scene, opts)?;
+    export_glb_with_stats(scene, opts).map(|(b, _)| b)
+}
+
+/// Exports a scene as binary glTF with options, and reports what was written.
+pub fn export_glb_with_stats(
+    scene: &Scene,
+    opts: &ExportOptions,
+) -> Result<(Vec<u8>, ExportStats), GltfError> {
+    let (mut doc, bin, stats) = build_document(scene, opts)?;
     doc["buffers"] = json!([{ "byteLength": bin.len() }]);
     let mut js = serde_json::to_vec(&doc).map_err(|e| GltfError::Json(e.to_string()))?;
     while js.len() % 4 != 0 {
@@ -116,12 +198,12 @@ pub fn export_glb_with(scene: &Scene, opts: &ExportOptions) -> Result<Vec<u8>, G
         out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
         out.extend_from_slice(&bin);
     }
-    Ok(out)
+    Ok((out, stats))
 }
 
 /// Exports a scene as `.gltf` JSON with the buffer embedded as a base64 data URI.
 pub fn export_gltf_embedded(scene: &Scene) -> Result<String, GltfError> {
-    let (mut doc, bin) = build_document(scene, &ExportOptions::default())?;
+    let (mut doc, bin, _) = build_document(scene, &ExportOptions::default())?;
     if !bin.is_empty() {
         doc["buffers"] = json!([{
             "byteLength": bin.len(),
@@ -241,7 +323,11 @@ fn find_layer<'a>(m: &'a Mesh, name: &str) -> Option<Src<'a>> {
     m.attr(AttrDomain::Vertex, name).map(Src::Vertex)
 }
 
-fn build_document(scene: &Scene, opts: &ExportOptions) -> Result<(Value, Vec<u8>), GltfError> {
+fn build_document(
+    scene: &Scene,
+    opts: &ExportOptions,
+) -> Result<(Value, Vec<u8>, ExportStats), GltfError> {
+    let mut stats = ExportStats::default();
     let mut bin = Bin::default();
     let mut nodes: Vec<Value> = Vec::new();
     let mut meshes: Vec<Value> = Vec::new();
@@ -313,12 +399,22 @@ fn build_document(scene: &Scene, opts: &ExportOptions) -> Result<(Value, Vec<u8>
         };
 
         // Attribute sources.
-        let normal = find_layer(m, attr::NORMAL).filter(|s| {
-            matches!(
-                s,
-                Src::Corner(AttrData::Vec3(_)) | Src::Vertex(AttrData::Vec3(_))
-            )
-        });
+        let mode = match opts.normals {
+            ExportNormals::Keep => None,
+            ExportNormals::Smooth => Some(crate::ops::NormalMode::Smooth),
+            ExportNormals::Flat => Some(crate::ops::NormalMode::Flat),
+            ExportNormals::Auto(a) => Some(crate::ops::NormalMode::Auto { angle_deg: a }),
+        };
+        let computed = mode.map(|md| AttrData::Vec3(crate::ops::corner_normals(m, md)));
+        let normal = match &computed {
+            Some(c) => Some(Src::Corner(c)),
+            None => find_layer(m, attr::NORMAL).filter(|s| {
+                matches!(
+                    s,
+                    Src::Corner(AttrData::Vec3(_)) | Src::Vertex(AttrData::Vec3(_))
+                )
+            }),
+        };
         let mut uvs: Vec<Src> = Vec::new();
         for n in 0..8 {
             match find_layer(m, &attr::uv_name(n)) {
@@ -343,6 +439,8 @@ fn build_document(scene: &Scene, opts: &ExportOptions) -> Result<(Value, Vec<u8>
         }
         let flat = flatten(m, &corner_layers);
         let nout = flat.vert_src.len();
+        stats.vertices += nout;
+        stats.triangles += flat.tris.len();
         let pick = |s: &Src, o: usize| -> usize {
             match s {
                 Src::Corner(_) => flat.corner_src[o] as usize,
@@ -540,16 +638,19 @@ fn build_document(scene: &Scene, opts: &ExportOptions) -> Result<(Value, Vec<u8>
         doc["skins"] = json!(skins);
     }
     if max_material > 0 {
-        // Placeholder materials so material indices stay valid; meshforge does not model materials yet.
+        // Indices without a material in the options get a placeholder so they stay valid.
         doc["materials"] = json!((0..max_material)
-            .map(|k| json!({ "name": format!("material{k}") }))
+            .map(|k| match opts.materials.get(k as usize) {
+                Some(m) => material_json(m),
+                None => json!({ "name": format!("material{k}") }),
+            })
             .collect::<Vec<_>>());
     }
     if !bin.accessors.is_empty() {
         doc["accessors"] = json!(bin.accessors);
         doc["bufferViews"] = json!(bin.views);
     }
-    Ok((doc, bin.data))
+    Ok((doc, bin.data, stats))
 }
 
 fn fix_normal(n: [f32; 3]) -> [f32; 3] {
@@ -628,6 +729,83 @@ pub fn import_with(
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
     let ctx = Ctx::new(&doc, glb_bin, resolver)?;
     ctx.run(opts)
+}
+
+/// Predicts how many triangles [`import`] would read, from the glTF JSON
+/// alone (accessor counts of every mesh primitive, once per node that uses
+/// the mesh). Buffers are not decoded, so this is cheap even for files whose
+/// geometry would not fit in memory. Points and lines count as zero.
+pub fn estimate_triangles(bytes: &[u8]) -> Result<u64, GltfError> {
+    let (json_bytes, _) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let accessors = arr(&doc, "accessors");
+    let meshes = arr(&doc, "meshes");
+    let count = |a: Option<usize>| -> u64 {
+        a.and_then(|a| accessors.get(a))
+            .and_then(|a| a.get("count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let mesh_tris = |mi: usize| -> u64 {
+        let Some(m) = meshes.get(mi) else { return 0 };
+        arr(m, "primitives")
+            .iter()
+            .map(|p| {
+                let mode = get_usize(p, "mode").unwrap_or(4);
+                let n = match get_usize(p, "indices") {
+                    Some(i) => count(Some(i)),
+                    None => count(p.get("attributes").and_then(|a| get_usize(a, "POSITION"))),
+                };
+                match mode {
+                    4 => n / 3,
+                    5 | 6 => n.saturating_sub(2),
+                    _ => 0,
+                }
+            })
+            .fold(0u64, u64::saturating_add)
+    };
+    Ok(arr(&doc, "nodes")
+        .iter()
+        .filter_map(|n| get_usize(n, "mesh"))
+        .map(mesh_tris)
+        .fold(0u64, u64::saturating_add))
+}
+
+/// Reads the file's materials (name, base colour factor, metallic and
+/// roughness factors), in glTF order, so material indices on imported faces
+/// (the face `material` layer) can be resolved. Textures are ignored.
+pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
+    let (json_bytes, _) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    Ok(arr(&doc, "materials")
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let pbr = m.get("pbrMetallicRoughness");
+            let f = |k: &str, d: f32| {
+                pbr.and_then(|p| p.get(k))
+                    .and_then(Value::as_f64)
+                    .map_or(d, |x| x as f32)
+            };
+            let mut base_color = [1.0f32; 4];
+            if let Some(c) = pbr.and_then(|p| p.get("baseColorFactor")).and_then(Value::as_array) {
+                for (k, x) in c.iter().take(4).enumerate() {
+                    base_color[k] = x.as_f64().unwrap_or(1.0) as f32;
+                }
+            }
+            Material {
+                name: m
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("material{i}"), str::to_string),
+                base_color,
+                metallic: f("metallicFactor", 1.0),
+                roughness: f("roughnessFactor", 1.0),
+            }
+        })
+        .collect())
 }
 
 fn split_container(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
@@ -1534,7 +1712,14 @@ mod tests {
         let mut s = Scene::new();
         let si = s.add_skeleton(sk);
         s.add_object("c", m, Some(si));
-        let glb = export_glb_with(&s, &ExportOptions { max_influences: 8 }).unwrap();
+        let glb = export_glb_with(
+            &s,
+            &ExportOptions {
+                max_influences: 8,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let back = import(&glb).unwrap();
         let bm = &back.objects[0].mesh;
         let mats = bm
@@ -1544,6 +1729,65 @@ mod tests {
             .unwrap();
         assert_eq!(mats.iter().filter(|&&x| x == 2).count(), 4);
         assert_eq!(bm.skin_weights().unwrap().max_influences(), 8);
+    }
+
+    #[test]
+    fn normals_modes_materials_and_estimates() {
+        let mut cube = Mesh::cube(1.0);
+        cube.remove_attr(AttrDomain::Corner, attr::UV0);
+        cube.add_attr(AttrDomain::Face, attr::MATERIAL, crate::attr::AttrKind::I32)
+            .as_i32_mut()
+            .unwrap()
+            .copy_from_slice(&[0, 0, 0, 1, 0, 0]);
+        let s = Scene::from_mesh("crate", cube);
+        let run = |normals| {
+            export_glb_with_stats(
+                &s,
+                &ExportOptions {
+                    normals,
+                    materials: vec![
+                        Material {
+                            name: "wood".into(),
+                            base_color: [0.5, 0.3, 0.1, 1.0],
+                            metallic: 0.0,
+                            roughness: 0.8,
+                        },
+                        Material {
+                            name: "glass".into(),
+                            base_color: [0.8, 0.9, 1.0, 0.4],
+                            metallic: 0.0,
+                            roughness: 0.1,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(run(ExportNormals::Flat).1.vertices, 24);
+        assert_eq!(run(ExportNormals::Auto(30.0)).1.vertices, 24);
+        assert_eq!(run(ExportNormals::Auto(100.0)).1.vertices, 8);
+        let (glb, st) = run(ExportNormals::Smooth);
+        assert_eq!((st.vertices, st.triangles), (8, 12));
+        assert_eq!(estimate_triangles(&glb).unwrap(), 12);
+        let mats = read_materials(&glb).unwrap();
+        assert_eq!(mats.len(), 2);
+        assert_eq!(mats[0].name, "wood");
+        assert_eq!(mats[1].base_color, [0.8, 0.9, 1.0, 0.4]);
+        assert_eq!(mats[0].roughness, 0.8);
+        let (json, _) = split_container(&glb).unwrap();
+        let doc: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(doc["materials"][1]["alphaMode"], "BLEND");
+        // Flat normals really are face normals.
+        let back = import(&run(ExportNormals::Flat).0).unwrap();
+        let m = &back.objects[0].mesh;
+        let n = m.attr(AttrDomain::Corner, attr::NORMAL).unwrap().as_vec3().unwrap();
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let d = crate::math::dot(n[h.index()], m.face_normal(f));
+                assert!((d - 1.0).abs() < 1e-5);
+            }
+        }
     }
 
     #[test]
