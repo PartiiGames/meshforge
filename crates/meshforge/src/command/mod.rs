@@ -929,6 +929,63 @@ impl Session {
                     Ok(Default::default())
                 })
             }
+            Command::Decimate {
+                object,
+                ratio,
+                triangles,
+                error,
+                lock_vertices,
+                lock_selection,
+                feature_angle,
+                lock_boundary,
+                keep_shells,
+            } => {
+                use crate::ops::{DecimateOptions, DecimateTarget};
+                let idx = self.require(&object)?;
+                let target = match (ratio, triangles, error) {
+                    (Some(r), None, None) => {
+                        if !(r > 0.0 && r <= 1.0) {
+                            return Err(CommandError::invalid("ratio", "must be in (0, 1]"));
+                        }
+                        DecimateTarget::Ratio(r)
+                    }
+                    (None, Some(t), None) => DecimateTarget::Triangles(t as usize),
+                    (None, None, Some(e)) => {
+                        if !(e.is_finite() && e >= 0.0) {
+                            return Err(CommandError::invalid("error", "must be >= 0"));
+                        }
+                        DecimateTarget::Error(e)
+                    }
+                    _ => {
+                        return Err(CommandError::invalid(
+                            "ratio",
+                            "give exactly one of ratio, triangles, error",
+                        ))
+                    }
+                };
+                if let Some(a) = feature_angle {
+                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
+                        return Err(CommandError::invalid("feature_angle", "must be in [0, 180]"));
+                    }
+                }
+                let o = &self.objects[idx];
+                let mut locked: Vec<VertId> = Vec::new();
+                if let Some(ids) = lock_vertices {
+                    select::check_vertices(&o.mesh, &o.name, &ids)?;
+                    locked.extend(ids.into_iter().map(VertId::new));
+                }
+                if lock_selection {
+                    locked.extend(o.selection.vertex_ids(&o.mesh).into_iter().map(VertId::new));
+                }
+                let opts = DecimateOptions {
+                    locked_vertices: locked,
+                    feature_angle_deg: feature_angle,
+                    lock_boundary,
+                    keep_shells,
+                    ..Default::default()
+                };
+                self.run_edit(tx, op, idx, |m| edit_ops::decimate(m, target, &opts))
+            }
             Command::Transform {
                 object,
                 target,
@@ -1361,6 +1418,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::MergeByDistance { object, .. }
         | Command::LoopCut { object, .. }
         | Command::DeleteFaces { object, .. }
+        | Command::Decimate { object, .. }
         | Command::Transform { object, .. }
         | Command::Select { object, .. } => Some(object),
         Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),

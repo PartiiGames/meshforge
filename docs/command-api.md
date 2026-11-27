@@ -209,6 +209,29 @@ else to the current selection's vertices, else applies to all vertices.
 {"op":"merge_by_distance","object":"box","distance":0.0001}
 ```
 
+### decimate
+
+Simplifies the object by quadric edge collapse (`meshforge::ops::decimate`).
+Give exactly one target: `ratio` (fraction of the triangles to keep, in
+(0, 1]), `triangles` (keep at most this many) or `error` (stop when the
+collapse error would exceed this fraction of the bounding-box diagonal).
+Quads and n-gons are triangulated first; the result is all triangles and
+every id changes (the result reports the renumbering like `subdivide`).
+
+UVs, normals, colours and skin weights are carried across; UV seams and open
+boundaries only collapse along themselves. Optional: `lock_vertices` (ids
+that must not move; their faces are kept), `lock_selection` (also lock the
+current selection's vertices, e.g. a selected face or hands region),
+`feature_angle` (degrees; sharper edges are kept like seams), `lock_boundary`,
+`keep_shells` (never remove a small disconnected piece entirely). A
+`warnings` entry says if the target could not be reached.
+
+```json
+{"op":"decimate","object":"box","ratio":0.5,"feature_angle":40}
+```
+
+For an hlab phone tier: `{"op":"decimate","object":"body","triangles":7700}`.
+
 ### delete_faces
 
 Deletes faces (default: the face selection). Edges left without faces go

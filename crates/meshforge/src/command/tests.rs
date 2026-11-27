@@ -865,3 +865,45 @@ fn doc_examples_run_in_sequence() {
         assert!(expected, "{ex} -> {out}");
     }
 }
+
+#[test]
+fn decimate_command() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
+    );
+    let before = mesh(&s, "a").clone();
+    let tris = before.triangulate().len();
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","ratio":0.5}));
+    assert!(r["counts"]["faces"].as_u64().unwrap() as usize <= tris / 2);
+    mesh(&s, "a").validate().unwrap();
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(mesh(&s, "a"), &before);
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","triangles":100}));
+    assert_eq!(r["counts"]["faces"], 100);
+    // Locked vertices keep their position.
+    ok(&mut s, json!({"op":"undo"}));
+    let p0 = before.position(VertId::new(0));
+    ok(
+        &mut s,
+        json!({"op":"decimate","object":"a","triangles":60,"lock_vertices":[0]}),
+    );
+    let m = mesh(&s, "a");
+    assert!(m.vertices().any(|v| m.position(v) == p0));
+    // Argument checks.
+    for cmd in [
+        json!({"op":"decimate","object":"a"}),
+        json!({"op":"decimate","object":"a","ratio":0.5,"triangles":10}),
+        json!({"op":"decimate","object":"a","ratio":0}),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], "ratio");
+    }
+    let e = err(&mut s, json!({"op":"decimate","object":"a","error":-1}));
+    assert_eq!(e["field"], "error");
+    let e = err(
+        &mut s,
+        json!({"op":"decimate","object":"a","ratio":0.5,"lock_vertices":[999999]}),
+    );
+    assert_eq!(e["code"], "vertex_not_found");
+}
