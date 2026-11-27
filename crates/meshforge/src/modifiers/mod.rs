@@ -5,10 +5,15 @@
 
 mod array;
 mod solidify;
+mod stack;
 
 pub use array::{
     array, predict_array_faces, ArrayError, ArrayMode, ArrayOptions, ArrayResult, MAX_ARRAY_COUNT,
 };
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
+};
+pub use stack::{
+    array_options, mesh_content_hash, AxisArg, Evaluation, ModAxis, Modifier, ModifierEntry,
+    ModifierKind, ModifierOutput, ModifierParamError, ModifierStack, StageInfo,
 };

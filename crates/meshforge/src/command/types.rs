@@ -150,6 +150,153 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pivot: Option<Pivot>,
     },
+    /// Bevels edges (or, with `affect: "vertices"`, vertices): replaces
+    /// them with `segments`-step rounded or chamfered strips and corner
+    /// patches. Exactly one of `edges`, `faces` (bevel the border of the face
+    /// region), `vertices` or `select` names the target; default: the
+    /// current selection (a face selection bevels its border). Selects the
+    /// new faces.
+    Bevel {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Bevel the border edges of this face region.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Vertices: with `affect: "vertices"` these are cut off; otherwise
+        /// the edges between two of them are bevelled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Edges chosen by a rule: `{"sharper_than_deg":30}` or `{"all":true}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// `edges` (default) or `vertices`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        affect: Option<BevelAffect>,
+        /// Bevel width, measured as `width_mode` says (0 = no-op).
+        width: f32,
+        /// `offset` (default: distance from the edge along each face),
+        /// `width` (across the new strip), `depth` (from the old edge to the
+        /// new strip) or `percent` (of the adjacent edge lengths).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_mode: Option<crate::ops::WidthMode>,
+        /// Profile segments, 1..=256 (default 1 = chamfer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Profile shape in (0, 1): 0.5 circular (default), 0.25 straight,
+        /// towards 1 boxy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<f32>,
+        /// Shrink the width where bevels would overlap (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clamp: Option<bool>,
+        /// Store custom normals that keep the flat faces flat-shaded and
+        /// blend across the bevel (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harden_normals: Option<bool>,
+    },
+    /// Repeats the object: linear (`offset` between copies) or radial
+    /// (`axis`, total `angle_deg`, `center`). Copy 0 keeps the ids.
+    Array {
+        /// Object name.
+        object: String,
+        /// Copies including the original, 1..=10000.
+        count: u32,
+        /// Linear: translation between copies (default `[1,0,0]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<[f32; 3]>,
+        /// Radial: `"x"`, `"y"`, `"z"` or a direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<crate::modifiers::AxisArg>,
+        /// Radial: total angle in degrees (default 360; a full turn spaces
+        /// copies `360/count` apart, a partial one puts the last copy at the angle).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Radial: a point on the axis (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Weld coincident vertices of neighbouring copies (default 0 = off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_distance: Option<f32>,
+    },
+    /// Gives the surface thickness: an inner shell plus rim quads along
+    /// open boundaries.
+    Solidify {
+        /// Object name.
+        object: String,
+        /// Wall thickness (> 0).
+        thickness: f32,
+        /// Placement in [-1, 1]: -1 grows inwards (default), 1 outwards, 0 centred.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Keep the wall thickness at corners (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        even_thickness: Option<bool>,
+        /// Close open boundaries with rim quads (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_rim: Option<bool>,
+    },
+    /// Adds a modifier to the object's non-destructive stack.
+    AddModifier {
+        /// Object name.
+        object: String,
+        /// The modifier, e.g. `{"type":"bevel","width":0.02,"segments":3,"angle_deg":30}`.
+        modifier: crate::modifiers::ModifierEntry,
+        /// Position in the stack (default: the end).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
+    /// Replaces a modifier's parameters and/or toggles it.
+    SetModifier {
+        /// Object name.
+        object: String,
+        /// Stack position.
+        index: usize,
+        /// New definition (default: keep).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modifier: Option<crate::modifiers::ModifierEntry>,
+        /// Enable or disable (default: keep).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+    },
+    /// Removes a modifier from the stack.
+    RemoveModifier {
+        /// Object name.
+        object: String,
+        /// Stack position.
+        index: usize,
+    },
+    /// Moves a modifier within the stack.
+    MoveModifier {
+        /// Object name.
+        object: String,
+        /// Current position.
+        from: usize,
+        /// New position.
+        to: usize,
+    },
+    /// Bakes modifiers into the object's mesh: one (`index`, default 0) on
+    /// its own, or the whole stack with `all`.
+    ApplyModifier {
+        /// Object name.
+        object: String,
+        /// Stack position (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+        /// Bake the whole evaluated stack and clear it (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// Replaces the object's whole modifier stack (load a saved stack; an
+    /// empty list clears it).
+    SetModifiers {
+        /// Object name.
+        object: String,
+        /// The stack, as `query` with `"include":["modifiers"]` returns it.
+        modifiers: Vec<crate::modifiers::ModifierEntry>,
+    },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
         /// Object name.
@@ -202,6 +349,9 @@ pub enum Command {
         /// Object names; default all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objects: Option<Vec<String>>,
+        /// Export the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
     },
     /// Reverts the last recorded commands.
     Undo {
@@ -229,6 +379,15 @@ pub const ALL_OPS: &[&str] = &[
     "loop_cut",
     "delete_faces",
     "transform",
+    "bevel",
+    "array",
+    "solidify",
+    "add_modifier",
+    "set_modifier",
+    "remove_modifier",
+    "move_modifier",
+    "apply_modifier",
+    "set_modifiers",
     "select",
     "query",
     "import_gltf",
@@ -251,6 +410,15 @@ impl Command {
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
             Command::Transform { .. } => "transform",
+            Command::Bevel { .. } => "bevel",
+            Command::Array { .. } => "array",
+            Command::Solidify { .. } => "solidify",
+            Command::AddModifier { .. } => "add_modifier",
+            Command::SetModifier { .. } => "set_modifier",
+            Command::RemoveModifier { .. } => "remove_modifier",
+            Command::MoveModifier { .. } => "move_modifier",
+            Command::ApplyModifier { .. } => "apply_modifier",
+            Command::SetModifiers { .. } => "set_modifiers",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -351,6 +519,29 @@ pub enum PivotKind {
     BboxCenter,
     /// World origin.
     Origin,
+}
+
+/// What `bevel` acts on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BevelAffect {
+    /// Bevel edges.
+    #[default]
+    Edges,
+    /// Cut off vertices.
+    Vertices,
+}
+
+/// Edges chosen by a rule (`bevel`'s `select`): exactly one key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSelect {
+    /// Edges whose two faces meet at more than this many degrees (0..=180).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharper_than_deg: Option<f32>,
+    /// Every edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
 }
 
 /// Selection domain.
@@ -582,6 +773,9 @@ pub enum QueryItem {
     Validate,
     /// All objects and skeletons in the session.
     Objects,
+    /// The modifier stack (savable with `set_modifiers`), per-stage reports
+    /// and the evaluated counts.
+    Modifiers,
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +901,17 @@ pub struct SkeletonSummary {
     pub bones: usize,
 }
 
+/// An object's modifier stack as reported to the caller.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModifiersInfo {
+    /// The stack definition (feed it to `set_modifiers` to restore it).
+    pub stack: Vec<crate::modifiers::ModifierEntry>,
+    /// What each modifier did in the last evaluation, in order.
+    pub stages: Vec<crate::modifiers::StageInfo>,
+    /// Counts of the evaluated mesh (what the preview and export show).
+    pub evaluated: Counts,
+}
+
 /// Output of `query`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct QueryOutput {
@@ -734,6 +939,9 @@ pub struct QueryOutput {
     /// Validation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validate: Option<ValidateInfo>,
+    /// Modifier stack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<ModifiersInfo>,
     /// True if `faces` or `vertices` hit `limit`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
@@ -795,6 +1003,9 @@ pub struct CommandResult {
     /// Selection of `object` after the command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
+    /// Modifier stack of `object` after a modifier command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<ModifiersInfo>,
     /// `query` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<QueryOutput>,

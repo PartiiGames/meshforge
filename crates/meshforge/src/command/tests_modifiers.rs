@@ -1,0 +1,427 @@
+//! Command tests for bevel, array, solidify and the modifier stack.
+
+use super::*;
+use crate::modifiers::Modifier;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+fn err(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], false, "command {cmd} should fail: {out}");
+    out["error"].clone()
+}
+
+fn cube(s: &mut Session, name: &str) {
+    ok(
+        s,
+        json!({"op":"create_primitive","kind":"cube","name":name}),
+    );
+}
+
+fn faces(r: &Value) -> u64 {
+    r["counts"]["faces"].as_u64().unwrap()
+}
+
+fn warnings(r: &Value) -> String {
+    r["warnings"].to_string()
+}
+
+#[test]
+fn bevel_targets() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"sharper_than_deg":30},"width":0.05,"segments":3}),
+    );
+    assert_eq!(faces(&r), 98);
+    assert_eq!(r["selection"]["count"], 92);
+    assert_eq!(r["deleted_vertices"].as_array().unwrap().len(), 8);
+    s.object("a").unwrap().mesh.validate().unwrap();
+    // One edge by vertex ids.
+    cube(&mut s, "b");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"b","edges":[[0,2]],"width":0.1,"segments":2}),
+    );
+    assert_eq!(r["counts"], json!({"vertices":12,"edges":18,"faces":8}));
+    // A face's outline (the top face of a cube: 4 border edges).
+    cube(&mut s, "c");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"c","faces":[3],"width":0.1}),
+    );
+    // 4 strips; at each corner the two strips meet on the vertical edge.
+    assert_eq!(faces(&r), 6 + 4);
+    // From a face selection, same result.
+    cube(&mut s, "d");
+    ok(
+        &mut s,
+        json!({"op":"select","object":"d","select":{"faces":[3]}}),
+    );
+    let r = ok(&mut s, json!({"op":"bevel","object":"d","width":0.1}));
+    assert_eq!(faces(&r), 10);
+    // Vertices.
+    cube(&mut s, "e");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"e","vertices":[0,1],"affect":"vertices","width":0.2}),
+    );
+    assert_eq!(faces(&r), 8);
+    // Edges between given vertices.
+    cube(&mut s, "f");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"f","vertices":[0,2],"width":0.1}),
+    );
+    assert_eq!(faces(&r), 7);
+    // All edges, percent width, harden normals keeps stored normals.
+    cube(&mut s, "g");
+    ok(
+        &mut s,
+        json!({"op":"bevel","object":"g","select":{"all":true},"width":10,"width_mode":"percent","harden_normals":true}),
+    );
+    assert!(s
+        .object("g")
+        .unwrap()
+        .mesh
+        .attr(AttrDomain::Corner, NORMAL)
+        .is_some());
+    // Undo restores the cube.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.object("g").unwrap().mesh.num_faces(), 6);
+}
+
+#[test]
+fn bevel_noops_warn_and_errors_keep_format() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    let before = s.history().undo;
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"all":true},"width":0}),
+    );
+    assert!(warnings(&r).contains("width is 0"), "{r}");
+    assert_eq!(faces(&r), 6);
+    let r = ok(&mut s, json!({"op":"bevel","object":"a","width":0.1}));
+    assert!(warnings(&r).contains("nothing is selected"), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"sharper_than_deg":120},"width":0.1}),
+    );
+    assert!(warnings(&r).contains("sharper than 120"), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","edges":[],"width":0.1}),
+    );
+    assert!(warnings(&r).contains("edges is empty"), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"a","faces":[0,1,2,3,4,5],"width":0.1}),
+    );
+    assert!(warnings(&r).contains("no border edges"), "{r}");
+    // No-ops are not recorded.
+    assert_eq!(s.history().undo, before);
+    // Open boundary edges are skipped.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":2,"ny":1}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"g","edges":[[0,1]],"width":0.1}),
+    );
+    assert!(warnings(&r).contains("boundary"), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"g","select":{"all":true},"width":0.1}),
+    );
+    assert!(warnings(&r).contains("skipped"), "{r}");
+    // Clamping warns.
+    cube(&mut s, "c");
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"c","select":{"all":true},"width":5}),
+    );
+    assert!(warnings(&r).contains("clamped"), "{r}");
+    // Errors.
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","edges":[[0,7]],"width":0.1}),
+    );
+    assert_eq!(e["code"], "edge_not_found");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"all":true},"width":-1}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["field"].as_str()),
+        (Some("invalid_argument"), Some("width"))
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"all":true},"width":0.1,"segments":0}),
+    );
+    assert_eq!(e["field"], "segments");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{"all":true},"width":0.1,"profile":1}),
+    );
+    assert_eq!(e["field"], "profile");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","faces":[3],"edges":[[0,2]],"width":0.1}),
+    );
+    assert_eq!(e["code"], "invalid_argument");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","select":{},"width":0.1}),
+    );
+    assert_eq!(e["field"], "select");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","width":0.1,"segs":2}),
+    );
+    assert_eq!(e["code"], "parse");
+    let e = err(
+        &mut s,
+        json!({"op":"bevel","object":"a","faces":[99],"width":0.1}),
+    );
+    assert_eq!(e["code"], "face_not_found");
+}
+
+#[test]
+fn array_and_solidify_commands() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"a","count":3,"offset":[2,0,0]}),
+    );
+    assert_eq!(faces(&r), 18);
+    assert_eq!(r["selection"]["count"], 12);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"t","size":0.2,"center":[1,0,0]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"t","count":12,"axis":"y"}),
+    );
+    assert_eq!(faces(&r), 72);
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"t","count":2,"axis":[0,0,1],"angle_deg":90,"center":[0,0,0]}),
+    );
+    assert_eq!(faces(&r), 144);
+    let r = ok(&mut s, json!({"op":"array","object":"a","count":1}));
+    assert!(warnings(&r).contains("count is 1"));
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"a","count":2,"offset":[1,0,0],"axis":"x"}),
+    );
+    assert_eq!(e["field"], "offset");
+    let e = err(&mut s, json!({"op":"array","object":"a","count":0}));
+    assert_eq!(e["field"], "count");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"a","count":2,"angle_deg":90}),
+    );
+    assert_eq!(e["field"], "angle_deg");
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"big","nx":50,"ny":50}),
+    );
+    let e = err(&mut s, json!({"op":"array","object":"big","count":10000}));
+    assert!(e["message"].as_str().unwrap().contains("faces"), "{e}");
+    // Welded tiles.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"g","count":4,"offset":[1,0,0],"merge_distance":0.001}),
+    );
+    assert_eq!(r["counts"], json!({"vertices":10,"edges":13,"faces":4}));
+    assert_eq!(r["renumbered"], true);
+    let r = ok(
+        &mut s,
+        json!({"op":"solidify","object":"g","thickness":0.1}),
+    );
+    assert_eq!(faces(&r), 4 * 2 + 10);
+    s.object("g").unwrap().mesh.validate().unwrap();
+    let r = ok(&mut s, json!({"op":"solidify","object":"g","thickness":0}));
+    assert!(warnings(&r).contains("thickness is 0"));
+    let e = err(
+        &mut s,
+        json!({"op":"solidify","object":"g","thickness":0.1,"offset":3}),
+    );
+    assert_eq!(e["field"], "offset");
+}
+
+#[test]
+fn modifier_stack_commands_and_undo() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.05,"segments":3,"angle_deg":30}}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 98);
+    assert_eq!(faces(&r), 6, "the cage is unchanged");
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"array","count":2,"offset":[3,0,0]}}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 196);
+    assert_eq!(r["modifiers"]["stages"][1]["type"], "array");
+    // Preview shows the evaluated mesh, the cage buffers the base.
+    let p = s.preview_buffers("a", true).unwrap();
+    let c = s.cage_preview_buffers("a", true).unwrap();
+    assert_eq!(c.tri_faces.len(), 12);
+    assert!(p.tri_faces.len() > 300);
+    // Toggle, edit, move.
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"a","index":0,"enabled":false}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 12);
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"a","index":0,"modifier":{"type":"bevel","width":0.05,"segments":1,"angle_deg":30}}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 52);
+    let r = ok(
+        &mut s,
+        json!({"op":"move_modifier","object":"a","from":1,"to":0}),
+    );
+    assert_eq!(r["modifiers"]["stack"][0]["type"], "array");
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 52);
+    // Editing the cage re-evaluates.
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"a","faces":[3],"distance":0.5}),
+    );
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"a","include":["modifiers"]}),
+    );
+    let ev = q["query"]["modifiers"]["evaluated"]["faces"]
+        .as_u64()
+        .unwrap();
+    assert!(ev > 52, "{q}");
+    // Save and restore the stack.
+    let saved = q["query"]["modifiers"]["stack"].clone();
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[]}),
+    );
+    assert!(s.object("a").unwrap().modifiers.is_empty());
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":saved}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"].as_u64().unwrap(), ev);
+    // Undo walks back through set_modifiers, extrude, move, set, set.
+    for _ in 0..2 {
+        ok(&mut s, json!({"op":"undo"}));
+    }
+    assert_eq!(s.object("a").unwrap().modifiers.len(), 2);
+    ok(&mut s, json!({"op":"undo","steps":4}));
+    let o = s.object("a").unwrap();
+    assert_eq!(o.mesh.num_faces(), 6);
+    assert_eq!(o.modifiers.entries()[0].kind.type_name(), "bevel");
+    assert!(o.modifiers.entries()[0].enabled);
+    assert_eq!(o.evaluated().num_faces(), 196);
+    ok(&mut s, json!({"op":"redo","steps":6}));
+    assert_eq!(s.object("a").unwrap().evaluated().num_faces() as u64, ev);
+    // Remove and errors.
+    let e = err(
+        &mut s,
+        json!({"op":"remove_modifier","object":"a","index":5}),
+    );
+    assert_eq!(e["field"], "index");
+    let e = err(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":-1}}),
+    );
+    assert_eq!(e["field"], "modifier.width");
+    let e = err(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"twist"}}),
+    );
+    assert_eq!(e["code"], "parse");
+    let e = err(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"merge","distance":0}]}),
+    );
+    assert_eq!(e["field"], "modifiers[0].modifier.distance");
+    ok(
+        &mut s,
+        json!({"op":"remove_modifier","object":"a","index":1}),
+    );
+    assert_eq!(s.object("a").unwrap().modifiers.len(), 1);
+}
+
+#[test]
+fn apply_and_export() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"array","count":2,"offset":[3,0,0]}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.05,"angle_deg":30}}),
+    );
+    // Export applies modifiers by default.
+    let full = ok(&mut s, json!({"op":"export_glb"}))["glb_bytes"]
+        .as_u64()
+        .unwrap();
+    let cage = ok(&mut s, json!({"op":"export_glb","apply_modifiers":false}))["glb_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(full > cage);
+    // Apply the second one alone: warns that the first is not baked.
+    let r = ok(
+        &mut s,
+        json!({"op":"apply_modifier","object":"a","index":1}),
+    );
+    assert!(warnings(&r).contains("not baked"), "{r}");
+    assert_eq!(faces(&r), 26);
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 52);
+    let r = ok(
+        &mut s,
+        json!({"op":"apply_modifier","object":"a","all":true}),
+    );
+    assert_eq!(faces(&r), 52);
+    assert_eq!(r["renumbered"], true);
+    assert!(s.object("a").unwrap().modifiers.is_empty());
+    let e = err(&mut s, json!({"op":"apply_modifier","object":"a"}));
+    assert_eq!(e["code"], "invalid_argument");
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    let o = s.object("a").unwrap();
+    assert_eq!((o.mesh.num_faces(), o.modifiers.len()), (6, 2));
+    // A failing stage is reported and skipped.
+    cube(&mut s, "b");
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"b","modifier":{"type":"subdivide","levels":1}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"b","include":["modifiers","counts"]}),
+    );
+    assert_eq!(r["query"]["modifiers"]["evaluated"]["faces"], 24);
+}

@@ -61,10 +61,11 @@ through JSON commands. The same contract works natively
 | `moved_vertices` | `transform`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards |
+| `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `reverted` | `undo` / `redo`: labels of the steps reverted |
 | `history` | `{undo, redo}`: steps available |
-| `warnings` | non-fatal notes (repairs on import, ...) |
+| `warnings` | non-fatal notes (repairs on import, a no-op bevel, a clamped width, ...) |
 
 Fields that do not apply are left out.
 
@@ -221,13 +222,181 @@ too, and so do vertices left without edges unless
 
 Result: `deleted_faces`, `deleted_vertices` (ids of everything removed).
 
+### bevel
+
+Rounds or chamfers edges: each edge becomes a strip of `segments` faces
+(default 1 = a flat chamfer) shaped by `profile` (0.5 = circular, the
+default; 0.25 = straight; towards 1 = boxy), and corners where bevelled
+edges meet get a patch of quads. Name the edges with exactly one of:
+
+* `edges`: `[[a,b],...]`, each edge by two vertex ids (as for `loop_cut`);
+* `faces`: face ids; the border edges of that face region are bevelled
+  (bevelling a face's outline);
+* `vertices`: vertex ids; the edges between two of them, or with
+  `"affect":"vertices"` the vertices themselves are cut off;
+* `select`: `{"sharper_than_deg":30}` (edges whose faces meet at more than
+  30 degrees) or `{"all":true}`;
+* nothing: the current selection (a face selection bevels its border).
+
+`width` is the bevel size, measured per `width_mode`: `offset` (default:
+from the old edge along each face), `width` (across the new strip), `depth`
+(from the old edge in to the strip) or `percent` (of the neighbouring edge
+lengths). `clamp` (default true) shrinks the width evenly where bevels would
+overlap, with a warning. `harden_normals` (default false) stores normals that
+keep the big faces flat-shaded. Open boundary edges cannot be bevelled and
+are skipped with a warning. A zero width or a target that matches nothing is
+a no-op with a warning, not an error. Original faces keep their ids; the new
+faces are selected.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"crate"},
+  {"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3}
+]
+```
+
+```json
+{"op":"bevel","object":"crate","faces":[3],"width":0.02,"segments":2,"profile":0.25}
+```
+
+Result: `new_faces` (strips and corner patches), `new_vertices`,
+`deleted_vertices` (the bevelled corners), `selection` = new faces,
+`warnings`.
+
+### array
+
+Repeats the whole object `count` times (including the original). Linear:
+copy *k* is moved by *k* x `offset` (default `[1,0,0]`). Radial: give `axis`
+(`"x"`, `"y"`, `"z"` or a direction), `angle_deg` (default 360) and `center`
+(default origin); a full turn spaces the copies `360/count` degrees apart, a
+partial angle puts the last copy at `angle_deg`. `merge_distance` (default 0
+= off) welds coincident vertices where copies touch. The original keeps its
+ids; the copies' faces are selected.
+
+```json
+{"op":"array","object":"crate","count":3,"offset":[1.5,0,0]}
+```
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"tooth","size":0.2,"center":[1,0,0]},
+  {"op":"array","object":"tooth","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
+]
+```
+
+### solidify
+
+Gives a surface thickness: every face gets a reversed copy moved
+`thickness` against the normals, and open boundaries are closed with rim
+quads (`fill_rim`, default true). `offset` places the wall: -1 grows inwards
+(default), 1 outwards, 0 centred on the surface. `even_thickness` keeps the
+wall thickness at corners. The inner shell is selected.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"plate","nx":2,"ny":2},
+  {"op":"solidify","object":"plate","thickness":0.05}
+]
+```
+
+### Modifiers
+
+Every object has a **modifier stack**: an ordered list of operations that
+is evaluated on top of the object's mesh without changing it. The preview
+and `export_glb` show the evaluated result; edit commands (`extrude`,
+`transform`, `select` ids, ...) keep acting on the object's own mesh, the
+*cage*. Changing the cage or a modifier re-evaluates only what changed
+(each stage is cached). A modifier that fails is skipped (its input passes
+through) and the result says why in `warnings` and `modifiers.stages`.
+
+A modifier is a JSON object with a `"type"` and its parameters, plus
+optional `"enabled"` (default true):
+
+| type | parameters (defaults) |
+|---|---|
+| `subdivide` | `levels` (1, up to 4) |
+| `mirror` | `axis`; `merge_distance` (0.0001) |
+| `bevel` | `width`; `segments` (1), `profile` (0.5), `angle_deg` (all edges; else edges sharper than this), `width_mode` (`offset`), `clamp` (true), `harden_normals` (false) |
+| `merge` | `distance` |
+| `transform` | `translate` ([0,0,0]), `rotate_deg` ([0,0,0], X then Y then Z), `scale` ([1,1,1]); about the origin |
+| `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]); `merge_distance` (0) |
+| `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
+
+Modifier commands return `modifiers`: `stack` (the definitions; pass them
+to `set_modifiers` to restore the stack later), `stages` (per modifier:
+`type`, `enabled`, `faces`, `vertices` after it, and any `error` or
+`warnings`) and `evaluated` (counts of the final mesh). They are undoable.
+
+### add_modifier
+
+Adds `modifier` at `index` (default: the end).
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"rounded"},
+  {"op":"add_modifier","object":"rounded","modifier":{"type":"bevel","width":0.05,"segments":3,"angle_deg":30}},
+  {"op":"add_modifier","object":"rounded","modifier":{"type":"array","count":4,"offset":[1.2,0,0]}}
+]
+```
+
+### set_modifier
+
+Replaces the definition at `index` (`modifier`) and/or switches it on or off
+(`enabled`).
+
+```json
+{"op":"set_modifier","object":"rounded","index":0,"modifier":{"type":"bevel","width":0.1,"segments":4,"angle_deg":30}}
+```
+
+```json
+{"op":"set_modifier","object":"rounded","index":1,"enabled":false}
+```
+
+### move_modifier
+
+Moves the modifier at `from` to position `to`.
+
+```json
+{"op":"move_modifier","object":"rounded","from":1,"to":0}
+```
+
+### set_modifiers
+
+Replaces the whole stack (an empty list clears it), e.g. with a `stack`
+saved from an earlier result or `query`.
+
+```json
+{"op":"set_modifiers","object":"rounded","modifiers":[{"type":"bevel","width":0.05,"segments":2,"angle_deg":30},{"type":"subdivide","levels":1},{"type":"solidify","thickness":0.02,"enabled":false}]}
+```
+
+### remove_modifier
+
+```json
+{"op":"remove_modifier","object":"rounded","index":2}
+```
+
+### apply_modifier
+
+Bakes a modifier into the object's mesh and removes it from the stack: the
+one at `index` (default 0) on its own (if it is not the first, the ones
+before it are not baked in; a warning says so), or with `"all":true` the
+whole evaluated stack. Ids may be renumbered (`renumbered`); query again.
+
+```json
+{"op":"apply_modifier","object":"rounded","index":0}
+```
+
+```json
+{"op":"apply_modifier","object":"rounded","all":true}
+```
+
 ### query
 
 Reads information without changing anything. `include` lists any of:
 `counts` (live and slot counts, triangles, shells, boundary loops; 0 loops =
 closed), `bbox`, `selection`, `faces` (id, centroid, normal, area, vertex
 ids), `vertices` (id, position), `validate`, `objects` (every object and
-skeleton). Default: `["counts","bbox","selection"]`, or `["objects"]` when
+skeleton), `modifiers` (the modifier stack, see above). Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
 
@@ -237,6 +406,10 @@ the selection, else everything, up to `limit` (256).
 
 ```json
 {"op":"query"}
+```
+
+```json
+{"op":"query","object":"crate","include":["modifiers"]}
 ```
 
 Result: `{"op":"query","object":"box","counts":{...},"query":{"counts":{"vertices":8,"edges":12,"faces":6,"triangles":12,"vertex_slots":8,"face_slots":6,"shells":1,"boundary_loops":0},"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]},"faces":[{"id":0,"centroid":[0,0,-1],"normal":[0,0,-1],"area":4,"vertices":[0,2,3,1]},...]},...}`
@@ -266,7 +439,9 @@ Imports Wavefront OBJ text given as base64, as one object (default name
 
 ### export_glb
 
-Exports `objects` (default all) with their skeletons as binary glTF.
+Exports `objects` (default all) with their skeletons as binary glTF, with
+their modifier stacks evaluated (`"apply_modifiers":false` exports the
+cages instead).
 
 ```json
 {"op":"export_glb","objects":["box"]}

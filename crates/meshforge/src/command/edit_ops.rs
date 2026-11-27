@@ -42,6 +42,9 @@ pub(crate) struct OpOutcome {
     pub remap: Option<Remap>,
     /// Non-fatal notes passed through to the result.
     pub warnings: Vec<String>,
+    /// Keep the stored normals the op wrote (e.g. bevel's harden normals)
+    /// instead of dropping them.
+    pub keep_normals: bool,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -114,7 +117,11 @@ pub(crate) fn merge_by_distance(
     }
     let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
     let remap = Remap {
-        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
         halfedges: Vec::new(),
         faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
     };
@@ -134,4 +141,101 @@ pub(crate) fn merge_by_distance(
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
     crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
     Ok(OpOutcome::default())
+}
+
+/// What `bevel` acts on, resolved by the session.
+#[derive(Debug)]
+pub(crate) enum BevelTarget {
+    /// Edges (boundary edges among them are skipped with a warning).
+    Edges(Vec<crate::EdgeId>),
+    /// Vertices to cut off.
+    Vertices(Vec<VertId>),
+}
+
+/// A resolved bevel target plus notes about how it was resolved.
+#[derive(Debug)]
+pub(crate) struct BevelTargetSpec {
+    pub kind: BevelTarget,
+    pub warnings: Vec<String>,
+}
+
+/// Bevel (non-empty target, checked arguments). Selects the new faces;
+/// renumbers only when the mesh had tombstones.
+pub(crate) fn bevel(
+    mesh: &mut Mesh,
+    target: &BevelTarget,
+    width: f32,
+    segments: u32,
+    profile: f32,
+    opts: &crate::ops::BevelOptions,
+) -> OpResult {
+    let r = match target {
+        BevelTarget::Edges(e) => crate::ops::bevel_edges(mesh, e, width, segments, profile, opts),
+        BevelTarget::Vertices(v) => {
+            crate::ops::bevel_vertices(mesh, v, width, segments, profile, opts)
+        }
+    }
+    .map_err(|e| failed("bevel", e))?;
+    let mut warnings = Vec::new();
+    if r.skipped_edges > 0 {
+        warnings.push(format!(
+            "{} open boundary edge(s) cannot be bevelled and were skipped",
+            r.skipped_edges
+        ));
+    }
+    if r.clamp_factor < 1.0 {
+        warnings.push(format!(
+            "width clamped to {:.1}% so the bevels do not overlap",
+            r.clamp_factor * 100.0
+        ));
+    }
+    Ok(OpOutcome {
+        select_faces: Some(r.new_faces),
+        remap: r.remap,
+        warnings,
+        keep_normals: opts.harden_normals,
+    })
+}
+
+/// Array (count >= 2, checked options). Selects the new copies' faces.
+pub(crate) fn array(mesh: &mut Mesh, opts: &crate::modifiers::ArrayOptions) -> OpResult {
+    let r = crate::modifiers::array(mesh, opts).map_err(|e| failed("array", e))?;
+    let mut warnings = Vec::new();
+    if r.merged > 0 {
+        warnings.push(format!("{} vertices welded between copies", r.merged));
+    }
+    // Welding renumbers; report it so the caller re-queries ids.
+    let remap = match (r.remap, r.merged > 0) {
+        (Some(rm), _) => Some(rm),
+        (None, true) => Some(Remap {
+            vertices: Vec::new(),
+            halfedges: Vec::new(),
+            faces: Vec::new(),
+        }),
+        (None, false) => None,
+    };
+    Ok(OpOutcome {
+        select_faces: if remap.is_none() {
+            Some(r.new_faces)
+        } else {
+            None
+        },
+        remap,
+        warnings,
+        keep_normals: false,
+    })
+}
+
+/// Solidify (thickness > 0, checked options). Selects the inner shell.
+pub(crate) fn solidify(mesh: &mut Mesh, opts: &crate::modifiers::SolidifyOptions) -> OpResult {
+    let r = crate::modifiers::solidify(mesh, opts).map_err(|e| failed("solidify", e))?;
+    Ok(OpOutcome {
+        select_faces: if r.remap.is_none() {
+            Some(r.shell_faces)
+        } else {
+            None
+        },
+        remap: r.remap,
+        ..Default::default()
+    })
 }
