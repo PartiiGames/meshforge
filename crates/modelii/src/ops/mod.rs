@@ -27,7 +27,7 @@ pub(crate) mod util;
 
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use loop_cut::{loop_cut, LoopCutResult};
-pub use merge::{merge_by_distance, MergeResult};
+pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};

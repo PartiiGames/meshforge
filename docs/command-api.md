@@ -171,6 +171,16 @@ Region-extrudes faces (default: the face selection) along their normals by
 
 Result: `new_faces` (caps and sides), `new_vertices`, `selection` = caps.
 
+### loop_cut
+
+Inserts `cuts` (default 1, up to 64) edge loops across the ring of quads
+through an edge. Name the edge by two vertex ids that are consecutive in a
+face (`query` with `"include":["faces"]` lists each face's vertices).
+
+```json
+{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}
+```
+
 ### subdivide
 
 Catmull-Clark subdivision of the whole object, `levels` 1..=4 (default 1).
@@ -197,16 +207,6 @@ else to the current selection's vertices, else applies to all vertices.
 
 ```json
 {"op":"merge_by_distance","object":"box","distance":0.0001}
-```
-
-### loop_cut
-
-Inserts `cuts` (default 1, up to 64) edge loops across the ring of quads
-through an edge. Name the edge by two vertex ids that are consecutive in a
-face (`query` with `"include":["faces"]` lists each face's vertices).
-
-```json
-{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}
 ```
 
 ### delete_faces

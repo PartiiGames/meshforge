@@ -583,7 +583,7 @@ fn undo_memory_cap_and_step_limit() {
 }
 
 #[test]
-fn stub_ops_report_not_implemented_and_change_nothing() {
+fn edit_ops_keep_mesh_valid_or_report_not_implemented() {
     let mut s = Session::new();
     cube(&mut s, "a");
     ok(
@@ -594,10 +594,10 @@ fn stub_ops_report_not_implemented_and_change_nothing() {
     let undo = s.history().undo;
     for cmd in [
         json!({"op":"extrude","object":"a","distance":0.2}),
+        json!({"op":"loop_cut","object":"a","edge":[0,2]}),
         json!({"op":"subdivide","object":"a"}),
         json!({"op":"mirror","object":"a","axis":"x"}),
         json!({"op":"merge_by_distance","object":"a","distance":0.001}),
-        json!({"op":"loop_cut","object":"a","edge":[0,2]}),
     ] {
         let out: Value = serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap();
         if out["ok"] == true {
@@ -615,7 +615,7 @@ fn stub_ops_report_not_implemented_and_change_nothing() {
     assert_eq!(e["code"], "edge_not_found");
     let e = err(
         &mut s,
-        json!({"op":"extrude","object":"a","faces":[42],"distance":1}),
+        json!({"op":"extrude","object":"a","faces":[999999],"distance":1}),
     );
     assert_eq!(e["code"], "face_not_found");
     let e = err(&mut s, json!({"op":"subdivide","object":"a","levels":9}));

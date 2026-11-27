@@ -21,7 +21,7 @@
 
 use super::util::collect;
 use crate::attr::AttrLayers;
-use crate::handles::VertId;
+use crate::handles::{FaceId, VertId};
 use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, DEAD, NONE};
 
@@ -31,6 +31,9 @@ pub struct MergeResult {
     /// For each old vertex slot, the vertex it became (`None` if it was
     /// deleted before the call). Several old vertices may share one.
     pub vertex_map: Vec<Option<VertId>>,
+    /// For each old face slot, the face it became (`None` if it was deleted
+    /// before the call or collapsed).
+    pub face_map: Vec<Option<FaceId>>,
     /// Number of vertices removed by welding.
     pub merged_vertices: usize,
     /// Number of faces dropped because they collapsed.
@@ -39,15 +42,40 @@ pub struct MergeResult {
 
 /// Welds vertices within `distance` of each other (see module docs).
 pub fn merge_by_distance(mesh: &mut Mesh, distance: Scalar) -> MergeResult {
+    merge_vertices_by_distance(mesh, distance, None)
+}
+
+/// Like [`merge_by_distance`], but only the given vertices (when `Some`) may
+/// weld, and only with each other. Dead or repeated handles are ignored.
+pub fn merge_vertices_by_distance(
+    mesh: &mut Mesh,
+    distance: Scalar,
+    only: Option<&[VertId]>,
+) -> MergeResult {
     let nv = mesh.v_he.len();
-    let live: Vec<u32> = (0..nv as u32)
-        .filter(|&v| mesh.v_he[v as usize] != DEAD)
-        .collect();
+    let live: Vec<u32> = match only {
+        None => (0..nv as u32)
+            .filter(|&v| mesh.v_he[v as usize] != DEAD)
+            .collect(),
+        Some(vs) => {
+            let mut l: Vec<u32> = vs
+                .iter()
+                .map(|v| v.raw())
+                .filter(|&v| (v as usize) < nv && mesh.v_he[v as usize] != DEAD)
+                .collect();
+            l.sort_unstable();
+            l.dedup();
+            l
+        }
+    };
     let rep = clusters(&mesh.pos, &live, distance.max(0.0));
 
     let identity = |mesh: &Mesh| MergeResult {
         vertex_map: (0..nv as u32)
             .map(|v| (mesh.v_he[v as usize] != DEAD).then_some(VertId(v)))
+            .collect(),
+        face_map: (0..mesh.f_he.len() as u32)
+            .map(|f| (mesh.f_he[f as usize] != DEAD).then_some(FaceId(f)))
             .collect(),
         merged_vertices: 0,
         removed_faces: 0,
@@ -58,18 +86,26 @@ pub fn merge_by_distance(mesh: &mut Mesh, distance: Scalar) -> MergeResult {
         return identity(mesh);
     }
 
-    // New vertex numbering: roots in slot order.
-    let mut new_id = vec![NONE; live.len()];
-    let mut root_slot: Vec<u32> = Vec::with_capacity(n_roots);
+    // Cluster root slot per old vertex slot (vertices outside `live` are
+    // their own root).
+    let mut root_of: Vec<u32> = (0..nv as u32).collect();
     for i in 0..live.len() {
-        if rep[i] as usize == i {
-            new_id[i] = root_slot.len() as u32;
-            root_slot.push(live[i]);
+        root_of[live[i] as usize] = live[rep[i] as usize];
+    }
+    // New vertex numbering: roots in slot order.
+    let mut new_id = vec![NONE; nv];
+    let mut root_slot: Vec<u32> = Vec::with_capacity(nv);
+    for v in 0..nv {
+        if mesh.v_he[v] != DEAD && root_of[v] as usize == v {
+            new_id[v] = root_slot.len() as u32;
+            root_slot.push(v as u32);
         }
     }
     let mut vertex_map_raw = vec![NONE; nv];
-    for i in 0..live.len() {
-        vertex_map_raw[live[i] as usize] = new_id[rep[i] as usize];
+    for v in 0..nv {
+        if mesh.v_he[v] != DEAD {
+            vertex_map_raw[v] = new_id[root_of[v] as usize];
+        }
     }
 
     // Faces over representatives.
@@ -138,8 +174,13 @@ pub fn merge_by_distance(mesh: &mut Mesh, distance: Scalar) -> MergeResult {
         .iter()
         .map(|&r| (r != NONE).then(|| VertId(first_copy[r as usize])))
         .collect();
+    let mut face_map = vec![None; mesh.f_he.len()];
+    for (nf, &i) in report.face_origin.iter().enumerate() {
+        face_map[face_src[i as usize] as usize] = Some(FaceId(nf as u32));
+    }
     let res = MergeResult {
         vertex_map,
+        face_map,
         merged_vertices: live.len() - n_roots,
         removed_faces: report.dropped_faces.len(),
     };
@@ -347,6 +388,18 @@ mod tests {
         assert_eq!(m.num_faces(), (n * n) as usize);
         assert_eq!(r.merged_vertices, (4 * n * n) as usize - w * w);
         assert_eq!(m.euler_characteristic(), 1);
+    }
+
+    #[test]
+    fn subset_only_welds_listed_vertices() {
+        let mut m = split_grid(2);
+        // Only the 4 vertices of face 0 and face 1 near their shared edge.
+        let only: Vec<VertId> = [1u32, 2, 4, 7].iter().map(|&v| VertId(v)).collect();
+        let r = merge_vertices_by_distance(&mut m, 1e-4, Some(&only));
+        m.validate().unwrap();
+        assert_eq!(r.merged_vertices, 2);
+        assert_eq!(m.num_vertices(), 16 - 2);
+        assert!(r.face_map.iter().all(|f| f.is_some()));
     }
 
     #[test]
