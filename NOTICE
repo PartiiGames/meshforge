@@ -69,7 +69,22 @@ Algorithms implemented from published papers and references (no code copied):
   normal filters, inpainting of unmatched vertices, boundary smoothing
   (crates/modelii/src/weights/transfer.rs). Written from the paper; no implementation was read.
 - A. Jacobson, L. Kavan, O. Sorkine-Hornung, "Robust Inside-Outside Segmentation using Generalized
-  Winding Numbers", SIGGRAPH 2013: poke-through metric in the transfer tests.
+  Winding Numbers", SIGGRAPH 2013: poke-through metric in the transfer tests, and shell
+  classification in auto_weights (crates/modelii/src/weights/heat.rs).
+- A. Van Oosterom, J. Strackee, "The Solid Angle of a Plane Triangle", IEEE Trans. Biomedical
+  Engineering 30(2), 1983: per-triangle solid angle of the winding number.
+- I. Baran, J. Popović, "Automatic Rigging and Animation of 3D Characters", SIGGRAPH 2007 [BP07]:
+  bone heat, (K + M·H) w = M·H·p with H from the nearest visible bone
+  (crates/modelii/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
+  Blender or others) was read. Twist ramp, finger, rigid and hair passes are modelii's own.
+- M. Garland, P. Heckbert, "Surface Simplification Using Quadric Error Metrics", SIGGRAPH 1997:
+  decimation in scripts/cc0-makehuman.py (test data generation only).
+
+Test data:
+- testdata/cc0/makehuman: base mesh and helper geometry from MakeHuman
+  (github.com/makehumancommunity/makehuman), dedicated to the public domain under CC0 1.0 by the
+  MakeHuman team (their LICENSE.md, section C). Decimated tiers, garments and skeleton derived by
+  scripts/cc0-makehuman.py and released under CC0 as well; see testdata/cc0/makehuman/README.md.
 
 crates/modelii-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).
