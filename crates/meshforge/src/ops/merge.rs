@@ -81,7 +81,11 @@ pub fn merge_vertices_by_distance(
         removed_faces: 0,
     };
     // rep is indexed like `live`; rep[i] is the live index of the cluster root.
-    let n_roots = rep.iter().enumerate().filter(|&(i, &r)| r as usize == i).count();
+    let n_roots = rep
+        .iter()
+        .enumerate()
+        .filter(|&(i, &r)| r as usize == i)
+        .count();
     if n_roots == live.len() {
         return identity(mesh);
     }
@@ -144,7 +148,13 @@ pub fn merge_vertices_by_distance(
     let csrc: Vec<u32> = report
         .corner_origin
         .iter()
-        .map(|&c| if c == NONE { NONE } else { corner_he[c as usize] })
+        .map(|&c| {
+            if c == NONE {
+                NONE
+            } else {
+                corner_he[c as usize]
+            }
+        })
         .collect();
     let fsrc: Vec<u32> = report
         .face_origin
@@ -217,7 +227,8 @@ fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     let inv = 1.0 / cell;
     let dim: [u64; 3] = std::array::from_fn(|k| (((hi[k] - lo[k]) * inv) as u64) + 3);
     let key_of = |q: Point3| -> u64 {
-        let c: [u64; 3] = std::array::from_fn(|k| (((q[k] - lo[k]) * inv) as u64).min(dim[k] - 3) + 1);
+        let c: [u64; 3] =
+            std::array::from_fn(|k| (((q[k] - lo[k]) * inv) as u64).min(dim[k] - 3) + 1);
         (c[0] * dim[1] + c[1]) * dim[2] + c[2]
     };
     let mut keys: Vec<(u64, u32)> = collect(n, |i| (key_of(p(i)), i as u32));
@@ -441,7 +452,9 @@ mod tests {
         let live: Vec<u32> = (0..10).collect();
         let r = clusters(&pts, &live, 1e-3);
         assert!(r.iter().all(|&x| x == 0));
-        let mut v: Vec<(u64, u32)> = (0..5000u32).map(|i| (((i * 7919) % 5003) as u64, i)).collect();
+        let mut v: Vec<(u64, u32)> = (0..5000u32)
+            .map(|i| (((i * 7919) % 5003) as u64, i))
+            .collect();
         radix_sort(&mut v, 5003);
         assert!(v.windows(2).all(|w| w[0].0 <= w[1].0));
     }

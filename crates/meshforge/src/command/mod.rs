@@ -18,13 +18,16 @@
 //! merge_by_distance, loop_cut) are dispatched through `command/edit_ops.rs`,
 //! the single integration point for them.
 
+mod budget;
 mod edit_ops;
+mod ops_ext;
 mod preview;
 mod select;
 #[cfg(test)]
 mod tests;
 mod types;
 
+pub use budget::{DEFAULT_MAX_FACES, MAX_FACES_CEILING};
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use select::Selection;
 pub use types::*;
@@ -32,7 +35,10 @@ pub use types::*;
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::io::{base64, gltf, obj};
 use crate::math::{add, scale, sub, Aabb, Point3};
-use crate::{FaceId, Mesh, Scene, Skeleton, VertId};
+use crate::{FaceId, Mesh, Skeleton, VertId};
+use budget::{
+    DEF_CAPSULE_RINGS, DEF_SEGMENTS, DEF_SPHERE_RINGS, DEF_TORUS_RINGS, DEF_TORUS_SEGMENTS,
+};
 use edit_ops::OpResult;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -46,6 +52,10 @@ pub struct SessionOptions {
     pub undo_memory_cap: usize,
     /// Maximum undo steps kept (default 256).
     pub undo_max_steps: usize,
+    /// Largest face count any op may produce for one object (default
+    /// [`DEFAULT_MAX_FACES`], at most [`MAX_FACES_CEILING`]). Checked from
+    /// the arguments before anything is allocated.
+    pub max_faces: u64,
 }
 
 impl Default for SessionOptions {
@@ -53,6 +63,7 @@ impl Default for SessionOptions {
         SessionOptions {
             undo_memory_cap: 256 << 20,
             undo_max_steps: 256,
+            max_faces: DEFAULT_MAX_FACES,
         }
     }
 }
@@ -97,6 +108,8 @@ enum Saved {
         index: usize,
         state: Option<Skeleton>,
     },
+    /// The whole material list.
+    Materials(Vec<MaterialInfo>),
 }
 
 #[derive(Debug)]
@@ -116,11 +129,11 @@ pub struct Session {
     redo: Vec<UndoEntry>,
     history_bytes: usize,
     opts: SessionOptions,
+    materials: Vec<MaterialInfo>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
 const MAX_GRID: u32 = 2048;
-const MAX_FACES: usize = 16 << 20;
 
 fn approx_mesh_bytes(m: &Mesh) -> usize {
     let mut b = m.vertex_slots() * 16 + m.halfedge_slots() * 16 + m.face_slots() * 4;
@@ -152,6 +165,7 @@ fn saved_bytes(s: &Saved) -> usize {
             ..
         } => positions.len() * 12 + selection.ids.len() * 4 + 64,
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
+        Saved::Materials(m) => m.len() * 64 + 64,
     }
 }
 
@@ -176,9 +190,11 @@ fn positive(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandErr
     if x.is_finite() && x > 0.0 {
         Ok(x)
     } else {
-        Err(CommandError::invalid(
+        Err(CommandError::invalid_with(
             field,
             format!("must be > 0, got {x}"),
+            "> 0",
+            "",
         ))
     }
 }
@@ -194,10 +210,32 @@ fn in_range(
     if (lo..=hi).contains(&x) {
         Ok(x)
     } else {
-        Err(CommandError::invalid(
+        Err(CommandError::invalid_with(
             field,
             format!("must be in {lo}..={hi}, got {x}"),
+            format!("{lo}..={hi}"),
+            "",
         ))
+    }
+}
+
+/// Triangles, vertices, faces and bounding box of a mesh.
+fn mesh_stats(m: &Mesh) -> Stats {
+    Stats {
+        tris: m.faces().map(|f| m.face_degree(f) - 2).sum(),
+        vertices: m.num_vertices(),
+        faces: Some(m.num_faces()),
+        bbox: m.bounding_box().map(bbox_info),
+        glb_bytes: None,
+    }
+}
+
+fn bbox_info(b: Aabb) -> BBox {
+    BBox {
+        min: b.min,
+        max: b.max,
+        center: b.center(),
+        size: b.size(),
     }
 }
 
@@ -272,10 +310,37 @@ impl Session {
 
     /// An empty session with custom limits.
     pub fn with_options(opts: SessionOptions) -> Self {
-        Session {
+        let mut s = Session {
             opts,
             ..Session::default()
+        };
+        if opts.max_faces == 0 {
+            s.opts.max_faces = DEFAULT_MAX_FACES;
+        } else {
+            s.set_max_faces(opts.max_faces);
         }
+        s
+    }
+
+    /// The face budget: the largest face count an op may produce for one
+    /// object.
+    pub fn max_faces(&self) -> u64 {
+        if self.opts.max_faces == 0 {
+            DEFAULT_MAX_FACES
+        } else {
+            self.opts.max_faces
+        }
+    }
+
+    /// Sets the face budget, clamped to `1..=MAX_FACES_CEILING`. Same as
+    /// `{"op":"set_limits","max_faces":n}`.
+    pub fn set_max_faces(&mut self, n: u64) {
+        self.opts.max_faces = n.clamp(1, MAX_FACES_CEILING);
+    }
+
+    /// The session's materials; a face's `material` layer value indexes this.
+    pub fn materials(&self) -> &[MaterialInfo] {
+        &self.materials
     }
 
     /// Objects in creation order.
@@ -369,6 +434,7 @@ impl Session {
                     Some(o) => format!("{} {o}", cmd.op_name()),
                     None => cmd.op_name().to_string(),
                 };
+                self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
                 match self.dispatch(cmd, &mut tx) {
                     Ok(r) => {
@@ -458,6 +524,7 @@ impl Session {
                     selection: s,
                 }
             }
+            Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Skeleton { name, index, state } => {
                 let cur_idx = self.find_skeleton(&name);
                 let cur = cur_idx.map(|i| self.skeletons.remove(i).skeleton);
@@ -541,7 +608,7 @@ impl Session {
                     Saved::Object { name, .. } | Saved::Positions { name, .. } => {
                         Some(name.clone())
                     }
-                    Saved::Skeleton { .. } => None,
+                    Saved::Skeleton { .. } | Saved::Materials(_) => None,
                 };
                 back.push(self.swap(item));
                 if let Some(n) = name {
@@ -617,6 +684,7 @@ impl Session {
             object: Some(o.name.clone()),
             counts: Some(counts(&o.mesh)),
             selection: Some(o.selection.info()),
+            stats: Some(mesh_stats(&o.mesh)),
             ..Default::default()
         }
     }
@@ -746,6 +814,7 @@ impl Session {
                 name,
                 size,
                 radius,
+                minor_radius,
                 height,
                 segments,
                 rings,
@@ -759,6 +828,7 @@ impl Session {
                 let given = [
                     ("size", size.is_some()),
                     ("radius", radius.is_some()),
+                    ("minor_radius", minor_radius.is_some()),
                     ("height", height.is_some()),
                     ("segments", segments.is_some()),
                     ("rings", rings.is_some()),
@@ -772,7 +842,11 @@ impl Session {
                     PrimitiveKind::Cube => &["size"],
                     PrimitiveKind::Grid => &["nx", "ny", "size_x", "size_y"],
                     PrimitiveKind::UvSphere => &["radius", "segments", "rings"],
-                    PrimitiveKind::Cylinder => &["radius", "height", "segments", "capped"],
+                    PrimitiveKind::Cylinder | PrimitiveKind::Cone => {
+                        &["radius", "height", "segments", "capped"]
+                    }
+                    PrimitiveKind::Torus => &["radius", "minor_radius", "segments", "rings"],
+                    PrimitiveKind::Capsule => &["radius", "height", "segments", "rings"],
                 };
                 if let Some((k, _)) = given.iter().find(|(k, g)| *g && !allowed.contains(k)) {
                     return Err(CommandError::invalid(
@@ -794,15 +868,57 @@ impl Session {
                     ),
                     PrimitiveKind::UvSphere => Mesh::uv_sphere(
                         positive("radius", radius, 0.5)?,
-                        in_range("segments", segments, 16, 3, MAX_SEGMENTS)?,
-                        in_range("rings", rings, 8, 2, MAX_SEGMENTS)?,
+                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                        in_range("rings", rings, DEF_SPHERE_RINGS, 2, MAX_SEGMENTS)?,
                     ),
                     PrimitiveKind::Cylinder => Mesh::cylinder(
                         positive("radius", radius, 0.5)?,
                         positive("height", height, 1.0)?,
-                        in_range("segments", segments, 16, 3, MAX_SEGMENTS)?,
+                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
                         capped.unwrap_or(true),
                     ),
+                    PrimitiveKind::Cone => Mesh::cone(
+                        positive("radius", radius, 0.5)?,
+                        positive("height", height, 1.0)?,
+                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                        capped.unwrap_or(true),
+                    ),
+                    PrimitiveKind::Torus => {
+                        let r = positive("radius", radius, 0.5)?;
+                        let mr = positive("minor_radius", minor_radius, 0.15)?;
+                        if mr >= r {
+                            return Err(CommandError::invalid_with(
+                                "minor_radius",
+                                format!("must be below radius ({r}), got {mr}"),
+                                format!("0 < minor_radius < {r}"),
+                                "the tube would pass through the centre and intersect itself; lower minor_radius or raise radius",
+                            ));
+                        }
+                        Mesh::torus(
+                            r,
+                            mr,
+                            in_range("segments", segments, DEF_TORUS_SEGMENTS, 3, MAX_SEGMENTS)?,
+                            in_range("rings", rings, DEF_TORUS_RINGS, 3, MAX_SEGMENTS)?,
+                        )
+                    }
+                    PrimitiveKind::Capsule => {
+                        let r = positive("radius", radius, 0.25)?;
+                        let h = positive("height", height, 1.0)?;
+                        if h < 2.0 * r {
+                            return Err(CommandError::invalid_with(
+                                "height",
+                                format!("must be at least 2 x radius ({}), got {h}", 2.0 * r),
+                                format!(">= {}", 2.0 * r),
+                                "height is the full length, tip to tip, including both rounded ends",
+                            ));
+                        }
+                        Mesh::capsule(
+                            r,
+                            h,
+                            in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                            in_range("rings", rings, DEF_CAPSULE_RINGS, 1, MAX_SEGMENTS)?,
+                        )
+                    }
                 };
                 if let Some(c) = center {
                     let c = finite3("center", c)?;
@@ -846,21 +962,26 @@ impl Session {
                 if !distance.is_finite() {
                     return Err(CommandError::invalid("distance", "must be a finite number"));
                 }
+                if budget::region_border_edges(&self.objects[idx].mesh, &faces) == 0 {
+                    let mut res = self.base_result(op, idx);
+                    res.warnings.push(
+                        "extrude: selection covers the whole closed surface; nothing to extrude. Did you mean inset or scale?".into(),
+                    );
+                    return Ok(res);
+                }
                 let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-                self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))
+                let mut res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))?;
+                if distance == 0.0 {
+                    res.warnings.push(
+                        "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
+                    );
+                }
+                Ok(res)
             }
             Command::Subdivide { object, levels } => {
                 let idx = self.require(&object)?;
                 let levels = in_range("levels", levels, 1, 1, 4)?;
-                let est = self.objects[idx].mesh.halfedge_slots() / 2 * 4usize.pow(levels - 1) * 4;
-                if est > MAX_FACES {
-                    return Err(CommandError::invalid(
-                        "levels",
-                        format!(
-                            "would create about {est} faces (limit {MAX_FACES}); use fewer levels"
-                        ),
-                    ));
-                }
                 self.run_edit(tx, op, idx, |m| edit_ops::subdivide(m, levels))
             }
             Command::Mirror {
@@ -914,6 +1035,15 @@ impl Session {
                         edge,
                     })?;
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
+            }
+            Command::Boolean { object, with, mode } => {
+                // The face budget was checked in `predict` before dispatch;
+                // the op also enforces it strictly after the intersection pass.
+                let idx = self.require(&object)?;
+                let widx = self.require(&with)?;
+                let other = self.objects[widx].mesh.clone();
+                let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
+                self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))
             }
             Command::DeleteFaces {
                 object,
@@ -1020,8 +1150,15 @@ impl Session {
                 let idx = self.require(&object)?;
                 let o = &self.objects[idx];
                 let sel = select::evaluate(&o.mesh, &o.name, &o.selection, &select, mode)?;
+                let empty = sel.is_empty() && select != Selector::None;
                 self.objects[idx].selection = sel;
-                Ok(self.base_result(op, idx))
+                let mut res = self.base_result(op, idx);
+                if empty {
+                    res.warnings.push(format!(
+                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox"
+                    ));
+                }
+                Ok(res)
             }
             Command::Query {
                 object,
@@ -1032,6 +1169,14 @@ impl Session {
             } => self.query(object, include, faces, vertices, limit),
             Command::ImportGltf { data, name } => {
                 let bytes = decode_b64("data", &data)?;
+                if let Ok(tris) = gltf::estimate_triangles(&bytes) {
+                    self.check_budget_faces(
+                        op,
+                        tris,
+                        Some("data"),
+                        "the file is too large for this session; decimate it first",
+                    )?;
+                }
                 let (scene, stats) =
                     gltf::import_with(&bytes, &gltf::ImportOptions::default(), None).map_err(
                         |e| CommandError::Import {
@@ -1049,6 +1194,7 @@ impl Session {
                 if let (Some(n), true) = (&name, single) {
                     self.check_new_name(n)?;
                 }
+                let file_materials = gltf::read_materials(&bytes).unwrap_or_default();
                 let mut skel_names = Vec::new();
                 for s in scene.skeletons {
                     let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
@@ -1088,7 +1234,9 @@ impl Session {
                         }
                     }
                     let sk = o.skeleton.and_then(|i| skel_names.get(i).cloned());
-                    self.insert_object(tx, n.clone(), o.mesh, sk);
+                    let mut mesh = o.mesh;
+                    self.adopt_file_materials(tx, &mut mesh, &file_materials);
+                    self.insert_object(tx, n.clone(), mesh, sk);
                     res.created_objects.push(n);
                 }
                 res.changed_objects = res.created_objects.clone();
@@ -1101,6 +1249,16 @@ impl Session {
             }
             Command::ImportObj { data, name } => {
                 let bytes = decode_b64("data", &data)?;
+                let faces = bytes
+                    .split(|&b| b == b'\n')
+                    .filter(|l| l.starts_with(b"f ") || l.starts_with(b"f\t"))
+                    .count();
+                self.check_budget_faces(
+                    op,
+                    faces as u64,
+                    Some("data"),
+                    "the file is too large for this session; decimate it first",
+                )?;
                 let (mesh, report) =
                     obj::import_obj_with_report(&bytes).map_err(|e| CommandError::Import {
                         format: "obj".into(),
@@ -1125,55 +1283,69 @@ impl Session {
                 res.changed_objects = vec![name];
                 Ok(res)
             }
-            Command::ExportGlb { objects } => {
-                let idxs: Vec<usize> = match objects {
-                    Some(names) => {
-                        if names.is_empty() {
-                            return Err(CommandError::invalid(
-                                "objects",
-                                "must not be empty; omit it to export everything",
-                            ));
-                        }
-                        names
-                            .iter()
-                            .map(|n| self.require(n))
-                            .collect::<Result<_, _>>()?
+            Command::ExportGlb {
+                objects,
+                normals,
+                angle_deg,
+                path,
+            } => self.export(op, objects, normals, angle_deg, path),
+            Command::SetLimits { max_faces } => {
+                if let Some(n) = max_faces {
+                    if !(1..=MAX_FACES_CEILING).contains(&n) {
+                        return Err(CommandError::invalid_with(
+                            "max_faces",
+                            format!("must be in 1..={MAX_FACES_CEILING}, got {n}"),
+                            format!("1..={MAX_FACES_CEILING}"),
+                            "",
+                        ));
                     }
-                    None => (0..self.objects.len()).collect(),
-                };
-                if idxs.is_empty() {
-                    return Err(CommandError::Export {
-                        reason: "the session has no objects".into(),
-                    });
+                    self.set_max_faces(n);
                 }
-                let mut scene = Scene::new();
-                let mut skel_map: Vec<(String, usize)> = Vec::new();
-                for i in idxs {
-                    let o = &self.objects[i];
-                    let sk = match &o.skeleton {
-                        Some(sn) => match skel_map.iter().find(|(n, _)| n == sn) {
-                            Some((_, k)) => Some(*k),
-                            None => {
-                                let s = self.skeleton(sn).cloned().unwrap_or_default();
-                                let k = scene.add_skeleton(s);
-                                skel_map.push((sn.clone(), k));
-                                Some(k)
-                            }
-                        },
-                        None => None,
-                    };
-                    scene.add_object(&o.name, o.mesh.clone(), sk);
-                }
-                let glb = gltf::export_glb(&scene).map_err(|e| CommandError::Export {
-                    reason: e.to_string(),
-                })?;
                 Ok(CommandResult {
                     op: op.into(),
-                    glb_bytes: Some(glb.len()),
-                    glb_base64: Some(base64::encode(&glb)),
+                    limits: Some(Limits {
+                        max_faces: self.max_faces(),
+                    }),
                     ..Default::default()
                 })
             }
+            Command::Inset {
+                object,
+                faces,
+                thickness,
+                depth,
+                individual,
+            } => self.inset(tx, op, object, faces, thickness, depth, individual),
+            Command::Displace {
+                object,
+                noise,
+                faces,
+                vertices,
+            } => self.displace(tx, op, object, noise, faces, vertices),
+            Command::SetMaterial {
+                object,
+                name,
+                color,
+                metallic,
+                roughness,
+                target,
+                faces,
+            } => self.set_material(
+                tx, op, object, name, color, metallic, roughness, target, faces,
+            ),
+            Command::Duplicate {
+                object,
+                name,
+                translate,
+                rotate_deg,
+                scale: scl,
+                pivot,
+            } => self.duplicate(tx, op, object, name, translate, rotate_deg, scl, pivot),
+            Command::Join {
+                objects,
+                name,
+                keep_sources,
+            } => self.join(tx, op, objects, name, keep_sources),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -1233,6 +1405,17 @@ impl Session {
         let t = finite3("translate", translate.unwrap_or([0.0; 3]))?;
         let r = finite3("rotate_deg", rotate_deg.unwrap_or([0.0; 3]))?;
         let s = finite3("scale", scl.map_or([1.0; 3], ScaleArg::factors))?;
+        check_scale(s)?;
+        let mut warnings = Vec::new();
+        if t == [0.0; 3] && r == [0.0; 3] && s == [1.0; 3] {
+            warnings.push(
+                "transform: identity (no translation, rotation or scale); nothing moved"
+                    .to_string(),
+            );
+        }
+        if s.iter().filter(|&&x| x < 0.0).count() % 2 == 1 {
+            warnings.push("transform: an odd number of negative scale factors mirrors the geometry and turns its faces inside out".to_string());
+        }
         let pts = || verts.iter().map(|&v| m.positions()[v as usize]);
         let pv = match pivot.unwrap_or(Pivot::Named(PivotKind::Centroid)) {
             Pivot::Point(p) => finite3("pivot", p)?,
@@ -1271,6 +1454,7 @@ impl Session {
         let mut res = self.base_result(op, idx);
         res.moved_vertices = Some(verts.len());
         res.changed_objects = vec![object];
+        res.warnings = warnings;
         Ok(res)
     }
 
@@ -1398,18 +1582,7 @@ impl Session {
                             .collect(),
                     );
                 }
-                QueryItem::Validate => {
-                    q.validate = Some(match m.validate() {
-                        Ok(()) => ValidateInfo {
-                            valid: true,
-                            errors: Vec::new(),
-                        },
-                        Err(e) => ValidateInfo {
-                            valid: false,
-                            errors: e.iter().map(|x| x.to_string()).collect(),
-                        },
-                    })
-                }
+                QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }
@@ -1420,6 +1593,23 @@ impl Session {
         res.query = Some(q);
         Ok(res)
     }
+}
+
+/// Rejects scale factors that would collapse geometry into zero-area faces.
+fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
+    if let Some(k) = s.iter().position(|x| x.abs() < 1e-12) {
+        return Err(CommandError::invalid_with(
+            "scale",
+            format!(
+                "component {} ({}) is 0, which flattens the geometry into zero-area faces",
+                k,
+                ["x", "y", "z"][k]
+            ),
+            "non-zero on every axis (negative mirrors)",
+            "to flatten, use a small factor such as 0.001; to remove geometry, use delete_faces",
+        ));
+    }
+    Ok(())
 }
 
 fn command_object(cmd: &Command) -> Option<&str> {
@@ -1433,11 +1623,20 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::LoopCut { object, .. }
         | Command::DeleteFaces { object, .. }
         | Command::Transform { object, .. }
+        | Command::Select { object, .. }
         | Command::UvUnwrap { object, .. }
-        | Command::Select { object, .. } => Some(object),
+        | Command::Inset { object, .. }
+        | Command::Displace { object, .. }
+        | Command::SetMaterial { object, .. }
+        | Command::Duplicate { object, .. }
+        | Command::Boolean { object, .. } => Some(object),
+        Command::Join { name, objects, .. } => {
+            name.as_deref().or(objects.first().map(|s| s.as_str()))
+        }
         Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }
+        | Command::SetLimits { .. }
         | Command::Undo { .. }
         | Command::Redo { .. } => None,
     }

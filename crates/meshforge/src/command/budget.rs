@@ -1,0 +1,388 @@
+//! ===================================================================
+//! FACE BUDGET INTEGRATION POINT: every op that creates geometry plugs in here.
+//! ===================================================================
+//!
+//! A session has a `max_faces` limit (default [`DEFAULT_MAX_FACES`], set with
+//! `{"op":"set_limits","max_faces":N}` or [`Session::set_max_faces`]). Before
+//! a command runs, [`Session::predict`] estimates the face count of the
+//! object it will produce **from the arguments and the current mesh only,
+//! without allocating anything proportional to the output**. If the estimate
+//! is over the limit (and above the object's current face count, so ops that
+//! do not grow a mesh never fail), the command fails with
+//! `budget_exceeded` before any work is done:
+//!
+//! ```json
+//! {"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,
+//!  "limit":200000,"field":"segments","hint":"lower segments/rings"}
+//! ```
+//!
+//! All arithmetic is `u64` and saturating, so absurd arguments (a 2^32
+//! segment count, 50 subdivision levels) predict `u64::MAX` instead of
+//! overflowing.
+//!
+//! ## Adding an op (booleans, bevel, array, decimate, ...)
+//!
+//! [`Session::predict`] matches every [`Command`] variant with no wildcard
+//! arm, so a new variant does not compile until it has a budget arm here:
+//!
+//! 1. Give the kernel op a cheap predictor next to it, e.g.
+//!    `pub fn predict_bevel_faces(mesh: &Mesh, edges: usize, segments: u32) -> u64`
+//!    (an upper bound is fine; it must not allocate per output face).
+//! 2. Add the arm, returning a [`Prediction`] with the op's hint and the
+//!    argument that drives the count:
+//!
+//!    ```ignore
+//!    Command::Array { object, count, .. } => {
+//!        let m = &self.object(object)?.mesh;
+//!        Some(Prediction::grow(m, (m.num_faces() as u64).saturating_mul(*count as u64))
+//!            .field("count").hint("lower count"))
+//!    }
+//!    ```
+//!
+//!    Return `None` for commands that never add faces (or when the
+//!    arguments are invalid: dispatch reports those errors itself).
+//! 3. If the prediction needs decoded input (like `import_gltf`, which must
+//!    decode base64 first), call [`Session::check_budget_faces`] from the
+//!    dispatch arm instead, still before building any geometry.
+//!
+//! Library callers can ask for an estimate without running anything with
+//! [`Session::predict_faces`] (the CLI's `--dry-run` uses it).
+
+use super::types::{Command, CommandError, PrimitiveKind};
+use super::Session;
+use crate::{FaceId, Mesh, VertId};
+
+/// Default `max_faces`.
+pub const DEFAULT_MAX_FACES: u64 = 200_000;
+/// Largest `max_faces` a session accepts.
+pub const MAX_FACES_CEILING: u64 = 1 << 24;
+
+pub(crate) const DEF_SEGMENTS: u32 = 16;
+pub(crate) const DEF_SPHERE_RINGS: u32 = 8;
+pub(crate) const DEF_TORUS_SEGMENTS: u32 = 24;
+pub(crate) const DEF_TORUS_RINGS: u32 = 12;
+pub(crate) const DEF_CAPSULE_RINGS: u32 = 4;
+
+/// A predicted output face count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Prediction {
+    /// Faces of the object after the op.
+    pub faces: u64,
+    /// Faces of that object now (0 for a new object).
+    pub current: u64,
+    /// Argument that drives the count.
+    pub field: Option<&'static str>,
+    /// What to change.
+    pub hint: &'static str,
+}
+
+impl Prediction {
+    /// A new object with `faces` faces.
+    pub(crate) fn new_object(faces: u64) -> Self {
+        Prediction {
+            faces,
+            current: 0,
+            field: None,
+            hint: "make it smaller",
+        }
+    }
+    /// An edit of `m` leaving `faces` faces.
+    pub(crate) fn grow(m: &Mesh, faces: u64) -> Self {
+        Prediction {
+            current: m.num_faces() as u64,
+            ..Prediction::new_object(faces)
+        }
+    }
+    pub(crate) fn field(mut self, f: &'static str) -> Self {
+        self.field = Some(f);
+        self
+    }
+    pub(crate) fn hint(mut self, h: &'static str) -> Self {
+        self.hint = h;
+        self
+    }
+}
+
+/// Faces of a primitive, from its arguments (defaults as in dispatch).
+pub(crate) fn primitive_faces(
+    kind: PrimitiveKind,
+    segments: Option<u32>,
+    rings: Option<u32>,
+    capped: Option<bool>,
+    nx: Option<u32>,
+    ny: Option<u32>,
+    capsule_has_cylinder: bool,
+) -> u64 {
+    let m = |a: u64, b: u64| a.saturating_mul(b);
+    let seg = |d: u32| segments.unwrap_or(d) as u64;
+    let caps = capped.unwrap_or(true) as u64;
+    match kind {
+        PrimitiveKind::Cube => 6,
+        PrimitiveKind::Grid => m(nx.unwrap_or(1).max(1) as u64, ny.unwrap_or(1).max(1) as u64),
+        PrimitiveKind::UvSphere => m(seg(DEF_SEGMENTS), rings.unwrap_or(DEF_SPHERE_RINGS) as u64),
+        PrimitiveKind::Cylinder => seg(DEF_SEGMENTS).saturating_add(2 * caps),
+        PrimitiveKind::Cone => seg(DEF_SEGMENTS).saturating_add(caps),
+        PrimitiveKind::Torus => m(
+            seg(DEF_TORUS_SEGMENTS),
+            rings.unwrap_or(DEF_TORUS_RINGS) as u64,
+        ),
+        PrimitiveKind::Capsule => {
+            let r = rings.unwrap_or(DEF_CAPSULE_RINGS) as u64;
+            m(
+                seg(DEF_SEGMENTS),
+                m(2, r).saturating_add(capsule_has_cylinder as u64),
+            )
+        }
+    }
+}
+
+/// Region border edges of `faces` (edges of a listed face whose other side
+/// is not listed). Dead or out-of-range ids are skipped.
+pub(crate) fn region_border_edges(m: &Mesh, faces: &[u32]) -> u64 {
+    let mut sel = vec![false; m.face_slots()];
+    for &f in faces {
+        if m.is_face_alive(FaceId::new(f)) {
+            sel[f as usize] = true;
+        }
+    }
+    let mut n = 0u64;
+    for &f in faces {
+        if !m.is_face_alive(FaceId::new(f)) {
+            continue;
+        }
+        for h in m.face_halfedges(FaceId::new(f)) {
+            match m.face(m.twin(h)) {
+                Some(g) if sel[g.index()] => {}
+                _ => n += 1,
+            }
+        }
+    }
+    n
+}
+
+fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
+    faces.map(|f| m.face_degree(f) as u64).sum()
+}
+
+impl Session {
+    /// Face ids an edit would act on (explicit, else the face selection);
+    /// `None` if there are none.
+    fn predict_faces_arg(&self, object: &str, explicit: &Option<Vec<u32>>) -> Option<Vec<u32>> {
+        let o = self.object(object)?;
+        match explicit {
+            Some(ids) => Some(ids.clone()),
+            None if o.selection.domain == super::Domain::Faces && !o.selection.is_empty() => {
+                Some(o.selection.ids.clone())
+            }
+            None => None,
+        }
+    }
+
+    /// Predicts the face count of the object `cmd` would produce, without
+    /// running it. `None`: the command does not add faces, or its arguments
+    /// are invalid (running it reports why).
+    pub(crate) fn predict(&self, cmd: &Command) -> Option<Prediction> {
+        let mesh = |o: &str| self.object(o).map(|o| &o.mesh);
+        match cmd {
+            Command::CreatePrimitive {
+                kind,
+                segments,
+                rings,
+                capped,
+                nx,
+                ny,
+                radius,
+                height,
+                ..
+            } => {
+                let cyl = match kind {
+                    PrimitiveKind::Capsule => {
+                        let r = radius.unwrap_or(0.25);
+                        height.unwrap_or(1.0) * 0.5 - r > 0.0
+                    }
+                    _ => false,
+                };
+                let faces = primitive_faces(*kind, *segments, *rings, *capped, *nx, *ny, cyl);
+                let (field, hint) = match kind {
+                    PrimitiveKind::Cube => ("size", "a cube has 6 faces"),
+                    PrimitiveKind::Grid => ("nx", "lower nx/ny"),
+                    PrimitiveKind::Cylinder | PrimitiveKind::Cone => ("segments", "lower segments"),
+                    PrimitiveKind::UvSphere | PrimitiveKind::Torus | PrimitiveKind::Capsule => {
+                        ("segments", "lower segments/rings")
+                    }
+                };
+                Some(Prediction::new_object(faces).field(field).hint(hint))
+            }
+            Command::Subdivide { object, levels } => {
+                let m = mesh(object)?;
+                let l = levels.unwrap_or(1);
+                if !(1..=4).contains(&l) {
+                    return None; // dispatch reports the valid range
+                }
+                let first = degree_sum(m, m.faces());
+                let f = 4u64
+                    .checked_pow(l - 1)
+                    .map_or(u64::MAX, |k| first.saturating_mul(k));
+                Some(
+                    Prediction::grow(m, f)
+                        .field("levels")
+                        .hint("use fewer levels (each level multiplies the face count by about 4)"),
+                )
+            }
+            Command::Extrude { object, faces, .. } => {
+                let m = mesh(object)?;
+                let fs = self.predict_faces_arg(object, faces)?;
+                let f = (m.num_faces() as u64).saturating_add(region_border_edges(m, &fs));
+                Some(
+                    Prediction::grow(m, f)
+                        .field("faces")
+                        .hint("extrude fewer faces"),
+                )
+            }
+            Command::Inset {
+                object,
+                faces,
+                individual,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let fs = self.predict_faces_arg(object, faces)?;
+                let ring = if *individual {
+                    degree_sum(
+                        m,
+                        fs.iter()
+                            .map(|&f| FaceId::new(f))
+                            .filter(|&f| m.is_face_alive(f)),
+                    )
+                } else {
+                    region_border_edges(m, &fs)
+                };
+                let f = (m.num_faces() as u64).saturating_add(ring);
+                Some(
+                    Prediction::grow(m, f)
+                        .field("faces")
+                        .hint("inset fewer faces, or inset them as one region (individual: false)"),
+                )
+            }
+            Command::LoopCut { object, edge, cuts } => {
+                let m = mesh(object)?;
+                let alive = |v: u32| m.is_vertex_alive(VertId::new(v));
+                if !alive(edge[0]) || !alive(edge[1]) {
+                    return None;
+                }
+                let h = m.find_halfedge(VertId::new(edge[0]), VertId::new(edge[1]))?;
+                let (ring, closed) = crate::ops::edge_ring(m, h.raw());
+                let quads = if closed {
+                    ring.len()
+                } else {
+                    ring.len().saturating_sub(1)
+                } as u64;
+                let f = (m.num_faces() as u64)
+                    .saturating_add(quads.saturating_mul(cuts.unwrap_or(1) as u64));
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
+            Command::Mirror { object, .. } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_mul(2))
+                        .hint("reduce the mesh before mirroring"),
+                )
+            }
+            Command::Boolean { object, with, .. } => {
+                let a = mesh(object)?;
+                let b = mesh(with)?;
+                // An estimate (faces(A) + faces(B) + intersection allowance),
+                // see `ops::boolean::predict_faces`; the op re-checks strictly.
+                Some(
+                    Prediction::grow(a, crate::ops::predict_faces(a, b) as u64)
+                        .field("with")
+                        .hint("use lower-resolution operands"),
+                )
+            }
+            Command::Duplicate { object, .. } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::new_object(m.num_faces() as u64)
+                        .hint("the copy alone is over the limit; reduce the source first"),
+                )
+            }
+            Command::Join { objects, .. } => {
+                let f = objects
+                    .iter()
+                    .filter_map(|n| mesh(n))
+                    .map(|m| m.num_faces() as u64)
+                    .fold(0u64, u64::saturating_add);
+                Some(
+                    Prediction::new_object(f)
+                        .field("objects")
+                        .hint("join fewer objects, or reduce them first"),
+                )
+            }
+            // Checked in dispatch after base64 decoding, before mesh decoding.
+            Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
+            // These never add faces.
+            Command::UvUnwrap { object, .. } => {
+                // Writes UVs only: the face count does not change.
+                let m = mesh(object)?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
+            Command::DeleteObject { .. }
+            | Command::MergeByDistance { .. }
+            | Command::DeleteFaces { .. }
+            | Command::Transform { .. }
+            | Command::Select { .. }
+            | Command::Query { .. }
+            | Command::ExportGlb { .. }
+            | Command::Undo { .. }
+            | Command::Redo { .. }
+            | Command::SetLimits { .. }
+            | Command::Displace { .. }
+            | Command::SetMaterial { .. } => None,
+        }
+    }
+
+    /// Estimated face count of the object `cmd` would produce, without
+    /// running it or allocating its output; `None` if the command adds no
+    /// faces (or its arguments are invalid). Imports are not predicted here
+    /// (they are checked when run, from the file header).
+    pub fn predict_faces(&self, cmd: &Command) -> Option<u64> {
+        self.predict(cmd).map(|p| p.faces)
+    }
+
+    /// Fails with `budget_exceeded` if `p` is over the limit.
+    pub(crate) fn check_prediction(&self, op: &str, p: Prediction) -> Result<(), CommandError> {
+        let limit = self.max_faces();
+        if p.faces > limit && p.faces > p.current {
+            return Err(CommandError::BudgetExceeded {
+                op: op.into(),
+                estimated_faces: p.faces,
+                limit,
+                field: p.field.map(str::to_string),
+                hint: p.hint.into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Budget check for a new object of `faces` faces (for dispatch arms
+    /// that can only predict after decoding their input, like imports).
+    pub(crate) fn check_budget_faces(
+        &self,
+        op: &str,
+        faces: u64,
+        field: Option<&'static str>,
+        hint: &'static str,
+    ) -> Result<(), CommandError> {
+        let mut p = Prediction::new_object(faces).hint(hint);
+        p.field = field;
+        self.check_prediction(op, p)
+    }
+
+    /// Runs the budget check for `cmd` (before dispatch).
+    pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
+        match self.predict(cmd) {
+            Some(p) => self.check_prediction(cmd.op_name(), p),
+            None => Ok(()),
+        }
+    }
+}

@@ -6,6 +6,10 @@
   compare.py --blender blender.json --meshforge meshforge.json [--stat median]
 
 Speed-up = Blender time / meshforge time (above 1 means meshforge is faster).
+A case whose meshforge result has `extra.repeated_edits` (vertex_normals: the
+cached path, topology index reused) gets a second row, "<case> (repeated
+edits)", against the same Blender time; that row is informational and is not
+counted in the geometric mean or the 2x tally.
 Standard library only.
 """
 
@@ -34,6 +38,17 @@ def fmt_ms(v):
     if v >= 10:
         return "%.1f" % v
     return "%.3f" % v
+
+
+def output_match(bc, mc):
+    """Counts must match, except for cases that check closedness + volume
+    (booleans: triangulations differ), where both must be closed and the
+    volumes agree to 1e-3 relative."""
+    be, me = (bc or {}).get("extra") or {}, (mc or {}).get("extra") or {}
+    if "volume" in be and "volume" in me:
+        vb, vm = be["volume"], me["volume"]
+        return bool(be.get("closed")) and bool(me.get("closed")) and abs(vb - vm) <= 1e-3 * max(abs(vb), 1e-12)
+    return counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"))
 
 
 def counts_match(a, b):
@@ -71,15 +86,16 @@ def main(argv=None):
 
     print("### meshforge vs Blender %s, node `%s`, %s threads (%s time)\n" % (
         b.get("tool_version", "?"), b.get("node", "?"), b.get("threads", "?"), args.stat))
-    print("| case | ours ms | Blender ms | speed-up | output counts match | node | threads |")
+    print("| case | ours ms | Blender ms | speed-up | output match | node | threads |")
     print("|---|---:|---:|---:|:---:|---|---:|")
     speedups = []
     mismatches = 0
+    extra_rows = []
     for n in names:
         bc, mc = bcases.get(n), mcases.get(n)
         bt = bc.get(key) if bc and bc.get("status") == "ok" else None
         mt = mc.get(key) if mc and mc.get("status") == "ok" else None
-        cm = counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"))
+        cm = output_match(bc, mc)
         if cm is False:
             mismatches += 1
         if bt and mt:
@@ -95,12 +111,26 @@ def main(argv=None):
         threads = (bc or mc).get("threads", b.get("threads"))
         print("| %s | %s | %s | %s | %s | %s | %s |" % (
             n, fmt_ms(mt), fmt_ms(bt), sp, cms, b.get("node", "?"), threads))
+        rep = mc.get("extra", {}).get("repeated_edits") if mc and mc.get("status") == "ok" else None
+        if isinstance(rep, dict):
+            rt = rep.get(key)
+            if bt and rt:
+                s = bt / rt
+                rsp = ("(%.2fx)" if cm is False else "%.2fx") % s
+            else:
+                rsp = "–"
+            print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s |" % (
+                n, fmt_ms(rt), fmt_ms(bt), rsp, cms, b.get("node", "?"), threads))
+            extra_rows.append(n)
 
     print()
     if speedups:
         geo = math.exp(sum(math.log(s) for s in speedups) / len(speedups))
         print("Geometric-mean speed-up over %d cases: **%.2fx**; %d of %d at 2x or better." % (
             len(speedups), geo, sum(s >= 2.0 for s in speedups), len(speedups)))
+    if extra_rows:
+        print("Rows marked (repeated edits) reuse a topology index built once, untimed (the cached path for "
+              "re-normalising one mesh after each edit); they are not counted above.")
     if mismatches:
         print("%d case(s) have different output counts; their speed-up is shown in brackets and left out of the mean." % mismatches)
     st = b.get("startup_ms")

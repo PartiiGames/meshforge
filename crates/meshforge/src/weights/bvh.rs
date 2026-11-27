@@ -369,6 +369,43 @@ impl Bvh {
         }
     }
 
+    /// Calls `f(tri)` for every input triangle whose bounding box overlaps the
+    /// closed box `[min, max]` (a conservative broad phase; ops::boolean).
+    pub fn for_each_box_overlap(&self, min: Point3, max: Point3, mut f: impl FnMut(u32)) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let hit = |n: &Node| (0..3).all(|k| n.min[k] <= max[k] && n.max[k] >= min[k]);
+        if !hit(&self.nodes[0]) {
+            return;
+        }
+        // A growable stack: a missed node would be a missed pair.
+        let mut stack: Vec<u32> = Vec::with_capacity(64);
+        stack.push(0);
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni as usize];
+            if node.count > 0 {
+                let s = node.first as usize;
+                for i in s..s + node.count as usize {
+                    let v = &self.verts[i];
+                    let over = (0..3).all(|k| {
+                        v[0][k].min(v[1][k]).min(v[2][k]) <= max[k]
+                            && v[0][k].max(v[1][k]).max(v[2][k]) >= min[k]
+                    });
+                    if over {
+                        f(self.tri_id[i]);
+                    }
+                }
+            } else {
+                for c in [node.first, node.first + 1] {
+                    if hit(&self.nodes[c as usize]) {
+                        stack.push(c);
+                    }
+                }
+            }
+        }
+    }
+
     /// The closest surface point to `p` within `sqrt(max_dist2)` (pass
     /// `f32::INFINITY` for no limit). Ties go to the lower leaf order.
     pub fn closest_point(&self, p: Point3, max_dist2: f32) -> Option<PointHit> {

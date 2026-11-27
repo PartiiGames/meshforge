@@ -110,7 +110,7 @@ impl Mesh {
         faces: &[F],
     ) -> Result<Mesh, BuildError> {
         let (c, o) = flatten_faces(faces)?;
-        build(positions, &c, &o, false).map(|(m, _)| m)
+        build(positions, &c, &o, false, None).map(|(m, _)| m)
     }
 
     /// Like [`Mesh::from_polygons`], also returning a [`BuildReport`].
@@ -119,13 +119,13 @@ impl Mesh {
         faces: &[F],
     ) -> Result<(Mesh, BuildReport), BuildError> {
         let (c, o) = flatten_faces(faces)?;
-        build(positions, &c, &o, true).map(|(m, r)| (m, r.expect("report requested")))
+        build(positions, &c, &o, true, None).map(|(m, r)| (m, r.expect("report requested")))
     }
 
     /// Builds a mesh from a flat triangle index list (`indices.len() % 3 == 0`).
     pub fn from_triangles(positions: &[Point3], indices: &[u32]) -> Result<Mesh, BuildError> {
         let o = tri_offsets(indices)?;
-        build(positions, indices, &o, false).map(|(m, _)| m)
+        build(positions, indices, &o, false, None).map(|(m, _)| m)
     }
 
     /// Like [`Mesh::from_triangles`], also returning a [`BuildReport`].
@@ -134,7 +134,7 @@ impl Mesh {
         indices: &[u32],
     ) -> Result<(Mesh, BuildReport), BuildError> {
         let o = tri_offsets(indices)?;
-        build(positions, indices, &o, true).map(|(m, r)| (m, r.expect("report requested")))
+        build(positions, indices, &o, true, None).map(|(m, r)| (m, r.expect("report requested")))
     }
 
     /// Builds from flat corner indices plus face offsets (`offsets[f]..offsets[f+1]`
@@ -144,7 +144,21 @@ impl Mesh {
         corners: &[u32],
         offsets: &[u32],
     ) -> Result<(Mesh, BuildReport), BuildError> {
-        build(positions, corners, offsets, true).map(|(m, r)| (m, r.expect("report requested")))
+        build(positions, corners, offsets, true, None)
+            .map(|(m, r)| (m, r.expect("report requested")))
+    }
+
+    /// Like [`Mesh::from_flat_polygons`], but an edge used by more than two
+    /// faces is paired within face groups (`groups[f]` per input face) instead
+    /// of cut, where each group uses it once in each direction.
+    pub(crate) fn from_flat_polygons_grouped(
+        positions: &[Point3],
+        corners: &[u32],
+        offsets: &[u32],
+        groups: &[u32],
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        build(positions, corners, offsets, true, Some(groups))
+            .map(|(m, r)| (m, r.expect("report requested")))
     }
 }
 
@@ -173,11 +187,16 @@ fn flatten_faces<F: AsRef<[u32]>>(faces: &[F]) -> Result<(Vec<u32>, Vec<u32>), B
     Ok((c, o))
 }
 
+/// `groups`: optional group id per input face. An edge used by more than two
+/// faces is normally cut; with groups, its uses are paired within each group
+/// that has exactly one use in each direction (e.g. two solids touching along
+/// an edge stay two closed sheets). Only used by `ops::boolean`.
 pub(crate) fn build(
     positions: &[Point3],
     corners: &[u32],
     offsets: &[u32],
     want_report: bool,
+    groups: Option<&[u32]>,
 ) -> Result<(Mesh, Option<BuildReport>), BuildError> {
     let np = positions.len();
     if np >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize {
@@ -319,7 +338,11 @@ pub(crate) fn build(
                     nonmanifold_edges += 1;
                 }
             } else if j - i > 2 {
-                nonmanifold_edges += 1;
+                let paired = groups
+                    .is_some_and(|g| pair_by_group(&bk[i..j], g, &forig, &foff, &fv, &mut partner));
+                if !paired {
+                    nonmanifold_edges += 1;
+                }
             }
             i = j;
         }
@@ -475,6 +498,44 @@ pub(crate) fn build(
         ..Mesh::default()
     };
     Ok((mesh, report))
+}
+
+/// Pairs the uses `run` of one undirected edge within face groups: a group
+/// with exactly one use in each direction becomes one manifold edge. Returns
+/// true if every use was paired.
+fn pair_by_group(
+    run: &[u32],
+    groups: &[u32],
+    forig: &[u32],
+    foff: &[u32],
+    fv: &[u32],
+    partner: &mut [u32],
+) -> bool {
+    let group = |c: u32| {
+        // Face of corner c (cleaned numbering), then its input face's group.
+        let f = foff.partition_point(|&o| o <= c) - 1;
+        let fin = forig.get(f).map_or(f, |&x| x as usize);
+        groups.get(fin).copied().unwrap_or(u32::MAX)
+    };
+    let mut all = true;
+    for (k, &c) in run.iter().enumerate() {
+        if partner[c as usize] != NONE {
+            continue;
+        }
+        let g = group(c);
+        let same: Vec<u32> = run[k..]
+            .iter()
+            .copied()
+            .filter(|&x| group(x) == g)
+            .collect();
+        if same.len() == 2 && fv[same[0] as usize] != fv[same[1] as usize] {
+            partner[same[0] as usize] = same[1];
+            partner[same[1] as usize] = same[0];
+        } else {
+            all = false;
+        }
+    }
+    all
 }
 
 #[cfg(test)]
