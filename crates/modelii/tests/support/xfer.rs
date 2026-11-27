@@ -511,3 +511,52 @@ pub fn split_seam(s: &mut Soup, normal: [f32; 3], d: f32) {
         }
     }
 }
+
+/// Inside test by ray parity on a BVH (majority of three directions); fast
+/// enough for whole bodies. Works for closed bodies; nested shells (eyes in
+/// the head) only disturb points inside them.
+pub fn inside_by_rays(bvh: &modelii::weights::bvh::Bvh, q: Point3) -> bool {
+    const DIRS: [[f32; 3]; 3] = [
+        [0.5773, 0.5774, 0.5773],
+        [-0.2673, 0.5345, -0.8018],
+        [0.8165, -0.4082, -0.4083],
+    ];
+    let mut votes = 0;
+    for d in DIRS {
+        let mut t = 0f32;
+        let mut hits = 0;
+        while let Some(h) = bvh.intersect_closest(q, d, t, f32::INFINITY) {
+            hits += 1;
+            t = h.t + 1e-6;
+            if hits > 1000 {
+                break;
+            }
+        }
+        votes += hits % 2;
+    }
+    votes >= 2
+}
+
+/// LBS with 4×4 skinning matrices and u8-quantised weights.
+pub fn lbs_mats(p: &[Point3], w: &[Influences4], mats: &[modelii::Mat4]) -> Vec<Point3> {
+    p.iter()
+        .zip(w)
+        .map(|(&p, (j, wf))| {
+            let q = quantize_u8_255(wf);
+            let mut o = [0f32; 3];
+            for k in 0..4 {
+                if q[k] == 0 {
+                    continue;
+                }
+                let t = mats
+                    .get(j[k] as usize)
+                    .map_or(p, |m| modelii::math::mat4_transform_point(m, p));
+                let s = q[k] as f32 / 255.0;
+                for c in 0..3 {
+                    o[c] += s * t[c];
+                }
+            }
+            o
+        })
+        .collect()
+}
