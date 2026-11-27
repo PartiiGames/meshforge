@@ -12,11 +12,13 @@
 //! | [`merge_by_distance`] | renumbers if anything merged (result maps vertices) |
 //! | [`loop_cut`] | in place; existing handles stay valid |
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
+//! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
+pub mod boolean;
 mod extrude;
 mod loop_cut;
 mod merge;
@@ -25,6 +27,10 @@ mod normals;
 mod subdivide;
 pub(crate) mod util;
 
+pub use boolean::{
+    boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
+    BooleanOptions, BooleanOutput, BooleanStats,
+};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
