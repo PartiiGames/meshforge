@@ -88,3 +88,12 @@ Test data:
 
 crates/meshforge-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).
+
+crates/meshforge/src/ops/boolean (mesh booleans) adds no dependencies and contains no
+third-party code. It is written from published papers only: Zhou, Grinspun, Zorin, Jacobson,
+"Mesh Arrangements for Solid Geometry" (SIGGRAPH 2016); Attene, "Indirect Predicates for
+Geometric Constructions" (CAD 2020); Cherchi, Pellacini, Attene, Livesu, "Interactive and
+Robust Mesh Booleans" (SIGGRAPH Asia 2022); Shewchuk, "Adaptive Precision Floating-Point
+Arithmetic and Fast Robust Geometric Predicates" (1997); Sloan, "A fast algorithm for
+generating constrained Delaunay triangulations" (1993). No Blender, CGAL, libigl, Cork or
+Manifold source was read.
