@@ -17,7 +17,8 @@
 #   --dry-run       print what would be downloaded/verified and exit
 #   plus the common options below.
 # Env:
-#   BLENDER_CACHE / K2_CACHE_DIR   cache dir (fallback ./.cache)
+#   BLENDER_CACHE, else K2_JOB_CACHE (k2 compute run --cache NAME), else
+#   K2_CACHE_DIR, else ./.cache    where the tarball and extracted Blender live
 #   BLENDER_BASE_URLS              space-separated release roots, tried in order
 #                                  (default: download.blender.org, then mirrors)
 #   BLENDER_PINNED_SHA256          expected sha256 of the tarball; "" disables the pin
@@ -41,11 +42,11 @@ else
 fi
 OFFICIAL_URL="https://download.blender.org/release"
 BLENDER_BASE_URLS="${BLENDER_BASE_URLS:-$OFFICIAL_URL https://mirror.clarkson.edu/blender/release https://ftp.nluug.nl/pub/graphics/blender/release}"
-CACHE_DIR="${BLENDER_CACHE:-${K2_CACHE_DIR:-./.cache}}"
+CACHE_DIR="${BLENDER_CACHE:-${K2_JOB_CACHE:-${K2_CACHE_DIR:-./.cache}}}"
 DEFAULT_THREADS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 usage() {
-  sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  header_help "${BASH_SOURCE[0]}"
   bench_usage
 }
 

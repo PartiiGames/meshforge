@@ -22,7 +22,7 @@ DEFAULT_THREADS=4
 parse_bench_args "$@"
 for a in "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; do
   case "$a" in
-    -h|--help) sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; bench_usage; exit 0 ;;
+    -h|--help) header_help "${BASH_SOURCE[0]}"; bench_usage; exit 0 ;;
     *) die "unknown option: $a" ;;
   esac
 done

@@ -37,6 +37,11 @@ measure_startup() {
   printf '%s\n' "${out%,}"
 }
 
+# header_help FILE : print the script's leading comment block (after the SPDX line)
+header_help() {
+  awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$1"
+}
+
 # usage text shared by both runners
 bench_usage() {
   cat <<EOF
