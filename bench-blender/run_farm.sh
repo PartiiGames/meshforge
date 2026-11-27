@@ -7,7 +7,7 @@
 #   2. verifies its sha256 against Blender's published .sha256 file (and a pin),
 #   3. extracts it (once per cache),
 #   4. runs every non-planned case -> bench-results/<node>/<date>/blender.json,
-#      machine.json, and modelii.json if target/release/modelii-bench exists.
+#      machine.json, and meshforge.json if target/release/meshforge-bench exists.
 #
 # Blender is GPL and is only downloaded and run as an external program. Nothing
 # from it is committed to this repository.
@@ -22,7 +22,7 @@
 #   BLENDER_BASE_URLS              space-separated release roots, tried in order
 #                                  (default: download.blender.org, then mirrors)
 #   BLENDER_PINNED_SHA256          expected sha256 of the tarball; "" disables the pin
-#   MODELII_BENCH                  path to the modelii-bench binary
+#   MESHFORGE_BENCH                  path to the meshforge-bench binary
 
 set -euo pipefail
 # shellcheck source=bench_lib.sh
@@ -68,7 +68,7 @@ sha256_of() {
 
 # fetch URL DEST : curl with retries; fails on HTTP errors.
 fetch() {
-  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -sS -A "modelii-bench/1 (curl)" -o "$2" "$1"
+  curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -sS -A "meshforge-bench/1 (curl)" -o "$2" "$1"
 }
 
 # Prints the expected sha256 for $BLENDER_TARBALL from the first .sha256 file we
@@ -96,7 +96,7 @@ expected_sha_from_file() {
 ensure_blender() {
   local dir="$CACHE_DIR/blender-${BLENDER_VERSION}-linux-x64"
   local bin="$dir/blender"
-  local marker="$dir/.modelii-verified"
+  local marker="$dir/.meshforge-verified"
 
   if ((DRY_RUN)); then
     log "dry run: cache=$CACHE_DIR"

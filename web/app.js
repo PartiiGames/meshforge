@@ -1,9 +1,9 @@
-// modelii preview page: wasm session + three.js view.
+// meshforge preview page: wasm session + three.js view.
 // Geometry updates only rewrite BufferGeometry attributes in place (or swap
 // an attribute when its size changes); the scene graph is never rebuilt.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import init, { Session } from './pkg/modelii_wasm.js';
+import init, { Session } from './pkg/meshforge_wasm.js';
 import { EXAMPLES, abbreviate, affectedObjects, faceColors, label, parseInput } from './core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -276,4 +276,4 @@ run({ op: 'create_primitive', kind: 'cube', name: 'box' });
 $('cmd').value = JSON.stringify(EXAMPLES[1][1], null, 1);
 
 // Hook for headless tests and for driving the page from the console.
-window.__modelii = { session, run, objects, scene, camera, get last() { return last; }, ready: true };
+window.__meshforge = { session, run, objects, scene, camera, get last() { return last; }, ready: true };

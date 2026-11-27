@@ -7,6 +7,15 @@
 //!   ... -- --auto [paths.glb | cc0:<tier>...]   W2: auto_weights end to end on
 //!       every skinned object merged (body + garments + hair), or the CC0
 //!       MakeHuman body tier (phone/game/full) merged with its shorts and top.
+//!       Prints the input stage's heap peak (and, in wasm, the linear memory)
+//!       separately: the GLB import is not part of auto_weights.
+//!   ... -- --auto --dump-raw <paths.glb>   writes <path>.raw (positions,
+//!       indices, skeleton) next to each GLB; a `.raw` path then runs
+//!       auto_weights without the GLB import in the same wasm instance, as
+//!       hlab calls it with in-memory meshes. `.raw` files of hlab samples
+//!       stay in the git-ignored testdata/hlab.
+//!   ... -- --auto --dump-weights ...   with BENCH_WEIGHTS_OUT=<prefix>,
+//!       writes each input's 4-influence rows to <prefix>.<name>.w4.
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
@@ -24,17 +33,17 @@
 //! the library itself has no unsafe code).
 #![allow(clippy::needless_range_loop)]
 
-use modelii::weights::bvh::Bvh;
-use modelii::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
-use modelii::weights::post::TopK;
-use modelii::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
-use modelii::weights::weld::{extract, weld, Shells};
-use modelii::weights::{
+use meshforge::weights::bvh::Bvh;
+use meshforge::weights::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
+use meshforge::weights::post::TopK;
+use meshforge::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
+use meshforge::weights::weld::{extract, weld, Shells};
+use meshforge::weights::{
     auto_weights_with, AutoWeightsOptions,
     transfer_weights_prepared, Influences4, SkinnedMeshRef, TransferOptions, TransferSource,
     TriMeshRef,
 };
-use modelii::Point3;
+use meshforge::Point3;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -88,12 +97,33 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
+fn live_mb() -> f64 {
+    CUR.load(Relaxed) as f64 / (1 << 20) as f64
+}
+
+/// wasm linear memory size in MB (it only grows: the high-water mark so
+/// far); `None` on native.
+fn linmem_mb() -> Option<f64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(core::arch::wasm32::memory_size(0) as f64 * 65536.0 / (1 << 20) as f64)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+fn fmt_lin() -> String {
+    linmem_mb().map_or("-".into(), |m| format!("{m:.1}"))
+}
+
 struct Bone {
     a: Point3,
     b: Point3,
 }
 
-fn bones_of(scene: &modelii::Scene) -> Vec<Bone> {
+fn bones_of(scene: &meshforge::Scene) -> Vec<Bone> {
     let Some(sk) = scene.skeletons.first() else {
         return Vec::new();
     };
@@ -327,7 +357,7 @@ struct Part {
     w: Vec<Influences4>,
 }
 
-fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
+fn parts_of(scene: &meshforge::Scene) -> Option<(Part, Vec<Part>)> {
     let obj = scene
         .objects
         .iter()
@@ -336,7 +366,7 @@ fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
     let (j, w) = m.skin_weights()?.to_fixed4();
     let rows: Vec<Influences4> = j.into_iter().zip(w).collect();
     let mat = m
-        .attr(modelii::AttrDomain::Face, "material")
+        .attr(meshforge::AttrDomain::Face, "material")
         .and_then(|a| a.as_i32());
     let mut faces = Vec::new();
     for f in m.faces() {
@@ -378,7 +408,7 @@ fn parts_of(scene: &modelii::Scene) -> Option<(Part, Vec<Part>)> {
 /// W3 transfer timing: prepare the source once, then one call per part.
 /// Two cases: whole mesh -> every material part (matching dominates), and
 /// the cut skin -> clothes (a third of the garment inpainted).
-fn run_transfer(name: &str, scene: &modelii::Scene) {
+fn run_transfer(name: &str, scene: &meshforge::Scene) {
     let Some((all, parts)) = parts_of(scene) else {
         eprintln!("{name}: no skinned mesh");
         return;
@@ -441,15 +471,15 @@ fn run_transfer(name: &str, scene: &modelii::Scene) {
 struct AutoInput {
     pos: Vec<Point3>,
     idx: Vec<u32>,
-    skel: modelii::Skeleton,
+    skel: meshforge::Skeleton,
 }
 
 fn auto_from_glb(bytes: &[u8]) -> Option<AutoInput> {
-    let scene = modelii::io::gltf::import(bytes).ok()?;
+    let scene = meshforge::io::gltf::import(bytes).ok()?;
     let mut a = AutoInput {
         pos: Vec::new(),
         idx: Vec::new(),
-        skel: modelii::Skeleton::new(),
+        skel: meshforge::Skeleton::new(),
     };
     for o in &scene.objects {
         if o.mesh.skin_weights().is_none() {
@@ -510,7 +540,7 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
     let mut a = AutoInput {
         pos: Vec::new(),
         idx: Vec::new(),
-        skel: modelii::Skeleton::new(),
+        skel: meshforge::Skeleton::new(),
     };
     for f in [format!("body_{tier}.obj"), "shorts.obj".into(), "top.obj".into()] {
         obj_into(&std::fs::read_to_string(d.join(f)).ok()?, &mut a);
@@ -522,7 +552,7 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
         let f: Vec<&str> = l.split_whitespace().collect();
         let parent: i32 = f[1].parse().ok()?;
         let p: Vec<f32> = f[2..5].iter().filter_map(|x| x.parse().ok()).collect();
-        let mut m = modelii::math::MAT4_IDENTITY;
+        let mut m = meshforge::math::MAT4_IDENTITY;
         m[12] = p[0];
         m[13] = p[1];
         m[14] = p[2];
@@ -534,13 +564,14 @@ fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
 }
 
 /// W2: auto_weights end to end; best time of `repeat`, peak heap of the call.
-fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
+fn run_auto(name: &str, a: &AutoInput, repeat: usize, dump_weights: bool) {
     let mesh = TriMeshRef::new(&a.pos, &a.idx);
     let opts = AutoWeightsOptions::default();
     let mut best = f64::INFINITY;
     let mut peak = 0f64;
     let mut out = None;
     for _ in 0..repeat.max(1) {
+        drop(out.take());
         let base = mark();
         let t = Instant::now();
         let o = auto_weights_with(&mesh, &a.skel, &opts).expect("auto_weights");
@@ -549,11 +580,28 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         out = Some(o);
     }
     let o = out.unwrap();
+    if dump_weights {
+        // Raw f32 weights (4 joints u16 + 4 weights f32 per vertex) on
+        // stdout's side channel: the file given by BENCH_WEIGHTS_OUT.
+        if let Ok(path) = std::env::var("BENCH_WEIGHTS_OUT") {
+            let mut b = Vec::with_capacity(o.weights.len() * 24);
+            for (j, w) in &o.weights {
+                for x in j {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+                for x in w {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            let f = format!("{path}.{}.w4", name.replace('/', "_"));
+            std::fs::write(&f, b).expect("write weights");
+        }
+    }
     let r = &o.report;
     let stage = |n: &str| r.timings_ms.iter().find(|x| x.0 == n).map_or(0.0, |x| x.1);
     let tier_ok = |t: f64, mb: f64| if best <= t && peak <= mb { "ok" } else { "--" };
     println!(
-        "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8.1} {:>7.1} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} | {:>5} {:>4} {:>4}",
+        "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8.1} {:>7.1} {:>6} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} | {:>5} {:>4} {:>4}",
         name,
         a.idx.len() / 3,
         a.pos.len(),
@@ -561,6 +609,7 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         r.shells.len(),
         best,
         peak,
+        fmt_lin(),
         stage("attach"),
         stage("factor"),
         stage("solve"),
@@ -571,6 +620,79 @@ fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
         tier_ok(150.0, 30.0),
         tier_ok(1000.0, 80.0),
     );
+}
+
+
+
+/// Raw in-memory input (positions, indices, skeleton), little-endian, so
+/// wasm can run auto_weights without the GLB import in the same instance
+/// (hlab passes in-memory meshes). Written by `--auto --dump-raw`.
+fn raw_write(a: &AutoInput) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"MWR1");
+    for n in [a.pos.len(), a.idx.len(), a.skel.len()] {
+        b.extend_from_slice(&(n as u32).to_le_bytes());
+    }
+    for p in &a.pos {
+        for x in p {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    for i in &a.idx {
+        b.extend_from_slice(&i.to_le_bytes());
+    }
+    for bone in &a.skel.bones {
+        b.extend_from_slice(&(bone.name.len() as u32).to_le_bytes());
+        b.extend_from_slice(bone.name.as_bytes());
+        b.extend_from_slice(&bone.parent.map_or(-1i32, |p| p as i32).to_le_bytes());
+        for x in bone.bind {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    b
+}
+
+fn raw_read(b: &[u8]) -> Option<AutoInput> {
+    let mut o = 4usize;
+    if b.get(..4)? != b"MWR1" {
+        return None;
+    }
+    let u32_at = |o: &mut usize| -> Option<u32> {
+        let v = u32::from_le_bytes(b.get(*o..*o + 4)?.try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let (np, ni, nb) = (u32_at(&mut o)?, u32_at(&mut o)?, u32_at(&mut o)?);
+    let f = |o: &mut usize| -> Option<f32> {
+        let v = f32::from_le_bytes(b.get(*o..*o + 4)?.try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let mut a = AutoInput {
+        pos: Vec::with_capacity(np as usize),
+        idx: Vec::with_capacity(ni as usize),
+        skel: meshforge::Skeleton::new(),
+    };
+    for _ in 0..np {
+        a.pos.push([f(&mut o)?, f(&mut o)?, f(&mut o)?]);
+    }
+    for _ in 0..ni {
+        a.idx.push(u32_at(&mut o)?);
+    }
+    for _ in 0..nb {
+        let l = u32_at(&mut o)? as usize;
+        let name = std::str::from_utf8(b.get(o..o + l)?).ok()?.to_string();
+        o += l;
+        let parent = u32_at(&mut o)? as i32;
+        let mut m = [0f32; 16];
+        for x in &mut m {
+            *x = f(&mut o)?;
+        }
+        a.skel
+            .add_bone(&name, (parent >= 0).then_some(parent as u16), m)
+            .ok()?;
+    }
+    Some(a)
 }
 
 fn default_paths() -> Vec<PathBuf> {
@@ -612,6 +734,8 @@ fn main() {
     let mut verbose = false;
     let mut transfer = false;
     let mut auto = false;
+    let mut dump_raw = false;
+    let mut dump_weights = false;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -622,6 +746,8 @@ fn main() {
             "-v" => verbose = true,
             "--transfer" => transfer = true,
             "--auto" => auto = true,
+            "--dump-raw" => dump_raw = true,
+            "--dump-weights" => dump_weights = true,
             _ => paths.push(PathBuf::from(a)),
         }
     }
@@ -631,12 +757,13 @@ fn main() {
             paths.extend(default_paths());
         }
         println!(
-            "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8} {:>7} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>4} {:>4}",
-            "mesh (auto_weights)", "tris", "verts", "jnt", "shell", "total ms", "peak MB",
+            "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8} {:>7} {:>6} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>4} {:>4}",
+            "mesh (auto_weights)", "tris", "verts", "jnt", "shell", "total ms", "peak MB", "lin MB",
             "attach", "factor", "solve", "pass", "shells", "other", "phone", "game", "hero"
         );
         for p in &paths {
             let s = p.to_string_lossy();
+            let ibase = mark();
             let (name, input) = if let Some(tier) = s.strip_prefix("cc0:") {
                 (format!("cc0-makehuman/{tier}+gar"), auto_from_cc0(tier))
             } else {
@@ -650,10 +777,29 @@ fn main() {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_default()
                 );
-                (name, std::fs::read(p).ok().and_then(|b| auto_from_glb(&b)))
+                let input = if s.ends_with(".raw") {
+                    std::fs::read(p).ok().and_then(|b| raw_read(&b))
+                } else {
+                    std::fs::read(p).ok().and_then(|b| auto_from_glb(&b))
+                };
+                (name, input)
             };
+            eprintln!(
+                "  [{name}] input: heap peak {:.1} MB, live {:.1} MB, linear memory {} MB",
+                peak_since(ibase),
+                live_mb() - ibase as f64 / (1 << 20) as f64,
+                fmt_lin()
+            );
+            if dump_raw {
+                if let Some(a) = &input {
+                    let out = p.with_extension("raw");
+                    std::fs::write(&out, raw_write(a)).expect("write raw");
+                    eprintln!("  wrote {}", out.display());
+                    continue;
+                }
+            }
             match input {
-                Some(a) => run_auto(&name, &a, repeat),
+                Some(a) => run_auto(&name, &a, repeat, dump_weights),
                 None => eprintln!("{name}: cannot load (missing file or no skinned mesh)"),
             }
         }
@@ -686,7 +832,7 @@ fn main() {
                 eprintln!("cannot read {}", p.display());
                 continue;
             };
-            let scene = modelii::io::gltf::import(&bytes).expect("glb import");
+            let scene = meshforge::io::gltf::import(&bytes).expect("glb import");
             drop(bytes);
             let name = format!(
                 "{}/{}",
@@ -714,7 +860,7 @@ fn main() {
             eprintln!("cannot read {}", p.display());
             continue;
         };
-        let scene = modelii::io::gltf::import(&bytes).expect("glb import");
+        let scene = meshforge::io::gltf::import(&bytes).expect("glb import");
         drop(bytes);
         let bones = bones_of(&scene);
         let name = format!(

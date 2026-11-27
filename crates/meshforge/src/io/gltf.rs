@@ -1,0 +1,1557 @@
+//! glTF 2.0 import and export (feature `gltf`).
+//!
+//! **Export** writes `.glb` ([`export_glb`]) or `.gltf` JSON with the buffer
+//! embedded as a base64 data URI ([`export_gltf_embedded`]): positions,
+//! normals, UV sets, colour, joints/weights, and one glTF skin per
+//! [`Skeleton`] (joint nodes carry the local bind transform,
+//! inverse bind matrices are the inverses of the bone bind matrices).
+//! Vertices are split only where corner attributes differ. Faces are grouped
+//! into one primitive per value of the face `material` layer, if present.
+//!
+//! **Import** ([`import`], [`import_with`]) reads `.glb` or `.gltf` (data URIs,
+//! or external URIs through a caller-supplied resolver), including
+//! `KHR_mesh_quantization` and `EXT_meshopt_compression` (pure-Rust decoder).
+//! Every node with a mesh becomes one [`Object`]; all its
+//! triangle primitives are merged into one [`Mesh`] (face layer `material`
+//! records the source material, -1 for none). Coincident vertices with
+//! identical skin data are welded (UV/normal seams become corner attributes),
+//! then the standard builder policy repairs non-manifold parts. Unskinned
+//! meshes are baked into world space; skinned meshes stay in bind space as
+//! the glTF spec prescribes. Morph targets, materials, textures and
+//! animations are not imported.
+
+use super::{base64, meshopt};
+use crate::attr::{self, AttrData, AttrDomain};
+use crate::hash::FxHashMap;
+use crate::math::{
+    mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
+    Mat4, MAT4_IDENTITY,
+};
+use crate::mesh::{flatten::flatten, BuildError, Mesh};
+use crate::scene::{Object, Scene};
+use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
+use serde_json::{json, Map, Value};
+use std::fmt;
+
+/// glTF import/export failure.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GltfError {
+    /// Malformed JSON.
+    Json(String),
+    /// Malformed GLB container.
+    Glb(&'static str),
+    /// Structurally invalid glTF (bad index, missing field, ...).
+    Invalid(String),
+    /// A feature this importer does not support (e.g. Draco).
+    Unsupported(String),
+    /// An external buffer URI that the resolver could not provide.
+    MissingBuffer(String),
+    /// The geometry was rejected by the mesh builder.
+    Build(BuildError),
+}
+
+impl fmt::Display for GltfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GltfError::Json(e) => write!(f, "glTF JSON: {e}"),
+            GltfError::Glb(e) => write!(f, "GLB: {e}"),
+            GltfError::Invalid(e) => write!(f, "invalid glTF: {e}"),
+            GltfError::Unsupported(e) => write!(f, "unsupported glTF feature: {e}"),
+            GltfError::MissingBuffer(u) => write!(f, "external buffer not available: {u}"),
+            GltfError::Build(e) => write!(f, "glTF mesh: {e}"),
+        }
+    }
+}
+impl std::error::Error for GltfError {}
+
+fn invalid<T>(m: impl Into<String>) -> Result<T, GltfError> {
+    Err(GltfError::Invalid(m.into()))
+}
+
+// =====================================================================
+// Export
+// =====================================================================
+
+/// Export settings.
+#[derive(Clone, Debug)]
+pub struct ExportOptions {
+    /// Influences written per vertex: 4 (`JOINTS_0`/`WEIGHTS_0`, default) or 8
+    /// (adds `JOINTS_1`/`WEIGHTS_1` when any vertex has more than 4).
+    pub max_influences: usize,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        ExportOptions { max_influences: 4 }
+    }
+}
+
+/// Exports a scene as binary glTF (`.glb`).
+pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, GltfError> {
+    export_glb_with(scene, &ExportOptions::default())
+}
+
+/// Exports a scene as binary glTF with options.
+pub fn export_glb_with(scene: &Scene, opts: &ExportOptions) -> Result<Vec<u8>, GltfError> {
+    let (mut doc, bin) = build_document(scene, opts)?;
+    doc["buffers"] = json!([{ "byteLength": bin.len() }]);
+    let mut js = serde_json::to_vec(&doc).map_err(|e| GltfError::Json(e.to_string()))?;
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    let mut bin = bin;
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + js.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&js);
+    if !bin.is_empty() {
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+    }
+    Ok(out)
+}
+
+/// Exports a scene as `.gltf` JSON with the buffer embedded as a base64 data URI.
+pub fn export_gltf_embedded(scene: &Scene) -> Result<String, GltfError> {
+    let (mut doc, bin) = build_document(scene, &ExportOptions::default())?;
+    if !bin.is_empty() {
+        doc["buffers"] = json!([{
+            "byteLength": bin.len(),
+            "uri": format!("data:application/octet-stream;base64,{}", base64::encode(&bin)),
+        }]);
+    }
+    serde_json::to_string(&doc).map_err(|e| GltfError::Json(e.to_string()))
+}
+
+#[derive(Default)]
+struct Bin {
+    data: Vec<u8>,
+    views: Vec<Value>,
+    accessors: Vec<Value>,
+}
+
+const ARRAY_BUFFER: u32 = 34962;
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+
+impl Bin {
+    fn view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
+        while self.data.len() % 4 != 0 {
+            self.data.push(0);
+        }
+        let mut v =
+            json!({ "buffer": 0, "byteOffset": self.data.len(), "byteLength": bytes.len() });
+        if let Some(t) = target {
+            v["target"] = json!(t);
+        }
+        self.data.extend_from_slice(bytes);
+        self.views.push(v);
+        self.views.len() - 1
+    }
+
+    fn accessor(&mut self, view: usize, ctype: u32, count: usize, ty: &str, extra: Value) -> usize {
+        let mut a =
+            json!({ "bufferView": view, "componentType": ctype, "count": count, "type": ty });
+        if let Value::Object(m) = extra {
+            for (k, v) in m {
+                a[k] = v;
+            }
+        }
+        self.accessors.push(a);
+        self.accessors.len() - 1
+    }
+
+    fn floats<const N: usize>(
+        &mut self,
+        vals: &[[f32; N]],
+        ty: &str,
+        target: Option<u32>,
+        minmax: bool,
+    ) -> usize {
+        let mut bytes = Vec::with_capacity(vals.len() * N * 4);
+        for v in vals {
+            for x in v {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let view = self.view(&bytes, target);
+        let extra = if minmax && !vals.is_empty() {
+            let mut lo = [f32::INFINITY; N];
+            let mut hi = [f32::NEG_INFINITY; N];
+            for v in vals {
+                for k in 0..N {
+                    lo[k] = lo[k].min(v[k]);
+                    hi[k] = hi[k].max(v[k]);
+                }
+            }
+            json!({ "min": lo.to_vec(), "max": hi.to_vec() })
+        } else {
+            json!({})
+        };
+        self.accessor(view, 5126, vals.len(), ty, extra)
+    }
+
+    fn u16x4(&mut self, vals: &[[u16; 4]]) -> usize {
+        let mut bytes = Vec::with_capacity(vals.len() * 8);
+        for v in vals {
+            for x in v {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let view = self.view(&bytes, Some(ARRAY_BUFFER));
+        self.accessor(view, 5123, vals.len(), "VEC4", json!({}))
+    }
+
+    fn indices(&mut self, idx: &[u32], max_index: u32) -> usize {
+        if max_index < 65535 {
+            let mut bytes = Vec::with_capacity(idx.len() * 2);
+            for &i in idx {
+                bytes.extend_from_slice(&(i as u16).to_le_bytes());
+            }
+            let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
+            self.accessor(view, 5123, idx.len(), "SCALAR", json!({}))
+        } else {
+            let mut bytes = Vec::with_capacity(idx.len() * 4);
+            for &i in idx {
+                bytes.extend_from_slice(&i.to_le_bytes());
+            }
+            let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
+            self.accessor(view, 5125, idx.len(), "SCALAR", json!({}))
+        }
+    }
+}
+
+/// Exported attribute source: corner layer or vertex layer.
+enum Src<'a> {
+    Corner(&'a AttrData),
+    Vertex(&'a AttrData),
+}
+
+fn find_layer<'a>(m: &'a Mesh, name: &str) -> Option<Src<'a>> {
+    if let Some(a) = m.attr(AttrDomain::Corner, name) {
+        return Some(Src::Corner(a));
+    }
+    m.attr(AttrDomain::Vertex, name).map(Src::Vertex)
+}
+
+fn build_document(scene: &Scene, opts: &ExportOptions) -> Result<(Value, Vec<u8>), GltfError> {
+    let mut bin = Bin::default();
+    let mut nodes: Vec<Value> = Vec::new();
+    let mut meshes: Vec<Value> = Vec::new();
+    let mut skins: Vec<Value> = Vec::new();
+    let mut scene_nodes: Vec<usize> = Vec::new();
+    let mut max_material: i32 = 0;
+
+    // Skeletons -> joint nodes + skins.
+    let mut skin_of_skeleton: Vec<Option<usize>> = vec![None; scene.skeletons.len()];
+    for (si, sk) in scene.skeletons.iter().enumerate() {
+        if sk.is_empty() {
+            continue;
+        }
+        sk.validate()
+            .map_err(|e| GltfError::Invalid(format!("skeleton {si}: {e}")))?;
+        let base = nodes.len();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); sk.len()];
+        for (i, b) in sk.bones.iter().enumerate() {
+            if let Some(p) = b.parent {
+                children[p as usize].push(base + i);
+            }
+        }
+        let mut ibms: Vec<[f32; 16]> = Vec::with_capacity(sk.len());
+        for (i, b) in sk.bones.iter().enumerate() {
+            let local = sk
+                .local_bind(i)
+                .ok_or_else(|| GltfError::Invalid(format!("bone {i} bind not invertible")))?;
+            let mut n = json!({ "name": b.name });
+            if local != MAT4_IDENTITY {
+                n["matrix"] = json!(local.to_vec());
+            }
+            if !children[i].is_empty() {
+                n["children"] = json!(children[i]);
+            }
+            nodes.push(n);
+            ibms.push(sk.inverse_bind(i).expect("validated"));
+            if b.parent.is_none() {
+                scene_nodes.push(base + i);
+            }
+        }
+        let ibm_acc = bin.floats(&ibms, "MAT4", None, false);
+        let root = sk
+            .bones
+            .iter()
+            .position(|b| b.parent.is_none())
+            .unwrap_or(0);
+        skins.push(json!({
+            "joints": (base..base + sk.len()).collect::<Vec<_>>(),
+            "inverseBindMatrices": ibm_acc,
+            "skeleton": base + root,
+        }));
+        skin_of_skeleton[si] = Some(skins.len() - 1);
+    }
+
+    for (oi, obj) in scene.objects.iter().enumerate() {
+        let m = &obj.mesh;
+        let skin =
+            match obj.skeleton {
+                Some(s) => Some(*skin_of_skeleton.get(s).ok_or_else(|| {
+                    GltfError::Invalid(format!("object {oi}: missing skeleton {s}"))
+                })?)
+                .flatten(),
+                None => None,
+            };
+        let weights = if skin.is_some() {
+            m.skin_weights()
+        } else {
+            None
+        };
+
+        // Attribute sources.
+        let normal = find_layer(m, attr::NORMAL).filter(|s| {
+            matches!(
+                s,
+                Src::Corner(AttrData::Vec3(_)) | Src::Vertex(AttrData::Vec3(_))
+            )
+        });
+        let mut uvs: Vec<Src> = Vec::new();
+        for n in 0..8 {
+            match find_layer(m, &attr::uv_name(n)) {
+                Some(s @ (Src::Corner(AttrData::Vec2(_)) | Src::Vertex(AttrData::Vec2(_)))) => {
+                    uvs.push(s)
+                }
+                _ => break,
+            }
+        }
+        let color = find_layer(m, attr::COLOR0).filter(|s| {
+            matches!(
+                s,
+                Src::Corner(AttrData::Vec4(_) | AttrData::Vec3(_))
+                    | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
+            )
+        });
+        let mut corner_layers: Vec<&AttrData> = Vec::new();
+        for s in normal.iter().chain(uvs.iter()).chain(color.iter()) {
+            if let Src::Corner(a) = s {
+                corner_layers.push(a);
+            }
+        }
+        let flat = flatten(m, &corner_layers);
+        let nout = flat.vert_src.len();
+        let pick = |s: &Src, o: usize| -> usize {
+            match s {
+                Src::Corner(_) => flat.corner_src[o] as usize,
+                Src::Vertex(_) => flat.vert_src[o] as usize,
+            }
+        };
+        let mut attrs = Map::new();
+        // `Scalar` may become f64; glTF positions are always f32.
+        #[allow(clippy::unnecessary_cast)]
+        let pos: Vec<[f32; 3]> = flat
+            .vert_src
+            .iter()
+            .map(|&v| m.pos[v as usize].map(|x| x as f32))
+            .collect();
+        attrs.insert(
+            "POSITION".into(),
+            json!(bin.floats(&pos, "VEC3", Some(ARRAY_BUFFER), true)),
+        );
+
+        let normals: Vec<[f32; 3]> = match &normal {
+            Some(s) => {
+                let (Src::Corner(a) | Src::Vertex(a)) = s;
+                let v = a.as_vec3().expect("filtered");
+                (0..nout)
+                    .map(|o| {
+                        let c = pick(s, o);
+                        if c == u32::MAX as usize {
+                            [0.0, 0.0, 1.0]
+                        } else {
+                            fix_normal(v[c])
+                        }
+                    })
+                    .collect()
+            }
+            None => {
+                let vn = m.vertex_normals();
+                flat.vert_src
+                    .iter()
+                    .map(|&v| fix_normal(vn[v as usize]))
+                    .collect()
+            }
+        };
+        attrs.insert(
+            "NORMAL".into(),
+            json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
+        );
+
+        for (n, s) in uvs.iter().enumerate() {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let v = a.as_vec2().expect("filtered");
+            let vals: Vec<[f32; 2]> = (0..nout)
+                .map(|o| {
+                    let c = pick(s, o);
+                    if c == u32::MAX as usize {
+                        [0.0; 2]
+                    } else {
+                        v[c]
+                    }
+                })
+                .collect();
+            attrs.insert(
+                format!("TEXCOORD_{n}"),
+                json!(bin.floats(&vals, "VEC2", Some(ARRAY_BUFFER), false)),
+            );
+        }
+        if let Some(s) = &color {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let get = |c: usize| -> [f32; 4] {
+                if c == u32::MAX as usize {
+                    return [1.0; 4];
+                }
+                match a {
+                    AttrData::Vec4(v) => v[c],
+                    AttrData::Vec3(v) => [v[c][0], v[c][1], v[c][2], 1.0],
+                    _ => [1.0; 4],
+                }
+            };
+            let vals: Vec<[f32; 4]> = (0..nout).map(|o| get(pick(s, o))).collect();
+            attrs.insert(
+                "COLOR_0".into(),
+                json!(bin.floats(&vals, "VEC4", Some(ARRAY_BUFFER), false)),
+            );
+        }
+        if let Some(w) = weights {
+            let eight = opts.max_influences > 4 && w.max_influences() > 4;
+            if eight {
+                let (j, wt) = w.to_fixed::<8>();
+                let j0: Vec<[u16; 4]> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| first4(&j[v as usize]))
+                    .collect();
+                let j1: Vec<[u16; 4]> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| last4(&j[v as usize]))
+                    .collect();
+                let w0: Vec<[f32; 4]> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| first4(&wt[v as usize]))
+                    .collect();
+                let w1: Vec<[f32; 4]> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| last4(&wt[v as usize]))
+                    .collect();
+                attrs.insert("JOINTS_0".into(), json!(bin.u16x4(&j0)));
+                attrs.insert(
+                    "WEIGHTS_0".into(),
+                    json!(bin.floats(&w0, "VEC4", Some(ARRAY_BUFFER), false)),
+                );
+                attrs.insert("JOINTS_1".into(), json!(bin.u16x4(&j1)));
+                attrs.insert(
+                    "WEIGHTS_1".into(),
+                    json!(bin.floats(&w1, "VEC4", Some(ARRAY_BUFFER), false)),
+                );
+            } else {
+                let (j, wt) = w.to_fixed4();
+                let j0: Vec<[u16; 4]> = flat.vert_src.iter().map(|&v| j[v as usize]).collect();
+                let w0: Vec<[f32; 4]> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| {
+                        let x = wt[v as usize];
+                        // Unweighted vertices bind fully to joint 0 (glTF requires sum 1).
+                        if x == [0.0; 4] {
+                            [1.0, 0.0, 0.0, 0.0]
+                        } else {
+                            x
+                        }
+                    })
+                    .collect();
+                attrs.insert("JOINTS_0".into(), json!(bin.u16x4(&j0)));
+                attrs.insert(
+                    "WEIGHTS_0".into(),
+                    json!(bin.floats(&w0, "VEC4", Some(ARRAY_BUFFER), false)),
+                );
+            }
+        }
+
+        // Primitives grouped by material layer.
+        let mat = m
+            .attr(AttrDomain::Face, attr::MATERIAL)
+            .and_then(|a| a.as_i32());
+        let mut groups: Vec<(i32, Vec<u32>)> = Vec::new();
+        if let Some(mat) = mat {
+            let mut keys: Vec<i32> = flat.tri_face.iter().map(|&f| mat[f as usize]).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for k in keys {
+                groups.push((k, Vec::new()));
+            }
+            for (t, &f) in flat.tris.iter().zip(&flat.tri_face) {
+                let k = mat[f as usize];
+                let g = groups
+                    .binary_search_by_key(&k, |g| g.0)
+                    .expect("key present");
+                groups[g].1.extend_from_slice(t);
+            }
+        } else {
+            groups.push((-1, flat.tris.iter().flatten().copied().collect()));
+        }
+        let max_index = nout.saturating_sub(1) as u32;
+        let mut prims = Vec::new();
+        for (k, idx) in &groups {
+            let acc = bin.indices(idx, max_index);
+            let mut prim =
+                json!({ "attributes": Value::Object(attrs.clone()), "indices": acc, "mode": 4 });
+            if *k >= 0 {
+                prim["material"] = json!(k);
+                max_material = max_material.max(*k + 1);
+            }
+            prims.push(prim);
+        }
+        meshes.push(json!({ "name": obj.name, "primitives": prims }));
+        let mut node = json!({ "name": obj.name, "mesh": meshes.len() - 1 });
+        if weights.is_some() {
+            node["skin"] = json!(skin.expect("weights imply skin"));
+        }
+        nodes.push(node);
+        scene_nodes.push(nodes.len() - 1);
+    }
+
+    let mut doc = json!({
+        "asset": { "version": "2.0", "generator": "meshforge" },
+        "scene": 0,
+        "scenes": [{ "nodes": scene_nodes }],
+        "nodes": nodes,
+    });
+    if !meshes.is_empty() {
+        doc["meshes"] = json!(meshes);
+    }
+    if !skins.is_empty() {
+        doc["skins"] = json!(skins);
+    }
+    if max_material > 0 {
+        // Placeholder materials so material indices stay valid; meshforge does not model materials yet.
+        doc["materials"] = json!((0..max_material)
+            .map(|k| json!({ "name": format!("material{k}") }))
+            .collect::<Vec<_>>());
+    }
+    if !bin.accessors.is_empty() {
+        doc["accessors"] = json!(bin.accessors);
+        doc["bufferViews"] = json!(bin.views);
+    }
+    Ok((doc, bin.data))
+}
+
+fn fix_normal(n: [f32; 3]) -> [f32; 3] {
+    let u = normalize(n);
+    if u == [0.0; 3] {
+        [0.0, 0.0, 1.0]
+    } else {
+        u
+    }
+}
+
+fn first4<T: Copy>(a: &[T; 8]) -> [T; 4] {
+    [a[0], a[1], a[2], a[3]]
+}
+fn last4<T: Copy>(a: &[T; 8]) -> [T; 4] {
+    [a[4], a[5], a[6], a[7]]
+}
+
+// =====================================================================
+// Import
+// =====================================================================
+
+/// Import settings.
+#[derive(Clone, Debug)]
+pub struct ImportOptions {
+    /// Weld vertices with bitwise-identical position and skin data (default
+    /// true). glTF splits vertices at every UV/normal seam; welding restores
+    /// the connectivity and moves seams into corner attributes. Turn off to
+    /// keep glTF vertices 1:1.
+    pub weld: bool,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        ImportOptions { weld: true }
+    }
+}
+
+/// Per-object import diagnostics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportStats {
+    /// Object name.
+    pub name: String,
+    /// glTF vertices read (all primitives).
+    pub source_vertices: usize,
+    /// Triangles read.
+    pub source_triangles: usize,
+    /// Vertices removed by welding.
+    pub welded_vertices: usize,
+    /// Degenerate triangles dropped by the builder.
+    pub dropped_faces: usize,
+    /// Vertex copies made by the builder's non-manifold policy.
+    pub split_vertices: usize,
+    /// Non-manifold edges cut by the builder.
+    pub nonmanifold_edges: usize,
+}
+
+/// Resolves an external buffer URI to its bytes.
+pub type Resolver<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+
+/// Imports `.glb` or `.gltf` bytes with default options. External buffer
+/// URIs are an error (use [`import_with`] and a resolver).
+pub fn import(bytes: &[u8]) -> Result<Scene, GltfError> {
+    import_with(bytes, &ImportOptions::default(), None).map(|(s, _)| s)
+}
+
+/// Imports with options and an optional external-URI resolver; also returns
+/// per-object statistics.
+pub fn import_with(
+    bytes: &[u8],
+    opts: &ImportOptions,
+    resolver: Option<Resolver<'_>>,
+) -> Result<(Scene, Vec<ImportStats>), GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let ctx = Ctx::new(&doc, glb_bin, resolver)?;
+    ctx.run(opts)
+}
+
+fn split_container(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
+    if bytes.len() < 4 || &bytes[..4] != b"glTF" {
+        return Ok((bytes, None));
+    }
+    let u32_at = |o: usize| -> Result<u32, GltfError> {
+        bytes
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or(GltfError::Glb("truncated"))
+    };
+    if u32_at(4)? != 2 {
+        return Err(GltfError::Glb("unsupported GLB version"));
+    }
+    let total = (u32_at(8)? as usize).min(bytes.len());
+    let mut off = 12;
+    let mut json = None;
+    let mut bin = None;
+    while off + 8 <= total {
+        let len = u32_at(off)? as usize;
+        let ty = u32_at(off + 4)?;
+        let start = off + 8;
+        let end = start
+            .checked_add(len)
+            .filter(|&e| e <= total)
+            .ok_or(GltfError::Glb("chunk overruns file"))?;
+        match ty {
+            0x4E4F_534A if json.is_none() => json = Some(&bytes[start..end]),
+            0x004E_4942 if bin.is_none() => bin = Some(&bytes[start..end]),
+            _ => {}
+        }
+        off = end + ((4 - end % 4) % 4);
+    }
+    Ok((json.ok_or(GltfError::Glb("missing JSON chunk"))?, bin))
+}
+
+fn get_usize(v: &Value, key: &str) -> Option<usize> {
+    v.get(key).and_then(Value::as_u64).map(|x| x as usize)
+}
+
+fn arr<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
+    doc.get(key)
+        .and_then(Value::as_array)
+        .map(|v| v.as_slice())
+        .unwrap_or(&[])
+}
+
+enum BufSrc {
+    Data(Vec<u8>),
+    Glb,
+    Fallback,
+    Missing(String),
+}
+
+struct Ctx<'a> {
+    doc: &'a Value,
+    glb: Option<&'a [u8]>,
+    buffers: Vec<BufSrc>,
+    views: Vec<std::cell::OnceCell<Vec<u8>>>,
+}
+
+/// Per-vertex data accumulated over all primitives of a mesh.
+#[derive(Default)]
+struct Gather {
+    pos: Vec<[f32; 3]>,
+    normal: Option<Vec<[f32; 3]>>,
+    uv: Vec<Vec<[f32; 2]>>,
+    color: Option<Vec<[f32; 4]>>,
+    skin: Option<Vec<[Influence; MAX_INFLUENCES]>>,
+    tris: Vec<u32>,
+    tri_material: Vec<i32>,
+    any_material: bool,
+    prims: usize,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(
+        doc: &'a Value,
+        glb: Option<&'a [u8]>,
+        resolver: Option<Resolver<'_>>,
+    ) -> Result<Self, GltfError> {
+        for e in arr(doc, "extensionsRequired") {
+            let name = e.as_str().unwrap_or("");
+            if name == "KHR_draco_mesh_compression" {
+                return Err(GltfError::Unsupported(name.to_string()));
+            }
+        }
+        let mut buffers = Vec::new();
+        for (i, b) in arr(doc, "buffers").iter().enumerate() {
+            let fallback = b
+                .pointer("/extensions/EXT_meshopt_compression/fallback")
+                .or_else(|| b.pointer("/extensions/KHR_meshopt_compression/fallback"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let src = match b.get("uri").and_then(Value::as_str) {
+                Some(uri) if uri.starts_with("data:") => {
+                    let comma = uri
+                        .find(',')
+                        .ok_or_else(|| GltfError::Invalid("bad data URI".into()))?;
+                    if !uri[..comma].ends_with(";base64") {
+                        return Err(GltfError::Unsupported("non-base64 data URI".into()));
+                    }
+                    BufSrc::Data(
+                        base64::decode(&uri[comma + 1..])
+                            .ok_or_else(|| GltfError::Invalid("bad base64".into()))?,
+                    )
+                }
+                Some(uri) => match resolver.and_then(|r| r(uri)) {
+                    Some(d) => BufSrc::Data(d),
+                    None => BufSrc::Missing(uri.to_string()),
+                },
+                None if i == 0 && glb.is_some() && !fallback => BufSrc::Glb,
+                None => BufSrc::Fallback,
+            };
+            buffers.push(src);
+        }
+        let views = (0..arr(doc, "bufferViews").len())
+            .map(|_| std::cell::OnceCell::new())
+            .collect();
+        Ok(Ctx {
+            doc,
+            glb,
+            buffers,
+            views,
+        })
+    }
+
+    fn buffer(&self, i: usize) -> Result<&[u8], GltfError> {
+        match self.buffers.get(i) {
+            Some(BufSrc::Data(d)) => Ok(d),
+            Some(BufSrc::Glb) => Ok(self.glb.unwrap_or(&[])),
+            Some(BufSrc::Fallback) => {
+                invalid(format!("buffer {i} is a fallback buffer with no data"))
+            }
+            Some(BufSrc::Missing(u)) => Err(GltfError::MissingBuffer(u.clone())),
+            None => invalid(format!("buffer {i} does not exist")),
+        }
+    }
+
+    fn view(&self, i: usize) -> Result<&[u8], GltfError> {
+        let cell = self
+            .views
+            .get(i)
+            .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} does not exist")))?;
+        if let Some(v) = cell.get() {
+            return Ok(v);
+        }
+        let v = &arr(self.doc, "bufferViews")[i];
+        let ext = v
+            .pointer("/extensions/EXT_meshopt_compression")
+            .or_else(|| v.pointer("/extensions/KHR_meshopt_compression"));
+        let data: Vec<u8> = if let Some(e) = ext {
+            let buf = self.buffer(
+                get_usize(e, "buffer")
+                    .ok_or_else(|| GltfError::Invalid("meshopt: buffer".into()))?,
+            )?;
+            let off = get_usize(e, "byteOffset").unwrap_or(0);
+            let len = get_usize(e, "byteLength")
+                .ok_or_else(|| GltfError::Invalid("meshopt: byteLength".into()))?;
+            let src = buf
+                .get(off..off.saturating_add(len))
+                .ok_or_else(|| GltfError::Invalid("meshopt: range outside buffer".into()))?;
+            let stride = get_usize(e, "byteStride")
+                .ok_or_else(|| GltfError::Invalid("meshopt: byteStride".into()))?;
+            let count =
+                get_usize(e, "count").ok_or_else(|| GltfError::Invalid("meshopt: count".into()))?;
+            if count.saturating_mul(stride) > 1 << 31 {
+                return invalid("meshopt: view too large");
+            }
+            let mode = e.get("mode").and_then(Value::as_str).unwrap_or("");
+            let filter = e.get("filter").and_then(Value::as_str).unwrap_or("NONE");
+            let mperr = |m: &'static str| GltfError::Invalid(m.to_string());
+            match mode {
+                "ATTRIBUTES" => {
+                    let mut d = meshopt::decode_attributes(count, stride, src).map_err(mperr)?;
+                    meshopt::apply_filter(filter, stride, &mut d).map_err(mperr)?;
+                    d
+                }
+                "TRIANGLES" | "INDICES" => {
+                    let idx = if mode == "TRIANGLES" {
+                        meshopt::decode_triangles(count, src)
+                    } else {
+                        meshopt::decode_indices(count, src)
+                    }
+                    .map_err(mperr)?;
+                    match stride {
+                        2 => idx.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect(),
+                        4 => idx.iter().flat_map(|&i| i.to_le_bytes()).collect(),
+                        _ => return invalid("meshopt: index stride must be 2 or 4"),
+                    }
+                }
+                _ => return Err(GltfError::Unsupported(format!("meshopt mode {mode:?}"))),
+            }
+        } else {
+            let buf = self.buffer(
+                get_usize(v, "buffer")
+                    .ok_or_else(|| GltfError::Invalid("bufferView.buffer".into()))?,
+            )?;
+            let off = get_usize(v, "byteOffset").unwrap_or(0);
+            let len = get_usize(v, "byteLength")
+                .ok_or_else(|| GltfError::Invalid("bufferView.byteLength".into()))?;
+            buf.get(off..off.saturating_add(len))
+                .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} outside its buffer")))?
+                .to_vec()
+        };
+        let _ = cell.set(data);
+        Ok(cell.get().expect("just set"))
+    }
+
+    /// Reads an accessor as f32 components (normalised integers mapped to
+    /// [0,1] / [-1,1], other integers converted as-is). Returns (values, ncomp).
+    fn read_f32(&self, ai: usize) -> Result<(Vec<f32>, usize), GltfError> {
+        let a = arr(self.doc, "accessors")
+            .get(ai)
+            .ok_or_else(|| GltfError::Invalid(format!("accessor {ai}")))?;
+        let ncomp = match a.get("type").and_then(Value::as_str) {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
+            Some("MAT3") => 9,
+            Some("MAT2") => 4,
+            _ => return invalid(format!("accessor {ai}: bad type")),
+        };
+        let ct = get_usize(a, "componentType").unwrap_or(0);
+        let csize = match ct {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            _ => return invalid(format!("accessor {ai}: bad componentType {ct}")),
+        };
+        let norm = a
+            .get("normalized")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let count = get_usize(a, "count")
+            .ok_or_else(|| GltfError::Invalid(format!("accessor {ai}: count")))?;
+        if count.saturating_mul(ncomp) > 1 << 28 {
+            return invalid(format!("accessor {ai}: too large"));
+        }
+        let conv = |b: &[u8]| -> f32 {
+            match (ct, norm) {
+                (5126, _) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                (5120, true) => (b[0] as i8 as f32 / 127.0).max(-1.0),
+                (5120, false) => b[0] as i8 as f32,
+                (5121, true) => b[0] as f32 / 255.0,
+                (5121, false) => b[0] as f32,
+                (5122, true) => (i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0).max(-1.0),
+                (5122, false) => i16::from_le_bytes([b[0], b[1]]) as f32,
+                (5123, true) => u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0,
+                (5123, false) => u16::from_le_bytes([b[0], b[1]]) as f32,
+                (5125, _) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
+                _ => 0.0,
+            }
+        };
+        let mut out = vec![0f32; count * ncomp];
+        if let Some(vi) = get_usize(a, "bufferView") {
+            let data = self.view(vi)?;
+            let off = get_usize(a, "byteOffset").unwrap_or(0);
+            let elem = csize * ncomp;
+            // Matrix columns are 4-byte aligned for 1/2-byte components; only MAT4 f32 is used here.
+            let stride = arr(self.doc, "bufferViews")[vi]
+                .get("byteStride")
+                .and_then(Value::as_u64)
+                .map(|s| s as usize)
+                .unwrap_or(elem);
+            if count > 0 {
+                let need = off + stride * (count - 1) + elem;
+                if need > data.len() || stride < elem {
+                    return invalid(format!("accessor {ai} outside its bufferView"));
+                }
+            }
+            for i in 0..count {
+                let base = off + i * stride;
+                for k in 0..ncomp {
+                    out[i * ncomp + k] = conv(&data[base + k * csize..]);
+                }
+            }
+        }
+        if let Some(sp) = a.get("sparse") {
+            let n = get_usize(sp, "count").unwrap_or(0);
+            let idx = sp
+                .get("indices")
+                .ok_or_else(|| GltfError::Invalid("sparse.indices".into()))?;
+            let vals = sp
+                .get("values")
+                .ok_or_else(|| GltfError::Invalid("sparse.values".into()))?;
+            let iv = self.view(get_usize(idx, "bufferView").unwrap_or(usize::MAX))?;
+            let ioff = get_usize(idx, "byteOffset").unwrap_or(0);
+            let ict = get_usize(idx, "componentType").unwrap_or(0);
+            let isz = match ict {
+                5121 => 1,
+                5123 => 2,
+                5125 => 4,
+                _ => return invalid("sparse index type"),
+            };
+            let vv = self.view(get_usize(vals, "bufferView").unwrap_or(usize::MAX))?;
+            let voff = get_usize(vals, "byteOffset").unwrap_or(0);
+            if ioff + n * isz > iv.len() || voff + n * csize * ncomp > vv.len() {
+                return invalid("sparse data outside its bufferView");
+            }
+            for s in 0..n {
+                let b = &iv[ioff + s * isz..];
+                let target = match isz {
+                    1 => b[0] as usize,
+                    2 => u16::from_le_bytes([b[0], b[1]]) as usize,
+                    _ => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize,
+                };
+                if target >= count {
+                    return invalid("sparse index out of range");
+                }
+                for k in 0..ncomp {
+                    out[target * ncomp + k] = conv(&vv[voff + (s * ncomp + k) * csize..]);
+                }
+            }
+        }
+        Ok((out, ncomp))
+    }
+
+    fn read_u32(&self, ai: usize) -> Result<Vec<u32>, GltfError> {
+        let (v, _) = self.read_f32(ai)?;
+        Ok(v.into_iter().map(|x| x as u32).collect())
+    }
+
+    fn node_local(n: &Value) -> Mat4 {
+        if let Some(m) = n.get("matrix").and_then(Value::as_array) {
+            if m.len() == 16 {
+                return std::array::from_fn(|i| m[i].as_f64().unwrap_or(0.0) as f32);
+            }
+        }
+        let f = |key: &str, def: &[f32]| -> Vec<f32> {
+            n.get(key)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect())
+                .filter(|v: &Vec<f32>| v.len() == def.len())
+                .unwrap_or_else(|| def.to_vec())
+        };
+        let t = f("translation", &[0.0; 3]);
+        let r = f("rotation", &[0.0, 0.0, 0.0, 1.0]);
+        let s = f("scale", &[1.0; 3]);
+        mat4_from_trs(
+            [t[0], t[1], t[2]],
+            [r[0], r[1], r[2], r[3]],
+            [s[0], s[1], s[2]],
+        )
+    }
+
+    fn run(&self, opts: &ImportOptions) -> Result<(Scene, Vec<ImportStats>), GltfError> {
+        let nodes = arr(self.doc, "nodes");
+        let nn = nodes.len();
+        let mut parent: Vec<Option<usize>> = vec![None; nn];
+        for (i, n) in nodes.iter().enumerate() {
+            for c in arr(n, "children") {
+                let c = c.as_u64().map(|c| c as usize).filter(|&c| c < nn && c != i);
+                if let Some(c) = c {
+                    if parent[c].is_none() {
+                        parent[c] = Some(i);
+                    }
+                }
+            }
+        }
+        // World transforms (cycle-safe: depth limited by node count).
+        let mut world: Vec<Option<Mat4>> = vec![None; nn];
+        let mut depth: Vec<usize> = vec![0; nn];
+        for i in 0..nn {
+            let mut chain = vec![i];
+            let mut cur = i;
+            while let Some(p) = parent[cur] {
+                if world[p].is_some() || chain.len() > nn {
+                    break;
+                }
+                chain.push(p);
+                cur = p;
+            }
+            for &k in chain.iter().rev() {
+                if world[k].is_some() {
+                    continue;
+                }
+                let local = Self::node_local(&nodes[k]);
+                let (pw, pd) = match parent[k].and_then(|p| world[p].map(|w| (w, depth[p]))) {
+                    Some((w, d)) => (w, d + 1),
+                    None => (MAT4_IDENTITY, 0),
+                };
+                world[k] = Some(mat4_mul(&pw, &local));
+                depth[k] = pd;
+            }
+        }
+        let world: Vec<Mat4> = world
+            .into_iter()
+            .map(|w| w.unwrap_or(MAT4_IDENTITY))
+            .collect();
+
+        // Skins -> skeletons.
+        let mut scene = Scene::new();
+        let mut joint_maps: Vec<Vec<u16>> = Vec::new();
+        for (si, s) in arr(self.doc, "skins").iter().enumerate() {
+            let joints: Vec<usize> = arr(s, "joints")
+                .iter()
+                .filter_map(|j| j.as_u64().map(|j| j as usize))
+                .collect();
+            if joints.iter().any(|&j| j >= nn) {
+                return invalid(format!("skin {si}: joint node out of range"));
+            }
+            if joints.len() > u16::MAX as usize {
+                return Err(GltfError::Unsupported(format!(
+                    "skin {si}: too many joints"
+                )));
+            }
+            let ibm: Option<Vec<f32>> = match get_usize(s, "inverseBindMatrices") {
+                Some(a) => {
+                    let (v, nc) = self.read_f32(a)?;
+                    if nc != 16 || v.len() < joints.len() * 16 {
+                        return invalid(format!("skin {si}: bad inverseBindMatrices"));
+                    }
+                    Some(v)
+                }
+                None => None,
+            };
+            // Order joints parents-first (by hierarchy depth, stable).
+            let mut order: Vec<usize> = (0..joints.len()).collect();
+            order.sort_by_key(|&k| depth[joints[k]]);
+            let mut map = vec![0u16; joints.len()];
+            for (b, &k) in order.iter().enumerate() {
+                map[k] = b as u16;
+            }
+            let node_to_joint: FxHashMap<usize, usize> =
+                joints.iter().enumerate().map(|(k, &n)| (n, k)).collect();
+            let mut sk = Skeleton::new();
+            for &k in &order {
+                let node = joints[k];
+                let mut p = parent[node];
+                let mut guard = 0;
+                let par = loop {
+                    match p {
+                        Some(pn) if guard <= nn => {
+                            if let Some(&pk) = node_to_joint.get(&pn) {
+                                break Some(map[pk]);
+                            }
+                            p = parent[pn];
+                            guard += 1;
+                        }
+                        _ => break None,
+                    }
+                };
+                let bind = match &ibm {
+                    Some(v) => {
+                        let m: Mat4 = std::array::from_fn(|i| v[k * 16 + i]);
+                        mat4_inverse(&m).unwrap_or(world[node])
+                    }
+                    None => world[node],
+                };
+                let name = nodes[node]
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("joint{k}"));
+                sk.bones.push(crate::skin::Bone {
+                    name,
+                    parent: par,
+                    bind,
+                });
+            }
+            joint_maps.push(map);
+            scene.add_skeleton(sk);
+        }
+
+        // Mesh instances.
+        let meshes = arr(self.doc, "meshes");
+        let mut used = vec![false; meshes.len()];
+        let mut instances: Vec<(Option<usize>, usize)> = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if let Some(m) = get_usize(n, "mesh") {
+                if m >= meshes.len() {
+                    return invalid(format!("node {i}: mesh {m} out of range"));
+                }
+                used[m] = true;
+                instances.push((Some(i), m));
+            }
+        }
+        for (m, &u) in used.iter().enumerate() {
+            if !u {
+                instances.push((None, m));
+            }
+        }
+        let mut stats = Vec::new();
+        for (node, mi) in instances {
+            let skin = node.and_then(|n| get_usize(&nodes[n], "skin"));
+            if skin.is_some_and(|s| s >= joint_maps.len()) {
+                return invalid("node skin out of range");
+            }
+            let xf = match (node, skin) {
+                (Some(n), None) => Some(world[n]),
+                _ => None,
+            };
+            let name = node
+                .and_then(|n| nodes[n].get("name").and_then(Value::as_str))
+                .or_else(|| meshes[mi].get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("mesh{mi}"));
+            let (mesh, mut st) = self.import_mesh(
+                &meshes[mi],
+                skin.map(|s| joint_maps[s].as_slice()),
+                xf,
+                opts,
+            )?;
+            st.name = name.clone();
+            stats.push(st);
+            scene.objects.push(Object {
+                name,
+                mesh,
+                skeleton: skin,
+            });
+        }
+        Ok((scene, stats))
+    }
+
+    fn import_mesh(
+        &self,
+        mesh: &Value,
+        joint_map: Option<&[u16]>,
+        xf: Option<Mat4>,
+        opts: &ImportOptions,
+    ) -> Result<(Mesh, ImportStats), GltfError> {
+        let mut g = Gather::default();
+        for p in arr(mesh, "primitives") {
+            let mode = get_usize(p, "mode").unwrap_or(4);
+            if !(4..=6).contains(&mode) {
+                continue; // points/lines carry no faces
+            }
+            let attrs = p
+                .get("attributes")
+                .ok_or_else(|| GltfError::Invalid("primitive.attributes".into()))?;
+            let Some(pa) = get_usize(attrs, "POSITION") else {
+                continue;
+            };
+            let (pos, nc) = self.read_f32(pa)?;
+            if nc != 3 {
+                return invalid("POSITION must be VEC3");
+            }
+            let base = g.pos.len();
+            let n = pos.len() / 3;
+            g.pos
+                .extend(pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
+            // NORMAL
+            if let Some(a) = get_usize(attrs, "NORMAL") {
+                let (v, nc) = self.read_f32(a)?;
+                let dst = g.normal.get_or_insert_with(|| vec![[0.0; 3]; base]);
+                if nc == 3 && v.len() == n * 3 {
+                    dst.extend(v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
+                }
+            }
+            if let Some(dst) = &mut g.normal {
+                dst.resize(base + n, [0.0; 3]);
+            }
+            // TEXCOORD_n
+            for k in 0..8 {
+                let Some(a) = get_usize(attrs, &format!("TEXCOORD_{k}")) else {
+                    break;
+                };
+                let (v, nc) = self.read_f32(a)?;
+                while g.uv.len() <= k {
+                    g.uv.push(vec![[0.0; 2]; base]);
+                }
+                if nc == 2 && v.len() == n * 2 {
+                    g.uv[k].extend(v.chunks_exact(2).map(|c| [c[0], c[1]]));
+                }
+            }
+            for u in &mut g.uv {
+                u.resize(base + n, [0.0; 2]);
+            }
+            // COLOR_0
+            if let Some(a) = get_usize(attrs, "COLOR_0") {
+                let (v, nc) = self.read_f32(a)?;
+                let dst = g.color.get_or_insert_with(|| vec![[1.0; 4]; base]);
+                if (nc == 3 || nc == 4) && v.len() == n * nc {
+                    dst.extend(
+                        v.chunks_exact(nc)
+                            .map(|c| [c[0], c[1], c[2], if nc == 4 { c[3] } else { 1.0 }]),
+                    );
+                }
+            }
+            if let Some(dst) = &mut g.color {
+                dst.resize(base + n, [1.0; 4]);
+            }
+            // JOINTS/WEIGHTS
+            if let Some(jm) = joint_map {
+                let dst = g
+                    .skin
+                    .get_or_insert_with(|| vec![[Influence::default(); MAX_INFLUENCES]; base]);
+                dst.resize(base + n, [Influence::default(); MAX_INFLUENCES]);
+                for set in 0..2 {
+                    let (Some(ja), Some(wa)) = (
+                        get_usize(attrs, &format!("JOINTS_{set}")),
+                        get_usize(attrs, &format!("WEIGHTS_{set}")),
+                    ) else {
+                        continue;
+                    };
+                    let j = self.read_u32(ja)?;
+                    let (w, wn) = self.read_f32(wa)?;
+                    if j.len() != n * 4 || w.len() != n * 4 || wn != 4 {
+                        return invalid("JOINTS/WEIGHTS must be VEC4 with one entry per vertex");
+                    }
+                    for i in 0..n {
+                        for k in 0..4 {
+                            let wt = w[i * 4 + k];
+                            if wt.is_nan() || wt <= 0.0 || !wt.is_finite() {
+                                continue;
+                            }
+                            let jt = j[i * 4 + k] as usize;
+                            let bone = *jm.get(jt).ok_or_else(|| {
+                                GltfError::Invalid(format!("joint index {jt} out of range"))
+                            })?;
+                            dst[base + i][set * 4 + k] = Influence { bone, weight: wt };
+                        }
+                    }
+                }
+            }
+            // Indices -> triangle list.
+            let idx: Vec<u32> = match get_usize(p, "indices") {
+                Some(a) => self.read_u32(a)?,
+                None => (0..n as u32).collect(),
+            };
+            if let Some(&bad) = idx.iter().find(|&&i| i as usize >= n) {
+                return invalid(format!("index {bad} out of range ({n} vertices)"));
+            }
+            let mat = get_usize(p, "material").map(|m| m as i32).unwrap_or(-1);
+            g.any_material |= mat >= 0;
+            let before = g.tris.len();
+            let b = base as u32;
+            match mode {
+                4 => g.tris.extend(
+                    idx.chunks_exact(3)
+                        .flat_map(|t| [t[0] + b, t[1] + b, t[2] + b]),
+                ),
+                5 => {
+                    for i in 0..idx.len().saturating_sub(2) {
+                        let (x, y, z) = (idx[i], idx[i + 1], idx[i + 2]);
+                        if i % 2 == 0 {
+                            g.tris.extend([x + b, y + b, z + b]);
+                        } else {
+                            g.tris.extend([y + b, x + b, z + b]);
+                        }
+                    }
+                }
+                _ => {
+                    for i in 1..idx.len().saturating_sub(1) {
+                        g.tris.extend([idx[0] + b, idx[i] + b, idx[i + 1] + b]);
+                    }
+                }
+            }
+            let added = (g.tris.len() - before) / 3;
+            g.tri_material.extend(std::iter::repeat_n(mat, added));
+            g.prims += 1;
+        }
+
+        // Bake node transform for unskinned meshes.
+        if let Some(m) = xf {
+            if m != MAT4_IDENTITY {
+                for p in &mut g.pos {
+                    *p = mat4_transform_point(&m, *p);
+                }
+                if let Some(ns) = &mut g.normal {
+                    let nm = mat4_inverse(&m).map(|i| transpose(&i)).unwrap_or(m);
+                    for n in ns.iter_mut() {
+                        *n = normalize(mat4_transform_vector(&nm, *n));
+                    }
+                }
+                if det3(&m) < 0.0 {
+                    for t in g.tris.chunks_exact_mut(3) {
+                        t.swap(1, 2);
+                    }
+                }
+            }
+        }
+
+        // Weld.
+        let nsrc = g.pos.len();
+        let (uniq_of, uniq_src): (Vec<u32>, Vec<u32>) = if opts.weld {
+            let mut map: FxHashMap<([u32; 3], u64), u32> = FxHashMap::default();
+            let mut uniq_of = Vec::with_capacity(nsrc);
+            let mut uniq_src: Vec<u32> = Vec::new();
+            for i in 0..nsrc {
+                let pk = g.pos[i].map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+                let sk = g.skin.as_ref().map(|s| skin_hash(&s[i])).unwrap_or(0);
+                let u = *map.entry((pk, sk)).or_insert_with(|| {
+                    uniq_src.push(i as u32);
+                    uniq_src.len() as u32 - 1
+                });
+                let same_skin = g
+                    .skin
+                    .as_ref()
+                    .is_none_or(|s| s[uniq_src[u as usize] as usize] == s[i]);
+                if same_skin {
+                    uniq_of.push(u);
+                } else {
+                    uniq_src.push(i as u32);
+                    uniq_of.push(uniq_src.len() as u32 - 1);
+                }
+            }
+            (uniq_of, uniq_src)
+        } else {
+            ((0..nsrc as u32).collect(), (0..nsrc as u32).collect())
+        };
+        let upos: Vec<[f32; 3]> = uniq_src.iter().map(|&s| g.pos[s as usize]).collect();
+        let utris: Vec<u32> = g.tris.iter().map(|&i| uniq_of[i as usize]).collect();
+        let (mut m, rep) =
+            Mesh::from_triangles_with_report(&upos, &utris).map_err(GltfError::Build)?;
+
+        // Corner attributes: source glTF vertex of each corner.
+        let corner_src = |h: usize| -> Option<usize> {
+            let c = rep.corner_origin[h];
+            (c != u32::MAX).then(|| g.tris[c as usize] as usize)
+        };
+        let nh = m.halfedge_slots();
+        if let Some(ns) = &g.normal {
+            let layer: Vec<[f32; 3]> = (0..nh)
+                .map(|h| corner_src(h).map(|s| ns[s]).unwrap_or([0.0; 3]))
+                .collect();
+            m.set_attr(AttrDomain::Corner, attr::NORMAL, AttrData::Vec3(layer))
+                .expect("len");
+        }
+        for (k, uv) in g.uv.iter().enumerate() {
+            let layer: Vec<[f32; 2]> = (0..nh)
+                .map(|h| corner_src(h).map(|s| uv[s]).unwrap_or([0.0; 2]))
+                .collect();
+            m.set_attr(AttrDomain::Corner, &attr::uv_name(k), AttrData::Vec2(layer))
+                .expect("len");
+        }
+        if let Some(cs) = &g.color {
+            let layer: Vec<[f32; 4]> = (0..nh)
+                .map(|h| corner_src(h).map(|s| cs[s]).unwrap_or([1.0; 4]))
+                .collect();
+            m.set_attr(AttrDomain::Corner, attr::COLOR0, AttrData::Vec4(layer))
+                .expect("len");
+        }
+        if g.any_material || g.prims > 1 {
+            let layer: Vec<i32> = rep
+                .face_origin
+                .iter()
+                .map(|&f| g.tri_material[f as usize])
+                .collect();
+            m.set_attr(AttrDomain::Face, attr::MATERIAL, AttrData::I32(layer))
+                .expect("len");
+        }
+        if let Some(sk) = &g.skin {
+            let mut w = SkinWeights::new(0);
+            for &o in &rep.vertex_origin {
+                let src = uniq_src[o as usize] as usize;
+                w.push(&sk[src])
+                    .map_err(|e| GltfError::Invalid(format!("skin weights: {e}")))?;
+            }
+            m.set_skin_weights(w).expect("len");
+        }
+        let st = ImportStats {
+            name: String::new(),
+            source_vertices: nsrc,
+            source_triangles: g.tris.len() / 3,
+            welded_vertices: nsrc - upos.len(),
+            dropped_faces: rep.dropped_faces.len(),
+            split_vertices: rep.split_vertices,
+            nonmanifold_edges: rep.nonmanifold_edges,
+        };
+        Ok((m, st))
+    }
+}
+
+fn skin_hash(s: &[Influence; MAX_INFLUENCES]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = crate::hash::FxHasher::default();
+    for i in s {
+        h.write_u16(i.bone);
+        h.write_u32(i.weight.to_bits());
+    }
+    h.finish()
+}
+
+fn transpose(m: &Mat4) -> Mat4 {
+    std::array::from_fn(|i| m[(i % 4) * 4 + i / 4])
+}
+
+fn det3(m: &Mat4) -> f32 {
+    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+        + m[8] * (m[1] * m[6] - m[5] * m[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::mat4_from_trs;
+    use crate::{AttrKind, Mesh};
+
+    fn skinned_scene() -> Scene {
+        let mut mesh = Mesh::cylinder(0.2, 2.0, 8, true);
+        let mut sk = Skeleton::with_root("Root");
+        let hips = sk
+            .add_bone(
+                "mixamorig:Hips",
+                Some(0),
+                mat4_from_trs([0.0, -1.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+            )
+            .unwrap();
+        sk.add_bone(
+            "mixamorig:Spine",
+            Some(hips),
+            mat4_from_trs([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+        )
+        .unwrap();
+        let mut w = SkinWeights::new(mesh.vertex_slots());
+        for v in mesh.vertices() {
+            let t = (mesh.position(v)[1] + 1.0) / 2.0;
+            w.set(
+                v.index(),
+                &[
+                    Influence {
+                        bone: 1,
+                        weight: 1.0 - t,
+                    },
+                    Influence { bone: 2, weight: t },
+                ],
+            )
+            .unwrap();
+        }
+        mesh.set_skin_weights(w).unwrap();
+        let mut s = Scene::new();
+        let si = s.add_skeleton(sk);
+        s.add_object("body", mesh, Some(si));
+        s.add_object("box", Mesh::cube(0.5), None);
+        s
+    }
+
+    #[test]
+    fn glb_roundtrip_skinned() {
+        let s = skinned_scene();
+        s.validate().unwrap();
+        let glb = export_glb(&s).unwrap();
+        let back = import(&glb).unwrap();
+        back.validate().unwrap();
+        assert_eq!(back.objects.len(), 2);
+        assert_eq!(back.skeletons.len(), 1);
+        let sk = &back.skeletons[0];
+        assert_eq!(sk.len(), 3);
+        assert_eq!(sk.bones[1].name, "mixamorig:Hips");
+        for (a, b) in sk.bones.iter().zip(&s.skeletons[0].bones) {
+            assert_eq!(a.parent, b.parent);
+            for k in 0..16 {
+                assert!((a.bind[k] - b.bind[k]).abs() < 1e-5);
+            }
+        }
+        let (a, b) = (&s.objects[0].mesh, &back.objects[0].mesh);
+        assert_eq!(a.num_vertices(), b.num_vertices());
+        assert_eq!(b.num_faces(), 8 * 2 + 2 * 6, "quads and caps triangulated");
+        assert_eq!(b.euler_characteristic(), 2);
+        let (ja, wa) = a.skin_weights().unwrap().to_fixed4();
+        let (jb, wb) = b.skin_weights().unwrap().to_fixed4();
+        for v in 0..a.num_vertices() {
+            assert_eq!(a.positions()[v], b.positions()[v]);
+            assert_eq!(ja[v], jb[v]);
+            for k in 0..4 {
+                assert!((wa[v][k] - wb[v][k]).abs() < 1e-6);
+            }
+        }
+        assert!(b.attr(AttrDomain::Corner, attr::UV0).is_some());
+        assert!(b.attr(AttrDomain::Corner, attr::NORMAL).is_some());
+    }
+
+    #[test]
+    fn embedded_gltf_roundtrip() {
+        let s = Scene::from_mesh("sphere", Mesh::uv_sphere(1.0, 12, 6));
+        let text = export_gltf_embedded(&s).unwrap();
+        assert!(text.contains("data:application/octet-stream;base64,"));
+        let back = import(text.as_bytes()).unwrap();
+        let m = &back.objects[0].mesh;
+        m.validate().unwrap();
+        assert_eq!(m.num_vertices(), s.objects[0].mesh.num_vertices());
+        assert_eq!(m.euler_characteristic(), 2);
+    }
+
+    #[test]
+    fn material_groups_and_eight_influences() {
+        let mut m = Mesh::cube(1.0);
+        let mat = m
+            .add_attr(AttrDomain::Face, attr::MATERIAL, AttrKind::I32)
+            .as_i32_mut()
+            .unwrap();
+        mat.copy_from_slice(&[0, 0, 1, 1, 2, 2]);
+        let mut sk = Skeleton::with_root("Root");
+        for i in 0..8 {
+            sk.add_bone(&format!("b{i}"), Some(0), MAT4_IDENTITY)
+                .unwrap();
+        }
+        let mut w = SkinWeights::new(m.vertex_slots());
+        let infl: Vec<Influence> = (1..=8)
+            .map(|b| Influence {
+                bone: b,
+                weight: b as f32,
+            })
+            .collect();
+        for v in 0..m.vertex_slots() {
+            w.set(v, &infl).unwrap();
+        }
+        m.set_skin_weights(w).unwrap();
+        let mut s = Scene::new();
+        let si = s.add_skeleton(sk);
+        s.add_object("c", m, Some(si));
+        let glb = export_glb_with(&s, &ExportOptions { max_influences: 8 }).unwrap();
+        let back = import(&glb).unwrap();
+        let bm = &back.objects[0].mesh;
+        let mats = bm
+            .attr(AttrDomain::Face, attr::MATERIAL)
+            .unwrap()
+            .as_i32()
+            .unwrap();
+        assert_eq!(mats.iter().filter(|&&x| x == 2).count(), 4);
+        assert_eq!(bm.skin_weights().unwrap().max_influences(), 8);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(import(b"glTF\x02\0\0\0").is_err());
+        assert!(import(b"{").is_err());
+        assert!(import(br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#).is_err());
+        let ok = import(br#"{"asset":{"version":"2.0"}}"#).unwrap();
+        assert!(ok.objects.is_empty());
+    }
+}

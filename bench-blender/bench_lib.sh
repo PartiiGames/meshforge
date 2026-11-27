@@ -46,7 +46,7 @@ header_help() {
 bench_usage() {
   cat <<EOF
 Options:
-  --threads T     threads for Blender (-t T) and modelii-bench (default: $DEFAULT_THREADS)
+  --threads T     threads for Blender (-t T) and meshforge-bench (default: $DEFAULT_THREADS)
   --repeat R      timed repeats per case (default: from cases.json)
   --warmup W      warm-up runs per case (default: from cases.json)
   --case NAME     run only this case; repeatable (default: every non-planned case)
@@ -75,7 +75,7 @@ parse_bench_args() {
 }
 
 # run_suite BLENDER : runs every selected case, writes blender.json, machine.json
-# and (if the binary exists) modelii.json into $OUT_DIR.
+# and (if the binary exists) meshforge.json into $OUT_DIR.
 run_suite() {
   local blender="$1"
   local cases_json="$BENCH_DIR/cases.json"
@@ -122,19 +122,19 @@ run_suite() {
   log "wrote $out"
 
   # Ours side. The Rust binary must accept the same flags (see README).
-  local mb="${MODELII_BENCH:-$REPO_ROOT/target/release/modelii-bench}"
+  local mb="${MESHFORGE_BENCH:-$REPO_ROOT/target/release/meshforge-bench}"
   if [[ -x "$mb" ]]; then
-    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/modelii.json")
+    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/meshforge.json")
     [[ -n "$REPEAT" ]] && margs+=(--repeat "$REPEAT")
     [[ -n "$WARMUP" ]] && margs+=(--warmup "$WARMUP")
     for c in "${case_list[@]}"; do margs+=(--case "$c"); done
     log "running $mb"
-    "$mb" "${margs[@]}" || { log "modelii-bench failed"; rc=1; }
+    "$mb" "${margs[@]}" || { log "meshforge-bench failed"; rc=1; }
   else
-    log "skip ours: $mb not found (build it with: cargo build --release -p modelii-bench)"
+    log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
   fi
 
-  if [[ -f "$OUT_DIR/modelii.json" ]] && command -v python3 >/dev/null 2>&1; then
+  if [[ -f "$OUT_DIR/meshforge.json" ]] && command -v python3 >/dev/null 2>&1; then
     python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" || true
   fi
   return "$rc"

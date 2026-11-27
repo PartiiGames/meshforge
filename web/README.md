@@ -1,6 +1,6 @@
-# modelii preview page
+# meshforge preview page
 
-A static page: the modelii wasm session plus a three.js view. Paste a JSON
+A static page: the meshforge wasm session plus a three.js view. Paste a JSON
 command (see `docs/command-api.md`), run it, and see the reply and the mesh
 update. History with undo/redo, a wireframe toggle, selected faces drawn in
 orange (selected vertices as points), click a face to select it

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# modelii vs Blender benchmark: the Blender side.
+# meshforge vs Blender benchmark: the Blender side.
 #
 # Clean-room note: this file is our own code. It only drives Blender as an
 # external program through its public Python API (bpy / bmesh). No Blender
@@ -37,12 +37,12 @@ import bpy
 import bmesh
 import numpy as np
 
-SCHEMA = "modelii-bench-results/1"
+SCHEMA = "meshforge-bench-results/1"
 
 
 # --------------------------------------------------------------------------
 # Input generators. These are the reference definitions; README.md describes
-# the same layouts in words so modelii-bench can build identical meshes.
+# the same layouts in words so meshforge-bench can build identical meshes.
 # Each returns (positions float64 [V,3], face_sizes int [F], corners int [sum]).
 # --------------------------------------------------------------------------
 
@@ -363,7 +363,7 @@ class GltfExport:
         self.base = base
         self.p = case["op_params"]
         self.obj = new_object("gltf_grid", base)
-        self.tmpdir = tempfile.mkdtemp(prefix="modelii-bench-")
+        self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
         self.path = os.path.join(self.tmpdir, "out.glb")
         wanted = {
             "filepath": self.path,

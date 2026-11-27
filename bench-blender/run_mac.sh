@@ -5,12 +5,12 @@
 # /Applications/Blender.app (5.0.1), headless only (-b): no window is opened.
 # Submit it through macq, never run it bare on the shared Mac, e.g.:
 #
-#   macq submit --owner modelii --name blender-bench --kind test \
+#   macq submit --owner meshforge --name blender-bench --kind test \
 #     --mem 3G --cpus 4 --cap 20m --clean-gate --out bench-results \
 #     -- bench-blender/run_mac.sh --threads 4
 #
-# Writes bench-results/<node>/<date>/{blender,machine}.json, and modelii.json
-# if target/release/modelii-bench exists.
+# Writes bench-results/<node>/<date>/{blender,machine}.json, and meshforge.json
+# if target/release/meshforge-bench exists.
 #
 # Usage: bench-blender/run_mac.sh [options]
 

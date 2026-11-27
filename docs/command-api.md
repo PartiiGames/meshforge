@@ -1,9 +1,9 @@
-# modelii command API
+# meshforge command API
 
-This page is for agents (and the people writing them) that drive modelii
+This page is for agents (and the people writing them) that drive meshforge
 through JSON commands. The same contract works natively
-(`modelii::command::Session::apply_json`) and in the browser
-(`modelii-wasm`, `Session.apply_json`).
+(`meshforge::command::Session::apply_json`) and in the browser
+(`meshforge-wasm`, `Session.apply_json`).
 
 ## How it works
 

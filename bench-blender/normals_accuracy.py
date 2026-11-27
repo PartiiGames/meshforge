@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # Accuracy of Blender's vertex normals against an f64 reference, on meshes
-# written by modelii's `normals_report` test (NORMALS_DUMP=<dir>), so both
+# written by meshforge's `normals_report` test (NORMALS_DUMP=<dir>), so both
 # tools are measured on identical input with identical statistics.
 #
 # Clean-room note: our own code; it drives Blender only through its public
 # Python API. No Blender source was read.
 #
-#   NORMALS_DUMP=/tmp/nd cargo test --release -p modelii --lib normals_report -- --ignored --nocapture
+#   NORMALS_DUMP=/tmp/nd cargo test --release -p meshforge --lib normals_report -- --ignored --nocapture
 #   blender -b --factory-startup --python normals_accuracy.py -- /tmp/nd/*.json
 #
 # Reference: angle-weighted normals (Thurmer & Wuthrich 1998) in float64,

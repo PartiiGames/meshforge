@@ -1,6 +1,6 @@
 # Auto-weights and weight transfer: design
 
-Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and `transfer_weights` in `crates/modelii`. Customer: hlab (humanoid generator). No code yet.
+Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and `transfer_weights` in `crates/meshforge`. Customer: hlab (humanoid generator). No code yet.
 
 ## 0. Summary
 
@@ -83,7 +83,8 @@ Output is deterministic with and without `rayon`. Parallel work is split into fi
 **4.2 Finger chains.** After the heat solve, take each vertex whose top bones (weight > 0.05) all belong to one finger chain plus `Hand`:
 - Project it onto that chain's polyline to get an arc-length parameter s.
 - Rebuild the weights between consecutive phalanges with a smoothstep centred on each knuckle. Half-width: `h = max(β·L_phalanx, 0.6·ring_spacing)`, with β = 0.15 by default. `ring_spacing` is the median edge length along the chain axis near that knuckle.
-- This puts at least one ring fully on each side of the knuckle. The knuckle ring itself gets a clean 50/50 at the pivot, not a smear over two rings.
+- This puts at least one ring fully on each side of the knuckle. Without a known palm side the knuckle ring gets a clean 50/50 at the pivot, not a smear over two rings.
+- **Dorsal shift (W2 tuning).** A dorsal vertex split 50/50 across a 90° knuckle keeps only cos 45° ≈ 0.71 of its radius under LBS, at any ring count; a vertex at axial offset a from the pivot split 50/50 keeps √((a² + r²)/2)/r. So on the back of the finger the blend is centred `δ = finger_dorsal_shift × max(r, 0.8·h)` towards the tip (default 0.75; r = finger radius at the knuckle), scaled by the cosine away from the palm: the knuckle ring leans to the proximal phalanx on the back (the knuckle bump belongs to it) and stays 50/50 on the sides, where the hinge axis leaves vertices in place. On the palm side, where a centred 50/50 is the bisector and so already the best LBS can do, the blend widens to one finger radius (a wide fold keeps more than a sharp one). δ ≤ min(L_next − h, L_next / 2), and the steps are made monotone so the weights always sum to 1. The palm side comes from the rig (`Rig::finger_palm`): the thumb tip's side of the plane through the finger and the line across the first knuckles, else the finger's rest curl, else unknown (symmetric blend). Fist minimum radius ratio, phone tier: 0.71–0.73 → 0.87–0.99 on the hlab samples (hlab's own weights 0.46–0.78), 0.72 → 0.84 on the CC0 phone body; one ring per joint (hlab's regenerated hands, synthetic): 0.707 → 1.0.
 - The blend between `Hand` and finger 1 keeps the heat result, because the palm is not a cylinder.
 
 Visibility already stops weight crossing between fingers. As a check, any weight from a bone in another finger chain is zeroed and the rest renormalised. **Geometric limit:** with one ring at a knuckle, LBS cannot keep the volume at a 90° bend; no weights can. The test plan measures the residual. We will tell hlab the minimum loop count per knuckle that the metric needs (expected: 2 loops around the pivot).
@@ -178,7 +179,7 @@ Against Blender: the 5–20× target is measured, not assumed (§6.4). Our hero 
 - **Balloon:** 95th percentile of garment-to-body distance, posed divided by bind.
 - **Timing:** wall time per call, native 1 thread, native `rayon`, wasm (node, single thread).
 
-**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
+**6.3 Before/after against hlab's current weights.** Data: `~/NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline/`. It holds hero-man and hero-woman at game (~14k) and phone (~7.7k), body plus each garment as separate GLBs with hlab's current weights, and overhead/fist/twist clips. It was not there yet when this was written; tests skip when it is missing. The data is all-rights-reserved: it is copied to git-ignored `testdata/hlab/` and results go to `bench-results/local/`. Nothing derived from it is committed except aggregate numbers.
 
 For each character × tier, compare these columns:
 - **A, current:** hlab's weights as given.

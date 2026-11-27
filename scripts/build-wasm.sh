@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds crates/modelii-wasm into web/pkg (ES module + .wasm) for the preview
+# Builds crates/meshforge-wasm into web/pkg (ES module + .wasm) for the preview
 # page and for node. Needs the wasm32-unknown-unknown target and the
-# wasm-bindgen CLI at the exact version pinned in crates/modelii-wasm/Cargo.toml.
+# wasm-bindgen CLI at the exact version pinned in crates/meshforge-wasm/Cargo.toml.
 # Runs wasm-opt -Oz when it is on PATH (or set WASM_OPT=/path/to/wasm-opt;
 # WASM_OPT=none skips it).
 set -euo pipefail
@@ -19,12 +19,12 @@ if [ "$want" != "$have" ]; then
   exit 1
 fi
 
-cargo build -p modelii-wasm --target wasm32-unknown-unknown --profile "$PROFILE"
+cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$PROFILE"
 mkdir -p "$OUT"
 "$WASM_BINDGEN" --target web --out-dir "$OUT" \
-  "target/wasm32-unknown-unknown/$PROFILE/modelii_wasm.wasm"
+  "target/wasm32-unknown-unknown/$PROFILE/meshforge_wasm.wasm"
 
-WASM="$OUT/modelii_wasm_bg.wasm"
+WASM="$OUT/meshforge_wasm_bg.wasm"
 raw_before=$(wc -c < "$WASM" | tr -d ' ')
 WASM_OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
 if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
@@ -40,4 +40,4 @@ fi
 
 raw=$(wc -c < "$WASM" | tr -d ' ')
 gz=$(gzip -9 -c "$WASM" | wc -c | tr -d ' ')
-echo "modelii_wasm_bg.wasm: $raw bytes raw, $gz bytes gzip -9"
+echo "meshforge_wasm_bg.wasm: $raw bytes raw, $gz bytes gzip -9"

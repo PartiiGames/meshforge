@@ -1,6 +1,6 @@
 {
-  "schema": "modelii-bench-cases/1",
-  "description": "Fixed benchmark definition shared by blender_bench.py and modelii-bench. Generators are defined exactly in bench-blender/README.md so both sides build identical inputs (same vertex order, same face winding). Only the op is timed.",
+  "schema": "meshforge-bench-cases/1",
+  "description": "Fixed benchmark definition shared by blender_bench.py and meshforge-bench. Generators are defined exactly in bench-blender/README.md so both sides build identical inputs (same vertex order, same face winding). Only the op is timed.",
   "defaults": {
     "warmup": 1,
     "repeat": 5
