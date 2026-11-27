@@ -30,6 +30,7 @@
 
 pub mod solver;
 pub mod sparse;
+pub mod weld;
 
 use crate::math::{Point3, Vec3};
 use crate::trimesh::TriMesh;
