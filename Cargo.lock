@@ -386,6 +386,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "modelii-bench"
+version = "0.0.1"
+dependencies = [
+ "modelii",
+ "rayon",
+ "serde_json",
+]
+
+[[package]]
 name = "modelii-wasm"
 version = "0.0.1"
 dependencies = [

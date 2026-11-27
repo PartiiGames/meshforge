@@ -15,7 +15,7 @@
 //!   renumbers (calls `Mesh::compact`) must return the `Remap` in
 //!   [`OpOutcome::remap`].
 //!
-//! Each function below is a stub returning [`CommandError::NotImplemented`].
+//! Each function below calls into `crate::ops` (they started as stubs returning [`CommandError::NotImplemented`]).
 //! To wire an op, replace its body with a call into `crate::ops`, e.g.
 //!
 //! ```ignore
@@ -47,7 +47,6 @@ pub(crate) struct OpOutcome {
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
 
 /// Maps a kernel error into a structured command error.
-#[allow(dead_code)]
 pub(crate) fn failed(op: &str, e: impl std::fmt::Display) -> CommandError {
     CommandError::OpFailed {
         op: op.into(),
@@ -55,43 +54,84 @@ pub(crate) fn failed(op: &str, e: impl std::fmt::Display) -> CommandError {
     }
 }
 
-fn not_implemented(op: &str) -> OpResult {
-    Err(CommandError::NotImplemented { op: op.into() })
-}
-
 /// Region-extrude `faces` (non-empty, alive) by `distance` along their normals.
+/// Selects the extruded caps.
 pub(crate) fn extrude(mesh: &mut Mesh, faces: &[FaceId], distance: f32) -> OpResult {
-    let _ = (mesh, faces, distance);
-    not_implemented("extrude")
+    let r = crate::ops::extrude_faces(mesh, faces, distance).map_err(|e| failed("extrude", e))?;
+    Ok(OpOutcome {
+        select_faces: Some(r.top_faces),
+        ..Default::default()
+    })
 }
 
-/// Catmull-Clark subdivide the whole mesh `levels` (1..=4) times.
+/// Catmull-Clark subdivide the whole mesh `levels` (1..=4) times. Renumbers
+/// everything: vertices map to their vertex points, each old face to its
+/// first child face (a face selection keeps one child per selected face).
 pub(crate) fn subdivide(mesh: &mut Mesh, levels: u32) -> OpResult {
-    let _ = (mesh, levels);
-    not_implemented("subdivide")
+    let nf_old = mesh.face_slots();
+    let r = crate::ops::subdivide_catmull_clark(mesh, levels);
+    let mut faces = vec![u32::MAX; nf_old];
+    for (new, old) in r.face_origin.iter().enumerate().rev() {
+        faces[old.index()] = new as u32;
+    }
+    let remap = Remap {
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| v.map_or(u32::MAX, |v| v.raw()))
+            .collect(),
+        halfedges: Vec::new(),
+        faces,
+    };
+    Ok(OpOutcome {
+        remap: Some(remap),
+        ..Default::default()
+    })
 }
 
 /// Mirror across the plane `axis = 0` and weld on-plane vertices within
 /// `merge_distance` (>= 0).
 pub(crate) fn mirror(mesh: &mut Mesh, axis: Axis, merge_distance: f32) -> OpResult {
-    let _ = (mesh, axis, merge_distance);
-    not_implemented("mirror")
+    let axis = match axis {
+        Axis::X => crate::ops::Axis::X,
+        Axis::Y => crate::ops::Axis::Y,
+        Axis::Z => crate::ops::Axis::Z,
+    };
+    crate::ops::mirror(mesh, &crate::ops::MirrorOptions::new(axis, merge_distance));
+    Ok(OpOutcome::default())
 }
 
 /// Weld vertices closer than `distance` (> 0). `vertices`: restrict to these
-/// (alive) vertices; `None` = all.
+/// (alive) vertices; `None` = all. Renumbers if anything welded.
 pub(crate) fn merge_by_distance(
     mesh: &mut Mesh,
     distance: f32,
     vertices: Option<&[VertId]>,
 ) -> OpResult {
-    let _ = (mesh, distance, vertices);
-    not_implemented("merge_by_distance")
+    let r = crate::ops::merge_vertices_by_distance(mesh, distance, vertices);
+    if r.merged_vertices == 0 {
+        return Ok(OpOutcome::default());
+    }
+    let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
+    let remap = Remap {
+        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        halfedges: Vec::new(),
+        faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
+    };
+    let mut warnings = Vec::new();
+    if r.removed_faces > 0 {
+        warnings.push(format!("{} collapsed faces removed", r.removed_faces));
+    }
+    Ok(OpOutcome {
+        remap: Some(remap),
+        warnings,
+        ..Default::default()
+    })
 }
 
 /// Insert `cuts` (>= 1) edge loops across the quad ring through the edge of
-/// half-edge `edge` (alive).
+/// half-edge `edge` (alive), evenly spaced.
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
-    let _ = (mesh, edge, cuts);
-    not_implemented("loop_cut")
+    crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
+    Ok(OpOutcome::default())
 }

@@ -29,6 +29,7 @@ pub(crate) mod hash;
 pub mod io;
 pub mod math;
 pub mod mesh;
+pub mod ops;
 mod primitives;
 pub mod scene;
 pub mod skin;

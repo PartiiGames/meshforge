@@ -37,3 +37,14 @@ Specifications implemented from their published text (no code copied):
 - EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
   decoder in crates/modelii/src/io/meshopt.rs was written from the specification; no
   meshoptimizer source was used.
+
+Algorithms implemented from published papers and references (no code copied):
+- Catmull-Clark subdivision: E. Catmull, J. Clark, "Recursively generated B-spline surfaces
+  on arbitrary topological meshes", Computer-Aided Design 10(6), 1978.
+- Angle-weighted vertex normals: G. Thürmer, C. Wüthrich, "Computing vertex normals from
+  polygonal facets", Journal of Graphics Tools 3(1), 1998.
+- acos polynomial: M. Abramowitz, I. Stegun, Handbook of Mathematical Functions, 4.4.46
+  (US government work, public domain).
+
+crates/modelii-bench (publish = false) uses only rayon and serde_json, listed above, and its
+own SHA-256 (FIPS 180-4).
