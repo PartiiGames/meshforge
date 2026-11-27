@@ -137,7 +137,7 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
         ),
         "import" => "check the data is a valid .glb/.gltf (import_gltf) or OBJ text (import_obj), base64-encoded; or load files with --in instead".into(),
         "export" => "make sure the session has objects ({\"op\":\"query\"} lists them)".into(),
-        "nothing_to" => "the history is empty in that direction; each result's \"history\" field shows how many undo/redo steps exist".into(),
+        "nothing_to_undo" | "nothing_to_redo" => "the history is empty in that direction; each result's \"history\" field shows how many undo/redo steps exist".into(),
         "internal" => "this is a meshforge bug; the command was rolled back. Please report it with the commands that triggered it".into(),
         _ => match op {
             Some(o) => format!("see 'meshforge ops {o}'"),

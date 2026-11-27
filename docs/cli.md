@@ -11,10 +11,10 @@ Build it with `cargo build --release -p meshforge-cli`; the binary is
 ## Quickstart
 
 ```sh
-meshforge ops                                    # every command, its fields, an example
+meshforge ops                                    # every command: typed fields, defaults, ranges, examples (JSON)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
-meshforge info crate.glb                         # counts, bbox, skins, attributes
+meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)
 ```
 
 To make many small edits, keep the state in a session file:
@@ -33,8 +33,12 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
   `Session::apply_json`, unchanged, except that exported files are written to
   disk and reported as `glb_path` (plus `glb_bytes`) instead of a base64
   blob. Logs (one line per command, warnings) go to **stderr**.
-* Every other subcommand prints text by default, or one JSON object with
-  `--json`.
+* `info`, `validate` and `ops` also print one JSON object by default; pass
+  `--text` for a human-readable version. (`--json` is still accepted.)
+* `preview`, `weights` and `transfer` print text by default, or one JSON
+  object with `--json`.
+* Every output path (`-o`, `export_glb` `"path"`, `--preview`, `--session`)
+  gets its missing directories created; stderr says `created directory ...`.
 * On failure the JSON is `{"ok":false,"error":{"code","message","hint",...}}`,
   with the API's own error fields (`field`, `reason`, `available`, `face`,
   `faces`, ...) and, for a batch, `results` (what succeeded) and
@@ -76,18 +80,25 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
 
 * Commands come from `FILE`, `-` (stdin) and/or `-e '<json>'` (repeatable,
   applied after FILE). Each is one command object or an array; together they
-  run as one batch, which stops at the first failure. Earlier commands stay
-  applied (and are saved to `--session`); `-o` is not written.
+  run as one batch, which stops at the first failure. **A failed batch saves
+  nothing**: the `--session` file is left as it was (the reply has
+  `"session_saved":false`) and `-o` is not written, so fix the failing
+  command and run the batch again. (`results` still shows what the commands
+  before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
   its node names. `.glb`, `.gltf` (with its `.bin`) and `.obj` are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
   the session's only object if there is exactly one. (Asked from the API's
   deserializer, so this works for new ops too.)
-* `-o out.glb` writes every object after the batch. `-o out.obj` writes OBJ,
-  which keeps quads (no skins or materials).
+* `-o out.glb` writes every object after the batch (`export_glb` with its
+  defaults: `normals` `auto`, hard edges above 30 degrees) and adds
+  `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
+  hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
+  which keeps quads (no skins or materials), and reports `out_path`,
+  `out_bytes`, `triangles`, `vertices` and `bbox`.
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
-  `glb_path` and `glb_bytes`. An `export_glb` without `path` has its base64
+  `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`.
 * `--dry-run` applies everything in memory and adds
   `"dry_run":{"objects":[{"name","counts","bbox"}]}`; nothing is written
@@ -95,6 +106,8 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
 * `--max-faces N` sets the session's face budget and stores it in the session
   file. The check itself is done by the core before each op allocates
   (`"code":"budget_exceeded"`); see "Notes".
+* `--preview OUT.png` also renders the default contact sheet (wireframe,
+  selection, export shading).
 
 ```sh
 meshforge apply crate.json -o out/crate.glb
@@ -107,18 +120,27 @@ meshforge apply --in model.obj -o model.glb       # convert, no commands
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[{"op":"create_primitive","object":"crate","created_objects":["crate"],"counts":{"vertices":8,"edges":12,"faces":6},...}],"glb_path":"out/crate.glb","glb_bytes":1584}
+{"ok":true,"results":[{"op":"create_primitive","object":"crate","created_objects":["crate"],"counts":{"vertices":8,"edges":12,"faces":6},...}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
 
 `--session crate.mfs` creates the file if it is missing and updates it after
-every successful call. A GLB round trip triangulates (glTF stores triangles),
+every successful batch, atomically (a temp file renamed over it). A failed
+batch leaves it untouched, and a missing session is only created once
+something was logged: a mistyped `--session typo.mfs` with a failing or
+read-only command creates no file (stderr says so). A GLB round trip triangulates (glTF stores triangles),
 so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
 `undo` works across calls. `query` and `export_glb` are not logged.
+Loading replays the whole log; that is fast for props (milliseconds for a
+few hundred commands). Snapshots every N steps (to skip the replay) are
+planned once the core can serialize a `Session` (objects, selections and the
+undo stack); the format's `version` field will mark the change.
+`meshforge info crate.mfs` reports the session's objects (counts, bbox,
+selection) and history.
 
 ```json
 {"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
@@ -128,12 +150,13 @@ object names, face and vertex ids, selections and the undo/redo history.
 
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
-                  [--size 512] [--wireframe] [--smooth] [--highlight-selection]
+                  [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
+                  [--highlight-selection] [--cage]
                   [--per-object] [--object NAME]... [--no-labels] [--commands JSON]
 ```
 
-A CPU software renderer: orthographic views framed on the geometry, flat
-shading (or `--smooth`), a rim light, labels, a world-axis gizmo (X red,
+A CPU software renderer: orthographic views framed on the geometry, a rim
+light, labels, a world-axis gizmo (X red,
 Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 (camera on +Z), `back`, `side`/`right` (+X), `left`, `iso`/`three-quarter`,
 `top` (+Y), `bottom`. **Red faces are back faces**: flipped normals, or open
@@ -143,6 +166,22 @@ used, or set one with `--commands`. `--per-object` draws one row per object.
 Output is deterministic (same input, same PNG bytes). About 25 ms per
 512×512 view for 100k triangles (release build).
 
+**Shading matches the export.** By default the sheet shades with the
+normals a plain `export_glb` writes (`auto`: hard edges where faces meet at
+more than 30 degrees, smooth elsewhere), so a crate looks crisp and a
+sphere round, as in the game. `--shading flat` shows every facet,
+`smooth` and `keep` (normals stored by an unedited import) match the
+export options of the same name, and `--angle-deg N` changes the `auto`
+threshold. The JSON reply (`--json`) says what was used:
+`"shading":"auto","angle_deg":30`.
+
+**Modifiers are drawn evaluated**, as `export_glb` writes them (its
+`apply_modifiers` default): an object with an `array` modifier shows every
+copy. `--cage` draws the objects' own meshes instead (the cage that edit
+commands and selection ids refer to); selection highlighting only applies
+to the cage, so an object with modifiers shows its selection with `--cage`.
+The reply says `"modifiers":"evaluated"` or `"cage"`.
+
 ```sh
 meshforge preview crate.mfs -o crate.png
 meshforge preview tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
@@ -151,21 +190,38 @@ meshforge preview crate.mfs -o sel.png --highlight-selection --views iso
 
 ### ops (alias: commands)
 
-Lists every command of the API with its fields and an example. The list comes
-from the API itself (`ALL_OPS`, the deserializer's field names) and from
-`docs/command-api.md`, so new ops appear without CLI changes.
+Lists every command of the API, generated from the core's schema
+(`meshforge::command::schema::ops_schema()`), which its tests check against
+the parser: every op, every field the parser accepts with its type,
+whether it is required, default, range and allowed values; the full
+`select` selector; every error code with its fields. Prose and extra
+examples come from `docs/command-api.md`.
 
 ```sh
-meshforge ops               # text
-meshforge ops extrude       # one op in detail
-meshforge ops --json        # {"commands":[{"op","fields","summary","examples"}],"error_codes":[...],...}
+meshforge ops               # JSON: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
+meshforge ops extrude       # one op (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops --text        # human-readable
 ```
+
+One entry:
+
+```json
+{"op":"extrude","summary":"Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.","fields":[{"name":"object","type":"string","required":true,"doc":"Object name."},{"name":"faces","type":"int[]","required":false,"doc":"Face ids (non-empty). Default: the object's current face selection."},{"name":"distance","type":"number","required":true,"doc":"Distance along the normals; negative extrudes inwards."}],"example":{"op":"extrude","object":"box","faces":[3],"distance":0.2},"examples":[...]}
+```
+
+Types: `string`, `number`, `int`, `bool`, `number[3]`, `int[]`, `int[2]`,
+`string[]`, `int[2][]`, `modifier`, `modifier[]` (see `"modifier"`), `number | number[3]`, `string | number[3]`, `number[3|4]`,
+`object` (keys under `fields`), `base64`, `selector` (see `"selector"`).
+`range` is `{"min","max","min_exclusive"}`.
 
 ### info
 
 ```sh
-meshforge info chair.glb [--json]
+meshforge info chair.glb [--text]
+meshforge info crate.mfs [--text]      # a session: its objects, selections and history
 ```
+
+With `--text`:
 
 ```text
 chair.glb (glb, 4236 bytes)
@@ -177,17 +233,19 @@ chair.glb (glb, 4236 bytes)
   morph targets: none
 ```
 
-JSON fields: `objects`, `totals` (vertices, edges, faces, triangles), `bbox`,
+JSON fields (the default output): `objects`, `totals` (vertices, edges, faces, triangles), `bbox`,
 `materials`, `skins`, `skeletons` (name, bones), `joints`, `morph_targets`
 (meshforge does not import them), `animations`, `object_details[]` (per
 object: counts, `shells`, `boundary_loops`, `boundary_edges`, `closed`,
 `attributes`, `skinned`, `max_influences`, `import` repairs:
-non-manifold edges cut, vertices split, degenerate faces dropped).
+non-manifold edges cut, vertices split, degenerate faces dropped;
+`selection`: domain and count). For a `.mfs`, also `session`
+(`logged_commands`, `max_faces`, `history`).
 
 ### validate
 
 ```sh
-meshforge validate prop.glb [--json]
+meshforge validate prop.glb [--text]      # also takes a .mfs
 ```
 
 Imports the file and lists problems, each with `severity` (error, warning,
@@ -195,7 +253,7 @@ info), `kind`, `message` and `fix`: non-manifold geometry cut on import,
 degenerate or zero-area faces, isolated vertices, NaN positions, open meshes,
 suspicious scale, skin problems (no skeleton, joints out of range, unweighted
 vertices, weights not summing to 1), and morph targets/animations that a
-meshforge re-export would drop. Exit 1 if there is any error.
+meshforge re-export would drop. Exit 1 if there is any error. With `--text`:
 
 ```text
 fin.obj: valid (0 error(s), 1 warning(s))
@@ -267,7 +325,7 @@ meshforge apply legs.json --session chair.mfs
 # 4. Look at it, then write the asset.
 meshforge preview chair.mfs -o chair.png --wireframe
 meshforge apply --session chair.mfs -o chair.glb
-meshforge validate chair.glb
+meshforge validate chair.glb --text
 ```
 
 stderr of step 3:

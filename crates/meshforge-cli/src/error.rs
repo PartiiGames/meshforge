@@ -104,7 +104,7 @@ impl fmt::Display for CliError {
 
 pub type CliResult<T> = Result<T, CliError>;
 
-/// Reads a file, mapping failures to exit code 3 with a hint.
+/// Reads a file, mapping failures to an `io` error (exit 1) with a hint.
 pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
     std::fs::read(path).map_err(|e| {
         let hint = match e.kind() {
@@ -118,10 +118,23 @@ pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
     })
 }
 
-/// Writes a file, mapping failures to exit code 3 with a hint.
+/// Writes a file, creating missing parent directories (reported on stderr).
 pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
+    if let Some(dir) = std::path::Path::new(path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty() && !d.exists())
+    {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            CliError::io(format!(
+                "cannot create directory '{}' for '{path}': {e}",
+                dir.display()
+            ))
+            .hint("check the path and that the parent directory is writable")
+        })?;
+        eprintln!("created directory {}", dir.display());
+    }
     std::fs::write(path, bytes).map_err(|e| {
         CliError::io(format!("cannot write '{path}': {e}"))
-            .hint("check that the directory exists and is writable")
+            .hint("check that the path is not a directory and is writable")
     })
 }
