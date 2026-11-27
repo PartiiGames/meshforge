@@ -241,9 +241,11 @@ pub fn auto_weights_with(
     drop(welded);
     let unmapped_fill = |rows: &[Influences4]| -> Vec<Influences4> {
         let mut out = wd.scatter(rows, ([0; 4], [0.0; 4]));
+        let any = wd.vert_map.contains(&UNMAPPED);
+        let all_bvh = any.then(|| Bvh::new(&wd.positions, &wd.tris));
         for (i, r) in out.iter_mut().enumerate() {
             if wd.vert_map[i] == UNMAPPED {
-                *r = nearest_welded_row(mesh.positions[i], &wd, rows, &rig);
+                *r = nearest_welded_row(mesh.positions[i], &wd, all_bvh.as_ref(), rows, &rig);
             }
         }
         out
@@ -411,6 +413,47 @@ fn resolve_selectors(sel: &[ShellSelector], wd: &Weld, shells: &Shells) -> Vec<u
     out
 }
 
+/// True if `p` is enclosed by the body: at least 12 of 14 rays (axes and
+/// diagonals) hit a body triangle within `reach`. Teeth sit in the mouth (only the lips
+/// opening lets a ray out); a beard or brows next to the mouth are outside.
+/// (Parity does not work: the mouth cavity is topologically outside.)
+fn inside_body(
+    p: Point3,
+    reach: f32,
+    bvh: &mut Option<Bvh>,
+    wd: &Weld,
+    shells: &Shells,
+    roles: &[ShellRole],
+) -> bool {
+    let bvh = bvh.get_or_insert_with(|| {
+        let tris: Vec<[u32; 3]> = (0..shells.count())
+            .filter(|&s| roles[s] == ShellRole::Body)
+            .flat_map(|s| shells.shell_tris(s).iter().map(|&t| wd.tris[t as usize]))
+            .collect();
+        Bvh::new(&wd.positions, &tris)
+    });
+    let mut dirs: Vec<[f32; 3]> = vec![
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let k = 1.0 / 3f32.sqrt();
+    for sx in [-k, k] {
+        for sy in [-k, k] {
+            for sz in [-k, k] {
+                dirs.push([sx, sy, sz]);
+            }
+        }
+    }
+    dirs.iter()
+        .filter(|&&d| bvh.intersect_any(p, scale(d, reach), 0.0, 1.0))
+        .count()
+        >= 12
+}
+
 /// Start of the bone that ends at `Head` (the neck), if any.
 fn neck_of_head(rig: &Rig) -> Option<Point3> {
     let hp = rig.pos[rig.head? as usize];
@@ -437,14 +480,43 @@ fn classify_shells(
     } else {
         let total: f64 = shells.area.iter().sum();
         let body_joints: Vec<Point3> = rig.bones.iter().map(|b| b.a).collect();
-        for s in 0..ns {
-            if shells.area[s] >= 0.2 * total {
+        let big: Vec<usize> = (0..ns).filter(|&s| shells.area[s] >= 0.2 * total).collect();
+        if big.len() > 1 {
+            // Body and garments merged (hlab fuses the base layer into the
+            // skin): several large shells. The body encloses the most
+            // deforming joints; keep shells enclosing at least half as many.
+            let inside: Vec<usize> = big
+                .iter()
+                .map(|&s| {
+                    let tri_ids = shells.shell_tris(s);
+                    body_joints
+                        .iter()
+                        .filter(|&&p| {
+                            in_box(&boxes[s], p, 0.0)
+                                && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                        })
+                        .count()
+                })
+                .collect();
+            let best = inside.iter().copied().max().unwrap_or(0);
+            for (k, &s) in big.iter().enumerate() {
+                if 2 * inside[k] >= best {
+                    roles[s] = ShellRole::Body;
+                }
+            }
+        } else {
+            for &s in &big {
                 roles[s] = ShellRole::Body;
+            }
+        }
+        for s in 0..ns {
+            if big.contains(&s) {
                 continue;
             }
-            // A small shell is body if it encloses a deforming joint (the
-            // hands and head of a body cut under its clothes). Eyes, teeth
-            // and tongue enclose no deforming joint (only `Eye`/`Tongue`).
+            // A small shell is body if it encloses a deforming joint that no
+            // large body shell encloses: the hands and head of a body cut
+            // under its clothes, but not jeans fused over an uncut leg.
+            // Eyes, teeth and tongue enclose no deforming joint.
             let tri_ids = shells.shell_tris(s);
             let diag = length(boxes[s].size());
             if tri_ids.len() < 8 || diag <= 0.0 {
@@ -453,6 +525,13 @@ fn classify_shells(
             let inside = body_joints.iter().any(|&p| {
                 in_box(&boxes[s], p, 0.0)
                     && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
+                    && !big.iter().any(|&b| {
+                        roles[b] == ShellRole::Body
+                            && in_box(&boxes[b], p, 0.0)
+                            && winding_number(p, &wd.positions, &wd.tris, shells.shell_tris(b))
+                                .abs()
+                                > 0.5
+                    })
             });
             if inside {
                 roles[s] = ShellRole::Body;
@@ -464,7 +543,9 @@ fn classify_shells(
             roles[s] = ShellRole::Body;
         }
     }
-    // Non-body shells: eyes, tongue, teeth, hair, other.
+    // Non-body shells: eyes, tongue, teeth, hair, other. The body BVH for
+    // the teeth inside test is built on first use.
+    let mut body_bvh: Option<Bvh> = None;
     // Head region radius: 1.5 × the neck–head distance (or 2 × head–jaw).
     let head_size = rig.head.map(|h| {
         let hp = rig.pos[h as usize];
@@ -480,12 +561,17 @@ fn classify_shells(
         }
         let b = &boxes[s];
         let pad = 0.05 * length(b.size());
-        if rig.eyes.iter().any(|&e| in_box(b, rig.pos[e as usize], 0.0)) {
+        // An eyeball encloses its joint (a hemisphere still gives ~0.5);
+        // lashes and lids around it do not.
+        let tri_ids = shells.shell_tris(s);
+        if rig.eyes.iter().any(|&e| {
+            let p = rig.pos[e as usize];
+            in_box(b, p, 0.0) && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.3
+        }) {
             roles[s] = ShellRole::Eye;
             continue;
         }
         // The tongue encloses its chain; teeth arcs next to it do not.
-        let tri_ids = shells.shell_tris(s);
         let is_tongue = rig.tongues.iter().any(|t| {
             let inside = t
                 .joints
@@ -518,7 +604,7 @@ fn classify_shells(
                     || rig.roles[j] == JointRole::Tongue
                     || (j as u16 == head && length(sub(c, jp)) < length(sub(c, hp)))
             });
-            if in_head && mouthy {
+            if in_head && mouthy && inside_body(c, 0.5 * size, &mut body_bvh, wd, shells, &roles) {
                 roles[s] = ShellRole::Teeth;
                 continue;
             }
@@ -1418,21 +1504,26 @@ fn fill_empty(rows: &mut [Influences4], pos: &[Point3], rig: &Rig) {
     }
 }
 
-/// Row for an input vertex no welded triangle uses: the nearest welded
-/// vertex's row (brute force; such vertices are rare), else nearest bone.
-fn nearest_welded_row(p: Point3, wd: &Weld, rows: &[Influences4], rig: &Rig) -> Influences4 {
-    if !p.iter().all(|c| c.is_finite()) || rows.is_empty() || wd.positions.len() > 2_000_000 {
+/// Row for an input vertex no welded triangle uses: the row of the nearest
+/// corner of the closest welded triangle, else the nearest bone.
+fn nearest_welded_row(
+    p: Point3,
+    wd: &Weld,
+    bvh: Option<&Bvh>,
+    rows: &[Influences4],
+    rig: &Rig,
+) -> Influences4 {
+    if !p.iter().all(|c| c.is_finite()) || rows.is_empty() {
         return nearest_bone_row(p, rig);
     }
-    let mut best = (f32::INFINITY, 0usize);
-    for (i, &q) in wd.positions.iter().enumerate() {
-        let d = sub(p, q);
-        let d2 = dot(d, d);
-        if d2 < best.0 {
-            best = (d2, i);
-        }
-    }
-    rows[best.1]
+    let Some(hit) = bvh.and_then(|b| b.closest_point(p, f32::INFINITY)) else {
+        return nearest_bone_row(p, rig);
+    };
+    let t = wd.tris[hit.tri as usize];
+    let k = (0..3)
+        .max_by(|&a, &b| hit.bary[a].total_cmp(&hit.bary[b]).then(b.cmp(&a)))
+        .unwrap_or(0);
+    rows[t[k] as usize]
 }
 
 /// Never-panic fallback of [`auto_weights`]: nearest deforming bone per

@@ -173,3 +173,36 @@ fn cc0_helper_shells() {
     assert!(roles.contains(&(ShellRole::Other, ShellMethod::Transfer)));
 }
 
+
+/// Body and its base-layer garments merged in one mesh (as hlab fuses the
+/// base layer): the body gets heat, the garments transfer from it.
+#[test]
+fn cc0_merged_body_and_garments() {
+    use modelii::weights::{ShellMethod, ShellRole};
+    let b = cc0_body("game");
+    let mut p = b.positions.clone();
+    let mut t = b.tris.clone();
+    for g in ["shorts.obj", "top.obj"] {
+        let (gp, gt) = load_obj(&std::fs::read_to_string(cc0_dir().join(g)).unwrap());
+        let o = p.len() as u32;
+        p.extend_from_slice(&gp);
+        t.extend(gt.iter().map(|tri| tri.map(|i| i + o)));
+    }
+    let idx = flat(&t);
+    let out = auto_weights_with(&TriMeshRef::new(&p, &idx), &b.skel, &AutoWeightsOptions::default()).unwrap();
+    check_rows(&out.weights, b.skel.len());
+    let body_shells: Vec<_> = out.report.shells.iter().filter(|r| r.role == ShellRole::Body).collect();
+    assert_eq!(body_shells.len(), 1, "{:?}", out.report.shells);
+    assert_eq!(body_shells[0].vertices, b.positions.len());
+    assert!(out
+        .report
+        .shells
+        .iter()
+        .filter(|r| r.role != ShellRole::Body)
+        .all(|r| r.method == ShellMethod::Transfer));
+    // The body part is weighted as if alone (garments are not occluders of
+    // the body's visibility and not in its heat system).
+    let alone = weights(&b, &AutoWeightsOptions::default()).0;
+    assert_eq!(&out.weights[..b.positions.len()], &alone[..]);
+    eprintln!("merged: {:?} in {:.1} ms", out.report.shells, out.report.total_ms());
+}
