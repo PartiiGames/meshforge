@@ -41,6 +41,14 @@ const surfaceMat = new THREE.MeshStandardMaterial({
 const wireMat = new THREE.MeshBasicMaterial({
   color: 0x0b0c10, wireframe: true, transparent: true, opacity: 0.45,
 });
+// The cage (base mesh) of an object with modifiers: translucent faces that
+// carry the selection colours, plus a wireframe. Picking hits the cage.
+const cageMat = new THREE.MeshBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide,
+});
+const cageWireMat = new THREE.MeshBasicMaterial({
+  color: 0xffb36b, wireframe: true, transparent: true, opacity: 0.7, depthTest: false,
+});
 const pointMat = new THREE.PointsMaterial({
   color: 0xff8a1f, size: 7, sizeAttenuation: false, depthTest: false,
 });
@@ -60,7 +68,7 @@ renderer.setAnimationLoop(() => {
 
 // ----- objects --------------------------------------------------------------
 
-/** name -> { mesh, wire, points, triFaces } */
+/** name -> { mesh, wire, points, triFaces, cage, cageWire, cageTri, mods } */
 const objects = new Map();
 
 /** Writes `array` into attribute `name`, in place when the size matches. */
@@ -89,8 +97,17 @@ function ensureObject(name) {
   points.visible = false;
   points.renderOrder = 10;
   points.raycast = () => {};
-  scene.add(mesh, wire, points);
-  o = { mesh, wire, points, triFaces: new Uint32Array(0) };
+  const cageGeom = new THREE.BufferGeometry();
+  const cage = new THREE.Mesh(cageGeom, cageMat);
+  cage.name = name;
+  cage.visible = false;
+  cage.renderOrder = 5;
+  const cageWire = new THREE.Mesh(cageGeom, cageWireMat);
+  cageWire.visible = false;
+  cageWire.renderOrder = 6;
+  cageWire.raycast = () => {};
+  scene.add(mesh, wire, points, cage, cageWire);
+  o = { mesh, wire, points, triFaces: new Uint32Array(0), cage, cageWire, cageTri: new Uint32Array(0), mods: 0 };
   objects.set(name, o);
   return o;
 }
@@ -98,26 +115,20 @@ function ensureObject(name) {
 function removeObject(name) {
   const o = objects.get(name);
   if (!o) return;
-  scene.remove(o.mesh, o.wire, o.points);
+  scene.remove(o.mesh, o.wire, o.points, o.cage, o.cageWire);
   o.mesh.geometry.dispose();
   o.points.geometry.dispose();
+  o.cage.geometry.dispose();
   objects.delete(name);
 }
 
-/** Re-reads object geometry from wasm (flat buffers, no JSON). */
-function redraw(name) {
-  const b = session.mesh_buffers(name, true);
-  if (!b) {
-    removeObject(name);
-    return;
-  }
-  const o = ensureObject(name);
+/** Writes flat buffers into `g`; returns the triangle -> face ids. */
+function fill(g, b) {
   const pos = b.positions();
   const nrm = b.normals();
   const uv = b.uvs();
-  o.triFaces = b.tri_faces();
+  const tri = b.tri_faces();
   b.free();
-  const g = o.mesh.geometry;
   const old = g.getAttribute('position');
   if (old && old.array.length !== pos.length) g.dispose(); // GPU buffers re-created at the new size
   // Flat buffers index 0..n in order, so the geometry is drawn non-indexed.
@@ -126,18 +137,50 @@ function redraw(name) {
   if (uv) setAttr(g, 'uv', uv, 2);
   else if (g.getAttribute('uv')) g.deleteAttribute('uv');
   g.computeBoundingSphere();
+  return tri;
+}
+
+/** Re-reads object geometry from wasm (flat buffers, no JSON): the
+ * evaluated mesh, plus the cage when the object has modifiers. */
+function redraw(name) {
+  const b = session.mesh_buffers(name, true);
+  if (!b) {
+    removeObject(name);
+    return;
+  }
+  const o = ensureObject(name);
+  o.triFaces = fill(o.mesh.geometry, b);
+  o.mods = session.modifier_count(name);
+  if (o.mods > 0) {
+    o.cageTri = fill(o.cage.geometry, session.cage_buffers(name, true));
+  } else {
+    o.cageTri = o.triFaces;
+  }
+  showCage(o);
   recolor(name);
+}
+
+function showCage(o) {
+  const on = o.mods > 0 && $('cage').checked;
+  o.cage.visible = on;
+  o.cageWire.visible = on;
 }
 
 /** Paints the selected faces / shows the selected vertices. */
 function recolor(name) {
   const o = objects.get(name);
   if (!o) return;
-  const g = o.mesh.geometry;
   const domain = session.selection_domain(name);
   const ids = session.selection(name);
-  const cur = g.getAttribute('color');
-  setAttr(g, 'color', faceColors(o.triFaces, domain === 'faces' ? ids : [], cur?.array), 3);
+  const faces = domain === 'faces' ? ids : [];
+  const g = o.mesh.geometry;
+  // Selection ids name cage faces: with modifiers they are painted on the
+  // cage and the evaluated surface stays neutral.
+  setAttr(g, 'color', faceColors(o.triFaces, o.mods > 0 ? [] : faces, g.getAttribute('color')?.array), 3);
+  if (o.mods > 0) {
+    const cg = o.cage.geometry;
+    setAttr(cg, 'color', faceColors(o.cageTri, faces, cg.getAttribute('color')?.array), 3);
+  }
   if (domain === 'vertices' && ids.length) {
     const p = session.selected_vertex_positions(name);
     const pg = o.points.geometry;
@@ -245,6 +288,9 @@ $('frame').onclick = frameAll;
 $('wire').onchange = (e) => {
   for (const o of objects.values()) o.wire.visible = e.target.checked;
 };
+$('cage').onchange = () => {
+  for (const o of objects.values()) showCage(o);
+};
 const ex = $('examples');
 EXAMPLES.forEach(([name], i) => ex.add(new Option(name, String(i))));
 ex.onchange = () => {
@@ -265,9 +311,12 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1),
     camera,
   );
-  const hit = ray.intersectObjects([...objects.values()].map((o) => o.mesh), false)[0];
+  // Pick the cage of modified objects (selection ids are cage face ids).
+  const targets = [...objects.values()].map((o) => (o.mods > 0 ? o.cage : o.mesh));
+  const hit = ray.intersectObjects(targets, false)[0];
   if (!hit) return;
-  const face = objects.get(hit.object.name).triFaces[hit.faceIndex];
+  const o = objects.get(hit.object.name);
+  const face = (o.mods > 0 ? o.cageTri : o.triFaces)[hit.faceIndex];
   run({ op: 'select', object: hit.object.name, select: { faces: [face] }, mode: e.shiftKey ? 'add' : 'replace' });
 });
 

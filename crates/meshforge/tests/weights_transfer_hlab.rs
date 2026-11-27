@@ -8,7 +8,7 @@
 //!    skin onto the clothes, with timing, agreement with hlab's weights and
 //!    seam differences.
 //! 2. `hlab_baseline_before_after`: hlab's baseline export (default
-//!    `~/NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline/`, or
+//!    `~/NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline/`, or
 //!    `MESHFORGE_BASELINE`): per tier `body.glb` (uncut, base layer fused) and
 //!    one GLB per garment with hlab's current weights. Our transfer body →
 //!    garment against hlab's garment weights: poke-through after u8 LBS in the
@@ -28,8 +28,9 @@ use gltf_anim::Glb;
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::{mat4_inverse, Mat4, MAT4_IDENTITY};
 use meshforge::weights::bvh::Bvh;
+use meshforge::weights::weld::{weld, Shells};
 use meshforge::weights::{
-    transfer_weights_detailed, transfer_weights_prepared, Influences4, SkinnedMeshRef,
+    auto_weights_with, transfer_weights_detailed, AutoWeightsOptions, transfer_weights_prepared, Influences4, SkinnedMeshRef,
     TransferOptions, TransferSource, TriMeshRef,
 };
 use meshforge::{AttrDomain, Point3};
@@ -43,6 +44,51 @@ struct Part {
     p: Vec<Point3>,
     i: Vec<u32>,
     w: Vec<Influences4>,
+    /// Vertex of the mesh this part was cut from.
+    src: Vec<u32>,
+}
+
+/// The largest welded shell of `p` (the skin of a body with a fused base
+/// layer).
+fn largest_shell(p: &Part) -> Part {
+    let wd = weld(&TriMeshRef::new(&p.p, &p.i), 1e-5);
+    let sh = Shells::new(&wd.positions, &wd.tris);
+    let s = sh.largest().unwrap();
+    let mut keep = vec![false; p.p.len()];
+    for &t in sh.shell_tris(s) {
+        let src = wd.tri_src[t as usize] as usize;
+        for k in 0..3 {
+            keep[p.i[3 * src + k] as usize] = true;
+        }
+    }
+    let mut map = vec![u32::MAX; p.p.len()];
+    let mut out = Part {
+        p: Vec::new(),
+        i: Vec::new(),
+        w: Vec::new(),
+        src: Vec::new(),
+    };
+    for t in p.i.chunks_exact(3) {
+        if !t.iter().all(|&v| keep[v as usize]) {
+            continue;
+        }
+        for &v in t {
+            if map[v as usize] == u32::MAX {
+                map[v as usize] = out.p.len() as u32;
+                out.p.push(p.p[v as usize]);
+                out.w.push(p.w[v as usize]);
+                out.src.push(v);
+            }
+            out.i.push(map[v as usize]);
+        }
+    }
+    out
+}
+
+fn load_skeleton(bytes: &[u8]) -> meshforge::Skeleton {
+    let (scene, _) = import_with(bytes, &ImportOptions::default(), None).unwrap();
+    let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).unwrap();
+    scene.skeletons[o.skeleton.unwrap()].clone()
 }
 
 struct Loaded {
@@ -82,6 +128,7 @@ fn load_glb(bytes: &[u8]) -> Option<Loaded> {
             p: Vec::new(),
             i: Vec::new(),
             w: Vec::new(),
+            src: Vec::new(),
         };
         for (k, t) in &faces {
             if !keep(*k) {
@@ -92,6 +139,7 @@ fn load_glb(bytes: &[u8]) -> Option<Loaded> {
                     map[v as usize] = part.p.len() as u32;
                     part.p.push(pos[v as usize]);
                     part.w.push(rows[v as usize]);
+                    part.src.push(v);
                 }
                 part.i.push(map[v as usize]);
             }
@@ -276,7 +324,7 @@ fn baseline_root() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    home.join("NonCloud/PAZA/Projects/humanoid-lab/out/meshforge-baseline")
+    home.join("NonCloud/PAZA/Projects/humanoid-lab/out/modelii-baseline")
 }
 
 fn find_body_dirs(d: &Path, out: &mut Vec<PathBuf>) {
@@ -437,9 +485,11 @@ fn hlab_baseline_before_after() {
             if has_clip && clip_src.is_none() {
                 clip_src = glb.map(|g| (p.clone(), g));
             }
-            let is_tier = TIERS.iter().any(|t| {
-                name == *t || name.ends_with(&format!("_{t}")) || name.ends_with(&format!("-{t}"))
-            });
+            // Not garments: the body, the shipped reference file
+            // (`shipped_<tier>.glb`) and per-tier clip files (`<tier>.glb`).
+            // Garment names carry their own asset tier (`garment_mh_jeans-
+            // straight-crowd.glb` at game), so a tier word is no test.
+            let is_tier = TIERS.contains(&name.as_str()) || name.starts_with("shipped");
             if p.parent() == Some(dir.as_path()) && !name.starts_with("body") && !is_tier {
                 garments.push((name, bytes));
             }
@@ -451,9 +501,34 @@ fn hlab_baseline_before_after() {
             garments.iter().map(|g| &g.0).collect::<Vec<_>>(),
             clip_src.as_ref().map(|c| c.0.display().to_string())
         );
+        // Source: the skin alone (the body's largest shell), never the fused
+        // base layer: the jeans garment is the fused jeans, so a source
+        // holding them would copy them onto themselves.
+        let skin = largest_shell(&body.all);
         let t = Instant::now();
-        let prep = TransferSource::new(&src_of(&body.all)).unwrap();
+        let prep = TransferSource::new(&src_of(&skin)).unwrap();
         let t_prep = t.elapsed().as_secs_f64() * 1e3;
+        // Ours: auto_weights on the body (skin by heat, the fused base layer
+        // by transfer), restricted to the skin.
+        let skel = load_skeleton(&body_bytes);
+        let t = Instant::now();
+        let auto = auto_weights_with(
+            &TriMeshRef::new(&body.all.p, &body.all.i),
+            &skel,
+            &AutoWeightsOptions::default(),
+        )
+        .unwrap();
+        let t_auto = t.elapsed().as_secs_f64() * 1e3;
+        let skin_wb: Vec<Influences4> = skin.src.iter().map(|&v| auto.weights[v as usize]).collect();
+        let skin_b = Part {
+            p: skin.p.clone(),
+            i: skin.i.clone(),
+            w: skin_wb.clone(),
+            src: skin.src.clone(),
+        };
+        let t = Instant::now();
+        let prep_b = TransferSource::new(&src_of(&skin_b)).unwrap();
+        let t_prep_b = t.elapsed().as_secs_f64() * 1e3;
 
         // Poses: clip key frames (9 evenly spaced samples, report the worst)
         // as skinning matrices by joint name, and synthetic poses.
@@ -538,28 +613,48 @@ fn hlab_baseline_before_after() {
                 }
             };
 
-        eprintln!("prepare body source: {t_prep:.2} ms");
         eprintln!(
-            "{:<18} {:>6} {:>7} | {:<28} {:>11} {:>11} | {:>7} {:>7} | {:>8} {:>8}",
+            "skin source: {} verts (largest shell); prepare {t_prep:.2} ms (hlab) / {t_prep_b:.2} ms (ours); auto_weights {t_auto:.1} ms",
+            skin.p.len()
+        );
+        eprintln!(
+            "{:<26} {:>5} {:>6} {:>6} | {:<20} {:>11} {:>11} {:>11} | {:>5} {:>5} {:>5} | {:>6} {:>6} {:>6}",
             "garment",
             "verts",
-            "ms",
-            "pose (worst frame)",
-            "hlab poke",
-            "ours poke",
-            "seam A",
-            "seam C",
-            "grad A",
-            "grad C"
+            "ms C",
+            "ms B",
+            "clip (worst frame)",
+            "A hlab",
+            "C hlab-xfer",
+            "B ours",
+            "seamA",
+            "seamC",
+            "seamB",
+            "gradA",
+            "gradC",
+            "gradB"
         );
         let rest = Pose {
             name: "rest".into(),
             by_name: None,
             syn: Some(vec![Xf::ID; body.rig.names.len()]),
         };
+        // Exploration knobs (defaults otherwise): exact distance (mm),
+        // normal angle (deg), boundary smoothing iterations.
+        let mut xopts = TransferOptions::default();
+        let envf = |k: &str| std::env::var(k).ok().and_then(|x| x.parse::<f32>().ok());
+        if let Some(e) = envf("MESHFORGE_XFER_EXACT_MM") {
+            xopts.exact_distance = Some(e * 1e-3);
+        }
+        if let Some(a) = envf("MESHFORGE_XFER_ANGLE") {
+            xopts.max_normal_angle_deg = a;
+        }
+        if let Some(i) = envf("MESHFORGE_XFER_SMOOTH") {
+            xopts.boundary_smoothing_iters = i as u32;
+        }
         let body_rest_mats = skin_mats(&body.rig, &body.bind, &body_ibm, &rest);
-        let body_rest = lbs_mats(&body.all.p, &body.all.w, &body_rest_mats);
-        let rest_bvh = Bvh::from_indices(&body_rest, &body.all.i);
+        let skin_rest = lbs_mats(&skin.p, &skin.w, &body_rest_mats);
+        let rest_bvh = Bvh::from_indices(&skin_rest, &skin.i);
         for (gname, gbytes) in &garments {
             let Some(g) = load_glb(gbytes) else {
                 eprintln!("{gname}: no skinned mesh");
@@ -569,63 +664,88 @@ fn hlab_baseline_before_after() {
                 .map(|x| x.inverse_binds())
                 .unwrap_or_default();
             let gp = &g.all;
+            let dst = TriMeshRef::new(&gp.p, &gp.i);
             let t = Instant::now();
-            let (out, _) = transfer_weights_prepared(
-                &prep,
-                &TriMeshRef::new(&gp.p, &gp.i),
-                &TransferOptions::default(),
-            )
-            .unwrap();
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            let ours = &out.weights;
-            assert_rows_valid(ours, gname);
-            let (sa, sc) = (seam_max_diff(&gp.p, &gp.w), seam_max_diff(&gp.p, ours));
+            let (out_c, _) = transfer_weights_prepared(&prep, &dst, &xopts).unwrap();
+            let ms_c = t.elapsed().as_secs_f64() * 1e3;
+            let t = Instant::now();
+            let (out_b, _) = transfer_weights_prepared(&prep_b, &dst, &xopts).unwrap();
+            let ms_b = t.elapsed().as_secs_f64() * 1e3;
+            let (wc, wb) = (&out_c.weights, &out_b.weights);
+            assert_rows_valid(wc, gname);
+            assert_rows_valid(wb, gname);
+            let seam = |w: &[Influences4]| seam_max_diff(&gp.p, w);
+            let (sa, sc, sb) = (seam(&gp.w), seam(wc), seam(wb));
             assert_eq!(sc, 0.0);
+            assert_eq!(sb, 0.0);
             let all = |_: usize| true;
-            let (ga, _) = edge_gradient(&gp.p, &gp.i, &gp.w, &all);
-            let (gc, _) = edge_gradient(&gp.p, &gp.i, ours, &all);
-            // Rest-pose insides (subtracted).
-            let rest_a: Vec<bool> =
-                lbs_mats(&gp.p, &gp.w, &skin_mats(&g.rig, &g.bind, &g_ibm, &rest))
-                    .iter()
-                    .map(|&q| inside_by_rays(&rest_bvh, q))
-                    .collect();
-            let rest_c: Vec<bool> = lbs_mats(&gp.p, ours, &body_rest_mats)
-                .iter()
-                .map(|&q| inside_by_rays(&rest_bvh, q))
-                .collect();
+            let grad = |w: &[Influences4]| edge_gradient(&gp.p, &gp.i, w, &all).0;
+            let (ga, gc, gb) = (grad(&gp.w), grad(wc), grad(wb));
+            let g_rest_mats = skin_mats(&g.rig, &g.bind, &g_ibm, &rest);
+            // Rest-pose insides (subtracted). Garment rows of A index the
+            // garment's skeleton; transferred rows index the body's.
+            let inside_rest = |q: Vec<Point3>| -> Vec<bool> {
+                q.iter().map(|&x| inside_by_rays(&rest_bvh, x)).collect()
+            };
+            let rest_a = inside_rest(lbs_mats(&gp.p, &gp.w, &g_rest_mats));
+            let rest_c = inside_rest(lbs_mats(&gp.p, wc, &body_rest_mats));
+            let rest_b = inside_rest(lbs_mats(&gp.p, wb, &body_rest_mats));
             let mut first = true;
+            let mut tot = [(0usize, 0f32); 3];
             for group in &poses {
-                let mut worst: Option<(String, (usize, f32), (usize, f32))> = None;
+                // Per column: the frame with the most fresh poke-through
+                // (ties: deepest); report that frame's count and depth.
+                let mut worst: [(String, (usize, f32)); 3] = std::array::from_fn(|_| (String::new(), (0, 0.0)));
                 for pose in group {
                     let bm = skin_mats(&body.rig, &body.bind, &body_ibm, pose);
-                    let bp = lbs_mats(&body.all.p, &body.all.w, &bm);
-                    let a = poke(
-                        &bp,
-                        &body.all.i,
-                        &lbs_mats(&gp.p, &gp.w, &skin_mats(&g.rig, &g.bind, &g_ibm, pose)),
-                        &rest_a,
-                    );
-                    let c = poke(&bp, &body.all.i, &lbs_mats(&gp.p, ours, &bm), &rest_c);
-                    if worst
-                        .as_ref()
-                        .is_none_or(|w| a.0.max(c.0) > w.1 .0.max(w.2 .0))
-                    {
-                        worst = Some((pose.name.clone(), a, c));
+                    let skin_a = lbs_mats(&skin.p, &skin.w, &bm);
+                    let skin_b = lbs_mats(&skin.p, &skin_wb, &bm);
+                    let gm = skin_mats(&g.rig, &g.bind, &g_ibm, pose);
+                    let r = [
+                        poke(&skin_a, &skin.i, &lbs_mats(&gp.p, &gp.w, &gm), &rest_a),
+                        poke(&skin_a, &skin.i, &lbs_mats(&gp.p, wc, &bm), &rest_c),
+                        poke(&skin_b, &skin.i, &lbs_mats(&gp.p, wb, &bm), &rest_b),
+                    ];
+                    for k in 0..3 {
+                        let w = &worst[k].1;
+                        if worst[k].0.is_empty() || r[k].0 > w.0 || (r[k].0 == w.0 && r[k].1 > w.1) {
+                            worst[k] = (pose.name.clone(), r[k]);
+                        }
                     }
                 }
-                let Some((pn, a, c)) = worst else { continue };
-                let head = if first {
-                    format!("{gname:<18} {:>6} {ms:>7.2}", gp.p.len())
+                if worst[0].0.is_empty() {
+                    continue;
+                }
+                for k in 0..3 {
+                    tot[k].0 += worst[k].1 .0;
+                    tot[k].1 = tot[k].1.max(worst[k].1 .1);
+                }
+                let clip = if group[0].syn.is_some() {
+                    group[0].name.clone()
                 } else {
-                    format!("{:<18} {:>6} {:>7}", "", "", "")
+                    group[0].name.split(' ').next().unwrap_or("").to_string()
+                };
+                let head = if first {
+                    format!("{gname:<26} {:>5} {ms_c:>6.2} {ms_b:>6.2}", gp.p.len())
+                } else {
+                    format!("{:<26} {:>5} {:>6} {:>6}", "", "", "", "")
                 };
                 first = false;
+                let cell = |x: &(usize, f32)| format!("{:>4} {:>4.1}mm", x.0, x.1);
                 eprintln!(
-                    "{head} | {pn:<28} {:>5} {:>4.1}mm {:>5} {:>4.1}mm | {sa:>7.3} {sc:>7.3} | {ga:>8.1} {gc:>8.1}",
-                    a.0, a.1, c.0, c.1
+                    "{head} | {clip:<20} {} {} {} | {sa:>5.2} {sc:>5.2} {sb:>5.2} | {ga:>6.1} {gc:>6.1} {gb:>6.1}",
+                    cell(&worst[0].1),
+                    cell(&worst[1].1),
+                    cell(&worst[2].1),
                 );
+                if std::env::var_os("MESHFORGE_FRAMES").is_some() {
+                    eprintln!("    worst frames: A {} / C {} / B {}", worst[0].0, worst[1].0, worst[2].0);
+                }
             }
+            eprintln!(
+                "SUMMARY {label} {gname}: poke over all poses (count, max mm) A {} {:.1} | C {} {:.1} | B {} {:.1}",
+                tot[0].0, tot[0].1, tot[1].0, tot[1].1, tot[2].0, tot[2].1
+            );
         }
     }
 }

@@ -91,7 +91,7 @@ fn cc0_attachment_ratio() {
     let rig = Rig::new(&s, &default_roles(&s));
     let bvh = Bvh::new(&p, &t);
     let un = (0..p.len())
-        .filter(|&v| attach_vertex(p[v], &rig, Some(&bvh), 6, 1.0, 1e-5).h == 0.0)
+        .filter(|&v| attach_vertex(p[v], p[v], &rig, Some(&bvh), 6, 1.0, 1e-5).h == 0.0)
         .count();
     assert!((un as f32) < 0.08 * p.len() as f32, "{un} of {}", p.len());
 }

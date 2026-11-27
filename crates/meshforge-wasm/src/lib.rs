@@ -36,13 +36,30 @@ impl Session {
         self.inner.apply_json(json)
     }
 
-    /// Render buffers for `object`, or `undefined` if it does not exist.
-    /// `flat`: faceted, one render vertex per triangle corner, with UVs;
-    /// otherwise smooth, one render vertex per mesh vertex.
+    /// Render buffers for `object` with its modifier stack evaluated, or
+    /// `undefined` if it does not exist. `flat`: faceted, one render vertex
+    /// per triangle corner, with UVs; otherwise smooth, one render vertex per
+    /// mesh vertex. With modifiers, `tri_faces` index the evaluated mesh.
     pub fn mesh_buffers(&self, object: &str, flat: bool) -> Option<MeshBuffers> {
         self.inner
             .preview_buffers(object, flat)
             .map(|b| MeshBuffers { inner: b })
+    }
+
+    /// Render buffers for `object`'s own mesh (the cage that edits,
+    /// selections and face ids refer to), ignoring modifiers.
+    pub fn cage_buffers(&self, object: &str, flat: bool) -> Option<MeshBuffers> {
+        self.inner
+            .cage_preview_buffers(object, flat)
+            .map(|b| MeshBuffers { inner: b })
+    }
+
+    /// Number of enabled modifiers on `object` (0 if it does not exist):
+    /// when non-zero, the evaluated mesh differs from the cage.
+    pub fn modifier_count(&self, object: &str) -> usize {
+        self.inner.object(object).map_or(0, |o| {
+            o.modifiers.entries().iter().filter(|e| e.enabled).count()
+        })
     }
 
     /// Selected ids of `object` (faces or vertices, see `selection_domain`).
