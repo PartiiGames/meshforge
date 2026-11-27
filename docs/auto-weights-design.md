@@ -6,7 +6,7 @@ Status: draft for review (branch `m2-weights-design`). Scope: `auto_weights` and
 
 | Problem | Method chosen | Fallback |
 |---|---|---|
-| `auto_weights` on a body | Bone heat diffusion [BP07], solved on a robust intrinsic Laplacian [SC20], with a ray-cast visibility test, run **per body shell only**. Then hlab-specific passes for twist bones, finger chains and hair chains. | Geodesic voxel binding [DL13, DL14] when heat cannot run: no closed body shell, or too many vertices with no visible bone. |
+| `auto_weights` on a body | Bone heat diffusion [BP07], solved on a robust intrinsic Laplacian [SC20], with a ray-cast visibility test, run **per body shell only**. Then hlab-specific passes for twist bones, finger chains and hair chains. | No voxel-binding fallback (excluded, see §4.5). When heat cannot attach a vertex (no visible bone), its weights are inpainted from attached neighbours with the same solver as `transfer_weights` [AKJ23]. |
 | Every other shell (garments, eyes, teeth, lashes, merged GLB parts) | **Not heat.** Take weights from the weighted body with the transfer method below. Rigid shells (eyes, bracers if asked) get one weight set per shell. | Closest point without thresholds, for a shell that has no matched vertex. |
 | `transfer_weights` | Robust transfer by weight inpainting [ARMH23]: closest-point matches filtered by distance and normal angle, then the unmatched vertices are filled by a smooth energy solve on the target mesh (robust Laplacian, so non-manifold open shells are fine). | Per-shell closest point when a shell has no match. |
 | Candy-wrapper | Weights: use hlab's in-chain twist joints, with a linear ramp along the limb (§4.3). Runtime: dual-quaternion skinning [KCZO08] is a renderer change, not a weights change. three.js 0.170 (hlab's loader) only does linear blend skinning, so DQS would need a custom shader. We report LBS vs DQS numbers so hlab can decide. | — |
@@ -106,14 +106,8 @@ Bracers then take their weights from this ramp by transfer.
   - With two chains about equally near (ratio < 1.3), split by inverse distance so the card does not tear between chains.
   - Scalp vertices never get hair weight, because hair is excluded from the body solve.
 
-**4.5 Fallback: geodesic voxel binding** [DL13, DL14]
-1. Voxelise the input bounds at R = 256 on the longest axis by default; `opts.voxel_resolution` sets 384 for fingers. Mark surface voxels with conservative triangle–box overlap.
-2. Fill the interior with a 6-connected **flood fill from outside**, not parity. Openings smaller than one voxel close themselves, so open garments, intersecting shells and missing faces still give a solid. Only filled voxels are stored, in a hash map or brick map, as in [DL14].
-3. Rasterise each bone segment into voxels.
-4. Run one Dijkstra (26-neighbourhood, Euclidean step lengths) per bone through solid voxels, **bounded** at `2·L_bone + 0.2·body_height`. That keeps the per-bone work local.
-5. Each vertex reads the geodesic distance of its own voxel for every bone that reached it. Weights use the distance falloff described in the paper. The parameters (falloff, max influences) are exposed. Then come the visibility-free smoothing and the shared post-processing.
-
-Expected cost at R = 256: about 0.3–0.6 M solid voxels, 128 bounded Dijkstras, ~0.5–1.5 s in wasm. It is a fallback because it gives softer, less anatomical blends than heat on clean bodies. *Patent check needed before release.* Autodesk ships this method and may hold patents on it; this needs verifying.
+**4.5 Fallback: inpainting, not voxel binding**
+Geodesic voxel binding [DL13, DL14] is **excluded**: Partii's legal call (2026-11-27) is to treat it as patented (Autodesk ships it). Do not implement it or anything derived from it. Vertices heat cannot attach (no visible bone, e.g. inside overlapping geometry) are treated as unknowns and filled by biharmonic weight inpainting from attached vertices [AKJ23], the same machinery as §3/`transfer_weights`. Shells that are not the body go through `transfer_weights`. If a voxel-style fallback is ever needed, we write our own design and partii-backend checks it before any code.
 
 **4.6 Transfer, used inside `auto_weights` and by `transfer_weights`** [ARMH23]
 1. Weld and build shells on the target (§3.1). Build the source BVH over the source surface (body only, or all source shells, option).
@@ -244,17 +238,17 @@ pub fn quantize_u8_255(w: &[f32; 4]) -> [u8; 4];
 
 pub struct WeightsOutput { pub weights: Vec<Influences4>, pub weights8: Option<Vec<([u16; 8], [f32; 8])>>, pub report: WeightsReport }
 pub struct WeightsReport {
-    pub shells: Vec<ShellReport>,      // role, vertex count, method used (Heat/Voxel/Transfer/Rigid/ClosestPoint)
+    pub shells: Vec<ShellReport>,      // role, vertex count, method used (Heat/Inpaint/Transfer/Rigid/ClosestPoint)
     pub unattached_vertices: usize, pub fallback_used: bool,
     pub negative_clamped: usize, pub timings_ms: Vec<(&'static str, f32)>, pub warnings: Vec<String>,
 }
 
-pub enum Method { Auto, Heat, GeodesicVoxel }
+pub enum Method { Auto, Heat }
 pub enum JointRole { Deform, Twist, Finger, Hair, Eye, Tongue, NonDeform }
 pub enum ShellSelector { Index(u32), TriangleRange(std::ops::Range<u32>), ContainsVertex(u32) }
 
 pub struct AutoWeightsOptions {
-    pub method: Method,                         // Auto = heat, voxel fallback
+    pub method: Method,                         // Auto = heat, inpaint unattached vertices
     pub max_influences: u8,                     // 4 | 8
     pub min_weight: f32,                        // 0.01
     pub heat_c: f32,                            // 1.0
@@ -266,7 +260,6 @@ pub struct AutoWeightsOptions {
     pub finger_blend: f32,                      // β = 0.15
     pub twist_ramp: (f32, f32),                 // (0.15, 0.85)
     pub hair_blend: f32,                        // 0.25
-    pub voxel_resolution: u32,                  // 256
     pub smoothing: Smoothing,                   // { iterations: 0, lambda: 0.5 }
     pub transfer: TransferOptions,              // used for non-body shells
     pub max_factor_bytes: usize,                // above this, PCG
@@ -327,13 +320,11 @@ The design rests on the papers alone.
 3. **W3 `transfer_weights`:**
    - Scope: match filters, exact band, biharmonic inpainting, no-match shells, boundary smoothing, rigid shells. Wired into `auto_weights` for non-body shells.
    - Tests: T3 garment, T5.
-4. **W4 Voxel fallback:**
-   - Scope: sparse voxeliser, flood fill, bounded Dijkstra, falloff, auto-trigger.
-   - Tests: T5 cases that defeat heat, timing at R = 256 and 384. Includes the patent check note.
+4. **W4 (dropped):** the voxel fallback is excluded (§4.5). Inpainting of unattached vertices is part of W2/W3.
 5. **W5 Evaluation:**
    - Scope: metrics module and CLI bench, the Blender script, the §6.3 baseline run, the renderer with the base-layer guard, the council protocol, the wasm timing harness (node).
    - Output: a results table in `bench-results/local/` and a summary for hlab.
-   - Depends on W2 and W3. W4 can run in parallel with W3.
+   - Depends on W2 and W3. 
 
 ## 10. Open questions for hlab
 
@@ -346,6 +337,17 @@ The design rests on the papers alone.
 7. Would you take a custom three.js DQS shader (better twist, but it bulges, needs scale-free joints, and must be used on body and garments together)? Or stay with LBS plus twist ramps?
 8. Is deleting body triangles hidden under garments acceptable in your pipeline? It is the usual cure for poke-through that weights cannot fix.
 9. Is the target machine for "< 2 s" a phone browser or a desktop browser, and is a ~40–80 MB peak acceptable at hero tier?
+
+## Method sources and patent status
+
+| Method | Source | Status |
+|---|---|---|
+| Bone heat diffusion | Baran & Popović 2007 [BP07] | Used. Published, no known patent. |
+| Robust (intrinsic) Laplacian | Sharp & Crane 2020 [SC20] | Used. Published, no known patent. |
+| Robust weight transfer via inpainting | Abdrashitov et al. 2023 [AKJ23] | Used. Published, no known patent. |
+| Linear-blend skinning / DQS (runtime) | Kavan et al. 2008 | Customer's renderer choice; not in this crate. |
+| Geodesic voxel binding | Dionne & de Lasa 2013/2014 [DL13, DL14] | **Excluded**: treated as patented (Partii legal, 2026-11-27). |
+| Bounded biharmonic weights | Jacobson et al. 2011 | Not used (cost). |
 
 ## References
 
