@@ -1,7 +1,7 @@
 //! Shared helpers for the transfer tests: synthetic garment geometry, LBS,
 //! generalised winding numbers (Jacobson et al. 2013) and the metrics of
 //! design §6.2 (poke-through, seam differences, weight gradients).
-#![allow(dead_code)]
+#![allow(dead_code, clippy::needless_range_loop)]
 
 use modelii::weights::{quantize_u8_255, Influences4};
 use modelii::Point3;
@@ -363,5 +363,151 @@ pub fn assert_rows_valid(w: &[Influences4], label: &str) {
             x.windows(2).all(|p| p[0] >= p[1]),
             "{label}: row {v} not descending"
         );
+    }
+}
+
+impl Xf {
+    /// `self ∘ o`: apply `o` first.
+    pub fn then_after(&self, o: &Xf) -> Xf {
+        let mut r = [[0f32; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                r[i][j] = (0..3).map(|k| self.r[i][k] * o.r[k][j]).sum();
+            }
+        }
+        let t = self.apply(o.t);
+        Xf { r, t }
+    }
+}
+
+/// A skeleton as names, parents and bind positions (identity bind rotations).
+#[derive(Clone, Debug, Default)]
+pub struct Rig {
+    pub names: Vec<String>,
+    pub parent: Vec<Option<usize>>,
+    pub pos: Vec<Point3>,
+}
+
+impl Rig {
+    pub fn find(&self, n: &str) -> usize {
+        self.names
+            .iter()
+            .position(|x| x == n || x.strip_prefix("mixamorig:") == Some(n))
+            .unwrap_or_else(|| panic!("no joint {n}"))
+    }
+    /// World skinning transforms from local rotations `(joint, axis, deg)`
+    /// about each joint's bind position (forward kinematics, parents first).
+    pub fn pose(&self, rots: &[(usize, [f32; 3], f32)]) -> Vec<Xf> {
+        let mut out: Vec<Xf> = vec![Xf::ID; self.names.len()];
+        for j in 0..self.names.len() {
+            let local = rots.iter().filter(|r| r.0 == j).fold(Xf::ID, |acc, r| {
+                acc.then_after(&Xf::rot(r.1, r.2, self.pos[j]))
+            });
+            let parent = self.parent[j].map_or(Xf::ID, |p| out[p]);
+            out[j] = parent.then_after(&local);
+        }
+        out
+    }
+}
+
+pub fn normalize3(a: [f32; 3]) -> [f32; 3] {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    if l > 0.0 {
+        [a[0] / l, a[1] / l, a[2] / l]
+    } else {
+        [0.0; 3]
+    }
+}
+
+pub fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Area-weighted vertex normals.
+pub fn vertex_normals(p: &[Point3], idx: &[u32]) -> Vec<[f32; 3]> {
+    let mut n = vec![[0f32; 3]; p.len()];
+    for t in idx.chunks_exact(3) {
+        let f = cross3(
+            sub3(p[t[1] as usize], p[t[0] as usize]),
+            sub3(p[t[2] as usize], p[t[0] as usize]),
+        );
+        for &v in t {
+            for k in 0..3 {
+                n[v as usize][k] += f[k];
+            }
+        }
+    }
+    n.into_iter().map(normalize3).collect()
+}
+
+/// Minimal OBJ reader: `v` and `f` (polygons fanned), 1-based or negative indices.
+pub fn read_obj(text: &str) -> Soup {
+    let mut s = Soup::default();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let c: Vec<f32> = it.take(3).map(|x| x.parse().unwrap()).collect();
+                s.p.push([c[0], c[1], c[2]]);
+            }
+            Some("f") => {
+                let n = s.p.len() as i64;
+                let ids: Vec<u32> = it
+                    .map(|t| {
+                        let i: i64 = t.split('/').next().unwrap().parse().unwrap();
+                        (if i < 0 { n + i } else { i - 1 }) as u32
+                    })
+                    .collect();
+                for k in 1..ids.len().saturating_sub(1) {
+                    s.i.extend([ids[0], ids[k], ids[k + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Splits vertices along a plane like a UV seam: triangles whose centroid is
+/// on the positive side get duplicates (identical positions) of the vertices
+/// they share with negative-side triangles.
+pub fn split_seam(s: &mut Soup, normal: [f32; 3], d: f32) {
+    let side = |t: &[u32], p: &[Point3]| {
+        let c = [0, 1, 2]
+            .map(|k| (p[t[0] as usize][k] + p[t[1] as usize][k] + p[t[2] as usize][k]) / 3.0);
+        c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2] > d
+    };
+    let mut neg_used = vec![false; s.p.len()];
+    for t in s.i.chunks_exact(3) {
+        if !side(t, &s.p) {
+            for &v in t {
+                neg_used[v as usize] = true;
+            }
+        }
+    }
+    let mut dup = vec![u32::MAX; s.p.len()];
+    for ti in 0..s.i.len() / 3 {
+        if !side(&s.i[3 * ti..3 * ti + 3], &s.p) {
+            continue;
+        }
+        for k in 0..3 {
+            let v = s.i[3 * ti + k] as usize;
+            if neg_used[v] {
+                if dup[v] == u32::MAX {
+                    dup[v] = s.p.len() as u32;
+                    let q = s.p[v];
+                    s.p.push(q);
+                }
+                s.i[3 * ti + k] = dup[v];
+            }
+        }
     }
 }
