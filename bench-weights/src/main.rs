@@ -7,6 +7,15 @@
 //!   ... -- --auto [paths.glb | cc0:<tier>...]   W2: auto_weights end to end on
 //!       every skinned object merged (body + garments + hair), or the CC0
 //!       MakeHuman body tier (phone/game/full) merged with its shorts and top.
+//!       Prints the input stage's heap peak (and, in wasm, the linear memory)
+//!       separately: the GLB import is not part of auto_weights.
+//!   ... -- --auto --dump-raw <paths.glb>   writes <path>.raw (positions,
+//!       indices, skeleton) next to each GLB; a `.raw` path then runs
+//!       auto_weights without the GLB import in the same wasm instance, as
+//!       hlab calls it with in-memory meshes. `.raw` files of hlab samples
+//!       stay in the git-ignored testdata/hlab.
+//!   ... -- --auto --dump-weights ...   with BENCH_WEIGHTS_OUT=<prefix>,
+//!       writes each input's 4-influence rows to <prefix>.<name>.w4.
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
