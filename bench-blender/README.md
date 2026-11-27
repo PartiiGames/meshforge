@@ -219,3 +219,14 @@ Apple M5 MacBook Pro (10 cores: 4 performance + 6 efficiency, 24 GB, macOS 27.2.
 Blender start-up (`blender -b --factory-startup --python-expr pass`): 369-422 ms. The whole suite takes about 16 s.
 
 The cube cases run in well under 1 ms, so their timings are noisy and mostly overhead. They stay because they were asked for; the sphere cases are the meaningful Catmull-Clark numbers.
+
+### Boolean cases (2026-11-27, local, not published)
+
+Same M5 MacBook Pro, Blender 5.0.1, `-t 4` / `--threads 4`, warm-up 1 + 5 repeats, run directly (not through macq) on a busy machine (load average 15-27 during the run), median ms:
+
+| case | meshforge | Blender Exact | Blender Fast | Blender Manifold | speed-up vs Exact | output match |
+|---|---:|---:|---:|---:|---:|:---:|
+| boolean_union | 9.0 | 226 | 41.3 | 39.4 | 25x | closed, volume within 1e-8 |
+| boolean_difference | 14.2 | 936 | 52.4 | 39.0 | 66x | closed, volume within 1e-8 |
+
+An earlier run at load ~6-9 measured meshforge at 5.7 / 8.5 ms (Exact 182 / 853 ms). Single-threaded meshforge: 8.9 / 16.2 ms.
