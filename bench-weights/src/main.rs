@@ -4,6 +4,9 @@
 //! Native (single thread, release):
 //!   cargo run --release --manifest-path bench-weights/Cargo.toml -- [--pcg] [paths.glb...]
 //!   ... -- --transfer [paths.glb...]   W3: transfer_weights per part (prepared source)
+//!   ... -- --auto [paths.glb | cc0:<tier>...]   W2: auto_weights end to end on
+//!       every skinned object merged (body + garments + hair), or the CC0
+//!       MakeHuman body tier (phone/game/full) merged with its shorts and top.
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
@@ -27,6 +30,7 @@ use modelii::weights::post::TopK;
 use modelii::weights::solver::{FaerLlt, LltAnalysis, Pcg, PcgOptions, SpdSolver, RHS_BATCH};
 use modelii::weights::weld::{extract, weld, Shells};
 use modelii::weights::{
+    auto_weights_with, AutoWeightsOptions,
     transfer_weights_prepared, Influences4, SkinnedMeshRef, TransferOptions, TransferSource,
     TriMeshRef,
 };
@@ -433,6 +437,142 @@ fn run_transfer(name: &str, scene: &modelii::Scene) {
     );
 }
 
+/// Mesh and skeleton for `--auto`.
+struct AutoInput {
+    pos: Vec<Point3>,
+    idx: Vec<u32>,
+    skel: modelii::Skeleton,
+}
+
+fn auto_from_glb(bytes: &[u8]) -> Option<AutoInput> {
+    let scene = modelii::io::gltf::import(bytes).ok()?;
+    let mut a = AutoInput {
+        pos: Vec::new(),
+        idx: Vec::new(),
+        skel: modelii::Skeleton::new(),
+    };
+    for o in &scene.objects {
+        if o.mesh.skin_weights().is_none() {
+            continue;
+        }
+        if a.skel.is_empty() {
+            a.skel = scene.skeletons[o.skeleton?].clone();
+        }
+        let m = &o.mesh;
+        let off = a.pos.len() as u32;
+        a.pos.extend_from_slice(m.positions());
+        for f in m.faces() {
+            let vs: Vec<u32> = m.face_vertices(f).map(|v| v.index() as u32 + off).collect();
+            for t in 1..vs.len().saturating_sub(1) {
+                a.idx.extend_from_slice(&[vs[0], vs[t], vs[t + 1]]);
+            }
+        }
+    }
+    (!a.pos.is_empty()).then_some(a)
+}
+
+fn cc0_root() -> Option<PathBuf> {
+    [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testdata/cc0/makehuman"),
+        PathBuf::from("testdata/cc0/makehuman"),
+        PathBuf::from("/cc0/makehuman"),
+    ]
+    .into_iter()
+    .find(|p| p.join("skeleton.txt").exists())
+}
+
+fn obj_into(text: &str, a: &mut AutoInput) {
+    let off = a.pos.len() as u32;
+    for l in text.lines() {
+        let mut it = l.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let v: Vec<f32> = it.take(3).filter_map(|x| x.parse().ok()).collect();
+                a.pos.push([v[0], v[1], v[2]]);
+            }
+            Some("f") => {
+                let f: Vec<u32> = it
+                    .filter_map(|x| x.split('/').next()?.parse::<u32>().ok())
+                    .map(|i| i - 1 + off)
+                    .collect();
+                for k in 1..f.len().saturating_sub(1) {
+                    a.idx.extend_from_slice(&[f[0], f[k], f[k + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// CC0 MakeHuman body tier plus its shorts and top (testdata/cc0/makehuman).
+fn auto_from_cc0(tier: &str) -> Option<AutoInput> {
+    let d = cc0_root()?;
+    let mut a = AutoInput {
+        pos: Vec::new(),
+        idx: Vec::new(),
+        skel: modelii::Skeleton::new(),
+    };
+    for f in [format!("body_{tier}.obj"), "shorts.obj".into(), "top.obj".into()] {
+        obj_into(&std::fs::read_to_string(d.join(f)).ok()?, &mut a);
+    }
+    for l in std::fs::read_to_string(d.join("skeleton.txt")).ok()?.lines() {
+        if l.starts_with('#') || l.trim().is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let parent: i32 = f[1].parse().ok()?;
+        let p: Vec<f32> = f[2..5].iter().filter_map(|x| x.parse().ok()).collect();
+        let mut m = modelii::math::MAT4_IDENTITY;
+        m[12] = p[0];
+        m[13] = p[1];
+        m[14] = p[2];
+        a.skel
+            .add_bone(f[0], (parent >= 0).then_some(parent as u16), m)
+            .ok()?;
+    }
+    Some(a)
+}
+
+/// W2: auto_weights end to end; best time of `repeat`, peak heap of the call.
+fn run_auto(name: &str, a: &AutoInput, repeat: usize) {
+    let mesh = TriMeshRef::new(&a.pos, &a.idx);
+    let opts = AutoWeightsOptions::default();
+    let mut best = f64::INFINITY;
+    let mut peak = 0f64;
+    let mut out = None;
+    for _ in 0..repeat.max(1) {
+        let base = mark();
+        let t = Instant::now();
+        let o = auto_weights_with(&mesh, &a.skel, &opts).expect("auto_weights");
+        best = best.min(ms(t));
+        peak = peak.max(peak_since(base));
+        out = Some(o);
+    }
+    let o = out.unwrap();
+    let r = &o.report;
+    let stage = |n: &str| r.timings_ms.iter().find(|x| x.0 == n).map_or(0.0, |x| x.1);
+    let tier_ok = |t: f64, mb: f64| if best <= t && peak <= mb { "ok" } else { "--" };
+    println!(
+        "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8.1} {:>7.1} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} | {:>5} {:>4} {:>4}",
+        name,
+        a.idx.len() / 3,
+        a.pos.len(),
+        a.skel.len(),
+        r.shells.len(),
+        best,
+        peak,
+        stage("attach"),
+        stage("factor"),
+        stage("solve"),
+        stage("passes"),
+        stage("shell passes"),
+        r.total_ms() - stage("attach") - stage("factor") - stage("solve") - stage("passes") - stage("shell passes"),
+        tier_ok(80.0, 15.0),
+        tier_ok(150.0, 30.0),
+        tier_ok(1000.0, 80.0),
+    );
+}
+
 fn default_paths() -> Vec<PathBuf> {
     let roots = [
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testdata/hlab"),
@@ -471,6 +611,7 @@ fn main() {
     let mut repeat = 1usize;
     let mut verbose = false;
     let mut transfer = false;
+    let mut auto = false;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -480,8 +621,43 @@ fn main() {
             "--repeat" => repeat = args.next().and_then(|s| s.parse().ok()).unwrap_or(1),
             "-v" => verbose = true,
             "--transfer" => transfer = true,
+            "--auto" => auto = true,
             _ => paths.push(PathBuf::from(a)),
         }
+    }
+    if auto {
+        if paths.is_empty() {
+            paths = ["cc0:phone", "cc0:game", "cc0:full"].map(PathBuf::from).to_vec();
+            paths.extend(default_paths());
+        }
+        println!(
+            "{:<26} {:>7} {:>6} {:>4} {:>5} | {:>8} {:>7} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>4} {:>4}",
+            "mesh (auto_weights)", "tris", "verts", "jnt", "shell", "total ms", "peak MB",
+            "attach", "factor", "solve", "pass", "shells", "other", "phone", "game", "hero"
+        );
+        for p in &paths {
+            let s = p.to_string_lossy();
+            let (name, input) = if let Some(tier) = s.strip_prefix("cc0:") {
+                (format!("cc0-makehuman/{tier}+gar"), auto_from_cc0(tier))
+            } else {
+                let name = format!(
+                    "{}/{}",
+                    p.parent()
+                        .and_then(Path::file_name)
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    p.file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                );
+                (name, std::fs::read(p).ok().and_then(|b| auto_from_glb(&b)))
+            };
+            match input {
+                Some(a) => run_auto(&name, &a, repeat),
+                None => eprintln!("{name}: cannot load (missing file or no skinned mesh)"),
+            }
+        }
+        return;
     }
     if paths.is_empty() {
         paths = default_paths();
