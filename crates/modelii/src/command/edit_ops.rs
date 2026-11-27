@@ -15,7 +15,7 @@
 //!   renumbers (calls `Mesh::compact`) must return the `Remap` in
 //!   [`OpOutcome::remap`].
 //!
-//! Each function below is a stub returning [`CommandError::NotImplemented`].
+//! Each function below calls into `crate::ops` (they started as stubs returning [`CommandError::NotImplemented`]).
 //! To wire an op, replace its body with a call into `crate::ops`, e.g.
 //!
 //! ```ignore
