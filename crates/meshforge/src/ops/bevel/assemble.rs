@@ -1,4 +1,4 @@
-//! Output assembly shared by edge and vertex bevel.
+//! Output assembly shared by edge and vertex bevel (and array/solidify).
 //!
 //! The planners describe the result as a polygon soup over the original
 //! vertex slots plus appended new vertices, with a recipe per new vertex
@@ -24,16 +24,16 @@ use crate::{FaceId, VertId};
 /// where `h` is the original half-edge leaving the frame's corner vertex
 /// inside the source face.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct CornerSrc {
-    pub(super) h: u32,
-    pub(super) a: f32,
-    pub(super) b: f32,
+pub(crate) struct CornerSrc {
+    pub(crate) h: u32,
+    pub(crate) a: f32,
+    pub(crate) b: f32,
 }
 
-pub(super) struct Out<'m> {
-    pub(super) m: &'m Mesh,
-    pub(super) nv: usize,
-    pub(super) pos: Vec<Point3>,
+pub(crate) struct Out<'m> {
+    pub(crate) m: &'m Mesh,
+    pub(crate) nv: usize,
+    pub(crate) pos: Vec<Point3>,
     /// Recipes of new vertices (`index - nv`), CSR.
     rec_off: Vec<u32>,
     rec: Vec<(u32, f32)>,
@@ -43,11 +43,11 @@ pub(super) struct Out<'m> {
     /// Source face (original slot) per output face, for face layers.
     fsrc: Vec<u32>,
     /// Original vertices that are replaced (tombstoned unless still used).
-    pub(super) removed: Vec<bool>,
+    pub(crate) removed: Vec<bool>,
 }
 
 impl<'m> Out<'m> {
-    pub(super) fn new(m: &'m Mesh) -> Self {
+    pub(crate) fn new(m: &'m Mesh) -> Self {
         let nv = m.vertex_slots();
         Out {
             m,
@@ -69,7 +69,7 @@ impl<'m> Out<'m> {
 
     /// Appends a vertex at `p` with a blend `recipe` over **original**
     /// vertices (weights are clamped to >= 0 and renormalised).
-    pub(super) fn add_vertex(&mut self, p: Point3, recipe: &[(u32, f32)]) -> u32 {
+    pub(crate) fn add_vertex(&mut self, p: Point3, recipe: &[(u32, f32)]) -> u32 {
         let id = self.pos.len() as u32;
         self.pos.push(p);
         let s: f32 = recipe.iter().map(|x| x.1.max(0.0)).sum();
@@ -87,7 +87,7 @@ impl<'m> Out<'m> {
     }
 
     /// Recipe of output vertex `v` over original vertices.
-    pub(super) fn recipe(&self, v: u32) -> &[(u32, f32)] {
+    pub(crate) fn recipe(&self, v: u32) -> &[(u32, f32)] {
         let i = v as usize;
         if i < self.nv {
             return std::slice::from_ref(&IDENT[0]);
@@ -97,7 +97,7 @@ impl<'m> Out<'m> {
     }
 
     /// `sum w_i * recipe(v_i)`, merged by source vertex.
-    pub(super) fn blend(&self, parts: &[(u32, f32)]) -> Vec<(u32, f32)> {
+    pub(crate) fn blend(&self, parts: &[(u32, f32)]) -> Vec<(u32, f32)> {
         let mut out: Vec<(u32, f32)> = Vec::with_capacity(parts.len() * 3);
         for &(v, w) in parts {
             if w <= 0.0 {
@@ -118,7 +118,7 @@ impl<'m> Out<'m> {
     /// Corner frame coefficients of point `p` for half-edge `h` (leaving
     /// the corner vertex inside its face): least squares in the basis of the
     /// two face edges at that corner.
-    pub(super) fn frame(&self, h: u32, p: Point3) -> CornerSrc {
+    pub(crate) fn frame(&self, h: u32, p: Point3) -> CornerSrc {
         let m = self.m;
         let x = m.pos[m.he[h as usize].from as usize];
         let n = m.pos[m.he[(h ^ 1) as usize].from as usize];
@@ -139,11 +139,23 @@ impl<'m> Out<'m> {
         }
     }
 
+    /// Appends a face whose corner `i` copies the corner layers of original
+    /// half-edge `src[i]` exactly (no re-projection).
+    pub(crate) fn push_face_copy(&mut self, verts: &[u32], src: &[u32], src_face: u32) {
+        debug_assert_eq!(verts.len(), src.len());
+        for (&v, &h) in verts.iter().zip(src) {
+            self.corners.push(v);
+            self.csrc.push(CornerSrc { h, a: 0.0, b: 0.0 });
+        }
+        self.offsets.push(self.corners.len() as u32);
+        self.fsrc.push(src_face);
+    }
+
     /// Appends a face. `frames[i]` is the corner frame half-edge for corner
     /// `i`; `src_face` provides the face layers. Consecutive duplicate
     /// vertices are dropped; faces left with fewer than 3 are skipped.
     /// Returns whether a face was added.
-    pub(super) fn push_face(&mut self, verts: &[u32], frames: &[u32], src_face: u32) -> bool {
+    pub(crate) fn push_face(&mut self, verts: &[u32], frames: &[u32], src_face: u32) -> bool {
         debug_assert_eq!(verts.len(), frames.len());
         let n = verts.len();
         let mut keep: Vec<usize> = Vec::with_capacity(n);
@@ -172,7 +184,7 @@ impl<'m> Out<'m> {
 
     /// Builds the mesh and fills every layer. Returns the new mesh and the
     /// output face count of the original faces (`nf`): faces `>= nf` are new.
-    pub(super) fn finish(self, harden: bool, nf: usize) -> Result<(Mesh, Vec<u32>), String> {
+    pub(crate) fn finish(self, harden: bool, nf: usize) -> Result<(Mesh, Vec<u32>), String> {
         let m = self.m;
         let (mut nm, rep) = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
             .map_err(|e| e.to_string())?;

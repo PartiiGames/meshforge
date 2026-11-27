@@ -18,7 +18,7 @@
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
-mod bevel;
+pub(crate) mod bevel;
 mod extrude;
 mod loop_cut;
 mod merge;
