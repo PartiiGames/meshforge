@@ -10,7 +10,7 @@
 //! handle stability rules, the non-manifold import policy and the attribute model.
 //!
 //! Feature flags:
-//! - `gltf` (default): glTF 2.0 import/export ([`io::gltf`]).
+//! - `gltf` (default): glTF 2.0 import/export (`io::gltf`).
 //! - `rayon` (off): multithreaded kernels. Everything works without it,
 //!   including on `wasm32-unknown-unknown`.
 //!

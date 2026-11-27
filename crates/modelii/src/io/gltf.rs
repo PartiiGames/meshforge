@@ -3,7 +3,7 @@
 //! **Export** writes `.glb` ([`export_glb`]) or `.gltf` JSON with the buffer
 //! embedded as a base64 data URI ([`export_gltf_embedded`]): positions,
 //! normals, UV sets, colour, joints/weights, and one glTF skin per
-//! [`Skeleton`](crate::Skeleton) (joint nodes carry the local bind transform,
+//! [`Skeleton`] (joint nodes carry the local bind transform,
 //! inverse bind matrices are the inverses of the bone bind matrices).
 //! Vertices are split only where corner attributes differ. Faces are grouped
 //! into one primitive per value of the face `material` layer, if present.
@@ -11,7 +11,7 @@
 //! **Import** ([`import`], [`import_with`]) reads `.glb` or `.gltf` (data URIs,
 //! or external URIs through a caller-supplied resolver), including
 //! `KHR_mesh_quantization` and `EXT_meshopt_compression` (pure-Rust decoder).
-//! Every node with a mesh becomes one [`Object`](crate::Object); all its
+//! Every node with a mesh becomes one [`Object`]; all its
 //! triangle primitives are merged into one [`Mesh`] (face layer `material`
 //! records the source material, -1 for none). Coincident vertices with
 //! identical skin data are welded (UV/normal seams become corner attributes),
