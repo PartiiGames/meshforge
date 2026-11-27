@@ -24,6 +24,7 @@
 pub mod attr;
 mod handles;
 pub(crate) mod hash;
+pub mod io;
 pub mod math;
 pub mod mesh;
 mod primitives;
