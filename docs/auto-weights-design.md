@@ -326,17 +326,19 @@ The design rests on the papers alone.
    - Output: a results table in `bench-results/local/` and a summary for hlab.
    - Depends on W2 and W3. 
 
-## 10. Open questions for hlab
+## 10. Answers from hlab (2026-11-27)
 
-1. Are the twist joints driven by **roll only** (procedural twist split), or do clips rotate them freely? This decides the linear ramp in §4.3.
-2. Joint counts: hero-woman has 128 joints (26 hair). Is 128 the real upper bound? Are hair chains always named `hair_<chain>_<index>`?
-3. Do you want `auto_weights` on the **merged** GLB mesh, or will you call it per part (body, then garments) before merging? Per part is more reliable and gives better reports. Merged works through shell detection.
-4. Can you tag the base-layer, eye, teeth and accessory shells (for example by primitive or material), rather than us guessing?
-5. Should bracers, buckles and armour plates be **rigid** (one bone set per shell) or deform smoothly with the limb?
-6. Phone-tier hands: can the generator guarantee ≥ 2 edge loops around each knuckle pivot if the metric shows weights alone cannot fix the fist?
-7. Would you take a custom three.js DQS shader (better twist, but it bulges, needs scale-free joints, and must be used on body and garments together)? Or stay with LBS plus twist ramps?
-8. Is deleting body triangles hidden under garments acceptable in your pipeline? It is the usual cure for poke-through that weights cannot fix.
-9. Is the target machine for "< 2 s" a phone browser or a desktop browser, and is a ~40–80 MB peak acceptable at hero tier?
+These override any assumption above.
+
+1. **Twist:** roll only. 8 twist joints in series on the limb axis (e.g. LowerArm -> LowerArmTwist -> Hand). The twist ramp (§4) is the fix; no DQS for now.
+2. **Joints:** no cap (u8 indices up to 256 joints, else u16; our API keeps u16). hero-woman 128-129, hero-man 102. Hair chains always start with `hair_`. `ik_*` and `socket_*` never deform.
+3. **Called per part, before merge and cut:** `auto_weights` on the body alone, `transfer_weights` per garment, hair and accessory. Shell detection on merged meshes is a convenience, not the main path.
+4. **Tags:** each part arrives as its own mesh; `hero.glb` also carries `extras.hlab_parts = {name: [first_vertex, count]}`.
+5. **Rigid parts:** bracers and armour are rigid to the socket's parent joint by default. Chains and pendants take nearby skin weights; mantles are smoothed with the arm share capped; helmets blend into the head. Expose these as per-call options; hlab picks per part.
+6. **Phone hands:** hlab is regenerating hands with a ring at every finger joint (about 2.2k hand triangles). Weights must fix the fist first; more loops are only discussed with before/after numbers.
+7. **DQS:** not now.
+8. **Hidden-triangle cut:** weights run on the full body before hlab deletes hidden triangles.
+9. **Budgets (desktop Chrome, wasm):** total generation must stay under 5 s; hlab's goal is a full generate under 500 ms, so weights must take a small slice of that at game tier. Peak memory: hero <= 80 MB, game <= 30 MB, phone <= 15 MB. These become hard test gates in W5.
 
 ## Method sources and patent status
 
