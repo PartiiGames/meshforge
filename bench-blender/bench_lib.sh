@@ -1,0 +1,141 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Shared helpers for run_farm.sh and run_mac.sh. Source it; do not run it.
+# Our own code; Blender is only run as an external program.
+
+BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$BENCH_DIR/.." && pwd)"
+
+log() { printf '[bench %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+# Milliseconds since the epoch, with sub-ms precision where available.
+now_ms() {
+  local ns
+  ns="$(date +%s%N 2>/dev/null)"
+  if [[ "$ns" =~ ^[0-9]+$ ]]; then
+    awk -v ns="$ns" 'BEGIN { printf "%.3f\n", ns / 1000000 }'
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MTime::HiRes=time -e 'printf "%.3f\n", time * 1000'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import time; print("%.3f" % (time.time() * 1000))'
+  else
+    die "no high-resolution clock (need GNU date, perl or python3)"
+  fi
+}
+
+# measure_startup BLENDER N  -> prints comma-separated wall times (ms) of
+# `blender -b --factory-startup --python-expr pass`.
+measure_startup() {
+  local blender="$1" n="${2:-3}" out="" t0 t1 i
+  for ((i = 0; i < n; i++)); do
+    t0="$(now_ms)"
+    "$blender" -b --factory-startup --python-expr "pass" >/dev/null 2>&1 || die "blender failed to start: $blender"
+    t1="$(now_ms)"
+    out+="$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }'),"
+  done
+  printf '%s\n' "${out%,}"
+}
+
+# header_help FILE : print the script's leading comment block (after the SPDX line)
+header_help() {
+  awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$1"
+}
+
+# usage text shared by both runners
+bench_usage() {
+  cat <<EOF
+Options:
+  --threads T     threads for Blender (-t T) and modelii-bench (default: $DEFAULT_THREADS)
+  --repeat R      timed repeats per case (default: from cases.json)
+  --warmup W      warm-up runs per case (default: from cases.json)
+  --case NAME     run only this case; repeatable (default: every non-planned case)
+  --out-dir DIR   results directory (default: bench-results/<node>/<YYYY-MM-DD>)
+  --blender PATH  use this Blender binary
+EOF
+}
+
+# parse_bench_args "$@" ; sets THREADS REPEAT WARMUP CASES[] OUT_DIR BLENDER_OVERRIDE
+# Unknown options are left in EXTRA_ARGS for the caller.
+# shellcheck disable=SC2034  # globals used by the sourcing script
+parse_bench_args() {
+  THREADS="$DEFAULT_THREADS"; REPEAT=""; WARMUP=""; CASES=(); OUT_DIR=""; BLENDER_OVERRIDE=""; EXTRA_ARGS=()
+  while (($#)); do
+    case "$1" in
+      --threads) THREADS="$2"; shift 2 ;;
+      --repeat) REPEAT="$2"; shift 2 ;;
+      --warmup) WARMUP="$2"; shift 2 ;;
+      --case) CASES+=("$2"); shift 2 ;;
+      --out-dir) OUT_DIR="$2"; shift 2 ;;
+      --blender) BLENDER_OVERRIDE="$2"; shift 2 ;;
+      *) EXTRA_ARGS+=("$1"); shift ;;
+    esac
+  done
+  [[ "$THREADS" =~ ^[0-9]+$ && "$THREADS" -ge 1 ]] || die "--threads must be a positive integer"
+}
+
+# run_suite BLENDER : runs every selected case, writes blender.json, machine.json
+# and (if the binary exists) modelii.json into $OUT_DIR.
+run_suite() {
+  local blender="$1"
+  local cases_json="$BENCH_DIR/cases.json"
+  local node; node="$(hostname -s 2>/dev/null || hostname)"
+  [[ -n "$OUT_DIR" ]] || OUT_DIR="$REPO_ROOT/bench-results/$node/$(date +%Y-%m-%d)"
+  mkdir -p "$OUT_DIR"
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+  log "node=$node threads=$THREADS out=$OUT_DIR"
+  log "blender: $("$blender" --version 2>/dev/null | head -1)"
+
+  local bargs=(-b -t "$THREADS" --factory-startup --python "$BENCH_DIR/blender_bench.py" --)
+
+  "$blender" "${bargs[@]}" --machine-out "$OUT_DIR/machine.json" >/dev/null 2>&1 \
+    || die "could not write machine.json"
+
+  local case_list=()
+  if ((${#CASES[@]})); then
+    case_list=("${CASES[@]}")
+  else
+    while read -r tag name; do
+      [[ "$tag" == CASE ]] && case_list+=("$name")
+    done < <("$blender" "${bargs[@]}" --cases "$cases_json" --list 2>/dev/null)
+  fi
+  ((${#case_list[@]})) || die "no cases to run"
+
+  log "measuring Blender start-up time (3 runs)"
+  local startup; startup="$(measure_startup "$blender" 3)"
+  log "start-up ms: $startup"
+
+  local out="$OUT_DIR/blender.json" rc=0 c
+  rm -f "$out"
+  local opt=(--cases "$cases_json" --threads "$THREADS" --out "$out" --startup-ms "$startup")
+  [[ -n "$REPEAT" ]] && opt+=(--repeat "$REPEAT")
+  [[ -n "$WARMUP" ]] && opt+=(--warmup "$WARMUP")
+  for c in "${case_list[@]}"; do
+    log "blender case $c"
+    # One Blender process per case, so one case's memory cannot affect the next.
+    local clog="$OUT_DIR/logs/blender-$c.log" crc=0
+    mkdir -p "$OUT_DIR/logs"
+    "$blender" "${bargs[@]}" "${opt[@]}" --case "$c" >"$clog" 2>&1 || crc=$?
+    grep -E '^(RESULT|SKIP|WARNING|Traceback|  File|[A-Za-z]*Error)' "$clog" >&2 || true
+    ((crc == 0)) || { log "case $c failed (exit $crc, log $clog)"; rc=1; }
+  done
+  log "wrote $out"
+
+  # Ours side. The Rust binary must accept the same flags (see README).
+  local mb="${MODELII_BENCH:-$REPO_ROOT/target/release/modelii-bench}"
+  if [[ -x "$mb" ]]; then
+    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/modelii.json")
+    [[ -n "$REPEAT" ]] && margs+=(--repeat "$REPEAT")
+    [[ -n "$WARMUP" ]] && margs+=(--warmup "$WARMUP")
+    for c in "${case_list[@]}"; do margs+=(--case "$c"); done
+    log "running $mb"
+    "$mb" "${margs[@]}" || { log "modelii-bench failed"; rc=1; }
+  else
+    log "skip ours: $mb not found (build it with: cargo build --release -p modelii-bench)"
+  fi
+
+  if [[ -f "$OUT_DIR/modelii.json" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" || true
+  fi
+  return "$rc"
+}

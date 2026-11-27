@@ -1,0 +1,143 @@
+{
+  "schema": "modelii-bench-cases/1",
+  "description": "Fixed benchmark definition shared by blender_bench.py and modelii-bench. Generators are defined exactly in bench-blender/README.md so both sides build identical inputs (same vertex order, same face winding). Only the op is timed.",
+  "defaults": {
+    "warmup": 1,
+    "repeat": 5
+  },
+  "cases": [
+    {
+      "name": "extrude_faces",
+      "status": "active",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "extrude_faces",
+      "op_params": {
+        "face_set": { "rule": "block", "i_min": 128, "i_max": 384, "j_min": 128, "j_max": 384 },
+        "distance": 0.2,
+        "mode": "region_along_normals"
+      },
+      "expect": { "verts": 264193, "edges": 527360, "faces": 263168 }
+    },
+    {
+      "name": "subdivide_cc_cube_l2",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 1, "size": 2.0 } },
+      "op": "subdivide_cc",
+      "op_params": { "levels": 2, "limit_surface": false },
+      "expect": { "verts": 98, "edges": 192, "faces": 96 }
+    },
+    {
+      "name": "subdivide_cc_cube_l3",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 1, "size": 2.0 } },
+      "op": "subdivide_cc",
+      "op_params": { "levels": 3, "limit_surface": false },
+      "expect": { "verts": 386, "edges": 768, "faces": 384 }
+    },
+    {
+      "name": "subdivide_cc_sphere64_l2",
+      "status": "active",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 1.0 } },
+      "op": "subdivide_cc",
+      "op_params": { "levels": 2, "limit_surface": false },
+      "expect": { "verts": 32258, "edges": 64512, "faces": 32256 }
+    },
+    {
+      "name": "subdivide_cc_sphere64_l3",
+      "status": "active",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 1.0 } },
+      "op": "subdivide_cc",
+      "op_params": { "levels": 3, "limit_surface": false },
+      "expect": { "verts": 129026, "edges": 258048, "faces": 129024 }
+    },
+    {
+      "name": "mirror_x",
+      "status": "active",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [1.0, 0.0, 0.0] } },
+      "op": "mirror",
+      "op_params": { "axis": "x", "plane_origin": [0.0, 0.0, 0.0], "merge": true, "merge_distance": 0.001 },
+      "expect": { "verts": 525825, "edges": 1050112, "faces": 524288 }
+    },
+    {
+      "name": "merge_by_distance",
+      "status": "active",
+      "input": { "generator": "grid_split", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "merge_by_distance",
+      "op_params": { "distance": 0.0001 },
+      "expect": { "verts": 263169, "edges": 525312, "faces": 262144 }
+    },
+    {
+      "name": "vertex_normals",
+      "status": "active",
+      "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
+      "op": "vertex_normals",
+      "op_params": { "weighting": "angle" },
+      "expect": { "verts": 523266, "edges": 1047552, "faces": 524288 }
+    },
+    {
+      "name": "gltf_export",
+      "status": "active",
+      "input": { "generator": "grid", "params": { "n": 1000, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "gltf_export",
+      "op_params": { "format": "glb", "normals": true, "uvs": false, "materials": false, "y_up": true, "compression": "none" },
+      "expect": { "verts": 1002001, "edges": 2002000, "faces": 1000000 }
+    },
+
+    {
+      "name": "bevel",
+      "status": "planned",
+      "phase": "M2",
+      "input": { "generator": "cube", "params": { "n": 32, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": "all", "offset": 0.02, "segments": 3 }
+    },
+    {
+      "name": "boolean_union",
+      "status": "planned",
+      "phase": "M3",
+      "input": { "generator": "uv_sphere_pair", "params": { "segments": 128, "rings": 64, "radius": 1.0, "offset": [0.7, 0.0, 0.0] } },
+      "op": "boolean",
+      "op_params": { "operation": "union", "solver": "exact" }
+    },
+    {
+      "name": "boolean_difference",
+      "status": "planned",
+      "phase": "M3",
+      "input": { "generator": "uv_sphere_pair", "params": { "segments": 128, "rings": 64, "radius": 1.0, "offset": [0.7, 0.0, 0.0] } },
+      "op": "boolean",
+      "op_params": { "operation": "difference", "solver": "exact" }
+    },
+    {
+      "name": "uv_unwrap_pack",
+      "status": "planned",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 256, "rings": 128, "radius": 1.0 } },
+      "op": "uv_unwrap_pack",
+      "op_params": { "method": "angle_based", "seams": "auto", "margin": 0.001 }
+    },
+    {
+      "name": "decimate_50pct",
+      "status": "planned",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
+      "op": "decimate",
+      "op_params": { "method": "collapse", "ratio": 0.5 }
+    },
+    {
+      "name": "auto_weights",
+      "status": "planned",
+      "phase": "M5",
+      "input": { "generator": "humanoid", "params": { "asset": "TBD: a permissively licensed humanoid mesh + skeleton, checked into bench-blender/assets" } },
+      "op": "auto_weights",
+      "op_params": { "method": "heat" }
+    },
+    {
+      "name": "weight_transfer",
+      "status": "planned",
+      "phase": "M5",
+      "input": { "generator": "humanoid", "params": { "asset": "TBD: source = weighted humanoid, target = remeshed copy" } },
+      "op": "weight_transfer",
+      "op_params": { "mapping": "nearest_face_interpolated" }
+    }
+  ]
+}
