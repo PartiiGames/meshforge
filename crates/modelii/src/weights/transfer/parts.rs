@@ -3,55 +3,11 @@
 //! the nearby skin weights, mantles smoothed with the arm share capped,
 //! helmets blended into the head. hlab picks a mode per part and call.
 
-use super::ShellSelector;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
+use crate::weights::api::PartMode;
 use crate::weights::laplacian::Laplacian;
 use crate::weights::post::smooth;
 use crate::weights::weld::Shells;
-
-/// How a selected part is weighted after the transfer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PartMode {
-    /// Keep the transferred weights (chains, pendants: nearby skin weights).
-    Transfer,
-    /// Each selected shell gets the area-weighted mean of its transferred
-    /// weights at every vertex (moves as one rigid piece, but follows the blend
-    /// of what lies under it).
-    Rigid,
-    /// Every selected vertex is bound fully to this joint (bracers and armour:
-    /// the socket's parent joint).
-    RigidTo(u16),
-    /// Smooth the part, then cap the total share of `joints` at `max_share`;
-    /// the excess goes to the other joints of the vertex in proportion, or to
-    /// `fallback` when it has none (mantles: arm joints capped, fallback
-    /// `Spine2` or the shoulder).
-    CapJoints {
-        /// Joints whose share is capped.
-        joints: Vec<u16>,
-        /// Largest total share of `joints` per vertex, in [0, 1].
-        max_share: f32,
-        /// Receives the excess when the vertex has no other joint.
-        fallback: u16,
-        /// Smoothing iterations over the part before capping.
-        smoothing_iters: u32,
-    },
-    /// `w ← (1 − amount)·w + amount·joint` (helmets: blend into `Head`).
-    BlendTo {
-        /// Target joint.
-        joint: u16,
-        /// Blend amount in [0, 1]; 1 is rigid to `joint`.
-        amount: f32,
-    },
-}
-
-/// A part selector with its mode.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PartRule {
-    /// Which vertices.
-    pub select: ShellSelector,
-    /// What to do with them.
-    pub mode: PartMode,
-}
 
 fn normalized_top8(acc: &mut Vec<(u16, f64)>) -> Vec<Influence> {
     acc.retain(|e| e.1 > 0.0 && e.1.is_finite());

@@ -1,5 +1,6 @@
 use super::inpaint::{biharmonic, inpaint};
 use super::*;
+use crate::weights::api::InpaintEnergy;
 use crate::weights::testmesh::grid;
 
 #[test]

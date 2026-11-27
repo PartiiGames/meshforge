@@ -5,8 +5,8 @@
 //! Laplacian. `Q_UU` is SPD on every connected part of U that touches a
 //! known vertex (the caller guarantees each shell with unknowns has one).
 
-use super::InpaintEnergy;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
+use crate::weights::api::InpaintEnergy;
 use crate::weights::laplacian::Laplacian;
 use crate::weights::post::TopK;
 use crate::weights::solver::{Backend, Solver, SolverError, SolverOptions, SpdSolver, RHS_BATCH};

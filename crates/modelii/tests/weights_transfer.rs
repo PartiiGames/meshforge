@@ -13,8 +13,9 @@
 mod xfer;
 
 use modelii::weights::{
-    transfer_weights, transfer_weights_with, Influences4, InpaintEnergy, PartMode, PartRule,
-    ShellMethod, ShellSelector, SkinnedMeshRef, TransferOptions, TriMeshRef, WeightsError,
+    transfer_weights, transfer_weights_detailed, transfer_weights_with, Influences4, InpaintEnergy,
+    PartMode, PartRule, PartSelector, ShellMethod, ShellSelector, SkinnedMeshRef, TransferOptions,
+    TriMeshRef, WeightsError,
 };
 use modelii::Point3;
 use xfer::*;
@@ -146,11 +147,12 @@ fn sleeve_transfer_metrics() {
     let g = &sl.s;
     let dst = TriMeshRef::new(&g.p, &g.i);
 
-    let ours = transfer_weights_with(&src(&a, &aw), &dst, &TransferOptions::default()).unwrap();
+    let (ours, stats) =
+        transfer_weights_detailed(&src(&a, &aw), &dst, &TransferOptions::default()).unwrap();
     let w_ours = &ours.weights;
     assert_eq!(w_ours.len(), g.p.len());
     assert_rows_valid(w_ours, "ours");
-    eprintln!("report: {:#?}", ours.report.shells);
+    eprintln!("report: {:?}\nstats: {:?}", ours.report.shells, stats);
     // Outer+flaps is one shell, the lining another; both transferred.
     assert_eq!(ours.report.shells.len(), 2);
     assert!(ours
@@ -158,7 +160,7 @@ fn sleeve_transfer_metrics() {
         .shells
         .iter()
         .all(|s| s.method == ShellMethod::Transfer));
-    assert!(ours.report.shells[0].inpainted > 0, "the puff is inpainted");
+    assert!(stats.shells[0].inpainted > 0, "the puff is inpainted");
     assert!(!ours.report.fallback_used);
 
     let w_lap = transfer_weights(
@@ -249,7 +251,7 @@ fn flipped_lining_needs_flip_option() {
     let sl = sleeve();
     let g = &sl.s;
     let dst = TriMeshRef::new(&g.p, &g.i);
-    let no_flip = transfer_weights_with(
+    let (no_flip, nf) = transfer_weights_detailed(
         &src(&a, &aw),
         &dst,
         &TransferOptions {
@@ -259,7 +261,7 @@ fn flipped_lining_needs_flip_option() {
         },
     )
     .unwrap();
-    let flip = transfer_weights_with(
+    let (flip, fl) = transfer_weights_detailed(
         &src(&a, &aw),
         &dst,
         &TransferOptions {
@@ -268,13 +270,12 @@ fn flipped_lining_needs_flip_option() {
         },
     )
     .unwrap();
-    let lining = &no_flip.report.shells[1];
     assert_eq!(
-        lining.matched, 0,
+        nf.shells[1].matched, 0,
         "flipped lining must not match without the option"
     );
     assert_eq!(no_flip.report.shells[1].method, ShellMethod::ClosestPoint);
-    assert!(flip.report.shells[1].matched * 10 >= flip.report.shells[1].vertices * 9);
+    assert!(fl.shells[1].matched * 10 >= flip.report.shells[1].vertices * 9);
 }
 
 #[test]
@@ -352,7 +353,8 @@ fn collar_does_not_tear() {
     let (b, bw) = neck_body();
     let c = collar();
     let dst = TriMeshRef::new(&c.p, &c.i);
-    let out = transfer_weights_with(&src(&b, &bw), &dst, &TransferOptions::default()).unwrap();
+    let (out, st) =
+        transfer_weights_detailed(&src(&b, &bw), &dst, &TransferOptions::default()).unwrap();
     let ours = &out.weights;
     assert_rows_valid(ours, "collar");
     assert_eq!(seam_max_diff(&c.p, ours), 0.0);
@@ -375,7 +377,7 @@ fn collar_does_not_tear() {
         eprintln!("{:<26} {:>9.2} {:>9.2} {:>12.3}", name, gm, ga, st);
         res.push((gm, st));
     }
-    eprintln!("report: {:?}", out.report.shells);
+    eprintln!("report: {:?} {:?}", out.report.shells, st.shells);
     assert!(
         res[1].0 <= res[0].0 * 1.0001,
         "collar weights jump more than nearest copy"
@@ -425,7 +427,7 @@ fn bracer_rigid_modes_and_far_accessory() {
         &dst,
         &TransferOptions {
             parts: vec![PartRule {
-                select: ShellSelector::VertexRange(0..bracer_n as u32),
+                select: PartSelector::VertexRange(0..bracer_n as u32),
                 mode: PartMode::RigidTo(2),
             }],
             ..Default::default()
@@ -457,7 +459,7 @@ fn bracer_rigid_modes_and_far_accessory() {
         &dst,
         &TransferOptions {
             parts: vec![PartRule {
-                select: ShellSelector::All,
+                select: PartSelector::All,
                 mode: PartMode::BlendTo {
                     joint: 1,
                     amount: 0.5,
@@ -473,7 +475,7 @@ fn bracer_rigid_modes_and_far_accessory() {
         &dst,
         &TransferOptions {
             parts: vec![PartRule {
-                select: ShellSelector::All,
+                select: PartSelector::All,
                 mode: PartMode::CapJoints {
                     joints: vec![2],
                     max_share: 0.3,
@@ -602,5 +604,7 @@ fn robustness_never_panics() {
         &TriMeshRef::new(&q, &idx),
         &TransferOptions::default(),
     );
-    assert_eq!(r, Err(WeightsError::EmptySource));
+    let r = r.unwrap();
+    assert!(r.report.fallback_used);
+    assert!(r.weights.iter().all(|x| x.1[0] == 1.0));
 }

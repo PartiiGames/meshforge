@@ -36,185 +36,41 @@
 mod inpaint;
 mod parts;
 
+use super::api::{
+    PartMode, PartRule, PartSelector, ShellMethod, ShellReport, ShellRole, ShellSelector,
+    SkinnedMeshRef, TransferOptions, WeightsOutput, WeightsReport,
+};
 use super::bvh::Bvh;
 use super::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
-use super::post::{finalize4, finalize8, smooth, FinalizeOptions, Influences4, Influences8};
+use super::post::{finalize4, finalize8, smooth, FinalizeOptions, Influences4};
 use super::weld::{weld, Shells, Weld, UNMAPPED};
 use super::{TriMeshRef, WeightsError};
 use crate::math::{add, cross, dot, length, scale, sub, Aabb, Point3, Vec3};
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 
-pub use parts::{PartMode, PartRule};
-
-/// A mesh with skin weights: the source of a transfer.
-#[derive(Clone, Copy, Debug)]
-pub struct SkinnedMeshRef<'a> {
-    /// Geometry.
-    pub mesh: TriMeshRef<'a>,
-    /// One row per vertex of `mesh` (need not be normalised).
-    pub weights: &'a [Influences4],
-}
-
-/// Smoothness energy used to inpaint unmatched vertices.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum InpaintEnergy {
-    /// `K M⁻¹ K`: smooth (C¹-like) fill, the [ARMH23] default.
-    #[default]
-    Biharmonic,
-    /// `K`: cheaper and sparser, a more diffuse (harmonic) fill.
-    Laplacian,
-}
-
-/// Selects vertices of the destination mesh.
-///
-/// Shells are the connected components of the **welded** mesh, numbered in
-/// the order of their first input triangle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ShellSelector {
-    /// Shell number `i`.
-    Index(u32),
-    /// The vertices of input triangles in this range (a part of a merged mesh).
-    TriangleRange(std::ops::Range<u32>),
-    /// The shell that contains input vertex `v`.
-    ContainsVertex(u32),
-    /// The input vertices in this range (hlab's `extras.hlab_parts`
-    /// `[first_vertex, count]` ranges).
-    VertexRange(std::ops::Range<u32>),
-    /// Every vertex (a part passed on its own).
-    All,
-}
-
-/// Options for [`transfer_weights`] (design §7).
-#[derive(Clone, Debug, PartialEq)]
-pub struct TransferOptions {
-    /// Matches farther than this fraction of the source bounding-box
-    /// diagonal are rejected. Default 0.05.
-    pub max_distance_rel: f32,
-    /// Matches whose normals differ by more than this are rejected. Default 35.
-    pub max_normal_angle_deg: f32,
-    /// Also accept normals that are flipped (within the angle of the
-    /// opposite direction): linings, back faces, inverted shells. Default true.
-    pub allow_flipped_normals: bool,
-    /// Destination vertices closer than this to the source copy its weights
-    /// exactly (no normal test, never smoothed). `None` = auto:
-    /// `min(5 mm, 1% of the source diagonal)`, in mesh units (glTF: metres).
-    pub exact_distance: Option<f32>,
-    /// Inpainting energy. Default biharmonic.
-    pub energy: InpaintEnergy,
-    /// Explicit smoothing iterations near the matched/inpainted boundary. Default 10.
-    pub boundary_smoothing_iters: u32,
-    /// Shells made rigid: every vertex gets the area-weighted mean of the
-    /// shell's transferred weights. Same as [`PartMode::Rigid`] rules.
-    pub rigid_shells: Vec<ShellSelector>,
-    /// Joints that must not receive weight (e.g. hair joints for a shirt).
-    /// Their source weight is dropped and the rest renormalised.
-    pub exclude_joints: Vec<u16>,
-    /// 4, or 8 to also fill [`WeightsOutput::weights8`].
-    pub max_influences: u8,
-    /// Influences below this are dropped. Default 0.01.
-    pub min_weight: f32,
-    /// Per-part handling (hlab picks per part): rigid, rigid to a joint,
-    /// capped share, blend into a joint. Applied in order after the transfer.
-    pub parts: Vec<PartRule>,
-    /// Weld tolerance relative to the destination bbox diagonal. Default 1e-5.
-    pub weld_epsilon_rel: f32,
-    /// Smoothing iterations for shells that had no match. Default 10.
-    pub fallback_smoothing_iters: u32,
-}
-
-impl Default for TransferOptions {
-    fn default() -> Self {
-        TransferOptions {
-            max_distance_rel: 0.05,
-            max_normal_angle_deg: 35.0,
-            allow_flipped_normals: true,
-            exact_distance: None,
-            energy: InpaintEnergy::Biharmonic,
-            boundary_smoothing_iters: 10,
-            rigid_shells: Vec::new(),
-            exclude_joints: Vec::new(),
-            max_influences: 4,
-            min_weight: 0.01,
-            parts: Vec::new(),
-            weld_epsilon_rel: 1e-5,
-            fallback_smoothing_iters: 10,
-        }
-    }
-}
-
 /// Upper bound of the automatic exact distance (5 mm in glTF metres).
 pub const AUTO_EXACT_MAX: f32 = 0.005;
 
-/// What a shell is (design §3.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellRole {
-    /// The body (auto_weights).
-    Body,
-    /// Eyes, teeth, lashes and other small attached shells.
-    Attached,
-    /// Garments, hair, accessories: every transfer destination.
-    Garment,
-}
-
-/// How a shell's weights were made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellMethod {
-    /// Heat diffusion (auto_weights).
-    Heat,
-    /// Inpainting (unattached vertices of a heat solve).
-    Inpaint,
-    /// Matched and inpainted transfer.
-    Transfer,
-    /// Made rigid by a part rule.
-    Rigid,
-    /// No vertex matched: closest point without thresholds, smoothed.
-    ClosestPoint,
-}
-
-/// One shell of the output.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ShellReport {
-    /// Role.
-    pub role: ShellRole,
-    /// Welded vertex count.
-    pub vertices: usize,
-    /// Method used.
-    pub method: ShellMethod,
-    /// Vertices matched to the source (exact ones included).
+/// Per-shell transfer counters (welded vertices).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellTransferStats {
+    /// Matched to the source (exact ones included).
     pub matched: usize,
-    /// Vertices in the exact band.
+    /// In the exact band.
     pub exact: usize,
-    /// Vertices filled by inpainting.
+    /// Filled by inpainting.
     pub inpainted: usize,
 }
 
-/// Diagnostics of a weights call (design §7).
+/// Transfer-specific diagnostics, on top of the [`WeightsReport`].
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct WeightsReport {
-    /// One entry per welded shell.
-    pub shells: Vec<ShellReport>,
-    /// Vertices that got no weight from the main method (transfer: vertices
-    /// of shells with no match, filled by the closest-point fallback).
-    pub unattached_vertices: usize,
-    /// True if any shell used the closest-point fallback.
-    pub fallback_used: bool,
-    /// Negative solver values clamped to zero.
-    pub negative_clamped: usize,
-    /// Wall time per step (empty on `wasm32-unknown-unknown`, which has no clock).
-    pub timings_ms: Vec<(&'static str, f32)>,
-    /// Human-readable notes.
-    pub warnings: Vec<String>,
-}
-
-/// Weights plus diagnostics.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WeightsOutput {
-    /// Four influences per input vertex.
-    pub weights: Vec<Influences4>,
-    /// Eight influences per input vertex, when `max_influences == 8`.
-    pub weights8: Option<Vec<Influences8>>,
-    /// Diagnostics.
-    pub report: WeightsReport,
+pub struct TransferStats {
+    /// One entry per welded shell, in the order of `report.shells`.
+    pub shells: Vec<ShellTransferStats>,
+    /// Exact-band distance used (model units).
+    pub exact_distance: f32,
+    /// Match distance used (model units).
+    pub max_distance: f32,
 }
 
 /// Transfers skin weights from `src` onto `dst` (design §7 customer
@@ -496,27 +352,13 @@ fn run_matches(
     }
 }
 
-/// Welded vertices selected by `sel`.
-pub(crate) fn select(
-    sel: &ShellSelector,
-    w: &Weld,
-    shells: &Shells,
-    n_tris_in: usize,
-) -> Vec<bool> {
-    let n = w.num_vertices();
-    let mut keep = vec![false; n];
-    let mark_shell = |s: u32, keep: &mut Vec<bool>| {
-        for (v, &vs) in shells.vert_shell.iter().enumerate() {
-            if vs == s {
-                keep[v] = true;
-            }
-        }
-    };
+/// Welded vertices of the shells chosen by `sel`.
+fn select_shells(sel: &ShellSelector, w: &Weld, shells: &Shells, keep: &mut [bool]) {
+    let mut chosen = vec![false; shells.count()];
     match sel {
-        ShellSelector::All => keep.iter_mut().for_each(|k| *k = true),
         ShellSelector::Index(i) => {
-            if (*i as usize) < shells.count() {
-                mark_shell(*i, &mut keep);
+            if let Some(c) = chosen.get_mut(*i as usize) {
+                *c = true;
             }
         }
         ShellSelector::ContainsVertex(v) => {
@@ -524,27 +366,39 @@ pub(crate) fn select(
                 if m != UNMAPPED {
                     let s = shells.vert_shell[m as usize];
                     if s != u32::MAX {
-                        mark_shell(s, &mut keep);
+                        chosen[s as usize] = true;
                     }
                 }
             }
         }
         ShellSelector::TriangleRange(r) => {
-            let r = r.start.min(n_tris_in as u32)..r.end.min(n_tris_in as u32);
-            for (t, &src) in w.tri_src.iter().enumerate() {
-                if r.contains(&src) {
-                    for &v in &w.tris[t] {
-                        keep[v as usize] = true;
-                    }
+            // Every shell with a (surviving) input triangle in the range.
+            for (t, src) in w.tri_src.iter().enumerate() {
+                if r.contains(src) {
+                    chosen[shells.tri_shell[t] as usize] = true;
                 }
             }
         }
-        ShellSelector::VertexRange(r) => {
+    }
+    for (v, &s) in shells.vert_shell.iter().enumerate() {
+        if s != u32::MAX && chosen[s as usize] {
+            keep[v] = true;
+        }
+    }
+}
+
+/// Welded vertices selected by a part selector.
+fn select(sel: &PartSelector, w: &Weld, shells: &Shells) -> Vec<bool> {
+    let mut keep = vec![false; w.num_vertices()];
+    match sel {
+        PartSelector::All => keep.iter_mut().for_each(|k| *k = true),
+        PartSelector::Shell(s) => select_shells(s, w, shells, &mut keep),
+        PartSelector::VertexRange(r) => {
             for v in r.clone() {
-                if let Some(&m) = w.vert_map.get(v as usize) {
-                    if m != UNMAPPED {
-                        keep[m as usize] = true;
-                    }
+                match w.vert_map.get(v as usize) {
+                    Some(&m) if m != UNMAPPED => keep[m as usize] = true,
+                    Some(_) => {}
+                    None => break,
                 }
             }
         }
@@ -596,24 +450,47 @@ pub(crate) fn adjacency(n: usize, tris: &[[u32; 3]]) -> (Vec<u32>, Vec<u32>) {
 /// Full transfer with report and errors (design §7).
 ///
 /// Errors: bad indices, non-finite positions, mismatched normal or weight
-/// counts, an empty source, or a solver failure.
+/// counts, or a solver failure. A source without vertices is not an error:
+/// every row binds to joint 0 and the report says so.
 pub fn transfer_weights_with(
     src: &SkinnedMeshRef,
     dst: &TriMeshRef,
     opts: &TransferOptions,
 ) -> Result<WeightsOutput, WeightsError> {
+    transfer_weights_detailed(src, dst, opts).map(|(o, _)| o)
+}
+
+/// As [`transfer_weights_with`], plus per-shell match counts and the
+/// distances used ([`TransferStats`]).
+pub fn transfer_weights_detailed(
+    src: &SkinnedMeshRef,
+    dst: &TriMeshRef,
+    opts: &TransferOptions,
+) -> Result<(WeightsOutput, TransferStats), WeightsError> {
     src.mesh.validate()?;
     dst.validate()?;
     if src.weights.len() != src.mesh.positions.len() {
         return Err(WeightsError::WeightCount {
             weights: src.weights.len(),
-            positions: src.mesh.positions.len(),
+            vertices: src.mesh.positions.len(),
         });
     }
-    if src.mesh.positions.is_empty() {
-        return Err(WeightsError::EmptySource);
-    }
     let mut report = WeightsReport::default();
+    let mut stats = TransferStats::default();
+    if src.mesh.positions.is_empty() {
+        report
+            .warnings
+            .push("the source has no vertices: every row bound to joint 0".into());
+        report.fallback_used = true;
+        let out = WeightsOutput {
+            weights: vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); dst.positions.len()],
+            weights8: (opts.max_influences >= 8).then(|| {
+                vec![([0; 8], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]); dst.positions.len()]
+            }),
+            report,
+        };
+        return Ok((out, stats));
+    }
     let mut clock = Clock::start();
     let k_out = if opts.max_influences >= 8 { 8 } else { 4 };
 
@@ -836,13 +713,13 @@ pub fn transfer_weights_with(
         .rigid_shells
         .iter()
         .map(|s| PartRule {
-            select: s.clone(),
+            select: PartSelector::Shell(s.clone()),
             mode: PartMode::Rigid,
         })
         .collect();
     rules.extend(opts.parts.iter().cloned());
     for rule in &rules {
-        let sel = select(&rule.select, &w, &shells, dst.num_triangles());
+        let sel = select(&rule.select, &w, &shells);
         if !sel.iter().any(|&s| s) {
             report
                 .warnings
@@ -869,8 +746,9 @@ pub fn transfer_weights_with(
     for s in 0..ns {
         let rigid = (0..n).any(|v| shells.vert_shell[v] == s as u32 && rigid_vertex[v]);
         report.shells.push(ShellReport {
-            role: ShellRole::Garment,
+            role: ShellRole::Other,
             vertices: shells.vertex_count[s] as usize,
+            triangles: shells.shell_tris(s).len(),
             method: if rigid {
                 ShellMethod::Rigid
             } else if shell_matched[s] == 0 {
@@ -878,11 +756,15 @@ pub fn transfer_weights_with(
             } else {
                 ShellMethod::Transfer
             },
+        });
+        stats.shells.push(ShellTransferStats {
             matched: shell_matched[s],
             exact: shell_exact[s],
             inpainted: inpainted[s],
         });
     }
+    stats.exact_distance = exact;
+    stats.max_distance = d_max;
 
     // --- Finalise and scatter back to the input vertices.
     let fo = FinalizeOptions {
@@ -944,11 +826,14 @@ pub fn transfer_weights_with(
     }
     clock.lap("finalize", &mut report.timings_ms);
 
-    Ok(WeightsOutput {
-        weights: out4,
-        weights8: out8,
-        report,
-    })
+    Ok((
+        WeightsOutput {
+            weights: out4,
+            weights8: out8,
+            report,
+        },
+        stats,
+    ))
 }
 
 #[cfg(test)]
