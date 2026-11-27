@@ -203,7 +203,7 @@ One entry:
 ```
 
 Types: `string`, `number`, `int`, `bool`, `number[3]`, `int[]`, `int[2]`,
-`string[]`, `number | number[3]`, `string | number[3]`, `number[3|4]`,
+`string[]`, `int[2][]`, `number | number[3]`, `string | number[3]`, `number[3|4]`,
 `object` (keys under `fields`), `base64`, `selector` (see `"selector"`).
 `range` is `{"min","max","min_exclusive"}`.
 

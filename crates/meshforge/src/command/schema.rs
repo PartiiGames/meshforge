@@ -103,6 +103,14 @@ impl Field {
         });
         self
     }
+    const fn above_up_to(mut self, min: f64, max: f64) -> Self {
+        self.range = Some(Range {
+            min: Some(min),
+            max: Some(max),
+            min_exclusive: true,
+        });
+        self
+    }
     const fn positive(mut self) -> Self {
         self.range = Some(Range {
             min: Some(0.0),
@@ -136,6 +144,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int[]", "array of non-negative integer ids"),
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
+    ("int[2][]", "array of edges, each [a, b] vertex ids"),
     (
         "number | number[3]",
         "a number (uniform) or an [x, y, z] array",
@@ -279,6 +288,28 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["centroid", "bbox_center", "origin"]),
         ],
         example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}"#,
+    },
+    OpSpec {
+        op: "uv_unwrap",
+        summary: "UV-unwraps the whole object into a corner UV layer (glTF convention, v down) and packs the charts into the unit square; the result's uv reports charts, seams and stretch. Ids do not change.",
+        fields: &[
+            OBJECT,
+            Field::opt("method", "string", "auto: automatic low-distortion charts that also cut along seams; seams: cut only along seams (plus boundaries; non-disk charts are still cut).")
+                .def("\"auto\"")
+                .enums(&["auto", "seams"]),
+            Field::opt("seams", "int[2][]", "Edges to cut, each as two vertex ids."),
+            Field::opt("keep_seams", "bool", "Also keep the seams already in layer.").def("false"),
+            Field::opt("margin", "number", "Gap between charts and to the border, in UV units.").def("0.005").range(0.0, 0.2),
+            Field::opt("layer", "string", "Corner layer to write (uv0, uv1, ...).").def("\"uv0\""),
+            Field::opt("flatten", "string", "isometric (least stretch) or conformal (least angle distortion).")
+                .def("\"isometric\"")
+                .enums(&["isometric", "conformal"]),
+            Field::opt("rotate", "string", "Chart rotation while packing.")
+                .def("\"arbitrary\"")
+                .enums(&["arbitrary", "ninety", "none"]),
+            Field::opt("max_deviation_deg", "number", "auto: allowed RMS normal deviation from a chart's developable proxy; smaller gives more, flatter charts.").def("12").above_up_to(0.0, 90.0),
+        ],
+        example: r#"{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}"#,
     },
     OpSpec {
         op: "select",
@@ -746,6 +777,7 @@ mod tests {
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
+            "int[2][]" => json!([[0, 1]]),
             "number | number[3]" => json!(2.0),
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),

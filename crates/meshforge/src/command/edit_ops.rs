@@ -42,6 +42,8 @@ pub(crate) struct OpOutcome {
     pub remap: Option<Remap>,
     /// Non-fatal notes passed through to the result.
     pub warnings: Vec<String>,
+    /// `uv_unwrap` statistics.
+    pub uv: Option<super::types::UvInfo>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -143,6 +145,55 @@ pub(crate) fn merge_by_distance(
 pub(crate) fn loop_cut(mesh: &mut Mesh, edge: HalfEdgeId, cuts: u32) -> OpResult {
     crate::ops::loop_cut(mesh, edge.edge(), cuts, 0.5).map_err(|e| failed("loop_cut", e))?;
     Ok(OpOutcome::default())
+}
+
+/// UV-unwrap the whole mesh (options already validated by the caller).
+pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpResult {
+    let had_layer = mesh
+        .attr(crate::attr::AttrDomain::Corner, &opts.layer)
+        .is_some();
+    let kept = if had_layer && opts.keep_existing_seams {
+        crate::uv::seams_from_layer(mesh, &opts.layer).len()
+    } else {
+        0
+    };
+    let r = crate::uv::unwrap(mesh, opts).map_err(|e| failed("uv_unwrap", e))?;
+    let m = crate::uv::measure(mesh, &opts.layer).unwrap_or_default();
+    let mut warnings = r.warnings;
+    if had_layer {
+        warnings.push(if opts.keep_existing_seams {
+            format!(
+                "'{}' already had UVs: kept its {kept} seam edges and replaced the coordinates",
+                opts.layer
+            )
+        } else {
+            format!(
+                "'{}' already had UVs: replaced them (pass keep_seams to keep its seams)",
+                opts.layer
+            )
+        });
+    }
+    if opts.charts == crate::uv::ChartMode::Seams && r.charts == 1 && mesh.num_faces() > 1 {
+        warnings.push(
+            "method seams produced a single chart: the seams do not cut the mesh into pieces; \
+             add seams or use method auto"
+                .into(),
+        );
+    }
+    Ok(OpOutcome {
+        warnings,
+        uv: Some(super::types::UvInfo {
+            layer: opts.layer.clone(),
+            charts: r.charts,
+            seam_edges: r.seam_edges,
+            flipped: m.flipped,
+            pack_efficiency: m.pack_efficiency,
+            l2_stretch: m.l2_stretch,
+            max_stretch: m.max_stretch,
+            angle_distortion_deg: m.angle_distortion_deg,
+        }),
+        ..Default::default()
+    })
 }
 
 /// Replaces `mesh` by `mesh <mode> other` (both closed). Renumbers everything:

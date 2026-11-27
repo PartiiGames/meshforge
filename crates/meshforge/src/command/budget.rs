@@ -321,6 +321,11 @@ impl Session {
             // Checked in dispatch after base64 decoding, before mesh decoding.
             Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
             // These never add faces.
+            Command::UvUnwrap { object, .. } => {
+                // Writes UVs only: the face count does not change.
+                let m = mesh(object)?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
             Command::DeleteObject { .. }
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
