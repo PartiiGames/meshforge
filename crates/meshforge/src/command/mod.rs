@@ -914,6 +914,22 @@ impl Session {
                     })?;
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
+            Command::Boolean { object, with, mode } => {
+                let idx = self.require(&object)?;
+                let widx = self.require(&with)?;
+                let (a, b) = (&self.objects[idx].mesh, &self.objects[widx].mesh);
+                let est = crate::ops::predict_faces(a, b);
+                if est > MAX_FACES {
+                    return Err(CommandError::invalid(
+                        "with",
+                        format!("would create about {est} faces (limit {MAX_FACES}); use lower-resolution operands"),
+                    ));
+                }
+                let other = b.clone();
+                self.run_edit(tx, op, idx, |m| {
+                    edit_ops::boolean(m, &other, mode, MAX_FACES)
+                })
+            }
             Command::DeleteFaces {
                 object,
                 faces,
@@ -1362,7 +1378,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::LoopCut { object, .. }
         | Command::DeleteFaces { object, .. }
         | Command::Transform { object, .. }
-        | Command::Select { object, .. } => Some(object),
+        | Command::Select { object, .. }
+        | Command::Boolean { object, .. } => Some(object),
         Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }

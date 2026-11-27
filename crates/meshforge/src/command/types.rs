@@ -215,6 +215,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         steps: Option<u32>,
     },
+    /// Replaces `object` by `object <mode> with`. Both must be closed; `with`
+    /// is left unchanged.
+    Boolean {
+        /// The object that receives the result.
+        object: String,
+        /// The second operand.
+        with: String,
+        /// `union`, `difference` (object minus with) or `intersection`.
+        mode: BooleanMode,
+    },
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -236,6 +246,7 @@ pub const ALL_OPS: &[&str] = &[
     "export_glb",
     "undo",
     "redo",
+    "boolean",
 ];
 
 impl Command {
@@ -258,6 +269,7 @@ impl Command {
             Command::ExportGlb { .. } => "export_glb",
             Command::Undo { .. } => "undo",
             Command::Redo { .. } => "redo",
+            Command::Boolean { .. } => "boolean",
         }
     }
 }
@@ -1027,3 +1039,15 @@ impl fmt::Display for CommandError {
 }
 
 impl std::error::Error for CommandError {}
+
+/// Which boolean `boolean` computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanMode {
+    /// Everything in either object.
+    Union,
+    /// `object` minus `with`.
+    Difference,
+    /// Everything in both.
+    Intersection,
+}
