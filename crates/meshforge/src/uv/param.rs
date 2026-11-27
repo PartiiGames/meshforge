@@ -95,15 +95,31 @@ fn project_flat(pos: &[V3]) -> Vec<V2> {
         .collect()
 }
 
+/// Triangles that are flipped or nearly collapsed: UV area below
+/// [`COLLAPSE`] times the chart's mean UV/3D area ratio (such slivers can
+/// flip once UVs are rounded to f32, and stretch enormously anyway).
 pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> usize {
+    let area = |t: &[u32; 3]| 0.5 * orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]);
+    let (mut a_uv, mut a_3d) = (0.0, 0.0);
+    for (t, f) in cm.tris.iter().zip(frames) {
+        if let Some(f) = f {
+            a_uv += area(t).abs();
+            a_3d += 0.5 * orient2(f[0], f[1], f[2]);
+        }
+    }
+    let ratio = if a_3d > 0.0 { COLLAPSE * a_uv / a_3d } else { 0.0 };
     cm.tris
         .iter()
         .zip(frames)
-        .filter(|(t, f)| {
-            f.is_some() && !(orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]) > 0.0)
+        .filter(|(t, f)| match f {
+            Some(f) => !(area(t) > ratio * 0.5 * orient2(f[0], f[1], f[2])),
+            None => false,
         })
         .count()
 }
+
+/// See [`count_flips`].
+const COLLAPSE: f64 = 1e-3;
 
 fn solve(a: &SymCsc, rhs: &mut [f64], ncols: usize) -> Result<(), ParamFail> {
     let f = FaerLlt::factor(a).map_err(|_| ParamFail::Solver)?;

@@ -58,6 +58,9 @@ struct Orient {
     top_max: i32,
 }
 
+/// Largest raster side of one chart, in texels.
+const MAX_RASTER: f64 = 4096.0;
+
 pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation) -> PackOutput {
     let nc = charts.len();
     if nc == 0 {
@@ -119,6 +122,37 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
             .map(|s| (s[0] * s[1]).max(1e-12))
             .sum::<f64>()
             .max(1e-12);
+    } else {
+        // Charts without area (degenerate input) keep their shape but are
+        // shrunk to a small fraction of an average chart.
+        let cap = 0.1 * (area_tot / nc as f64).sqrt();
+        for (c, sz) in charts.iter_mut().zip(&mut size) {
+            let deg = c.area3d <= 0.0 || sz[0] * sz[1] <= 0.0 || {
+                let a: f64 = c
+                    .tris
+                    .iter()
+                    .map(|t| {
+                        0.5 * orient2(
+                            c.uv[t[0] as usize],
+                            c.uv[t[1] as usize],
+                            c.uv[t[2] as usize],
+                        )
+                        .abs()
+                    })
+                    .sum();
+                a <= 0.0
+            };
+            let big = sz[0].max(sz[1]);
+            if deg && big > cap {
+                let f = cap / big;
+                for p in &mut c.uv {
+                    p[0] *= f;
+                    p[1] *= f;
+                }
+                sz[0] *= f;
+                sz[1] *= f;
+            }
+        }
     }
     let rots: &[u8] = if rotation == PackRotation::None {
         &[0]
@@ -127,7 +161,12 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
     };
     // Fixed texel density: about `target` texels of chart area in total.
     let target = (1500.0 * nc as f64).clamp(250_000.0, 1_500_000.0);
-    let k = (target / area_tot).sqrt();
+    // Slivers can have a long side but no area: cap the raster size.
+    let max_side = size.iter().map(|s| s[0].max(s[1])).fold(0.0, f64::max);
+    let mut k = (target / area_tot).sqrt();
+    if max_side > 0.0 {
+        k = k.min(MAX_RASTER / max_side);
+    }
     let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = charts.iter().map(|c| raster(c, k)).collect();
     let texels: Vec<f64> = rasters
         .iter()
@@ -140,7 +179,6 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
         })
         .collect();
     let tex_total: f64 = texels.iter().sum();
-    let chart_texels = area_tot * k * k;
 
     let by = |key: &dyn Fn(usize) -> f64| -> Vec<usize> {
         let mut o: Vec<usize> = (0..nc).collect();
@@ -211,7 +249,6 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
         Some((_, l, _)) => l,
         None => try_width(w0, 1.0, oi, sc).0,
     };
-    let _ = chart_texels;
     finish(charts, l, k, reduced)
 }
 
