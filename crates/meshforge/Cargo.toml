@@ -42,6 +42,11 @@ bevel = []
 ## Needs `bevel` (the stack has a bevel modifier; array and solidify share
 ## bevel's mesh assembler).
 modifiers = ["bevel"]
+## Face refinement for hlab-style heads (`face`: mouth detection, local
+## refinement keeping vertex order, morph retargeting, corner metrics) and,
+## with `gltf`, the raw primitive round trip (`io::gltf::read_primitive` /
+## `write_primitive`). Off by default: the shipped wasm builds leave it out.
+face = []
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -93,6 +98,14 @@ required-features = ["command"]
 [[test]]
 name = "decimate_props"
 required-features = ["decimate"]
+
+[[test]]
+name = "face_hlab"
+required-features = ["gltf", "face"]
+
+[[test]]
+name = "face_cc0"
+required-features = ["face"]
 
 [[test]]
 name = "hlab"

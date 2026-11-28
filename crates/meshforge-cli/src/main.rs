@@ -11,6 +11,7 @@ mod apidoc;
 mod b64;
 mod commands;
 mod error;
+mod face;
 mod hints;
 mod inspect;
 mod limits;
@@ -132,6 +133,31 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
+    },
+    /// Open-mouth corner roundness of a head GLB (docs/face-corner-target.md).
+    #[command(after_help = "\
+Examples:
+  meshforge face-corner-metrics hero.glb
+  meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
+
+Poses: jawOpen at 0.5 and 0.8, the --preset expression and smile (from
+/meshes/0/extras/hlab_expressions, when present). Per pose: corner opening angle
+(pinched V small, round U towards 180), RMS deviation from the target quarter
+ellipse, and the corner patch's min angle and flipped triangles. Compare a build
+with its own unrounded build: no flips or min-angle loss, smile corner within 0.2 mm.")]
+    FaceCornerMetrics {
+        /// Head .glb with a jawOpen morph target.
+        file: String,
+        /// Head primitive of mesh 0 (default: the highest 'skin' primitive, else 0).
+        #[arg(long)]
+        prim: Option<usize>,
+        /// Expression preset to measure besides jaw 0.5/0.8 and smile.
+        #[arg(long, default_value = "scream")]
+        preset: String,
+        /// Find the mouth on this full-detail head and carry the corners
+        /// over (decimated tiers keep too little of the lip slit).
+        #[arg(long, value_name = "FULL.glb")]
+        landmarks_from: Option<String>,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
@@ -434,6 +460,9 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
+        Cmd::FaceCornerMetrics { file, prim, preset, landmarks_from } => {
+            face::face_corner_metrics(&file, prim, &preset, landmarks_from.as_deref())
+        }
         Cmd::Validate { file } => inspect::validate(&file),
         Cmd::Weights {
             body,

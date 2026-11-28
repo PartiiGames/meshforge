@@ -1596,6 +1596,290 @@ fn det3(m: &Mat4) -> f32 {
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
+
+// =====================================================================
+// Raw primitives (vertex order kept)
+// =====================================================================
+
+#[cfg(feature = "face")]
+/// One morph target channel of a [`RawPrimitive`]: sparse per-vertex deltas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawTargetChannel {
+    /// Attribute name (`POSITION`, `NORMAL`, `TANGENT`).
+    pub name: String,
+    /// Deltas (vertex indices sorted).
+    pub deltas: crate::face::SparseDeltas,
+}
+
+#[cfg(feature = "face")]
+/// A mesh primitive's vertex data in **file order**: every attribute decoded
+/// to floats (normalized integers scaled), the triangle indices, and the
+/// morph targets as sparse deltas. For edits that must keep vertex ids
+/// (appending vertices, retargeting morphs) and write the file back with
+/// [`write_primitive`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawPrimitive {
+    /// `(name, components, values)` per attribute, in name order.
+    pub attributes: Vec<(String, usize, Vec<f32>)>,
+    /// Triangle indices.
+    pub indices: Vec<u32>,
+    /// Morph targets in file order, each a list of channels.
+    pub targets: Vec<Vec<RawTargetChannel>>,
+}
+
+#[cfg(feature = "face")]
+impl RawPrimitive {
+    /// Number of vertices.
+    pub fn vertex_count(&self) -> usize {
+        self.attribute("POSITION").map_or(0, |a| a.len() / 3)
+    }
+    /// Values of an attribute.
+    pub fn attribute(&self, name: &str) -> Option<&[f32]> {
+        self.attributes
+            .iter()
+            .find(|a| a.0 == name)
+            .map(|a| a.2.as_slice())
+    }
+}
+
+#[cfg(feature = "face")]
+/// Reads mesh `mesh`, primitive `prim` of a `.glb`/`.gltf` (embedded
+/// buffers), keeping vertex order. Triangles only.
+pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimitive, GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let ctx = Ctx::new(&doc, glb_bin, None)?;
+    let p = arr(&doc, "meshes")
+        .get(mesh)
+        .and_then(|m| m.get("primitives"))
+        .and_then(|ps| ps.get(prim))
+        .ok_or_else(|| GltfError::Invalid(format!("mesh {mesh} primitive {prim}")))?;
+    if p.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
+        return Err(GltfError::Unsupported("non-triangle primitive".into()));
+    }
+    let attrs = p
+        .get("attributes")
+        .and_then(Value::as_object)
+        .ok_or_else(|| GltfError::Invalid("primitive.attributes".into()))?;
+    let mut attributes = Vec::new();
+    for (name, ai) in attrs {
+        let ai = ai
+            .as_u64()
+            .ok_or_else(|| GltfError::Invalid("attribute accessor".into()))?;
+        let (v, nc) = ctx.read_f32(ai as usize)?;
+        attributes.push((name.clone(), nc, v));
+    }
+    attributes.sort_by(|a, b| a.0.cmp(&b.0));
+    let nv = attributes
+        .iter()
+        .find(|a| a.0 == "POSITION")
+        .map_or(0, |a| a.2.len() / 3);
+    let indices = match get_usize(p, "indices") {
+        Some(ai) => ctx.read_u32(ai)?,
+        None => (0..nv as u32).collect(),
+    };
+    let mut targets = Vec::new();
+    for t in p.get("targets").and_then(Value::as_array).into_iter().flatten() {
+        let mut chans = Vec::new();
+        for (name, ai) in t.as_object().into_iter().flatten() {
+            let (v, nc) = ctx.read_f32(ai.as_u64().unwrap_or(u64::MAX) as usize)?;
+            if nc != 3 {
+                return Err(GltfError::Unsupported(format!("morph channel {name} with {nc} components")));
+            }
+            let dense: Vec<[f32; 3]> = v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            chans.push(RawTargetChannel {
+                name: name.clone(),
+                deltas: crate::face::SparseDeltas::from_dense(&dense),
+            });
+        }
+        chans.sort_by(|a, b| a.name.cmp(&b.name));
+        targets.push(chans);
+    }
+    Ok(RawPrimitive {
+        attributes,
+        indices,
+        targets,
+    })
+}
+
+#[cfg(feature = "face")]
+/// Writes `new` in place of mesh `mesh`, primitive `prim` of a `.glb` and
+/// returns the new file. Everything else (nodes, skins, materials, images,
+/// animations, extras, other primitives) is kept byte for byte in the BIN
+/// chunk; the new data is appended to it as plain (uncompressed) float
+/// accessors, `JOINTS_*` keep their integer type, morph targets are written
+/// as sparse accessors. The old accessors stay in the file, unused.
+pub fn write_primitive(
+    bytes: &[u8],
+    mesh: usize,
+    prim: usize,
+    new: &RawPrimitive,
+) -> Result<Vec<u8>, GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let glb_bin = glb_bin.ok_or(GltfError::Glb("not a .glb with a BIN chunk"))?;
+    let mut doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    if arr(&doc, "buffers").first().and_then(|b| b.get("uri")).is_some() {
+        return Err(GltfError::Unsupported("buffer 0 is not the GLB BIN chunk".into()));
+    }
+    let old_prim = doc
+        .pointer(&format!("/meshes/{mesh}/primitives/{prim}"))
+        .cloned()
+        .ok_or_else(|| GltfError::Invalid(format!("mesh {mesh} primitive {prim}")))?;
+    let nv = new.vertex_count();
+    let mut bin = glb_bin.to_vec();
+    let mut views: Vec<Value> = Vec::new();
+    let mut accs: Vec<Value> = Vec::new();
+    let nviews0 = arr(&doc, "bufferViews").len();
+    let naccs0 = arr(&doc, "accessors").len();
+    let push_view = |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, views: &mut Vec<Value>| -> usize {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
+        if let Some(t) = target {
+            v["target"] = json!(t);
+        }
+        bin.extend_from_slice(data);
+        views.push(v);
+        nviews0 + views.len() - 1
+    };
+    let ty = |nc: usize| match nc {
+        1 => "SCALAR",
+        2 => "VEC2",
+        3 => "VEC3",
+        _ => "VEC4",
+    };
+    let mut attr_map = Map::new();
+    for (name, nc, vals) in &new.attributes {
+        if vals.len() != nv * nc {
+            return Err(GltfError::Invalid(format!("attribute {name}: {} values for {nv} vertices", vals.len())));
+        }
+        let old_ct = old_prim
+            .pointer(&format!("/attributes/{name}"))
+            .and_then(Value::as_u64)
+            .and_then(|ai| doc.pointer(&format!("/accessors/{ai}/componentType")))
+            .and_then(Value::as_u64)
+            .unwrap_or(5126);
+        let mut acc = json!({"count": nv, "type": ty(*nc)});
+        let data: Vec<u8> = if name.starts_with("JOINTS_") {
+            let ct = if old_ct == 5121 && vals.iter().all(|&x| x <= 255.0) { 5121 } else { 5123 };
+            acc["componentType"] = json!(ct);
+            if ct == 5121 {
+                vals.iter().map(|&x| x as u8).collect()
+            } else {
+                vals.iter().flat_map(|&x| (x as u16).to_le_bytes()).collect()
+            }
+        } else {
+            acc["componentType"] = json!(5126);
+            vals.iter().flat_map(|x| x.to_le_bytes()).collect()
+        };
+        if name == "POSITION" {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for c in vals.chunks_exact(3) {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(c[d]);
+                    hi[d] = hi[d].max(c[d]);
+                }
+            }
+            acc["min"] = json!(lo);
+            acc["max"] = json!(hi);
+        }
+        acc["bufferView"] = json!(push_view(&mut bin, &data, Some(34962), &mut views));
+        accs.push(acc);
+        attr_map.insert(name.clone(), json!(naccs0 + accs.len() - 1));
+    }
+    let idx_data: Vec<u8> = new.indices.iter().flat_map(|x| x.to_le_bytes()).collect();
+    if new.indices.iter().any(|&i| i as usize >= nv) {
+        return Err(GltfError::Invalid("index out of range".into()));
+    }
+    let bv = push_view(&mut bin, &idx_data, Some(34963), &mut views);
+    accs.push(json!({"bufferView": bv, "componentType": 5125, "count": new.indices.len(), "type": "SCALAR"}));
+    let idx_acc = naccs0 + accs.len() - 1;
+    let mut targets = Vec::new();
+    for t in &new.targets {
+        let mut tm = Map::new();
+        for ch in t {
+            let d = &ch.deltas;
+            let mut acc = json!({"componentType": 5126, "count": nv, "type": "VEC3"});
+            let mut lo = [0f32; 3];
+            let mut hi = [0f32; 3];
+            for v in &d.values {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v[k]);
+                    hi[k] = hi[k].max(v[k]);
+                }
+            }
+            if ch.name == "POSITION" {
+                acc["min"] = json!(lo);
+                acc["max"] = json!(hi);
+            }
+            if !d.indices.is_empty() {
+                if d.indices.iter().any(|&i| i as usize >= nv) {
+                    return Err(GltfError::Invalid("morph index out of range".into()));
+                }
+                let iv: Vec<u8> = d.indices.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let vv: Vec<u8> = d.values.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+                let ib = push_view(&mut bin, &iv, None, &mut views);
+                let vb = push_view(&mut bin, &vv, None, &mut views);
+                acc["sparse"] = json!({
+                    "count": d.indices.len(),
+                    "indices": {"bufferView": ib, "componentType": 5125},
+                    "values": {"bufferView": vb},
+                });
+            }
+            accs.push(acc);
+            tm.insert(ch.name.clone(), json!(naccs0 + accs.len() - 1));
+        }
+        targets.push(Value::Object(tm));
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    {
+        let root = doc.as_object_mut().ok_or_else(|| GltfError::Invalid("root".into()))?;
+        root.entry("bufferViews").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(views);
+        root.entry("accessors").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(accs);
+    }
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    let p = doc
+        .pointer_mut(&format!("/meshes/{mesh}/primitives/{prim}"))
+        .expect("checked above");
+    p["attributes"] = Value::Object(attr_map);
+    p["indices"] = json!(idx_acc);
+    if new.targets.is_empty() {
+        if let Some(o) = p.as_object_mut() {
+            o.remove("targets");
+        }
+    } else {
+        p["targets"] = Value::Array(targets);
+    }
+    if let Some(o) = p.as_object_mut() {
+        // The primitive is no longer Draco/meshopt-compressed data.
+        if let Some(e) = o.get_mut("extensions").and_then(Value::as_object_mut) {
+            e.remove("KHR_draco_mesh_compression");
+        }
+    }
+    let mut js = serde_json::to_vec(&doc).map_err(|e| GltfError::Json(e.to_string()))?;
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    let total = 12 + 8 + js.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&js);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    out.extend_from_slice(&bin);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

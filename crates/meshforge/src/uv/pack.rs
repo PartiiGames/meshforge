@@ -852,7 +852,7 @@ mod tests {
             .collect();
         let got = min_area_rect_angle(&r);
         let diff = ((got - a) / std::f64::consts::FRAC_PI_2).rem_euclid(1.0);
-        assert!(diff < 1e-9 || diff > 1.0 - 1e-9, "{got}");
+        assert!(!(1e-9..=1.0 - 1e-9).contains(&diff), "{got}");
     }
 
     fn square(at: V2, s: f64) -> PackChart<'static> {
