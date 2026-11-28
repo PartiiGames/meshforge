@@ -140,12 +140,17 @@ the next save retries. Unknown keys are errors, never silently ignored.
   `allow_flipped_normals`, `exact_distance` (null = auto),
   `energy` (`biharmonic`/`laplacian`), `boundary_smoothing_iters`,
   `max_influences`, `min_weight`, `weld_epsilon_rel`,
-  `fallback_smoothing_iters`. A field added by a weights change (W7's
-  `shoulder_style`, `shoulder_smoothing`, `transfer.loose_blend`) needs one
-  line in the table in `crates/meshforge-lab/src/params.rs` once it is on
-  main; until then the lab says it is not in this build.
+  `fallback_smoothing_iters`, `loose_blend`. W7 options: `shoulder_style`
+  (`heat`/`hlab`), `shoulder_smoothing`, `sleeve_hand_cap`. A field added
+  by a weights change needs one line in the table in
+  `crates/meshforge-lab/src/params.rs`.
 - `correctives`: `none` (plain LBS), `shipped` (hlab's shipped corrective
-  shapes on, for A and B: the council-4 condition), `both`, or a list.
+  shapes on, for A and B: the council-4 condition), `rebuilt` (A with hlab's
+  shipped correctives as `A+c`, B with hlab's shoulder and elbow correctives
+  rebuilt from B's weights by hlab's rule as `B+cR`: the council-5/6
+  condition, `tests/support/rebuild.rs`), `both` (none + shipped), `all`
+  (none + shipped + rebuilt), or a list. Renders take `none`, `shipped` or
+  `rebuilt`.
   Bodies without correctives (CC0) only get `none`.
 - `bodies`: `<hero>/<tier>` with tier `game`, `phone` or `full`
   (`body_full.glb`), and `cc0/<game|phone|full>`.

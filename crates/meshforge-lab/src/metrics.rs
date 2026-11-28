@@ -916,11 +916,20 @@ pub fn eval(
     poses: &[String],
     sel: &[String],
     garment_w: Option<&[Influences4]>,
+    over: Option<&HashMap<String, Vec<Vec<Point3>>>>,
 ) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     let ww: Vec<Influences4> = b.rep.iter().map(|&i| w[i]).collect();
     let segs = segments(&b.skel);
     let shipped = shipped && b.has_correctives();
+    // `over`: a skinning source per pose and frame replacing the body's
+    // (the `rebuilt` correctives mode).
+    let bsrc = |pose: &str, k: usize| -> &[Point3] {
+        match over {
+            Some(m) => &m[pose][k],
+            None => b.src(pose, k, shipped),
+        }
+    };
     let welded = |src: &[Point3]| -> Vec<Point3> { b.rep.iter().map(|&i| src[i]).collect() };
     for (group, pose) in GROUPS {
         if !poses.iter().any(|p| p == pose) {
@@ -951,7 +960,7 @@ pub fn eval(
                     (0usize, 0f32),
                 );
                 for (k, p) in frames.iter().enumerate() {
-                    let src = b.src(pose, k, shipped);
+                    let src = bsrc(pose, k);
                     let q = skin_lbs(&welded(src), &ww, &b.skel, p);
                     hw = hw.worst(hand_metrics(b, &b.hand, &ww, p, &q, &want_g));
                     if want_g("fist_min") {
@@ -1006,7 +1015,7 @@ pub fn eval(
                     (0usize, 0f32, 0f32, 0usize, 0f32);
                 let (mut thn, mut tha, mut dv) = (0usize, 0f32, f64::NAN);
                 for (k, p) in frames.iter().enumerate() {
-                    let sp = b.src(pose, k, shipped);
+                    let sp = bsrc(pose, k);
                     let ws = skin_lbs(&welded(sp), &ww, &b.skel, p);
                     if want_g("ridge") || want_g("ridge_max") {
                         let (m, n) =
@@ -1063,7 +1072,7 @@ pub fn eval(
                 let (mut thru, mut athru, mut cuff, mut sec) =
                     (0usize, 0usize, Cuff::default(), f32::INFINITY);
                 for (k, p) in frames.iter().enumerate() {
-                    let sp = b.src(pose, k, shipped);
+                    let sp = bsrc(pose, k);
                     let ws = skin_lbs(&welded(sp), &ww, &b.skel, p);
                     let q = skin_lbs(sp, w, &b.skel, p);
                     if want_g("kink") || want_g("kink_max") {
@@ -1126,7 +1135,7 @@ pub fn eval(
                 let gowner = nearest_owner(&g.pos, &segs);
                 let mut c = Cuff::default();
                 for (k, p) in frames.iter().enumerate() {
-                    let sp = b.src(pose, k, shipped);
+                    let sp = bsrc(pose, k);
                     let ws = skin_lbs(&welded(sp), &ww, &b.skel, p);
                     let sb = Bvh::from_indices(&ws, &b.sidx);
                     let gq = skin_lbs(&g.pos, gw, &b.skel, p);

@@ -8,7 +8,9 @@
 //! (W7: `shoulder_style`, `shoulder_smoothing`, `transfer.loose_blend`), add
 //! one line to the table.
 
-use meshforge::weights::{AutoWeightsOptions, InpaintEnergy, Method, TransferOptions};
+use meshforge::weights::{
+    AutoWeightsOptions, InpaintEnergy, Method, ShoulderStyle, TransferOptions,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -42,7 +44,8 @@ pub struct Render {
     /// Clip frame 0..=8 (9 evenly spaced samples); default the last.
     #[serde(default = "last_frame")]
     pub frame: usize,
-    /// `none` or `shipped`. Default `none`.
+    /// `none`, `shipped`, or `rebuilt` (A with hlab's shipped correctives,
+    /// B with them rebuilt from B's weights). Default `none`.
     #[serde(default = "none_mode")]
     pub correctives: String,
     /// Columns side by side: `A` (hlab's weights) and/or `B` (ours).
@@ -116,15 +119,18 @@ pub fn parse(v: &Value) -> Result<Params, String> {
     let correctives = match raw.correctives {
         None | Some(Value::Null) => vec!["none".to_string()],
         Some(Value::String(s)) if s == "both" => vec!["none".into(), "shipped".into()],
+        Some(Value::String(s)) if s == "all" => {
+            vec!["none".into(), "shipped".into(), "rebuilt".into()]
+        }
         Some(Value::String(s)) => vec![s],
         Some(x) => serde_json::from_value::<Vec<String>>(x).map_err(|e| {
-            format!("correctives: {e} (want \"none\", \"shipped\", \"both\" or a list)")
+            format!("correctives: {e} (want \"none\", \"shipped\", \"rebuilt\", \"both\", \"all\" or a list)")
         })?,
     };
     for c in &correctives {
-        if c != "none" && c != "shipped" {
+        if c != "none" && c != "shipped" && c != "rebuilt" {
             return Err(format!(
-                "correctives: unknown mode {c:?} (none | shipped | both)"
+                "correctives: unknown mode {c:?} (none | shipped | rebuilt | both | all)"
             ));
         }
     }
@@ -143,8 +149,8 @@ pub fn parse(v: &Value) -> Result<Params, String> {
         if r.frame > 8 {
             return Err(format!("render {}: frame {} > 8", r.body, r.frame));
         }
-        if r.correctives != "none" && r.correctives != "shipped" {
-            return Err(format!("render {}: correctives none | shipped", r.body));
+        if !["none", "shipped", "rebuilt"].contains(&r.correctives.as_str()) {
+            return Err(format!("render {}: correctives none | shipped | rebuilt", r.body));
         }
         if r.columns.is_empty() || r.columns.iter().any(|c| c != "A" && c != "B") {
             return Err(format!("render {}: columns are \"A\" and/or \"B\"", r.body));
@@ -214,6 +220,7 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
             finger_smoothing: u32,
             finger_tip_lag: f32,
             sleeve_hand_cap: f32,
+            shoulder_smoothing: u32,
             twist_ramp: (f32, f32),
             hair_blend: f32,
             max_factor_bytes: usize,
@@ -245,6 +252,13 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
                     o.smoothing.lambda = x;
                 }
             }
+            "shoulder_style" => {
+                o.shoulder_style = match v.as_str() {
+                    Some("heat") => ShoulderStyle::Heat,
+                    Some("hlab") => ShoulderStyle::Hlab,
+                    _ => return Err("options.shoulder_style: \"heat\" | \"hlab\"".into()),
+                }
+            }
             "transfer" => apply_transfer(&mut o.transfer, v)?,
             _ => {
                 return Err(format!(
@@ -274,6 +288,7 @@ pub fn apply_transfer(t: &mut TransferOptions, v: &Value) -> Result<(), String> 
             min_weight: f32,
             weld_epsilon_rel: f32,
             fallback_smoothing_iters: u32,
+            loose_blend: f32,
         );
         if known {
             continue;
@@ -373,6 +388,17 @@ mod tests {
             "correctives": "both"
         }))
         .unwrap();
+        let q = parse(&json!({
+            "options": {"shoulder_style": "hlab", "shoulder_smoothing": 4,
+                        "sleeve_hand_cap": 0.5, "transfer": {"loose_blend": 1.5}},
+            "correctives": "all"
+        }))
+        .unwrap();
+        assert_eq!(q.options.shoulder_style, ShoulderStyle::Hlab);
+        assert_eq!(q.options.shoulder_smoothing, 4);
+        assert_eq!(q.options.sleeve_hand_cap, 0.5);
+        assert_eq!(q.options.transfer.loose_blend, 1.5);
+        assert_eq!(q.correctives, vec!["none", "shipped", "rebuilt"]);
         assert_eq!(p.options.finger_smoothing, 7);
         assert_eq!(p.options.finger_tip_lag, 0.2);
         assert_eq!(p.options.twist_ramp, (0.1, 0.9));
@@ -391,7 +417,8 @@ mod tests {
         assert!(parse(&json!({"optoins": {}})).is_err());
         assert!(parse(&json!({"poses": ["t_pose"]})).is_err());
         assert!(parse(&json!({"metrics": ["nope"]})).is_err());
-        assert!(parse(&json!({"correctives": "rebuilt"})).is_err());
+        assert!(parse(&json!({"correctives": "rebuilt_x"})).is_err());
+        assert!(parse(&json!({"options": {"shoulder_style": "x"}})).is_err());
     }
 
     #[test]

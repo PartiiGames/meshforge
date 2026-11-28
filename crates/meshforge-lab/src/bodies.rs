@@ -53,6 +53,10 @@ pub struct Body {
     pub synthetic: bool,
     /// hlab's shipped correctives: the skinning source per pose and frame.
     pub corr_src: Option<HashMap<String, Vec<Vec<Point3>>>>,
+    /// hlab's shipped corrective rules and the clips they read (for the
+    /// `rebuilt` mode, which rebuilds them from other weights).
+    pub corr: Option<Correctives>,
+    pub clips: Option<Glb>,
     pub hand: HandCtx,
     pub owner: Vec<usize>,
     pub reg: Regions,
@@ -224,6 +228,32 @@ fn clips_for(bytes: &[u8], file: &Path) -> Option<Glb> {
     None
 }
 
+/// The skinning source per pose and frame with correctives `c` on.
+fn corr_frames(
+    c: &Correctives,
+    g: &Glb,
+    frames: &HashMap<String, Vec<Vec<Mat4>>>,
+    skel: &Skeleton,
+    pos: &[Point3],
+) -> HashMap<String, Vec<Vec<Point3>>> {
+    let mut m = HashMap::new();
+    for (p, fr) in frames {
+        let v: Vec<Vec<Point3>> = fr
+            .iter()
+            .enumerate()
+            .map(|(k, pose)| {
+                if p == "sfist" {
+                    c.rules_only(skel, pose, pos)
+                } else {
+                    c.morphed_at(g, p, k, skel, pose, pos)
+                }
+            })
+            .collect();
+        m.insert(p.clone(), v);
+    }
+    m
+}
+
 pub struct Roots {
     pub baseline: PathBuf,
     pub cc0: PathBuf,
@@ -327,24 +357,7 @@ pub fn load(key: &str, roots: &Roots) -> Result<Body, String> {
         frames.insert(p.to_string(), f);
     }
     let corr_src = match (&corr, &clips) {
-        (Some(c), Some(g)) => {
-            let mut m = HashMap::new();
-            for (p, fr) in &frames {
-                let v: Vec<Vec<Point3>> = fr
-                    .iter()
-                    .enumerate()
-                    .map(|(k, pose)| {
-                        if p == "sfist" {
-                            c.rules_only(&skel, pose, &pos)
-                        } else {
-                            c.morphed_at(g, p, k, &skel, pose, &pos)
-                        }
-                    })
-                    .collect();
-                m.insert(p.clone(), v);
-            }
-            Some(m)
-        }
+        (Some(c), Some(g)) => Some(corr_frames(c, g, &frames, &skel, &pos)),
         _ => None,
     };
     let owner = metrics::nearest_owner(&wpos, &metrics::segments(&skel));
@@ -375,6 +388,8 @@ pub fn load(key: &str, roots: &Roots) -> Result<Body, String> {
         frames,
         synthetic: synthetic_frames,
         corr_src,
+        corr,
+        clips,
         owner,
         garment,
     };
@@ -404,6 +419,16 @@ impl Body {
             (Some(m), true) => &m[pose][k],
             _ => &self.pos,
         }
+    }
+
+    /// The skinning source per pose and frame with hlab's shoulder and
+    /// elbow correctives rebuilt from weights `w` by hlab's rule (DQS − LBS,
+    /// `tests/support/rebuild.rs`); other targets keep hlab's deltas.
+    pub fn rebuilt_src(&self, w: &[Influences4]) -> Option<HashMap<String, Vec<Vec<Point3>>>> {
+        let (c, g) = (self.corr.as_ref()?, self.clips.as_ref()?);
+        let all: Vec<usize> = (0..self.pos.len()).collect();
+        let r = crate::rebuild::rebuild(c, &self.skel, &self.pos, w, &all).corr;
+        Some(corr_frames(&r, g, &self.frames, &self.skel, &self.pos))
     }
 
     pub fn has_correctives(&self) -> bool {
