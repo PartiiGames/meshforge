@@ -77,11 +77,26 @@ impl<'a> Ctx<'a> {
 
     /// Builds the local mesh of the chart made of `faces` (all one label).
     pub fn build(&mut self, faces: Vec<FaceId>) -> ChartMesh {
+        let mut scratch = std::mem::take(&mut self.corner_idx);
+        let cm = self.build_with(&mut scratch, faces);
+        self.corner_idx = scratch;
+        cm
+    }
+
+    /// A scratch buffer for [`Ctx::build_with`].
+    pub fn scratch(&self) -> Vec<u32> {
+        vec![u32::MAX; self.mesh.halfedge_slots()]
+    }
+
+    /// [`Ctx::build`] with caller-owned scratch (one per thread; every
+    /// entry `u32::MAX` on entry and on return), so charts can be built in
+    /// parallel.
+    pub fn build_with(&self, corner_idx: &mut [u32], faces: Vec<FaceId>) -> ChartMesh {
         let m = self.mesh;
         let mut corners: Vec<(u32, u32)> = Vec::new();
         for &f in &faces {
             for h in m.face_halfedges(f) {
-                self.corner_idx[h.index()] = corners.len() as u32;
+                corner_idx[h.index()] = corners.len() as u32;
                 corners.push((h.raw(), 0));
             }
         }
@@ -92,7 +107,7 @@ impl<'a> Ctx<'a> {
                 if t.raw() < h.raw() || !self.joined(h) {
                     continue;
                 }
-                let ci = |x: HalfEdgeId| self.corner_idx[x.index()];
+                let ci = |x: HalfEdgeId| corner_idx[x.index()];
                 uf_union(&mut parent, ci(h), ci(m.next(t)));
                 uf_union(&mut parent, ci(m.next(h)), ci(t));
             }
@@ -108,12 +123,12 @@ impl<'a> Ctx<'a> {
             }
             corners[i].1 = wedge_of_root[r];
         }
-        let wedge = |ctx: &Ctx, h: HalfEdgeId| corners[ctx.corner_idx[h.index()] as usize].1;
+        let wedge = |ci: &[u32], h: HalfEdgeId| corners[ci[h.index()] as usize].1;
         let mut tris = Vec::new();
         let mut tri_edges = Vec::new();
         for &f in &faces {
             for t in self.face_tris(f) {
-                tris.push(t.map(|h| wedge(self, h)));
+                tris.push(t.map(|h| wedge(corner_idx, h)));
                 // A triangle side is a mesh edge iff its corners are consecutive in the face.
                 tri_edges.push(std::array::from_fn(|k| {
                     let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -135,7 +150,7 @@ impl<'a> Ctx<'a> {
                 if self.joined(h) {
                     continue;
                 }
-                let (a, b) = (wedge(self, h), wedge(self, m.next(h)));
+                let (a, b) = (wedge(corner_idx, h), wedge(corner_idx, m.next(h)));
                 if out_b[a as usize] != u32::MAX {
                     nonmanifold = true;
                 }
@@ -169,7 +184,7 @@ impl<'a> Ctx<'a> {
             }
         }
         for &(h, _) in &corners {
-            self.corner_idx[h as usize] = u32::MAX;
+            corner_idx[h as usize] = u32::MAX;
         }
         ChartMesh {
             faces,

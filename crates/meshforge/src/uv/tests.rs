@@ -307,3 +307,126 @@ fn deterministic() {
         b.attr(AttrDomain::Corner, "uv0")
     );
 }
+
+fn project_opts() -> UnwrapOptions {
+    UnwrapOptions {
+        charts: ChartMode::Project,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn project_sphere_bounded_stretch() {
+    let mut m = Mesh::uv_sphere(1.0, 64, 32);
+    m.remove_attr(AttrDomain::Corner, "uv0");
+    let r = unwrap(&mut m, &project_opts()).unwrap();
+    let met = check(&m, "uv0");
+    assert_eq!(r.charts, met.charts);
+    // Every face within about 33 degrees (+ peel cap) of its direction.
+    assert!(met.max_stretch < 1.3, "{met:?}");
+    assert!(met.l2_stretch < 1.01, "{met:?}");
+    assert!(met.overlap < 1e-3, "{met:?}");
+    assert!(met.pack_efficiency > 0.45, "{met:?}");
+    assert!((8..64).contains(&r.charts), "{r:?}");
+    // A smaller angle limit gives more charts and less stretch.
+    let mut m2 = Mesh::uv_sphere(1.0, 64, 32);
+    let r2 = unwrap(
+        &mut m2,
+        &UnwrapOptions {
+            angle_limit_deg: 30.0,
+            ..project_opts()
+        },
+    )
+    .unwrap();
+    let met2 = check(&m2, "uv0");
+    assert!(r2.charts > r.charts, "{r2:?} {r:?}");
+    assert!(met2.max_stretch < met.max_stretch, "{met2:?}");
+}
+
+#[test]
+fn project_mechanical_part_is_isometric() {
+    let mut m = mechanical();
+    let r = unwrap(&mut m, &project_opts()).unwrap();
+    let met = check(&m, "uv0");
+    assert!(met.max_stretch < 1.0001, "{met:?} {r:?}");
+    assert!(met.overlap < 1e-3);
+    assert_eq!(r.splits, 0);
+}
+
+#[test]
+fn project_respects_seams_and_is_deterministic() {
+    let mut a = Mesh::grid(8, 8, 1.0, 1.0);
+    let e: Vec<EdgeId> = a
+        .edges()
+        .filter(|&e| {
+            let (p, q) = a.edge_vertices(e);
+            let (p, q) = (a.position(p), a.position(q));
+            (p[0] - 0.0).abs() < 1e-6 && (q[0] - 0.0).abs() < 1e-6 && !a.is_boundary_edge(e)
+        })
+        .collect();
+    assert!(!e.is_empty());
+    let o = UnwrapOptions {
+        seams: e,
+        ..project_opts()
+    };
+    let mut b = a.clone();
+    let r = unwrap(&mut a, &o).unwrap();
+    unwrap(&mut b, &o).unwrap();
+    assert_eq!(r.charts, 2, "{r:?}");
+    let met = check(&a, "uv0");
+    assert!(met.max_stretch < 1.0001);
+    assert_eq!(
+        a.attr(AttrDomain::Corner, "uv0"),
+        b.attr(AttrDomain::Corner, "uv0")
+    );
+}
+
+#[test]
+fn project_folding_chart_is_split() {
+    // A ramp that winds round twice: every face faces up (one direction),
+    // but the projection overlaps itself, so the chart must be split.
+    let (n, turns) = (96u32, 2.0f32);
+    let mut pos = Vec::new();
+    for i in 0..=n {
+        let a = turns * std::f32::consts::TAU * i as f32 / n as f32;
+        let z = 0.02 * i as f32;
+        for r in [0.5f32, 1.0] {
+            pos.push([r * a.cos(), r * a.sin(), z]);
+        }
+    }
+    let mut tri = Vec::new();
+    for i in 0..n {
+        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+        tri.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    let mut m = Mesh::from_triangles(&pos, &tri).unwrap();
+    let r = unwrap(&mut m, &project_opts()).unwrap();
+    let met = check(&m, "uv0");
+    assert!(r.splits > 0, "{r:?}");
+    assert!(met.overlap < 1e-3, "{met:?}");
+}
+
+#[test]
+fn project_rejects_bad_options() {
+    let mut m = Mesh::cube(1.0);
+    for o in [
+        UnwrapOptions {
+            angle_limit_deg: 0.0,
+            ..project_opts()
+        },
+        UnwrapOptions {
+            angle_limit_deg: 200.0,
+            ..project_opts()
+        },
+        UnwrapOptions {
+            area_weight: 1.5,
+            ..project_opts()
+        },
+        UnwrapOptions {
+            area_weight: f32::NAN,
+            ..project_opts()
+        },
+    ] {
+        assert!(matches!(unwrap(&mut m, &o), Err(UvError::InvalidOption(_))));
+    }
+}

@@ -465,17 +465,31 @@ not change.
 
 * `method`: `auto` (default) cuts the mesh into low-distortion charts
   automatically and also cuts the given `seams`; `seams` cuts only along
-  `seams` (plus mesh boundaries; charts that are not disks are still cut).
+  `seams` (plus mesh boundaries; charts that are not disks are still cut);
+  `project` groups faces by normal direction and projects each group flat
+  (no solve: several times faster than `auto`, with a little more stretch
+  and more charts; like Blender's Smart UV Project, but with less stretch).
 * `seams`: edges to cut, each as two vertex ids (`[[0,2],[2,3]]`).
 * `keep_seams`: also keep the seams already in `layer` (default false).
 * `margin`: gap between charts and to the border, UV units (default 0.005, max 0.2).
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
+* `angle_limit_deg`: project charts: the largest angle between the normals
+  of faces in one chart (default 66, range (0, 180]). Each face is within
+  about half of it of its chart's projection direction, so the worst stretch
+  is about `1 / cos(angle_limit_deg / 2)`; smaller gives more charts and
+  less stretch.
+* `area_weight`: project charts: 0 (default) lets every face count the same
+  when choosing projection directions, 1 weights them by area.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
 
 ```json
 {"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
+```
+
+```json
+{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"margin":0.005}
 ```
 
 Result: `uv` = `{layer, charts, seam_edges, flipped, pack_efficiency,

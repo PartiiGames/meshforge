@@ -14,7 +14,7 @@
 //! out). Results are numbers only; no image of the body is produced.
 
 use meshforge::attr::{AttrDomain, AttrKind};
-use meshforge::uv::{measure, unwrap, UnwrapOptions, UvMetrics};
+use meshforge::uv::{measure, unwrap, ChartMode, UnwrapOptions, UvMetrics};
 use meshforge::{FaceId, Mesh, Point3};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -277,6 +277,15 @@ fn main() {
         .and_then(|t| t.parse().ok())
         .unwrap_or(0.005);
     let dev: Option<f32> = get("--deviation").and_then(|t| t.parse().ok());
+    // `--method auto|project|both` (default both: every input runs each).
+    let method = get("--method").unwrap_or_else(|| "both".into());
+    let methods: Vec<&str> = match method.as_str() {
+        "auto" => vec!["auto"],
+        "project" => vec!["project"],
+        "both" => vec!["auto", "project"],
+        m => panic!("--method {m}: expected auto, project or both"),
+    };
+    let angle: Option<f32> = get("--angle").and_then(|t| t.parse().ok());
     std::fs::create_dir_all(&dir).unwrap();
     let body_path = get("--body").unwrap_or_else(|| BODY.into());
     let inputs: Vec<(&str, Poly)> = vec![
@@ -323,37 +332,50 @@ fn main() {
             continue;
         }
         let (base, he_of_corner) = build(p);
-        let mut opts = UnwrapOptions {
-            margin,
-            ..Default::default()
-        };
-        if let Some(d) = dev {
-            opts.max_deviation_deg = d;
+        for &meth in &methods {
+            let mut opts = UnwrapOptions {
+                margin,
+                ..Default::default()
+            };
+            if meth == "project" {
+                opts.charts = ChartMode::Project;
+            }
+            if let Some(d) = dev {
+                opts.max_deviation_deg = d;
+            }
+            if let Some(a) = angle {
+                opts.angle_limit_deg = a;
+            }
+            let mut times = Vec::new();
+            let mut last = None;
+            for _ in 0..repeat.max(1) {
+                let mut m = base.clone();
+                let t = Instant::now();
+                let rep = pool.install(|| unwrap(&mut m, &opts)).expect("unwrap");
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+                last = Some((m, rep));
+            }
+            times.sort_by(f64::total_cmp);
+            let (m, rep) = last.unwrap();
+            m.validate().expect("valid");
+            if args.iter().any(|a| a == "--svg") && *name != "body_game" {
+                std::fs::write(format!("{dir}/{name}-{meth}.svg"), svg(&m)).unwrap();
+            }
+            let met = measure(&m, "uv0").unwrap();
+            let label = if meth == "auto" {
+                "meshforge".to_string()
+            } else {
+                format!("meshforge {meth}")
+            };
+            let mut r = row(name, &label, &met, times[times.len() / 2]);
+            r["splits"] = json!(rep.splits);
+            r["topology_cuts"] = json!(rep.topology_cuts);
+            eprintln!(
+                "  {name} {meth}: splits {} topology cuts {} warnings {:?}",
+                rep.splits, rep.topology_cuts, rep.warnings
+            );
+            out.push(r);
         }
-        let mut times = Vec::new();
-        let mut last = None;
-        for _ in 0..repeat.max(1) {
-            let mut m = base.clone();
-            let t = Instant::now();
-            let rep = pool.install(|| unwrap(&mut m, &opts)).expect("unwrap");
-            times.push(t.elapsed().as_secs_f64() * 1000.0);
-            last = Some((m, rep));
-        }
-        times.sort_by(f64::total_cmp);
-        let (m, rep) = last.unwrap();
-        m.validate().expect("valid");
-        if args.iter().any(|a| a == "--svg") && *name != "body_game" {
-            std::fs::write(format!("{dir}/{name}.svg"), svg(&m)).unwrap();
-        }
-        let met = measure(&m, "uv0").unwrap();
-        let mut r = row(name, "meshforge", &met, times[times.len() / 2]);
-        r["splits"] = json!(rep.splits);
-        r["topology_cuts"] = json!(rep.topology_cuts);
-        eprintln!(
-            "  {name}: splits {} topology cuts {} warnings {:?}",
-            rep.splits, rep.topology_cuts, rep.warnings
-        );
-        out.push(r);
         if let Some(b) = &blender {
             for res in b["results"].as_array().into_iter().flatten() {
                 if res["input"].as_str() != Some(*name) {

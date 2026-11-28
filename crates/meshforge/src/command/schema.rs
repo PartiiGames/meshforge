@@ -423,9 +423,9 @@ pub const OPS: &[OpSpec] = &[
         summary: "UV-unwraps the whole object into a corner UV layer (glTF convention, v down) and packs the charts into the unit square; the result's uv reports charts, seams and stretch. Ids do not change.",
         fields: &[
             OBJECT,
-            Field::opt("method", "string", "auto: automatic low-distortion charts that also cut along seams; seams: cut only along seams (plus boundaries; non-disk charts are still cut).")
+            Field::opt("method", "string", "auto: automatic low-distortion charts that also cut along seams; seams: cut only along seams (plus boundaries; non-disk charts are still cut); project: fast planar projection of faces grouped by normal direction (several times faster than auto, a little more stretch, more charts).")
                 .def("\"auto\"")
-                .enums(&["auto", "seams"]),
+                .enums(&["auto", "seams", "project"]),
             Field::opt("seams", "int[2][]", "Edges to cut, each as two vertex ids."),
             Field::opt("keep_seams", "bool", "Also keep the seams already in layer.").def("false"),
             Field::opt("margin", "number", "Gap between charts and to the border, in UV units.").def("0.005").range(0.0, 0.2),
@@ -437,6 +437,8 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"arbitrary\"")
                 .enums(&["arbitrary", "ninety", "none"]),
             Field::opt("max_deviation_deg", "number", "auto: allowed RMS normal deviation from a chart's developable proxy; smaller gives more, flatter charts.").def("12").above_up_to(0.0, 90.0),
+            Field::opt("angle_limit_deg", "number", "project: largest angle between face normals in one chart (each face within about half of it of its projection direction); smaller gives more charts and less stretch.").def("66").above_up_to(0.0, 180.0),
+            Field::opt("area_weight", "number", "project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area.").def("0").range(0.0, 1.0),
         ],
         example: r#"{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}"#,
     },
