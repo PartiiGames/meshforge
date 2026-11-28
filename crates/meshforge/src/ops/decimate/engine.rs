@@ -37,7 +37,29 @@ use super::heap::{key_of, Entry, RadixHeap};
 use super::quadric::{cross, dot, lerp, sub, Gradient, Quadric};
 use crate::hash::FxBuild;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashSet};
+
+/// A queue entry with a measured cost, ordered cheapest first (ties by end
+/// points, so the order is deterministic).
+#[derive(Clone, Copy, Debug)]
+struct Measured(Entry);
+
+impl PartialEq for Measured {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for Measured {}
+impl PartialOrd for Measured {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Measured {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.0.key, o.0.a, o.0.b).cmp(&(self.0.key, self.0.a, self.0.b))
+    }
+}
 
 /// Dead triangle marker in `tv[t][0]` and dead vertex stamp.
 pub(super) const NONE: u32 = u32::MAX;
@@ -246,7 +268,7 @@ pub(super) struct Work {
     /// costs measured at an older version are stale).
     gver: Vec<u32>,
     batch: Vec<Entry>,
-    aside: Vec<Entry>,
+    mheap: BinaryHeap<Measured>,
     batch_out: Vec<(u32, f64, bool)>,
     /// The vertex each collapsed vertex went into (track mode).
     parent: Vec<u32>,
@@ -513,7 +535,7 @@ impl Work {
             guard: false,
             gver: vec![0; nv],
             batch: Vec::new(),
-            aside: Vec::new(),
+            mheap: BinaryHeap::new(),
             batch_out: Vec::new(),
             parent: Vec::new(),
             tshell: Vec::new(),
@@ -2021,13 +2043,20 @@ impl Work {
     /// full cost, validity left to the pop) and pushes them back with their
     /// measured costs; measured entries met on the way go back unchanged.
     /// Deterministic: the batch depends only on the queue order.
-    fn measure_batch(&mut self, first: Entry, heap: &mut RadixHeap, st: &mut RunStats) {
+    fn measure_batch(
+        &mut self,
+        first: Entry,
+        heap: &mut RadixHeap,
+        mheap: &mut BinaryHeap<Measured>,
+        st: &mut RunStats,
+    ) {
         let mut batch = std::mem::take(&mut self.batch);
-        let mut aside = std::mem::take(&mut self.aside);
         batch.clear();
-        aside.clear();
         batch.push(first);
-        while batch.len() < self.params.batch {
+        // Not past the next measured entry: what lies beyond is not needed
+        // before it is taken.
+        let limit = mheap.peek().map_or(f64::INFINITY, |m| m.0.cost());
+        while batch.len() < self.params.batch && heap.peek_cost() <= limit {
             let Some(e) = heap.pop() else { break };
             if self.stamp[e.a as usize] == NONE
                 || self.stamp[e.b as usize] == NONE
@@ -2035,11 +2064,7 @@ impl Work {
             {
                 continue;
             }
-            if self.trusted(&e) {
-                aside.push(e);
-            } else {
-                batch.push(e);
-            }
+            batch.push(e);
         }
         let mut out = std::mem::take(&mut self.batch_out);
         out.clear();
@@ -2069,17 +2094,17 @@ impl Work {
                 continue;
             }
             let mut en = self.entry(e.a, e.b, cost);
-            if !vanish {
+            if vanish {
+                // Not trusted (a vanishing shell's cost depends on others):
+                // measured again when taken.
+                heap.push(en);
+            } else {
                 en.tag |= EXACT | (j << 29);
                 en.ver = self.ver(e.a, e.b);
+                mheap.push(Measured(en));
             }
-            heap.push(en);
-        }
-        for e in aside.drain(..) {
-            heap.push(e);
         }
         self.batch = batch;
-        self.aside = aside;
         self.batch_out = out;
     }
 
@@ -2141,8 +2166,24 @@ impl Work {
             }
             st.rounds += 1;
             let mut heap = self.build_heap();
+            // Entries with measured costs, kept apart from the radix heap:
+            // a batch pops ahead in it, and its monotone floor would flatten
+            // the order of costs measured below that point.
+            let mut mheap = std::mem::take(&mut self.mheap);
+            mheap.clear();
             let mut collapsed = 0usize;
-            while let Some(e) = heap.pop() {
+            loop {
+                let from_m = mheap
+                    .peek()
+                    .is_some_and(|m: &Measured| m.0.cost() <= heap.peek_cost());
+                let e = if from_m {
+                    mheap.pop().expect("peeked").0
+                } else {
+                    match heap.pop() {
+                        Some(e) => e,
+                        None => break,
+                    }
+                };
                 if self.live_tris <= target {
                     break 'rounds;
                 }
@@ -2160,13 +2201,15 @@ impl Work {
                 // Measure a batch of the cheapest unmeasured edges in
                 // parallel; they go back with their measured costs.
                 if self.guard && self.params.trust && self.params.batch > 1 && !self.trusted(&e) {
-                    self.measure_batch(e, &mut heap, &mut st);
+                    self.measure_batch(e, &mut heap, &mut mheap, &mut st);
                     continue;
                 }
                 let Some(pl) = self.plan(e.a, e.b) else {
                     continue;
                 };
-                let next = heap.peek_cost();
+                let next = heap
+                    .peek_cost()
+                    .min(mheap.peek().map_or(f64::INFINITY, |m| m.0.cost()));
                 let (mut best, mut best_q) = (None::<Cand>, 0.0);
                 // A requeued entry carries its measured cost and candidate.
                 if self.guard && self.params.trust && e.tag & EXACT != 0 && !pl.vanish && e.ver == self.ver(e.a, e.b) {
@@ -2254,7 +2297,11 @@ impl Work {
                     let mut en = self.entry(e.a, e.b, c.cost);
                     en.tag = (en.tag & !(EXACT | (3 << 29))) | EXACT | ((best_i as u32) << 29);
                     en.ver = self.ver(e.a, e.b);
-                    heap.push(en);
+                    if self.params.trust {
+                        mheap.push(Measured(en));
+                    } else {
+                        heap.push(en);
+                    }
                     continue;
                 }
                 if c.cost > max_cost {
@@ -2278,6 +2325,7 @@ impl Work {
                 }
                 self.push_ring(pl.keep, &mut heap);
             }
+            self.mheap = mheap;
             if !self.guard && self.params.track {
                 // The early phase ran out of collapses: start the guard.
                 self.enable_guard();
