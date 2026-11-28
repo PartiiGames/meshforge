@@ -100,6 +100,8 @@ const PAR_BATCH: usize = 8;
 /// Largest radius (unit diagonal) searched for other shells near a
 /// vanishing one.
 const VANISH_RADIUS: f64 = 0.03;
+/// Farthest layer (unit diagonal) the face-direction check looks for.
+const CLEAR_RADIUS: f32 = 0.05;
 /// Heap rebuilds when collapses that were refused may have become legal.
 const MAX_ROUNDS: usize = 8;
 
@@ -264,6 +266,9 @@ pub(super) struct Work {
     /// [`ANCHOR_TRIS`] triangles): a vanishing shell is charged the distance
     /// from its points to them.
     anchor: Option<crate::weights::bvh::Bvh>,
+    /// Per input vertex: distance to the nearest other surface along its
+    /// normal, either way (up to `CLEAR_RADIUS`; see `Work::clearance`).
+    clear: Vec<f32>,
     /// The input triangles of erodible shells (BVH, input triangle ids).
     small: Option<(crate::weights::bvh::Bvh, Vec<u32>)>,
     /// Input positions (f32, normalised), the shell of each input triangle
@@ -540,6 +545,7 @@ impl Work {
             rbvh: None,
             anchor: None,
             small: None,
+            clear: Vec::new(),
             pos0: Vec::new(),
             tv_orig: Vec::new(),
             oadj: Vec::new(),
@@ -584,6 +590,9 @@ impl Work {
             });
         }
         work.n0 = n0;
+        if work.params.track && work.params.face_check {
+            work.clear = work.clearance();
+        }
         for v in 0..nv {
             if work.adj_len[v] == 0 {
                 work.stamp[v] = NONE;
@@ -1685,6 +1694,62 @@ impl Work {
         })
     }
 
+    /// Per input vertex, the distance to the nearest other surface along
+    /// its normal, either way: two rays, up to `CLEAR_RADIUS`. A collapse
+    /// whose error stays well below this cannot bring a triangle nearer to
+    /// another layer (or the back of a thin part) than to its own, so the
+    /// face-direction check runs only where it can matter.
+    fn clearance(&self) -> Vec<f32> {
+        let Some(bvh) = &self.rbvh else {
+            return Vec::new();
+        };
+        let mut out = vec![f32::INFINITY; self.pos0.len()];
+        par_fill(&mut out, |v, o| {
+            let (s, n) = (self.oadj_start[v] as usize, self.oadj_len[v] as usize);
+            let mut nv = [0f32; 3];
+            for &t in &self.oadj[s..s + n] {
+                let m = self.n0[t as usize];
+                nv = [nv[0] + m[0], nv[1] + m[1], nv[2] + m[2]];
+            }
+            let l = (nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]).sqrt();
+            if n == 0 || l <= 0.0 {
+                return;
+            }
+            let d = [nv[0] / l, nv[1] / l, nv[2] / l];
+            let p = self.pos0[v];
+            let mut c = CLEAR_RADIUS;
+            for dir in [d, [-d[0], -d[1], -d[2]]] {
+                if let Some(h) = bvh.intersect_closest(p, dir, 1e-5, c) {
+                    c = c.min(h.t);
+                }
+            }
+            *o = c;
+        });
+        out
+    }
+
+    /// Whether the face-direction check is needed for `pl` with `c` whose
+    /// tracked-point error is `h2` (squared): only when that error reaches
+    /// a quarter of the clearance of a vertex around the collapse.
+    fn near_layer(&self, pl: &Plan, h2: f64) -> bool {
+        if self.clear.is_empty() {
+            return false;
+        }
+        let r = 4.0 * h2.max(0.0).sqrt();
+        let near = |v: u32| (self.clear[v as usize] as f64) <= r;
+        for v in [pl.gone, pl.keep] {
+            if near(v) {
+                return true;
+            }
+            for &t in self.tris_of(v) {
+                if self.alive_tri(t) && self.tv[t as usize].into_iter().any(near) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// The input triangle nearest `q` found by a surface walk from input
     /// vertex `start` (squared distance, triangle; an upper bound).
     fn walk_tri(&self, start: u32, q: [f64; 3]) -> (f64, u32) {
@@ -2344,6 +2409,7 @@ impl Work {
                     && self.params.face_check
                     && !pl.vanish
                     && !flip_ok
+                    && self.near_layer(&pl, c.cost - self.params.quadric_weight * best_q)
                     && !self.faces_input(&pl, &c)
                 {
                     // Deferred, not refused: refusing leaves only worse
