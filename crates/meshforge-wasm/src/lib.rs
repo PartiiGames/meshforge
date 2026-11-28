@@ -15,7 +15,19 @@
 #[cfg(feature = "command")]
 mod session;
 #[cfg(feature = "command")]
+mod render;
+#[cfg(feature = "command")]
+pub use render::RenderData;
+#[cfg(feature = "command")]
 pub use session::{MeshBuffers, Session};
+
+/// The command API schema as JSON (`meshforge ops --json`): every op with
+/// its typed fields, the selector keys, modifiers and error codes.
+#[cfg(feature = "command")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn ops_schema_json() -> String {
+    meshforge::command::schema::ops_schema().to_string()
+}
 
 #[cfg(any(feature = "weights", feature = "decimate"))]
 mod glb;

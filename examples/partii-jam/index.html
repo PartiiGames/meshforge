@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Block Builder</title>
+  <!--
+    Partii games get "three" and "meshforge" from Partii's import map. For local
+    testing this page pins three from jsdelivr and meshforge from the local
+    release folder (scripts/partii-release.sh 0.2.0-rc.1). In a Partii game:
+      "meshforge": "https://api.partii.games/_partii/meshforge/0.2.0-rc.1/meshforge.js"
+  -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "meshforge": "../../dist/partii/meshforge/0.2.0-rc.1/meshforge.js"
+    }
+  }
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2330; font: 14px system-ui, sans-serif; color: #eef; }
+    #ui { position: fixed; top: 10px; left: 10px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    button, input { font: inherit; padding: 4px 10px; border-radius: 6px; border: 0; }
+    button { background: #3a4a6b; color: #fff; cursor: pointer; }
+    button:disabled { opacity: 0.5; }
+    #help { position: fixed; bottom: 10px; left: 10px; opacity: 0.8; }
+    #status { opacity: 0.8; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <button id="drill">Drill hole</button>
+    <input id="color" type="color" value="#4fa3ff" title="Block colour">
+    <button id="undo">Undo</button>
+    <button id="redo">Redo</button>
+    <button id="reset">New block</button>
+    <span id="status">loading…</span>
+  </div>
+  <div id="help">Click a face: pull it out. Shift-click: round its edges. Drag: look around.</div>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
