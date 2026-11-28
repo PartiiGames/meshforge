@@ -1474,19 +1474,17 @@ impl Work {
     /// bound of the full cost, the probes run only for candidates that can
     /// still win.
     fn cheapest(&self, pl: &Plan, idx: &[usize]) -> Option<(usize, f64)> {
-        let mut part = [(0usize, f64::INFINITY); 4];
-        let n = idx.len().min(4);
-        for (o, &i) in part.iter_mut().zip(&idx[..n]) {
-            *o = (i, self.effective_stage(pl, &pl.cands[i], f64::INFINITY, Stage::Points));
-        }
-        part[..n].sort_by(|a, b| a.1.total_cmp(&b.1));
+        // Candidates come by quadric cost (usually also the order of the
+        // full cost); each later one is measured against the best so far
+        // and stops as soon as it cannot beat it.
         let mut best: Option<(usize, f64)> = None;
-        for &(i, lb) in &part[..n] {
+        for &i in idx {
             let bound = best.map_or(f64::INFINITY, |b| b.1);
-            if lb >= bound {
-                break;
-            }
             let c = &pl.cands[i];
+            let lb = self.effective_stage(pl, c, bound, Stage::Points);
+            if lb >= bound {
+                continue;
+            }
             let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
             let cost = self.effective_stage(pl, c, bound, Stage::Probes(w));
             if cost < bound {
