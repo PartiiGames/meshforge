@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/meshforge", "crates/meshforge-wasm", "crates/meshforge-bench", "crates/meshforge-cli"]
+members = ["crates/meshforge", "crates/meshforge-wasm", "crates/meshforge-bench", "crates/meshforge-cli", "crates/meshforge-lab"]
 exclude = ["fuzz"]
 
 [workspace.package]
