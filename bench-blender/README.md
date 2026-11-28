@@ -179,6 +179,35 @@ The thresholds are in each case's `quality` block in `cases.json` (defaults abov
 
 Three fixes came out of building this. The Blender side's Decimate modifier setup never returned the modifier, so as committed since 6b6baba `blender_bench.py` raised an AttributeError on `decimate_50pct` / `decimate_10pct` (`decimate-quality` drives Blender separately and was not affected). `weights::bvh` computed the closest point on a triangle in f32, and on thin triangles (booleans make many) the Voronoi-region arithmetic lost enough digits to miss by up to 1e-3 of the triangle's size: a boolean result compared with itself showed a Hausdorff of 0.056 %. It now computes in f64 (this also makes weight transfer and `decimate-quality` slightly more exact). And `quality::compare` measured the normal deviation at vertex samples too, where the "closest face" is an arbitrary one of the faces around the vertex (up to 90° on a box edge); it now uses area samples only and also reports the max.
 
+### Results: speed and quality from one run (2026-11-28, farm job 48c2ebf1, node z13flow, 4 threads)
+
+Branch `bench-quality` at 22322c7. AMD Ryzen AI Max+ 395 (32 logical CPUs), Blender 5.0.1, `-t 4` / `--threads 4`, warm-up 1 + 5 repeats, medians. Every row's speed and quality come from the same job: the timed op's own output, written untimed. Synthetic and CC0 inputs only. The full score-card (`scorecard.md`) also has the exact numbers per case; an earlier run of the same harness (job e063d909, same node, c695101) gave the same verdicts and quality numbers, and speed-ups within 10 % except the sub-millisecond cube subdivisions (noise).
+
+| op (cases) | speed-up vs Blender | what is checked | numbers (ours vs Blender) | verdict |
+|---|---:|---|---|---|
+| extrude_faces | **53.2x** | Hausdorff, normals, boundary | H 0, normal dev 0 | **match** |
+| subdivide_cc (cube L2, L3; sphere L2, L3) | **93.7x, 37.7x, 20.7x, 34.9x** | Hausdorff, normals, closed, volume | H <= 5.2e-5 %, normal mean <= 0.01° (max 0.14°), volume Δ <= 1.8e-7 | **match**: same plain Catmull-Clark on both inputs (closed, no creases, triangles at the sphere poles); no boundary or crease rules are exercised by these cases |
+| mirror_x | **7.4x** | Hausdorff, normals, boundary | H 0 | **match** |
+| merge_by_distance | **16.1x** | Hausdorff, normals, boundary | identical faces and vertex order, max vertex difference 0 | **match** |
+| vertex_normals | 1.80x (cached index 2.98x) | per-vertex angle vs f64 reference and vs Blender | vs f64: ours mean 1.4e-6°, p99 4.5e-6°, max 7.8e-6°; Blender mean 4.0e-4°, p99 4.8e-3°, max 0.064° | **within tolerance**: ours is closer to the f64 reference than Blender's (max 8000x smaller); they differ by up to 0.064° because of Blender's error |
+| gltf_export | **11.0x** | both .glb read back: positions, normals, indices vs input; import; size | position and normal error 0 for both, 1,002,001 vertices and 2,000,000 triangles each, 48.0 MB each, both import | **match**; the files differ only in axis convention: Blender converts its Z-up frame to Y-up, meshforge writes its (Y-up) coordinates unchanged |
+| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches. Everywhere else the two are the same surface. Blender's 3-segment corner patch is rounded; ours has a flat centre triangle that does not follow it (up to 0.0015 units, 7 % of the bevel width, away), with a crease around it (the 32.9° max). See the render below |
+| boolean_union | **17.9x** | Hausdorff, normals, closed, volume | H 4.5e-6 %, normal mean 0.01°, closed both, volume Δ 2.4e-9 | **match** (triangulations differ; the surface is the same) |
+| boolean_difference | **27.6x** | Hausdorff, normals, closed, volume | H 2.6e-6 %, normal mean 0.01°, closed both, volume Δ 5.0e-9 | **match** |
+| uv_unwrap_pack | 0.30x | stretch, flips, overlap, packing | L2 1.0008 vs 1.0224, max 1.04 vs 1.59, 0 flips, 0 overlap, pack 61.4 % vs 56.6 % | **within tolerance** (better UVs, but LSCM + ARAP against Smart UV Project's projection is not the same work and 3.4x slower) |
+| uv_project_pack | **3.74x** | the same | L2 1.0011 vs 1.0224, max 1.12 vs 1.59, 0 flips, 0 overlap, pack 67.9 % vs 56.6 % | **within tolerance** (no worse anywhere) |
+| uv_project_body (CC0 body, numbers only) | **2.60x** | the same | L2 1.0013 vs 1.0185, max 1.34 vs 1.68, 0 flips, overlap 0 vs 0.02 %, pack 39.1 % vs 27.9 % | **within tolerance** (no worse anywhere) |
+| decimate_50pct | **4.78x** | each result vs input; ours vs Blender | vs input: H 6.2e-4 % vs 3.2e-4 %, mean 1.4e-4 % vs 9.1e-5 %, normal mean 0.12° both, 0 flips | **differs**: on this smooth uniform sphere our error is 1.9x Blender's (both under 0.001 % of the diagonal) |
+| decimate_10pct | **2.81x** | the same | vs input: H 0.0030 % vs 0.0025 % (1.22x), mean 7.6e-4 % vs 5.3e-4 % (1.43x), normal mean 0.34° vs 0.32°, 0 flips | **differs** (mean error 1.43x, over the 1.25x limit) |
+
+Geometric-mean speed-up 9.20x over 17 cases, 15 at 2x or better; verdicts: 10 match, 5 within tolerance, 2 differ. Blender start-up (not in any time): 224 ms.
+
+On the decimate rows: `decimate-quality` (above) measures more inputs; there meshforge's Hausdorff is within about 1.35x of Blender's, better on the body and on the noisy sphere at 50 %, and it keeps UV seams where Blender does not. On the timed case's dense, perfectly regular sphere, Blender's collapse is about 1.5-2x more accurate. That is a real gap for meshforge to close, not a measurement artefact.
+
+![bevel corner, Blender left, meshforge right](results/bevel-corner-48c2ebf1.png)
+
+`bevel`, one cube corner (offset 0.02, 3 segments, profile 0.5), Cycles clay render with edges drawn: Blender 5.0.1 on the left, meshforge on the right, from the meshes of job 48c2ebf1. The edge bands are the same; the corner patch is where the two differ.
+
 ## Decimation quality (`decimate-quality`)
 
 Timing a simplifier without its output quality is meaningless, so decimation
