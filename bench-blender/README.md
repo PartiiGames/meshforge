@@ -302,3 +302,29 @@ Blender does not keep UV seams (seam deviation 1-4.5 % of the diagonal,
 UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
+
+### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
+
+Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.
+
+Timed case: `uv_project_pack` 7.27 ms vs 23.9 ms (**3.29x**); an earlier run on k2n11 (job fb813d32) gave 14.1 vs 44.0 ms (3.13x).
+
+| input | method | charts | L2 stretch | max stretch | flips | pack eff | ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| uv_sphere_64x32 | meshforge project | 24 | 1.0012 | 1.11 | 0 | 59.5% | 1.2 |
+| uv_sphere_64x32 | Smart UV Project | 6 | 1.0227 | 1.57 | 0 | 53.0% | 1.5 |
+| body_game | meshforge project | 784 | 1.0013 | 1.34 | 0 | 36.3% | 35.1 |
+| body_game | Smart UV Project | 487 | 1.0185 | 1.68 | 0 | 24.4% | 10.4 |
+| cylinder_48x12 | meshforge project | 10 | 1.0005 | 1.06 | 0 | 73.8% | 0.3 |
+| cylinder_48x12 | Smart UV Project | 6 | 1.0216 | 1.91 | 0 | 76.3% | 0.4 |
+| torus_64x24 | meshforge project | 42 | 1.0011 | 1.10 | 0 | 42.3% | 1.3 |
+| torus_64x24 | Smart UV Project | 10 | 1.0221 | 1.60 | 0 | 45.7% | 1.1 |
+| mechanical | meshforge project | 21 | 1.0000 | 1.00 | 0 | 77.8% | 0.2 |
+| mechanical | Smart UV Project | 21 | 1.0000 | 1.00 | 0 | 76.7% | 0.2 |
+| uv_sphere_256x128 | meshforge project | 26 | 1.0011 | 1.12 | 0 | 64.8% | 7.4 |
+| uv_sphere_256x128 | Smart UV Project | 6 | 1.0224 | 1.59 | 0 | 53.9% | 24.0 |
+
+Stretch is no worse anywhere (L2 and max), with 0 flips and 0 overlap. Pack efficiency is higher on 4 of 6 inputs and lower on the cylinder (-2.5 points) and the torus (-3.4). Speed: 3.3x on the large sphere, about even on the small inputs, and **3.4x slower on the body**, where packing 784 charts dominates.
+
+`auto` on the same node, before (33df5a4) and after: the same quality numbers on every input, and faster: sphere 64 9.6 to 5.4 ms, body 77.6 to 54.6, cylinder 4.0 to 1.4, torus 8.3 to 4.1, mechanical 2.6 to 0.6, sphere 256 97.2 to 90.7 (that one is dominated by ARAP).
+
