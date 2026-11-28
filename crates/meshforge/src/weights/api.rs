@@ -210,6 +210,14 @@ pub struct TransferOptions {
     /// Smoothing iterations over shells that had no match (closest-point
     /// fallback). Default 10.
     pub fallback_smoothing_iters: u32,
+    /// Loose cloth (design §13): a matched vertex at distance `d` beyond the
+    /// exact band takes the body's weights averaged over a ball of radius
+    /// `loose_blend · (d − exact)` (capped at 3 % of the source diagonal)
+    /// around its closest point, not the closest point's weights alone, so
+    /// cloth standing off the body (a sleeve cuff) does not fold where the
+    /// skin under it changes joint quickly. 0 = closest point only (the
+    /// default here; [`AutoWeightsOptions`] uses 1.0 for garment shells).
+    pub loose_blend: f32,
 }
 
 /// Vertices a [`PartRule`] applies to.
@@ -282,8 +290,25 @@ impl Default for TransferOptions {
             parts: Vec::new(),
             weld_epsilon_rel: 1e-5,
             fallback_smoothing_iters: 10,
+            loose_blend: 0.0,
         }
     }
+}
+
+/// Shoulder weighting (design §12.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShoulderStyle {
+    /// The heat result: the clavicle takes the top of the shoulder, the
+    /// upper-arm twist ramps over (0.15, 0.85) of the upper arm.
+    #[default]
+    Heat,
+    /// hlab's falloff, for bodies that ship hlab's shoulder correctives:
+    /// the clavicle keeps about half its heat share, the rest goes to the
+    /// upper arm (top and front, near the joint), the clavicle's parent
+    /// (back, armpit) and the neck (far behind the joint); the armpit and
+    /// the front of the arm near the joint share the upper arm with the
+    /// spine; the upper-arm twist ramps over (−0.05, 0.5) of the upper arm.
+    Hlab,
 }
 
 /// Options of `auto_weights_with` (design §4, §7).
@@ -326,18 +351,35 @@ pub struct AutoWeightsOptions {
     /// and the knuckle stays round. 0 gives the symmetric blend.
     pub finger_dorsal_shift: f32,
     /// Jacobi smoothing steps (cotan, λ = 0.5) over the finger vertices
-    /// and their one-ring after the finger pass (design §12). Default 2.
+    /// and their one-ring after the finger pass (design §12). Default 4.
     pub finger_smoothing: u32,
     /// Share of the distal phalanx's weight that stays on the middle
     /// phalanx out to the fingertip (design §12), so a curled tip trails
     /// its joint instead of driving into the palm. Default 0.3; 0 makes
     /// the distal phalanx rigid. Clamped to [0, 0.5].
     pub finger_tip_lag: f32,
+    /// How the shoulder is weighted (design §12.2). Default
+    /// [`ShoulderStyle::Heat`].
+    pub shoulder_style: ShoulderStyle,
+    /// Masked smoothing steps (cotan, λ = 0.5) over each shoulder after the
+    /// shoulder and twist passes (design §13): rows within 0.6 upper-arm
+    /// lengths of the arm axis, from 0.6 lengths behind the shoulder joint
+    /// to 0.45 down the arm, with the rest held fixed. It widens the
+    /// clavicle → upper-arm and spine → upper-arm blends, which under a
+    /// raised arm fold into ridges at the deltoid and the armpit. Tapered:
+    /// step i of n covers the region shrunk by (1 − i/n). Default 0: at 8 it
+    /// cut ridges (man game 36 → 24) and armpit show-through (woman game
+    /// 21 → 14 vertices) and helped with correctives, but plain skinning
+    /// grew a pinch at the arm–torso junction and a ledge across the deltoid
+    /// that council 5 marked down.
+    pub shoulder_smoothing: u32,
     /// Largest total hand + finger weight on transferred garment shells
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
-    /// forearm twist instead of rolling with the hand. Default 1 (off): on
-    /// hlab's fused base layer it let the cuff separate from the wrist skin
-    /// (poke 0 → 2–7 at 0.35); a loose cuff may want 0.35–0.6.
+    /// forearm twist instead of rolling with the hand. Default 0.45 (design
+    /// §13, council 5: with 1.0 the cuff lip took hand 0.65 and flared into
+    /// a fin under a forearm roll; at 0.45 hlab's woman cuff folds on 2
+    /// edges vs 10, and pokes 6 vertices / 2.4 mm through the wrist skin vs
+    /// hlab's 10 / 7.3 mm). 1 turns it off.
     pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
@@ -370,13 +412,20 @@ impl Default for AutoWeightsOptions {
             rigid_shells: Vec::new(),
             finger_blend: 0.5,
             finger_dorsal_shift: 0.75,
-            finger_smoothing: 2,
+            finger_smoothing: 4,
             finger_tip_lag: 0.3,
-            sleeve_hand_cap: 1.0,
+            shoulder_style: ShoulderStyle::Heat,
+            shoulder_smoothing: 0,
+            sleeve_hand_cap: 0.45,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
-            transfer: TransferOptions::default(),
+            // Garment shells stand off the body: blend the body's weights
+            // under loose cloth (design §13, the cuff fold).
+            transfer: TransferOptions {
+                loose_blend: 1.0,
+                ..TransferOptions::default()
+            },
             max_factor_bytes: 48 << 20,
             visibility_candidates: 6,
         }

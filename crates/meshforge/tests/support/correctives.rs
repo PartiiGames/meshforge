@@ -15,11 +15,12 @@ use meshforge::{Point3, Skeleton};
 use serde_json::Value;
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub struct Correctives {
     pub names: Vec<String>,
     /// Per target: (imported vertex, delta).
     pub deltas: Vec<Vec<(u32, Point3)>>,
-    rules: Vec<Value>,
+    pub rules: Vec<Value>,
     mesh_node: Option<usize>,
 }
 

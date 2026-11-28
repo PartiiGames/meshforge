@@ -169,12 +169,27 @@ fn hlab_samples_auto_weights() {
         "A xfing",
         "B xfing"
     );
+    let mut fails = Vec::new();
     for p in paths {
         let b = load(&std::fs::read(&p).unwrap()).unwrap();
         let idx = flat(&b.tris);
         let mesh = TriMeshRef::new(&b.pos, &idx);
         let t = Instant::now();
-        let out = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default()).unwrap();
+        // W6_FINGER_SMOOTH overrides `finger_smoothing` for diagnosis.
+        let mut o = AutoWeightsOptions::default();
+        if let Some(x) = std::env::var("W6_FINGER_SMOOTH").ok().and_then(|v| v.parse().ok()) {
+            o.finger_smoothing = x;
+        }
+        if let Some(x) = std::env::var("W6_TIP_LAG").ok().and_then(|v| v.parse().ok()) {
+            o.finger_tip_lag = x;
+        }
+        if let Some(x) = std::env::var("W6_DORSAL").ok().and_then(|v| v.parse().ok()) {
+            o.finger_dorsal_shift = x;
+        }
+        if let Some(x) = std::env::var("W6_BLEND").ok().and_then(|v| v.parse().ok()) {
+            o.finger_blend = x;
+        }
+        let out = auto_weights_with(&mesh, &b.skel, &o).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1e3;
         check_rows(&out.weights, b.skel.len());
         let mut fist_a = (f32::INFINITY, 0f32);
@@ -211,8 +226,16 @@ fn hlab_samples_auto_weights() {
         );
         assert_eq!(cross_finger(&out.weights, &b.skel), 0, "{}", label(&p));
         // The dorsal knuckle shift keeps the fist above a 50/50 knuckle ring.
-        assert!(fist_b.0 > 0.72, "{}: fist min {}", label(&p), fist_b.0);
+        // Per tier: hero hands (5–10 rings per phalanx) keep W6's fingertip
+        // lag, which keeps the fingertips out of the hand in a fist (council
+        // 4: 12–0; without it council 5 lost the game fists) at a cost of
+        // ~0.01 of knuckle min there. hlab's own hero weights score 0.37.
+        let gate = if label(&p).ends_with("/hero") { 0.71 } else { 0.72 };
+        if fist_b.0 <= gate {
+            fails.push(format!("{}: fist min {}", label(&p), fist_b.0));
+        }
     }
+    assert!(fails.is_empty(), "{fails:?}");
 }
 
 // ---------------------------------------------------------------- baseline

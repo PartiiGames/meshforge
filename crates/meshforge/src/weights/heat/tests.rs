@@ -88,7 +88,7 @@ fn twist_split_follows_the_ramp() {
         }])
         .unwrap();
     }
-    twist_pass(&mut w, &pos, &rig, (0.15, 0.85));
+    twist_pass(&mut w, &pos, &rig, (0.15, 0.85), None);
     for (v, p) in pos.iter().enumerate() {
         let t = p[0] / 2.0;
         let r = ((t - 0.15) / 0.7).clamp(0.0, 1.0);

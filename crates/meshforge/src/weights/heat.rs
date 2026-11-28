@@ -33,7 +33,7 @@
 
 use super::api::{
     AutoWeightsOptions, JointRole, Method, ShellMethod, ShellReport, ShellRole, ShellSelector,
-    WeightsOutput, WeightsReport,
+    ShoulderStyle, WeightsOutput, WeightsReport,
 };
 use super::bvh::Bvh;
 use super::laplacian::{robust_laplacian, LaplacianOptions};
@@ -134,7 +134,46 @@ pub fn auto_weights_with(
     let mut body_w = heat.weights;
 
     // 5. Passes on the body.
-    twist_pass(&mut body_w, &body.positions, &rig, opts.twist_ramp);
+    let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Hlab)
+        .then(|| shoulder_hlab_pass(&mut body_w, &body.positions, &rig));
+    let arm_ramp = shoulder_mask.is_some().then_some(HLAB_ARM_TWIST_RAMP);
+    twist_pass(
+        &mut body_w,
+        &body.positions,
+        &rig,
+        opts.twist_ramp,
+        arm_ramp,
+    );
+    // The Hlab shoulder's piecewise falloff leaves steps between the rows it
+    // set and their neighbours: smooth the region it touched plus one ring.
+    if let Some(mut mask) = shoulder_mask {
+        let iters = HLAB_SHOULDER_SMOOTH;
+        if iters > 0 && heat.stiffness.n() == mask.len() {
+            let seed = mask.clone();
+            for t in &body.tris {
+                if t.iter().any(|&v| seed[v as usize]) {
+                    for &v in t {
+                        mask[v as usize] = true;
+                    }
+                }
+            }
+            smooth(&mut body_w, &heat.stiffness, iters, 0.5, Some(&mask));
+        }
+    }
+    if opts.shoulder_smoothing > 0 && heat.stiffness.n() == body_w.len() {
+        // Tapered: step i of n smooths a region shrunk by (1 − i/n), so the
+        // centre gets every step and the edge one, with no hard mask edge
+        // for a ledge to form at.
+        let n_it = opts.shoulder_smoothing as usize;
+        for it in 0..n_it {
+            let f = 1.0 - it as f32 / n_it as f32;
+            let mask = shoulder_region(&body.positions, &rig, f);
+            if !mask.contains(&true) {
+                break;
+            }
+            smooth(&mut body_w, &heat.stiffness, 1, 0.5, Some(&mask));
+        }
+    }
     if opts.finger_blend > 0.0 {
         finger_pass(
             &mut body_w,
@@ -362,7 +401,8 @@ fn winding_number(p: Point3, pos: &[Point3], tris: &[[u32; 3]], tri_ids: &[u32])
         let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]);
         let den = la * lb * lc + d3(a, b) * lc + d3(b, c) * la + d3(c, a) * lb;
-        sum += 2.0 * det.atan2(den);
+        // libm: the same bits on every target (std uses the platform libm).
+        sum += 2.0 * libm::atan2(det, den);
     }
     sum / (4.0 * std::f64::consts::PI)
 }
@@ -1017,17 +1057,232 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Finger vertices with a cosine to the palm direction above this (all but
+/// the back of the finger) are smoothed by
+/// `finger_smoothing` (see [`finger_pass`]).
+const FINGER_PALM_COS: f32 = -0.4;
+
+
 // ---------------------------------------------------------------- twist pass
+
+/// Upper-arm twist ramp of [`ShoulderStyle::Hlab`], as measured on hlab's
+/// weights (design §12.2).
+/// Masked smoothing iterations after [`shoulder_hlab_pass`].
+const HLAB_SHOULDER_SMOOTH: usize = 4;
+
+const HLAB_ARM_TWIST_RAMP: (f32, f32) = (-0.05, 0.5);
+
+/// [`ShoulderStyle::Hlab`] (design §12.2): hlab's shoulder falloff, built
+/// from the rig's shoulder joints. Per arm, with L the upper-arm length,
+/// s the position along the upper arm from the shoulder joint in units of
+/// L and the side around the arm axis (glTF +Y up, +Z front): the clavicle
+/// keeps a fraction k(s) of its heat weight (0.1 far behind the joint, 0.5
+/// over the clavicle, falling to 0.1 down the arm). The moved weight goes
+/// to the upper arm in proportion to how far up/front the vertex is and
+/// how near the joint, the rest to the neck far behind the joint and
+/// otherwise to the upper spine. Then the armpit near the joint (s −0.25 …
+/// 0.3, full over −0.1 … 0.15) shares the upper arm with the spine: a torso
+/// share up to 0.5 underneath, 0.45 behind, about 0.05 in front, none on
+/// top. Faded out from 0.4 to 0.55 L off the arm axis, so the chest, back
+/// and neck keep the heat result. Returns which rows it changed.
+fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<bool> {
+    let mut touched = vec![false; w.len()];
+    const KNOTS: [(f32, f32); 5] = [
+        (-0.75, 0.1),
+        (-0.55, 0.5),
+        (-0.15, 0.5),
+        (0.1, 0.2),
+        (0.3, 0.1),
+    ];
+    let keep = |s: f32| -> f32 {
+        if s <= KNOTS[0].0 {
+            return KNOTS[0].1;
+        }
+        for k in 1..KNOTS.len() {
+            let ((x0, y0), (x1, y1)) = (KNOTS[k - 1], KNOTS[k]);
+            if s <= x1 {
+                return y0 + (y1 - y0) * (s - x0) / (x1 - x0);
+            }
+        }
+        KNOTS[KNOTS.len() - 1].1
+    };
+    let (up, front) = ([0.0f32, 1.0, 0.0], [0.0f32, 0.0, 1.0]);
+    let mut buf: Vec<Influence> = Vec::with_capacity(8);
+    for sh in &rig.shoulders {
+        let (a, e) = (rig.pos[sh.arm as usize], rig.pos[sh.elbow as usize]);
+        let l = length(sub(e, a));
+        if l <= 0.0 {
+            continue;
+        }
+        let d = scale(sub(e, a), 1.0 / l);
+        for v in 0..w.len() {
+            let row = w.get(v);
+            let c: f32 = row
+                .iter()
+                .filter(|i| i.bone == sh.clavicle)
+                .map(|i| i.weight)
+                .sum();
+            if c <= 0.0 {
+                continue;
+            }
+            let rel = sub(pos[v], a);
+            let s = dot(rel, d) / l;
+            let rv = sub(rel, scale(d, s * l));
+            let radial = length(rv) / l;
+            let g = 1.0 - smoothstep((radial - 0.4) / 0.15);
+            if g <= 0.0 {
+                continue;
+            }
+            let k = 1.0 - g * (1.0 - keep(s));
+            let moved = c * (1.0 - k);
+            let (uc, fc) = if radial > 1e-6 {
+                let n = scale(rv, 1.0 / (radial * l));
+                (dot(n, up), dot(n, front))
+            } else {
+                (0.0, 0.0)
+            };
+            let side_u = (0.45 + 0.55 * uc + 0.15 * fc).clamp(0.0, 1.0);
+            let fu = side_u * smoothstep((s + 0.7) / 0.7);
+            let fneck = if sh.neck.is_some() {
+                smoothstep((-s - 0.45) / 0.3)
+            } else {
+                0.0
+            };
+            let rest = moved * (1.0 - fu);
+            buf.clear();
+            buf.extend(row.iter().map(|i| {
+                let mut i = *i;
+                if i.bone == sh.clavicle {
+                    i.weight *= k;
+                }
+                i
+            }));
+            buf.push(Influence {
+                bone: sh.arm,
+                weight: moved * fu,
+            });
+            if let Some(n) = sh.neck {
+                buf.push(Influence {
+                    bone: n,
+                    weight: rest * fneck,
+                });
+            }
+            buf.push(Influence {
+                bone: sh.spine,
+                weight: rest * (1.0 - fneck),
+            });
+            let b = buf.clone();
+            set_row(w, v, &b);
+            touched[v] = true;
+        }
+        // The armpit near the joint shares the
+        // upper arm with the spine (hlab: torso 0.2–0.5 on the underside
+        // and behind near the joint, little in front, none on top), taken
+        // from the upper arm and its twist joints in proportion. A larger
+        // front share makes a fin at the front of the armpit with hlab's
+        // correctives.
+        let arm_group = |j: u16| {
+            j == sh.arm
+                || rig
+                    .twists
+                    .iter()
+                    .any(|g| g.owner == sh.arm && g.twists.contains(&j))
+        };
+        for v in 0..w.len() {
+            let row = w.get(v);
+            let wa: f32 = row
+                .iter()
+                .filter(|i| arm_group(i.bone))
+                .map(|i| i.weight)
+                .sum();
+            if wa <= 0.0 {
+                continue;
+            }
+            let rel = sub(pos[v], a);
+            let s = dot(rel, d) / l;
+            let rv = sub(rel, scale(d, s * l));
+            let radial = length(rv) / l;
+            let g = (1.0 - smoothstep((radial - 0.4) / 0.15))
+                * smoothstep((s + 0.25) / 0.15)
+                * (1.0 - smoothstep((s - 0.15) / 0.15));
+            if g <= 0.0 || radial <= 1e-6 {
+                continue;
+            }
+            let n = scale(rv, 1.0 / (radial * l));
+            let side_t = (0.25 - 0.25 * dot(n, up) - 0.2 * dot(n, front)).clamp(0.0, 0.5);
+            let target = g * side_t;
+            let other: f32 = row
+                .iter()
+                .filter(|i| !arm_group(i.bone) && i.bone != sh.clavicle)
+                .map(|i| i.weight)
+                .sum();
+            if other >= target {
+                continue;
+            }
+            let moved = (target - other).min(wa);
+            let f = 1.0 - moved / wa;
+            buf.clear();
+            buf.extend(row.iter().map(|i| {
+                let mut i = *i;
+                if arm_group(i.bone) {
+                    i.weight *= f;
+                }
+                i
+            }));
+            buf.push(Influence {
+                bone: sh.spine,
+                weight: moved,
+            });
+            let b = buf.clone();
+            set_row(w, v, &b);
+            touched[v] = true;
+        }
+    }
+    touched
+}
+
+/// Rows smoothed by `shoulder_smoothing`: per shoulder, with L the upper-arm
+/// length and s the position along the upper arm from the shoulder joint in
+/// units of L, s in [−0.6, 0.45] and within 0.6 L of the arm axis.
+fn shoulder_region(pos: &[Point3], rig: &Rig, f: f32) -> Vec<bool> {
+    let mut m = vec![false; pos.len()];
+    for sh in &rig.shoulders {
+        let (a, e) = (rig.pos[sh.arm as usize], rig.pos[sh.elbow as usize]);
+        let l = length(sub(e, a));
+        if l <= 0.0 {
+            continue;
+        }
+        let d = scale(sub(e, a), 1.0 / l);
+        for (v, &p) in pos.iter().enumerate() {
+            let rel = sub(p, a);
+            let s = dot(rel, d) / l;
+            if !(-0.6 * f..=0.45 * f).contains(&s) {
+                continue;
+            }
+            if length(sub(rel, scale(d, s * l))) < 0.6 * l * (0.5 + 0.5 * f) {
+                m[v] = true;
+            }
+        }
+    }
+    m
+}
 
 /// Splits each twist group owner's weight along the limb (design §4.3):
 /// with ramp `r(t)` from 0 at `t0` to 1 at `t1`, and `m` twist joints in
 /// series, the owner's weight goes to the chain `owner, T1, …, Tm` by linear
 /// interpolation at position `r(t)·m`. For one twist joint that is exactly
 /// `w_T = w·r(t)`, `w_owner = w·(1 − r(t))`.
-fn twist_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig, ramp: (f32, f32)) {
+fn twist_pass(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    rig: &Rig,
+    ramp: (f32, f32),
+    arm_ramp: Option<(f32, f32)>,
+) {
     if rig.twists.is_empty() {
         return;
     }
+    let is_arm = |j: u16| rig.shoulders.iter().any(|s| s.arm == j);
     let (t0, t1) = if ramp.1 > ramp.0 && ramp.0.is_finite() && ramp.1.is_finite() {
         ramp
     } else {
@@ -1050,6 +1305,10 @@ fn twist_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig, ramp: (f32, f32)) 
                 continue;
             };
             let (t, _) = super::skeleton_roles::seg_closest(g.a, g.b, pos[v]);
+            let (t0, t1) = match arm_ramp {
+                Some(r) if is_arm(g.owner) => r,
+                _ => (t0, t1),
+            };
             let r = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
             let m = g.twists.len();
             let s = r * m as f32;
@@ -1308,6 +1567,9 @@ fn finger_pass(
             }
         }
     }
+    // Rings per phalanx per chain (the shorter phalanx at each knuckle over
+    // the ring spacing there, median over the knuckles): sets how many of
+    // the `smooth_iters` smoothing steps the chain gets (below).
     for (c, ch) in rig.fingers.iter().enumerate() {
         for k in 1..knots[c].len() {
             let sp = &mut spacing[c][k];
@@ -1470,6 +1732,9 @@ fn finger_pass(
         set_row(w, v, &out);
     }
     // Rebuild the chain + base share.
+    // Cosine of each finger vertex's offset from its chain axis to the palm
+    // direction (1 palm side, −1 back of the finger, 0 unknown).
+    let mut palm_cos = vec![0f32; n];
     let mut prof = Vec::new();
     let mut shift_buf: Vec<f32> = Vec::new();
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
@@ -1491,7 +1756,7 @@ fn finger_pass(
         let share: f32 = row.iter().filter(in_share).map(|i| i.weight).sum();
         // Back of the finger (cosine to the palm direction below 0) takes
         // the dorsal shift in proportion.
-        let back = rig.finger_palm[ci].map_or(0.0, |palm| {
+        let side = rig.finger_palm[ci].map_or(0.0, |palm| {
             let p = body.positions[v];
             let (i, t, _) = ch.project(p);
             let (a, b) = (ch.points[i], ch.points[i + 1]);
@@ -1509,8 +1774,10 @@ fn finger_pass(
             if lp <= 1e-6 {
                 return 0.0;
             }
-            (-(dot(off, pl) / (lo * lp))).clamp(0.0, 1.0)
+            dot(off, pl) / (lo * lp)
         });
+        palm_cos[v] = side;
+        let back = (-side).clamp(0.0, 1.0);
         shift_buf.clear();
         if let Some(d) = &shift[ci] {
             shift_buf.extend(d.iter().map(|x| x * back));
@@ -1562,13 +1829,25 @@ fn finger_pass(
         let b = buf.clone();
         set_row(w, v, &b);
     }
-    // Smoothing over the finger vertices and their one-ring.
+    // Smoothing over the fingers and their one-ring (design §13). It evens
+    // out the knuckle folds that crumple in a grip (W6: `finger_smoothing`
+    // 2 → 4), but on the back of the finger it also blurs the dorsal
+    // knuckle ring towards 50/50, which collapses in a fist on sparse hands
+    // (phone and game, 1–2 rings per phalanx: fist min 0.49–0.67 at 4
+    // steps). So only finger vertices off the back of the finger (cosine to
+    // the palm direction above FINGER_PALM_COS) and the hand vertices around
+    // the finger bases move; the back holds, as boundary values.
     if smooth_iters > 0 && stiffness.n() == n {
         let mut mask = vec![false; n];
+        for v in 0..n {
+            mask[v] = vchain[v] != u32::MAX && palm_cos[v] > FINGER_PALM_COS;
+        }
         for t in &body.tris {
             if t.iter().any(|&v| vchain[v as usize] != u32::MAX) {
                 for &v in t {
-                    mask[v as usize] = true;
+                    if vchain[v as usize] == u32::MAX {
+                        mask[v as usize] = true;
+                    }
                 }
             }
         }

@@ -345,7 +345,7 @@ fn tufted_cover(positions: &[Point3], tris: &[[u32; 3]]) -> (Cover, LaplacianSta
                     }
                     let x = u[0] * e1[0] + u[1] * e1[1] + u[2] * e1[2];
                     let y = u[0] * e2[0] + u[1] * e2[1] + u[2] * e2[2];
-                    ang = y.atan2(x);
+                    ang = libm::atan2(y, x);
                     if ang < 0.0 {
                         ang += 2.0 * std::f64::consts::PI;
                     }
