@@ -358,6 +358,15 @@ pub struct AutoWeightsOptions {
     /// its joint instead of driving into the palm. Default 0.3; 0 makes
     /// the distal phalanx rigid. Clamped to [0, 0.5].
     pub finger_tip_lag: f32,
+    /// Palm-side knuckle shift, in finger radii towards the base (grip
+    /// work): the mirror of [`Self::finger_dorsal_shift`] on the palm side
+    /// of the knuckles past the base (not the thumb). Default 0.
+    pub finger_palm_shift: f32,
+    /// Extra masked smoothing steps (cotan, λ = 0.5) on the palm side of
+    /// each finger root: the first 0.6 of the proximal phalanx and the palm
+    /// skin up to 0.6 phalanx behind the knuckle (not the thumb), where a
+    /// closed grip folds rows of creases. Default 0.
+    pub finger_root_smoothing: u32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
@@ -414,6 +423,8 @@ impl Default for AutoWeightsOptions {
             finger_dorsal_shift: 0.75,
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
+            finger_palm_shift: 0.0,
+            finger_root_smoothing: 0,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: 0.45,

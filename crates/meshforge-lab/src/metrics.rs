@@ -25,9 +25,9 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 13] = [
+const HAND: [&str; 16] = [
     "fist_min", "leak", "leak_max", "flip", "crumple", "pen", "xpen", "tip_mm", "estr", "palm_n",
-    "palm_mm", "punch_n", "punch_mm",
+    "palm_mm", "punch_n", "punch_mm", "crum_root", "fold", "fold_max",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -535,6 +535,9 @@ struct Hand {
     xpen: usize,
     tip: f32,
     estr: usize,
+    crum_root: usize,
+    fold: usize,
+    fold_max: f32,
 }
 
 impl Hand {
@@ -548,6 +551,9 @@ impl Hand {
             xpen: self.xpen.max(o.xpen),
             tip: self.tip.max(o.tip),
             estr: self.estr.max(o.estr),
+            crum_root: self.crum_root.max(o.crum_root),
+            fold: self.fold.max(o.fold),
+            fold_max: self.fold_max.max(o.fold_max),
         }
     }
 }
@@ -597,6 +603,9 @@ fn hand_metrics(
             }
             if a1 < 0.15 * a0 {
                 out.crum += 1;
+                if base_name(&b.skel, o).ends_with("Hand") {
+                    out.crum_root += 1;
+                }
             }
         }
     }
@@ -631,6 +640,13 @@ fn hand_metrics(
                 out.tip = out.tip.max(1e3 * s / n as f32);
             }
         }
+    }
+    if want("fold") || want("fold_max") {
+        // Hand skin edges whose dihedral grows > 60° (grip: knuckle-row
+        // creases).
+        let (mx, cnt) = crease(&b.skin, &b.skin_pairs, wpos, q, &h.on_hand, 60.0);
+        out.fold = cnt;
+        out.fold_max = mx;
     }
     if want("estr") {
         for &(u, v) in &h.edges {
@@ -990,6 +1006,9 @@ pub fn eval(
                 put("xpen", hw.xpen as f64);
                 put("tip_mm", hw.tip as f64);
                 put("estr", hw.estr as f64);
+                put("crum_root", hw.crum_root as f64);
+                put("fold", hw.fold as f64);
+                put("fold_max", hw.fold_max as f64);
                 put("palm_n", palm.0 as f64);
                 put("palm_mm", palm.1 as f64);
                 put("punch_n", punch.0 as f64);

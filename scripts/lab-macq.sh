@@ -29,7 +29,7 @@ for t in "$tdir" "$here/target"; do
   [[ -x "$t/loop/meshforge-lab" ]] && { bin="$t/loop/meshforge-lab"; break; }
 done
 [[ -n "$bin" ]] || { echo "lab-macq: no built binary; first run: cargo build -p meshforge-lab --profile loop" >&2; exit 1; }
-out="$here/bench-results/local/lab"
+out="${LAB_OUT:-$here/bench-results/local/lab}"
 mkdir -p "$out"
 
 # Minutes until the next blackout window starts (0 if inside one), and

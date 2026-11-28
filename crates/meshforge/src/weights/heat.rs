@@ -184,6 +184,8 @@ pub fn auto_weights_with(
             &heat.stiffness,
             opts.finger_smoothing,
             opts.finger_tip_lag,
+            opts.finger_palm_shift,
+            opts.finger_root_smoothing,
         );
     }
     if opts.smoothing.iterations > 0 {
@@ -1437,6 +1439,8 @@ fn finger_pass(
     stiffness: &super::sparse::SymCsc,
     smooth_iters: u32,
     tip_lag: f32,
+    palm_shift: f32,
+    root_smooth: u32,
 ) {
     if rig.fingers.is_empty() {
         return;
@@ -1587,8 +1591,14 @@ fn finger_pass(
     // distance of the chain's vertices near the knuckle to its polyline),
     // limited so the shifted blend centre stays in the first half of the
     // distal phalanx. The base blend is never shifted.
+    // Palm shift (`palm_shift` > 0): on the palm side the knuckle blend is
+    // centred `palm_shift` finger radii towards the base instead, limited
+    // to the second half of the proximal segment.
     let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
-    if dorsal > 0.0 && dorsal.is_finite() {
+    let mut pshift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
+    let dorsal_on = dorsal > 0.0 && dorsal.is_finite();
+    let palm_on = palm_shift > 0.0 && palm_shift.is_finite();
+    if dorsal_on || palm_on {
         let mut near: Vec<Vec<Vec<f32>>> =
             knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
         for v in 0..n {
@@ -1609,7 +1619,7 @@ fn finger_pass(
             if rig.finger_palm[c].is_none() {
                 continue;
             }
-            let d: Vec<f32> = (0..knots[c].len())
+            let r: Vec<f32> = (0..knots[c].len())
                 .map(|k| {
                     if k == 0 {
                         return 0.0;
@@ -1619,11 +1629,35 @@ fn finger_pass(
                         return 0.0;
                     }
                     r.sort_by(f32::total_cmp);
-                    let radius = r[r.len() / 2];
-                    (dorsal * radius).min(0.5 * ch.seg_len(k)).max(0.0)
+                    r[r.len() / 2]
                 })
                 .collect();
-            shift[c] = Some(d);
+            if dorsal_on {
+                shift[c] = Some(
+                    (0..r.len())
+                        .map(|k| {
+                            if k == 0 {
+                                0.0
+                            } else {
+                                (dorsal * r[k]).min(0.5 * ch.seg_len(k)).max(0.0)
+                            }
+                        })
+                        .collect(),
+                );
+            }
+            if palm_on && !thumb[c] {
+                pshift[c] = Some(
+                    (0..r.len())
+                        .map(|k| {
+                            if k == 0 {
+                                0.0
+                            } else {
+                                (palm_shift * r[k]).min(0.5 * ch.seg_len(k - 1)).max(0.0)
+                            }
+                        })
+                        .collect(),
+                );
+            }
         }
     }
     // Finger radius per chain: 1.2 × the median axis distance of the
@@ -1668,7 +1702,7 @@ fn finger_pass(
     // palm and the first phalanx (gated off by its end).
     // Cosine of the vertex's offset from chain `c`'s axis to the palm
     // direction (1 = palm side), when the rig shows it.
-    let palm_cos = |c: usize, p: Point3| -> Option<f32> {
+    let palm_cos_of = |c: usize, p: Point3| -> Option<f32> {
         let palm = rig.finger_palm[c]?;
         let ch = &rig.fingers[c];
         let (i, t, _) = ch.project(p);
@@ -1698,7 +1732,7 @@ fn finger_pass(
         }
         let l0 = rig.fingers[c].seg_len(0);
         let gate = 1.0 - smoothstep((s - 0.5 * l0) / (0.5 * l0).max(1e-6));
-        let side = palm_cos(c, p).map_or(1.0, |cs| smoothstep((cs + 0.7) / 0.5));
+        let side = palm_cos_of(c, p).map_or(1.0, |cs| smoothstep((cs + 0.7) / 0.5));
         1.0 - gate * side * smoothstep((d / r - RADIAL_IN) / RADIAL_W)
     };
     // Vertices on two chains (palm between the thumb and the index, the
@@ -1778,9 +1812,21 @@ fn finger_pass(
         });
         palm_cos[v] = side;
         let back = (-side).clamp(0.0, 1.0);
+        let front = side.clamp(0.0, 1.0);
         shift_buf.clear();
-        if let Some(d) = &shift[ci] {
-            shift_buf.extend(d.iter().map(|x| x * back));
+        if shift[ci].is_some() || pshift[ci].is_some() {
+            let nk = knots[ci].len();
+            shift_buf.resize(nk, 0.0);
+            if let Some(d) = &shift[ci] {
+                for (o, x) in shift_buf.iter_mut().zip(d) {
+                    *o += x * back;
+                }
+            }
+            if let Some(d) = &pshift[ci] {
+                for (o, x) in shift_buf.iter_mut().zip(d) {
+                    *o -= x * front;
+                }
+            }
         }
         let sh = (!shift_buf.is_empty()).then_some(&shift_buf[..]);
         chain_profile(varc[v], &knots[ci], &halfw[ci], sh, &mut prof);
@@ -1852,6 +1898,48 @@ fn finger_pass(
             }
         }
         smooth(w, stiffness, smooth_iters as usize, 0.5, Some(&mask));
+    }
+    // Finger roots (`finger_root_smoothing`): more smoothing on the palm
+    // side of each finger's base knuckle only, over the first 0.6 of the
+    // proximal phalanx and the palm skin up to 0.6 of it behind the
+    // knuckle (within `RADIAL_IN` finger radii of the axis, webs included).
+    // A closed grip folds the skin there into rows of creases.
+    if root_smooth > 0 && stiffness.n() == n {
+        let mut mask = vec![false; n];
+        for v in 0..n {
+            let c = vchain[v];
+            if c != u32::MAX {
+                let ci = c as usize;
+                mask[v] = !thumb[ci]
+                    && varc[v] < 0.6 * rig.fingers[ci].seg_len(0)
+                    && palm_cos[v] > FINGER_PALM_COS;
+                continue;
+            }
+            let p = body.positions[v];
+            let row = w.get(v);
+            for (ci, ch) in rig.fingers.iter().enumerate() {
+                if thumb[ci] || ch.base.is_none() || !radius[ci].is_finite() {
+                    continue;
+                }
+                let on = row.iter().any(|i| {
+                    i.weight > 0.05 && (Some(i.bone) == ch.base || chain_of[i.bone as usize] == ci as u32)
+                });
+                if !on {
+                    continue;
+                }
+                let l0 = ch.seg_len(0);
+                let (sa, d2) = chain_arc(ch, p);
+                if sa > -0.6 * l0
+                    && sa < 0.6 * l0
+                    && d2.sqrt() < RADIAL_IN * radius[ci]
+                    && palm_cos_of(ci, p).is_some_and(|x| x > FINGER_PALM_COS)
+                {
+                    mask[v] = true;
+                    break;
+                }
+            }
+        }
+        smooth(w, stiffness, root_smooth as usize, 0.5, Some(&mask));
     }
     // Leakage: on vertices dominated by a finger joint, drop other fingers.
     for v in 0..n {
