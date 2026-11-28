@@ -330,3 +330,27 @@ Stretch is no worse anywhere (L2 and max), with 0 flips and 0 overlap. Pack effi
 
 `auto` on the same node, before (33df5a4) and after: the same quality numbers on every input, and faster: sphere 64 9.6 to 5.4 ms, body 77.6 to 54.6, cylinder 4.0 to 1.4, torus 8.3 to 4.1, mechanical 2.6 to 0.6, sphere 256 97.2 to 90.7 (that one is dominated by ARAP).
 
+### UV project mode on the body (2026-11-27, farm job d19870f1, node z13flow, 4 threads)
+
+Branch `uv-project-body` at b12c74f (main merged). Same setup as above; the timed cases come from `run_farm.sh --case uv_project_pack --case uv_project_body` (margin 0.001, 21 repeats, medians) and the quality table from `uv_quality` against `uv_quality.py --methods smart_project` (margin 0.005), all in the one job.
+
+Timed cases: `uv_project_body` (CC0 body, new) 4.03 ms vs 10.3 ms (**2.56x**, was 0.29x in job 075760f5); `uv_project_pack` (sphere 256 x 128) 6.70 vs 24.3 ms (**3.63x**, was 3.29x).
+
+| input | method | charts | L2 stretch | max stretch | flips | pack eff | ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| uv_sphere_64x32 | meshforge project | 24 | 1.0012 | 1.11 | 0 | 59.5% | 1.4 |
+| uv_sphere_64x32 | Smart UV Project | 6 | 1.0227 | 1.57 | 0 | 53.0% | 1.4 |
+| body_game | meshforge project | 784 | 1.0013 | 1.34 | 0 | 32.4% | 3.7 |
+| body_game | Smart UV Project | 487 | 1.0185 | 1.68 | 0 | 24.4% | 10.2 |
+| cylinder_48x12 | meshforge project | 10 | 1.0005 | 1.06 | 0 | 73.8% | 0.3 |
+| cylinder_48x12 | Smart UV Project | 6 | 1.0216 | 1.91 | 0 | 76.3% | 0.4 |
+| torus_64x24 | meshforge project | 42 | 1.0011 | 1.10 | 0 | 42.3% | 1.2 |
+| torus_64x24 | Smart UV Project | 10 | 1.0221 | 1.60 | 0 | 45.7% | 1.1 |
+| mechanical | meshforge project | 21 | 1.0000 | 1.00 | 0 | 77.8% | 0.2 |
+| mechanical | Smart UV Project | 21 | 1.0000 | 1.00 | 0 | 76.7% | 0.2 |
+| uv_sphere_256x128 | meshforge project | 26 | 1.0011 | 1.12 | 0 | 64.8% | 6.4 |
+| uv_sphere_256x128 | Smart UV Project | 6 | 1.0224 | 1.59 | 0 | 53.9% | 23.2 |
+
+0 overlap on every meshforge row (Smart UV: 0.02% on the body). What changed: packing 784 charts with the skyline raster was about 80% of the body's time, so from 128 charts on, project mode packs the charts' bounding rectangles with a continuous skyline (`uv/boxpack.rs`; about 0.3 ms on the body, pack efficiency 36.3% to 32.4%, still above Smart UV's 24.4%). The rest of the pipeline lost allocations and passes: per-thread scratch instead of a mesh-sized buffer per rayon task, packer charts borrow their triangles, normalisation and flip checks in parallel, no buckets for small boundaries, one gather of triangle normals per chart direction. Chart count is unchanged: merging small charts (larger merge cones and size limits, a majority-vote smoothing of the face directions) took the body to 720 charts at best but lowered pack efficiency and did not save time, so it was left out. The other inputs have under 128 charts and keep the raster packer, with identical layouts.
+
+

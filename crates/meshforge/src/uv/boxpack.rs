@@ -207,7 +207,7 @@ pub(crate) fn pack_boxes(size: &[[f64; 2]], margin: f64, rotate: bool) -> Option
         .iter()
         .map(|s| if rotate { s[0].min(s[1]) } else { s[0] })
         .fold(0.0, f64::max);
-    if !(max_side > 0.0) {
+    if super::geom::not_gt(max_side, 0.0) {
         return None;
     }
     // Longest side first (on the body and the test shapes this beat
