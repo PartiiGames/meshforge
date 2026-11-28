@@ -12,7 +12,7 @@ description = "W1 gate: times and peak memory of the weights machinery on hlab m
 [workspace]
 
 [dependencies]
-meshforge = { path = "../crates/meshforge", default-features = false, features = ["gltf"] }
+meshforge = { path = "../crates/meshforge", default-features = false, features = ["gltf", "weights"] }
 
 [profile.release]
 lto = true

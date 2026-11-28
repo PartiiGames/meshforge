@@ -16,6 +16,8 @@
 //!       stay in the git-ignored testdata/hlab.
 //!   ... -- --auto --dump-weights ...   with BENCH_WEIGHTS_OUT=<prefix>,
 //!       writes each input's 4-influence rows to <prefix>.<name>.w4.
+//!   ... -- --det-hash   the CC0 determinism hashes (tests/determinism.rs), to
+//!       compare native with wasm32.
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
@@ -48,6 +50,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
+
+mod det;
 
 struct Counting;
 static CUR: AtomicUsize = AtomicUsize::new(0);
@@ -748,6 +752,10 @@ fn main() {
             "--auto" => auto = true,
             "--dump-raw" => dump_raw = true,
             "--dump-weights" => dump_weights = true,
+            "--det-hash" => {
+                det::run();
+                return;
+            }
             _ => paths.push(PathBuf::from(a)),
         }
     }

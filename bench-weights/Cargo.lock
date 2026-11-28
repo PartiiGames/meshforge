@@ -354,6 +354,7 @@ name = "meshforge"
 version = "0.1.0"
 dependencies = [
  "faer",
+ "libm",
  "serde_json",
 ]
 

@@ -27,6 +27,7 @@ use faer::sparse::linalg::cholesky::{
     factorize_symbolic_cholesky, CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw,
     SymmetricOrdering,
 };
+use faer::sparse::linalg::SupernodalThreshold;
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
 use faer::{Conj, Par, Side, Spec};
 use std::fmt;
@@ -95,14 +96,34 @@ pub struct LltAnalysis {
 }
 
 impl LltAnalysis {
-    /// Computes the AMD ordering and the symbolic factor of `a`.
+    /// Computes the AMD ordering and the symbolic factor of `a`, with
+    /// faer's own simplicial/supernodal choice.
     pub fn new(a: &SymCsc) -> Result<Self, SolverError> {
+        Self::with_threshold(a, SupernodalThreshold::AUTO)
+    }
+
+    /// As [`LltAnalysis::new`], always simplicial. The simplicial factor and
+    /// its triangular solves are plain scalar loops (one multiply, one
+    /// subtract, never fused), so the result has the same bits on every
+    /// target and SIMD level. The supernodal path runs faer's dense SIMD
+    /// kernels, which fuse multiply-adds where the target has FMA
+    /// (aarch64, x86-64 with FMA) and not on wasm32: the last bits would
+    /// differ between targets (design §13). On hlab's bodies (up to 18.6k
+    /// vertices) faer picks simplicial anyway.
+    pub fn portable(a: &SymCsc) -> Result<Self, SolverError> {
+        Self::with_threshold(a, SupernodalThreshold::FORCE_SIMPLICIAL)
+    }
+
+    fn with_threshold(a: &SymCsc, t: SupernodalThreshold) -> Result<Self, SolverError> {
         let view = symbolic_view(a)?;
         let symbolic = factorize_symbolic_cholesky(
             view,
             Side::Lower,
             SymmetricOrdering::Amd,
-            CholeskySymbolicParams::default(),
+            CholeskySymbolicParams {
+                supernodal_flop_ratio_threshold: t,
+                ..Default::default()
+            },
         )
         .map_err(|_| SolverError::OutOfMemory)?;
         Ok(LltAnalysis { symbolic })
@@ -619,17 +640,18 @@ pub enum Solver {
 }
 
 impl Solver {
-    /// Analyses `a` and factors it with Cholesky if the factor fits in
+    /// Analyses `a` and factors it with Cholesky (always simplicial:
+    /// [`LltAnalysis::portable`]) if the factor fits in
     /// `opts.max_factor_bytes`, else prepares PCG. If Cholesky reports the
     /// matrix is not positive definite, that error is returned (PCG would not
     /// converge either).
     pub fn new(a: &SymCsc, opts: &SolverOptions) -> Result<Solver, SolverError> {
         match opts.force {
             Some(Backend::Pcg) => return Ok(Solver::Pcg(Pcg::new(a, opts.pcg))),
-            Some(Backend::Llt) => return Ok(Solver::Llt(FaerLlt::factor(a)?)),
+            Some(Backend::Llt) => return Ok(Solver::Llt(LltAnalysis::portable(a)?.factor(a)?)),
             None => {}
         }
-        let an = LltAnalysis::new(a)?;
+        let an = LltAnalysis::portable(a)?;
         if an.peak_factor_bytes() > opts.max_factor_bytes {
             return Ok(Solver::Pcg(Pcg::new(a, opts.pcg)));
         }

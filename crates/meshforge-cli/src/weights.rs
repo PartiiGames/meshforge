@@ -8,8 +8,8 @@ use crate::run::check_glb_path;
 use crate::Out;
 use meshforge::io::gltf;
 use meshforge::weights::{
-    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, SkinnedMeshRef,
-    TransferOptions, TransferSource, TriMeshRef, WeightsReport,
+    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle,
+    SkinnedMeshRef, TransferOptions, TransferSource, TriMeshRef, WeightsReport,
 };
 use meshforge::{Point3, Scene, Skeleton, SkinWeights};
 use serde_json::{json, Value};
@@ -123,8 +123,13 @@ pub fn weights(
     body: &str,
     skeleton_from: Option<&str>,
     skin: usize,
+    shoulder_style: &str,
     out: Option<&str>,
 ) -> CliResult<Out> {
+    let shoulder_style = match shoulder_style {
+        "hlab" => ShoulderStyle::Hlab,
+        _ => ShoulderStyle::Heat,
+    };
     if let Some(o) = out {
         check_glb_path(o)?;
     }
@@ -155,7 +160,7 @@ pub fn weights(
     let idx: Vec<usize> = (0..scene.objects.len()).collect();
     let (pos, tri, offs) = merged(&scene, &idx);
     let t0 = Instant::now();
-    let o = auto_weights_with(&TriMeshRef::new(&pos, &tri), &skel, &AutoWeightsOptions::default()).map_err(|e| {
+    let o = auto_weights_with(&TriMeshRef::new(&pos, &tri), &skel, &AutoWeightsOptions { shoulder_style, ..Default::default() }).map_err(|e| {
         CliError::command("weights_failed", format!("auto_weights failed: {e}"))
             .hint("run 'meshforge validate' on the body and the skeleton file; the skeleton needs at least one deforming joint inside the mesh")
     })?;

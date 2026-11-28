@@ -166,6 +166,10 @@ All meshes of the first file are weighted together. The skeleton is the first gl
         /// Which skin of that file (default 0).
         #[arg(long, default_value_t = 0)]
         skin: usize,
+        /// Shoulder weighting: heat (default) or hlab (hlab's falloff, for
+        /// bodies that ship hlab's shoulder correctives).
+        #[arg(long, value_name = "STYLE", default_value = "heat", value_parser = ["heat", "hlab"])]
+        shoulder_style: String,
         /// Write the skinned result here.
         #[arg(long, short = 'o', value_name = "OUT.glb")]
         out: Option<String>,
@@ -435,8 +439,15 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             body,
             skeleton_from,
             skin,
+            shoulder_style,
             out,
-        } => weights::weights(&body, skeleton_from.as_deref(), skin, out.as_deref()),
+        } => weights::weights(
+            &body,
+            skeleton_from.as_deref(),
+            skin,
+            &shoulder_style,
+            out.as_deref(),
+        ),
         Cmd::Transfer {
             src,
             dst,

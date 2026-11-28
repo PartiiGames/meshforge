@@ -127,6 +127,23 @@ pub struct TwistGroup {
     pub b: Point3,
 }
 
+/// An arm's shoulder joints, found from the hand up: the clavicle is the
+/// first ancestor of the hand whose parent branches (three or more
+/// children: the upper spine with the neck and both clavicles).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shoulder {
+    /// The clavicle (`LeftShoulder`).
+    pub clavicle: u16,
+    /// Its parent, the upper spine (`Spine2`).
+    pub spine: u16,
+    /// The spine's child towards the head (`Neck`), if any.
+    pub neck: Option<u16>,
+    /// The upper arm (`LeftArm`).
+    pub arm: u16,
+    /// The elbow (`LeftForeArm`).
+    pub elbow: u16,
+}
+
 /// A joint chain with a polyline: fingers, hair, tongue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chain {
@@ -178,6 +195,8 @@ pub struct Rig {
     pub finger_palm: Vec<Option<Vec3>>,
     /// Per finger chain: true for a thumb (its first bone is the metacarpal).
     pub finger_thumb: Vec<bool>,
+    /// One per arm that the rig shows (see [`Shoulder`]).
+    pub shoulders: Vec<Shoulder>,
     /// Hair chains, with `base` = the parent of the first hair joint.
     pub hair: Vec<Chain>,
     /// Tongue chain(s), with `base` = their parent (normally `Jaw`).
@@ -392,6 +411,55 @@ impl Rig {
             .collect();
         rig.finger_palm = finger_palm_dirs(&rig.fingers, &thumb);
         rig.finger_thumb = thumb;
+        // Shoulders, from each hand up (deforming joints only; twist
+        // joints skipped).
+        let mut hands: Vec<usize> = rig
+            .fingers
+            .iter()
+            .filter_map(|c| c.base.map(|b| b as usize))
+            .collect();
+        hands.sort_unstable();
+        hands.dedup();
+        for h in hands {
+            let mut path = vec![h];
+            let mut j = h;
+            while let Some(p) = parent(j) {
+                if children[p].len() >= 3 || path.len() > 10 {
+                    break;
+                }
+                path.push(p);
+                j = p;
+            }
+            let core: Vec<usize> = path
+                .iter()
+                .copied()
+                .filter(|&q| roles[q] == JointRole::Deform)
+                .collect();
+            let Some(spine) = parent(j) else { continue };
+            if core.len() < 4 || children[spine].len() < 3 || roles[spine] != JointRole::Deform {
+                continue;
+            }
+            let k = core.len();
+            let neck = rig.head.and_then(|hd| {
+                children[spine].iter().map(|&c| c as usize).find(|&c| {
+                    let mut x = Some(hd as usize);
+                    while let Some(y) = x {
+                        if y == c {
+                            return true;
+                        }
+                        x = parent(y);
+                    }
+                    false
+                })
+            });
+            rig.shoulders.push(Shoulder {
+                clavicle: core[k - 1] as u16,
+                spine: spine as u16,
+                neck: neck.map(|n| n as u16),
+                arm: core[k - 2] as u16,
+                elbow: core[k - 3] as u16,
+            });
+        }
         rig
     }
 
@@ -508,7 +576,7 @@ pub fn finger_palm_dirs(fingers: &[Chain], thumb: &[bool]) -> Vec<Option<Vec3>> 
                 if length(a) > 0.0 && length(b) > 0.0 {
                     let (a, b) = (normalize(a), normalize(b));
                     curl = crate::math::add(curl, sub(b, a));
-                    bend += length(cross(a, b)).asin();
+                    bend += libm::asinf(length(cross(a, b)));
                 }
             }
             if bend > 3f32.to_radians() {

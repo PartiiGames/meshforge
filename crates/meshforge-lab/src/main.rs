@@ -19,6 +19,9 @@ mod correctives;
 #[allow(dead_code, clippy::all)]
 #[path = "../../meshforge/tests/support/gltf_anim.rs"]
 mod gltf_anim;
+#[allow(clippy::needless_range_loop)] // shared with the test harness, kept as written there
+#[path = "../../meshforge/tests/support/rebuild.rs"]
+mod rebuild;
 #[allow(dead_code, clippy::all)]
 #[path = "../../meshforge/tests/common/humanoid.rs"]
 mod humanoid;
@@ -215,22 +218,45 @@ impl Session {
                 let mut cols = BTreeMap::new();
                 let mut a_new = Vec::new();
                 for m in modes {
-                    let shipped = m == "shipped";
+                    // `rebuilt`: B with hlab's shoulder/elbow correctives
+                    // rebuilt from B's weights (B+cR), A with hlab's shipped
+                    // ones (A+c).
+                    let rebuilt = m == "rebuilt";
+                    let shipped = m == "shipped" || rebuilt;
                     if shipped && !b.has_correctives() {
                         continue;
                     }
-                    let suf = if shipped { "+c" } else { "" };
+                    let over = if rebuilt { b.rebuilt_src(&wb) } else { None };
+                    if rebuilt && over.is_none() {
+                        continue;
+                    }
+                    let suf = if rebuilt { "+cR" } else if shipped { "+c" } else { "" };
                     cols.insert(
                         format!("B{suf}"),
-                        metrics::eval(b, &wb, shipped, &p.poses, &p.metrics, gwb.as_deref()),
+                        metrics::eval(
+                            b,
+                            &wb,
+                            shipped,
+                            &p.poses,
+                            &p.metrics,
+                            gwb.as_deref(),
+                            over.as_ref(),
+                        ),
                     );
+                    let suf = if shipped { "+c" } else { "" };
                     if let Some(wa) = &b.wa {
-                        let ak = format!("{k}|{m}|{sel_key}");
+                        if rebuilt && modes.iter().any(|x| x == "shipped") {
+                            continue;
+                        }
+                        let am = if shipped { "shipped" } else { "none" };
+                        let ak = format!("{k}|{am}|{sel_key}");
                         let a = match self.a_cache.get(&ak) {
                             Some(a) => a.clone(),
                             None => {
                                 let g = b.garment.as_ref().map(|g| g.wa.as_slice());
-                                let a = metrics::eval(b, wa, shipped, &p.poses, &p.metrics, g);
+                                let a = metrics::eval(
+                                    b, wa, shipped, &p.poses, &p.metrics, g, None,
+                                );
                                 a_new.push((ak, a.clone()));
                                 a
                             }
@@ -358,11 +384,20 @@ impl Session {
         let frames = &b.frames[&r.pose];
         let k = r.frame.min(frames.len().saturating_sub(1));
         let pose = frames.get(k).ok_or("pose has no frames on this body")?;
-        let shipped = r.correctives == "shipped";
+        let rebuilt = r.correctives == "rebuilt";
+        let shipped = r.correctives == "shipped" || rebuilt;
         if shipped && !b.has_correctives() {
             return Err("no correctives on this body".into());
         }
         let src = b.src(&r.pose, k, shipped);
+        // `rebuilt`: column B with correctives rebuilt from B's weights.
+        let src_b: Option<Vec<meshforge::Point3>> = if rebuilt {
+            let wb = weights.get(&r.body).ok_or("no weights this run")?;
+            let m = b.rebuilt_src(wb).ok_or("cannot rebuild correctives on this body")?;
+            Some(m[&r.pose][k].clone())
+        } else {
+            None
+        };
         let find = |n: &str| humanoid::find(&b.skel, n);
         let (region, center, views, half) =
             render::region(&r.pose, pose, &find).ok_or("region joints missing")?;
@@ -375,7 +410,11 @@ impl Session {
                 },
                 _ => weights.get(&r.body).ok_or("no weights this run")?,
             };
-            let q = meshforge::weights::metrics::skin_lbs(src, w, &b.skel, pose);
+            let s = match (c.as_str(), &src_b) {
+                ("B", Some(sb)) => sb.as_slice(),
+                _ => src,
+            };
+            let q = meshforge::weights::metrics::skin_lbs(s, w, &b.skel, pose);
             cols.push((c.chars().next().unwrap(), q));
         }
         if cols.is_empty() {
@@ -386,7 +425,7 @@ impl Session {
             "render{i:02}_{}_{}_f{k}{}_{}.png",
             r.body.replace('/', "-"),
             r.pose,
-            if shipped { "_c" } else { "" },
+            if rebuilt { "_cR" } else if shipped { "_c" } else { "" },
             region.replace(' ', "-")
         );
         let f = dir.join(name);
