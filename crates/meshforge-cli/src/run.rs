@@ -18,10 +18,14 @@ pub struct RunArgs {
     pub session: Option<String>,
     pub dry_run: bool,
     pub max_faces: Option<u64>,
+    pub max_total_faces: Option<u64>,
     pub inputs: Vec<String>,
     pub out: Option<String>,
     pub object: Option<String>,
     pub preview: Option<String>,
+    /// `--preview` options (preview's defaults: both off).
+    pub preview_wireframe: bool,
+    pub preview_highlight: bool,
     pub keep_base64: bool,
 }
 
@@ -152,6 +156,7 @@ pub fn summarize(r: &Value) -> String {
         ("created_objects", "created"),
         ("deleted_objects", "deleted"),
         ("reverted", "reverted"),
+        ("reapplied", "reapplied"),
     ] {
         if let Some(l) = list(k) {
             parts.push(format!("{label}: {l}"));
@@ -271,15 +276,19 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
         None => (None, Session::new()),
     };
-    if let Some(m) = a.max_faces {
-        if let Some(f) = sfile.as_mut() {
-            f.max_faces = Some(m);
+    if let Some(f) = sfile.as_mut() {
+        if a.max_faces.is_some() {
+            f.max_faces = a.max_faces;
+        }
+        if a.max_total_faces.is_some() {
+            f.max_total_faces = a.max_total_faces;
         }
     }
     let max_faces = a.max_faces.or(sfile.as_ref().and_then(|f| f.max_faces));
-    if let Some(m) = max_faces {
-        crate::limits::apply(&mut session, m);
-    }
+    let max_total = a
+        .max_total_faces
+        .or(sfile.as_ref().and_then(|f| f.max_total_faces));
+    crate::limits::apply(&mut session, max_faces, max_total);
 
     let mut ctx = HintCtx {
         session: a.session.clone(),
@@ -409,12 +418,11 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     }
 
     if !ok {
-        if let (Some(f), false) = (&sfile, a.dry_run) {
-            f.save()?;
-        }
+        // A failed batch leaves the session file as it was (and creates none).
         let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx);
-        if let (Some(f), false) = (&sfile, a.dry_run) {
+        if let Some(f) = &sfile {
             e.body.insert("session".into(), json!(f.path));
+            e.body.insert("session_saved".into(), json!(false));
         }
         return Err(e);
     }
@@ -440,33 +448,65 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         );
     } else {
         if let Some(path) = &a.out {
-            let bytes = if path.to_ascii_lowercase().ends_with(".obj") {
+            let is_obj = path.to_ascii_lowercase().ends_with(".obj");
+            let (bytes, stats) = if is_obj {
                 if session.objects().len() > 1 {
                     eprintln!(
                         "note: {path} holds {} objects; importing an OBJ gives one merged object",
                         session.objects().len()
                     );
                 }
-                crate::objwrite::write_obj(&session).into_bytes()
+                let stats = session_stats(&mut session)?;
+                (crate::objwrite::write_obj(&session).into_bytes(), stats)
             } else {
                 export_glb(&mut session)?
             };
             write_file(path, &bytes)?;
             eprintln!("wrote {path} ({} bytes)", bytes.len());
-            extra.insert("glb_path".into(), json!(path));
-            extra.insert("glb_bytes".into(), json!(bytes.len()));
+            let (pk, bk) = if is_obj {
+                ("out_path", "out_bytes")
+            } else {
+                ("glb_path", "glb_bytes")
+            };
+            extra.insert(pk.into(), json!(path));
+            extra.insert(bk.into(), json!(bytes.len()));
+            extra.insert("triangles".into(), stats["tris"].clone());
+            extra.insert("vertices".into(), stats["vertices"].clone());
+            extra.insert("bbox".into(), stats["bbox"].clone());
         }
         if let Some(path) = &a.preview {
-            let opts = render::RenderOptions::default_preview();
+            let mut opts = render::RenderOptions::default_preview();
+            opts.wireframe = a.preview_wireframe;
+            opts.highlight = a.preview_highlight;
             let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
             let png = render::render_session(&session, &names, &opts)?;
             write_file(path, &png.bytes)?;
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
             extra.insert("preview_path".into(), json!(path));
+            extra.insert(
+                "preview".into(),
+                json!({"path": path, "width": png.width, "height": png.height,
+                    "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+                    "highlight": opts.highlight, "wireframe": opts.wireframe,
+                    "depth_cue": opts.depth_cue}),
+            );
         }
         if let Some(f) = &sfile {
-            f.save()?;
-            extra.insert("session".into(), json!(f.path));
+            if f.existed
+                || !f.log.is_empty()
+                || a.max_faces.is_some()
+                || a.max_total_faces.is_some()
+            {
+                f.save()?;
+                extra.insert("session".into(), json!(f.path));
+            } else {
+                eprintln!(
+                    "note: session '{}' does not exist and nothing was logged, so it was not created (create it with a state-changing command such as create_primitive)",
+                    f.path
+                );
+                extra.insert("session".into(), json!(f.path));
+                extra.insert("session_saved".into(), json!(false));
+            }
         }
     }
     let results: Vec<Value> = match reply.get("results") {
@@ -522,8 +562,40 @@ pub fn check_glb_path(p: &str) -> CliResult<()> {
     }
 }
 
-/// Exports every session object through the API's `export_glb`.
-pub fn export_glb(session: &mut Session) -> CliResult<Vec<u8>> {
+/// Triangles, vertices and bounding box over every object, from `query`
+/// (`{"tris","vertices","bbox"}` like the export stats).
+fn session_stats(session: &mut Session) -> CliResult<Value> {
+    let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
+    let (mut tris, mut verts) = (0u64, 0u64);
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for n in names {
+        let q = apply_reply(
+            session,
+            &json!({"op":"query","object":n,"include":["counts","bbox"]}),
+        )?;
+        let q = &q["result"]["query"];
+        tris += q["counts"]["triangles"].as_u64().unwrap_or(0);
+        verts += q["counts"]["vertices"].as_u64().unwrap_or(0);
+        if let (Some(mn), Some(mx)) = (q["bbox"]["min"].as_array(), q["bbox"]["max"].as_array()) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(mn[k].as_f64().unwrap_or(0.0));
+                hi[k] = hi[k].max(mx[k].as_f64().unwrap_or(0.0));
+            }
+        }
+    }
+    let bbox = if lo[0].is_finite() {
+        let c: Vec<f64> = (0..3).map(|k| (lo[k] + hi[k]) * 0.5).collect();
+        let s: Vec<f64> = (0..3).map(|k| hi[k] - lo[k]).collect();
+        json!({"min": lo, "max": hi, "center": c, "size": s})
+    } else {
+        Value::Null
+    };
+    Ok(json!({"tris": tris, "vertices": verts, "bbox": bbox}))
+}
+
+/// Exports every session object through the API's `export_glb` (default
+/// normals). Returns the bytes and the export's `stats`.
+pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let reply: Value = serde_json::from_str(&session.apply_json(r#"{"op":"export_glb"}"#))
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
@@ -535,8 +607,9 @@ pub fn export_glb(session: &mut Session) -> CliResult<Vec<u8>> {
             .hint("the session has no objects to export; load one with --in or create one with create_primitive"));
     }
     let s = reply["result"]["glb_base64"].as_str().unwrap_or("");
-    b64::decode(s)
-        .ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))
+    let bytes = b64::decode(s)
+        .ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))?;
+    Ok((bytes, reply["result"]["stats"].clone()))
 }
 
 fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliError {
@@ -578,7 +651,7 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
                 body.insert("failed_index".into(), i.clone());
             }
         }
-        body.insert("note".into(), json!("commands before failed_index were applied (and saved to --session); -o was not written"));
+        body.insert("note".into(), json!("nothing was saved: --session is unchanged and -o was not written; fix the failing command and run the whole batch again"));
     }
     e.body = Box::new(body);
     e

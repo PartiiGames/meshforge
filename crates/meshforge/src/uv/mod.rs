@@ -32,6 +32,7 @@ mod geom;
 pub mod metrics;
 mod pack;
 mod param;
+mod project;
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -43,7 +44,7 @@ use crate::attr::{AttrDomain, AttrKind};
 use crate::handles::{EdgeId, FaceId};
 use crate::mesh::Mesh;
 use chart::{ChartMesh, Ctx};
-use geom::V2;
+use geom::{V2, V3};
 use param::{ParamFail, ParamOpts};
 use std::fmt;
 
@@ -57,6 +58,12 @@ pub enum ChartMode {
     /// Only the given seams (plus mesh boundaries) cut. Charts that are not
     /// disks are still cut or split as needed.
     Seams,
+    /// Fast planar projection: faces are grouped by normal direction
+    /// (normals within about [`UnwrapOptions::angle_limit_deg`] of each
+    /// other) and each chart is projected orthographically onto its plane.
+    /// No solve; more stretch than `Auto` on curved surfaces. The seams in
+    /// [`UnwrapOptions`] are respected; `flatten` is ignored.
+    Project,
 }
 
 /// How each chart is flattened.
@@ -93,6 +100,15 @@ pub struct UnwrapOptions {
     pub margin: f32,
     /// Rotation freedom when packing. Default [`PackRotation::Arbitrary`].
     pub rotation: PackRotation,
+    /// Project charts: the largest angle (degrees) between the normals of
+    /// two faces in one chart, about; every face is within about half of it
+    /// of its chart's projection direction, so the worst stretch is about
+    /// `1 / cos(angle_limit_deg / 2)`. Smaller gives more charts and less
+    /// stretch. Range (0, 180]. Default 66.
+    pub angle_limit_deg: f32,
+    /// Project charts: how much face area (1) versus face count (0) decides
+    /// the projection directions. Range 0 ..= 1. Default 0.
+    pub area_weight: f32,
 }
 
 impl Default for UnwrapOptions {
@@ -107,6 +123,8 @@ impl Default for UnwrapOptions {
             arap_iterations: 12,
             margin: 0.005,
             rotation: PackRotation::Arbitrary,
+            angle_limit_deg: 66.0,
+            area_weight: 0.0,
         }
     }
 }
@@ -190,6 +208,19 @@ pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvE
             "max_deviation_deg must be in (0, 90]".into(),
         ));
     }
+    if !(opts.angle_limit_deg.is_finite()
+        && opts.angle_limit_deg > 0.0
+        && opts.angle_limit_deg <= 180.0)
+    {
+        return Err(UvError::InvalidOption(
+            "angle_limit_deg must be in (0, 180]".into(),
+        ));
+    }
+    if !(opts.area_weight.is_finite() && (0.0..=1.0).contains(&opts.area_weight)) {
+        return Err(UvError::InvalidOption(
+            "area_weight must be in 0 ..= 1".into(),
+        ));
+    }
     if opts.layer.is_empty() {
         return Err(UvError::InvalidOption("layer name is empty".into()));
     }
@@ -231,13 +262,98 @@ fn compute(
     for e in opts.seams.iter().chain(existing) {
         ctx.cut[e.index()] = true;
     }
+    let done = match opts.charts {
+        ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
+        ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
+    };
+    finish(mesh, &ctx, done, opts, report)
+}
+
+/// Project mode: group faces by normal, project each chart, bisect folds.
+fn project_and_split(
+    ctx: &mut Ctx,
+    opts: &UnwrapOptions,
+    report: &mut UnwrapReport,
+) -> Vec<(ChartMesh, Vec<V2>)> {
+    let nm = project::Normals::new(ctx);
+    let charts = project::project_charts(
+        ctx,
+        &nm,
+        opts.angle_limit_deg as f64,
+        opts.area_weight as f64,
+    );
+    // Faces tilted further than this from their chart's direction are
+    // peeled off into their own charts (bounds the worst stretch).
+    let cap = (0.5 * opts.angle_limit_deg as f64 * 1.35).min(85.0);
+    let cos_cap = cap.to_radians().cos();
+    let mut pending: Vec<(Vec<FaceId>, V3)> = charts;
+    let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        // Directions (parallel), then peel steep faces (sequential: labels).
+        let batch = std::mem::take(&mut pending);
+        let dirs: Vec<V3> = par_map(&batch, |(faces, cluster)| {
+            project::chart_direction(faces, &nm, *cluster)
+        });
+        let mut keep: Vec<(Vec<FaceId>, V3)> = Vec::with_capacity(batch.len());
+        for ((faces, _), d) in batch.into_iter().zip(dirs) {
+            match project::peel_steep(ctx, &faces, &nm, d, cos_cap) {
+                Some(pieces) => {
+                    report.splits += 1;
+                    pending.extend(pieces.into_iter().map(|p| (p, d)));
+                }
+                None => keep.push((faces, d)),
+            }
+        }
+        // Build and project (parallel).
+        let c: &Ctx = ctx;
+        let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_init(
+            keep,
+            || c.scratch(),
+            |scratch, (faces, d)| {
+                let cm = c.build_with(scratch, faces);
+                let uv = project::project(&cm, d);
+                (cm, d, uv)
+            },
+        );
+        for (cm, d, r) in results {
+            match r {
+                Some(uv) => done.push((cm, uv)),
+                None => match ctx.bisect(&cm.faces) {
+                    Some(pieces) => {
+                        report.splits += 1;
+                        pending.extend(pieces.into_iter().map(|p| (p, d)));
+                    }
+                    None => {
+                        let n = nm.face[cm.faces[0].index()];
+                        let uv = project::single_face(&cm, n).unwrap_or_else(|| {
+                            report.warnings.push(format!(
+                                "face {} could not be flattened without folds",
+                                cm.faces[0].raw()
+                            ));
+                            vec![[0.0, 0.0]; cm.pos.len()]
+                        });
+                        done.push((cm, uv));
+                    }
+                },
+            }
+        }
+    }
+    done
+}
+
+/// Auto and seam modes: charts, disk topology, LSCM/ARAP, split failures.
+fn flatten_charts(
+    ctx: &mut Ctx,
+    opts: &UnwrapOptions,
+    report: &mut UnwrapReport,
+) -> Vec<(ChartMesh, Vec<V2>)> {
     let charts = match opts.charts {
         ChartMode::Auto => {
-            let g = segment::face_geometry(&ctx);
+            let g = segment::face_geometry(ctx);
             let tol = (opts.max_deviation_deg as f64).to_radians().sin();
-            segment::auto_charts(&mut ctx, &g, tol)
+            segment::auto_charts(ctx, &g, tol)
         }
-        ChartMode::Seams => segment::seam_charts(&mut ctx),
+        _ => segment::seam_charts(ctx),
     };
     let popts = ParamOpts {
         arap_iterations: if opts.flatten == Flatten::Isometric {
@@ -303,6 +419,17 @@ fn compute(
             }
         }
     }
+    done
+}
+
+/// Packs the flattened charts and builds the corner values and the report.
+fn finish(
+    mesh: &Mesh,
+    ctx: &Ctx,
+    mut done: Vec<(ChartMesh, Vec<V2>)>,
+    opts: &UnwrapOptions,
+    mut report: UnwrapReport,
+) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
     // Deterministic chart order: by smallest face id.
     done.sort_by_key(|(cm, _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
 
@@ -311,10 +438,16 @@ fn compute(
         .map(|(cm, uv)| pack::PackChart {
             uv: uv.clone(),
             tris: cm.tris.clone(),
+            boundary: cm.boundary.clone(),
             area3d: cm.area3d(),
         })
         .collect();
-    let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation);
+    let effort = if opts.charts == ChartMode::Project {
+        pack::PackEffort::Fast
+    } else {
+        pack::PackEffort::Full
+    };
+    let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);
     if packed.margin_reduced {
         report
             .warnings
@@ -371,11 +504,26 @@ fn compute(
 }
 
 #[cfg(feature = "rayon")]
-fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(crate) fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
     use rayon::prelude::*;
     v.par_iter().map(f).collect()
 }
+/// `par_map` over owned items with per-thread state from `init`.
+#[cfg(feature = "rayon")]
+fn par_map_init<T: Send, S, R: Send>(
+    v: Vec<T>,
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(&mut S, T) -> R + Sync + Send,
+) -> Vec<R> {
+    use rayon::prelude::*;
+    v.into_par_iter().map_init(init, f).collect()
+}
 #[cfg(not(feature = "rayon"))]
-fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
+fn par_map_init<T, S, R>(v: Vec<T>, init: impl Fn() -> S, f: impl Fn(&mut S, T) -> R) -> Vec<R> {
+    let mut s = init();
+    v.into_iter().map(|t| f(&mut s, t)).collect()
+}
+#[cfg(not(feature = "rayon"))]
+pub(crate) fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
     v.iter().map(f).collect()
 }

@@ -38,6 +38,11 @@
 //!    faces nobody cut as the original polygons, and carry every attribute
 //!    layer across (corner layers interpolated barycentrically on split faces).
 //!
+//! 6. **Clean up slivers** left by rounding to float32: zero-length edges
+//!    are collapsed and zero-area caps flipped (`cleanup.rs`), so the result
+//!    passes `validate`; the clean-up is dropped if it cannot keep the mesh
+//!    closed and manifold.
+//!
 //! The output is closed and manifold whenever both inputs are closed (each
 //! vertex has a disk neighbourhood; where two solids touch along an edge or
 //! at a vertex, that edge/vertex is duplicated rather than shared by four
@@ -51,6 +56,7 @@
 mod assemble;
 mod cdt;
 mod classify;
+mod cleanup;
 mod exact;
 mod input;
 mod intersect;
@@ -199,6 +205,14 @@ pub struct BooleanStats {
     pub split_triangles: usize,
     /// Upper bound on output faces used for the `max_faces` check.
     pub face_bound: usize,
+    /// Vertices welded by the sliver clean-up (zero-length edges collapsed
+    /// after rounding to float32).
+    pub slivers_collapsed: usize,
+    /// Zero-area triangles removed by the sliver clean-up (edge flips).
+    pub slivers_flipped: usize,
+    /// Zero-volume shells (films where the solids only touch) removed by
+    /// the clean-up.
+    pub films_removed: usize,
 }
 
 /// A boolean result with warnings and counters.
@@ -463,9 +477,15 @@ pub fn boolean_with_report(
         || classify::label(&ops, &subs, &pts, 1),
     );
     let labels = [la, lb];
-    let (mesh, warn) = assemble::assemble(
+    let (mut mesh, warn) = assemble::assemble(
         &ops, &subs, &labels, &pts, &ploc, &rep, nva, scale, op, opts,
     )?;
+    if let Some((clean, cs)) = cleanup::clean_slivers(&mesh) {
+        mesh = clean;
+        stats.slivers_collapsed = cs.collapsed;
+        stats.slivers_flipped = cs.flipped;
+        stats.films_removed = cs.films;
+    }
     let mut warnings = Vec::new();
     if subs.iter().all(|s| s.cut.is_empty()) {
         warnings.push(no_overlap_warning(op, &labels));

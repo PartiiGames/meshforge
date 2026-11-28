@@ -507,7 +507,7 @@ fn import_skinned_creates_skeletons_and_undo_removes_them() {
 fn undo_redo() {
     let mut s = Session::new();
     let e = err(&mut s, json!({"op":"undo"}));
-    assert_eq!(e["code"], "nothing_to");
+    assert_eq!(e["code"], "nothing_to_undo");
     cube(&mut s, "a");
     let p0 = mesh(&s, "a").positions().to_vec();
     ok(
@@ -534,12 +534,13 @@ fn undo_redo() {
     // Selection restored with the geometry.
     assert_eq!(s.object("a").unwrap().selection.ids, vec![3]);
     let r = ok(&mut s, json!({"op":"redo","steps":5}));
-    assert_eq!(r["reverted"], json!(["transform a", "delete_faces a"]));
+    assert_eq!(r["reapplied"], json!(["transform a", "delete_faces a"]));
+    assert!(r.get("reverted").is_none());
     assert!(r["warnings"][0].as_str().unwrap().contains("only 2"));
     assert_eq!(mesh(&s, "a").positions(), &p1[..]);
     assert_eq!(mesh(&s, "a").num_faces(), 5);
     let e = err(&mut s, json!({"op":"redo"}));
-    assert_eq!(e["code"], "nothing_to");
+    assert_eq!(e["code"], "nothing_to_redo");
     // Undo all the way removes the object; a new command clears redo.
     let r = ok(&mut s, json!({"op":"undo","steps":3}));
     assert_eq!(r["deleted_objects"], json!(["a"]));
@@ -564,6 +565,7 @@ fn undo_memory_cap_and_step_limit() {
         max_faces: DEFAULT_MAX_FACES,
         undo_memory_cap: 1 << 20,
         undo_max_steps: 3,
+        ..Default::default()
     });
     for i in 0..5 {
         cube(&mut s, &format!("c{i}"));
@@ -884,13 +886,16 @@ fn doc_examples_run_in_sequence() {
         }
         let code = out["error"]["code"].as_str().unwrap_or_default();
         let op: Value = serde_json::from_str(&ex).unwrap();
-        // Stubbed ops, and the placeholder glTF bytes.
-        let expected =
-            code == "not_implemented" || (op["op"] == "import_gltf" && code == "invalid_argument");
+        // Stubbed ops, ops whose cargo feature is off, and the placeholder
+        // glTF bytes.
+        let expected = code == "not_implemented"
+            || code == "unsupported_op"
+            || (op["op"] == "import_gltf" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
     }
 }
 
+#[cfg(feature = "boolean")]
 #[test]
 fn boolean_command() {
     let mut s = Session::new();
@@ -940,7 +945,15 @@ fn boolean_command() {
         &mut s,
         json!({"op":"boolean","object":"a","with":"g","mode":"union"}),
     );
-    assert_eq!(e["code"], "op_failed");
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "with");
+    assert!(e["hint"].as_str().unwrap().contains("solidify"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"g","with":"a","mode":"union"}),
+    );
+    assert_eq!(e["code"], "invalid_argument");
+    assert_eq!(e["field"], "object");
     let e = err(
         &mut s,
         json!({"op":"boolean","object":"a","with":"b","mode":"xor"}),
@@ -948,6 +961,7 @@ fn boolean_command() {
     assert_eq!(e["code"], "parse");
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn uv_unwrap_command() {
     let mut s = Session::new();
@@ -986,10 +1000,22 @@ fn uv_unwrap_command() {
         r#"{"op":"uv_unwrap","object":"box","seams":[[0,7]]}"#,
         r#"{"op":"uv_unwrap","object":"box","layer":"normal"}"#,
         r#"{"op":"uv_unwrap","object":"box","method":"lscm"}"#,
+        r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":0}"#,
+        r#"{"op":"uv_unwrap","object":"box","method":"project","area_weight":2}"#,
     ] {
         let out: Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
         assert_eq!(out["ok"], false, "{bad}");
     }
+    // Project mode: a cube projects into its six faces without stretch.
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"area_weight":0.5,"layer":"uv2"}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let uv = &out["result"]["uv"];
+    assert_eq!(uv["charts"], 6, "{uv}");
+    assert_eq!(uv["flipped"], 0);
+    assert!(uv["max_stretch"].as_f64().unwrap() < 1.0001, "{uv}");
     // The face budget never blocks it: the face count does not change.
     let out: Value = serde_json::from_str(&s.apply_json(
         r#"[{"op":"set_limits","max_faces":1},{"op":"uv_unwrap","object":"box"}]"#,
@@ -999,4 +1025,110 @@ fn uv_unwrap_command() {
     // Undo restores the previous layer state.
     let out: Value = serde_json::from_str(&s.apply_json(r#"{"op":"undo"}"#)).unwrap();
     assert_eq!(out["ok"], true);
+}
+
+/// Without their cargo features, `boolean`, `uv_unwrap` and `decimate` still parse but
+/// answer `unsupported_op` (naming the feature) before any other check.
+#[cfg(any(not(feature = "boolean"), not(feature = "uv"), not(feature = "decimate")))]
+#[test]
+fn ops_without_their_feature_are_unsupported() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    let mut cases = Vec::new();
+    if cfg!(not(feature = "boolean")) {
+        cases.push((json!({"op":"boolean","object":"a","with":"missing","mode":"union"}), "boolean", "boolean"));
+    }
+    if cfg!(not(feature = "uv")) {
+        cases.push((json!({"op":"uv_unwrap","object":"missing"}), "uv_unwrap", "uv"));
+    }
+    if cfg!(not(feature = "decimate")) {
+        cases.push((json!({"op":"decimate","object":"a","ratio":0.5}), "decimate", "decimate"));
+    }
+    for (cmd, op, feature) in cases {
+        let out: Value = serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap();
+        assert_eq!(out["ok"], false, "{out}");
+        let e = &out["error"];
+        assert_eq!(e["code"], "unsupported_op", "{out}");
+        assert_eq!(e["op"], op);
+        assert_eq!(e["feature"], feature);
+        assert!(e["hint"].as_str().unwrap().contains(feature));
+        assert!(e["message"].as_str().unwrap().contains("nothing was changed"));
+    }
+}
+
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_command() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
+    );
+    let before = mesh(&s, "a").clone();
+    let tris = before.triangulate().len();
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","ratio":0.5}));
+    assert!(r["counts"]["faces"].as_u64().unwrap() as usize <= tris / 2);
+    mesh(&s, "a").validate().unwrap();
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(mesh(&s, "a"), &before);
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","triangles":100}));
+    assert_eq!(r["counts"]["faces"], 100);
+    // Locked vertices keep their position.
+    ok(&mut s, json!({"op":"undo"}));
+    let p0 = before.position(VertId::new(0));
+    ok(
+        &mut s,
+        json!({"op":"decimate","object":"a","triangles":60,"lock_vertices":[0]}),
+    );
+    let m = mesh(&s, "a");
+    assert!(m.vertices().any(|v| m.position(v) == p0));
+    // Argument checks.
+    for cmd in [
+        json!({"op":"decimate","object":"a"}),
+        json!({"op":"decimate","object":"a","ratio":0.5,"triangles":10}),
+        json!({"op":"decimate","object":"a","ratio":0}),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], "ratio");
+    }
+    let e = err(&mut s, json!({"op":"decimate","object":"a","error":-1}));
+    assert_eq!(e["field"], "error");
+    let e = err(
+        &mut s,
+        json!({"op":"decimate","object":"a","ratio":0.5,"lock_vertices":[999999]}),
+    );
+    assert_eq!(e["code"], "vertex_not_found");
+    // No-op target warns.
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","ratio":1}));
+    assert!(r["warnings"][0].as_str().unwrap().contains("nothing to decimate"), "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    // Materials stay on their faces.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0],"within_deg":60}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"top","target":"selection"}),
+    );
+    let m = mesh(&s, "a");
+    let mat = |m: &Mesh| -> Vec<i32> {
+        let l = m
+            .attr(crate::attr::AttrDomain::Face, "material")
+            .and_then(|l| l.as_i32())
+            .expect("i32 material layer");
+        m.faces().map(|f| l[f.index()]).collect()
+    };
+    let before: std::collections::BTreeSet<i32> = mat(m).into_iter().collect();
+    assert!(before.len() >= 2, "{before:?}");
+    ok(&mut s, json!({"op":"decimate","object":"a","ratio":0.3}));
+    let m = mesh(&s, "a");
+    let after: std::collections::BTreeSet<i32> = mat(m).into_iter().collect();
+    assert_eq!(before, after);
+    // Faces near the top keep the top material.
+    let top = *before.iter().max().unwrap();
+    for (f, id) in m.faces().zip(mat(m)) {
+        if m.face_centroid(f)[1] > 0.4 {
+            assert_eq!(id, top, "face near the top lost its material");
+        }
+    }
 }

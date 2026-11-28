@@ -118,8 +118,53 @@ fn options() -> impl Strategy<Value = UnwrapOptions> {
         })
 }
 
+/// Project-mode options (any angle limit and area weight).
+fn project_options() -> impl Strategy<Value = UnwrapOptions> {
+    (0u8..3, 0.0f32..0.05, 5.0f32..180.0, 0.0f32..=1.0).prop_map(|(rot, margin, angle, aw)| {
+        UnwrapOptions {
+            charts: ChartMode::Project,
+            rotation: [
+                PackRotation::None,
+                PackRotation::Ninety,
+                PackRotation::Arbitrary,
+            ][rot as usize],
+            margin,
+            angle_limit_deg: angle,
+            area_weight: aw,
+            ..Default::default()
+        }
+    })
+}
+
+/// [`check`] plus: no chart overlaps another or itself.
+fn check_no_overlap(m: &Mesh, opts: &UnwrapOptions) -> Result<(), TestCaseError> {
+    check(m, opts)?;
+    let mut m = m.clone();
+    unwrap(&mut m, opts).map_err(|e| TestCaseError::fail(e.to_string()))?;
+    let met = measure(&m, &opts.layer).unwrap();
+    prop_assert!(met.overlap < 1e-3, "{:?}", met);
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn soups_project(m in soup(), o in project_options()) {
+        check(&m, &o)?;
+    }
+
+    #[test]
+    fn jittered_shapes_project(m in jittered(), o in project_options()) {
+        check_no_overlap(&m, &o)?;
+    }
+
+    #[test]
+    fn extruded_cubes_project(m in extruded(), o in project_options(), seam_pick in prop::collection::vec(0u32..400, 0..8)) {
+        let edges: Vec<EdgeId> = m.edges().collect();
+        let seams = seam_pick.iter().map(|&i| edges[i as usize % edges.len()]).collect();
+        check_no_overlap(&m, &UnwrapOptions { seams, ..o })?;
+    }
 
     #[test]
     fn soups_unwrap(m in soup(), o in options()) {

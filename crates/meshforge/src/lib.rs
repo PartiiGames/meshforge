@@ -9,10 +9,21 @@
 //! See `docs/mesh-core.md` in the repository for the data-structure design,
 //! handle stability rules, the non-manifold import policy and the attribute model.
 //!
-//! Feature flags:
-//! - `gltf` (default): glTF 2.0 import/export (`io::gltf`).
+//! Feature flags (all on by default except `rayon`; see the README's
+//! "Cargo features" table):
+//! - `gltf`: glTF 2.0 import/export (`io::gltf`).
+//! - `command`: the JSON agent API (`command`); needs `gltf` and `modifiers`.
+//! - `weights`: automatic skin weights and weight transfer (`weights`).
+//! - `uv`: UV unwrap and packing (`uv`).
+//! - `boolean`: mesh booleans (`ops::boolean`).
+//! - `decimate`: quadric edge-collapse simplification (`ops::decimate`).
+//! - `bevel`: edge and vertex bevel (`ops::bevel_edges`, `ops::bevel_vertices`).
+//! - `modifiers`: array, solidify and the modifier stack (`modifiers`); needs `bevel`.
 //! - `rayon` (off): multithreaded kernels. Everything works without it,
 //!   including on `wasm32-unknown-unknown`.
+//!
+//! The mesh core (`Mesh`, `Scene`, `Skeleton`, `TriMesh`, primitives, OBJ
+//! import and the light edit ops in [`ops`]) is always built.
 //!
 //! The library never touches the filesystem: all I/O takes and returns bytes.
 #![forbid(unsafe_code)]
@@ -29,14 +40,33 @@ pub(crate) mod hash;
 pub mod io;
 pub mod math;
 pub mod mesh;
+#[cfg(feature = "modifiers")]
 pub mod modifiers;
 pub mod ops;
 mod primitives;
 pub mod scene;
 pub mod skin;
 pub mod trimesh;
+#[cfg(feature = "uv")]
 pub mod uv;
+#[cfg(feature = "weights")]
 pub mod weights;
+/// Without `weights`, booleans and decimate's quality metrics (the BVH) and
+/// UV (the sparse solver) still use parts of `src/weights/`; build just
+/// those, crate-private.
+#[cfg(all(
+    not(feature = "weights"),
+    any(feature = "uv", feature = "boolean", feature = "decimate")
+))]
+#[allow(dead_code, clippy::neg_cmp_op_on_partial_ord)]
+pub(crate) mod weights {
+    #[cfg(any(feature = "boolean", feature = "decimate"))]
+    pub(crate) mod bvh;
+    #[cfg(feature = "uv")]
+    pub(crate) mod solver;
+    #[cfg(feature = "uv")]
+    pub(crate) mod sparse;
+}
 
 pub use attr::{AttrData, AttrDomain, AttrKind};
 pub use handles::{EdgeId, FaceId, HalfEdgeId, VertId};
@@ -46,7 +76,7 @@ pub use scene::{Object, Scene};
 pub use skin::{Bone, Influence, Skeleton, SkinWeights};
 pub use trimesh::TriMesh;
 
-/// Compiles the README example as a doctest.
-#[cfg(doctest)]
+/// Compiles the README example as a doctest (it uses `weights`).
+#[cfg(all(doctest, feature = "weights"))]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;

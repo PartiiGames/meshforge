@@ -17,7 +17,7 @@
 # them with the same code as meshforge's own result.
 #
 #   Blender -b -t 4 --factory-startup --python bench-blender/uv_quality.py -- \
-#       --dir /tmp/uvq [--margin 0.005] [--repeat 3]
+#       --dir /tmp/uvq [--margin 0.005] [--repeat 3] [--methods smart_project]
 #
 # The body input is read from testdata as numbers only; nothing is rendered.
 
@@ -128,6 +128,8 @@ def main():
     ap.add_argument("--margin", type=float, default=0.005)
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--only", default=None)
+    ap.add_argument("--methods", default=None,
+                    help="comma-separated subset of smart_project,angle_based,min_stretch")
     args = ap.parse_args(argv)
     with open(os.path.join(args.dir, "inputs.json")) as f:
         inputs = json.load(f)
@@ -135,6 +137,9 @@ def main():
     if "MINIMUM_STRETCH" in [i.identifier for i in
                              bpy.ops.uv.unwrap.get_rna_type().properties["method"].enum_items]:
         methods.append("min_stretch")
+    if args.methods:
+        want = args.methods.split(",")
+        methods = [m for m in methods if m in want]
     results = []
     for inp in inputs:
         if args.only and inp["name"] != args.only:

@@ -128,6 +128,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_isolated_vertices: bool,
     },
+    /// Simplifies the object to fewer triangles by quadric edge collapse
+    /// (`meshforge::ops::decimate`). Give exactly one of `ratio`,
+    /// `triangles`, `error`. The result is all triangles and every id changes.
+    Decimate {
+        /// Object name.
+        object: String,
+        /// Keep this fraction of the triangles, in (0, 1].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f32>,
+        /// Keep at most this many triangles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        triangles: Option<u32>,
+        /// Collapse while the error stays below this, relative to the
+        /// bounding-box diagonal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<f32>,
+        /// Vertices that must not move (their faces are kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_vertices: Option<Vec<u32>>,
+        /// Also lock the vertices of the current selection (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_selection: bool,
+        /// Keep edges sharper than this many degrees like seams (default: none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature_angle: Option<f32>,
+        /// Never move boundary vertices (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_boundary: bool,
+        /// Never remove a small shell entirely (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_shells: bool,
+    },
     /// Scales, then rotates, then translates vertices about a pivot.
     Transform {
         /// Object name.
@@ -253,7 +285,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
-    /// Replaces a modifier's parameters and/or toggles it.
+    /// Replaces a modifier's parameters (whole, or only some keys with
+    /// `set`) and/or toggles it.
     SetModifier {
         /// Object name.
         object: String,
@@ -262,6 +295,10 @@ pub enum Command {
         /// New definition (default: keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modifier: Option<crate::modifiers::ModifierEntry>,
+        /// Only these keys change, e.g. `{"count":5}`: merged into the
+        /// existing modifier and validated (the type cannot change).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<serde_json::Map<String, serde_json::Value>>,
         /// Enable or disable (default: keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
@@ -308,7 +345,8 @@ pub enum Command {
         /// Object name.
         object: String,
         /// `auto` (default): automatic charts that also respect `seams`;
-        /// `seams`: charts are the regions between seams only.
+        /// `seams`: charts are the regions between seams only; `project`:
+        /// fast planar projection of normal-direction groups.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<UvMethod>,
         /// Extra seam edges, each named by its two vertex ids.
@@ -333,6 +371,14 @@ pub enum Command {
         /// developable proxy, degrees (default 12; smaller = more charts).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_deviation_deg: Option<f32>,
+        /// Project charts: largest angle between face normals in one chart,
+        /// degrees (default 66; smaller = more charts, less stretch).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_limit_deg: Option<f32>,
+        /// Project charts: 0 (default) = every face counts the same when
+        /// choosing projection directions, 1 = by face area.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area_weight: Option<f32>,
     },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
@@ -406,6 +452,9 @@ pub enum Command {
         /// Largest face count an op may produce for one object.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_faces: Option<u64>,
+        /// Largest face count of all objects together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_total_faces: Option<u64>,
     },
     /// Insets faces inside their outline, joined by a ring of quads.
     Inset {
@@ -530,6 +579,7 @@ pub const ALL_OPS: &[&str] = &[
     "merge_by_distance",
     "loop_cut",
     "delete_faces",
+    "decimate",
     "transform",
     "bevel",
     "array",
@@ -569,6 +619,7 @@ impl Command {
             Command::MergeByDistance { .. } => "merge_by_distance",
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
+            Command::Decimate { .. } => "decimate",
             Command::Transform { .. } => "transform",
             Command::Bevel { .. } => "bevel",
             Command::Array { .. } => "array",
@@ -606,6 +657,8 @@ pub enum UvMethod {
     Auto,
     /// Only the given seams cut.
     Seams,
+    /// Planar projection charts grouped by normal direction (fast).
+    Project,
 }
 
 /// `uv_unwrap` flattening.
@@ -1076,7 +1129,7 @@ pub struct SelectionInfo {
 }
 
 /// Longest id list put in a result; longer lists are truncated (counts stay exact).
-pub const MAX_LISTED_IDS: usize = 4096;
+pub const MAX_LISTED_IDS: usize = 50;
 
 /// A bounding box as reported to the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -1157,6 +1210,18 @@ pub struct ValidateInfo {
     /// Some of them, as vertex id pairs (at most 16).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degenerate_edge_ids: Vec<[u32; 2]>,
+    /// Face pairs that pass through each other (an unclamped bevel, an
+    /// inset folding over, overlapping parts joined into one object).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub self_intersections: usize,
+    /// Some of them (at most 16), lower face id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub self_intersection_pairs: Vec<[u32; 2]>,
+    /// Set when the self-intersection check was capped on a big mesh: it
+    /// probed only this many of the mesh's triangles, so the count is a
+    /// lower bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_intersections_sampled: Option<String>,
 }
 
 fn is_zero(x: &usize) -> bool {
@@ -1187,6 +1252,11 @@ pub struct Stats {
 pub struct Limits {
     /// Largest face count an op may produce for one object.
     pub max_faces: u64,
+    /// Largest face count of all objects together.
+    pub max_total_faces: u64,
+    /// Faces of all objects now (objects with modifiers count with their
+    /// predicted evaluated size).
+    pub total_faces: u64,
 }
 
 /// A material of the session (glTF PBR metallic-roughness).
@@ -1318,6 +1388,10 @@ pub struct CommandResult {
     /// True if an id list above was cut at [`MAX_LISTED_IDS`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ids_truncated: bool,
+    /// Full lengths of the id lists above that were cut (keys
+    /// `new_faces`, `new_vertices`, `deleted_faces`, `deleted_vertices`).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub id_counts: std::collections::BTreeMap<String, usize>,
     /// Number of vertices moved (`transform`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_vertices: Option<usize>,
@@ -1361,9 +1435,12 @@ pub struct CommandResult {
     /// `set_material`: faces assigned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assigned_faces: Option<usize>,
-    /// Labels of the commands undone or redone.
+    /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
+    /// Labels of the commands re-applied (`redo`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reapplied: Vec<String>,
     /// Undo/redo depth.
     pub history: HistoryInfo,
     /// Non-fatal notes.
@@ -1384,6 +1461,15 @@ pub enum CommandError {
     Parse {
         /// Parser message (names the bad field or op).
         detail: String,
+        /// Path of the offending key, dotted for nested keys (`noise.seed`,
+        /// `select.faces_facing`), when it can be told; `op` for an unknown
+        /// op.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// The type that key takes (the schema's vocabulary: `int`,
+        /// `number[3]`, `object`, ...), when known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
     },
     /// No object has this name.
     UnknownObject {
@@ -1448,15 +1534,21 @@ pub enum CommandError {
         #[serde(skip_serializing_if = "Option::is_none")]
         hint: Option<String>,
     },
-    /// The command would make more faces than the session's `max_faces`.
+    /// The command would make more faces than the session's `max_faces`
+    /// (one object), or `max_total_faces` (all objects together).
     /// Checked before anything is allocated; nothing changed.
     BudgetExceeded {
         /// The op.
         op: String,
-        /// Predicted face count of the object the op would produce.
+        /// Predicted face count of the object the op would produce (with
+        /// `limit_kind: "total"`: of the whole session afterwards).
         estimated_faces: u64,
         /// The session limit (`set_limits` changes it).
         limit: u64,
+        /// `"total"` when the session-wide `max_total_faces` was hit; absent
+        /// for the per-object `max_faces`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
         #[serde(skip_serializing_if = "Option::is_none")]
         field: Option<String>,
@@ -1467,6 +1559,16 @@ pub enum CommandError {
     NotImplemented {
         /// The op.
         op: String,
+    },
+    /// The op exists in the API but this build of meshforge was compiled
+    /// without the cargo feature it needs. Nothing changed.
+    UnsupportedOp {
+        /// The op.
+        op: String,
+        /// The cargo feature that provides it.
+        feature: String,
+        /// What to do instead.
+        hint: String,
     },
     /// An edit op refused the input.
     OpFailed {
@@ -1487,11 +1589,10 @@ pub enum CommandError {
         /// Encoder message.
         reason: String,
     },
-    /// Nothing to undo / redo.
-    NothingTo {
-        /// `undo` or `redo`.
-        action: String,
-    },
+    /// `undo` with an empty undo history.
+    NothingToUndo,
+    /// `redo` with an empty redo history.
+    NothingToRedo,
     /// A kernel invariant broke (a bug); the command was rolled back.
     Internal {
         /// Details.
@@ -1499,7 +1600,43 @@ pub enum CommandError {
     },
 }
 
+/// Ops that exist in the API but need a cargo feature: `(op, feature)`.
+pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
+    ("boolean", "boolean"),
+    ("uv_unwrap", "uv"),
+    ("decimate", "decimate"),
+];
+
+/// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
+const FEATURE_GATED_ON: &[bool] = &[
+    cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "decimate"),
+];
+
+/// The cargo feature `op` needs if this build was compiled without it
+/// (`None` when the op is available). Such ops still parse; applying one
+/// answers `unsupported_op`, and `ops_schema` lists it under `unavailable_ops`.
+pub fn unavailable_feature(op: &str) -> Option<&'static str> {
+    FEATURE_GATED_OPS
+        .iter()
+        .zip(FEATURE_GATED_ON)
+        .find(|((o, _), _)| *o == op)
+        .and_then(|(&(_, f), &on)| (!on).then_some(f))
+}
+
 impl CommandError {
+    /// An `unsupported_op` for an op whose cargo feature is off.
+    pub(crate) fn unsupported(op: &str, feature: &str) -> Self {
+        CommandError::UnsupportedOp {
+            op: op.into(),
+            feature: feature.into(),
+            hint: format!(
+                "use a meshforge build with the '{feature}' feature (the default and full wasm builds have it)"
+            ),
+        }
+    }
+
     pub(crate) fn invalid(field: &str, reason: impl Into<String>) -> Self {
         CommandError::InvalidArgument {
             field: field.into(),
@@ -1537,7 +1674,21 @@ fn list(names: &[String]) -> String {
 impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CommandError::Parse { detail } => write!(f, "invalid command: {detail}"),
+            CommandError::Parse {
+                detail,
+                field,
+                expected,
+            } => {
+                write!(f, "invalid command: ")?;
+                match field {
+                    Some(k) if !detail.contains(&format!("`{k}`")) => write!(f, "{k}: {detail}")?,
+                    _ => write!(f, "{detail}")?,
+                }
+                if let Some(t) = expected {
+                    write!(f, " (expected {t})")?;
+                }
+                Ok(())
+            }
             CommandError::UnknownObject { name, available } => {
                 write!(f, "object '{name}' does not exist; {}", list(available))
             }
@@ -1624,22 +1775,34 @@ impl fmt::Display for CommandError {
                 op,
                 estimated_faces,
                 limit,
+                limit_kind,
                 hint,
                 ..
-            } => write!(
-                f,
-                "{op} would make about {estimated_faces} faces, over the session limit of {limit} (max_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
-            ),
+            } => match limit_kind.as_deref() {
+                Some("total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} faces in all objects, over the session limit of {limit} (max_total_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
+                ),
+                _ => write!(
+                    f,
+                    "{op} would make about {estimated_faces} faces, over the session limit of {limit} (max_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
+                ),
+            },
             CommandError::NotImplemented { op } => write!(
                 f,
                 "op '{op}' is defined but not implemented in this build yet; nothing was changed"
+            ),
+            CommandError::UnsupportedOp { op, feature, hint } => write!(
+                f,
+                "op '{op}' is not in this build (meshforge was compiled without the '{feature}' feature); nothing was changed; {hint}"
             ),
             CommandError::OpFailed { op, reason } => write!(f, "{op} failed: {reason}"),
             CommandError::Import { format, reason } => {
                 write!(f, "{format} import failed: {reason}")
             }
             CommandError::Export { reason } => write!(f, "export failed: {reason}"),
-            CommandError::NothingTo { action } => write!(f, "nothing to {action}"),
+            CommandError::NothingToUndo => write!(f, "nothing to undo"),
+            CommandError::NothingToRedo => write!(f, "nothing to redo"),
             CommandError::Internal { reason } => write!(
                 f,
                 "internal error (the command was rolled back; please report): {reason}"

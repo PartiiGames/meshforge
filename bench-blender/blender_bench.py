@@ -360,6 +360,23 @@ class Mirror(ModifierApply):
         return m
 
 
+class Decimate(ModifierApply):
+    impl = ("Decimate modifier (Collapse, use_collapse_triangulate=True, no symmetry)"
+            " + bpy.ops.object.modifier_apply")
+
+    def setup_modifier(self, obj):
+        p = self.case["op_params"]
+        if p.get("method", "collapse") != "collapse":
+            raise ValueError("only method = collapse is supported")
+        m = obj.modifiers.new("decimate", "DECIMATE")
+        m.decimate_type = "COLLAPSE"
+        m.ratio = float(p["ratio"])
+        # Keep the result triangulated (meshforge outputs triangles), so
+        # face counts compare triangle for triangle.
+        m.use_collapse_triangulate = bool(p.get("triangulate", True))
+        m.use_symmetry = False
+
+
 class Bevel(ModifierApply):
     impl = "Bevel modifier (edges, limit method ANGLE, offset width) + bpy.ops.object.modifier_apply"
 
@@ -483,7 +500,13 @@ class UvSmartProject:
 
     def __init__(self, base, case):
         self.base = base
-        self.margin = float(case["op_params"].get("margin", 0.001))
+        op = case["op_params"]
+        self.margin = float(op.get("margin", 0.001))
+        self.angle_limit = float(op.get("angle_limit_deg", 66.0))
+        self.area_weight = float(op.get("area_weight", 0.0))
+        if type(self) is UvSmartProject:
+            self.impl = ("bpy.ops.uv.smart_project (angle_limit %g deg, area_weight %g, margin_method "
+                         "FRACTION) in edit mode" % (self.angle_limit, self.area_weight))
 
     def _filtered(self, op, **kw):
         props = op.get_rna_type().properties.keys()
@@ -491,8 +514,9 @@ class UvSmartProject:
 
     def _smart(self):
         bpy.ops.uv.smart_project(**self._filtered(
-            bpy.ops.uv.smart_project, angle_limit=math.radians(66.0), margin_method="FRACTION",
-            island_margin=self.margin, area_weight=0.0, correct_aspect=True, scale_to_bounds=False))
+            bpy.ops.uv.smart_project, angle_limit=math.radians(self.angle_limit), margin_method="FRACTION",
+            island_margin=self.margin, area_weight=self.area_weight, correct_aspect=True,
+            scale_to_bounds=False))
 
     def prepare(self, i):
         self.obj = new_object("uv", self.base.copy())
@@ -611,10 +635,12 @@ OPS = {
     "vertex_normals": {"default": VertexNormals},
     "gltf_export": {"default": GltfExport},
     "uv_unwrap_pack": {"default": UvSmartProject, "angle_based": UvAngleBased},
+    "uv_project_pack": {"default": UvSmartProject},
 
 
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
+    "decimate": {"default": Decimate},
 }
 
 
@@ -711,6 +737,8 @@ def run_case(case, threads, repeat, warmup, impl_name):
         "times_ms": times,
     }
     res.update(summarize(times))
+    if case.get("count_tolerance"):
+        res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")
     if exp and "volume" in (extra or {}):
         # Boolean cases: closed output, volume within tolerance if pinned.

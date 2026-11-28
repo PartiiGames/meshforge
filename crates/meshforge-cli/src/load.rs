@@ -203,6 +203,18 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
     Err(match code {
         "object_exists" => CliError::usage(format!("cannot load '{path}': {msg}"))
             .hint(format!("give it another name: --in other_name={path}")),
+        "budget_exceeded" => {
+            let mut e = CliError::command(code, format!("cannot import '{path}': {msg}"))
+                .hint(crate::hints::for_api_error(err, Some(cmd), &Default::default()));
+            if let Value::Object(m) = err {
+                for (k, v) in m {
+                    if k != "message" && k != "code" {
+                        e.fields.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            e
+        }
         _ => CliError::io(format!("cannot import '{path}': {msg}")).hint(match file.format {
             Format::Obj => "check the file is Wavefront OBJ text with 'v' and 'f' lines",
             _ => "check the file is valid glTF 2.0 with triangle meshes (run 'meshforge validate' on it)",

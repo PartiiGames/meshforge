@@ -1,7 +1,7 @@
 //! `meshforge info` and `meshforge validate`.
 
 use crate::error::{CliError, CliResult};
-use crate::load::{self, ModelFile};
+use crate::load;
 use crate::Out;
 use meshforge::attr::{AttrDomain, MATERIAL};
 use meshforge::command::Session;
@@ -10,7 +10,11 @@ use meshforge::{Mesh, Skeleton};
 use serde_json::{json, Value};
 
 struct Loaded {
-    file: ModelFile,
+    /// `glb`, `gltf`, `obj` or `mfs`.
+    format: &'static str,
+    bytes: usize,
+    /// For a session file: its history and log length.
+    session_info: Option<Value>,
     session: Session,
     names: Vec<String>,
     stats: Vec<ImportStats>,
@@ -18,7 +22,35 @@ struct Loaded {
 }
 
 fn load(path: &str) -> CliResult<Loaded> {
-    let file = load::read_model(path)?;
+    if path.to_ascii_lowercase().ends_with(".mfs") {
+        if !std::path::Path::new(path).exists() {
+            return Err(CliError::io(format!("session '{path}' does not exist"))
+                .hint("create it with 'meshforge apply --session FILE.mfs -e <command>'"));
+        }
+        let (sf, session) = crate::session_file::SessionFile::open(path)?;
+        let names = session.objects().iter().map(|o| o.name.clone()).collect();
+        let h = session.history();
+        return Ok(Loaded {
+            format: "mfs",
+            bytes: std::fs::metadata(path).map_or(0, |m| m.len() as usize),
+            session_info: Some(
+                json!({"logged_commands": sf.log.len(), "max_faces": sf.max_faces,
+                "max_total_faces": sf.max_total_faces, "total_faces": session.total_faces(),
+                "history": {"undo": h.undo, "redo": h.redo}}),
+            ),
+            session,
+            names,
+            stats: Vec::new(),
+            doc: None,
+        });
+    }
+    let file = load::read_model(path).map_err(|e| {
+        if crate::session_file::looks_like_session(path) {
+            e.hint("this looks like a meshforge session; name it .mfs, or inspect it with 'meshforge apply --session FILE.mfs -e '{\"op\":\"query\"}''")
+        } else {
+            e
+        }
+    })?;
     let mut session = Session::new();
     let res = load::load_into(&mut session, &file, &load::stem(path))?;
     let names = res["created_objects"]
@@ -32,7 +64,9 @@ fn load(path: &str) -> CliResult<Loaded> {
     let (_, stats) = load::load_scene(&file)?;
     let doc = load::gltf_doc(&file);
     Ok(Loaded {
-        file,
+        format: file.format.name(),
+        bytes: file.bytes.len(),
+        session_info: None,
         session,
         names,
         stats,
@@ -133,6 +167,8 @@ pub fn info(path: &str) -> CliResult<Out> {
     let mut l = load(path)?;
     let mut objects = Vec::new();
     let (mut tv, mut te, mut tf, mut tt) = (0u64, 0u64, 0u64, 0u64);
+    // Totals with modifier stacks evaluated (what export writes).
+    let (mut ev_faces, mut ev_tris) = (0u64, 0u64);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut mats_all: Vec<i32> = Vec::new();
     for (i, name) in l.names.clone().iter().enumerate() {
@@ -155,7 +191,31 @@ pub fn info(path: &str) -> CliResult<Out> {
         let mats = materials_used(&o.mesh);
         mats_all.extend(&mats);
         let st = l.stats.get(i);
+        // A modifier stack: the stack and the evaluated (exported) counts
+        // next to the cage counts above.
+        let modifiers = if o.modifiers.is_empty() {
+            Value::Null
+        } else {
+            let info = o.modifiers_info();
+            let ev = o.evaluated();
+            let tris: usize = ev
+                .faces()
+                .map(|f| ev.face_degree(f).saturating_sub(2))
+                .sum();
+            ev_faces += ev.num_faces() as u64;
+            ev_tris += tris as u64;
+            json!({
+                "stack": info.stack, "stages": info.stages,
+                "evaluated": {"vertices": ev.num_vertices(), "edges": ev.num_edges(),
+                    "faces": ev.num_faces(), "triangles": tris},
+            })
+        };
+        if modifiers.is_null() {
+            ev_faces += c["faces"].as_u64().unwrap_or(0);
+            ev_tris += c["triangles"].as_u64().unwrap_or(0);
+        }
         objects.push(json!({
+            "modifiers": modifiers,
             "name": name,
             "vertices": c["vertices"], "edges": c["edges"], "faces": c["faces"], "triangles": c["triangles"],
             "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(&o.mesh),
@@ -163,6 +223,7 @@ pub fn info(path: &str) -> CliResult<Out> {
             "bbox": q["bbox"],
             "attributes": attr_layers(&o.mesh),
             "materials": mats.len(),
+            "selection": {"domain": o.selection.domain, "count": o.selection.ids.len()},
             "skeleton": o.skeleton,
             "skinned": o.mesh.skin_weights().is_some(),
             "max_influences": o.mesh.skin_weights().map(|w| w.max_influences()),
@@ -198,10 +259,11 @@ pub fn info(path: &str) -> CliResult<Out> {
     });
     let j = json!({
         "file": path,
-        "format": l.file.format.name(),
-        "bytes": l.file.bytes.len(),
+        "format": l.format,
+        "bytes": l.bytes,
         "objects": objects.len(),
-        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt},
+        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt,
+            "evaluated_faces": ev_faces, "evaluated_triangles": ev_tris},
         "bbox": bbox,
         "materials": materials,
         "skins": if l.doc.is_some() { skins } else { 0 },
@@ -212,13 +274,13 @@ pub fn info(path: &str) -> CliResult<Out> {
         "generator": l.doc.as_ref().and_then(|d| d["asset"]["generator"].as_str()).map(str::to_string),
         "object_details": objects,
     });
+    let mut j = j;
+    if let Some(si) = &l.session_info {
+        j["session"] = si.clone();
+    }
 
     let mut t = String::new();
-    t.push_str(&format!(
-        "{path} ({}, {} bytes)\n",
-        l.file.format.name(),
-        l.file.bytes.len()
-    ));
+    t.push_str(&format!("{path} ({}, {} bytes)\n", l.format, l.bytes));
     t.push_str(&format!(
         "  {} object(s): {tv} vertices, {te} edges, {tf} faces, {tt} triangles; {materials} material(s)\n",
         j["objects"]
@@ -229,6 +291,17 @@ pub fn info(path: &str) -> CliResult<Out> {
             fmt3(&bbox["min"]),
             fmt3(&bbox["max"]),
             fmt3(&bbox["size"])
+        ));
+    }
+    if let Some(si) = &l.session_info {
+        t.push_str(&format!(
+            "  session: {} logged command(s), undo {} / redo {} step(s), max_faces {}\n",
+            si["logged_commands"],
+            si["history"]["undo"],
+            si["history"]["redo"],
+            si["max_faces"]
+                .as_u64()
+                .map_or("default".to_string(), |m| m.to_string())
         ));
     }
     for o in j["object_details"].as_array().into_iter().flatten() {
@@ -249,6 +322,17 @@ pub fn info(path: &str) -> CliResult<Out> {
             o["triangles"],
             o["shells"]
         ));
+        if let Some(st) = o["modifiers"]["stack"].as_array() {
+            let types: Vec<&str> = st.iter().filter_map(|m| m["type"].as_str()).collect();
+            let ev = &o["modifiers"]["evaluated"];
+            t.push_str(&format!(
+                "      modifiers: {} -> evaluated (exported) {} verts, {} faces ({} tris); the counts above are the cage\n",
+                types.join(" > "),
+                ev["vertices"],
+                ev["faces"],
+                ev["triangles"]
+            ));
+        }
         let attrs: Vec<String> = o["attributes"]
             .as_object()
             .map(|m| {

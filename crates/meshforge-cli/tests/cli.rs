@@ -208,7 +208,7 @@ fn session_keeps_quads_ids_and_history() {
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
-    // A failed batch keeps the commands before the failure (API semantics).
+    // A failed batch leaves the session file unchanged (nothing saved).
     let r = run_in(
         &d,
         &[
@@ -221,6 +221,7 @@ fn session_keeps_quads_ids_and_history() {
         None,
     );
     assert_eq!(r.code, 1);
+    assert_eq!(r.json()["session_saved"], Value::Bool(false));
     let r = run_in(
         &d,
         &[
@@ -232,7 +233,104 @@ fn session_keeps_quads_ids_and_history() {
         ],
         None,
     );
-    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 24);
+    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 6);
+    // redo reports "reapplied".
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"redo"}"#],
+        None,
+    );
+    assert_eq!(
+        r.json()["result"]["reapplied"],
+        serde_json::json!(["loop_cut box"])
+    );
+    assert!(r.json()["result"].get("reverted").is_none());
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"redo"}"#],
+        None,
+    );
+    assert_eq!(r.json()["error"]["code"], "nothing_to_redo");
+
+    // info reads a session: per-object counts, selection and history.
+    let r = run_in(&d, &["info", "s.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["format"], "mfs");
+    assert_eq!(j["object_details"][0]["name"], "box");
+    assert_eq!(j["object_details"][0]["faces"], 10);
+    assert_eq!(j["session"]["history"]["undo"], 2);
+    let r = run_in(&d, &["info", "s.mfs", "--text"], None);
+    assert!(r.stdout.contains("session:"), "{}", r.stdout);
+    let r = run_in(&d, &["validate", "s.mfs"], None);
+    assert_eq!(r.json()["valid"], Value::Bool(true));
+    // A session under another extension gets a hint.
+    std::fs::copy(d.join("s.mfs"), d.join("s.glb")).unwrap();
+    let j = assert_fixable(&run_in(&d, &["info", "s.glb"], None), 1);
+    assert!(j["error"]["hint"].as_str().unwrap().contains(".mfs"));
+}
+
+#[test]
+fn session_file_is_written_only_after_success() {
+    let d = tmpdir("nosession");
+    // A failing first command (a typo'd session path) creates no file.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "typo.mfs",
+            "-e",
+            r#"{"op":"extrude","object":"crate","distance":1}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1);
+    assert!(!d.join("typo.mfs").exists());
+    // Nor does a read-only command against a missing session.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "typo.mfs", "-e", r#"{"op":"query"}"#],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["session_saved"], Value::Bool(false));
+    assert!(!d.join("typo.mfs").exists());
+    // A successful batch creates it (with its directory), atomically.
+    let r = run_in(&d, &["apply", "--session", "s/crate.mfs", "-e", CUBE], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("created directory"), "{}", r.stderr);
+    assert!(d.join("s/crate.mfs").exists());
+    let leftovers = std::fs::read_dir(d.join("s")).unwrap().count();
+    assert_eq!(leftovers, 1, "no temp files left behind");
+}
+
+#[test]
+fn apply_out_reports_stats_and_creates_directories() {
+    let d = tmpdir("stats");
+    let r = run_in(&d, &["apply", "-e", CUBE, "-o", "out/deep/box.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains("created directory"), "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["glb_path"], "out/deep/box.glb");
+    assert_eq!(j["triangles"], 12);
+    assert!(j["vertices"].as_u64().unwrap() >= 8);
+    assert_eq!(j["bbox"]["size"], serde_json::json!([1.0, 1.0, 1.0]));
+    assert!(d.join("out/deep/box.glb").exists());
+    // .obj: out_path / out_bytes, same stats.
+    let r = run_in(&d, &["apply", "-e", CUBE, "-o", "o/box.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["out_path"], "o/box.obj");
+    assert!(j.get("glb_path").is_none());
+    assert_eq!(
+        j["out_bytes"].as_u64().unwrap() as usize,
+        std::fs::read(d.join("o/box.obj")).unwrap().len()
+    );
+    assert_eq!(
+        (j["triangles"].as_u64(), j["vertices"].as_u64()),
+        (Some(12), Some(8))
+    );
 }
 
 #[test]
@@ -420,13 +518,75 @@ fn ops_lists_every_api_command() {
         .iter()
         .find(|c| c["op"] == "extrude")
         .unwrap();
-    assert!(ex["fields"]
+    let distance = ex["fields"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|f| f == "distance"));
+        .find(|f| f["name"] == "distance")
+        .expect("extrude.distance");
+    assert_eq!(distance["type"], "number");
+    assert_eq!(distance["required"], Value::Bool(true));
+    assert_eq!(ex["example"]["op"], "extrude");
     assert!(!ex["examples"].as_array().unwrap().is_empty());
-    assert!(!j["error_codes"].as_array().unwrap().is_empty());
+    let codes: Vec<&str> = j["error_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["code"].as_str().unwrap())
+        .collect();
+    for c in [
+        "nothing_to_undo",
+        "nothing_to_redo",
+        "budget_exceeded",
+        "usage",
+        "io",
+    ] {
+        assert!(codes.contains(&c), "{c} missing from {codes:?}");
+    }
+    let keys: Vec<&str> = j["selector"]["exactly_one_of"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["key"].as_str().unwrap())
+        .collect();
+    for k in [
+        "all",
+        "none",
+        "invert",
+        "faces_facing",
+        "in_box",
+        "grow",
+        "shrink",
+        "faces",
+        "vertices",
+    ] {
+        assert!(keys.contains(&k), "selector key {k}");
+    }
+    let export = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["op"] == "export_glb")
+        .unwrap();
+    assert!(export["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["name"] == "path"));
+    let del = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["op"] == "delete_object")
+        .unwrap();
+    assert!(!del["summary"].as_str().unwrap().is_empty());
+    // JSON is the default; --text for humans; --json still accepted.
+    let r2 = run_in(&d, &["ops"], None);
+    assert_eq!(r2.json()["commands"], j["commands"]);
+    let r = run_in(&d, &["ops", "select"], None);
+    assert!(r.json()["selector"]["exactly_one_of"].is_array());
+    let r = run_in(&d, &["ops", "--text"], None);
+    assert!(r.stdout.starts_with("meshforge command API"));
     let r = run_in(&d, &["commands", "loop_cut"], None);
     assert_eq!(r.code, 0);
     assert!(r.stdout.contains("edge"));
@@ -451,8 +611,10 @@ fn info_and_validate() {
         .unwrap();
     assert_eq!(floor["closed"], Value::Bool(false));
     assert_eq!(floor["boundary_loops"], 1);
-    let r = run_in(&d, &["info", "scene.glb"], None);
+    let r = run_in(&d, &["info", "scene.glb", "--text"], None);
     assert!(r.stdout.contains("boundary loop"));
+    let r = run_in(&d, &["info", "scene.glb"], None);
+    assert_eq!(r.json()["objects"], 2, "JSON is the default");
 
     let r = run_in(&d, &["validate", "scene.glb", "--json"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -695,6 +857,94 @@ fn preview_is_deterministic_and_draws_the_mesh() {
         (j["width"].as_u64(), j["height"].as_u64()),
         (Some(256), Some(256))
     );
+    // Shading matches what export_glb writes by default (auto, 30 degrees).
+    assert_eq!(j["shading"], "auto");
+    assert_eq!(j["angle_deg"], 30.0);
+    let flat = run_in(
+        &d,
+        &[
+            "preview",
+            "props.glb",
+            "-o",
+            "flat.png",
+            "--size",
+            "128",
+            "--shading",
+            "flat",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(flat.json()["shading"], "flat");
+    assert!(flat.json()["angle_deg"].is_null());
+    let smooth = run_in(
+        &d,
+        &[
+            "preview",
+            "props.glb",
+            "-o",
+            "smooth.png",
+            "--size",
+            "128",
+            "--shading",
+            "smooth",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(smooth.code, 0, "{}", smooth.stderr);
+    let auto_px = std::fs::read(d.join("a.png")).unwrap();
+    assert_ne!(
+        fnv(&auto_px),
+        fnv(&std::fs::read(d.join("flat.png")).unwrap()),
+        "the sphere shades smooth under auto"
+    );
+    assert_fixable(
+        &run_in(
+            &d,
+            &[
+                "preview",
+                "props.glb",
+                "-o",
+                "x.png",
+                "--shading",
+                "flat",
+                "--angle-deg",
+                "20",
+                "--json",
+            ],
+            None,
+        ),
+        2,
+    );
+    // A modifier stack is drawn evaluated (as exported); --cage draws the cage.
+    let stack = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"add_modifier","object":"crate","modifier":{"type":"array","count":3,"offset":[1.5,0,0]}}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "m.mfs", "-e", stack], None).code,
+        0
+    );
+    let ev = run_in(
+        &d,
+        &["preview", "m.mfs", "-o", "m.png", "--size", "64", "--json"],
+        None,
+    );
+    assert_eq!(ev.code, 0, "{}", ev.stderr);
+    assert_eq!(ev.json()["triangles"], 36);
+    assert_eq!(ev.json()["modifiers"], "evaluated");
+    let cage = run_in(
+        &d,
+        &[
+            "preview", "m.mfs", "-o", "c.png", "--size", "64", "--cage", "--json",
+        ],
+        None,
+    );
+    assert_eq!(cage.json()["triangles"], 12);
+    let r = run_in(&d, &["ops", "add_modifier"], None);
+    assert!(r.json()["modifier"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["type"] == "bevel"));
     let a = std::fs::read(d.join("a.png")).unwrap();
     run_in(
         &d,
@@ -804,5 +1054,192 @@ fn docs_worked_chair_example() {
         j["problems"].as_array().unwrap().len(),
         0,
         "a closed chair has no problems: {j}"
+    );
+}
+
+#[test]
+fn lindii_followups_cli() {
+    let d = tmpdir("followups");
+    // Imports over the face budget: budget_exceeded (not io), with fields.
+    std::fs::write(
+        d.join("plate.obj"),
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n",
+    )
+    .unwrap();
+    let r = run_in(
+        &d,
+        &["apply", "--in", "plate.obj", "--max-faces", "1"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "budget_exceeded", "{j}");
+    assert_eq!(j["error"]["field"], "data");
+    assert!(r.stderr.contains("--max-faces"), "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--in",
+            "a=plate.obj",
+            "--in",
+            "b=plate.obj",
+            "--max-total-faces",
+            "3",
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["limit_kind"], "total", "{j}");
+    assert!(r.stderr.contains("--max-total-faces"), "{}", r.stderr);
+    // --max-total-faces is stored in the session.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "--max-total-faces",
+            "100",
+            "-e",
+            CUBE,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["info", "s.mfs"], None);
+    assert_eq!(r.json()["session"]["max_total_faces"], 100);
+    // Parse errors: field path and expected type, and the fix line says it.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"uv_sphere","name":"rock"},{"op":"displace","object":"rock","noise":{"seed":"x"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "noise.seed");
+    assert_eq!(j["error"]["expected"], "int");
+    assert_eq!(j["failed_index"], 1);
+    assert!(r.stderr.contains("'noise.seed' takes int"), "{}", r.stderr);
+    // Unknown modifier type: the hint lists modifier types, not ops.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"add_modifier","object":"post","modifier":{"type":"wave"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.contains("Modifier types:") && h.contains("subdivide") && !h.contains("create_primitive"),
+        "{h}"
+    );
+    // Open boolean operand.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"box"},{"op":"create_primitive","kind":"grid","name":"sheet"},{"op":"boolean","object":"box","with":"sheet","mode":"union"}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "invalid_argument");
+    assert_eq!(j["error"]["field"], "with");
+}
+
+#[test]
+fn apply_preview_uses_preview_defaults() {
+    let d = tmpdir("apply-preview");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"select","object":"post","select":{"all":true}}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--preview", "p.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], false, "{j}");
+    assert_eq!(j["preview"]["wireframe"], false);
+    assert_eq!(j["preview"]["shading"], "auto");
+    let (w, _, rgb) = decode_png(&std::fs::read(d.join("p.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert_eq!(
+        orange, 0,
+        "no selection colour without --highlight-selection"
+    );
+    assert!(w > 0);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            batch,
+            "--preview",
+            "q.png",
+            "--highlight-selection",
+            "--wireframe",
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], true, "{j}");
+    assert_eq!(j["preview"]["wireframe"], true);
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("q.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert!(orange > 100, "selection shown when asked ({orange})");
+}
+
+#[test]
+fn preview_uv_and_info_with_modifiers() {
+    let d = tmpdir("uv-info");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"uv_unwrap","object":"crate"},{"op":"add_modifier","object":"crate","modifier":{"type":"array","count":5,"offset":[2,0,0]}}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "c.mfs", "-e", batch], None).code,
+        0
+    );
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv.png", "--uv", "--json"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["uv"], "uv0");
+    assert!(j["objects"][0]["charts"].as_u64().unwrap() >= 1, "{j}");
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("uv.png")).unwrap());
+    let coloured = rgb
+        .chunks_exact(3)
+        .filter(|p| p.iter().max().unwrap() - p.iter().min().unwrap() > 40)
+        .count();
+    assert!(coloured > 1000, "charts are filled ({coloured} px)");
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv2.png", "--uv", "uv7", "--json"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "no_uv_layer");
+    // info: the stack and evaluated counts next to the cage.
+    let r = run_in(&d, &["info", "c.mfs"], None);
+    let j = r.json();
+    let o = &j["object_details"][0];
+    assert_eq!(o["faces"], 6);
+    assert_eq!(o["modifiers"]["evaluated"]["faces"], 30, "{o}");
+    assert_eq!(o["modifiers"]["stack"][0]["type"], "array");
+    assert_eq!(j["totals"]["evaluated_faces"], 30);
+    let r = run_in(&d, &["info", "c.mfs", "--text"], None);
+    assert!(
+        r.stdout.contains("modifiers: array -> evaluated"),
+        "{}",
+        r.stdout
     );
 }

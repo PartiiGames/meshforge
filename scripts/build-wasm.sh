@@ -1,16 +1,33 @@
 #!/usr/bin/env bash
-# Builds crates/meshforge-wasm into web/pkg (ES module + .wasm) for the preview
-# page and for node. Needs the wasm32-unknown-unknown target and the
-# wasm-bindgen CLI at the exact version pinned in crates/meshforge-wasm/Cargo.toml.
-# Runs wasm-opt -Oz when it is on PATH (or set WASM_OPT=/path/to/wasm-opt;
-# WASM_OPT=none skips it).
+# Builds crates/meshforge-wasm for the browser and node (ES module + .wasm).
+#
+#   scripts/build-wasm.sh            # all three builds, then a size table
+#   scripts/build-wasm.sh full       # web/pkg/meshforge_wasm{.js,_bg.wasm}
+#   scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights{.js,_bg.wasm}
+#   scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod{.js,_bg.wasm}
+#
+# full: every feature (command Session, preview buffers, weights, booleans,
+#   UV, bevel, modifiers, decimate); the preview page and web/test use it.
+# weights: `--no-default-features --features weights-only`: mesh core, glTF
+#   import/export, auto_weights_glb and transfer_weights_glb (for hlab).
+#   Built with its own cargo profile (release-wasm-weights, same settings) so
+#   the builds keep separate caches.
+# lod: weights plus decimate_glb (`--features weights-lod`), for LOD tiers.
+#   Built by `all` too, so the size table shows what decimate costs.
+#
+# Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at the
+# exact version pinned in crates/meshforge-wasm/Cargo.toml. Runs wasm-opt -Oz
+# when it is on PATH (or set WASM_OPT=/path/to/wasm-opt; WASM_OPT=none skips it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-OUT=web/pkg
-PROFILE=release-wasm
-WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")}
+WHICH=${1:-all}
+case "$WHICH" in
+  all | full | weights | lod) ;;
+  *) echo "usage: $0 [all|full|weights|lod]" >&2; exit 2 ;;
+esac
 
+WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")}
 want=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)
 have=$("$WASM_BINDGEN" --version | awk '{print $2}')
 if [ "$want" != "$have" ]; then
@@ -18,26 +35,48 @@ if [ "$want" != "$have" ]; then
   echo "Install the matching CLI: cargo install wasm-bindgen-cli --version $want" >&2
   exit 1
 fi
-
-cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$PROFILE"
-mkdir -p "$OUT"
-"$WASM_BINDGEN" --target web --out-dir "$OUT" \
-  "target/wasm32-unknown-unknown/$PROFILE/meshforge_wasm.wasm"
-
-WASM="$OUT/meshforge_wasm_bg.wasm"
-raw_before=$(wc -c < "$WASM" | tr -d ' ')
 WASM_OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
-if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
-  "$WASM_OPT" -Oz --strip-debug --strip-producers \
-    --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-    --enable-mutable-globals --enable-reference-types --enable-multivalue \
-    "$WASM" -o "$WASM.opt"
-  mv "$WASM.opt" "$WASM"
-  echo "wasm-opt: $raw_before -> $(wc -c < "$WASM" | tr -d ' ') bytes"
-else
-  echo "wasm-opt not found; skipped"
+
+SIZES=()
+
+# build <label> <profile> <out dir> <out name> [cargo feature args...]
+build() {
+  local label=$1 profile=$2 out=$3 name=$4
+  shift 4
+  cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
+  mkdir -p "$out"
+  "$WASM_BINDGEN" --target web --out-dir "$out" --out-name "$name" \
+    "target/wasm32-unknown-unknown/$profile/meshforge_wasm.wasm"
+  local wasm="$out/${name}_bg.wasm"
+  local bindgen
+  bindgen=$(wc -c < "$wasm" | tr -d ' ')
+  if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
+    "$WASM_OPT" -Oz --strip-debug --strip-producers \
+      --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+      --enable-mutable-globals --enable-reference-types --enable-multivalue \
+      "$wasm" -o "$wasm.opt"
+    mv "$wasm.opt" "$wasm"
+  else
+    echo "wasm-opt not found; skipped" >&2
+  fi
+  local raw gz
+  raw=$(wc -c < "$wasm" | tr -d ' ')
+  gz=$(gzip -9 -c "$wasm" | wc -c | tr -d ' ')
+  SIZES+=("$(printf '%-8s %-52s %10s %10s %10s' "$label" "$wasm" "$bindgen" "$raw" "$gz")")
+}
+
+if [ "$WHICH" = all ] || [ "$WHICH" = full ]; then
+  build full release-wasm web/pkg meshforge_wasm
+fi
+if [ "$WHICH" = all ] || [ "$WHICH" = weights ]; then
+  build weights release-wasm-weights web/pkg-weights meshforge_weights \
+    --no-default-features --features weights-only
+fi
+if [ "$WHICH" = all ] || [ "$WHICH" = lod ]; then
+  build lod release-wasm-lod web/pkg-weights-lod meshforge_weights_lod \
+    --no-default-features --features weights-lod
 fi
 
-raw=$(wc -c < "$WASM" | tr -d ' ')
-gz=$(gzip -9 -c "$WASM" | wc -c | tr -d ' ')
-echo "meshforge_wasm_bg.wasm: $raw bytes raw, $gz bytes gzip -9"
+echo
+printf '%-8s %-52s %10s %10s %10s\n' build file bindgen shipped gzip-9
+for s in "${SIZES[@]}"; do echo "$s"; done

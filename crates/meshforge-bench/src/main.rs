@@ -13,9 +13,9 @@ mod sha256;
 
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
-    bevel_edges, boolean_with_report, edges_by_angle, extrude_faces, merge_by_distance, mirror,
-    subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp, BooleanOptions,
-    MirrorOptions, NormalTopology,
+    bevel_edges, boolean_with_report, decimate, edges_by_angle, extrude_faces, merge_by_distance,
+    mirror, subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp, BooleanOptions,
+    DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -560,6 +560,55 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
+        "decimate" => {
+            // Collapse decimation to `ratio` of the triangles. The output is
+            // all triangles (Blender side: use_collapse_triangulate = True).
+            if p.get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("collapse")
+                != "collapse"
+            {
+                return Err("only method = collapse is supported".into());
+            }
+            let ratio = f(&p, "ratio", 0.5) as f32;
+            Ok((
+                "meshforge::ops::decimate (QEM edge collapse)".into(),
+                Box::new(move |mut m| {
+                    let opts = DecimateOptions::default();
+                    let (t, r) = timed(|| decimate(&mut m, DecimateTarget::Ratio(ratio), &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let extra = json!({
+                        "triangles_before": r.triangles_before,
+                        "triangles_after": r.triangles_after,
+                        "target_triangles": r.target_triangles,
+                        "max_error_rel": r.max_error,
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "uv_project_pack" => {
+            let opts = meshforge::uv::UnwrapOptions {
+                charts: meshforge::uv::ChartMode::Project,
+                margin: f(&p, "margin", 0.001) as f32,
+                angle_limit_deg: f(&p, "angle_limit_deg", 66.0) as f32,
+                area_weight: f(&p, "area_weight", 0.0) as f32,
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::uv::unwrap (project charts: normal-direction groups, orthographic projection, skyline raster packing)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::unwrap(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let q = meshforge::uv::measure(&m, &opts.layer).ok_or("no uv layer")?;
+                    let extra = json!({
+                        "charts": r.charts, "flipped": q.flipped, "l2_stretch": q.l2_stretch,
+                        "max_stretch": q.max_stretch, "pack_efficiency": q.pack_efficiency,
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         "uv_unwrap_pack" => {
             let opts = meshforge::uv::UnwrapOptions {
                 margin: f(&p, "margin", 0.001) as f32,
@@ -726,6 +775,9 @@ fn run_case(case: &Value, threads: usize, warmup: usize, repeat: usize) -> Value
             res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
+        if let Some(tol) = case.get("count_tolerance") {
+            res["count_tolerance"] = tol.clone();
+        }
         if repeat > 0 {
             for (k, v) in stats(&times).as_object().expect("object") {
                 res[k] = v.clone();

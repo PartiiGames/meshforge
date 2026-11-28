@@ -119,12 +119,31 @@
       "expect": { "verts": 32514, "edges": 65280, "faces": 32768 }
     },
     {
+      "name": "uv_project_pack",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 256, "rings": 128, "radius": 1.0 } },
+      "op": "uv_project_pack",
+      "op_params": { "method": "project", "angle_limit_deg": 66.0, "area_weight": 0.0, "margin": 0.001 },
+      "expect": { "verts": 32514, "edges": 65280, "faces": 32768 }
+    },
+    {
       "name": "decimate_50pct",
-      "status": "planned",
+      "status": "active",
       "phase": "M4",
       "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
       "op": "decimate",
-      "op_params": { "method": "collapse", "ratio": 0.5 }
+      "op_params": { "method": "collapse", "ratio": 0.5, "triangulate": true },
+      "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
+    },
+    {
+      "name": "decimate_10pct",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
+      "op": "decimate",
+      "op_params": { "method": "collapse", "ratio": 0.1, "triangulate": true },
+      "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
     },
     {
       "name": "auto_weights",
