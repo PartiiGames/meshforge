@@ -91,6 +91,16 @@ use std::fmt;
 /// lower mean on some tiers and higher on others).
 const QUADRIC_WEIGHT: f64 = 1.0 / 16.0;
 
+/// Tracked input points kept per triangle by the Hausdorff guard (its
+/// farthest ones; 3 raised the hlab error by up to 80 %, 64 is effectively
+/// all of them while bounding pathological pile-ups).
+const MAX_POINTS: usize = 64;
+
+/// Edges whose guard cost is measured together, in parallel with `rayon`
+/// (the batch depends only on the queue, so results do not depend on the
+/// thread count).
+const BATCH: usize = 32;
+
 /// How far to simplify.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DecimateTarget {
@@ -385,7 +395,6 @@ pub fn decimate(
         }
     }
 
-    let t_all = std::time::Instant::now();
     // ----- wedges (corner-attribute splits) ------------------------------------
     let corner_names: Vec<String> = mesh
         .attr_names(AttrDomain::Corner)
@@ -610,19 +619,11 @@ pub fn decimate(
         max_influences: opts.max_influences,
         erode: !opts.keep_shells,
         seams: opts.preserve_seams,
-        track: std::env::var_os("MF_NOTRACK").is_none(),
+        track: true,
         quadric_weight: QUADRIC_WEIGHT,
-        max_points: std::env::var("MF_K").ok().and_then(|s| s.parse().ok()).unwrap_or(64),
-        probes: std::env::var_os("MF_NOPROBE").is_none(),
-        switch_factor: std::env::var("MF_SWITCH").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0),
-        exact_est: std::env::var("MF_EST").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
-        trust: std::env::var_os("MF_TRUST").is_some(),
-        cap: std::env::var_os("MF_CAP").is_some(),
-        plain_safe: std::env::var_os("MF_PLAINSAFE").is_some(),
-        batch: std::env::var("MF_BATCH").ok().and_then(|s| s.parse().ok()).unwrap_or(1),
-        anomaly: std::env::var("MF_ANOM").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0),
+        max_points: MAX_POINTS,
+        batch: BATCH,
     };
-    let t_setup = t_all.elapsed();
     let mut work = Work::new(
         Input {
             pos,
@@ -645,22 +646,11 @@ pub fn decimate(
         .zip(&work.stamp)
         .filter(|(k, s)| **k == engine::Kind::Fixed && **s != NONE)
         .count();
-    let t_new = t_all.elapsed();
-    let t_run = std::time::Instant::now();
     let stats = if target_tris < triangles_before || matches!(target, DecimateTarget::Error(_)) {
         work.run(target_tris, max_cost)
     } else {
         Default::default()
     };
-    if std::env::var_os("MF_STATS").is_some() {
-        eprintln!(
-            "setup {:?} new {:?} run {:?} {:?}",
-            t_setup,
-            t_new - t_setup,
-            t_run.elapsed(),
-            stats
-        );
-    }
 
     // ----- rebuild the mesh ------------------------------------------------------------
     let mut out_index = vec![NONE; nv];
@@ -819,9 +809,6 @@ pub fn decimate(
         }
     }
 
-    if std::env::var_os("MF_STATS").is_some() {
-        eprintln!("total {:?}", t_all.elapsed());
-    }
     let triangles_after = out.num_faces();
     let reached_target = match target {
         DecimateTarget::Error(_) => true,
