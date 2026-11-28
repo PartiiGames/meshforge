@@ -16,14 +16,34 @@
 //!   measures how far the attributes drift. Attribute terms are kept per
 //!   *wedge* (the distinct corner values of a vertex), so the two sides of a
 //!   UV seam keep their own UVs. See `quadric.rs`.
-//! * **Collapse.** Greedy edge collapse ordered by a binary heap with lazy
-//!   invalidation (per-vertex version stamps). Free vertices move to the
-//!   quadric-optimal position (fallback: the best point on the edge, then the
-//!   endpoints); merged attributes are the quadric-optimal values (Hoppe 1999).
-//!   Candidates are tried cheapest first and the first that passes the safety
-//!   checks is applied.
+//! * **Hausdorff guard.** The quadric alone is an average: it lets thin
+//!   features, garment edges and long new edges drift far from the input.
+//!   Following Klein, Liebich & Straßer 1996 ("Mesh reduction with error
+//!   control"), every input vertex that is removed or moved stays tracked on
+//!   the nearest live triangle (each triangle keeps its farthest few), and a
+//!   collapse is charged the largest squared distance from those points to
+//!   the new fan, and from the new vertex and its edge midpoints back to the
+//!   input surface (a walk over the input mesh, confirmed with a BVH). The
+//!   cost of a collapse is that squared distance plus a sixteenth of the
+//!   quadric cost. A shell that vanishes is charged the distance from its
+//!   points to the other shells still present.
+//! * **Collapse.** Greedy edge collapse ordered by a monotone radix heap
+//!   (Ahuja et al. 1990) with lazy invalidation (per-vertex version stamps).
+//!   Queue keys are estimates (the error already measured around the edge,
+//!   or its quadric cost times the running ratio of measured to quadric
+//!   error). When an unmeasured edge reaches the front, it and the next
+//!   cheapest unmeasured edges (up to 32) are measured together and go back
+//!   into a second heap of measured costs; a measured cost is trusted while
+//!   no triangle around either end has changed since (per-vertex geometry
+//!   versions), otherwise it is measured again. Free vertices try the
+//!   quadric-optimal position, the best point on the edge and the endpoints;
+//!   the valid candidate with the lowest full cost wins (the points part of
+//!   each cost is measured first; as a lower bound it skips the probes of
+//!   candidates that cannot win), and merged attributes are the
+//!   quadric-optimal values (Hoppe 1999).
 //! * **What is preserved.** Open boundaries, UV seams (and hard-normal or other
-//!   corner-attribute seams) and optional feature edges (dihedral angle above
+//!   corner-attribute seams; unless [`DecimateOptions::preserve_seams`] is
+//!   off) and optional feature edges (dihedral angle above
 //!   [`DecimateOptions::feature_angle_deg`]) only collapse *along* themselves,
 //!   with Garland & Heckbert boundary planes keeping them in place; their
 //!   corners never move. Locked vertices (explicit, by face, or by bone
@@ -53,10 +73,12 @@
 //! legal collapses first; [`DecimateResult::reached_target`] says which.
 //!
 //! The implementation is our own (no code from Blender or meshoptimizer).
-//! With the `rayon` feature, quadric setup and the initial heap are built in
-//! parallel; the collapse loop itself is sequential and deterministic.
+//! With the `rayon` feature, quadric setup, the initial queue and the batched
+//! guard measurements run in parallel; collapses are applied sequentially,
+//! and the result does not depend on the thread count.
 
 mod engine;
+mod heap;
 mod quadric;
 pub mod quality;
 #[cfg(test)]
@@ -69,6 +91,22 @@ use crate::{FaceId, Mesh, VertId};
 use engine::{Input, Params, Work, NONE};
 use std::fmt;
 
+/// Weight of the quadric cost next to the squared Hausdorff estimate in a
+/// collapse's cost (tuned on the hlab characters: 1 and 1/4 gave higher
+/// mean and max error, 1/64 and less about the same max with a slightly
+/// lower mean on some tiers and higher on others).
+const QUADRIC_WEIGHT: f64 = 1.0 / 16.0;
+
+/// Tracked input points kept per triangle by the Hausdorff guard (its
+/// farthest ones; 3 raised the hlab error by up to 80 %, 64 is effectively
+/// all of them while bounding pathological pile-ups).
+const MAX_POINTS: usize = 64;
+
+/// Edges whose guard cost is measured together, in parallel with `rayon`
+/// (the batch depends only on the queue, so results do not depend on the
+/// thread count).
+const BATCH: usize = 32;
+
 /// How far to simplify.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DecimateTarget {
@@ -78,8 +116,9 @@ pub enum DecimateTarget {
     Triangles(usize),
     /// Collapse while the error stays below this distance, relative to the
     /// bounding-box diagonal (e.g. `0.001` = 0.1 % of the diagonal). The error
-    /// is the quadric (root-mean-square plane distance) estimate, not a
-    /// Hausdorff bound.
+    /// is the measured one-sided Hausdorff estimate of the Hausdorff guard
+    /// (see the module docs) with a small quadric term added: close to, but
+    /// not a strict bound of, the true Hausdorff distance.
     Error(f32),
 }
 
@@ -112,6 +151,22 @@ pub struct DecimateOptions {
     /// Edges whose dihedral angle exceeds this (degrees) are feature edges and
     /// are kept like seams. `None` (default): no feature edges.
     pub feature_angle_deg: Option<f32>,
+    /// Keep UV seams (and other corner-attribute seams) in place: they only
+    /// collapse along themselves, like open boundaries, so every chart keeps
+    /// its outline. Default `true`. `false` lets seams move like any other
+    /// edge (Blender's Collapse decimate behaves this way): the shape error
+    /// is lower at strong reductions, but the UVs next to a seam can
+    /// stretch; each side of a seam still keeps its own UVs (the wedges are
+    /// extrapolated along their own chart, Hoppe 1999).
+    pub preserve_seams: bool,
+    /// Bound each collapse by its measured one-sided Hausdorff distance (see
+    /// the module docs). Default `true`. `false` uses the quadric cost alone:
+    /// several times faster, but thin parts, garment edges and small shells
+    /// can drift far from the input (worse maximum error than Blender on the
+    /// hlab characters). The guard is not 2x Blender's speed on the bench
+    /// sphere (about 1.1-1.5x); quadric-only is 4.6-5.8x (see
+    /// `bench-blender/README.md`).
+    pub hausdorff_guard: bool,
     /// Never move boundary vertices. Default `false` (they slide along the
     /// boundary).
     pub lock_boundary: bool,
@@ -145,6 +200,8 @@ impl Default for DecimateOptions {
             other_weight: 0.0,
             boundary_weight: 0.3,
             feature_angle_deg: None,
+            preserve_seams: true,
+            hausdorff_guard: true,
             lock_boundary: false,
             locked_vertices: Vec::new(),
             locked_faces: Vec::new(),
@@ -576,6 +633,12 @@ pub fn decimate(
         uv: uv_off,
         max_influences: opts.max_influences,
         erode: !opts.keep_shells,
+        seams: opts.preserve_seams,
+        track: opts.hausdorff_guard,
+        face_check: true,
+        quadric_weight: QUADRIC_WEIGHT,
+        max_points: MAX_POINTS,
+        batch: BATCH,
     };
     let mut work = Work::new(
         Input {

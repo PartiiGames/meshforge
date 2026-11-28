@@ -11,7 +11,7 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `bench_lib.sh` | Shell helpers shared by both runners. |
 | `compare.py` | Reads `blender.json` + `meshforge.json` + `quality.json` and prints a Markdown score-card: every speed row with its quality result. |
 | `crates/meshforge-bench/src/bin/bench-quality.rs` | The quality half of every case: compares both sides' result meshes of the same run into `quality.json` (see "Quality check"). |
-| `render_clay.py` | Clay render of one cube corner of the `bevel` case, Blender's result and ours side by side (`bevel.png`). |
+| `render_clay.py` | Clay render of one cube corner of each `bevel*` case, Blender's result and ours side by side (`bevel.png`, `bevel_s1.png`, ...). |
 | `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note
@@ -191,7 +191,7 @@ Branch `bench-quality` at 22322c7. AMD Ryzen AI Max+ 395 (32 logical CPUs), Blen
 | merge_by_distance | **16.1x** | Hausdorff, normals, boundary | identical faces and vertex order, max vertex difference 0 | **match** |
 | vertex_normals | 1.80x (cached index 2.98x) | per-vertex angle vs f64 reference and vs Blender | vs f64: ours mean 1.4e-6°, p99 4.5e-6°, max 7.8e-6°; Blender mean 4.0e-4°, p99 4.8e-3°, max 0.064° | **within tolerance**: ours is closer to the f64 reference than Blender's (max 8000x smaller); they differ by up to 0.064° because of Blender's error |
 | gltf_export | **11.0x** | both .glb read back: positions, normals, indices vs input; import; size | position and normal error 0 for both, 1,002,001 vertices and 2,000,000 triangles each, 48.0 MB each, both import | **match**; the files differ only in axis convention: Blender converts its Z-up frame to Y-up, meshforge writes its (Y-up) coordinates unchanged |
-| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches. Everywhere else the two are the same surface. Blender's 3-segment corner patch is rounded; ours has a flat centre triangle that does not follow it (up to 0.0015 units, 7 % of the bevel width, away), with a crease around it (the 32.9° max). See the render below |
+| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches (flat centre triangle 7 % of the bevel width off Blender's rounded patch, crease 32.9°). **Fixed on `bevel-corners`** (see "Bevel corner patches" below): H 0.001 % (0.17 % of the bevel width), normal max 0.45° |
 | boolean_union | **17.9x** | Hausdorff, normals, closed, volume | H 4.5e-6 %, normal mean 0.01°, closed both, volume Δ 2.4e-9 | **match** (triangulations differ; the surface is the same) |
 | boolean_difference | **27.6x** | Hausdorff, normals, closed, volume | H 2.6e-6 %, normal mean 0.01°, closed both, volume Δ 5.0e-9 | **match** |
 | uv_unwrap_pack | 0.30x | stretch, flips, overlap, packing | L2 1.0008 vs 1.0224, max 1.04 vs 1.59, 0 flips, 0 overlap, pack 61.4 % vs 56.6 % | **within tolerance** (better UVs, but LSCM + ARAP against Smart UV Project's projection is not the same work and 3.4x slower) |
@@ -205,6 +205,23 @@ Geometric-mean speed-up 9.20x over 17 cases, 15 at 2x or better; verdicts: 10 ma
 On the decimate rows: `decimate-quality` (above) measures more inputs; there meshforge's Hausdorff is within about 1.35x of Blender's, better on the body and on the noisy sphere at 50 %, and it keeps UV seams where Blender does not. On the timed case's dense, perfectly regular sphere, Blender's collapse is about 1.5-2x more accurate. That is a real gap for meshforge to close, not a measurement artefact.
 
 ![bevel corner, Blender left, meshforge right](results/bevel-corner-48c2ebf1.png)
+
+### Bevel corner patches (branch `bevel-corners`, farm jobs a4dc11f6 on z13flow and 40ef1780 on ohanarestore)
+
+Corner patch interiors were placed in a flat n-gon domain (mean value coordinates), which put the inner ring near the corners. Now they start from a gnomonic grid through the profile points and are relaxed to a discrete harmonic patch in the superellipsoid's weight space (on a sphere octant: umbrella relaxation with radial projection). Topology and counts are unchanged. Before (main ae63d36) and after, same job, same Blender, 4 threads; the quality numbers are identical in both jobs (deterministic):
+
+| case (segments) | Hausdorff before -> after (% diag) | normal max before -> after | speed-up after (a4dc11f6, z13flow, quiet) |
+|---|---|---|---:|
+| bevel (3) | 0.042 % -> **0.001 %** (7 % -> 0.17 % of the bevel width) | 32.86° -> **0.45°** | 3.25x (ours 4.70 ms, before 4.69 ms) |
+| bevel_s1 (1) | 0 -> 0 (match) | 0° -> 0° | 3.20x |
+| bevel_s2 (2) | 1.7e-6 % -> 1.7e-6 % (match) | 0.03° -> 0.03° | 3.49x |
+| bevel_s5 (5) | 0.018 % -> **0.002 %** | 16.81° -> **0.90°** | 3.70x |
+
+Our bevel time is unchanged (the relaxation costs nothing measurable on the 8 corners); the speed-up moves with Blender's own run-to-run noise (15.3-16.2 ms in a4dc11f6).
+
+![bevel corner after the fix, Blender left, meshforge right](results/bevel-corner-40ef1780.png)
+
+![bevel corner, 5 segments, Blender left, meshforge right](results/bevel-corner-s5-40ef1780.png)
 
 `bevel`, one cube corner (offset 0.02, 3 segments, profile 0.5), Cycles clay render with edges drawn: Blender 5.0.1 on the left, meshforge on the right, from the meshes of job 48c2ebf1. The edge bands are the same; the corner patch is where the two differ.
 
@@ -359,6 +376,63 @@ Blender does not keep UV seams (seam deviation 1-4.5 % of the diagonal,
 UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
+
+### Decimation with the Hausdorff guard (farm job 7fba55c6, node z13flow, 4 threads)
+
+Branch `decimate-quality` (ca1d267), quiet host. Default options now bound
+every collapse by a tracked-point Hausdorff guard (see the module docs);
+`hausdorff_guard: false` is the quadric-only mode.
+
+| case | guard ms | quadric-only ms | Blender ms | guard speed-up | quadric-only speed-up |
+|---|---:|---:|---:|---:|---:|
+| decimate_50pct | 3047 | 769 | 4456 | 1.46x | 5.8x |
+| decimate_10pct | 7573 | 1755 | 8044 | 1.06x | 4.6x |
+
+Quality (`decimate-quality --samples 50000`, Mac via macq job 1818), two-sided
+Hausdorff % of the bbox diagonal, meshforge seams on / seams off / Blender:
+
+| input | 50 % | 10 % |
+|---|---|---|
+| UV sphere | 0.018 / 0.017 / 0.020 | 0.091 / 0.089 / 0.116 |
+| noisy sphere | 0.215 / 0.228 / 0.358 | 0.413 / 0.427 / 0.532 |
+| seam grid | 0.003 / 0.003 / 0.004 | 0.018 / 0.017 / 0.026 |
+
+The guard costs speed (well under the 2x goal on the bench sphere) and buys
+a maximum error below Blender's on every input and hlab tier measured.
+
+#### Two modes side by side (farm job 0b91ff6f, node luzz, 4 threads, 2026-11-28)
+
+Branch `decimate-quality` (4012c95). Cases `decimate_*pct` run
+`hausdorff_guard: false` (fast, quadric only); `decimate_*pct_guard` run the
+default guard. Quality is bench-quality's error vs the input (ours / Blender).
+
+| case | ours ms | Blender ms | speed-up | H % vs input | mean % vs input | flips |
+|---|---:|---:|---:|---|---|---|
+| decimate_50pct (fast) | 1379 | 5732 | 4.16x | 6.2e-4 / 3.2e-4 (1.94x) | 1.4e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct (fast) | 2432 | 9971 | 4.10x | 0.003 / 0.002 (1.20x) | 7.6e-4 / 5.3e-4 | 0 / 0 |
+| decimate_50pct_guard | 5882 | 5855 | 1.00x | 4.4e-4 / 3.2e-4 (1.37x) | 1.3e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct_guard | 11866 | 9896 | 0.83x | 0.002 / 0.002 (0.70x) | 7.0e-4 / 5.3e-4 | 0 / 0 |
+
+**The guarded default is not 2x Blender on the bench sphere: it is about
+Blender's speed (1.00x at 50 %, 0.83x at 10 % on luzz; 1.46x / 1.06x on
+z13flow).** Only the fast mode meets the speed goal (4.1-5.8x). On this
+1M-triangle sphere both modes' errors are tiny (below 0.003 % of the
+diagonal) and bench-quality's verdict is "differs" for all four (mean above
+the 1.25x limit). On the noisy and seam inputs and on the hlab characters the
+guard's maximum error is below Blender's and the fast mode's is not. Same job,
+`decimate-quality --guard both --samples 50000` (H % / mean % / flips / ms):
+
+| input | target | Blender | guard | fast |
+|---|---|---|---|---|
+| sphere | 50 % | 0.020 / 0.0046 / 0 / 40 | 0.018 / 0.0052 / 0 / 81 | 0.027 / 0.0056 / 0 / 19 |
+| sphere | 10 % | 0.118 / 0.0310 / 0 / 85 | 0.092 / 0.0313 / 0 / 197 | 0.145 / 0.0342 / 0 / 34 |
+| noisy sphere | 50 % | 0.358 / 0.0298 / 15 / 54 | 0.215 / 0.0283 / 23 / 125 | 0.295 / 0.0286 / 18 / 28 |
+| noisy sphere | 10 % | 0.532 / 0.0975 / 6 / 66 | 0.467 / 0.0936 / 11 / 236 | 0.562 / 0.1005 / 3 / 37 |
+| seam grid | 50 % | 0.004 / 0.0008 / 0 / 54 | 0.003 / 0.0007 / 0 / 96 | 0.004 / 0.0008 / 0 / 21 |
+| seam grid | 10 % | 0.026 / 0.0052 / 0 / 73 | 0.019 / 0.0050 / 0 / 272 | 0.028 / 0.0056 / 0 / 37 |
+
+The default stays guard-on until the fast mode is shown no worse than
+Blender on the hlab rows (flips, H max, mean, judged LOD renders).
 
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 

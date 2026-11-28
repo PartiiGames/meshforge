@@ -159,6 +159,10 @@ pub enum Command {
         /// Never remove a small shell entirely (default false).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_shells: bool,
+        /// Keep UV seams in place (default true); false lets them move like
+        /// any edge (lower shape error, UVs near seams may stretch).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_seams: Option<bool>,
     },
     /// Scales, then rotates, then translates vertices about a pivot.
     Transform {

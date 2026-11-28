@@ -126,6 +126,77 @@ fn cube_corner_is_a_sphere_octant() {
     assert_eq!(on_sphere, 19);
 }
 
+/// Positions of a cube corner's patch for `seg` segments (radius 0.2 around
+/// (0.8, 0.8, 0.8)), checked against the rounded surface; returns the
+/// largest angle between the normals of two adjacent faces near the corner.
+fn cube_corner_patch(seg: u32) -> f32 {
+    let mut m = Mesh::cube(2.0);
+    let edges = all_edges(&m);
+    let r = bevel_edges(&mut m, &edges, 0.2, seg, 0.5, &opts()).unwrap();
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty(), "seg {seg}: not closed");
+    outward(&m, [0.0; 3]);
+    let o = [0.8f32; 3];
+    let near = |p: [f32; 3]| p.iter().all(|&x| x > 0.79);
+    // Every new vertex at the corner lies on the sphere: 3 nodes, 3 (seg - 1)
+    // profile points, then the patch interior.
+    let mut on_sphere = 0;
+    for v in &r.new_vertices {
+        let p = m.position(*v);
+        if near(p) {
+            let d = length(sub(p, o));
+            assert!((d - 0.2).abs() < 1e-4, "seg {seg}: {p:?} at {d}");
+            on_sphere += 1;
+        }
+    }
+    let s = seg as usize;
+    let interior: usize = (1..=s / 2)
+        .map(|r| if s == 2 * r { 1 } else { 3 * (s - 2 * r) })
+        .sum();
+    assert_eq!(on_sphere, 3 + 3 * (s - 1) + interior, "seg {seg}");
+    // Harmonic patch: every interior vertex points along the mean of its
+    // neighbours (seen from the sphere's centre).
+    for v in &r.new_vertices {
+        let p = m.position(*v);
+        let on_side = p.iter().filter(|&&x| (x - 0.8).abs() < 1e-4).count() > 0;
+        if !near(p) || on_side {
+            continue;
+        }
+        let mut acc = [0.0; 3];
+        for w in m.vertex_neighbors(*v) {
+            acc = add(acc, sub(m.position(w), o));
+        }
+        let c = dot(normalize(acc), normalize(sub(p, o)));
+        assert!(c > 1.0 - 1e-6, "seg {seg}: {p:?} not harmonic ({c})");
+    }
+    // Crease: the largest dihedral angle near the corner.
+    let mut worst = 0.0f32;
+    for e in m.edges() {
+        let h = e.halfedge(0);
+        let (Some(f0), Some(f1)) = (m.face(h), m.face(h.twin())) else {
+            continue;
+        };
+        if !near(m.position(m.from_vertex(h))) || !near(m.position(m.to_vertex(h))) {
+            continue;
+        }
+        let c = dot(m.face_normal(f0), m.face_normal(f1)).clamp(-1.0, 1.0);
+        worst = worst.max(c.acos().to_degrees());
+    }
+    worst
+}
+
+#[test]
+fn cube_corner_patch_on_sphere_without_crease() {
+    // Profile steps are 90 / seg degrees apart; the patch's faces may meet at
+    // no sharper angle than that (+ 6 %). seg 1 is one flat triangle.
+    for seg in [1u32, 2, 3, 5] {
+        let worst = cube_corner_patch(seg);
+        let step = 90.0 / seg as f32;
+        let bound = if seg == 1 { 90.0 } else { 1.06 * step };
+        assert!(worst <= bound, "seg {seg}: crease {worst} > {bound}");
+    }
+}
+
 #[test]
 fn single_cube_edge() {
     for (seg, v, e, f) in [(1, 10, 15, 7), (2, 12, 18, 8), (3, 14, 21, 9)] {

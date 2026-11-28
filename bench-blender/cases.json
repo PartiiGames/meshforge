@@ -94,6 +94,30 @@
       "expect": { "verts": 26934, "edges": 53868, "faces": 26936 }
     },
     {
+      "name": "bevel_s1",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 1, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 1 segment(s): corner patches for other segment counts"}
+    },
+    {
+      "name": "bevel_s2",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 2, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 2 segment(s): corner patches for other segment counts"}
+    },
+    {
+      "name": "bevel_s5",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 5, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 5 segment(s): corner patches for other segment counts"}
+    },
+    {
       "name": "boolean_union",
       "status": "active",
       "phase": "M3",
@@ -146,7 +170,17 @@
       "phase": "M4",
       "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
       "op": "decimate",
-      "op_params": { "method": "collapse", "ratio": 0.5, "triangulate": true },
+      "op_params": { "method": "collapse", "ratio": 0.5, "triangulate": true, "hausdorff_guard": false },
+      "quality": {"tol_vs_blender_ratio": 1.25},
+      "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
+    },
+    {
+      "name": "decimate_50pct_guard",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
+      "op": "decimate",
+      "op_params": { "method": "collapse", "ratio": 0.5, "triangulate": true, "hausdorff_guard": true },
       "quality": {"tol_vs_blender_ratio": 1.25},
       "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
     },
@@ -156,7 +190,17 @@
       "phase": "M4",
       "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
       "op": "decimate",
-      "op_params": { "method": "collapse", "ratio": 0.1, "triangulate": true },
+      "op_params": { "method": "collapse", "ratio": 0.1, "triangulate": true, "hausdorff_guard": false },
+      "quality": {"tol_vs_blender_ratio": 1.25},
+      "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
+    },
+    {
+      "name": "decimate_10pct_guard",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 1024, "rings": 512, "radius": 1.0 } },
+      "op": "decimate",
+      "op_params": { "method": "collapse", "ratio": 0.1, "triangulate": true, "hausdorff_guard": true },
       "quality": {"tol_vs_blender_ratio": 1.25},
       "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
     },
