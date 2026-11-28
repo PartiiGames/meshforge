@@ -40,6 +40,16 @@ use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 use std::collections::{BinaryHeap, HashSet};
 thread_local! { static PROF: std::cell::RefCell<[f64; 5]> = const { std::cell::RefCell::new([0.0; 5]) }; }
 
+/// Which parts of a guard cost to measure.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stage {
+    All,
+    /// The tracked points only (a lower bound of the full cost).
+    Points,
+    /// The probes only, from this squared distance of the points.
+    Probes(f64),
+}
+
 /// A queue entry with a measured cost, ordered cheapest first (ties by end
 /// points, so the order is deterministic).
 #[derive(Clone, Copy, Debug)]
@@ -1402,6 +1412,10 @@ impl Work {
     /// input surface, combined with the quadric cost. Stops early once the
     /// result reaches `bound`.
     fn effective(&self, pl: &Plan, c: &Cand, bound: f64) -> f64 {
+        self.effective_stage(pl, c, bound, Stage::All)
+    }
+
+    fn effective_stage(&self, pl: &Plan, c: &Cand, bound: f64, stage: Stage) -> f64 {
         if !self.params.track {
             return c.cost;
         }
@@ -1411,11 +1425,39 @@ impl Work {
         FAN.with(|f| {
             let mut fan = f.borrow_mut();
             self.build_fan(pl, c.p, &mut fan);
-            self.effective_fan(pl, c, bound, &fan)
+            self.effective_fan(pl, c, bound, &fan, stage)
         })
     }
 
-    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri]) -> f64 {
+    /// The cheapest of the candidates `idx` of `pl` by full cost (index into
+    /// `pl.cands`, cost), or `None` if `idx` is empty. Exact: the tracked
+    /// points' part of each cost is measured first, and as it is a lower
+    /// bound of the full cost, the probes run only for candidates that can
+    /// still win.
+    fn cheapest(&self, pl: &Plan, idx: &[usize]) -> Option<(usize, f64)> {
+        let mut part = [(0usize, f64::INFINITY); 4];
+        let n = idx.len().min(4);
+        for (o, &i) in part.iter_mut().zip(&idx[..n]) {
+            *o = (i, self.effective_stage(pl, &pl.cands[i], f64::INFINITY, Stage::Points));
+        }
+        part[..n].sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut best: Option<(usize, f64)> = None;
+        for &(i, lb) in &part[..n] {
+            let bound = best.map_or(f64::INFINITY, |b| b.1);
+            if lb >= bound {
+                break;
+            }
+            let c = &pl.cands[i];
+            let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
+            let cost = self.effective_stage(pl, c, bound, Stage::Probes(w));
+            if cost < bound {
+                best = Some((i, cost));
+            }
+        }
+        best
+    }
+
+    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri], stage: Stage) -> f64 {
         if fan.is_empty() {
             return c.cost;
         }
@@ -1437,6 +1479,9 @@ impl Work {
             m
         };
         let mut worst = 0f64;
+        if let Stage::Probes(w) = stage {
+            worst = w;
+        } else {
         // Input positions that stop being vertices of the surface.
         for v in [g, k] {
             if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
@@ -1474,6 +1519,10 @@ impl Work {
                     pt = self.pnext[pt as usize];
                 }
             }
+        }
+        }
+        if stage == Stage::Points {
+            return self.combine(c.cost, worst);
         }
         // Simplified -> input: the new vertex and the midpoints of its edges
         // (each neighbour once: fan triangles list their corners in order,
@@ -1976,17 +2025,10 @@ impl Work {
             par_fill(&mut out, |i, o| {
                 let e = b[i];
                 let Some(pl) = me.plan(e.a, e.b) else { return };
-                let mut best = (NONE, f64::INFINITY);
-                for (j, c) in pl.cands[..pl.ncand].iter().enumerate() {
-                    if me.params.quadric_weight * c.cost >= best.1 {
-                        break;
-                    }
-                    let cost = me.effective(&pl, c, best.1);
-                    if cost < best.1 {
-                        best = (j as u32, cost);
-                    }
+                let idx = [0, 1, 2, 3];
+                if let Some((j, cost)) = me.cheapest(&pl, &idx[..pl.ncand]) {
+                    *o = (j as u32, cost, pl.vanish);
                 }
-                *o = (best.0, best.1, pl.vanish);
             });
         }
         PROF.with(|p| p.borrow_mut()[4] += tp.elapsed().as_secs_f64());
@@ -2120,29 +2162,38 @@ impl Work {
                     }
                 }
                 let mut best_i = 0;
-                if best.is_none() {
-                    // The cheapest valid candidate by full cost; the quadric
-                    // part is a lower bound, so the scan stops early.
+                if best.is_none() && guard {
+                    // The cheapest valid candidate by full cost.
+                    let mut idx = [0usize; 4];
+                    let mut n = 0;
                     for i in 0..pl.ncand {
-                        let c = pl.cands[i];
-                        let bound = best.map_or(f64::INFINITY, |b| b.cost);
-                        let lb = if guard {
-                            self.params.quadric_weight * c.cost
-                        } else {
-                            c.cost
-                        };
-                        if lb > max_cost || lb >= bound {
+                        if self.params.quadric_weight * pl.cands[i].cost > max_cost {
                             break;
                         }
-                        if !self.valid(&pl, &c) {
-                            continue;
+                        if self.valid(&pl, &pl.cands[i]) {
+                            idx[n] = i;
+                            n += 1;
                         }
-                        st.evals += 1;
-                        let cost = self.effective(&pl, &c, bound);
-                        if cost < bound {
-                            best = Some(Cand { cost, ..c });
+                    }
+                    st.evals += 1;
+                    if let Some((i, cost)) = self.cheapest(&pl, &idx[..n]) {
+                        best = Some(Cand { cost, ..pl.cands[i] });
+                        best_q = pl.cands[i].cost;
+                        best_i = i;
+                    }
+                } else if best.is_none() {
+                    // Plain quadric: candidates come sorted by cost, so the
+                    // first valid one is the cheapest.
+                    for i in 0..pl.ncand {
+                        let c = pl.cands[i];
+                        if c.cost > max_cost {
+                            break;
+                        }
+                        if self.valid(&pl, &c) {
+                            best = Some(c);
                             best_q = c.cost;
                             best_i = i;
+                            break;
                         }
                     }
                 }
