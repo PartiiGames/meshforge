@@ -11,7 +11,15 @@
 //    bevel, drill (boolean in the worker), paint, undo/redo; triangles
 //    change; no console errors; the worker started from the shared origin.
 // 2. docs/partii-runtime.md: every ```js block, in order, as one module.
-// 3. PERF lines: init, session ops/s, meshData for 50k triangles, worker ops.
+//    Fails on: any exception or console error; any `ok:false` reply (from
+//    sessions, worker sessions and the glb calls) outside a block marked
+//    "fails on purpose" (and such a block must produce one); a name a block
+//    uses without declaring it (nothing is predefined: blocks fetch their
+//    own .glb inputs, served here under /assets/); and any
+//    `console.log(...); // value` comment that does not match the logged
+//    values (comments starting "e.g." are not checked).
+// 3. PERF lines: init, session ops/s, meshData for 50k triangles, worker
+//    ops, wasm memory of 300 sessions freed vs never freed.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -66,26 +74,121 @@ const shared = createServer(async (req, res) => {
 await new Promise((r) => shared.listen(0, '127.0.0.1', r));
 const sharedBase = `http://127.0.0.1:${shared.address().port}/_partii/meshforge/${ver}/`;
 
+// Like Partii's import map: three (no three/addons/), meshforge.
 const importMap = (extra = {}) =>
   `<script type="importmap">${JSON.stringify({
     imports: {
       three: 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js',
-      'three/addons/': 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/',
       meshforge: `${sharedBase}meshforge.js`,
       'meshforge-weights': `${sharedBase}meshforge-weights.js`,
       ...extra,
     },
   })}</script>`;
 
-// The docs' js blocks as one module: imports hoisted and de-duplicated.
+// Watches every reply the docs' code gets: sessions (main thread and
+// worker) and the glb calls. Runs before the blocks, in the same module.
+const DOCS_PRELUDE = `
+import __mf from "meshforge";
+import __mfw from "meshforge-weights";
+const __fails = [];
+const __claims = [];
+let __block = 0;
+const __watch = (r, what) => {
+  if (r && r.ok === false) __fails.push({ block: __block, what, code: r.error?.code, message: r.error?.message });
+  return r;
+};
+const __wrapSession = (s) => {
+  const apply = s.apply;
+  s.apply = (c) => {
+    const r = apply.call(s, c);
+    return r instanceof Promise ? r.then((x) => __watch(x, 'apply')) : __watch(r, 'apply');
+  };
+  for (const k of ['undo', 'redo']) {
+    const f = s[k];
+    if (Object.prototype.hasOwnProperty.call(s, k)) s[k] = (...a) => Promise.resolve(f(...a)).then((x) => __watch(x, k));
+  }
+  return s;
+};
+const __wrapGlb = (o) => {
+  for (const k of ['autoWeights', 'transferWeights', 'decimate']) {
+    const f = o[k];
+    o[k] = (...a) => {
+      const r = f(...a);
+      return r instanceof Promise ? r.then((x) => __watch(x, k)) : __watch(r, k);
+    };
+  }
+};
+for (const api of [__mf, __mfw]) {
+  const session = api.session;
+  api.session = (o) => __wrapSession(session(o));
+  __wrapGlb(api);
+  const worker = api.worker;
+  api.worker = api.createWorker = async (o) => {
+    const w = await worker(o);
+    const ws = w.session;
+    w.session = async (o2) => __wrapSession(await ws(o2));
+    __wrapGlb(w);
+    return w;
+  };
+}
+// "console.log(a, b); // A B": the comment lists the logged values as JS
+// literals separated by spaces.
+const __tokens = (t) => {
+  const out = [];
+  let cur = '', depth = 0, q = null;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) {
+      cur += c;
+      if (c === '\\\\') cur += t[++i];
+      else if (c === q) q = null;
+    } else if (c === '"' || c === "'") (q = c), (cur += c);
+    else if ('[{('.includes(c)) depth++, (cur += c);
+    else if (']})'.includes(c)) depth--, (cur += c);
+    else if (/\\s/.test(c) && depth === 0) cur && out.push(cur), (cur = '');
+    else cur += c;
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+const __claim = (line, comment, actual) => {
+  const c = { block: __block, line, comment };
+  __claims.push(c);
+  try {
+    const want = __tokens(comment).map((t) => Function('return (' + t + ')')());
+    const norm = (v) => JSON.stringify(v, (k, x) => (ArrayBuffer.isView(x) ? Array.from(x) : x));
+    if (norm(want) !== norm(actual)) c.error = 'logged ' + norm(actual) + ', comment says ' + norm(want);
+  } catch (e) {
+    c.error = 'cannot read the comment as values (' + e.message + '); start it with "e.g." if it is not a claim';
+  }
+};
+`;
+
+// The docs' js blocks as one module: imports hoisted and de-duplicated,
+// each block numbered, and console.log claims checked.
 function docsModule() {
   const md = readFileSync(join(root, 'docs/partii-runtime.md'), 'utf8');
   const blocks = [...md.matchAll(/```js\n([\s\S]*?)```/g)].map((m) => m[1]);
   const imports = new Set();
+  const expectFail = [];
   const body = blocks
-    .map((b, i) => `// --- block ${i + 1}\n` + b.replace(/^import .*;\n/gm, (l) => (imports.add(l.trim()), '')))
+    .map((b, i) => {
+      if (/fails on purpose/.test(b)) expectFail.push(i + 1);
+      const code = b
+        .replace(/^import .*;\n/gm, (l) => (imports.add(l.trim()), ''))
+        .replace(/^(\s*)console\.log\((.*)\);\s*\/\/\s*(.+)$/gm, (l, pad, args, comment) =>
+          /^e\.g\./.test(comment.trim())
+            ? l
+            : `${pad}{ const __a = [${args}]; console.log(...__a); __claim(${JSON.stringify(l.trim())}, ${JSON.stringify(comment.trim())}, __a); }`,
+        );
+      return `// --- block ${i + 1}\n__block = ${i + 1};\n${code}`;
+    })
     .join('\n');
-  return { count: blocks.length, src: `${[...imports].join('\n')}\nconst { bodyGlb, rigGlb, garmentGlb } = await window.__fixtures();\n${body}\nwindow.__docs = { ok: true };\n` };
+  return {
+    count: blocks.length,
+    expectFail,
+    src: `${[...imports].join('\n')}\n${DOCS_PRELUDE}\n${body}\nwindow.__docs = { ok: true, fails: __fails, claims: __claims };\n`,
+  };
 }
 
 const page = (body, head = '') => `<!doctype html><html><head><meta charset="utf-8">${importMap()}${head}</head><body>${body}</body></html>`;
@@ -95,11 +198,12 @@ const game = createServer(async (req, res) => {
   const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   const send = (body, type = 'text/html') => res.writeHead(200, { 'content-type': type }).end(body);
   if (p === '/__docs.html') {
-    return send(page('<script>window.__fixtures = async () => { const g = async (n) => new Uint8Array(await (await fetch("/__fixtures/" + n)).arrayBuffer()); return { bodyGlb: await g("body.glb"), rigGlb: await g("rig.glb"), garmentGlb: await g("garment.glb") }; };</script><script type="module" src="/__docs.js"></script>'));
+    return send(page('<script type="module" src="/__docs.js"></script>'));
   }
   if (p === '/__docs.js') return send(docsModule().src, 'text/javascript');
-  if (p.startsWith('/__fixtures/')) {
-    const f = { 'body.glb': fixtures.bodyGlb, 'rig.glb': fixtures.rigGlb, 'garment.glb': fixtures.garmentGlb }[basename(p)];
+  // The docs' game assets (a prop "character", a rig, a scarf), fetched by the blocks themselves.
+  if (p.startsWith('/assets/')) {
+    const f = { 'character.glb': fixtures.characterGlb, 'rig.glb': fixtures.rigGlb, 'scarf.glb': fixtures.scarfGlb }[basename(p)];
     return f ? send(Buffer.from(f), 'model/gltf-binary') : res.writeHead(404).end();
   }
   if (p === '/__blank.html') return send(page(''));
@@ -170,17 +274,30 @@ try {
     await pg.waitForFunction(() => !window.__jam.busy() && window.__jam.color() !== '4fa3ff', null, { timeout: 15000 });
     assert.equal(await pg.evaluate(() => window.__jam.color()), 'ff8800', 'set_material repainted the block');
 
+    assert.deepEqual(await pg.evaluate(() => window.__jam.materials()), ['paint'], "the drilled hole's walls took the block's paint");
+
     await pg.click('#undo'); // undo paint
+    await pg.waitForFunction(() => !window.__jam.busy() && window.__jam.color() === '4fa3ff', null, { timeout: 15000 });
+    assert.equal(await pg.inputValue('#color'), '#4fa3ff', 'the picker follows undo');
+    await pg.click('#undo'); // undo the drill: one batch, one step
     await pg.waitForFunction(() => !window.__jam.busy());
-    await pg.click('#undo'); // undo drill (3 steps: create, boolean, delete)
+    assert.equal(await tris(), t2, 'one undo reverts the whole drill (a batch is one step)');
+    await pg.click('#redo'); // redo the drill
     await pg.waitForFunction(() => !window.__jam.busy());
-    await pg.evaluate(() => window.__jam.run({ op: 'undo', steps: 2 }));
-    assert.equal(await tris(), t2, 'undo restores the bevelled block');
-    await pg.click('#redo');
-    await pg.waitForFunction(() => !window.__jam.busy());
+    assert.equal(await tris(), t3, 'redo brings the hole back');
+    await pg.click('#redo'); // redo the paint
+    await pg.waitForFunction(() => !window.__jam.busy() && window.__jam.color() === 'ff8800', null, { timeout: 15000 });
+    assert.equal(await pg.inputValue('#color'), '#ff8800', 'the picker follows redo');
+    // Drag turns the block (no OrbitControls in Partii).
+    const rot0 = await pg.evaluate(() => window.__jam.rotation());
+    await pg.mouse.move(500, 600);
+    await pg.mouse.down();
+    await pg.mouse.move(650, 600, { steps: 5 });
+    await pg.mouse.up();
+    assert.notEqual(await pg.evaluate(() => window.__jam.rotation()), rot0, 'a drag turns the block');
     if (shot) await pg.screenshot({ path: shot });
     assert.deepEqual(errors, [], 'no console errors');
-    console.log(`ok jam: triangles ${t0} -> extrude ${t1} -> bevel ${t2} -> boolean ${t3}; undo -> ${t2}; worker from shared origin (Origin: ${w.origin})`);
+    console.log(`ok jam: triangles ${t0} -> extrude ${t1} -> bevel ${t2} -> boolean ${t3} (walls painted); undo paint (picker follows), one undo for the drill -> ${t2}; redo x2; drag turns; worker from shared origin (Origin: ${w.origin})`);
     await ctx.close();
   }
 
@@ -191,10 +308,16 @@ try {
     pg.on('console', (m) => m.type() === 'log' && logs.push(m.text()));
     await pg.goto(`${gameBase}/__docs.html`);
     await pg.waitForFunction(() => window.__docs?.ok, null, { timeout: 30000 }).catch(() => {});
-    const ok = await pg.evaluate(() => window.__docs?.ok === true);
-    assert.deepEqual(errors, [], 'docs blocks ran without errors');
-    assert.ok(ok, 'docs blocks finished');
-    console.log(`ok docs: ${docsModule().count} js blocks of docs/partii-runtime.md ran (${logs.length} console.log lines)`);
+    const docs = await pg.evaluate(() => window.__docs ?? null);
+    assert.deepEqual(errors, [], 'docs blocks ran without errors (a ReferenceError means a block uses a name it did not declare)');
+    assert.ok(docs?.ok, 'docs blocks finished');
+    const { count, expectFail } = docsModule();
+    const unexpected = docs.fails.filter((f) => !expectFail.includes(f.block));
+    assert.deepEqual(unexpected, [], 'no ok:false replies outside blocks marked "fails on purpose"');
+    for (const b of expectFail) assert.ok(docs.fails.some((f) => f.block === b), `block ${b} is marked "fails on purpose" but nothing failed`);
+    const bad = docs.claims.filter((c) => c.error);
+    assert.deepEqual(bad, [], 'console.log comments match the logged values');
+    console.log(`ok docs: ${count} js blocks of docs/partii-runtime.md ran (${logs.length} console.log lines); ${docs.claims.length} commented values checked; ${docs.fails.length} expected failures in blocks ${expectFail.join(', ')}; no undeclared inputs`);
     await ctx.close();
   }
 
@@ -238,6 +361,23 @@ try {
       const glb = big.exportGlb('ball');
       out.exportGlb50kMs = T() - t;
       out.exportGlb50kBytes = glb.length;
+
+      // wasm memory: 300 sessions freed after use, then 300 never freed.
+      const wasmBytes = () => mf.memoryBytes();
+      const make = () => {
+        const x = mf.session();
+        x.apply({ op: 'create_primitive', kind: 'uv_sphere', name: 'b', segments: 32, rings: 16 });
+        return x;
+      };
+      const m0 = wasmBytes();
+      for (let i = 0; i < 300; i++) make().free();
+      const m1 = wasmBytes();
+      const kept = [];
+      for (let i = 0; i < 300; i++) kept.push(make());
+      const m2 = wasmBytes();
+      kept.forEach((x) => x.free());
+      out.mem300FreedBytes = m1 - m0;
+      out.mem300KeptBytes = m2 - m1;
 
       const w = await mf.createWorker(); // alias of worker()
       const ws = await w.session();
@@ -287,6 +427,8 @@ try {
     console.log(`PERF exportGlb 50k tris: ${f(perf.exportGlb50kMs)} ms, ${perf.exportGlb50kBytes} bytes`);
     console.log(`PERF worker boolean (64x32 sphere minus cube, incl. create): ${f(perf.workerBooleanMs)} ms; worker meshData ${perf.workerMeshDataTris} tris: ${f(perf.workerMeshDataMs)} ms`);
     console.log(`PERF worker decimate 50k tris -> 25%: ${f(perf.workerDecimate50kMs)} ms; worst main-thread frame gap meanwhile: ${f(perf.worstFrameGapDuringWorkerDecimateMs)} ms`);
+    const mb = (b) => (b / 1048576).toFixed(1);
+    console.log(`PERF memory: 300 sessions with a 512-face sphere each: freed after use +${mb(perf.mem300FreedBytes)} MB wasm memory; never freed +${mb(perf.mem300KeptBytes)} MB`);
     await ctx.close();
   }
 } catch (e) {

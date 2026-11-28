@@ -1,6 +1,7 @@
-// Test fixtures for the runtime tests: a prop "body" (a tall cylinder, the
-// tail of a toy creature), a hand-built rig glb (3 joints up the Y axis, a
-// glTF skin and no mesh), and a "garment" (a slightly larger ring around it).
+// Test fixtures for the runtime tests, served as the docs' game assets: a
+// prop "character" (a tall cylinder, the tail of a toy creature; a prop, not
+// a body), a hand-built rig glb (3 joints up the Y axis, a glTF skin and no
+// mesh), and a "scarf" (a slightly larger ring around it).
 
 /** A glb whose only content is a 3-joint chain along +Y with a skin. */
 export function makeRigGlb(ys = [-1, 0, 1]) {
@@ -49,7 +50,7 @@ function glb(json, bin) {
   return out;
 }
 
-/** {bodyGlb, rigGlb, garmentGlb} built with a meshforge API object. */
+/** {characterGlb, rigGlb, scarfGlb} built with a meshforge API object. */
 export function makeFixtures(meshforge) {
   const s = meshforge.session();
   const ok = (r) => {
@@ -58,8 +59,8 @@ export function makeFixtures(meshforge) {
   };
   ok(s.apply({ op: 'create_primitive', kind: 'cylinder', name: 'tail', radius: 0.2, height: 2, segments: 16 }));
   ok(s.apply({ op: 'create_primitive', kind: 'cylinder', name: 'band', radius: 0.25, height: 0.4, segments: 16, capped: false }));
-  const bodyGlb = s.exportGlb('tail');
-  const garmentGlb = s.exportGlb('band');
+  const characterGlb = s.exportGlb('tail');
+  const scarfGlb = s.exportGlb('band');
   s.free();
-  return { bodyGlb, rigGlb: makeRigGlb(), garmentGlb };
+  return { characterGlb, rigGlb: makeRigGlb(), scarfGlb };
 }

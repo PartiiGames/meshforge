@@ -1,7 +1,48 @@
 //! The JSON command session and preview buffers (`command` feature).
 
 use meshforge::command;
+use meshforge::command::hints::{self, HintEnv};
 use wasm_bindgen::prelude::*;
+
+/// How hints read in the browser runtime (the CLI has its own wording; the
+/// hint logic itself is the core's, shared with the CLI).
+pub(crate) struct JsEnv;
+
+impl HintEnv for JsEnv {
+    fn run_with(&self, _object: &str, cmd: &str) -> String {
+        format!("Run s.apply({cmd})")
+    }
+    fn ops_ref(&self, op: Option<&str>) -> String {
+        match op {
+            Some(o) => format!("meshforge.schema().ops, op \"{o}\""),
+            None => "meshforge.schema()".into(),
+        }
+    }
+    fn naming(&self) -> String {
+        "Objects are named by the \"name\" of create_primitive, duplicate, join or an import; s.objects() lists them".into()
+    }
+    fn empty_session(&self) -> String {
+        "the session is empty: start with {\"op\":\"create_primitive\",\"kind\":\"cube\",\"name\":\"box\"}".into()
+    }
+    fn raise_limit(&self, limit: u64, total: bool) -> String {
+        let (opt, key) = if total {
+            ("maxTotalFaces", "max_total_faces")
+        } else {
+            ("maxFaces", "max_faces")
+        };
+        format!("raise the limit ({limit}) with meshforge.session({{ {opt}: N }}), or s.apply({{\"op\":\"set_limits\",\"{key}\":N}}) before this command")
+    }
+}
+
+/// Core options for runtime sessions: a batch is one undo step.
+fn runtime_options(max_faces: u64, max_total_faces: u64) -> command::SessionOptions {
+    command::SessionOptions {
+        max_faces,
+        max_total_faces,
+        batch_undo_step: true,
+        ..Default::default()
+    }
+}
 
 /// A modelling session (objects, selections, undo history).
 #[wasm_bindgen]
@@ -21,7 +62,7 @@ impl Session {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Session {
         Session {
-            inner: command::Session::new(),
+            inner: command::Session::with_options(runtime_options(0, 0)),
         }
     }
 
@@ -30,11 +71,10 @@ impl Session {
     pub fn with_limits(max_faces: f64, max_total_faces: f64) -> Session {
         let n = |x: f64| if x.is_finite() && x >= 1.0 { x as u64 } else { 0 };
         Session {
-            inner: command::Session::with_options(command::SessionOptions {
-                max_faces: n(max_faces),
-                max_total_faces: n(max_total_faces),
-                ..Default::default()
-            }),
+            inner: command::Session::with_options(runtime_options(
+                n(max_faces),
+                n(max_total_faces),
+            )),
         }
     }
 
@@ -76,9 +116,24 @@ impl Session {
         }))
     }
 
-    /// Applies a JSON command (or array of commands) and returns the JSON reply.
+    /// Applies a JSON command (or array of commands) and returns the JSON
+    /// reply. An array is one undo step. A failed reply carries the same
+    /// fix `hint` as the CLI's (and a batch's message says which command
+    /// failed: "command 2 (boolean) failed: ...").
     pub fn apply_json(&mut self, json: &str) -> String {
-        self.inner.apply_json(json)
+        let out = self.inner.apply_json(json);
+        // Cheap pre-check; annotate_failure reads the real top-level "ok".
+        if !out.contains(r#""ok":false"#) {
+            return out;
+        }
+        let (Ok(mut reply), cmds) = (
+            serde_json::from_str::<serde_json::Value>(&out),
+            serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null),
+        ) else {
+            return out;
+        };
+        hints::annotate_failure(&mut reply, &cmds, &JsEnv);
+        reply.to_string()
     }
 
     /// Render buffers for `object` with its modifier stack evaluated, or
@@ -213,5 +268,30 @@ mod tests {
         assert!(b.positions().is_empty());
         assert!(s.mesh_buffers("zz", true).is_none());
         assert_eq!(s.object_names(), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn failures_carry_hints_and_batches_are_one_undo_step() {
+        let mut s = Session::new();
+        let r: serde_json::Value = serde_json::from_str(
+            &s.apply_json(r#"{"op":"create_primitive","kind":"cube","sise":1}"#),
+        )
+        .unwrap();
+        assert_eq!(r["error"]["code"], "parse");
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(h.starts_with("did you mean 'size'?") && h.contains("Example:"), "{h}");
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(
+            r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b"},{"op":"extrude","object":"zz","distance":1}]"#,
+        ))
+        .unwrap();
+        assert!(r["error"]["message"].as_str().unwrap().starts_with("command 2 (extrude) failed: "));
+        assert_eq!(s.history(), vec![1, 0]);
+        let mut small = Session::with_limits(2000.0, 0.0);
+        let r: serde_json::Value = serde_json::from_str(&small.apply_json(
+            r#"{"op":"create_primitive","kind":"uv_sphere","segments":256,"rings":128}"#,
+        ))
+        .unwrap();
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(h.contains("meshforge.session({ maxFaces: N })") && h.contains("(2000)"), "{h}");
     }
 }
