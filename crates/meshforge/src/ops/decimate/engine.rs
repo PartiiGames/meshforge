@@ -135,6 +135,8 @@ pub(super) struct Params {
     pub one_cand: bool,
     /// TEMP knob: clearance gate factor.
     pub gate: f64,
+    /// TEMP knob: requeue tolerance (1 = exact order).
+    pub tol: f64,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -2422,7 +2424,7 @@ impl Work {
                 // Costlier than it was queued at and than the next entry:
                 // requeue with the measured cost (lazy evaluation).
                 let kc = key_of(c.cost);
-                if kc > key_of(next) && kc > e.key {
+                if kc > key_of(next * self.params.tol) && kc > e.key {
                     st.requeued += 1;
                     let mut en = self.entry(e.a, e.b, c.cost);
                     if guard && !pl.vanish {
