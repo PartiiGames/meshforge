@@ -138,7 +138,7 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
     #[command(after_help = "\
 Examples:
   meshforge face-corner-metrics hero.glb
-  meshforge face-corner-metrics game.glb --prim 0 --preset scream --text
+  meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
 
 Poses: jawOpen at 0.5 and 0.8, the --preset expression and smile (from
 /meshes/0/extras/hlab_expressions, when present). Per pose: corner opening angle
@@ -154,6 +154,10 @@ with its own unrounded build: no flips or min-angle loss, smile corner within 0.
         /// Expression preset to measure besides jaw 0.5/0.8 and smile.
         #[arg(long, default_value = "scream")]
         preset: String,
+        /// Find the mouth on this full-detail head and carry the corners
+        /// over (decimated tiers keep too little of the lip slit).
+        #[arg(long, value_name = "FULL.glb")]
+        landmarks_from: Option<String>,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
@@ -456,7 +460,9 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
-        Cmd::FaceCornerMetrics { file, prim, preset } => face::face_corner_metrics(&file, prim, &preset),
+        Cmd::FaceCornerMetrics { file, prim, preset, landmarks_from } => {
+            face::face_corner_metrics(&file, prim, &preset, landmarks_from.as_deref())
+        }
         Cmd::Validate { file } => inspect::validate(&file),
         Cmd::Weights {
             body,

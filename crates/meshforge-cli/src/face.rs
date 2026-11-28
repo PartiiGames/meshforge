@@ -46,7 +46,17 @@ fn r3(x: f32) -> Value {
     }
 }
 
-pub fn face_corner_metrics(file: &str, prim: Option<usize>, preset: &str) -> CliResult<Out> {
+/// Head mesh of a GLB: positions, triangles, target names and raw data.
+struct HeadGlb {
+    doc: Value,
+    prim: usize,
+    raw: gltf::RawPrimitive,
+    names: Vec<String>,
+    pos: Vec<[f32; 3]>,
+    tris: Vec<[u32; 3]>,
+}
+
+fn load_head(file: &str, prim: Option<usize>) -> CliResult<HeadGlb> {
     let bytes = read_file(file)?;
     let doc = glb_json(&bytes)?;
     let prim = prim.unwrap_or_else(|| head_prim(&doc));
@@ -63,12 +73,45 @@ pub fn face_corner_metrics(file: &str, prim: Option<usize>, preset: &str) -> Cli
         .chunks_exact(3)
         .map(|c| [c[0], c[1], c[2]])
         .collect();
-    let n = pos.len();
     let tris: Vec<[u32; 3]> = raw.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let target = |name: &str| -> Option<Vec<[f32; 3]>> {
-        let k = names.iter().position(|x| x == name)?;
-        raw.targets.get(k)?.iter().find(|c| c.name == "POSITION").map(|c| c.deltas.to_dense(n))
+    Ok(HeadGlb { doc, prim, raw, names, pos, tris })
+}
+
+fn target_of(h: &HeadGlb, name: &str) -> Option<Vec<[f32; 3]>> {
+    let k = h.names.iter().position(|x| x == name)?;
+    h.raw.targets.get(k)?.iter().find(|c| c.name == "POSITION").map(|c| c.deltas.to_dense(h.pos.len()))
+}
+
+/// Mouth of a head: the strongest smile-target vertices (else jaw-open
+/// ones) as the hint, then landmark-free detection.
+fn find_mouth(h: &HeadGlb) -> CliResult<meshforge::face::Mouth> {
+    let n = h.pos.len();
+    let jaw = target_of(h, "jawOpen").unwrap_or_else(|| vec![[0.0; 3]; n]);
+    let l = target_of(h, "mouthSmileLeft");
+    let r = target_of(h, "mouthSmileRight");
+    let mag = |i: usize| match (&l, &r) {
+        (Some(l), Some(r)) => len(l[i]).max(len(r[i])),
+        _ => len(jaw[i]),
     };
+    let mut mags: Vec<(f32, usize)> = (0..n).map(|i| (mag(i), i)).collect();
+    mags.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let top = &mags[..(n / 100).clamp(8.min(n), 200.min(n))];
+    let mut c = [0f32; 3];
+    for &(_, i) in top {
+        for (ck, pk) in c.iter_mut().zip(h.pos[i]) {
+            *ck += pk / top.len() as f32;
+        }
+    }
+    let hint = MouthHint { center: c, radius: 0.03, up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, 1.0] };
+    detect_mouth(&h.pos, &h.tris, &hint, &MouthOptions::default())
+        .map_err(|e| CliError::new(Exit::Command, "no_mouth", format!("mouth not found: {e}")))
+}
+
+pub fn face_corner_metrics(file: &str, prim: Option<usize>, preset: &str, landmarks_from: Option<&str>) -> CliResult<Out> {
+    let h = load_head(file, prim)?;
+    let (doc, prim, pos, tris) = (&h.doc, h.prim, &h.pos, &h.tris);
+    let n = pos.len();
+    let target = |name: &str| target_of(&h, name);
     let jaw = target("jawOpen").ok_or_else(|| {
         CliError::new(Exit::Command, "no_jaw_open", format!("primitive {prim} has no jawOpen POSITION target"))
             .hint("pass --prim N for the head primitive; targets are named by /meshes/0/extras/targetNames")
@@ -89,26 +132,12 @@ pub fn face_corner_metrics(file: &str, prim: Option<usize>, preset: &str) -> Cli
         }
         Some(d)
     };
-    // Hint: the strongest smile-target vertices (the mouth corners region),
-    // else the strongest jaw-open ones.
-    let l = target("mouthSmileLeft");
-    let r = target("mouthSmileRight");
-    let mag = |i: usize| match (&l, &r) {
-        (Some(l), Some(r)) => len(l[i]).max(len(r[i])),
-        _ => len(jaw[i]),
+    // Decimated tiers keep too little of the lip slit: detect on the full
+    // head and carry the landmarks over.
+    let mouth = match landmarks_from {
+        Some(f) => find_mouth(&load_head(f, None)?)?.snap_to(pos),
+        None => find_mouth(&h)?,
     };
-    let mut mags: Vec<(f32, usize)> = (0..n).map(|i| (mag(i), i)).collect();
-    mags.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let top = &mags[..(n / 100).clamp(8.min(n), 200.min(n))];
-    let mut c = [0f32; 3];
-    for &(_, i) in top {
-        for k in 0..3 {
-            c[k] += pos[i][k] / top.len() as f32;
-        }
-    }
-    let hint = MouthHint { center: c, radius: 0.03, up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, 1.0] };
-    let mouth = detect_mouth(&pos, &tris, &hint, &MouthOptions::default())
-        .map_err(|e| CliError::new(Exit::Command, "no_mouth", format!("mouth not found: {e}")))?;
     let opts = CornerTarget::default();
     let mut poses: Vec<(String, Vec<[f32; 3]>)> = vec![
         ("jaw 0.5".into(), jaw.iter().map(|d| d.map(|x| 0.5 * x)).collect()),
@@ -131,7 +160,7 @@ pub fn face_corner_metrics(file: &str, prim: Option<usize>, preset: &str) -> Cli
     );
     for (name, d) in &poses {
         let posed: Vec<[f32; 3]> = pos.iter().zip(d).map(|(p, q)| [p[0] + q[0], p[1] + q[1], p[2] + q[2]]).collect();
-        let m = corner_metrics(&pos, &tris, &posed, &mouth, &opts);
+        let m = corner_metrics(pos, tris, &posed, &mouth, &opts);
         text += &format!(
             "{:<10} {:>7.1}/{:<8.1} {:>6.3}/{:<7.3} {:>8.2} {:>6}\n",
             name, m.opening_deg[0], m.opening_deg[1], m.ellipse_err[0], m.ellipse_err[1], m.min_angle_deg, m.flips

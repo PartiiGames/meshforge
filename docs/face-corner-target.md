@@ -141,13 +141,15 @@ correctives and export, so expressions, talk and livelink inherit it.
 
 ```
 meshforge face-corner-metrics hero.glb            # JSON
-meshforge face-corner-metrics game.glb --text     # table
+meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text   # decimated tier
 meshforge face-corner-metrics x.glb --prim 4 --preset scream
 ```
 
 - It picks the head primitive automatically: the highest `skin`-material
   primitive, or `--prim N`.
 - It finds the mouth with no landmarks, using the smile targets as a hint.
+  On decimated tiers, find it on the full head instead (`--landmarks-from`):
+  they keep too little of the lip slit.
 - It reads `jawOpen` and the `hlab_expressions` presets.
 - Output per pose: `opening_deg`, `ellipse_err`, `corner_pos_mm`,
   `patch_min_angle_deg`, `patch_flips`.
@@ -165,7 +167,41 @@ let m = meshforge::face::corner_metrics(&rest, &tris, &posed, &mouth, &Default::
 `meshforge face-corner-metrics` on
 `release/v1.0.0-rc7.1/{samples-hero/<hero>/hero.glb, samples/<hero>/{game,phone}.glb}`:
 
-<!-- CLI-TABLE -->
+| head / tier | pose | opening deg L / R | ellipse_err L / R | patch min angle | patch flips |
+|---|---|---|---|---|---|
+| man full | jaw 0.5 | 107.9 / 97.6 | 0.82 / 0.65 | 3.19° | 0 |
+| man full | jaw 0.8 | 115.7 / 102.9 | 0.96 / 0.80 | 3.19° | 1 |
+| man full | scream | 117.9 / 119.7 | 0.82 / 0.69 | 1.02° | 4 |
+| man full | smile | 98.0 / 87.5 | 0.47 / 0.56 | 2.11° | 16 |
+| man game | jaw 0.5 | 38.8 / 66.6 | 0.23 / 0.24 | 10.59° | 0 |
+| man game | jaw 0.8 | 38.1 / 66.7 | 0.44 / 0.28 | 9.46° | 0 |
+| man game | scream | n/a / n/a | 0.22 / 0.30 | 8.26° | 0 |
+| man game | smile | n/a / 83.5 | 2.01 / 0.47 | 5.62° | 2 |
+| man phone | jaw 0.5 | 37.9 / 63.7 | 1.22 / 0.58 | 11.49° | 0 |
+| man phone | jaw 0.8 | 29.4 / 66.1 | 1.40 / 1.04 | 8.79° | 0 |
+| man phone | scream | 60.9 / 63.6 | 0.82 / 0.54 | 7.48° | 1 |
+| man phone | smile | 75.4 / 95.4 | 0.98 / 1.02 | 7.24° | 1 |
+| woman full | jaw 0.5 | 94.4 / 79.7 | 0.66 / 0.77 | 1.48° | 0 |
+| woman full | jaw 0.8 | 86.0 / 84.9 | 0.76 / 0.74 | 1.48° | 1 |
+| woman full | scream | 106.1 / 96.2 | 0.67 / 0.66 | 2.91° | 15 |
+| woman full | smile | 106.2 / 100.9 | 0.80 / 0.81 | 2.42° | 35 |
+| woman game | jaw 0.5 | 43.5 / 48.7 | 0.96 / 0.92 | 7.38° | 1 |
+| woman game | jaw 0.8 | 43.8 / 45.0 | 0.98 / 1.48 | 5.06° | 2 |
+| woman game | scream | 58.4 / 75.2 | 0.70 / 0.74 | 4.38° | 3 |
+| woman game | smile | 69.2 / 75.0 | 0.39 / 0.41 | 5.71° | 4 |
+| woman phone | jaw 0.5 | 36.1 / 57.8 | 1.81 / 3.35 | 11.04° | 0 |
+| woman phone | jaw 0.8 | 40.2 / 62.1 | 0.88 / 2.19 | 8.36° | 0 |
+| woman phone | scream | 54.4 / 90.4 | 0.84 / 0.76 | 8.41° | 1 |
+| woman phone | smile | 52.8 / 73.1 | 0.46 / 0.91 | 6.25° | 3 |
+
+Game and phone were measured with `--landmarks-from` the hero file, which
+gives the same corners, mouth width (man 42.3 mm, woman 38.4 mm) and
+opening angles as the bench. "n/a" means a lip had no samples in the
+0.04–0.15 w band on that tier. An ellipse_err above about 0.3 means the
+lip line near the corner is further from the target than a clean V: on
+rc7.1 the rim folds back at the commissure. The low tiers have few
+lip-line vertices, so their ellipse_err is noisy. Compare each tier with
+itself.
 
 Bench extras on the same files (`face_loop`, unrefined):
 
