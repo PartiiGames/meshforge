@@ -36,12 +36,3 @@ inherits = "release-wasm"
 
 [profile.release-wasm-lod]
 inherits = "release-wasm"
-
-# Iteration builds (copied from main): no LTO, many codegen units,
-# incremental. Use `cargo test --profile loop`; --release for final checks.
-[profile.loop]
-inherits = "release"
-lto = false
-codegen-units = 256
-incremental = true
-debug = false
