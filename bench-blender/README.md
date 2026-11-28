@@ -360,6 +360,63 @@ UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
 
+### Decimation with the Hausdorff guard (farm job 7fba55c6, node z13flow, 4 threads)
+
+Branch `decimate-quality` (ca1d267), quiet host. Default options now bound
+every collapse by a tracked-point Hausdorff guard (see the module docs);
+`hausdorff_guard: false` is the quadric-only mode.
+
+| case | guard ms | quadric-only ms | Blender ms | guard speed-up | quadric-only speed-up |
+|---|---:|---:|---:|---:|---:|
+| decimate_50pct | 3047 | 769 | 4456 | 1.46x | 5.8x |
+| decimate_10pct | 7573 | 1755 | 8044 | 1.06x | 4.6x |
+
+Quality (`decimate-quality --samples 50000`, Mac via macq job 1818), two-sided
+Hausdorff % of the bbox diagonal, meshforge seams on / seams off / Blender:
+
+| input | 50 % | 10 % |
+|---|---|---|
+| UV sphere | 0.018 / 0.017 / 0.020 | 0.091 / 0.089 / 0.116 |
+| noisy sphere | 0.215 / 0.228 / 0.358 | 0.413 / 0.427 / 0.532 |
+| seam grid | 0.003 / 0.003 / 0.004 | 0.018 / 0.017 / 0.026 |
+
+The guard costs speed (well under the 2x goal on the bench sphere) and buys
+a maximum error below Blender's on every input and hlab tier measured.
+
+#### Two modes side by side (farm job 0b91ff6f, node luzz, 4 threads, 2026-11-28)
+
+Branch `decimate-quality` (4012c95). Cases `decimate_*pct` run
+`hausdorff_guard: false` (fast, quadric only); `decimate_*pct_guard` run the
+default guard. Quality is bench-quality's error vs the input (ours / Blender).
+
+| case | ours ms | Blender ms | speed-up | H % vs input | mean % vs input | flips |
+|---|---:|---:|---:|---|---|---|
+| decimate_50pct (fast) | 1379 | 5732 | 4.16x | 6.2e-4 / 3.2e-4 (1.94x) | 1.4e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct (fast) | 2432 | 9971 | 4.10x | 0.003 / 0.002 (1.20x) | 7.6e-4 / 5.3e-4 | 0 / 0 |
+| decimate_50pct_guard | 5882 | 5855 | 1.00x | 4.4e-4 / 3.2e-4 (1.37x) | 1.3e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct_guard | 11866 | 9896 | 0.83x | 0.002 / 0.002 (0.70x) | 7.0e-4 / 5.3e-4 | 0 / 0 |
+
+**The guarded default is not 2x Blender on the bench sphere: it is about
+Blender's speed (1.00x at 50 %, 0.83x at 10 % on luzz; 1.46x / 1.06x on
+z13flow).** Only the fast mode meets the speed goal (4.1-5.8x). On this
+1M-triangle sphere both modes' errors are tiny (below 0.003 % of the
+diagonal) and bench-quality's verdict is "differs" for all four (mean above
+the 1.25x limit). On the noisy and seam inputs and on the hlab characters the
+guard's maximum error is below Blender's and the fast mode's is not. Same job,
+`decimate-quality --guard both --samples 50000` (H % / mean % / flips / ms):
+
+| input | target | Blender | guard | fast |
+|---|---|---|---|---|
+| sphere | 50 % | 0.020 / 0.0046 / 0 / 40 | 0.018 / 0.0052 / 0 / 81 | 0.027 / 0.0056 / 0 / 19 |
+| sphere | 10 % | 0.118 / 0.0310 / 0 / 85 | 0.092 / 0.0313 / 0 / 197 | 0.145 / 0.0342 / 0 / 34 |
+| noisy sphere | 50 % | 0.358 / 0.0298 / 15 / 54 | 0.215 / 0.0283 / 23 / 125 | 0.295 / 0.0286 / 18 / 28 |
+| noisy sphere | 10 % | 0.532 / 0.0975 / 6 / 66 | 0.467 / 0.0936 / 11 / 236 | 0.562 / 0.1005 / 3 / 37 |
+| seam grid | 50 % | 0.004 / 0.0008 / 0 / 54 | 0.003 / 0.0007 / 0 / 96 | 0.004 / 0.0008 / 0 / 21 |
+| seam grid | 10 % | 0.026 / 0.0052 / 0 / 73 | 0.019 / 0.0050 / 0 / 272 | 0.028 / 0.0056 / 0 / 37 |
+
+The default stays guard-on until the fast mode is shown no worse than
+Blender on the hlab rows (flips, H max, mean, judged LOD renders).
+
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 
 Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.

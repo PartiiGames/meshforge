@@ -629,10 +629,21 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 return Err("only method = collapse is supported".into());
             }
             let ratio = f(&p, "ratio", 0.5) as f32;
+            let guard = p
+                .get("hausdorff_guard")
+                .and_then(Value::as_bool)
+                .unwrap_or(DecimateOptions::default().hausdorff_guard);
             Ok((
-                "meshforge::ops::decimate (QEM edge collapse)".into(),
+                if guard {
+                    "meshforge::ops::decimate (QEM edge collapse, Hausdorff guard)".into()
+                } else {
+                    "meshforge::ops::decimate (QEM edge collapse)".into()
+                },
                 Box::new(move |mut m| {
-                    let opts = DecimateOptions::default();
+                    let opts = DecimateOptions {
+                        hausdorff_guard: guard,
+                        ..DecimateOptions::default()
+                    };
                     let (t, r) = timed(|| decimate(&mut m, DecimateTarget::Ratio(ratio), &opts));
                     let r = r.map_err(|e| e.to_string())?;
                     let extra = json!({
