@@ -4,14 +4,66 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/** Thrown by calls that cannot return an `{ok:false}` reply. */
+// The release this file ships in ("0.2.0-rc.2"); scripts/partii-release.sh
+// writes it into the release copy. null in the source tree.
+const RELEASE = null;
+
+/**
+ * Thrown by calls that cannot return an `{ok:false}` reply. `code` is an
+ * ErrorCode; `error` is the same object a failed reply carries (`message`,
+ * usually `hint`, and `field` when an argument is at fault).
+ */
 export class MeshforgeError extends Error {
-  constructor(error) {
-    super(error?.message ?? String(error));
+  constructor(error, options) {
+    super(error?.message ?? String(error), options);
     this.name = 'MeshforgeError';
     this.code = error?.code ?? 'error';
     this.error = error;
   }
+}
+
+const fail = (code, message, extra = {}) => new MeshforgeError({ code, message, ...extra });
+
+const SESSION_LIMITS = { maxFaces: 1 << 24, maxTotalFaces: 1 << 26 };
+
+/** Checks session options: known keys, whole numbers in range. */
+function sessionOptions(opts) {
+  if (opts == null) return { maxFaces: 0, maxTotalFaces: 0 };
+  const keys = Object.keys(SESSION_LIMITS);
+  const usage = 'Session options: maxFaces (faces per object, default 200000) and maxTotalFaces (all objects, default 1000000), e.g. meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 })';
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw fail('invalid_argument', `session options must be an object, got ${Array.isArray(opts) ? 'an array' : typeof opts}`, { field: 'options', reason: 'not an object', expected: 'object', hint: usage });
+  }
+  for (const k of Object.keys(opts)) {
+    if (keys.includes(k)) continue;
+    const camel = k.replace(/[_-]([a-z])/g, (_, c) => c.toUpperCase());
+    const near = keys.find((n) => n.toLowerCase() === camel.toLowerCase());
+    throw fail('invalid_argument', `unknown session option '${k}'`, {
+      field: k,
+      reason: 'unknown option',
+      hint: `${near ? `did you mean '${near}'? ` : ''}${usage}`,
+    });
+  }
+  const out = {};
+  for (const k of keys) {
+    const v = opts[k];
+    if (v === undefined) {
+      out[k] = 0;
+      continue;
+    }
+    const max = SESSION_LIMITS[k];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > max) {
+      throw fail('invalid_argument', `${k} must be a whole number from 1 to ${max}, got ${typeof v === 'number' ? v : JSON.stringify(v)}`, {
+        field: k,
+        reason: typeof v !== 'number' ? 'not a number' : !Number.isInteger(v) ? 'not a whole number' : v < 1 ? 'below 1' : `above ${max}`,
+        valid_range: `1 <= ${k} <= ${max}`,
+        expected: 'int',
+        hint: `leave ${k} out for the default, or pass a whole number such as 5000. ${usage}`,
+      });
+    }
+    out[k] = v;
+  }
+  return out;
 }
 
 const b64 = (s) => {
@@ -46,7 +98,7 @@ export function createApi(glue, cfg) {
   let info = null;
 
   const needInit = () => {
-    if (!info) throw new MeshforgeError({ code: 'not_initialized', message: 'call `await meshforge.init()` first' });
+    if (!info) throw fail('not_initialized', 'call `await meshforge.init()` first', { hint: 'await meshforge.init() once at start-up, before any other meshforge call' });
   };
 
   /**
@@ -65,12 +117,26 @@ export function createApi(glue, cfg) {
           input = await fs.readFile(input);
         }
         await glue.default({ module_or_path: input });
-        const [version, features] = glue.build_info().split(' ');
-        info = { version, features: features ? features.split(',') : [], variant: cfg.variant, initMs: performance.now() - t0 };
+        const [crateVersion, features] = glue.build_info().split(' ');
+        info = {
+          version: RELEASE ?? crateVersion,
+          crateVersion,
+          features: features ? features.split(',') : [],
+          variant: cfg.variant,
+          initMs: performance.now() - t0,
+        };
         return info;
       })().catch((e) => {
-        ready = null;
-        throw e;
+        ready = null; // init() can be retried
+        if (e instanceof MeshforgeError) throw e;
+        throw new MeshforgeError(
+          {
+            code: 'init_failed',
+            message: `meshforge could not load its .wasm: ${e?.message ?? e}`,
+            hint: 'check the network and that the .wasm next to meshforge.js is served as application/wasm; call init() again to retry, or fall back to prebuilt .glb files',
+          },
+          { cause: e },
+        );
       });
     }
     return ready;
@@ -82,11 +148,20 @@ export function createApi(glue, cfg) {
       if (!glue.Session) {
         throw new MeshforgeError({ code: 'not_in_build', message: 'this is the weights-only build: modelling sessions need meshforge.js (the full build)' });
       }
-      const { maxFaces = 0, maxTotalFaces = 0 } = opts;
-      this._s = maxFaces || maxTotalFaces ? glue.Session.with_limits(maxFaces, maxTotalFaces) : new glue.Session();
+      const { maxFaces, maxTotalFaces } = sessionOptions(opts);
+      this._ws = maxFaces || maxTotalFaces ? glue.Session.with_limits(maxFaces, maxTotalFaces) : new glue.Session();
     }
 
-    /** Applies a command object, an array of them, or JSON text. Returns the parsed reply. */
+    /** The wasm session; throws `freed` after free(). */
+    get _s() {
+      if (!this._ws) throw fail('freed', 'this session was freed', { hint: 'create a new one with meshforge.session(); a freed session cannot be used again' });
+      return this._ws;
+    }
+
+    /**
+     * Applies a command object, an array of them (one undo step), or JSON
+     * text. Returns the parsed reply; never throws on a bad command.
+     */
     apply(cmd) {
       return JSON.parse(this._s.apply_json(typeof cmd === 'string' ? cmd : JSON.stringify(cmd)));
     }
@@ -118,16 +193,27 @@ export function createApi(glue, cfg) {
     /**
      * Indexed triangle data for three.js, modifiers applied (cage:true skips
      * them). Normals as export_glb: "auto" (hard edges over angleDeg),
-     * "flat", "smooth", "keep". Returns null if the object does not exist.
+     * "flat", "smooth", "keep". Throws MeshforgeError `unknown_object` if
+     * the object does not exist.
      */
     meshData(name, { normals = 'auto', angleDeg = 30, cage = false } = {}) {
+      const s = this._s;
       let d;
       try {
-        d = this._s.render_data(name, normals, angleDeg, cage);
+        d = s.render_data(String(name), normals, angleDeg, cage);
       } catch (e) {
-        throw new MeshforgeError({ code: 'invalid_argument', field: 'normals', message: String(e?.message ?? e) });
+        const msg = String(e?.message ?? e);
+        const field = /angle/.test(msg) ? 'angleDeg' : 'normals';
+        throw fail('invalid_argument', msg, { field, hint: 'normals is "auto", "flat", "smooth" or "keep"; angleDeg is 0..180, e.g. s.meshData(name, { normals: "auto", angleDeg: 30 })' });
       }
-      if (!d) return null;
+      if (!d) {
+        const available = Array.from(s.object_names());
+        throw fail('unknown_object', `meshData: no object named ${JSON.stringify(name)}`, {
+          name,
+          available,
+          hint: available.length ? `objects in this session: ${available.join(', ')} (s.objects() lists them)` : 'the session is empty: create an object first, e.g. {"op":"create_primitive","kind":"cube","name":"box"}',
+        });
+      }
       const g = d.groups();
       const groups = [];
       for (let i = 0; i < g.length; i += 3) groups.push({ start: g[i], count: g[i + 1], material: g[i + 2] });
@@ -154,10 +240,10 @@ export function createApi(glue, cfg) {
       if (!r.ok) throw new MeshforgeError(r.error);
       return b64(r.result.glb_base64);
     }
-    /** Frees the wasm memory of this session. */
+    /** Frees the wasm memory of this session. Using it afterwards throws `freed`. */
     free() {
-      this._s?.free();
-      this._s = null;
+      this._ws?.free();
+      this._ws = null;
     }
   }
 
@@ -182,6 +268,11 @@ export function createApi(glue, cfg) {
     const f = needFn('decimate_glb', 'decimate');
     return glbReply(f(bytesOf(glb, 'glb'), JSON.stringify(opts)));
   }
+  /** Bytes of wasm memory held (grows, never shrinks; freed sessions' memory is reused). */
+  function memoryBytes() {
+    needInit();
+    return glue.wasm_memory_bytes();
+  }
   /** The command API schema (ops, fields, selector, modifiers, error codes). */
   function schema() {
     return JSON.parse(needFn('ops_schema_json', 'command')());
@@ -194,12 +285,15 @@ export function createApi(glue, cfg) {
     transferWeights,
     decimate,
     schema,
+    memoryBytes,
     toThree,
     worker: (opts) => startWorker(cfg, opts),
     createWorker: (opts) => startWorker(cfg, opts),
     get info() {
       return info;
     },
+    /** The release version ("0.2.0-rc.2"), known before init(). */
+    version: RELEASE,
     MeshforgeError,
   };
 }
@@ -212,6 +306,15 @@ export function createApi(glue, cfg) {
  * `faceIndex` -> meshforge face id.
  */
 export function toThree(THREE, data, { mesh, material } = {}) {
+  if (!THREE?.BufferGeometry) {
+    throw fail('invalid_argument', 'toThree needs your three.js namespace as its first argument', { field: 'THREE', hint: 'import * as THREE from "three"; then meshforge.toThree(THREE, s.meshData(name))' });
+  }
+  if (!data?.positions || !data?.indices) {
+    throw fail('invalid_argument', `toThree needs meshData() output, got ${data === null ? 'null' : typeof data}`, {
+      field: 'data',
+      hint: 'pass s.meshData(name) for an object that exists (s.objects() lists them); check the reply of the command that should have made it',
+    });
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
@@ -261,7 +364,7 @@ export { transferables as _transferables };
  * Same-origin, the script is loaded directly.
  */
 async function startWorker(cfg, opts = {}) {
-  if (typeof Worker === 'undefined') throw new MeshforgeError({ code: 'not_supported', message: 'Worker is not available here' });
+  if (typeof Worker === 'undefined') throw fail('not_supported', 'Worker is not available here', { hint: 'use the main-thread API: meshforge.session()' });
   const url = new URL('./meshforge-worker.js', cfg.moduleUrl);
   let w;
   let blobUrl = null;
@@ -286,7 +389,7 @@ async function startWorker(cfg, opts = {}) {
   };
   w.onerror = (e) => {
     e.preventDefault?.();
-    failAll(new MeshforgeError({ code: 'worker_error', message: e.message || 'meshforge worker failed to load' }));
+    failAll(fail('worker_error', e.message || 'meshforge worker failed to load', { hint: "the page's CSP may block blob: workers; use the main-thread API (meshforge.session())" }));
   };
   const call = (method, ...args) =>
     new Promise((resolve, reject) => {
@@ -326,7 +429,7 @@ async function startWorker(cfg, opts = {}) {
       toThree,
       terminate() {
         w.terminate();
-        failAll(new MeshforgeError({ code: 'terminated', message: 'worker terminated' }));
+        failAll(fail('terminated', 'worker terminated', { hint: 'start a new one with meshforge.worker()' }));
       },
     };
   } catch (e) {

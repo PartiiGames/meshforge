@@ -13,9 +13,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "command")]
-mod session;
-#[cfg(feature = "command")]
 mod render;
+#[cfg(feature = "command")]
+mod session;
 #[cfg(feature = "command")]
 pub use render::RenderData;
 #[cfg(feature = "command")]
@@ -41,6 +41,20 @@ pub use lod::decimate_glb;
 mod weights;
 #[cfg(feature = "weights")]
 pub use weights::{auto_weights_glb, transfer_weights_glb};
+
+/// Bytes of wasm linear memory this module holds (it grows, never shrinks;
+/// freed memory is reused). 0 off wasm.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wasm_memory_bytes() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        (core::arch::wasm32::memory_size(0) * 65536) as f64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0.0
+    }
+}
 
 /// The meshforge version and the cargo features this wasm was built with,
 /// e.g. `"0.1.0 weights,gltf"` for the weights-only build.

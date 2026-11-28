@@ -21,7 +21,7 @@ const methods = {
   },
   s(sid, name, ...args) {
     const s = sessions.get(sid);
-    if (!s) throw Object.assign(new Error(`session ${sid} was freed`), { code: 'invalid_argument' });
+    if (!s) throw { error: { code: 'freed', message: 'this session was freed', hint: 'create a new one with mf.session(); a freed session cannot be used again' } };
     const r = s[name](...args);
     if (name === 'free') sessions.delete(sid);
     return r;
@@ -40,6 +40,7 @@ self.onmessage = async (e) => {
     const result = await f(...args);
     self.postMessage({ id, result }, transferables(result));
   } catch (err) {
+    // MeshforgeError (and the freed-session object above) carry the reply-shaped error.
     const error = err?.error ?? { code: err?.code ?? 'error', message: String(err?.message ?? err) };
     self.postMessage({ id, error });
   }

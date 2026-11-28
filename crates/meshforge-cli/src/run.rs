@@ -646,19 +646,11 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         .as_str()
         .unwrap_or("command failed")
         .to_string();
-    let (failed_cmd, prefix) = match (cmds, reply.get("failed_index").and_then(Value::as_u64)) {
-        (Value::Array(arr), _) if lone => (arr.first(), String::new()),
-        (Value::Array(arr), Some(i)) => {
-            let c = arr.get(i as usize);
-            let op = c
-                .and_then(|c| c.get("op"))
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            (c, format!("command {i} ({op}) failed: "))
-        }
-        (Value::Array(_), None) => (None, String::new()),
-        (c, _) => (Some(c), String::new()),
-    };
+    let (failed_cmd, prefix) = meshforge::command::hints::failed_command(
+        cmds,
+        reply.get("failed_index").and_then(Value::as_u64),
+        lone,
+    );
     let hint = hints::for_api_error(&err, failed_cmd, ctx);
     let mut e = CliError::command(&code, format!("{prefix}{api_msg}")).hint(hint);
     if let Value::Object(m) = &err {

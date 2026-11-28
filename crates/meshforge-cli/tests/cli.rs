@@ -1266,8 +1266,17 @@ fn preview_counts_and_hatches_back_faces() {
     let j = r.json();
     let n = j["preview"]["back_faces_visible"].as_u64().unwrap();
     assert!(n > 0, "{j}");
-    assert!(j["preview"]["back_face_pixels"].as_u64().unwrap() > 10_000, "{j}");
-    assert!(j["preview"]["back_faces_by_view"][0]["pixels"].as_u64().unwrap() > 0, "{j}");
+    assert!(
+        j["preview"]["back_face_pixels"].as_u64().unwrap() > 10_000,
+        "{j}"
+    );
+    assert!(
+        j["preview"]["back_faces_by_view"][0]["pixels"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{j}"
+    );
     assert_eq!(j["preview"]["back_faces_by_view"][0]["view"], "front");
     assert_eq!(j["preview"]["materials"], true);
     assert!(r.stderr.contains("visible back faces"), "{}", r.stderr);
@@ -1349,9 +1358,21 @@ fn bbox_is_evaluated_in_info_and_replies() {
     let x = |v: &Value| v.as_f64().unwrap();
     assert!((x(&st["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{st}");
     assert!((x(&st["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{st}");
-    assert_eq!((&st["tris"], &st["cage_tris"]), (&serde_json::json!(96), &serde_json::json!(12)), "{st}");
-    assert_eq!((&st["vertices"], &st["cage_vertices"]), (&serde_json::json!(64), &serde_json::json!(8)), "{st}");
-    assert_eq!((&st["faces"], &st["cage_faces"]), (&serde_json::json!(48), &serde_json::json!(6)), "{st}");
+    assert_eq!(
+        (&st["tris"], &st["cage_tris"]),
+        (&serde_json::json!(96), &serde_json::json!(12)),
+        "{st}"
+    );
+    assert_eq!(
+        (&st["vertices"], &st["cage_vertices"]),
+        (&serde_json::json!(64), &serde_json::json!(8)),
+        "{st}"
+    );
+    assert_eq!(
+        (&st["faces"], &st["cage_faces"]),
+        (&serde_json::json!(48), &serde_json::json!(6)),
+        "{st}"
+    );
     // --dry-run: cage counts with the evaluated ones beside them.
     let r = run_in(&d, &["apply", "-e", batch, "--dry-run"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);

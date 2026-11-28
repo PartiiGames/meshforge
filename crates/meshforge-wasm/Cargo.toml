@@ -20,7 +20,7 @@ weights-only = ["weights"]
 ## weights-only plus `decimate_glb` (LOD tiers).
 weights-lod = ["weights", "decimate"]
 ## The JSON command `Session` and preview buffers.
-command = ["meshforge/command"]
+command = ["meshforge/command", "dep:serde_json"]
 ## `auto_weights_glb` / `transfer_weights_glb` (glb in, skinned glb out).
 weights = ["meshforge/weights", "meshforge/gltf", "dep:serde_json"]
 ## `decimate_glb` (glb in, decimated glb out).
