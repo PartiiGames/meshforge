@@ -392,6 +392,13 @@ fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
 /// A triangle of a fan being evaluated: `(triangle, corner positions)`.
 type FanTri = (u32, [[f64; 3]; 3]);
 
+// TEMP PROF counters
+pub(super) static PC: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+#[inline]
+fn pc(i: usize, n: u64) {
+    PC[i].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
 thread_local! {
     /// Scratch fan for [`Work::effective`] (plans are built in parallel).
     static FAN: std::cell::RefCell<Vec<FanTri>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1493,13 +1500,17 @@ impl Work {
         if fan.is_empty() {
             return c.cost;
         }
+        pc(if stage == Stage::Points { 0 } else { 1 }, 1);
+        pc(2, fan.len() as u64);
         let (g, k) = (pl.gone, pl.keep);
         // The distance from `q` to the fan, or any value at most `floor` once
         // it is known to be at most `floor` (only distances above the current
         // worst matter).
         let fan_min = |q: [f64; 3], start: f64, floor: f64| {
             let mut m = start;
+            pc(3, 1);
             for (_, t) in fan {
+                pc(4, 1);
                 let d = point_tri_dist2(q, t);
                 if d < m {
                     m = d;
@@ -1588,9 +1599,11 @@ impl Work {
     #[inline]
     fn probe(&self, start: u32, q: [f64; 3], floor: f64) -> f64 {
         let d = self.walk_dist2(start, q, floor);
+        pc(5, 1);
         if d <= floor {
             return d;
         }
+        pc(6, 1);
         if let Some(bvh) = &self.rbvh {
             let q32 = [q[0] as f32, q[1] as f32, q[2] as f32];
             if let Some(h) = bvh.closest_point(q32, d as f32) {

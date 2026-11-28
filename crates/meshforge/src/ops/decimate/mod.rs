@@ -668,6 +668,11 @@ pub fn decimate(
     };
     if std::env::var_os("MF_STATS").is_some() {
         eprintln!("TEMP PROF new+run {:?} {:?}", t_prof.elapsed(), stats);
+        let c: Vec<u64> = engine::PC
+            .iter()
+            .map(|x| x.swap(0, std::sync::atomic::Ordering::Relaxed))
+            .collect();
+        eprintln!("TEMP PC points {} probes {} fantris {} fanmin {} ptdist {} probe {} bvh {}", c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
     }
 
     // ----- rebuild the mesh ------------------------------------------------------------
