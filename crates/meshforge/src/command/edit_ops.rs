@@ -268,7 +268,14 @@ pub(crate) fn solidify(mesh: &mut Mesh, opts: &crate::modifiers::SolidifyOptions
 
 /// UV-unwrap the whole mesh (options already validated by the caller).
 #[cfg(feature = "uv")]
-pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpResult {
+///
+/// `generated`: the layer holds a primitive's default UVs, so replacing it
+/// is expected and does not warn.
+pub(crate) fn uv_unwrap(
+    mesh: &mut Mesh,
+    opts: &crate::uv::UnwrapOptions,
+    generated: bool,
+) -> OpResult {
     let had_layer = mesh
         .attr(crate::attr::AttrDomain::Corner, &opts.layer)
         .is_some();
@@ -280,7 +287,7 @@ pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpR
     let r = crate::uv::unwrap(mesh, opts).map_err(|e| failed("uv_unwrap", e))?;
     let m = crate::uv::measure(mesh, &opts.layer).unwrap_or_default();
     let mut warnings = r.warnings;
-    if had_layer {
+    if had_layer && !generated {
         warnings.push(if opts.keep_existing_seams {
             format!(
                 "'{}' already had UVs: kept its {kept} seam edges and replaced the coordinates",

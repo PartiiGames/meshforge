@@ -307,6 +307,7 @@ impl Session {
                 vertices: st.vertices,
                 faces: None,
                 bbox: bbox.map(bbox_info),
+                cage_bbox: None,
                 glb_bytes: Some(glb.len()),
             }),
             ..Default::default()
@@ -614,6 +615,7 @@ impl Session {
         self.insert_object(tx, name.clone(), src.mesh, src.skeleton);
         let new = self.objects.len() - 1;
         self.objects[new].selection = src.selection;
+        self.objects[new].uv0_generated = src.uv0_generated;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -694,6 +696,9 @@ impl Session {
             .iter()
             .map(|n| &self.object(n).expect("checked").mesh)
             .collect();
+        let generated = objects
+            .iter()
+            .all(|n| self.object(n).is_some_and(|o| o.uv0_generated));
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
         let mut res = CommandResult {
@@ -711,7 +716,9 @@ impl Session {
             }
         }
         self.insert_object(tx, name.clone(), mesh, skel);
-        let base = self.base_result(op, self.objects.len() - 1);
+        let new = self.objects.len() - 1;
+        self.objects[new].uv0_generated = generated;
+        let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;
         res.selection = base.selection;

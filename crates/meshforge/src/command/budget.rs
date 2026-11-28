@@ -13,7 +13,7 @@
 //!
 //! ```json
 //! {"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,
-//!  "limit":200000,"field":"segments","hint":"lower segments/rings"}
+//!  "limit":200000,"limit_kind":"object","field":"segments","hint":"lower segments/rings"}
 //! ```
 //!
 //! A second limit, `max_total_faces` (default [`DEFAULT_MAX_TOTAL_FACES`]),
@@ -533,7 +533,7 @@ impl Session {
                 op: op.into(),
                 estimated_faces: p.faces,
                 limit,
-                limit_kind: None,
+                limit_kind: Some("object".into()),
                 field: p.field.map(str::to_string),
                 hint: p.hint.into(),
             });

@@ -58,7 +58,8 @@ through JSON commands. The same contract works natively
 * **Session face budget.** `max_total_faces` (default 1000000, at most
   67108864) caps the faces of all objects together, counting each object's
   evaluated modifier stack. A command that would push the total over it
-  fails with the same `budget_exceeded`, plus `"limit_kind":"total"`:
+  fails with the same `budget_exceeded`, with `"limit_kind":"total"` (the
+  per-object limit says `"limit_kind":"object"`):
   `{"code":"budget_exceeded","op":"duplicate","limit_kind":"total","estimated_faces":6400,"limit":5000,"field":"object","hint":"delete_object or decimate objects you no longer need, or make this one smaller","message":"..."}`.
   An edit counts only the change to its object (subdividing one object
   counts its growth), `join` without `keep_sources` replaces its sources,
@@ -84,7 +85,7 @@ through JSON commands. The same contract works natively
 | `moved_vertices` | `transform`, `displace`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
-| `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards; for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
+| `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards; `bbox` is what export writes (the evaluated stack when `object` has modifiers, and then `cage_bbox` is the box of its own mesh, which edits and selectors act on; counts stay the cage's); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
@@ -518,14 +519,18 @@ Result: `uv` = `{layer, charts, seam_edges, flipped, pack_efficiency,
 l2_stretch, max_stretch, angle_distortion_deg}`. `flipped` is 0: a chart that
 would fold is split. `l2_stretch` is 1.0 for a distortion-free unwrap.
 `warnings` says when `layer` already had UVs (replaced, or its seams kept
-with `keep_seams`) and when `method: "seams"` gave a single chart. The face
+with `keep_seams`), except for the UVs a primitive was created with:
+`create_primitive`'s `uv0` (kept through edits, `duplicate`, and `join` /
+`boolean` of primitives) is replaced quietly. Imported UVs and an earlier
+`uv_unwrap` still warn. It also warns when `method: "seams"` gave a single chart. The face
 count does not change, so `max_faces` never blocks it.
 
 ### query
 
 Reads information without changing anything. `include` lists any of:
 `counts` (live and slot counts, triangles, shells, boundary loops; 0 loops =
-closed), `bbox`, `selection`, `faces` (id, centroid, normal, area, vertex
+closed), `bbox` (what export writes; for an object with modifiers the
+evaluated stack, plus `cage_bbox` for its own mesh), `selection`, `faces` (id, centroid, normal, area, vertex
 ids), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
 `self_intersections`: the number of face pairs that pass through each other,
@@ -783,14 +788,14 @@ these codes with their fields, generated from the parser.
 
 | code | meaning |
 |---|---|
-| `parse` | not JSON, unknown `op`, unknown or missing field, wrong type; `field` is the full path of the bad key (`noise.seed`, `modifier.count`, `select.max_angle_deg`) and `expected` its type (`int`, `number[3]`, or for an unknown modifier type `one of subdivide, mirror, ...`): `{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}` |
+| `parse` | not JSON, unknown `op`, unknown or missing field, wrong type; `field` is the full path of the bad key (`noise.seed`, `modifier.count`, `select.max_angle_deg`) and `expected` its type (`int`, `number[3]`, or for an unknown modifier type `one of subdivide, mirror, ...`; a number outside the field's bound adds it: `"expected":"int, count >= 1"` for `"count":-3`): `{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}` |
 | `unknown_object` | no such object; `available` lists the names |
 | `object_exists` | the name is taken |
 | `face_not_found`, `vertex_not_found` | a bad id; the message gives the valid range |
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |
-| `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted, `hint` what to do |
-| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object, or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
+| `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted (from the field's own bound where it has one: `set_modifier` `"set":{"count":-1}` gives `"field":"set.count","reason":"must be a whole number with count >= 1, got -1","valid_range":"count >= 1"`), `hint` what to do |
+| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object (`"limit_kind":"object"`), or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |

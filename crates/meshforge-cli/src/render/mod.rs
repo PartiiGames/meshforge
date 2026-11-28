@@ -6,8 +6,10 @@
 //! with a fill light and a rim light, a depth cue (fog along the view axis
 //! and dark outlines where the depth jumps, so stacked parts read apart in
 //! top views), optional wireframe of the
-//! polygon edges, selection highlight, back faces tinted red (so flipped
-//! normals stand out), a small world-axis gizmo and a label per view. Views are
+//! polygon edges, selection highlight, visible back faces drawn as a
+//! magenta/black diagonal hatch (a pattern no material colour can produce,
+//! so flipped normals and open geometry seen from inside stand out on any
+//! material, and are counted), a small world-axis gizmo and a label per view. Views are
 //! tiled into one PNG. Single-threaded and free of randomness, so the same
 //! input gives the same bytes.
 
@@ -22,7 +24,7 @@ use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
 use meshforge::ops::{corner_normals, NormalMode};
 use meshforge::Mesh;
-use raster::{Canvas, Rgb, Sv};
+use raster::{Canvas, Rgb, Sv, NO_ID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -277,6 +279,8 @@ pub struct RenderOptions {
     pub per_object: bool,
     /// Fog along the view axis and outlines at depth jumps.
     pub depth_cue: bool,
+    /// Colour faces by their material (false: every face the default grey).
+    pub materials: bool,
 }
 
 impl RenderOptions {
@@ -292,6 +296,7 @@ impl RenderOptions {
             labels: true,
             per_object: false,
             depth_cue: true,
+            materials: true,
         }
     }
 }
@@ -324,6 +329,40 @@ pub struct Png {
     pub width: u32,
     pub height: u32,
     pub triangles: usize,
+    /// Back-facing triangles with at least one pixel left after the depth
+    /// test, summed over the tiles (a triangle seen in two views counts twice).
+    pub back_faces_visible: usize,
+    /// The same per tile, in sheet order.
+    pub back_faces_by_tile: Vec<TileBackFaces>,
+}
+
+/// Visible back faces of one tile of the sheet.
+pub struct TileBackFaces {
+    pub view: View,
+    /// The object, with `--per-object`.
+    pub object: Option<String>,
+    pub count: usize,
+}
+
+impl Png {
+    /// The `back_faces_visible` / `back_faces_by_view` reply fields.
+    pub fn back_faces_json(&self) -> (serde_json::Value, serde_json::Value) {
+        let per: Vec<serde_json::Value> = self
+            .back_faces_by_tile
+            .iter()
+            .map(|t| {
+                let mut v = serde_json::json!({"view": t.view.name(), "count": t.count});
+                if let Some(o) = &t.object {
+                    v["object"] = serde_json::json!(o);
+                }
+                v
+            })
+            .collect();
+        (
+            serde_json::json!(self.back_faces_visible),
+            serde_json::Value::Array(per),
+        )
+    }
 }
 
 pub(crate) const BG: [u8; 3] = [52, 55, 61];
@@ -332,7 +371,10 @@ const WIRE: [u8; 3] = [22, 24, 28];
 pub(crate) const LABEL: [u8; 3] = [205, 209, 216];
 const BASE: Rgb = [0.78, 0.80, 0.84];
 const SELECTED: Rgb = [1.0, 0.56, 0.18];
-const BACKFACE: Rgb = [0.86, 0.32, 0.36];
+/// The back-face hatch: diagonal stripes of these two colours. No material
+/// can look like this (materials are flat colours), so it reads on red too.
+pub(crate) const HATCH_A: [u8; 3] = [255, 0, 255];
+pub(crate) const HATCH_B: [u8; 3] = [24, 0, 24];
 const VERT_SEL: [u8; 3] = [255, 196, 40];
 const OUTLINE: [u8; 3] = [16, 17, 20];
 
@@ -391,14 +433,14 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             .collect();
         let tri_color: Vec<Option<Rgb>> =
             match m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()) {
-                Some(layer) => tri_faces
+                Some(layer) if opts.materials => tri_faces
                     .iter()
                     .map(|&f| {
                         let k = *layer.get(f as usize)?;
                         palette.get(usize::try_from(k).ok()?).copied()
                     })
                     .collect(),
-                None => vec![None; tris.len()],
+                _ => vec![None; tris.len()],
             };
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
         if opts.highlight && on_cage {
@@ -450,9 +492,13 @@ fn norm(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> Canvas {
+/// Renders one tile. Returns it and how many back-facing triangles are
+/// visible in it (at least one pixel after the depth test).
+fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> (Canvas, usize) {
     let size = opts.size as usize;
-    let mut cv = Canvas::new(size, size, BG);
+    let mut cv = Canvas::new(size, size, BG).with_ids();
+    // Per triangle id of this tile (items in order): is it back-facing?
+    let mut back: Vec<bool> = Vec::new();
     let (r, u, bk) = view.basis();
     // Frame: extents of every vertex used by a triangle or an edge.
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -472,7 +518,7 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
         }
     }
     if !lo[0].is_finite() {
-        return cv;
+        return (cv, 0);
     }
     let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
     let margin = 0.09;
@@ -485,6 +531,10 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
         z: dot(p, bk),
     };
     let bias = (hi[2] - lo[2]).max(ext) * 0.004;
+    // Back faces are nudged this much towards the camera, so one lying on
+    // a front face (an inward extrusion's walls on the old sides) wins the
+    // tie cleanly instead of z-fighting; far below any real wall thickness.
+    let back_bias = (hi[2] - lo[2]).max(ext) * 2e-4;
 
     let l1 = norm([
         -0.45 * r[0] + 0.65 * u[0] + 0.62 * bk[0],
@@ -523,16 +573,26 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
             ]);
             let front = dot(gn, bk) >= 0.0;
             let sign = if front { 1.0 } else { -1.0 };
+            let id = back.len() as u32;
+            back.push(!front);
+            let tri_sv = if front {
+                [sv[a], sv[b], sv[c]]
+            } else {
+                [sv[a], sv[b], sv[c]].map(|p| Sv {
+                    z: p.z + back_bias,
+                    ..p
+                })
+            };
+            // Back faces are shaded like front ones here and hatched after
+            // the depth test (see `hatch_back_faces`).
             let albedo = if it.tri_sel[ti] {
                 SELECTED
-            } else if front {
-                it.tri_color[ti].unwrap_or(BASE)
             } else {
-                BACKFACE
+                it.tri_color[ti].unwrap_or(BASE)
             };
             if opts.shading != Shading::Flat {
                 let [na, nb, nc] = it.nrm[ti];
-                cv.triangle([sv[a], sv[b], sv[c]], |w0, w1, w2| {
+                cv.triangle_id(tri_sv, id, |w0, w1, w2| {
                     let n = norm([
                         (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
                         (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
@@ -542,12 +602,16 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
                 });
             } else {
                 let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
-                cv.triangle([sv[a], sv[b], sv[c]], |_, _, _| col);
+                cv.triangle_id(tri_sv, id, |_, _, _| col);
             }
         }
     }
     if opts.depth_cue {
-        depth_cue(&mut cv, ext);
+        fog(&mut cv, ext);
+    }
+    let back_visible = hatch_back_faces(&mut cv, &back);
+    if opts.depth_cue {
+        outlines(&mut cv, ext);
     }
     for &it in items {
         let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p)).collect();
@@ -601,16 +665,40 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
         let scale = if size >= 384 { 2 } else { 1 };
         cv.text(6 * scale, 6 * scale, scale, label, LABEL);
     }
-    cv
+    (cv, back_visible)
 }
 
-/// Depth cue on the shaded triangles of a tile: fog towards the background
-/// along the view axis (the nearest surface keeps its colour, the farthest
-/// is darkened by 45%), then a dark outline on the far side of every depth
-/// jump larger than 1.5% of the framed extent `ext` (silhouettes, and the
-/// edge of a part standing on another). Wireframe and labels are drawn
-/// after it, untouched.
-fn depth_cue(cv: &mut Canvas, ext: f32) {
+/// Paints every pixel won by a back-facing triangle with the diagonal
+/// hatch (stripes about 1/64 of the tile wide, at least 3 px) and returns
+/// how many distinct back-facing triangles kept a pixel.
+fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> usize {
+    let stripe = (cv.w / 64).max(3);
+    let mut seen = vec![false; back.len()];
+    for y in 0..cv.h {
+        for x in 0..cv.w {
+            let id = cv.id[y * cv.w + x];
+            if id == NO_ID || !back.get(id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            seen[id as usize] = true;
+            let c = if ((x + y) / stripe) % 2 == 0 {
+                HATCH_A
+            } else {
+                HATCH_B
+            };
+            cv.put(x, y, c);
+        }
+    }
+    seen.iter().filter(|&&s| s).count()
+}
+
+/// Depth cue, part 1, on the shaded triangles of a tile: fog towards the
+/// background along the view axis (the nearest surface keeps its colour,
+/// the farthest is darkened by 45%). The back-face hatch is drawn after it,
+/// so it keeps its exact colours. A depth range under 0.1% of the framed
+/// extent `ext` (one flat face towards the camera) gets no fog, so float
+/// noise in z does not speckle it.
+fn fog(cv: &mut Canvas, ext: f32) {
     let (w, h) = (cv.w, cv.h);
     let (mut zmin, mut zmax) = (f32::INFINITY, f32::NEG_INFINITY);
     for &z in cv.z.iter().filter(|z| z.is_finite()) {
@@ -620,20 +708,28 @@ fn depth_cue(cv: &mut Canvas, ext: f32) {
     if !zmin.is_finite() {
         return;
     }
-    let range = (zmax - zmin).max(1e-12);
+    let range = (zmax - zmin).max(ext * 1e-3).max(1e-12);
     let bg = BG.map(|c| c as f32);
     for i in 0..w * h {
         let z = cv.z[i];
         if !z.is_finite() {
             continue;
         }
-        let far = 1.0 - (z - zmin) / range;
+        let far = (zmax - z) / range;
         let k = 0.45 * far;
         for (px, b) in cv.rgb[i * 3..i * 3 + 3].iter_mut().zip(bg) {
             let v = *px as f32;
             *px = (v + (b * 0.6 - v) * k).round().clamp(0.0, 255.0) as u8;
         }
     }
+}
+
+/// Depth cue, part 2: a dark outline on the far side of every depth jump
+/// larger than 1.5% of the framed extent `ext` (silhouettes, and the edge
+/// of a part standing on another). Wireframe and labels are drawn after
+/// it, untouched.
+fn outlines(cv: &mut Canvas, ext: f32) {
+    let (w, h) = (cv.w, cv.h);
     let jump = 0.015 * ext;
     let mut mark = vec![false; w * h];
     for y in 0..h {
@@ -717,8 +813,14 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         );
     }
     let mut img = Canvas::new(w, h, BG);
+    let mut back_faces_by_tile = Vec::with_capacity(tiles.len());
     for (k, (its, v, label)) in tiles.iter().enumerate() {
-        let tile = render_view(its, *v, label, opts);
+        let (tile, back) = render_view(its, *v, label, opts);
+        back_faces_by_tile.push(TileBackFaces {
+            view: *v,
+            object: opts.per_object.then(|| names[k / cols].clone()),
+            count: back,
+        });
         let (ox, oy) = ((k % cols) * size, (k / cols) * size);
         for y in 0..size {
             let src = &tile.rgb[y * size * 3..(y + 1) * size * 3];
@@ -741,6 +843,8 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         width: w as u32,
         height: h as u32,
         triangles,
+        back_faces_visible: back_faces_by_tile.iter().map(|t| t.count).sum(),
+        back_faces_by_tile,
     })
 }
 
@@ -764,7 +868,7 @@ mod tests {
         let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         let its = items(s, &names, &opts).unwrap();
         let refs: Vec<&Item> = its.iter().collect();
-        render_view(&refs, view, "", &opts)
+        render_view(&refs, view, "", &opts).0
     }
 
     fn px(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
@@ -793,6 +897,77 @@ mod tests {
             r.abs_diff(g) < 16 && g.abs_diff(b) < 16 && r > 80,
             "{r},{g},{b}"
         );
+    }
+
+    /// Pixels of the back-face hatch's bright stripe.
+    fn hatch_px(cv: &Canvas) -> usize {
+        cv.rgb.chunks_exact(3).filter(|p| *p == HATCH_A).count()
+    }
+
+    #[test]
+    fn back_faces_are_hatched_and_counted_on_any_material() {
+        // An inward extrusion of a red box's top: its walls lie on the old
+        // sides, facing in. Red would hide a red tint; the hatch shows.
+        let bad = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"kart"},
+            {"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]},
+            {"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},
+            {"op":"extrude","object":"kart","distance":-0.4}
+        ]));
+        let clean = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"kart"},
+            {"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]}
+        ]));
+        let mut opts = RenderOptions::default_preview();
+        opts.size = 128;
+        let names = vec!["kart".to_string()];
+        let png = render_session(&bad, &names, &opts).unwrap();
+        assert!(png.back_faces_visible > 0);
+        let by: Vec<usize> = png.back_faces_by_tile.iter().map(|t| t.count).collect();
+        // front, side, iso see the walls; top sees them edge-on.
+        assert!(by[0] > 0 && by[1] > 0 && by[3] > 0, "{by:?}");
+        assert_eq!(by[2], 0, "{by:?}");
+        assert_eq!(by.iter().sum::<usize>(), png.back_faces_visible);
+        for view in [View::Front, View::ThreeQuarter] {
+            let n = hatch_px(&tile(&bad, view, true));
+            assert!(n > 200, "{view:?}: {n} hatch pixels");
+        }
+        // Not z-fighting: the upper band of the front view is hatch (one
+        // of the stripe colours), not red.
+        let cv = tile(&bad, View::Front, true);
+        let [r, g, b] = px(&cv, 64, 20);
+        assert!([r, g, b] == HATCH_A || [r, g, b] == HATCH_B, "{r},{g},{b}");
+        // The clean box: no hatch, count 0.
+        let png = render_session(&clean, &names, &opts).unwrap();
+        assert_eq!(png.back_faces_visible, 0);
+        for view in [View::Front, View::Top, View::ThreeQuarter] {
+            assert_eq!(hatch_px(&tile(&clean, view, true)), 0, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn no_materials_draws_grey_and_flat_faces_stay_even() {
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"crate"},
+            {"op":"set_material","object":"crate","name":"paint","color":[0.8,0.05,0.05]}
+        ]));
+        let mut opts = RenderOptions::default_preview();
+        opts.size = 128;
+        opts.labels = false;
+        opts.materials = false;
+        let its = items(&s, &["crate".to_string()], &opts).unwrap();
+        let refs: Vec<&Item> = its.iter().collect();
+        let (cv, back) = render_view(&refs, View::Front, "", &opts);
+        assert_eq!(back, 0);
+        let [r, g, b] = px(&cv, 64, 64);
+        assert!(r.abs_diff(g) < 16 && g.abs_diff(b) < 16, "{r},{g},{b}");
+        // One face towards the camera: the fog leaves it one even colour
+        // (no speckle from float noise in its depth).
+        let face: Vec<[u8; 3]> = (20..108)
+            .flat_map(|y| (20..108).map(move |x| (x, y)))
+            .map(|(x, y)| px(&cv, x, y))
+            .collect();
+        assert!(face.iter().all(|p| *p == face[0]), "speckled face");
     }
 
     #[test]

@@ -5,8 +5,8 @@
 
 use meshforge::attr::{AttrDomain, AttrKind, UV0};
 use meshforge::ops::{
-    extrude_faces, loop_cut, merge_by_distance, mirror, recompute_normals,
-    subdivide_catmull_clark, Axis, MirrorOptions,
+    extrude_faces, loop_cut, merge_by_distance, mirror, recompute_normals, subdivide_catmull_clark,
+    Axis, MirrorOptions,
 };
 use meshforge::{EdgeId, FaceId, Influence, Mesh, Point3, SkinWeights};
 use proptest::prelude::*;
@@ -53,8 +53,14 @@ fn decorate(mut m: Mesh) -> Mesh {
         w.set(
             v,
             &[
-                Influence { bone: b, weight: 0.7 },
-                Influence { bone: b + 1, weight: 0.3 },
+                Influence {
+                    bone: b,
+                    weight: 0.7,
+                },
+                Influence {
+                    bone: b + 1,
+                    weight: 0.3,
+                },
             ],
         )
         .unwrap();
@@ -126,7 +132,11 @@ fn check(m: &Mesh, what: &str) -> Result<(), TestCaseError> {
         }
     }
     for p in m.vertices().map(|v| m.position(v)) {
-        prop_assert!(p.iter().all(|x| x.is_finite()), "{}: non-finite position", what);
+        prop_assert!(
+            p.iter().all(|x| x.is_finite()),
+            "{}: non-finite position",
+            what
+        );
     }
     Ok(())
 }
@@ -255,5 +265,8 @@ fn bench_shapes_match_blender_counts() {
         .collect();
     extrude_faces(&mut g, &block, 0.2).unwrap();
     let v = ((n + 1) * (n + 1) + 64) as usize;
-    assert_eq!((g.num_vertices(), g.num_faces()), (v, (n * n + 64) as usize));
+    assert_eq!(
+        (g.num_vertices(), g.num_faces()),
+        (v, (n * n + 64) as usize)
+    );
 }

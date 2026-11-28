@@ -1,6 +1,7 @@
 //! Command tests for Lindii's re-test #2/#3 follow-ups: the session-wide
 //! face budget, error codes and fields, partial `set_modifier`, solidify's
-//! selection, short id lists, unclamped bevel and self-intersections.
+//! selection, short id lists, unclamped bevel and self-intersections; and
+//! re-test #4: primitive UVs, evaluated bboxes, field-bound range errors.
 //! Props only.
 
 use super::*;
@@ -59,13 +60,14 @@ fn total_face_budget_stops_duplicates() {
         "{e}"
     );
     assert!(s.object("p4").is_none());
-    // The per-object error keeps its shape (no limit_kind).
+    // The per-object error says which limit: limit_kind "object".
     let e = err(
         &mut s,
         json!({"op":"create_primitive","kind":"grid","nx":50,"ny":50}),
     );
     assert_eq!(e["code"], "budget_exceeded");
-    assert!(e.get("limit_kind").is_none(), "{e}");
+    assert_eq!(e["limit_kind"], "object", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("max_faces"), "{e}");
     // Edits substitute the object's prediction: an array of one object
     // counts its growth only; shrinking never fails.
     ok(&mut s, json!({"op":"set_limits","max_faces":4000}));
@@ -401,4 +403,170 @@ fn selector_typos_name_the_key() {
         json!({"op":"select","object":"box","select":{"faces_facing":[0,1,0],"max_angle_deg":40}}),
     );
     assert_eq!(e["field"], "select.max_angle_deg", "{e}");
+}
+
+#[test]
+fn uv_unwrap_replaces_primitive_uvs_quietly() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"crate"}),
+    );
+    // Edits keep the primitive's generated UVs "generated".
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"crate","faces":[0],"distance":0.2}),
+    );
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"crate"}));
+    assert!(
+        !r["warnings"].to_string().contains("already had UVs"),
+        "{r}"
+    );
+    // A second unwrap would throw the first one away: that warns.
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"crate"}));
+    assert!(r["warnings"].to_string().contains("already had UVs"), "{r}");
+    // Undo restores the state before, so the next unwrap warns again
+    // (the first unwrap is back).
+    ok(&mut s, json!({"op":"undo"}));
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"crate"}));
+    assert!(r["warnings"].to_string().contains("already had UVs"), "{r}");
+    // Undo both unwraps: the primitive's UVs are back, quiet again.
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"crate"}));
+    assert!(
+        !r["warnings"].to_string().contains("already had UVs"),
+        "{r}"
+    );
+    // Duplicates and joins of primitives stay quiet; a join with an
+    // unwrapped object warns.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"leg"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"duplicate","object":"leg","name":"leg2"}),
+    );
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"leg2"}));
+    assert!(
+        !r["warnings"].to_string().contains("already had UVs"),
+        "{r}"
+    );
+    ok(
+        &mut s,
+        json!({"op":"join","objects":["leg","crate"],"name":"table"}),
+    );
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"table"}));
+    assert!(r["warnings"].to_string().contains("already had UVs"), "{r}");
+    // Imported UVs warn.
+    let mut src = Session::new();
+    ok(
+        &mut src,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    let glb = ok(&mut src, json!({"op":"export_glb"}))["glb_base64"].clone();
+    ok(
+        &mut s,
+        json!({"op":"import_gltf","data":glb,"name":"imported"}),
+    );
+    let r = ok(&mut s, json!({"op":"uv_unwrap","object":"imported"}));
+    assert!(r["warnings"].to_string().contains("already had UVs"), "{r}");
+}
+
+#[test]
+fn bbox_reports_the_evaluated_stack() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"post","size":0.2,"center":[2,0,0]}),
+    );
+    // Without modifiers: bbox is the mesh, no cage_bbox.
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"post","include":["bbox"]}),
+    );
+    assert!(q["query"].get("cage_bbox").is_none(), "{q}");
+    // A radial fence: eight posts on a ring of radius 2 around the origin.
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"post","modifier":{"type":"array","count":8,"axis":"y"}}),
+    );
+    let close = |v: &Value, x: f64| (v.as_f64().unwrap() - x).abs() < 1e-4;
+    let st = &r["stats"];
+    assert!(close(&st["bbox"]["min"][0], -2.1), "{st}");
+    assert!(close(&st["bbox"]["max"][0], 2.1), "{st}");
+    assert!(close(&st["cage_bbox"]["min"][0], 1.9), "{st}");
+    assert!(close(&st["cage_bbox"]["max"][0], 2.1), "{st}");
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"post","include":["bbox"]}),
+    );
+    assert!(close(&q["query"]["bbox"]["min"][0], -2.1), "{q}");
+    assert!(close(&q["query"]["cage_bbox"]["min"][0], 1.9), "{q}");
+    // Edits report the same pair.
+    let r = ok(
+        &mut s,
+        json!({"op":"transform","object":"post","target":"object","translate":[0,1,0]}),
+    );
+    assert!(close(&r["stats"]["bbox"]["min"][0], -2.1), "{r}");
+    assert!(close(&r["stats"]["cage_bbox"]["min"][1], 0.9), "{r}");
+}
+
+#[test]
+fn modifier_integer_errors_say_the_bound() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"fence","size":0.2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"fence","modifier":{"type":"array","count":4}}),
+    );
+    for (count, want) in [
+        (json!(-1), "count >= 1"),
+        (json!(0), "count >= 1"),
+        (json!(20000), "count <= 10000"),
+    ] {
+        let e = err(
+            &mut s,
+            json!({"op":"set_modifier","object":"fence","index":0,"set":{"count":count}}),
+        );
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert_eq!(e["field"], "set.count", "{e}");
+        assert!(
+            e["valid_range"].as_str().unwrap().contains(want),
+            "{count}: {e}"
+        );
+        assert!(
+            e["message"].as_str().unwrap().contains(want),
+            "{count}: {e}"
+        );
+    }
+    // A fraction: a whole number.
+    let e = err(
+        &mut s,
+        json!({"op":"set_modifier","object":"fence","index":0,"set":{"count":2.5}}),
+    );
+    assert!(
+        e["message"].as_str().unwrap().contains("whole number"),
+        "{e}"
+    );
+    // A wrong type names the type.
+    let e = err(
+        &mut s,
+        json!({"op":"set_modifier","object":"fence","index":0,"set":{"offset":"far"}}),
+    );
+    assert_eq!(e["field"], "set.offset", "{e}");
+    assert_eq!(e["valid_range"], "number[3]", "{e}");
+    // A whole definition and the op itself: the parser names the bound too.
+    let e = err(
+        &mut s,
+        json!({"op":"add_modifier","object":"fence","modifier":{"type":"array","count":-1}}),
+    );
+    assert_eq!(e["field"], "modifier.count", "{e}");
+    assert_eq!(e["expected"], "int, count >= 1", "{e}");
+    let e = err(&mut s, json!({"op":"array","object":"fence","count":-3}));
+    assert_eq!(e["field"], "count", "{e}");
+    assert_eq!(e["expected"], "int, count >= 1", "{e}");
 }

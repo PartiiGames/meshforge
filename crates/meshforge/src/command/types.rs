@@ -1239,9 +1239,14 @@ pub struct Stats {
     /// Live faces (objects only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faces: Option<usize>,
-    /// Bounding box (absent when empty).
+    /// Bounding box (absent when empty) of what export writes: for an
+    /// object with a modifier stack, the evaluated mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<BBox>,
+    /// Objects with a modifier stack only: bounding box of the object's own
+    /// mesh (the cage that edits and selectors act on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_bbox: Option<BBox>,
     /// `export_glb`: file size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
@@ -1321,9 +1326,14 @@ pub struct QueryOutput {
     /// Counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counts: Option<QueryCounts>,
-    /// Bounding box (absent for an empty mesh).
+    /// Bounding box (absent for an empty mesh) of what export writes: the
+    /// evaluated mesh when the object has a modifier stack.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<BBox>,
+    /// Objects with a modifier stack only: bounding box of the cage (the
+    /// object's own mesh, which edits and selectors act on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_bbox: Option<BBox>,
     /// Current selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
@@ -1545,8 +1555,8 @@ pub enum CommandError {
         estimated_faces: u64,
         /// The session limit (`set_limits` changes it).
         limit: u64,
-        /// `"total"` when the session-wide `max_total_faces` was hit; absent
-        /// for the per-object `max_faces`.
+        /// Which limit was hit: `"object"` for the per-object `max_faces`,
+        /// `"total"` for the session-wide `max_total_faces`.
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.

@@ -965,22 +965,32 @@ fn boolean_command() {
 #[test]
 fn uv_unwrap_command() {
     let mut s = Session::new();
-    let out: Value = serde_json::from_str(&s.apply_json(
-        r#"{"op":"create_primitive","kind":"cube","name":"box"}"#,
-    ))
+    let out: Value = serde_json::from_str(
+        &s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"box"}"#),
+    )
     .unwrap();
     assert_eq!(out["ok"], true);
-    // The cube primitive already has uv0: replacing it warns.
-    let out: Value = serde_json::from_str(&s.apply_json(
-        r#"{"op":"uv_unwrap","object":"box","margin":0.01}"#,
-    ))
-    .unwrap();
+    // The cube primitive's generated uv0 is replaced without a warning.
+    let out: Value =
+        serde_json::from_str(&s.apply_json(r#"{"op":"uv_unwrap","object":"box","margin":0.01}"#))
+            .unwrap();
     assert_eq!(out["ok"], true, "{out}");
     let r = &out["result"];
     assert_eq!(r["uv"]["flipped"], 0);
     assert_eq!(r["uv"]["layer"], "uv0");
     assert!(r["uv"]["charts"].as_u64().unwrap() >= 1);
-    assert!(r["warnings"][0].as_str().unwrap().contains("already had UVs"));
+    assert!(
+        !r["warnings"].to_string().contains("already had UVs"),
+        "{r}"
+    );
+    // Unwrapping again replaces the unwrap: that warns.
+    let out: Value =
+        serde_json::from_str(&s.apply_json(r#"{"op":"uv_unwrap","object":"box","margin":0.01}"#))
+            .unwrap();
+    assert!(out["result"]["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("already had UVs"));
     assert_eq!(r["counts"]["faces"], 6);
     // Seams mode with seams that cut nothing: single-chart warning.
     let out: Value = serde_json::from_str(&s.apply_json(
@@ -1017,9 +1027,9 @@ fn uv_unwrap_command() {
     assert_eq!(uv["flipped"], 0);
     assert!(uv["max_stretch"].as_f64().unwrap() < 1.0001, "{uv}");
     // The face budget never blocks it: the face count does not change.
-    let out: Value = serde_json::from_str(&s.apply_json(
-        r#"[{"op":"set_limits","max_faces":1},{"op":"uv_unwrap","object":"box"}]"#,
-    ))
+    let out: Value = serde_json::from_str(
+        &s.apply_json(r#"[{"op":"set_limits","max_faces":1},{"op":"uv_unwrap","object":"box"}]"#),
+    )
     .unwrap();
     assert_eq!(out["ok"], true, "{out}");
     // Undo restores the previous layer state.
@@ -1029,20 +1039,39 @@ fn uv_unwrap_command() {
 
 /// Without their cargo features, `boolean`, `uv_unwrap` and `decimate` still parse but
 /// answer `unsupported_op` (naming the feature) before any other check.
-#[cfg(any(not(feature = "boolean"), not(feature = "uv"), not(feature = "decimate")))]
+#[cfg(any(
+    not(feature = "boolean"),
+    not(feature = "uv"),
+    not(feature = "decimate")
+))]
 #[test]
 fn ops_without_their_feature_are_unsupported() {
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a"}),
+    );
     let mut cases = Vec::new();
     if cfg!(not(feature = "boolean")) {
-        cases.push((json!({"op":"boolean","object":"a","with":"missing","mode":"union"}), "boolean", "boolean"));
+        cases.push((
+            json!({"op":"boolean","object":"a","with":"missing","mode":"union"}),
+            "boolean",
+            "boolean",
+        ));
     }
     if cfg!(not(feature = "uv")) {
-        cases.push((json!({"op":"uv_unwrap","object":"missing"}), "uv_unwrap", "uv"));
+        cases.push((
+            json!({"op":"uv_unwrap","object":"missing"}),
+            "uv_unwrap",
+            "uv",
+        ));
     }
     if cfg!(not(feature = "decimate")) {
-        cases.push((json!({"op":"decimate","object":"a","ratio":0.5}), "decimate", "decimate"));
+        cases.push((
+            json!({"op":"decimate","object":"a","ratio":0.5}),
+            "decimate",
+            "decimate",
+        ));
     }
     for (cmd, op, feature) in cases {
         let out: Value = serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap();
@@ -1052,7 +1081,10 @@ fn ops_without_their_feature_are_unsupported() {
         assert_eq!(e["op"], op);
         assert_eq!(e["feature"], feature);
         assert!(e["hint"].as_str().unwrap().contains(feature));
-        assert!(e["message"].as_str().unwrap().contains("nothing was changed"));
+        assert!(e["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was changed"));
     }
 }
 
@@ -1071,7 +1103,10 @@ fn decimate_command() {
     mesh(&s, "a").validate().unwrap();
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(mesh(&s, "a"), &before);
-    let r = ok(&mut s, json!({"op":"decimate","object":"a","triangles":100}));
+    let r = ok(
+        &mut s,
+        json!({"op":"decimate","object":"a","triangles":100}),
+    );
     assert_eq!(r["counts"]["faces"], 100);
     // Locked vertices keep their position.
     ok(&mut s, json!({"op":"undo"}));
@@ -1099,7 +1134,13 @@ fn decimate_command() {
     assert_eq!(e["code"], "vertex_not_found");
     // No-op target warns.
     let r = ok(&mut s, json!({"op":"decimate","object":"a","ratio":1}));
-    assert!(r["warnings"][0].as_str().unwrap().contains("nothing to decimate"), "{r}");
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("nothing to decimate"),
+        "{r}"
+    );
     ok(&mut s, json!({"op":"undo"}));
     // Materials stay on their faces.
     ok(
