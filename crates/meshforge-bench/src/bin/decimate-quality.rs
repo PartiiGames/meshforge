@@ -336,6 +336,7 @@ fn main() {
     let mut skip_blender = false;
     let mut cache: Option<PathBuf> = None;
     let mut seams = vec![true];
+    let mut guards = vec![true];
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().expect("flag needs a value");
@@ -355,6 +356,15 @@ fn main() {
             // directory must stay out of git: hlab outputs are hlab data).
             "--blender-cache" => cache = Some(PathBuf::from(v())),
             // `on` (default), `off` (preserve_seams: false) or `both`.
+            // `on` (default), `off` (hausdorff_guard: false) or `both`.
+            "--guard" => {
+                guards = match v().as_str() {
+                    "on" => vec![true],
+                    "off" => vec![false],
+                    "both" => vec![true, false],
+                    x => panic!("--guard on|off|both, not {x}"),
+                };
+            }
             "--seams" => {
                 seams = match v().as_str() {
                     "on" => vec![true],
@@ -465,10 +475,14 @@ fn main() {
                 eprintln!("blender failed for {} {label}:\n{stdout}", case.name);
             }
             // meshforge, to Blender's count.
-            for &keep_seams in &seams {
+            for (&guard, &keep_seams) in guards
+                .iter()
+                .flat_map(|g| seams.iter().map(move |s| (g, s)))
+            {
                 let mut m = reference.clone();
                 let o = DecimateOptions {
                     preserve_seams: keep_seams,
+                    hausdorff_guard: guard,
                     ..opts.clone()
                 };
                 let t0 = Instant::now();
@@ -477,10 +491,11 @@ fn main() {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 m.validate().expect("valid");
                 let r = compare(&reference, &m, &qo);
-                let tool = if keep_seams {
-                    "meshforge"
-                } else {
-                    "meshforge seams off"
+                let tool = match (guard, keep_seams) {
+                    (true, true) => "meshforge",
+                    (true, false) => "meshforge seams off",
+                    (false, true) => "meshforge fast",
+                    (false, false) => "meshforge fast seams off",
                 };
                 let mut v = row(&case.name, &label, tool, &r, Some(ms));
                 v["reached_target"] = json!(dr.reached_target);

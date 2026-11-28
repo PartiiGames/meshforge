@@ -278,8 +278,15 @@ boundaries only collapse along themselves. Optional: `lock_vertices` (ids
 that must not move; their faces are kept), `lock_selection` (also lock the
 current selection's vertices, e.g. a selected face or hands region),
 `feature_angle` (degrees; sharper edges are kept like seams), `lock_boundary`,
-`keep_shells` (never remove a small disconnected piece entirely). A
-`warnings` entry says if the target could not be reached.
+`keep_shells` (never remove a small disconnected piece entirely),
+`preserve_seams` (default `true`; `false` lets UV seams move like any edge:
+lower shape error, UVs next to a seam may stretch). A `warnings` entry says
+if the target could not be reached.
+
+Every collapse is bounded by a measured Hausdorff guard, so the maximum
+error stays below Blender's on the hlab characters; it is slower than
+quadric-only collapse and is not 2x Blender's speed on the bench sphere
+(see `bench-blender/README.md`).
 
 ```json
 {"op":"decimate","object":"box","ratio":0.5,"feature_angle":40}

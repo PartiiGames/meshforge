@@ -90,10 +90,7 @@ const FLIPOK: u32 = 1 << 28;
 const META: u32 = EXACT | (3 << 29) | FLIPOK;
 /// Cost factor (squared distance: twice the distance) of a collapse that
 /// leaves a triangle facing away from the input triangle nearest it.
-fn flip_penalty() -> f64 {
-    // TEMP knob
-    std::env::var("MF_FPEN").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0)
-}
+const FLIP_PENALTY: f64 = 4.0;
 /// Most steps of a surface walk (see `Work::walk_dist2`).
 const WALK_STEPS: usize = 24;
 /// Smallest batch of guard measurements worth running in parallel (a
@@ -131,16 +128,6 @@ pub(super) struct Params {
     /// Refuse collapses leaving a triangle that faces away from the input
     /// triangle nearest its centroid (guard mode only).
     pub face_check: bool,
-    /// TEMP knob: measure only the cheapest valid candidate by quadric.
-    pub one_cand: bool,
-    /// TEMP knob: clearance gate factor.
-    pub gate: f64,
-    /// TEMP knob: requeue tolerance (1 = exact order).
-    pub tol: f64,
-    /// TEMP knob: error-bounded mode (`Work::run_bounded`).
-    pub bounded: bool,
-    /// TEMP knob: tolerance growth factor.
-    pub grow: f64,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -404,13 +391,6 @@ fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
 
 /// A triangle of a fan being evaluated: `(triangle, corner positions)`.
 type FanTri = (u32, [[f64; 3]; 3]);
-
-// TEMP PROF counters
-pub(super) static PC: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
-#[inline]
-fn pc(i: usize, n: u64) {
-    PC[i].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-}
 
 thread_local! {
     /// Scratch fan for [`Work::effective`] (plans are built in parallel).
@@ -1174,7 +1154,7 @@ impl Work {
             vanish,
             est: cands[0].cost,
         };
-        if self.params.track && !self.params.bounded {
+        if self.params.track {
             plan.est = if vanish {
                 self.effective(&plan, &plan.cands[0], f64::INFINITY)
             } else {
@@ -1491,8 +1471,7 @@ impl Work {
         // full cost); each later one is measured against the best so far
         // and stops as soon as it cannot beat it.
         let mut best: Option<(usize, f64)> = None;
-        let n = if self.params.one_cand { idx.len().min(1) } else { idx.len() };
-        for &i in &idx[..n] {
+        for &i in idx {
             let bound = best.map_or(f64::INFINITY, |b| b.1);
             let c = &pl.cands[i];
             let lb = self.effective_stage(pl, c, bound, Stage::Points);
@@ -1512,17 +1491,13 @@ impl Work {
         if fan.is_empty() {
             return c.cost;
         }
-        pc(if stage == Stage::Points { 0 } else { 1 }, 1);
-        pc(2, fan.len() as u64);
         let (g, k) = (pl.gone, pl.keep);
         // The distance from `q` to the fan, or any value at most `floor` once
         // it is known to be at most `floor` (only distances above the current
         // worst matter).
         let fan_min = |q: [f64; 3], start: f64, floor: f64| {
             let mut m = start;
-            pc(3, 1);
             for (_, t) in fan {
-                pc(4, 1);
                 let d = point_tri_dist2(q, t);
                 if d < m {
                     m = d;
@@ -1621,11 +1596,9 @@ impl Work {
     #[inline]
     fn probe(&self, start: u32, q: [f64; 3], floor: f64) -> f64 {
         let d = self.walk_dist2(start, q, floor);
-        pc(5, 1);
         if d <= floor {
             return d;
         }
-        pc(6, 1);
         if let Some(bvh) = &self.rbvh {
             let q32 = [q[0] as f32, q[1] as f32, q[2] as f32];
             if let Some(h) = bvh.closest_point(q32, d as f32) {
@@ -1770,7 +1743,7 @@ impl Work {
         if self.clear.is_empty() {
             return false;
         }
-        let r = self.params.gate * h2.max(0.0).sqrt();
+        let r = 4.0 * h2.max(0.0).sqrt();
         let near = |v: u32| (self.clear[v as usize] as f64) <= r;
         for v in [pl.gone, pl.keep] {
             if near(v) {
@@ -2347,7 +2320,7 @@ impl Work {
                 // Queue keys of the guard are estimates: only a measured
                 // cost ends an error-bounded run.
                 let real = if trusted && e.tag & FLIPOK != 0 {
-                    e.cost() / flip_penalty()
+                    e.cost() / FLIP_PENALTY
                 } else {
                     e.cost()
                 };
@@ -2377,7 +2350,7 @@ impl Work {
                 if trusted && !pl.vanish {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
-                        let cost = if flip_ok { e.cost() / flip_penalty() } else { e.cost() };
+                        let cost = if flip_ok { e.cost() / FLIP_PENALTY } else { e.cost() };
                         best = Some(Cand {
                             cost,
                             ..pl.cands[i]
@@ -2428,7 +2401,7 @@ impl Work {
                 // Costlier than it was queued at and than the next entry:
                 // requeue with the measured cost (lazy evaluation).
                 let kc = key_of(c.cost);
-                if kc > key_of(next * self.params.tol) && kc > e.key {
+                if kc > key_of(next) && kc > e.key {
                     st.requeued += 1;
                     let mut en = self.entry(e.a, e.b, c.cost);
                     if guard && !pl.vanish {
@@ -2454,7 +2427,7 @@ impl Work {
                     // Deferred, not refused: refusing leaves only worse
                     // collapses at low triangle counts.
                     st.flip_refused += 1;
-                    let mut en = self.entry(e.a, e.b, c.cost * flip_penalty());
+                    let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
                     en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
                     en.ver = self.ver(e.a, e.b);
                     mheap.push(Measured(en));
@@ -2475,136 +2448,6 @@ impl Work {
             }
             self.mheap = mheap;
             if collapsed == 0 {
-                break;
-            }
-        }
-        st
-    }
-
-    /// Error-bounded variant of [`Work::run`]: collapses go in quadric
-    /// order (as without the guard), each is measured once, and one whose
-    /// tracked-point error exceeds the tolerance `eps` waits in a heap of
-    /// measured errors. When nothing within `eps` is left, `eps` grows to
-    /// the larger of 1.5 x itself and the smallest waiting error, and the
-    /// edges now within it go back. The maximum error ends within 1.5 x of
-    /// the tolerance the target needed (cf. Klein, Liebich & Strasser 1996).
-    pub fn run_bounded(&mut self, target: usize, max_cost: f64) -> RunStats {
-        let mut st = RunStats::default();
-        let qw = self.params.quadric_weight;
-        let mut eps = -1.0f64;
-        let mut wait: BinaryHeap<Measured> = BinaryHeap::new();
-        'rounds: for _ in 0..MAX_ROUNDS {
-            if self.live_tris <= target {
-                break;
-            }
-            st.rounds += 1;
-            let mut heap = self.build_heap();
-            let mut collapsed = 0usize;
-            loop {
-                let e = match heap.pop() {
-                    Some(e) => e,
-                    None => {
-                        // Raise the tolerance; the edges within it go back.
-                        let Some(m) = wait.peek() else { break };
-                        let lo = m.0.cost();
-                        if lo > max_cost {
-                            st.error_limited = true;
-                            break 'rounds;
-                        }
-                        eps = (eps * self.params.grow).max(lo).min(max_cost);
-                        let mut back = Vec::new();
-                        while let Some(m) = wait.peek() {
-                            if m.0.cost() > eps {
-                                break;
-                            }
-                            let m = wait.pop().expect("peeked").0;
-                            if self.stamp[m.a as usize] == NONE
-                                || self.stamp[m.b as usize] == NONE
-                                || self.tag(m.a, m.b) != m.tag & !META
-                            {
-                                continue;
-                            }
-                            if let Some(pl) = self.plan(m.a, m.b) {
-                                back.push(self.entry(m.a, m.b, pl.est));
-                            }
-                        }
-                        st.rounds += 1;
-                        heap = RadixHeap::from_vec(back);
-                        continue;
-                    }
-                };
-                if self.live_tris <= target {
-                    break 'rounds;
-                }
-                if self.stamp[e.a as usize] == NONE
-                    || self.stamp[e.b as usize] == NONE
-                    || self.tag(e.a, e.b) != e.tag & !META
-                {
-                    continue;
-                }
-                st.pops += 1;
-                let Some(pl) = self.plan(e.a, e.b) else {
-                    continue;
-                };
-                // Valid candidates in quadric order; the first within the
-                // tolerance (and facing the input) wins.
-                let mut chosen = None;
-                let mut least = f64::INFINITY;
-                for i in 0..pl.ncand {
-                    let c = pl.cands[i];
-                    if !self.valid(&pl, &c) {
-                        continue;
-                    }
-                    st.evals += 1;
-                    // Stops as soon as the tolerance is exceeded (then `h`
-                    // is a lower bound, enough to order the waiting edges).
-                    let bound = if eps < 0.0 {
-                        f64::INFINITY
-                    } else {
-                        (eps + qw * c.cost).min(max_cost) * (1.0 + 1e-9)
-                    };
-                    let full = self.effective(&pl, &c, bound);
-                    let mut h = (full - qw * c.cost).max(0.0);
-                    if eps < 0.0 {
-                        // First measurement sets the scale.
-                        eps = (4.0 * h).max(1e-14);
-                    }
-                    if h <= eps
-                        && self.params.face_check
-                        && !pl.vanish
-                        && self.near_layer(&pl, h)
-                        && !self.faces_input(&pl, &Cand { cost: full, ..c })
-                    {
-                        st.flip_refused += 1;
-                        h *= flip_penalty();
-                    }
-                    if h <= eps && full <= max_cost {
-                        chosen = Some((Cand { cost: full, ..c }, h));
-                        break;
-                    }
-                    least = least.min(if full > max_cost { full } else { h });
-                    if pl.vanish || self.params.one_cand {
-                        break;
-                    }
-                }
-                let Some((c, h)) = chosen else {
-                    if least.is_finite() {
-                        let mut en = self.entry(e.a, e.b, least);
-                        en.ver = self.ver(e.a, e.b);
-                        wait.push(Measured(en));
-                    } else {
-                        st.refused += 1;
-                    }
-                    continue;
-                };
-                self.collapse(&pl, &c);
-                self.verr[pl.keep as usize] = h as f32;
-                st.collapses += 1;
-                collapsed += 1;
-                st.max_cost = st.max_cost.max(c.cost);
-                self.push_ring(pl.keep, &mut heap);
-            }
-            if collapsed == 0 && wait.is_empty() {
                 break;
             }
         }

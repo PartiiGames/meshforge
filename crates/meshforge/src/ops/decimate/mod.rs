@@ -163,7 +163,9 @@ pub struct DecimateOptions {
     /// the module docs). Default `true`. `false` uses the quadric cost alone:
     /// several times faster, but thin parts, garment edges and small shells
     /// can drift far from the input (worse maximum error than Blender on the
-    /// hlab characters).
+    /// hlab characters). The guard is not 2x Blender's speed on the bench
+    /// sphere (about 1.1-1.5x); quadric-only is 4.6-5.8x (see
+    /// `bench-blender/README.md`).
     pub hausdorff_guard: bool,
     /// Never move boundary vertices. Default `false` (they slide along the
     /// boundary).
@@ -633,17 +635,11 @@ pub fn decimate(
         erode: !opts.keep_shells,
         seams: opts.preserve_seams,
         track: opts.hausdorff_guard,
-        face_check: std::env::var_os("MF_NOFACE").is_none(), // TEMP knob
-        one_cand: std::env::var_os("MF_ONE").is_some(), // TEMP knob
-        bounded: std::env::var_os("MF_BOUND").is_some(), // TEMP
-        grow: std::env::var("MF_GROW").ok().and_then(|x| x.parse().ok()).unwrap_or(2.0), // TEMP
-        tol: std::env::var("MF_TOL").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0), // TEMP
-        gate: std::env::var("MF_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0), // TEMP
+        face_check: true,
         quadric_weight: QUADRIC_WEIGHT,
         max_points: MAX_POINTS,
         batch: BATCH,
     };
-    let t_prof = std::time::Instant::now(); // TEMP PROF
     let mut work = Work::new(
         Input {
             pos,
@@ -667,22 +663,10 @@ pub fn decimate(
         .filter(|(k, s)| **k == engine::Kind::Fixed && **s != NONE)
         .count();
     let stats = if target_tris < triangles_before || matches!(target, DecimateTarget::Error(_)) {
-        if opts.hausdorff_guard && std::env::var_os("MF_BOUND").is_some() {
-            work.run_bounded(target_tris, max_cost)
-        } else {
-            work.run(target_tris, max_cost)
-        }
+        work.run(target_tris, max_cost)
     } else {
         Default::default()
     };
-    if std::env::var_os("MF_STATS").is_some() {
-        eprintln!("TEMP PROF new+run {:?} {:?}", t_prof.elapsed(), stats);
-        let c: Vec<u64> = engine::PC
-            .iter()
-            .map(|x| x.swap(0, std::sync::atomic::Ordering::Relaxed))
-            .collect();
-        eprintln!("TEMP PC points {} probes {} fantris {} fanmin {} ptdist {} probe {} bvh {}", c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
-    }
 
     // ----- rebuild the mesh ------------------------------------------------------------
     let mut out_index = vec![NONE; nv];
