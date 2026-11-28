@@ -133,7 +133,8 @@ s.apply({ op: "extrude", object: "crate", faces: [faceId], distance: 0.05 });
 
 Booleans on big meshes, bevels, decimate and auto-weights can take longer
 than a frame. `meshforge.worker()` runs the same API in a module Worker;
-every method returns a Promise. Write `await` everywhere and the same code
+every method returns a Promise (`meshforge.createWorker()` is the same
+call). Write `await` everywhere and the same code
 works on both (awaiting a plain value is fine).
 
 ```js
@@ -152,9 +153,10 @@ mf.terminate();
 ```
 
 The worker works when meshforge is served from another origin (Partii's
-shared origin): it starts as a same-origin Blob module that imports the
-worker script by URL (CORS). If a page's CSP blocks `blob:` workers, use the
-main-thread API.
+shared origin): browsers refuse a cross-origin worker URL, so it starts as a
+same-origin `blob:` module that imports the worker script by its absolute
+URL (CORS) and gets the absolute wasm URL in a message. If a page's CSP
+blocks `blob:` workers, use the main-thread API.
 
 ## Budgets
 
@@ -206,20 +208,21 @@ try {
 Measured 2026-11-27 in headless Chromium 141 (Playwright 1.56, SwiftShader)
 on Sterling's Mac (Apple silicon), meshforge 0.2.0-rc.1 served
 cross-origin from a local server; `node web/runtime/test/jam-headless.mjs`
-prints these `PERF` lines. Over a real network, add the download.
+prints these `PERF` lines; ranges are two runs. Over a real network, add
+the download.
 
 | what | number |
 |---|---|
-| download, full build | `meshforge_bg.wasm` 1.71 MB raw, 656 KB gzip; JS 44 KB raw, 10 KB gzip |
+| download, full build | `meshforge_bg.wasm` 1.73 MB raw, 664 KB gzip; JS 44 KB raw, 10 KB gzip |
 | download, weights-only build | `meshforge-weights_bg.wasm` 672 KB raw, 269 KB gzip |
-| `import` + `init()`, cold cache, localhost | 16 ms (`init()` itself 10 ms) |
-| `s.apply()`, 1000 cubes, create + transform, one call each | 28,000 commands/s |
-| same, 1000 transforms in one `apply([...])` batch | 36,000 commands/s |
-| `meshData` 50k-triangle sphere, `normals: "auto"` / `"smooth"` | 41 ms / 20 ms |
+| `import` + `init()`, cold cache, localhost | 8-16 ms (`init()` itself 5-10 ms) |
+| `s.apply()`, 1000 cubes, create + transform, one call each | 28,000-39,000 commands/s |
+| same, 1000 transforms in one `apply([...])` batch | 36,000-72,000 commands/s |
+| `meshData` 50k-triangle sphere, `normals: "auto"` / `"smooth"` | 25-41 ms / 15-20 ms |
 | `toThree` of that | 1-6 ms |
-| `exportGlb` of that | 54 ms (1.1 MB) |
-| worker: sphere (64x32) minus cube, boolean incl. create | 12 ms |
-| worker: decimate the 50k glb to 25% | 380 ms; main thread meanwhile: worst frame gap 21 ms |
+| `exportGlb` of that | 37-54 ms (1.1 MB) |
+| worker: sphere (64x32) minus cube, boolean incl. create | 10-12 ms |
+| worker: decimate the 50k glb to 25% | 244-380 ms; main thread meanwhile: worst frame gap 21-23 ms |
 
 Tips: batch commands in one `apply([...])` call; call `meshData` once per
 frame at most, only for objects in `changed_objects`; reuse the mesh with

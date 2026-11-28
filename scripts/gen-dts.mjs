@@ -292,6 +292,8 @@ const API = `declare module "meshforge" {
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
+  /** Alias of worker(). */
+  export function createWorker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
 
   const meshforge: {
     init: typeof init;
@@ -302,6 +304,7 @@ const API = `declare module "meshforge" {
     schema: typeof schema;
     toThree: typeof toThree;
     worker: typeof worker;
+    createWorker: typeof createWorker;
     readonly info: BuildInfo | null;
     MeshforgeError: typeof MeshforgeError;
   };

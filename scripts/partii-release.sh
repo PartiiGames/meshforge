@@ -16,6 +16,7 @@
 #   meshforge-weights_glue.js, meshforge-weights_bg.wasm  same (weights-only)
 #   meshforge.d.ts             declare module "meshforge" / "meshforge-weights"
 #   LICENSE-MIT, LICENSE-APACHE, NOTICE
+#   partii-runtime.md          the runtime guide for Lindii (docs/partii-runtime.md)
 #   PIN.json                   version, git commit, sha256 + raw/gzip size per file
 #   SHA256SUMS                 sha256sum -c format
 #
@@ -50,7 +51,7 @@ sed 's/meshforge_wasm_bg\.wasm/meshforge_bg.wasm/' web/pkg/meshforge_wasm.js > "
 cp web/pkg/meshforge_wasm_bg.wasm "$OUT/meshforge_bg.wasm"
 sed 's/meshforge_weights_bg\.wasm/meshforge-weights_bg.wasm/' web/pkg-weights/meshforge_weights.js > "$OUT/meshforge-weights_glue.js"
 cp web/pkg-weights/meshforge_weights_bg.wasm "$OUT/meshforge-weights_bg.wasm"
-cp LICENSE-MIT LICENSE-APACHE NOTICE "$OUT/"
+cp LICENSE-MIT LICENSE-APACHE NOTICE docs/partii-runtime.md "$OUT/"
 
 COMMIT=$(git rev-parse HEAD)
 DIRTY=$(git status --porcelain --untracked-files=no | head -1)
@@ -78,6 +79,7 @@ const pin = {
   entry: 'meshforge.js',
   entries: { meshforge: 'meshforge.js', 'meshforge-weights': 'meshforge-weights.js' },
   types: 'meshforge.d.ts',
+  docs: 'partii-runtime.md',
   files,
 };
 fs.writeFileSync(`${out}/PIN.json`, JSON.stringify(pin, null, 2) + '\n');

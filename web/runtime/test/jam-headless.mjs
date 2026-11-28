@@ -239,7 +239,7 @@ try {
       out.exportGlb50kMs = T() - t;
       out.exportGlb50kBytes = glb.length;
 
-      const w = await mf.worker();
+      const w = await mf.createWorker(); // alias of worker()
       const ws = await w.session();
       t = T();
       const r = await ws.apply([

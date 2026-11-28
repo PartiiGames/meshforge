@@ -169,6 +169,15 @@ test('weights-only build: same API, no sessions', async () => {
   assert.equal(r.error.code, 'import');
 });
 
+test('worker script has no bare specifiers; release ships the guide', () => {
+  for (const f of ['meshforge-worker.js', 'meshforge-core.js']) {
+    const src = readFileSync(dist + f, 'utf8');
+    for (const [, spec] of src.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)) assert.match(spec, /^\.\.?\//, `${f} imports ${spec}`);
+  }
+  assert.equal(typeof meshforge.createWorker, 'function');
+  assert.equal(readFileSync(`${dist}partii-runtime.md`, 'utf8'), readFileSync(`${root}docs/partii-runtime.md`, 'utf8'));
+});
+
 test('PIN.json and SHA256SUMS describe the folder', async () => {
   const pin = JSON.parse(readFileSync(`${dist}PIN.json`, 'utf8'));
   assert.match(pin.version, /^\d+\.\d+\.\d+/);

@@ -196,6 +196,7 @@ export function createApi(glue, cfg) {
     schema,
     toThree,
     worker: (opts) => startWorker(cfg, opts),
+    createWorker: (opts) => startWorker(cfg, opts),
     get info() {
       return info;
     },
@@ -251,11 +252,13 @@ const transferables = (v, out = []) => {
 export { transferables as _transferables };
 
 /**
- * Starts meshforge-worker.js. A Worker must be same-origin, but meshforge is
- * served from a shared origin (CORS *): cross-origin, we start a tiny
- * same-origin Blob module that imports the worker script by its absolute
- * URL (module imports may be cross-origin with CORS). Same-origin, we load
- * the script directly.
+ * Starts meshforge-worker.js. Browsers refuse `new Worker(crossOriginURL)`,
+ * and meshforge is served from a shared origin (CORS *): cross-origin, we
+ * start a same-origin `blob:` module whose only line imports the worker
+ * script by its absolute URL (module imports may be cross-origin with CORS),
+ * then send it the absolute module and wasm URLs in the init message. The
+ * worker imports no bare specifiers (workers have no import map).
+ * Same-origin, the script is loaded directly.
  */
 async function startWorker(cfg, opts = {}) {
   if (typeof Worker === 'undefined') throw new MeshforgeError({ code: 'not_supported', message: 'Worker is not available here' });
@@ -292,7 +295,8 @@ async function startWorker(cfg, opts = {}) {
       w.postMessage({ id, method, args });
     });
   try {
-    const wasmUrl = opts.wasmUrl ? String(new URL(opts.wasmUrl, globalThis.location?.href)) : undefined;
+    // Absolute URLs only: a worker has no import map and a blob: base URL.
+    const wasmUrl = String(opts.wasmUrl ? new URL(opts.wasmUrl, globalThis.location?.href) : cfg.wasmUrl);
     const info = await call('init', cfg.moduleUrl, wasmUrl);
     if (blobUrl) URL.revokeObjectURL(blobUrl);
 

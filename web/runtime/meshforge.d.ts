@@ -182,6 +182,8 @@ declare module "meshforge" {
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
+  /** Alias of worker(). */
+  export function createWorker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
 
   const meshforge: {
     init: typeof init;
@@ -192,6 +194,7 @@ declare module "meshforge" {
     schema: typeof schema;
     toThree: typeof toThree;
     worker: typeof worker;
+    createWorker: typeof createWorker;
     readonly info: BuildInfo | null;
     MeshforgeError: typeof MeshforgeError;
   };
@@ -523,7 +526,7 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. */
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). */
     include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
@@ -848,7 +851,7 @@ declare module "meshforge" {
     | { vertices: number[]; };
   /** Error codes in replies' error.code. */
   export type ErrorCode =
-    /** not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told */
+    /** not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told (with the field's bound when a number breaks it: "int, count >= 1") */
     | "parse"
     /** no object has that name; available lists the names */
     | "unknown_object"
@@ -862,9 +865,9 @@ declare module "meshforge" {
     | "edge_not_found"
     /** the command needs a selection in domain needed (or explicit ids) and there is none */
     | "empty_selection"
-    /** a value is out of range or inconsistent; field and reason say which, valid_range and hint (when present) what is accepted */
+    /** a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: "count >= 1") and hint (when present) what is accepted */
     | "invalid_argument"
-    /** the op would make more faces than the session's max_faces for one object, or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits */
+    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits */
     | "budget_exceeded"
     /** the op is part of the API but not in this build yet */
     | "not_implemented"
