@@ -35,12 +35,7 @@ fn main() {
         for _ in 0..repeat {
             let mut m = base.clone();
             let t = Instant::now();
-            let res = decimate(
-                &mut m,
-                DecimateTarget::Ratio(r),
-                &DecimateOptions::default(),
-            )
-            .expect("decimate");
+            let res = decimate(&mut m, DecimateTarget::Ratio(r), &opts).expect("decimate");
             times.push(t.elapsed().as_secs_f64() * 1000.0);
             assert!(res.reached_target);
         }

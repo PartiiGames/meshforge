@@ -8,6 +8,8 @@
 //!   testdata/hlab/hero-woman/hero.glb 14392 1924 [--keep-shells] [--seams-off]
 //! ```
 
+#![allow(clippy::needless_range_loop)]
+
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
 use meshforge::weights::bvh::Bvh;

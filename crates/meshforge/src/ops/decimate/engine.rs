@@ -267,7 +267,7 @@ pub(super) struct Work {
     gver: Vec<u32>,
     batch: Vec<Entry>,
     mheap: BinaryHeap<Measured>,
-    batch_out: Vec<(u32, f64, bool)>,
+    batch_out: Vec<(u32, f64)>,
     tshell: Vec<u32>,
     shell_live: Vec<u32>,
     params: Params,
@@ -2016,7 +2016,7 @@ impl Work {
         }
         let mut out = std::mem::take(&mut self.batch_out);
         out.clear();
-        out.resize(batch.len(), (NONE, 0.0, false));
+        out.resize(batch.len(), (NONE, 0.0));
         {
             let me = &*self;
             let b = &batch;
@@ -2025,25 +2025,21 @@ impl Work {
                 let Some(pl) = me.plan(e.a, e.b) else { return };
                 let idx = [0, 1, 2, 3];
                 if let Some((j, cost)) = me.cheapest(&pl, &idx[..pl.ncand]) {
-                    *o = (j as u32, cost, pl.vanish);
+                    *o = (j as u32, cost);
                 }
             });
         }
         st.evals += batch.len();
-        for (e, &(j, cost, vanish)) in batch.iter().zip(&out) {
+        for (e, &(j, cost)) in batch.iter().zip(&out) {
             if j == NONE {
                 continue;
             }
+            // A vanishing shell's cost depends on other shells: when taken,
+            // the pop measures it once more instead of trusting it.
             let mut en = self.entry(e.a, e.b, cost);
-            if vanish {
-                // Not trusted (a vanishing shell's cost depends on others):
-                // measured again when taken.
-                heap.push(en);
-            } else {
-                en.tag |= EXACT | (j << 29);
-                en.ver = self.ver(e.a, e.b);
-                mheap.push(Measured(en));
-            }
+            en.tag |= EXACT | (j << 29);
+            en.ver = self.ver(e.a, e.b);
+            mheap.push(Measured(en));
         }
         self.batch = batch;
         self.batch_out = out;

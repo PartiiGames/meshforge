@@ -31,11 +31,16 @@
 //!   (Ahuja et al. 1990) with lazy invalidation (per-vertex version stamps).
 //!   Queue keys are estimates (the error already measured around the edge,
 //!   or its quadric cost times the running ratio of measured to quadric
-//!   error); the full cost is measured when an edge is popped and the edge is
-//!   requeued if it turned out costlier than the next one. Free vertices try
-//!   the quadric-optimal position, the best point on the edge and the
-//!   endpoints; the valid candidate with the lowest full cost wins, and
-//!   merged attributes are the quadric-optimal values (Hoppe 1999).
+//!   error). When an unmeasured edge reaches the front, it and the next
+//!   cheapest unmeasured edges (up to 32) are measured together and go back
+//!   into a second heap of measured costs; a measured cost is trusted while
+//!   no triangle around either end has changed since (per-vertex geometry
+//!   versions), otherwise it is measured again. Free vertices try the
+//!   quadric-optimal position, the best point on the edge and the endpoints;
+//!   the valid candidate with the lowest full cost wins (the points part of
+//!   each cost is measured first; as a lower bound it skips the probes of
+//!   candidates that cannot win), and merged attributes are the
+//!   quadric-optimal values (Hoppe 1999).
 //! * **What is preserved.** Open boundaries, UV seams (and hard-normal or other
 //!   corner-attribute seams; unless [`DecimateOptions::preserve_seams`] is
 //!   off) and optional feature edges (dihedral angle above
@@ -68,8 +73,9 @@
 //! legal collapses first; [`DecimateResult::reached_target`] says which.
 //!
 //! The implementation is our own (no code from Blender or meshoptimizer).
-//! With the `rayon` feature, quadric setup and the initial queue are built in
-//! parallel; the collapse loop itself is sequential and deterministic.
+//! With the `rayon` feature, quadric setup, the initial queue and the batched
+//! guard measurements run in parallel; collapses are applied sequentially,
+//! and the result does not depend on the thread count.
 
 mod engine;
 mod heap;
