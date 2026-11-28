@@ -75,7 +75,11 @@ parse_bench_args() {
 }
 
 # run_suite BLENDER : runs every selected case, writes blender.json, machine.json
-# and (if the binary exists) meshforge.json into $OUT_DIR.
+# and (if the binary exists) meshforge.json into $OUT_DIR. Both sides also write
+# each case's result mesh (untimed) into $OUT_DIR/meshes/; bench-quality compares
+# them into quality.json, render_clay.py renders the bevel case side by side
+# (bevel.png), compare.py prints the score-card. The meshes are deleted at the
+# end unless KEEP_MESHES=1.
 run_suite() {
   local blender="$1"
   local cases_json="$BENCH_DIR/cases.json"
@@ -107,7 +111,10 @@ run_suite() {
 
   local out="$OUT_DIR/blender.json" rc=0 c
   rm -f "$out"
-  local opt=(--cases "$cases_json" --threads "$THREADS" --out "$out" --startup-ms "$startup")
+  local meshes="$OUT_DIR/meshes"
+  rm -rf "$meshes"
+  local opt=(--cases "$cases_json" --threads "$THREADS" --out "$out" --startup-ms "$startup"
+             --mesh-out "$meshes/blender")
   [[ -n "$REPEAT" ]] && opt+=(--repeat "$REPEAT")
   [[ -n "$WARMUP" ]] && opt+=(--warmup "$WARMUP")
   for c in "${case_list[@]}"; do
@@ -124,7 +131,8 @@ run_suite() {
   # Ours side. The Rust binary must accept the same flags (see README).
   local mb="${MESHFORGE_BENCH:-$REPO_ROOT/target/release/meshforge-bench}"
   if [[ -x "$mb" ]]; then
-    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/meshforge.json")
+    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/meshforge.json"
+                 --mesh-out "$meshes/meshforge")
     [[ -n "$REPEAT" ]] && margs+=(--repeat "$REPEAT")
     [[ -n "$WARMUP" ]] && margs+=(--warmup "$WARMUP")
     for c in "${case_list[@]}"; do margs+=(--case "$c"); done
@@ -134,8 +142,27 @@ run_suite() {
     log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
   fi
 
-  if [[ -f "$OUT_DIR/meshforge.json" ]] && command -v python3 >/dev/null 2>&1; then
-    python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" || true
+  # Quality: both result meshes of every case, compared (untimed, after all timings).
+  local bq="${BENCH_QUALITY:-$(dirname "$mb")/bench-quality}"
+  if [[ -x "$bq" && -d "$meshes" ]]; then
+    local qargs=(--cases "$cases_json" --dir "$OUT_DIR")
+    for c in "${case_list[@]}"; do qargs+=(--case "$c"); done
+    log "running $bq"
+    "$bq" "${qargs[@]}" 2>&1 | tee "$OUT_DIR/logs/quality.log" >&2 || { log "bench-quality reported errors"; rc=1; }
+  else
+    log "skip quality: $bq not found (cargo build --release -p meshforge-bench)"
   fi
+  if [[ -f "$meshes/blender/bevel.mfbq" && -f "$meshes/meshforge/bevel.mfbq" ]]; then
+    log "clay render of bevel (Cycles, CPU)"
+    "$blender" -b --factory-startup --python "$BENCH_DIR/render_clay.py" -- \
+      --blender-mesh "$meshes/blender/bevel.mfbq" --meshforge-mesh "$meshes/meshforge/bevel.mfbq" \
+      --out "$OUT_DIR/bevel.png" >"$OUT_DIR/logs/render.log" 2>&1 || log "render failed (log $OUT_DIR/logs/render.log)"
+  fi
+
+  if [[ -f "$OUT_DIR/meshforge.json" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" \
+      || log "score-card: some speed rows withheld (no quality result)"
+  fi
+  [[ "${KEEP_MESHES:-0}" == 1 ]] || rm -rf "$meshes"
   return "$rc"
 }

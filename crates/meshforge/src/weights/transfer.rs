@@ -409,6 +409,97 @@ fn run_matches(
     }
 }
 
+/// Loose cloth (design §13): a matched vertex farther than the exact band
+/// from the body takes the average of the body's weights over a ball of
+/// radius `k·(d − exact)` (at most 3 % of the source diagonal) around its
+/// closest point, walked over the welded source surface, with the weight
+/// `(1 − (r/R)²)²`, instead of the weights at the closest point alone. A
+/// sleeve cuff that stands off the wrist then blends the hand and forearm
+/// as the skin it spans does, so its rings do not roll by different angles
+/// and fold (the closest-point copy put hand 0.26 and 0.65 on the two ends
+/// of one cuff triangle 75 mm off the forearm axis). Vertices within the
+/// exact band are untouched. Sequential, in vertex order (deterministic).
+fn loose_blend(
+    src: &Source,
+    dpos: &[Point3],
+    status: &[Status],
+    rows: &mut [Row8],
+    exact: f32,
+    k: f32,
+) {
+    let r_max = 0.03 * src.diag;
+    let loose: Vec<usize> = (0..dpos.len())
+        .filter(|&v| status[v] == Status::Matched)
+        .collect();
+    if loose.is_empty() {
+        return;
+    }
+    let sw = weld(&TriMeshRef::new(src.positions, src.indices), 1e-5);
+    let (off, nb) = adjacency(sw.num_vertices(), &sw.tris);
+    let mut seen = vec![u32::MAX; sw.num_vertices()];
+    let mut stack: Vec<u32> = Vec::new();
+    let mut b = Blend::default();
+    for (stamp, &v) in loose.iter().enumerate() {
+        let Some(h) = src.bvh.closest_point(dpos[v], f32::INFINITY) else {
+            continue;
+        };
+        let d = h.dist2.max(0.0).sqrt();
+        let r = (k * (d - exact)).min(r_max);
+        if !(r > 0.0) {
+            continue;
+        }
+        let c = h.point;
+        b.clear();
+        stack.clear();
+        let tri = &src.indices[3 * h.tri as usize..3 * h.tri as usize + 3];
+        for &i in tri {
+            let m = sw.vert_map[i as usize];
+            if m != UNMAPPED && seen[m as usize] != stamp as u32 {
+                seen[m as usize] = stamp as u32;
+                stack.push(m);
+            }
+        }
+        let mut any = false;
+        while let Some(m) = stack.pop() {
+            let q = sw.positions[m as usize];
+            let e = sub(q, c);
+            let x = dot(e, e) / (r * r);
+            if x < 1.0 {
+                let g = ((1.0 - x) * (1.0 - x)) as f64;
+                let (j, w) = &src.weights[sw.vert_src[m as usize] as usize];
+                let s: f64 = (0..4)
+                    .filter(|&i| w[i] > 0.0 && w[i].is_finite() && !src.excluded.contains(&j[i]))
+                    .map(|i| w[i] as f64)
+                    .sum();
+                if s > 0.0 {
+                    for i in 0..4 {
+                        if w[i] > 0.0 && w[i].is_finite() && !src.excluded.contains(&j[i]) {
+                            b.add(j[i], g * w[i] as f64 / s);
+                            any = true;
+                        }
+                    }
+                }
+            }
+            // Walk on while inside the ball (the triangle's own corners may
+            // lie outside it on a coarse body; they still seed the walk).
+            if x < 1.0 || tri.iter().any(|&i| sw.vert_map[i as usize] == m) {
+                for &o in &nb[off[m as usize] as usize..off[m as usize + 1] as usize] {
+                    if seen[o as usize] != stamp as u32 {
+                        seen[o as usize] = stamp as u32;
+                        stack.push(o);
+                    }
+                }
+            }
+        }
+        if any {
+            let row = b.finish();
+            if row.n > 0 {
+                rows[v] = row;
+            }
+        }
+    }
+}
+
 /// Welded vertices of the shells chosen by `sel`.
 fn select_shells(sel: &ShellSelector, w: &Weld, shells: &Shells, keep: &mut [bool]) {
     let mut chosen = vec![false; shells.count()];
@@ -597,11 +688,7 @@ pub fn transfer_weights_prepared(
     let mp = MatchParams {
         max_d2: d_max * d_max,
         exact,
-        cos_max: opts
-            .max_normal_angle_deg
-            .clamp(0.0, 180.0)
-            .to_radians()
-            .cos(),
+        cos_max: libm::cosf(opts.max_normal_angle_deg.clamp(0.0, 180.0).to_radians()),
         flipped: opts.allow_flipped_normals,
     };
     let (mut status, mut rows): (Vec<Status>, Vec<Row8>) = if source.bvh.num_triangles() == 0 {
@@ -621,6 +708,9 @@ pub fn transfer_weights_prepared(
         run_matches(&source, &w.positions, &normals, &mp)
     };
     drop(normals);
+    if opts.loose_blend > 0.0 && source.bvh.num_triangles() > 0 {
+        loose_blend(&source, &w.positions, &status, &mut rows, exact, opts.loose_blend);
+    }
     clock.lap("match", &mut report.timings_ms);
 
     // --- Shells with no match: closest point, no thresholds.
