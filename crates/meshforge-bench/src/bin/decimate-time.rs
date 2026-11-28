@@ -1,5 +1,6 @@
 //! Times `decimate` on the bench sphere (UV sphere 1024 x 512, no UVs) at
-//! 50 % and 10 %, single process, `--threads N` (default 4).
+//! 50 % and 10 %, single process, `--threads N` (default 4); `--no-guard`
+//! times the quadric-only mode.
 use meshforge::attr::AttrDomain;
 use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
 use meshforge::Mesh;
@@ -10,6 +11,7 @@ fn main() {
     let mut seg = 1024;
     let mut repeat = 3;
     let mut ratios = vec![0.5f32, 0.1];
+    let mut opts = DecimateOptions::default();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().expect("value");
@@ -18,6 +20,7 @@ fn main() {
             "--segments" => seg = v().parse().expect("n"),
             "--repeat" => repeat = v().parse().expect("n"),
             "--ratio" => ratios = vec![v().parse().expect("r")],
+            "--no-guard" => opts.hausdorff_guard = false,
             x => panic!("unknown flag {x}"),
         }
     }

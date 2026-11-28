@@ -153,6 +153,12 @@ pub struct DecimateOptions {
     /// stretch; each side of a seam still keeps its own UVs (the wedges are
     /// extrapolated along their own chart, Hoppe 1999).
     pub preserve_seams: bool,
+    /// Bound each collapse by its measured one-sided Hausdorff distance (see
+    /// the module docs). Default `true`. `false` uses the quadric cost alone:
+    /// several times faster, but thin parts, garment edges and small shells
+    /// can drift far from the input (worse maximum error than Blender on the
+    /// hlab characters).
+    pub hausdorff_guard: bool,
     /// Never move boundary vertices. Default `false` (they slide along the
     /// boundary).
     pub lock_boundary: bool,
@@ -187,6 +193,7 @@ impl Default for DecimateOptions {
             boundary_weight: 0.3,
             feature_angle_deg: None,
             preserve_seams: true,
+            hausdorff_guard: true,
             lock_boundary: false,
             locked_vertices: Vec::new(),
             locked_faces: Vec::new(),
@@ -619,7 +626,7 @@ pub fn decimate(
         max_influences: opts.max_influences,
         erode: !opts.keep_shells,
         seams: opts.preserve_seams,
-        track: true,
+        track: opts.hausdorff_guard,
         quadric_weight: QUADRIC_WEIGHT,
         max_points: MAX_POINTS,
         batch: BATCH,

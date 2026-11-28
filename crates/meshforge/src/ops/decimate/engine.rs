@@ -38,7 +38,6 @@ use super::quadric::{cross, dot, lerp, sub, Gradient, Quadric};
 use crate::hash::FxBuild;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 use std::collections::{BinaryHeap, HashSet};
-thread_local! { static PROF: std::cell::RefCell<[f64; 5]> = const { std::cell::RefCell::new([0.0; 5]) }; }
 
 /// Which parts of a guard cost to measure.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2018,7 +2017,6 @@ impl Work {
         let mut out = std::mem::take(&mut self.batch_out);
         out.clear();
         out.resize(batch.len(), (NONE, 0.0, false));
-        let tp = std::time::Instant::now();
         {
             let me = &*self;
             let b = &batch;
@@ -2031,7 +2029,6 @@ impl Work {
                 }
             });
         }
-        PROF.with(|p| p.borrow_mut()[4] += tp.elapsed().as_secs_f64());
         st.evals += batch.len();
         for (e, &(j, cost, vanish)) in batch.iter().zip(&out) {
             if j == NONE {
@@ -2137,12 +2134,9 @@ impl Work {
                 // Measure a batch of the cheapest unmeasured edges in
                 // parallel; they go back with their measured costs.
                 if guard && !trusted && self.params.batch > 1 {
-                    let t0 = std::time::Instant::now();
                     self.measure_batch(e, &mut heap, &mut mheap, &mut st);
-                    PROF.with(|p| p.borrow_mut()[0] += t0.elapsed().as_secs_f64());
                     continue;
                 }
-                let t1 = std::time::Instant::now();
                 let Some(pl) = self.plan(e.a, e.b) else {
                     continue;
                 };
@@ -2220,10 +2214,7 @@ impl Work {
                     st.error_limited = true;
                     break 'rounds;
                 }
-                PROF.with(|p| p.borrow_mut()[1] += t1.elapsed().as_secs_f64());
-                let t2 = std::time::Instant::now();
                 self.collapse(&pl, &c);
-                PROF.with(|p| p.borrow_mut()[2] += t2.elapsed().as_secs_f64());
                 if guard {
                     let h = (c.cost - self.params.quadric_weight * best_q).max(0.0);
                     self.verr[pl.keep as usize] = h as f32;
@@ -2234,17 +2225,12 @@ impl Work {
                 st.collapses += 1;
                 collapsed += 1;
                 st.max_cost = st.max_cost.max(c.cost);
-                let t3 = std::time::Instant::now();
                 self.push_ring(pl.keep, &mut heap);
-                PROF.with(|p| p.borrow_mut()[3] += t3.elapsed().as_secs_f64());
             }
             self.mheap = mheap;
             if collapsed == 0 {
                 break;
             }
-        }
-        if std::env::var_os("MF_PROF").is_some() {
-            PROF.with(|p| eprintln!("batch {:.3} popeval {:.3} collapse {:.3} push {:.3} par {:.3} | {:?}", p.borrow()[0], p.borrow()[1], p.borrow()[2], p.borrow()[3], p.borrow()[4], st));
         }
         st
     }

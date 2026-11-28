@@ -526,3 +526,18 @@ fn hausdorff_guard_bounds_the_error() {
     assert!(rep.hausdorff < 0.006, "{rep:?}");
     assert!(r.max_error > 0.0 && r.max_error < 0.01, "{r:?}");
 }
+
+#[test]
+fn quadric_only_mode_still_works() {
+    let src = noisy_sphere(64, 32, 0.01);
+    let mut m = src.clone();
+    let o = DecimateOptions {
+        hausdorff_guard: false,
+        ..Default::default()
+    };
+    let r = decimate(&mut m, DecimateTarget::Ratio(0.1), &o).unwrap();
+    check_consistent(&m);
+    assert!(r.reached_target, "{r:?}");
+    let rep = compare(&src, &m, &q());
+    assert!(rep.hausdorff < 0.02, "{rep:?}");
+}
