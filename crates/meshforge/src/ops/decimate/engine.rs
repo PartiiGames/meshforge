@@ -102,7 +102,8 @@ pub(super) struct Params {
     /// Try other placements when the measured error exceeds this many times
     /// the predicted one.
     pub anomaly: f64,
-    pub exact_est: bool,
+    pub exact_est: u32,
+    pub trust: bool,
     /// Weight of the quadric cost next to the squared Hausdorff estimate.
     pub quadric_weight: f64,
 }
@@ -1092,8 +1093,10 @@ impl Work {
             est: cands[0].cost,
         };
         if self.guard {
-            plan.est = if vanish || self.params.exact_est {
+            plan.est = if vanish || self.params.exact_est == 1 {
                 self.effective(&plan, &plan.cands[0], f64::INFINITY, false)
+            } else if self.params.exact_est == 2 {
+                self.combine(plan.cands[0].cost, 0.0)
             } else {
                 self.estimate(&plan)
             };
@@ -2049,7 +2052,7 @@ impl Work {
                 let next = heap.peek_cost();
                 let (mut best, mut best_q) = (None::<Cand>, 0.0);
                 // A requeued entry carries its measured cost and candidate.
-                if self.guard && e.tag & EXACT != 0 {
+                if self.guard && self.params.trust && e.tag & EXACT != 0 {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
                         best = Some(Cand {
