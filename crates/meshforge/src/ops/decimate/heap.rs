@@ -23,6 +23,9 @@ pub(super) struct Entry {
     pub a: u32,
     pub b: u32,
     pub tag: u32,
+    /// For entries carrying a measured cost: the geometry version of the
+    /// end points it was measured at.
+    pub ver: u32,
 }
 
 impl Entry {
@@ -154,6 +157,7 @@ mod tests {
                 a: i,
                 b: 0,
                 tag: 0,
+                ver: 0,
             });
         }
         let mut h = RadixHeap::from_vec(v);
@@ -174,6 +178,7 @@ mod tests {
                 a: i as u32,
                 b: 0,
                 tag: 0,
+                ver: 0,
             });
         }
         assert_eq!(h.peek_cost(), 1.0);
@@ -184,6 +189,7 @@ mod tests {
             a: 9,
             b: 0,
             tag: 0,
+            ver: 0,
         });
         let e = h.pop().unwrap();
         assert_eq!((e.a, e.cost()), (9, 1.0));
@@ -192,6 +198,7 @@ mod tests {
             a: 7,
             b: 0,
             tag: 0,
+            ver: 0,
         });
         let order: Vec<u32> = std::iter::from_fn(|| h.pop().map(|e| e.a)).collect();
         assert_eq!(order, vec![2, 7, 0]);

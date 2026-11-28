@@ -240,6 +240,9 @@ pub(super) struct Work {
     ratio: f64,
     /// The Hausdorff guard is on (track mode, near the target).
     guard: bool,
+    /// Per vertex: bumped whenever a triangle around it changes (guard
+    /// costs measured at an older version are stale).
+    gver: Vec<u32>,
     /// The vertex each collapsed vertex went into (track mode).
     parent: Vec<u32>,
     tshell: Vec<u32>,
@@ -503,6 +506,7 @@ impl Work {
             verr: Vec::new(),
             ratio: 1.0,
             guard: false,
+            gver: vec![0; nv],
             parent: Vec::new(),
             tshell: Vec::new(),
             shell_live: Vec::new(),
@@ -1999,12 +2003,18 @@ impl Work {
     }
 
     #[inline]
+    fn ver(&self, a: u32, b: u32) -> u32 {
+        self.gver[a as usize].wrapping_mul(0x85eb_ca6b) ^ self.gver[b as usize].rotate_left(13)
+    }
+
+    #[inline]
     fn entry(&self, a: u32, b: u32, cost: f64) -> Entry {
         Entry {
             key: key_of(cost),
             a,
             b,
             tag: self.tag(a, b),
+            ver: 0,
         }
     }
 
@@ -2072,7 +2082,7 @@ impl Work {
                 let next = heap.peek_cost();
                 let (mut best, mut best_q) = (None::<Cand>, 0.0);
                 // A requeued entry carries its measured cost and candidate.
-                if self.guard && self.params.trust && e.tag & EXACT != 0 {
+                if self.guard && self.params.trust && e.tag & EXACT != 0 && !pl.vanish && e.ver == self.ver(e.a, e.b) {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
                         best = Some(Cand {
@@ -2156,6 +2166,7 @@ impl Work {
                     st.requeued += 1;
                     let mut en = self.entry(e.a, e.b, c.cost);
                     en.tag = (en.tag & !(EXACT | (3 << 29))) | EXACT | ((best_i as u32) << 29);
+                    en.ver = self.ver(e.a, e.b);
                     heap.push(en);
                     continue;
                 }
@@ -2190,6 +2201,7 @@ impl Work {
     #[inline(never)]
     fn push_ring(&mut self, k: u32, heap: &mut RadixHeap) {
         let gen = self.next_gen();
+        self.gver[k as usize] = self.gver[k as usize].wrapping_add(1);
         for i in 0..self.adj_len[k as usize] as usize {
             let t = self.adj[self.adj_start[k as usize] as usize + i];
             if !self.alive_tri(t) {
@@ -2200,6 +2212,7 @@ impl Work {
                     continue;
                 }
                 self.mark[x as usize] = gen;
+                self.gver[x as usize] = self.gver[x as usize].wrapping_add(1);
                 if let Some(p) = self.plan(k, x) {
                     heap.push(self.entry(k, x, p.est));
                 }
