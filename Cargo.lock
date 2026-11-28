@@ -828,6 +828,7 @@ name = "meshforge-bench"
 version = "0.1.0"
 dependencies = [
  "meshforge",
+ "miniz_oxide",
  "rayon",
  "serde_json",
 ]

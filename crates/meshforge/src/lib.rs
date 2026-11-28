@@ -9,7 +9,7 @@
 //! See `docs/mesh-core.md` in the repository for the data-structure design,
 //! handle stability rules, the non-manifold import policy and the attribute model.
 //!
-//! Feature flags (all on by default except `rayon`; see the README's
+//! Feature flags (all on by default except `face` and `rayon`; see the README's
 //! "Cargo features" table):
 //! - `gltf`: glTF 2.0 import/export (`io::gltf`).
 //! - `command`: the JSON agent API (`command`); needs `gltf` and `modifiers`.
@@ -19,6 +19,8 @@
 //! - `decimate`: quadric edge-collapse simplification (`ops::decimate`).
 //! - `bevel`: edge and vertex bevel (`ops::bevel_edges`, `ops::bevel_vertices`).
 //! - `modifiers`: array, solidify and the modifier stack (`modifiers`); needs `bevel`.
+//! - `face` (off): face refinement and corner metrics (`face`); with `gltf`,
+//!   the raw primitive round trip (`io::gltf::read_primitive`).
 //! - `rayon` (off): multithreaded kernels. Everything works without it,
 //!   including on `wasm32-unknown-unknown`.
 //!
@@ -35,6 +37,8 @@
 pub mod attr;
 #[cfg(feature = "command")]
 pub mod command;
+#[cfg(feature = "face")]
+pub mod face;
 mod handles;
 pub(crate) mod hash;
 pub mod io;
