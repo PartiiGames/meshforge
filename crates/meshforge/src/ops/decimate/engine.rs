@@ -255,6 +255,8 @@ pub(super) struct Work {
     /// [`ANCHOR_TRIS`] triangles): a vanishing shell is charged the distance
     /// from its points to them.
     anchor: Option<crate::weights::bvh::Bvh>,
+    /// The input triangles of erodible shells (BVH, input triangle ids).
+    small: Option<(crate::weights::bvh::Bvh, Vec<u32>)>,
     /// Input positions (f32, normalised), the shell of each input triangle
     /// and the live triangles left in each shell (track mode only).
     pos0: Vec<[f32; 3]>,
@@ -528,6 +530,7 @@ impl Work {
             ptmp: Vec::new(),
             rbvh: None,
             anchor: None,
+            small: None,
             pos0: Vec::new(),
             tv_orig: Vec::new(),
             oadj: Vec::new(),
@@ -659,18 +662,22 @@ impl Work {
         self.tshell = tshell;
         self.shell_live = live;
         let mut keep = Vec::new();
-        let mut erodible = false;
-        for t in &self.tv {
+        let (mut small, mut small_ids) = (Vec::new(), Vec::new());
+        for (i, t) in self.tv.iter().enumerate() {
             let r = find(&mut parent, t[0]) as usize;
             if !open[r] || tris[r] as usize >= ANCHOR_TRIS {
                 keep.push(*t);
             } else {
-                erodible = true;
+                small.push(*t);
+                small_ids.push(i as u32);
             }
         }
-        if keep.is_empty() || !erodible {
+        if keep.is_empty() || small.is_empty() {
             return None;
         }
+        // The erodible shells on their own: a vanishing shell looks for
+        // other shells near it among these (the anchors are one query).
+        self.small = Some((crate::weights::bvh::Bvh::new(&self.pos0, &small), small_ids));
         Some(crate::weights::bvh::Bvh::new(&self.pos0, &keep))
     }
 
@@ -1715,7 +1722,7 @@ impl Work {
     /// vertices opposite, their input positions and the points carried by the
     /// dying triangles) to the anchor shells.
     fn vanish_cost(&self, pl: &Plan) -> f64 {
-        let (Some(anchor), Some(rbvh)) = (&self.anchor, &self.rbvh) else {
+        let (Some(anchor), Some((small, small_ids))) = (&self.anchor, &self.small) else {
             return 0.0;
         };
         let own = self.tshell[pl.adj[0] as usize];
@@ -1733,7 +1740,8 @@ impl Work {
             let r = d.sqrt().min(VANISH_RADIUS) as f32;
             let lo = [q32[0] - r, q32[1] - r, q32[2] - r];
             let hi = [q32[0] + r, q32[1] + r, q32[2] + r];
-            rbvh.for_each_box_overlap(lo, hi, |t| {
+            small.for_each_box_overlap(lo, hi, |i| {
+                let t = small_ids[i as usize];
                 let s = self.tshell[t as usize];
                 if s == own || self.shell_live[s as usize] == 0 {
                     return;
