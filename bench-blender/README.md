@@ -11,7 +11,7 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `bench_lib.sh` | Shell helpers shared by both runners. |
 | `compare.py` | Reads `blender.json` + `meshforge.json` + `quality.json` and prints a Markdown score-card: every speed row with its quality result. |
 | `crates/meshforge-bench/src/bin/bench-quality.rs` | The quality half of every case: compares both sides' result meshes of the same run into `quality.json` (see "Quality check"). |
-| `render_clay.py` | Clay render of one cube corner of the `bevel` case, Blender's result and ours side by side (`bevel.png`). |
+| `render_clay.py` | Clay render of one cube corner of each `bevel*` case, Blender's result and ours side by side (`bevel.png`, `bevel_s1.png`, ...). |
 | `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note
@@ -191,7 +191,7 @@ Branch `bench-quality` at 22322c7. AMD Ryzen AI Max+ 395 (32 logical CPUs), Blen
 | merge_by_distance | **16.1x** | Hausdorff, normals, boundary | identical faces and vertex order, max vertex difference 0 | **match** |
 | vertex_normals | 1.80x (cached index 2.98x) | per-vertex angle vs f64 reference and vs Blender | vs f64: ours mean 1.4e-6°, p99 4.5e-6°, max 7.8e-6°; Blender mean 4.0e-4°, p99 4.8e-3°, max 0.064° | **within tolerance**: ours is closer to the f64 reference than Blender's (max 8000x smaller); they differ by up to 0.064° because of Blender's error |
 | gltf_export | **11.0x** | both .glb read back: positions, normals, indices vs input; import; size | position and normal error 0 for both, 1,002,001 vertices and 2,000,000 triangles each, 48.0 MB each, both import | **match**; the files differ only in axis convention: Blender converts its Z-up frame to Y-up, meshforge writes its (Y-up) coordinates unchanged |
-| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches. Everywhere else the two are the same surface. Blender's 3-segment corner patch is rounded; ours has a flat centre triangle that does not follow it (up to 0.0015 units, 7 % of the bevel width, away), with a crease around it (the 32.9° max). See the render below |
+| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches (flat centre triangle 7 % of the bevel width off Blender's rounded patch, crease 32.9°). **Fixed on `bevel-corners`** (see "Bevel corner patches" below): H 0.001 % (0.17 % of the bevel width), normal max 0.45° |
 | boolean_union | **17.9x** | Hausdorff, normals, closed, volume | H 4.5e-6 %, normal mean 0.01°, closed both, volume Δ 2.4e-9 | **match** (triangulations differ; the surface is the same) |
 | boolean_difference | **27.6x** | Hausdorff, normals, closed, volume | H 2.6e-6 %, normal mean 0.01°, closed both, volume Δ 5.0e-9 | **match** |
 | uv_unwrap_pack | 0.30x | stretch, flips, overlap, packing | L2 1.0008 vs 1.0224, max 1.04 vs 1.59, 0 flips, 0 overlap, pack 61.4 % vs 56.6 % | **within tolerance** (better UVs, but LSCM + ARAP against Smart UV Project's projection is not the same work and 3.4x slower) |
@@ -205,6 +205,23 @@ Geometric-mean speed-up 9.20x over 17 cases, 15 at 2x or better; verdicts: 10 ma
 On the decimate rows: `decimate-quality` (above) measures more inputs; there meshforge's Hausdorff is within about 1.35x of Blender's, better on the body and on the noisy sphere at 50 %, and it keeps UV seams where Blender does not. On the timed case's dense, perfectly regular sphere, Blender's collapse is about 1.5-2x more accurate. That is a real gap for meshforge to close, not a measurement artefact.
 
 ![bevel corner, Blender left, meshforge right](results/bevel-corner-48c2ebf1.png)
+
+### Bevel corner patches (branch `bevel-corners`, farm jobs a4dc11f6 on z13flow and 40ef1780 on ohanarestore)
+
+Corner patch interiors were placed in a flat n-gon domain (mean value coordinates), which put the inner ring near the corners. Now they start from a gnomonic grid through the profile points and are relaxed to a discrete harmonic patch in the superellipsoid's weight space (on a sphere octant: umbrella relaxation with radial projection). Topology and counts are unchanged. Before (main ae63d36) and after, same job, same Blender, 4 threads; the quality numbers are identical in both jobs (deterministic):
+
+| case (segments) | Hausdorff before -> after (% diag) | normal max before -> after | speed-up after (a4dc11f6, z13flow, quiet) |
+|---|---|---|---:|
+| bevel (3) | 0.042 % -> **0.001 %** (7 % -> 0.17 % of the bevel width) | 32.86° -> **0.45°** | 3.25x (ours 4.70 ms, before 4.69 ms) |
+| bevel_s1 (1) | 0 -> 0 (match) | 0° -> 0° | 3.20x |
+| bevel_s2 (2) | 1.7e-6 % -> 1.7e-6 % (match) | 0.03° -> 0.03° | 3.49x |
+| bevel_s5 (5) | 0.018 % -> **0.002 %** | 16.81° -> **0.90°** | 3.70x |
+
+Our bevel time is unchanged (the relaxation costs nothing measurable on the 8 corners); the speed-up moves with Blender's own run-to-run noise (15.3-16.2 ms in a4dc11f6).
+
+![bevel corner after the fix, Blender left, meshforge right](results/bevel-corner-40ef1780.png)
+
+![bevel corner, 5 segments, Blender left, meshforge right](results/bevel-corner-s5-40ef1780.png)
 
 `bevel`, one cube corner (offset 0.02, 3 segments, profile 0.5), Cycles clay render with edges drawn: Blender 5.0.1 on the left, meshforge on the right, from the meshes of job 48c2ebf1. The edge bands are the same; the corner patch is where the two differ.
 

@@ -152,12 +152,15 @@ run_suite() {
   else
     log "skip quality: $bq not found (cargo build --release -p meshforge-bench)"
   fi
-  if [[ -f "$meshes/blender/bevel.mfbq" && -f "$meshes/meshforge/bevel.mfbq" ]]; then
-    log "clay render of bevel (Cycles, CPU)"
-    "$blender" -b --factory-startup --python "$BENCH_DIR/render_clay.py" -- \
-      --blender-mesh "$meshes/blender/bevel.mfbq" --meshforge-mesh "$meshes/meshforge/bevel.mfbq" \
-      --out "$OUT_DIR/bevel.png" >"$OUT_DIR/logs/render.log" 2>&1 || log "render failed (log $OUT_DIR/logs/render.log)"
-  fi
+  local bc
+  for bc in bevel bevel_s1 bevel_s2 bevel_s5; do
+    if [[ -f "$meshes/blender/$bc.mfbq" && -f "$meshes/meshforge/$bc.mfbq" ]]; then
+      log "clay render of $bc (Cycles, CPU)"
+      "$blender" -b --factory-startup --python "$BENCH_DIR/render_clay.py" -- \
+        --blender-mesh "$meshes/blender/$bc.mfbq" --meshforge-mesh "$meshes/meshforge/$bc.mfbq" \
+        --out "$OUT_DIR/$bc.png" >"$OUT_DIR/logs/render-$bc.log" 2>&1 || log "render failed (log $OUT_DIR/logs/render-$bc.log)"
+    fi
+  done
 
   if [[ -f "$OUT_DIR/meshforge.json" ]] && command -v python3 >/dev/null 2>&1; then
     python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" \
