@@ -305,6 +305,29 @@ UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
 
+### Decimation with the Hausdorff guard (farm job 7fba55c6, node z13flow, 4 threads)
+
+Branch `decimate-quality` (ca1d267), quiet host. Default options now bound
+every collapse by a tracked-point Hausdorff guard (see the module docs);
+`hausdorff_guard: false` is the quadric-only mode.
+
+| case | guard ms | quadric-only ms | Blender ms | guard speed-up | quadric-only speed-up |
+|---|---:|---:|---:|---:|---:|
+| decimate_50pct | 3047 | 769 | 4456 | 1.46x | 5.8x |
+| decimate_10pct | 7573 | 1755 | 8044 | 1.06x | 4.6x |
+
+Quality (`decimate-quality --samples 50000`, Mac via macq job 1818), two-sided
+Hausdorff % of the bbox diagonal, meshforge seams on / seams off / Blender:
+
+| input | 50 % | 10 % |
+|---|---|---|
+| UV sphere | 0.018 / 0.017 / 0.020 | 0.091 / 0.089 / 0.116 |
+| noisy sphere | 0.215 / 0.228 / 0.358 | 0.413 / 0.427 / 0.532 |
+| seam grid | 0.003 / 0.003 / 0.004 | 0.018 / 0.017 / 0.026 |
+
+The guard costs speed (well under the 2x goal on the bench sphere) and buys
+a maximum error below Blender's on every input and hlab tier measured.
+
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 
 Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.
