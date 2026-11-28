@@ -667,6 +667,52 @@ Open: balloon under a raised arm is higher than hlab's (1.4–2.3 mm vs 0.6);
 the woman's cuff still folds more than hlab's (10 vs 7 edges) and 2–4
 forearm skin vertices show through the sleeve (hlab 1).
 
+## 14. Grip loop: hlab's contact-stopped grip_fist (after council 6)
+
+Council 6 lost only `grip_fist` (plain 3-7-2, rebuilt correctives 4-7-1):
+judges saw crumpled knuckle rows and torn undersides. The clip is hlab's
+shipped fist: the `FIST`/`FIST_THUMB` hand poses of hlab's `hands.rs`,
+closed by its grip fit until fingers touch the palm and each other, so
+the curls differ per finger (on hero-man game, knuckles 68-80°, middle
+joints 63-81°, against the preset's 80/95). The lab reads it straight
+from the body GLBs' `grip_fist` animation.
+
+Two finger options, on dense chains only (at least 3 rings per phalanx:
+game and full hands; phone hands have 1-2 and gained nothing):
+
+- `finger_palm_widen` (default 1.5): past the base, each knuckle blend is
+  up to 2.5× as wide on the palm side (at most the shorter phalanx), so
+  the inner fold of a closed grip spreads over more rows instead of
+  collapsing into one.
+- `finger_root_smoothing` (default 32): masked cotan smoothing on the palm
+  side of each finger root (the first 0.6 of the proximal phalanx and the
+  palm up to 0.6 phalanx behind the knuckle), where the grip folds the
+  skin into rows of creases. Afterwards every finger-chain vertex drops
+  other fingers' weight (the smoothing crosses the webs).
+
+Also tried: a palm-side knuckle shift towards the base (`finger_palm_shift`,
+cuts crumple but drops CC0 fist min 0.64 → 0.53, off), smoothing the dorsal
+knuckle row too (`finger_root_cos` −1.1, no gain), more `finger_smoothing`
+(8: crumple 75 → 47 alone, but tip drift 8.6 → 9.1 mm), tip lag 0.2-0.4
+(trades tip drift against punch-through).
+
+hlab grip_fist, sum over hero-man/woman game/phone (worst frame; lab
+loops 1-3, macq job 1946):
+
+| | plain main | plain grip | hlab | rebuilt main | rebuilt grip | hlab +c |
+|---|---|---|---|---|---|---|
+| crumple | 75 | 16 | 39 | 118 | 96 | 82 |
+| folds > 60° | 326 | 172 | 314 | 504 | 383 | 304 |
+| flips | 73 | 38 | 177 | 164 | 83 | 88 |
+| self-intersections | 781 | 520 | 958 | 800 | 465 | 142 |
+| edges over/under-stretched | 232 | 100 | 136 | 270 | 215 | 274 |
+| punch-through | 7 | 0 | 2 | 16 | 6 | 1 |
+
+Overhead, twist and the cuff are unchanged; fist curl crumple 236 → 191,
+self-intersections 2708 → 1732; synthetic fist min unchanged (0.713).
+With correctives the knuckle and fist targets stay hlab's deltas, made
+for hlab's weights, which is most of the remaining self-intersection gap.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
