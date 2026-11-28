@@ -596,10 +596,11 @@ records. Sources of nondeterminism and what fixed them:
   choice.
 
 Native aarch64 and wasm32-wasip1 (node, with and without simd128) give the
-same CC0 hashes (`bench-weights --det-hash`). The synthetic cases build
-their inputs with std `sin`/`cos`, so they carry no wasm hash. x86-64 is
-not yet measured; nothing in the path depends on the ISA after the two
-fixes above.
+same CC0 hashes (`bench-weights --det-hash`), and so does native x86-64
+(farm job 877bb728, z13flow, AMD Ryzen AI Max+ 395, Linux): all 6 CC0
+cases, default features and with rayon, equal the values recorded in
+`tests/determinism.rs`. The synthetic cases build their inputs with std
+`sin`/`cos`, so they carry no wasm hash.
 
 ### 13.2 Correctives rebuilt from our weights (test harness only)
 
