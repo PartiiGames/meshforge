@@ -105,7 +105,9 @@ pub fn auto_weights_with(
     let n_in = mesh.positions.len();
     if mesh.indices.is_empty() || n_in == 0 {
         let w = nearest_bone_rows(mesh.positions, &rig);
-        report.warnings.push("no triangles: nearest bone per vertex".into());
+        report
+            .warnings
+            .push("no triangles: nearest bone per vertex".into());
         report.fallback_used = true;
         return Ok(WeightsOutput {
             weights8: (k_out == 8).then(|| w.iter().map(widen).collect()),
@@ -132,9 +134,16 @@ pub fn auto_weights_with(
     let mut body_w = heat.weights;
 
     // 5. Passes on the body.
-    let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Hlab).then(|| shoulder_hlab_pass(&mut body_w, &body.positions, &rig));
+    let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Hlab)
+        .then(|| shoulder_hlab_pass(&mut body_w, &body.positions, &rig));
     let arm_ramp = shoulder_mask.is_some().then_some(HLAB_ARM_TWIST_RAMP);
-    twist_pass(&mut body_w, &body.positions, &rig, opts.twist_ramp, arm_ramp);
+    twist_pass(
+        &mut body_w,
+        &body.positions,
+        &rig,
+        opts.twist_ramp,
+        arm_ramp,
+    );
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it
     // set and their neighbours: smooth the region it touched plus one ring.
     if let Some(mut mask) = shoulder_mask {
@@ -217,9 +226,9 @@ pub fn auto_weights_with(
                         methods[s] = ShellMethod::Transfer;
                     }
                 }
-                Err(e) => report
-                    .warnings
-                    .push(format!("transfer to non-body shells failed ({e}); closest point used")),
+                Err(e) => report.warnings.push(format!(
+                    "transfer to non-body shells failed ({e}); closest point used"
+                )),
             }
         }
         for &s in &others {
@@ -492,7 +501,10 @@ fn inside_body(
 /// Start of the bone that ends at `Head` (the neck), if any.
 fn neck_of_head(rig: &Rig) -> Option<Point3> {
     let hp = rig.pos[rig.head? as usize];
-    rig.bones.iter().find(|b| b.b == hp && b.a != hp).map(|b| b.a)
+    rig.bones
+        .iter()
+        .find(|b| b.b == hp && b.a != hp)
+        .map(|b| b.a)
 }
 
 /// Role of every shell (design §3.1, §4.4).
@@ -835,7 +847,15 @@ fn heat_solve(
     let origins = ray_origins(&body.positions, &body.tris, diag);
     clock.lap(report, "bvh");
     let mut att: Vec<Attach> = par_map(n, |v| {
-        attach_vertex(body.positions[v], origins[v], rig, Some(&bvh), cands, heat_c, d_floor)
+        attach_vertex(
+            body.positions[v],
+            origins[v],
+            rig,
+            Some(&bvh),
+            cands,
+            heat_c,
+            d_floor,
+        )
     });
     drop(bvh);
     // Shells with no attached vertex, and (Method::Heat) unattached vertices,
@@ -1046,7 +1066,13 @@ const HLAB_ARM_TWIST_RAMP: (f32, f32) = (-0.05, 0.5);
 /// and neck keep the heat result. Returns which rows it changed.
 fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<bool> {
     let mut touched = vec![false; w.len()];
-    const KNOTS: [(f32, f32); 5] = [(-0.75, 0.1), (-0.55, 0.5), (-0.15, 0.5), (0.1, 0.2), (0.3, 0.1)];
+    const KNOTS: [(f32, f32); 5] = [
+        (-0.75, 0.1),
+        (-0.55, 0.5),
+        (-0.15, 0.5),
+        (0.1, 0.2),
+        (0.3, 0.1),
+    ];
     let keep = |s: f32| -> f32 {
         if s <= KNOTS[0].0 {
             return KNOTS[0].1;
@@ -1070,7 +1096,11 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
         let d = scale(sub(e, a), 1.0 / l);
         for v in 0..w.len() {
             let row = w.get(v);
-            let c: f32 = row.iter().filter(|i| i.bone == sh.clavicle).map(|i| i.weight).sum();
+            let c: f32 = row
+                .iter()
+                .filter(|i| i.bone == sh.clavicle)
+                .map(|i| i.weight)
+                .sum();
             if c <= 0.0 {
                 continue;
             }
@@ -1092,7 +1122,11 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
             };
             let side_u = (0.45 + 0.55 * uc + 0.15 * fc).clamp(0.0, 1.0);
             let fu = side_u * smoothstep((s + 0.7) / 0.7);
-            let fneck = if sh.neck.is_some() { smoothstep((-s - 0.45) / 0.3) } else { 0.0 };
+            let fneck = if sh.neck.is_some() {
+                smoothstep((-s - 0.45) / 0.3)
+            } else {
+                0.0
+            };
             let rest = moved * (1.0 - fu);
             buf.clear();
             buf.extend(row.iter().map(|i| {
@@ -1102,11 +1136,20 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
                 }
                 i
             }));
-            buf.push(Influence { bone: sh.arm, weight: moved * fu });
+            buf.push(Influence {
+                bone: sh.arm,
+                weight: moved * fu,
+            });
             if let Some(n) = sh.neck {
-                buf.push(Influence { bone: n, weight: rest * fneck });
+                buf.push(Influence {
+                    bone: n,
+                    weight: rest * fneck,
+                });
             }
-            buf.push(Influence { bone: sh.spine, weight: rest * (1.0 - fneck) });
+            buf.push(Influence {
+                bone: sh.spine,
+                weight: rest * (1.0 - fneck),
+            });
             let b = buf.clone();
             set_row(w, v, &b);
             touched[v] = true;
@@ -1117,10 +1160,20 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
         // from the upper arm and its twist joints in proportion. A larger
         // front share makes a fin at the front of the armpit with hlab's
         // correctives.
-        let arm_group = |j: u16| j == sh.arm || rig.twists.iter().any(|g| g.owner == sh.arm && g.twists.contains(&j));
+        let arm_group = |j: u16| {
+            j == sh.arm
+                || rig
+                    .twists
+                    .iter()
+                    .any(|g| g.owner == sh.arm && g.twists.contains(&j))
+        };
         for v in 0..w.len() {
             let row = w.get(v);
-            let wa: f32 = row.iter().filter(|i| arm_group(i.bone)).map(|i| i.weight).sum();
+            let wa: f32 = row
+                .iter()
+                .filter(|i| arm_group(i.bone))
+                .map(|i| i.weight)
+                .sum();
             if wa <= 0.0 {
                 continue;
             }
@@ -1128,14 +1181,20 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
             let s = dot(rel, d) / l;
             let rv = sub(rel, scale(d, s * l));
             let radial = length(rv) / l;
-            let g = (1.0 - smoothstep((radial - 0.4) / 0.15)) * smoothstep((s + 0.25) / 0.15) * (1.0 - smoothstep((s - 0.15) / 0.15));
+            let g = (1.0 - smoothstep((radial - 0.4) / 0.15))
+                * smoothstep((s + 0.25) / 0.15)
+                * (1.0 - smoothstep((s - 0.15) / 0.15));
             if g <= 0.0 || radial <= 1e-6 {
                 continue;
             }
             let n = scale(rv, 1.0 / (radial * l));
             let side_t = (0.25 - 0.25 * dot(n, up) - 0.2 * dot(n, front)).clamp(0.0, 0.5);
             let target = g * side_t;
-            let other: f32 = row.iter().filter(|i| !arm_group(i.bone) && i.bone != sh.clavicle).map(|i| i.weight).sum();
+            let other: f32 = row
+                .iter()
+                .filter(|i| !arm_group(i.bone) && i.bone != sh.clavicle)
+                .map(|i| i.weight)
+                .sum();
             if other >= target {
                 continue;
             }
@@ -1149,7 +1208,10 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
                 }
                 i
             }));
-            buf.push(Influence { bone: sh.spine, weight: moved });
+            buf.push(Influence {
+                bone: sh.spine,
+                weight: moved,
+            });
             let b = buf.clone();
             set_row(w, v, &b);
             touched[v] = true;
@@ -1163,7 +1225,13 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
 /// series, the owner's weight goes to the chain `owner, T1, …, Tm` by linear
 /// interpolation at position `r(t)·m`. For one twist joint that is exactly
 /// `w_T = w·r(t)`, `w_owner = w·(1 − r(t))`.
-fn twist_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig, ramp: (f32, f32), arm_ramp: Option<(f32, f32)>) {
+fn twist_pass(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    rig: &Rig,
+    ramp: (f32, f32),
+    arm_ramp: Option<(f32, f32)>,
+) {
     if rig.twists.is_empty() {
         return;
     }
@@ -1336,7 +1404,9 @@ fn finger_pass(
             chain_of[j as usize] = c as u32;
         }
     }
-    let thumb: Vec<bool> = (0..rig.fingers.len()).map(|c| rig.finger_thumb.get(c).copied().unwrap_or(false)).collect();
+    let thumb: Vec<bool> = (0..rig.fingers.len())
+        .map(|c| rig.finger_thumb.get(c).copied().unwrap_or(false))
+        .collect();
     // Eligible vertices and their chain / arc position.
     let mut vchain = vec![u32::MAX; n];
     let mut varc = vec![0f32; n];
@@ -1389,9 +1459,10 @@ fn finger_pass(
         // step; any other significant bone that is some other chain's base
         // (a second hand) disqualifies the vertex.
         let base = rig.fingers[chain as usize].base;
-        let foreign_base = row.iter().filter(|i| i.weight > 0.05).any(|i| {
-            Some(i.bone) != base && rig.fingers.iter().any(|ch| ch.base == Some(i.bone))
-        });
+        let foreign_base = row
+            .iter()
+            .filter(|i| i.weight > 0.05)
+            .any(|i| Some(i.bone) != base && rig.fingers.iter().any(|ch| ch.base == Some(i.bone)));
         if foreign_base {
             continue;
         }
@@ -1468,7 +1539,8 @@ fn finger_pass(
     // distal phalanx. The base blend is never shifted.
     let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
     if dorsal > 0.0 && dorsal.is_finite() {
-        let mut near: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
+        let mut near: Vec<Vec<Vec<f32>>> =
+            knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
         for v in 0..n {
             let c = vchain[v];
             if c == u32::MAX || rig.finger_palm[c as usize].is_none() {
@@ -1476,7 +1548,9 @@ fn finger_pass(
             }
             let ch = &rig.fingers[c as usize];
             for k in 1..knots[c as usize].len() {
-                if (varc[v] - knots[c as usize][k]).abs() < 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k)) {
+                if (varc[v] - knots[c as usize][k]).abs()
+                    < 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k))
+                {
                     near[c as usize][k].push(vrad[v]);
                 }
             }
@@ -1756,9 +1830,7 @@ fn chain_weights(ch: &Chain, p: Point3, blend: f32, base_frac: f32, out: &mut Ve
     let mut prof = Vec::new();
     chain_profile(s, &kn, &h, None, &mut prof);
     let base_w = match ch.base {
-        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => {
-            1.0 - smoothstep(s / (base_frac * lens[0]))
-        }
+        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => 1.0 - smoothstep(s / (base_frac * lens[0])),
         _ => 0.0,
     };
     for (k, &j) in ch.joints.iter().enumerate() {
@@ -1803,7 +1875,12 @@ fn weight_other_shell(
         v
     };
     let c = shell_centroid(s, wd, shells);
-    let one = |j: u16| [Influence { bone: j, weight: 1.0 }];
+    let one = |j: u16| {
+        [Influence {
+            bone: j,
+            weight: 1.0,
+        }]
+    };
     match role {
         ShellRole::Eye => {
             let e = rig
@@ -1932,7 +2009,11 @@ fn transfer_from_body(
             topts.exclude_joints.push(j as u16);
         }
     }
-    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()), &topts)?;
+    let (out, _) = transfer_weights_prepared(
+        &src,
+        &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()),
+        &topts,
+    )?;
     Ok(out
         .weights
         .iter()
@@ -1958,7 +2039,13 @@ fn transfer_from_body(
 /// on the wrist instead. The cap applies up to 10 % of the forearm length
 /// past the wrist joint and fades out over the next 20 %, so a glove's
 /// hand still follows the hand. `cap >= 1` disables it.
-fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel: &Skeleton, cap: f32) {
+fn cuff_cap(
+    rows: &mut [(u32, Vec<Influence>)],
+    pos: &[Point3],
+    rig: &Rig,
+    skel: &Skeleton,
+    cap: f32,
+) {
     if !(cap < 1.0) || rig.fingers.is_empty() {
         return;
     }
@@ -1967,7 +2054,9 @@ fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel:
     let mut hands: Vec<(u16, u16, Point3, Vec<u16>)> = Vec::new();
     for ch in &rig.fingers {
         let Some(h) = ch.base else { continue };
-        let Some(par) = skel.bones.get(h as usize).and_then(|b| b.parent) else { continue };
+        let Some(par) = skel.bones.get(h as usize).and_then(|b| b.parent) else {
+            continue;
+        };
         // The forearm start: the first ancestor that is not a twist joint.
         let mut a = par;
         while rig.roles.get(a as usize) == Some(&JointRole::Twist) {
@@ -1988,7 +2077,11 @@ fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel:
     for (wv, row) in rows.iter_mut() {
         let p = pos[*wv as usize];
         for (h, par, a, js) in &hands {
-            let share: f32 = row.iter().filter(|i| js.contains(&i.bone)).map(|i| i.weight).sum();
+            let share: f32 = row
+                .iter()
+                .filter(|i| js.contains(&i.bone))
+                .map(|i| i.weight)
+                .sum();
             if share <= cap {
                 continue;
             }

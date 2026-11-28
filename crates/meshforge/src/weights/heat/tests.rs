@@ -1,7 +1,8 @@
 use super::*;
 
 fn cc0(tier: &str) -> Option<(Vec<Point3>, Vec<[u32; 3]>, Skeleton)> {
-    let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/cc0/makehuman");
+    let d =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/cc0/makehuman");
     let text = std::fs::read_to_string(d.join(format!("body_{tier}.obj"))).ok()?;
     let mut p = Vec::new();
     let mut t = Vec::new();
@@ -18,7 +19,10 @@ fn cc0(tier: &str) -> Option<(Vec<Point3>, Vec<[u32; 3]>, Skeleton)> {
         }
     }
     let mut s = Skeleton::new();
-    for l in std::fs::read_to_string(d.join("skeleton.txt")).ok()?.lines() {
+    for l in std::fs::read_to_string(d.join("skeleton.txt"))
+        .ok()?
+        .lines()
+    {
         if l.starts_with('#') {
             continue;
         }
@@ -28,7 +32,8 @@ fn cc0(tier: &str) -> Option<(Vec<Point3>, Vec<[u32; 3]>, Skeleton)> {
         for k in 0..3 {
             m[12 + k] = f[2 + k].parse().ok()?;
         }
-        s.add_bone(f[0], (parent >= 0).then_some(parent as u16), m).ok()?;
+        s.add_bone(f[0], (parent >= 0).then_some(parent as u16), m)
+            .ok()?;
     }
     Some((p, t, s))
 }
@@ -44,7 +49,10 @@ fn chain_profile_is_a_partition() {
         for i in 0..=30 {
             let s = i as f32 * 0.1;
             chain_profile(s, &knots, &h, shift, &mut out);
-            assert!((out.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{shift:?} {s}: {out:?}");
+            assert!(
+                (out.iter().sum::<f32>() - 1.0).abs() < 1e-6,
+                "{shift:?} {s}: {out:?}"
+            );
             assert!(out.iter().all(|&w| (0.0..=1.0).contains(&w)));
         }
     }
@@ -65,20 +73,31 @@ fn twist_split_follows_the_ramp() {
     let mut m = crate::math::MAT4_IDENTITY;
     let fa = s.add_bone("mixamorig:LeftForeArm", Some(0), m).unwrap();
     m[12] = 1.0;
-    let tw = s.add_bone("mixamorig:LeftForeArmTwist", Some(fa), m).unwrap();
+    let tw = s
+        .add_bone("mixamorig:LeftForeArmTwist", Some(fa), m)
+        .unwrap();
     m[12] = 2.0;
     s.add_bone("mixamorig:LeftHand", Some(tw), m).unwrap();
     let rig = Rig::new(&s, &default_roles(&s));
     let pos: Vec<Point3> = (0..=10).map(|i| [0.2 * i as f32, 0.3, 0.0]).collect();
     let mut w = SkinWeights::default();
     for _ in &pos {
-        w.push(&[Influence { bone: fa, weight: 1.0 }]).unwrap();
+        w.push(&[Influence {
+            bone: fa,
+            weight: 1.0,
+        }])
+        .unwrap();
     }
     twist_pass(&mut w, &pos, &rig, (0.15, 0.85), None);
     for (v, p) in pos.iter().enumerate() {
         let t = p[0] / 2.0;
         let r = ((t - 0.15) / 0.7).clamp(0.0, 1.0);
-        let wt: f32 = w.get(v).iter().filter(|i| i.bone == tw).map(|i| i.weight).sum();
+        let wt: f32 = w
+            .get(v)
+            .iter()
+            .filter(|i| i.bone == tw)
+            .map(|i| i.weight)
+            .sum();
         assert!((wt - r).abs() < 1e-5, "t {t}: {wt} vs {r}");
     }
 }
@@ -95,4 +114,3 @@ fn cc0_attachment_ratio() {
         .count();
     assert!((un as f32) < 0.08 * p.len() as f32, "{un} of {}", p.len());
 }
-

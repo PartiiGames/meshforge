@@ -97,12 +97,17 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials), and reports `out_path`,
-  `out_bytes`, `triangles`, `vertices` and `bbox`.
+  `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
+  evaluated modifier stacks (what the file holds); OBJ holds each object's
+  own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
+  is the cages'.
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`.
 * `--dry-run` applies everything in memory and adds
-  `"dry_run":{"objects":[{"name","counts","bbox"}]}`; nothing is written
+  `"dry_run":{"objects":[{"name","counts","bbox"}]}` (plus `cage_bbox`, and
+  `counts.evaluated` with the evaluated stack's counts, for objects with
+  modifiers, see "Notes"); nothing is written
   (no `-o`, no export paths, no session save).
 * `--max-faces N` sets the session's per-object face budget and
   `--max-total-faces N` the budget for all objects together; both are stored
@@ -112,8 +117,12 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
 * `--preview OUT.png` also renders the contact sheet with `preview`'s
   defaults: material colours, export shading, depth cue, no wireframe and no
   selection highlight. Add `--wireframe` and/or `--highlight-selection` to
-  show them. The reply says what was drawn:
-  `"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true}`.
+  show them, `--no-materials` for a shape-only grey pass. The reply says
+  what was drawn and how many back faces are visible (see `preview`):
+  `"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true,"materials":true,"back_faces_visible":10,"back_face_pixels":202306,"back_faces_by_view":[{"view":"front","count":2,"pixels":70560},{"view":"side","count":2,"pixels":70560},{"view":"top","count":0,"pixels":0},{"view":"iso","count":6,"pixels":61186}]}`
+  (that is a red box whose top was extruded inwards, `distance` -0.4; a clean
+  box gives 0 in every view). Visible back faces also print a `warning:` on
+  stderr.
 
 ```sh
 meshforge apply crate.json -o out/crate.glb
@@ -162,7 +171,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
-                  [--highlight-selection] [--cage] [--no-depth-cue] [--uv [LAYER]]
+                  [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
                   [--per-object] [--object NAME]... [--no-labels] [--commands JSON]
 ```
 
@@ -176,8 +185,28 @@ stay grey. A **depth cue** keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
 from above on a larger crate). `--no-depth-cue` turns it off.
-**Red faces are back faces**: flipped normals, or open
-geometry seen from inside. `--highlight-selection` colours selected faces
+**Back faces are hatched magenta and black**, on any material: the
+diagonal stripes cannot come from a material (materials are flat colours),
+so an inside-out part reads even when it is painted red. They mean flipped
+normals (an inward extrusion's walls, a mirrored part), or open geometry
+seen from inside. A back face lying exactly on a front face wins the tie,
+so it shows as clean stripes, not flicker. The reply counts them:
+`"back_faces_visible"` is the number of back-facing triangles with real
+visible area after the depth test, summed over the views (a triangle seen
+in two views counts twice); `"back_face_pixels"` is those triangles'
+visible pixels; `"back_faces_by_view"` gives `[{"view","count","pixels"}]`
+per tile (with `"object"` under `--per-object`). Real area: the triangle
+owns at least 4 interior pixels at the default 512 px tile (scaled with
+the tile's area, at least 1), an interior pixel being one whose 8
+neighbours are back-face pixels too. That leaves out the specks a closed
+mesh shows along its silhouettes (a nearly edge-on triangle behind the rim
+winning a pixel or a 1-2 px sliver), which the hatch still draws. A closed,
+consistently wound prop (box, sphere, torus, a kart of boxes and
+cylinders, a solidified bowl: its inner wall faces the camera) has 0; an
+inward extrusion's walls or an open bowl without thickness seen from above
+(the inside of its outward skin) count; the text output and `apply
+--preview`'s stderr warning add "N visible back faces (P px)" only then. `--no-materials` draws every face grey (shape only).
+`--highlight-selection` colours selected faces
 orange (selected vertices yellow); with a `.mfs` the session's selection is
 used, or set one with `--commands`. `--per-object` draws one row per object.
 Output is deterministic (same input, same PNG bytes). About 25 ms per
@@ -260,10 +289,13 @@ chair.glb (glb, 4236 bytes)
   morph targets: none
 ```
 
-JSON fields (the default output): `objects`, `totals` (vertices, edges, faces, triangles), `bbox`,
+JSON fields (the default output): `objects`, `totals` (vertices, edges, faces, triangles), `bbox`
+(what export writes: with modifiers, the evaluated stacks), `cage_bbox` (only
+when some object has modifiers: the objects' own meshes),
 `materials`, `skins`, `skeletons` (name, bones), `joints`, `morph_targets`
 (meshforge does not import them), `animations`, `object_details[]` (per
 object: counts, `shells`, `boundary_loops`, `boundary_edges`, `closed`,
+`bbox` and `cage_bbox` (null without modifiers),
 `attributes`, `skinned`, `max_influences`, `import` repairs:
 non-manifold edges cut, vertices split, degenerate faces dropped;
 `selection`: domain and count). For a `.mfs`, also `session`
@@ -277,7 +309,14 @@ meshforge validate prop.glb [--text]      # also takes a .mfs
 
 Imports the file and lists problems, each with `severity` (error, warning,
 info), `kind`, `message` and `fix`: non-manifold geometry cut on import,
-degenerate or zero-area faces, isolated vertices, NaN positions, open meshes,
+degenerate or zero-area faces, zero-length edges, isolated vertices, NaN
+positions, open meshes, faces of one connected surface passing through each
+other (`self_intersection`, an error: an unclamped bevel, a folded inset, an
+over-thick solidify; the fix names `clamp`, `boolean` and solidify
+`thickness`), separate parts of one object overlapping (`overlapping_parts`,
+a warning: normal for kitbashed game props, the file stays valid; boolean
+union them only if they must be one watertight surface), broken connectivity
+(`invalid_topology`, a meshforge bug: report the file),
 suspicious scale, skin problems (no skeleton, joints out of range, unweighted
 vertices, weights not summing to 1), and morph targets/animations that a
 meshforge re-export would drop. Exit 1 if there is any error. With `--text`:
@@ -288,6 +327,22 @@ fin.obj: valid (0 error(s), 1 warning(s))
       fix: in the source, remove duplicate/internal faces, make face winding (normals) consistent, ...
   info: 'fin' is open: 3 boundary loop(s) (holes or open edges)
       fix: fine for planes, cloth and cards; a solid prop should be closed (fill the holes in the source)
+```
+
+A box bevelled with `"width":0.8,"clamp":false`, exported and validated:
+
+```text
+block.glb: INVALID (1 error(s), 0 warning(s))
+  error: 252 face pairs of one connected surface of 'block' pass through each other (e.g. faces [[12,15],[12,16],...])
+      fix: an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Parts welded into one surface that overlap: boolean union them instead. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {"include":["faces"],"faces":[ids]} shows where those faces are
+```
+
+A crate with a smaller lid box overlapping it, joined into one object (exit 0):
+
+```text
+crate.glb: valid (0 error(s), 1 warning(s))
+  warning: 8 face pairs of separate parts of 'crate' overlap (e.g. faces [[6,14],[6,15],...])
+      fix: fine for games (overlapping kitbashed parts render correctly); boolean union them if they must be one watertight surface (3D printing, booleans, solidify)
 ```
 
 ### weights
@@ -376,17 +431,34 @@ against the same session steps back.
 
 * **Face budget.** Every op predicts its output face count from its
   arguments *before* allocating, failing with
-  `{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"field":"segments","hint":"lower segments/rings"}`
+  `{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"limit_kind":"object","field":"segments","hint":"lower segments/rings"}`
   (exit code 1, nothing changed). The default limit is 200000; `--max-faces N`
   (or `{"op":"set_limits","max_faces":N}`) changes it, and the session file
   stores it so later calls (and the replay) use the same limit. The session
   as a whole has `max_total_faces` (default 1000000; `--max-total-faces N`);
-  going over it adds `"limit_kind":"total"`. A file imported with `--in`
+  going over it says `"limit_kind":"total"` (the per-object limit says
+  `"limit_kind":"object"`). A file imported with `--in`
   that is too big fails the same way, with `fix:` naming the flag to raise.
 * **Error fields.** A malformed command names the bad key by its full path
   and the type it takes: `{"code":"parse","field":"noise.seed","expected":"int",...}`,
-  and stderr says `fix: 'noise.seed' takes int. ...`. An unknown modifier
-  type lists the modifier types (`subdivide, mirror, bevel, ...`).
+  and stderr says `fix: 'noise.seed' takes int. ...`. A number outside the
+  field's bound says the bound: `{"op":"array","count":-3}` gives
+  `"field":"count","expected":"int, count >= 1"`, and
+  `set_modifier` `"set":{"count":-1}` gives
+  `{"code":"invalid_argument","field":"set.count","reason":"must be a whole number with count >= 1, got -1","valid_range":"count >= 1"}`.
+  An unknown modifier type lists the modifier types (`subdivide, mirror, bevel, ...`).
+* **Bounding boxes.** `bbox` everywhere (`info`, result `stats`, `query`,
+  `--dry-run`, `-o` replies) is what export writes: for an object with a
+  modifier stack, the evaluated mesh. Such objects also report `cage_bbox`,
+  the box of their own mesh, which edits and selectors (`faces_in_box`, ...)
+  act on. A radial fence (one 0.2 post at x=2, `array` count 8 around Y)
+  reports `"bbox":{"min":[-2.1,-0.1,-2.1],"max":[2.1,0.1,2.1],...}` and
+  `"cage_bbox":{"min":[1.9,-0.1,-0.1],"max":[2.1,0.1,0.1],...}`.
+  Result `stats` counts follow the same rule: `tris`, `vertices`, `faces`
+  are what export writes (the fence: 96 tris, 64 vertices, 48 faces) and
+  `cage_tris`, `cage_vertices`, `cage_faces` the post itself (12, 8, 6).
+  The result's `counts` and `query` `counts` stay the cage's (their ids
+  are what edits take); `query` adds `counts.evaluated` for the stack.
 * **Skinning** (`weights`, `transfer`) is not in the JSON command API yet, so
   those subcommands call `meshforge::weights` directly.
 * Units are metres, Y is up, the front of a model faces +Z.

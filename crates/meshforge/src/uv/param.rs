@@ -99,7 +99,8 @@ fn project_flat(pos: &[V3]) -> Vec<V2> {
 /// [`COLLAPSE`] times the chart's mean UV/3D area ratio (such slivers can
 /// flip once UVs are rounded to f32, and stretch enormously anyway).
 pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> usize {
-    let area = |t: &[u32; 3]| 0.5 * orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]);
+    let area =
+        |t: &[u32; 3]| 0.5 * orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]);
     let (mut a_uv, mut a_3d) = (0.0, 0.0);
     for (t, f) in cm.tris.iter().zip(frames) {
         if let Some(f) = f {
@@ -107,7 +108,11 @@ pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2])
             a_3d += 0.5 * orient2(f[0], f[1], f[2]);
         }
     }
-    let ratio = if a_3d > 0.0 { COLLAPSE * a_uv / a_3d } else { 0.0 };
+    let ratio = if a_3d > 0.0 {
+        COLLAPSE * a_uv / a_3d
+    } else {
+        0.0
+    };
     cm.tris
         .iter()
         .zip(frames)
@@ -449,6 +454,25 @@ pub(crate) fn boundary_self_intersects(cm: &ChartMesh, uv: &[V2]) -> bool {
     if nb < 4 {
         return false;
     }
+    let cross = |i: usize, j: usize| -> bool {
+        let ei = cm.boundary[i];
+        let ej = cm.boundary[j];
+        if ei[0] == ej[0] || ei[0] == ej[1] || ei[1] == ej[0] || ei[1] == ej[1] {
+            return false;
+        }
+        let (p1, p2) = (uv[ei[0] as usize], uv[ei[1] as usize]);
+        let (p3, p4) = (uv[ej[0] as usize], uv[ej[1] as usize]);
+        let d1 = orient2(p3, p4, p1);
+        let d2 = orient2(p3, p4, p2);
+        let d3 = orient2(p1, p2, p3);
+        let d4 = orient2(p1, p2, p4);
+        ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+            && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    };
+    // Small boundaries: every pair, no buckets to allocate.
+    if nb <= 40 {
+        return (0..nb).any(|i| (i + 1..nb).any(|j| cross(i, j)));
+    }
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for e in &cm.boundary {
@@ -481,21 +505,8 @@ pub(crate) fn boundary_self_intersects(cm: &ChartMesh, uv: &[V2]) -> bool {
     }
     for bk in &buckets {
         for (ii, &i) in bk.iter().enumerate() {
-            let ei = cm.boundary[i as usize];
             for &j in &bk[ii + 1..] {
-                let ej = cm.boundary[j as usize];
-                if ei[0] == ej[0] || ei[0] == ej[1] || ei[1] == ej[0] || ei[1] == ej[1] {
-                    continue;
-                }
-                let (p1, p2) = (uv[ei[0] as usize], uv[ei[1] as usize]);
-                let (p3, p4) = (uv[ej[0] as usize], uv[ej[1] as usize]);
-                let d1 = orient2(p3, p4, p1);
-                let d2 = orient2(p3, p4, p2);
-                let d3 = orient2(p1, p2, p3);
-                let d4 = orient2(p1, p2, p4);
-                if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-                    && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
-                {
+                if cross(i as usize, j as usize) {
                     return true;
                 }
             }

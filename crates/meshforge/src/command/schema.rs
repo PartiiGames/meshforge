@@ -35,6 +35,77 @@ pub struct Range {
     pub min_exclusive: bool,
 }
 
+impl Range {
+    fn fmt(x: f64) -> String {
+        if x.fract() == 0.0 && x.abs() < 1e15 {
+            format!("{}", x as i64)
+        } else {
+            format!("{x}")
+        }
+    }
+
+    /// The whole range as text about `name`: `count >= 1`,
+    /// `1 <= count <= 10000`, `width > 0`, `0 < profile <= 1`.
+    pub fn text(&self, name: &str) -> String {
+        let lo = self.min.map(|m| {
+            let op = if self.min_exclusive { "<" } else { "<=" };
+            (
+                Self::fmt(m),
+                op,
+                if self.min_exclusive { ">" } else { ">=" },
+            )
+        });
+        match (lo, self.max) {
+            (Some((m, op, _)), Some(x)) => format!("{m} {op} {name} <= {}", Self::fmt(x)),
+            (Some((m, _, rop)), None) => format!("{name} {rop} {m}"),
+            (None, Some(x)) => format!("{name} <= {}", Self::fmt(x)),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// The bound `x` breaks, as text about `name` (`count >= 1` for -1),
+    /// or the whole range when `x` breaks none (e.g. it is not a whole
+    /// number).
+    pub fn violated(&self, name: &str, x: f64) -> String {
+        if let Some(m) = self.min {
+            if x < m || (self.min_exclusive && x <= m) {
+                let op = if self.min_exclusive { ">" } else { ">=" };
+                return format!("{name} {op} {}", Self::fmt(m));
+            }
+        }
+        if let Some(mx) = self.max {
+            if x > mx {
+                return format!("{name} <= {}", Self::fmt(mx));
+            }
+        }
+        self.text(name)
+    }
+}
+
+/// The field `key` of modifier type `ty` (e.g. `array`'s `count`).
+pub fn modifier_field(ty: &str, key: &str) -> Option<&'static Field> {
+    MODIFIER_TYPES
+        .iter()
+        .find(|m| m.ty == ty)?
+        .fields
+        .iter()
+        .find(|f| f.name == key)
+}
+
+/// What a numeric value `v` of field `f` should be, from the field's own
+/// type and range: `int, count >= 1` for a negative count. `None` when the
+/// field has no range or `v` is not a number.
+pub(crate) fn numeric_expectation(f: &Field, v: &Value) -> Option<String> {
+    let r = f.range?;
+    let x = v.as_f64()?;
+    let kind = if f.ty == "int" && x.fract() != 0.0 {
+        "a whole number"
+    } else {
+        f.ty
+    };
+    Some(format!("{kind}, {}", r.violated(f.name, x)))
+}
+
 /// One field of an op.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Field {
@@ -464,7 +535,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object.")
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
                 .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
@@ -873,7 +944,7 @@ macro_rules! errors {
 
 errors! {
     Parse { detail: String::new(), field: Some(String::new()), expected: Some(String::new()) } =>
-        "not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told";
+        "not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told (with the field's bound when a number breaks it: \"int, count >= 1\")";
     UnknownObject { name: String::new(), available: Vec::new() } =>
         "no object has that name; available lists the names";
     ObjectExists { name: String::new() } =>
@@ -887,9 +958,9 @@ errors! {
     EmptySelection { object: String::new(), needed: Domain::Faces, current: Domain::Faces } =>
         "the command needs a selection in domain needed (or explicit ids) and there is none";
     InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
-        "a value is out of range or inconsistent; field and reason say which, valid_range and hint (when present) what is accepted";
+        "a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: \"count >= 1\") and hint (when present) what is accepted";
     BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, limit_kind: Some(String::new()), field: Some(String::new()), hint: String::new() } =>
-        "the op would make more faces than the session's max_faces for one object, or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits";
+        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     UnsupportedOp { op: String::new(), feature: String::new(), hint: String::new() } =>
@@ -1136,7 +1207,8 @@ fn find_mismatch(
         }
         let path = join_path(prefix, f.name);
         if !value_has_type(f.ty, v) {
-            return Some((path, Some(f.ty.to_string())));
+            let expected = numeric_expectation(f, v).unwrap_or_else(|| f.ty.to_string());
+            return Some((path, Some(expected)));
         }
     }
     for (c, o, path) in nested(fields, obj, prefix) {

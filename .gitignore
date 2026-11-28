@@ -11,3 +11,4 @@ testdata/hlab
 __pycache__/
 web/pkg-weights/
 web/pkg-weights-lod/
+dist/

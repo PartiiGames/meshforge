@@ -1163,6 +1163,24 @@ pub struct QueryCounts {
     pub shells: usize,
     /// Open boundary loops (0 = closed).
     pub boundary_loops: usize,
+    /// Objects with a modifier stack only: counts of the evaluated mesh
+    /// (what export writes, like `bbox`). The fields above are the cage's,
+    /// whose ids edits and selectors use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluated: Option<EvaluatedCounts>,
+}
+
+/// Counts of an object's evaluated modifier stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct EvaluatedCounts {
+    /// Vertices.
+    pub vertices: usize,
+    /// Edges.
+    pub edges: usize,
+    /// Faces.
+    pub faces: usize,
+    /// Triangles after triangulation.
+    pub triangles: usize,
 }
 
 /// One face, from `query`.
@@ -1193,11 +1211,15 @@ pub struct VertexInfo {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ValidateInfo {
     /// True if the mesh passes every invariant and has no degenerate
-    /// (zero-area) faces or zero-length edges.
+    /// (zero-area) faces, zero-length edges or surfaces crossing
+    /// themselves. Overlapping parts do not make it false.
     pub valid: bool,
     /// Problems found (at most 64).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// Notes that leave the mesh valid (overlapping parts).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Faces with (near) zero area.
     #[serde(skip_serializing_if = "is_zero")]
     pub zero_area_faces: usize,
@@ -1210,13 +1232,22 @@ pub struct ValidateInfo {
     /// Some of them, as vertex id pairs (at most 16).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degenerate_edge_ids: Vec<[u32; 2]>,
-    /// Face pairs that pass through each other (an unclamped bevel, an
-    /// inset folding over, overlapping parts joined into one object).
+    /// Face pairs of one connected shell that pass through each other: the
+    /// surface crosses itself (an unclamped bevel, an inset folding over).
+    /// An error.
     #[serde(skip_serializing_if = "is_zero")]
     pub self_intersections: usize,
     /// Some of them (at most 16), lower face id first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub self_intersection_pairs: Vec<[u32; 2]>,
+    /// Face pairs of different shells that pass through each other:
+    /// separate parts overlapping in one object (kitbashing). A warning:
+    /// fine for games; boolean union them for one watertight surface.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub overlapping_parts: usize,
+    /// Some of them (at most 16), lower face id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overlapping_part_pairs: Vec<[u32; 2]>,
     /// Set when the self-intersection check was capped on a big mesh: it
     /// probed only this many of the mesh's triangles, so the count is a
     /// lower bound.
@@ -1228,7 +1259,9 @@ fn is_zero(x: &usize) -> bool {
     *x == 0
 }
 
-/// Size and extent of an object, or of an export.
+/// Size and extent of an object, or of an export. For an object with a
+/// modifier stack, `tris`, `vertices`, `faces` and `bbox` are the evaluated
+/// mesh's (what export writes) and the `cage_*` fields the object's own.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Stats {
     /// Triangles (after triangulating n-gons).
@@ -1239,9 +1272,24 @@ pub struct Stats {
     /// Live faces (objects only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faces: Option<usize>,
-    /// Bounding box (absent when empty).
+    /// Bounding box (absent when empty) of what export writes: for an
+    /// object with a modifier stack, the evaluated mesh.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<BBox>,
+    /// Objects with a modifier stack only: bounding box of the object's own
+    /// mesh (the cage that edits and selectors act on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_bbox: Option<BBox>,
+    /// Objects with a modifier stack only: triangles of the cage (`tris`
+    /// is then the evaluated mesh's, like `bbox`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_tris: Option<usize>,
+    /// Objects with a modifier stack only: live vertices of the cage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_vertices: Option<usize>,
+    /// Objects with a modifier stack only: live faces of the cage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_faces: Option<usize>,
     /// `export_glb`: file size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
@@ -1321,9 +1369,14 @@ pub struct QueryOutput {
     /// Counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counts: Option<QueryCounts>,
-    /// Bounding box (absent for an empty mesh).
+    /// Bounding box (absent for an empty mesh) of what export writes: the
+    /// evaluated mesh when the object has a modifier stack.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<BBox>,
+    /// Objects with a modifier stack only: bounding box of the cage (the
+    /// object's own mesh, which edits and selectors act on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_bbox: Option<BBox>,
     /// Current selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
@@ -1545,8 +1598,8 @@ pub enum CommandError {
         estimated_faces: u64,
         /// The session limit (`set_limits` changes it).
         limit: u64,
-        /// `"total"` when the session-wide `max_total_faces` was hit; absent
-        /// for the per-object `max_faces`.
+        /// Which limit was hit: `"object"` for the per-object `max_faces`,
+        /// `"total"` for the session-wide `max_total_faces`.
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.

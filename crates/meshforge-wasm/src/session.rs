@@ -25,6 +25,64 @@ impl Session {
         }
     }
 
+    /// An empty session with face budgets (`0` = the default; values are
+    /// clamped like `set_limits`). JS numbers, so no BigInt is needed.
+    pub fn with_limits(max_faces: f64, max_total_faces: f64) -> Session {
+        let n = |x: f64| {
+            if x.is_finite() && x >= 1.0 {
+                x as u64
+            } else {
+                0
+            }
+        };
+        Session {
+            inner: command::Session::with_options(command::SessionOptions {
+                max_faces: n(max_faces),
+                max_total_faces: n(max_total_faces),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// `[max_faces, max_total_faces, total_faces]` of the session.
+    pub fn limits(&self) -> Vec<f64> {
+        vec![
+            self.inner.max_faces() as f64,
+            self.inner.max_total_faces() as f64,
+            self.inner.total_faces() as f64,
+        ]
+    }
+
+    /// `[undo, redo]` steps available.
+    pub fn history(&self) -> Vec<u32> {
+        let h = self.inner.history();
+        vec![h.undo as u32, h.redo as u32]
+    }
+
+    /// Indexed render data for `object` (normals as `export_glb`: `"auto"`
+    /// with `angle_deg`, `"flat"`, `"smooth"` or `"keep"`), triangles grouped
+    /// by material. `cage`: the object's own mesh instead of its evaluated
+    /// modifier stack. `undefined` if the object does not exist; throws on a
+    /// bad `normals` / `angle_deg`.
+    pub fn render_data(
+        &self,
+        object: &str,
+        normals: &str,
+        angle_deg: f32,
+        cage: bool,
+    ) -> Result<Option<crate::render::RenderData>, JsError> {
+        let mode =
+            crate::render::parse_normals(normals, angle_deg).map_err(|e| JsError::new(&e))?;
+        Ok(self.inner.object(object).map(|o| {
+            let mats = self.inner.materials();
+            if cage || o.modifiers.is_empty() {
+                crate::render::render_data(&o.mesh, mats, mode)
+            } else {
+                crate::render::render_data(&o.evaluated(), mats, mode)
+            }
+        }))
+    }
+
     /// Applies a JSON command (or array of commands) and returns the JSON reply.
     pub fn apply_json(&mut self, json: &str) -> String {
         self.inner.apply_json(json)

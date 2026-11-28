@@ -8,8 +8,8 @@ use crate::run::check_glb_path;
 use crate::Out;
 use meshforge::io::gltf;
 use meshforge::weights::{
-    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle, SkinnedMeshRef,
-    TransferOptions, TransferSource, TriMeshRef, WeightsReport,
+    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle,
+    SkinnedMeshRef, TransferOptions, TransferSource, TriMeshRef, WeightsReport,
 };
 use meshforge::{Point3, Scene, Skeleton, SkinWeights};
 use serde_json::{json, Value};

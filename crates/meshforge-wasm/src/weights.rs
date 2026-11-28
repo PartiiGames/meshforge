@@ -7,8 +7,8 @@
 
 use crate::glb::{export, fail, finish, import, options, Fail, GlbResult};
 use meshforge::weights::{
-    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle, SkinnedMeshRef,
-    TransferOptions, TransferSource, TriMeshRef, WeightsReport,
+    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle,
+    SkinnedMeshRef, TransferOptions, TransferSource, TriMeshRef, WeightsReport,
 };
 use meshforge::{Point3, Scene, SkinWeights};
 use serde_json::{json, Value};
