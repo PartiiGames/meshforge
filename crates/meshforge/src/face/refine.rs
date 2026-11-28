@@ -782,8 +782,13 @@ fn flip_pass(p: &[[f32; 3]], tris: &mut [[u32; 3]], touched: &[bool], num_old: u
     }
 }
 
+/// Angle tolerance for "no sharper" (0.05 degrees, in radians): smooth
+/// placement moves a bisected sliver's children by thousandths of a degree.
+const ANGLE_TOL: f64 = 0.05 * std::f64::consts::PI / 180.0;
+
 /// Original triangles the refinement made worse at rest: a child's smallest
-/// angle falls below min(parent's smallest angle, 10 degrees), or a parent
+/// angle falls below min(parent's smallest angle, 10 degrees) by more than
+/// 0.05 degrees, or a parent
 /// under 10 degrees leaves more than one child under 10 degrees. Empty means
 /// the patch's minimum angle and its count of triangles under 10 degrees are
 /// no worse than before. Sorted.
@@ -806,7 +811,7 @@ pub fn rest_quality_bad(positions: &[[f32; 3]], triangles: &[[u32; 3]], r: &Refi
         .filter(|&s| {
             touched[s] && {
                 let pa = angles(positions, triangles[s]);
-                child_min[s] < pa.min(lim) - 1e-6 || (pa < lim && child_bad[s] > 1)
+                child_min[s] < pa.min(lim) - ANGLE_TOL || (pa < lim && child_bad[s] > 1)
             }
         })
         .map(|s| s as u32)
@@ -1409,7 +1414,7 @@ mod tests {
         assert!(r.parent_map.num_new() > 0);
         // Untouched triangles stay in their slot.
         for (i, t) in f.iter().enumerate() {
-            if !t.iter().any(|&v| v == 0) && r.source[i] == i as u32 {
+            if !t.contains(&0) && r.source[i] == i as u32 {
                 let touched = r.source[f.len()..].contains(&(i as u32));
                 if !touched {
                     assert_eq!(r.triangles[i], *t);

@@ -537,11 +537,14 @@ fn new_flips(head: &Head, dense: &[Vec<V3>], sparse: &[SparseDeltas], r: &meshfo
         let flipped_before: Vec<bool> =
             head.tris.iter().map(|t| dot(fnormal(&head.pos, t), fnormal(&db, t)) < 0.0).collect();
         let nt = head.tris.len();
+        let dbg = std::env::var("FACE_GATE_DEBUG").is_ok();
+        let (mut nflip, mut nang, mut ncount) = (0, 0, 0);
         let mut cmin = vec![f32::INFINITY; nt];
         let mut cbad = vec![0u32; nt];
         for (t, &src) in r.triangles.iter().zip(&r.source) {
             if !flipped_before[src as usize] && dot(fnormal(&r.positions, t), fnormal(&da, t)) < 0.0 {
                 bad.push(src);
+                nflip += 1;
             }
             let a = tri_angles(&da, t);
             let m = a[0].min(a[1]).min(a[2]);
@@ -555,10 +558,17 @@ fn new_flips(head: &Head, dense: &[Vec<V3>], sparse: &[SparseDeltas], r: &meshfo
             if cmin[s].is_finite() {
                 let a = tri_angles(&db, &head.tris[s]);
                 let pm = a[0].min(a[1]).min(a[2]);
-                if cmin[s] < pm.min(10.0) - 1e-3 || (pm < 10.0 && cbad[s] > 1) {
+                if cmin[s] < pm.min(10.0) - 0.05 {
                     bad.push(s as u32);
+                    nang += 1;
+                } else if pm < 10.0 && cbad[s] > 1 {
+                    bad.push(s as u32);
+                    ncount += 1;
                 }
             }
+        }
+        if dbg {
+            eprintln!("  expr {w:?}: flip {nflip}, sharper {nang}, more-under-10 {ncount}");
         }
     }
     bad
@@ -587,7 +597,18 @@ fn build(
         let t0 = Instant::now();
         let (r, lv, sc) = refine_mouth_gated(&head.pos, &head.tris, mouth, &opts, budget, &ro, |r| {
             let mut bad = rest_quality_bad(&head.pos, &head.tris, r);
+            let nrest = bad.len();
             bad.extend(new_flips(head, &dense, &sparse, r));
+            if std::env::var("FACE_GATE_DEBUG").is_ok() {
+                eprintln!("gate: +{} tris, rest-bad {}, deformed-bad {}", r.added_triangles(), nrest, bad.len() - nrest);
+                for &f in bad.iter().take(3) {
+                    let kids: Vec<usize> = (0..r.triangles.len()).filter(|&i| r.source[i] == f).collect();
+                    let t = head.tris[f as usize];
+                    let a = tri_angles(&head.pos, &t);
+                    let ka: Vec<f32> = kids.iter().map(|&i| { let q = tri_angles(&r.positions, &r.triangles[i]); q[0].min(q[1]).min(q[2]) }).collect();
+                    eprintln!("   bad {f} verts {t:?} angles {a:?} kids {} kid-min {ka:?}", kids.len());
+                }
+            }
             bad.sort_unstable();
             bad.dedup();
             bad

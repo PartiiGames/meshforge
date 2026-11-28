@@ -359,8 +359,10 @@ pub fn mouth_levels(
     scale: f32,
 ) -> Vec<u8> {
     let rr = opts.roll_radius * mouth.width;
-    let rc = scale * opts.corner_radius * mouth.width;
-    let reach = scale * 0.6 * mouth.width;
+    // Corner-first, never the middle of the lip line: the corner disk stops
+    // at a quarter of the width, the roll band at 0.3 of it from a corner.
+    let rc = (scale * opts.corner_radius).min(0.25) * mouth.width;
+    let reach = (scale * 0.6).min(0.3) * mouth.width;
     positions
         .iter()
         .map(|&p| {
@@ -416,11 +418,11 @@ pub fn refine_mouth(
 
 /// [`refine_mouth`] with a caller's acceptance test: `gate` returns the
 /// original triangles it rejects (e.g. ones that newly flip under a morph;
-/// empty = accept). The scale for the budget is found by bisection; then the
-/// rejected triangles' vertices are taken out of the region (their 1-ring
-/// too on a repeat) and the refinement rerun, up to 8 times, before the
-/// scale steps down by 8% (up to 12 times). Scale 0 (no refinement) if
-/// nothing passes. Deterministic.
+/// empty = accept). Up to 16 repair rounds: fit the scale to the budget by
+/// bisection, refine, and take the rejected triangles' vertices out of the
+/// region (wider rings on repeats). Then the scale steps down by 8%
+/// (up to 12 times). Scale 0 (no refinement) if nothing passes.
+/// Deterministic.
 pub fn refine_mouth_gated(
     positions: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -444,19 +446,22 @@ pub fn refine_mouth_gated(
         Ok((super::refine_region(positions, triangles, &lv, ropts)?, lv))
     };
     let none = vec![false; n];
-    let (mut lo, mut hi) = (0f32, 2f32);
-    if run(hi, &none)?.0.added_triangles() <= max_added_triangles {
-        lo = hi;
-    } else {
+    // Largest scale within the budget with the current blocked set.
+    let fit = |blocked: &[bool]| -> Result<f32, super::RefineError> {
+        let (mut lo, mut hi) = (0f32, 2f32);
+        if run(hi, blocked)?.0.added_triangles() <= max_added_triangles {
+            return Ok(hi);
+        }
         for _ in 0..12 {
             let mid = 0.5 * (lo + hi);
-            if run(mid, &none)?.0.added_triangles() <= max_added_triangles {
+            if run(mid, blocked)?.0.added_triangles() <= max_added_triangles {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-    }
+        Ok(lo)
+    };
     // Vertex -> triangles, for 1-ring blocking.
     let mut vt: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (f, t) in triangles.iter().enumerate() {
@@ -466,36 +471,56 @@ pub fn refine_mouth_gated(
     }
     let mut blocked = vec![false; n];
     let mut hits = vec![0u8; triangles.len()];
-    let mut s = lo;
-    for _ in 0..12 {
+    // Repair rounds: refit the budget to what is left, test, block the
+    // rejected parts, repeat.
+    for _ in 0..16 {
+        let s = fit(&blocked)?;
         if s <= 0.0 {
             break;
         }
-        for _ in 0..8 {
-            let r = run(s, &blocked)?;
-            if r.0.added_triangles() > max_added_triangles {
-                break;
+        let r = run(s, &blocked)?;
+        let bad = gate(&r.0);
+        if bad.is_empty() {
+            return Ok((r.0, r.1, s));
+        }
+        for &f in &bad {
+            let f = f as usize;
+            hits[f] = hits[f].saturating_add(1);
+            // Block the triangle's vertices, then one more ring per repeat
+            // (closure can reach it from further out).
+            let mut front: Vec<u32> = triangles[f].to_vec();
+            for &v in &front {
+                blocked[v as usize] = true;
             }
-            let bad = gate(&r.0);
-            if bad.is_empty() {
-                return Ok((r.0, r.1, s));
-            }
-            for &f in &bad {
-                let f = f as usize;
-                hits[f] = hits[f].saturating_add(1);
-                for &v in &triangles[f] {
-                    blocked[v as usize] = true;
-                    if hits[f] > 1 {
-                        for &g in &vt[v as usize] {
-                            for &w in &triangles[g as usize] {
+            // Rings: 0, 1, 2, 4, 6, ... (closure chains along slivers).
+            let rings = if hits[f] <= 2 { hits[f] - 1 } else { 2 * (hits[f] - 2) };
+            for _ in 0..rings {
+                let mut next = Vec::new();
+                for &v in &front {
+                    for &g in &vt[v as usize] {
+                        for &w in &triangles[g as usize] {
+                            if !blocked[w as usize] {
                                 blocked[w as usize] = true;
+                                next.push(w);
                             }
                         }
                     }
                 }
+                front.extend(next);
             }
         }
+    }
+    // Then shrink the scale with the blocked set kept.
+    let mut s = fit(&blocked)?;
+    for _ in 0..12 {
+        if s <= 0.0 {
+            break;
+        }
         s *= 0.92;
+        let r = run(s, &blocked)?;
+        if gate(&r.0).is_empty() {
+            return Ok((r.0, r.1, s));
+        }
     }
     let r = run(0.0, &none)?;
     Ok((r.0, r.1, 0.0))
@@ -553,7 +578,7 @@ mod tests {
         assert!(!m.contact.is_empty());
         assert!(m.corner_pos[0][0] > 0.0 && m.corner_pos[1][0] < 0.0);
         let lv = mouth_levels(&p, &m, &opts, 1.0);
-        assert!(lv.iter().any(|&l| l == 1));
+        assert!(lv.contains(&1));
         let (r, _, _) =
             refine_mouth(&p, &f, &m, &opts, 60, &super::super::RefineOptions::default()).unwrap();
         assert!(r.added_triangles() <= 60);
