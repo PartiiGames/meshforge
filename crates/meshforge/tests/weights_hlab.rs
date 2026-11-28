@@ -38,6 +38,7 @@ fn samples() -> Vec<PathBuf> {
 }
 
 #[test]
+#[allow(clippy::needless_range_loop)] // c indexes both K columns and the mass vector
 fn hlab_laplacian_and_heat_solve() {
     let paths = samples();
     if paths.is_empty() {
