@@ -1601,6 +1601,7 @@ fn det3(m: &Mat4) -> f32 {
 // Raw primitives (vertex order kept)
 // =====================================================================
 
+#[cfg(feature = "face")]
 /// One morph target channel of a [`RawPrimitive`]: sparse per-vertex deltas.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawTargetChannel {
@@ -1610,6 +1611,7 @@ pub struct RawTargetChannel {
     pub deltas: crate::face::SparseDeltas,
 }
 
+#[cfg(feature = "face")]
 /// A mesh primitive's vertex data in **file order**: every attribute decoded
 /// to floats (normalized integers scaled), the triangle indices, and the
 /// morph targets as sparse deltas. For edits that must keep vertex ids
@@ -1625,6 +1627,7 @@ pub struct RawPrimitive {
     pub targets: Vec<Vec<RawTargetChannel>>,
 }
 
+#[cfg(feature = "face")]
 impl RawPrimitive {
     /// Number of vertices.
     pub fn vertex_count(&self) -> usize {
@@ -1639,6 +1642,7 @@ impl RawPrimitive {
     }
 }
 
+#[cfg(feature = "face")]
 /// Reads mesh `mesh`, primitive `prim` of a `.glb`/`.gltf` (embedded
 /// buffers), keeping vertex order. Triangles only.
 pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimitive, GltfError> {
@@ -1699,6 +1703,7 @@ pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimi
     })
 }
 
+#[cfg(feature = "face")]
 /// Writes `new` in place of mesh `mesh`, primitive `prim` of a `.glb` and
 /// returns the new file. Everything else (nodes, skins, materials, images,
 /// animations, extras, other primitives) is kept byte for byte in the BIN

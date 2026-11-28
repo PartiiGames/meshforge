@@ -155,7 +155,7 @@ meshforge face-corner-metrics x.glb --prim 4 --preset scream
   `patch_min_angle_deg`, `patch_flips`.
 - For bar 4, diff the two builds' smile `corner_pos_mm`.
 
-From Rust:
+From Rust (enable the non-default `face` feature: `meshforge = { version = "...", features = ["face"] }`):
 
 ```rust
 let mouth = meshforge::face::detect_mouth(&rest, &tris, &hint, &Default::default())?;

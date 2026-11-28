@@ -59,6 +59,7 @@ meshforge = { version = "0.1", default-features = false, features = ["gltf", "we
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
+| `face` | off | face refinement for hlab-style heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
 
 Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
