@@ -22,8 +22,6 @@ pub struct OpDoc {
     pub description: String,
     /// Complete example commands (compact JSON).
     pub examples: Vec<String>,
-    /// Fields the op accepts besides `op` (from the deserializer).
-    pub fields: Vec<String>,
 }
 
 /// Removes whitespace outside strings, keeping the docs' key order.
@@ -142,14 +140,9 @@ pub fn ops() -> Vec<OpDoc> {
                 summary,
                 description,
                 examples,
-                fields: fields_of(op).unwrap_or_default(),
             }
         })
         .collect()
-}
-
-pub fn op_doc(op: &str) -> Option<OpDoc> {
-    ops().into_iter().find(|d| d.op == op)
 }
 
 /// A batch example from the docs (`## Batches`), if present.
@@ -161,23 +154,7 @@ pub fn batch_example() -> Option<Value> {
         .find_map(|c| serde_json::from_str::<Value>(&c).ok())
 }
 
-/// Backticked names after "expected" in a serde error message.
-pub fn expected_names(msg: &str) -> Vec<String> {
-    let Some(i) = msg.find("expected") else {
-        return Vec::new();
-    };
-    msg[i..]
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect()
-}
-
-/// The first backticked name in a serde message (`unknown field `x`` -> x).
-pub fn first_backticked(msg: &str) -> Option<String> {
-    msg.split('`').nth(1).map(str::to_string)
-}
+pub use meshforge::command::hints::{expected_names, nearest};
 
 /// Fields `op` accepts, asked from the API's deserializer.
 pub fn fields_of(op: &str) -> Option<Vec<String>> {
@@ -197,51 +174,6 @@ pub fn fields_of(op: &str) -> Option<Vec<String>> {
     }
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, &cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != cb);
-            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
-
-/// Up to `max` candidates closest to `name` (edit distance, with substring
-/// matches ranked first).
-pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(
-    name: &str,
-    cands: I,
-    max: usize,
-) -> Vec<String> {
-    let lname = name.to_ascii_lowercase();
-    let mut scored: Vec<(usize, String)> = cands
-        .into_iter()
-        .map(|c| {
-            let lc = c.to_ascii_lowercase();
-            let d = levenshtein(&lname, &lc);
-            let bonus = if !lname.is_empty() && (lc.contains(&lname) || lname.contains(&lc)) {
-                0
-            } else {
-                1
-            };
-            (bonus * 100 + d, c.to_string())
-        })
-        .collect();
-    scored.sort();
-    let limit = (name.chars().count() / 2).max(2) + 100;
-    scored
-        .into_iter()
-        .filter(|(s, _)| *s < 100 || *s <= limit)
-        .take(max)
-        .map(|(_, c)| c)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,25 +183,10 @@ mod tests {
         let ops = ops();
         assert_eq!(ops.len(), ALL_OPS.len());
         let ex = ops.iter().find(|o| o.op == "extrude").unwrap();
-        assert!(
-            ex.fields.contains(&"distance".to_string()),
-            "{:?}",
-            ex.fields
-        );
+        let fields = fields_of("extrude").unwrap();
+        assert!(fields.contains(&"distance".to_string()), "{fields:?}");
         assert!(!ex.examples.is_empty());
         let undo = ops.iter().find(|o| o.op == "undo").unwrap();
         assert!(!undo.examples.is_empty());
-    }
-
-    #[test]
-    fn nearest_ops() {
-        assert_eq!(
-            nearest("extrud", ALL_OPS.iter().copied(), 1),
-            vec!["extrude"]
-        );
-        assert_eq!(
-            nearest("subdiv", ALL_OPS.iter().copied(), 1),
-            vec!["subdivide"]
-        );
     }
 }

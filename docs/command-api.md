@@ -721,7 +721,10 @@ Result: `created_objects` `["crates"]`, `deleted_objects` (the sources),
 
 ### undo / redo
 
-Reverts or re-applies the last `steps` (default 1) recorded commands. The
+Reverts or re-applies the last `steps` (default 1) recorded steps. Each
+command is one step; a session made with `batch_undo_step` (the browser
+runtime's sessions) records a whole batch (a JSON array) as one step,
+labelled after its first command (`"create_primitive drill (+2 more)"`). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
 oldest steps are dropped first).
 
@@ -746,7 +749,9 @@ cutter). The result is closed and manifold, robust to coplanar faces, shared
 edges and touching solids (exact arithmetic). Faces the other object does not
 cut keep their polygons; cut faces are triangulated. UVs and other corner
 layers are interpolated on cut faces, face layers such as `material` are
-copied from the source face. Every id of `object` is renumbered and its
+copied from the source face. Faces of `with` that have no material take
+`object`'s most used material, so a drilled hole's walls match the object
+(`set_material` on the cutter first to give them their own). Every id of `object` is renumbered and its
 selection is cleared.
 
 ```json
