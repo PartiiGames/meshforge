@@ -57,6 +57,7 @@
 //! parallel; the collapse loop itself is sequential and deterministic.
 
 mod engine;
+mod heap;
 mod quadric;
 pub mod quality;
 #[cfg(test)]
@@ -112,6 +113,14 @@ pub struct DecimateOptions {
     /// Edges whose dihedral angle exceeds this (degrees) are feature edges and
     /// are kept like seams. `None` (default): no feature edges.
     pub feature_angle_deg: Option<f32>,
+    /// Keep UV seams (and other corner-attribute seams) in place: they only
+    /// collapse along themselves, like open boundaries, so every chart keeps
+    /// its outline. Default `true`. `false` lets seams move like any other
+    /// edge (Blender's Collapse decimate behaves this way): the shape error
+    /// is lower at strong reductions, but the UVs next to a seam can
+    /// stretch; each side of a seam still keeps its own UVs (the wedges are
+    /// extrapolated along their own chart, Hoppe 1999).
+    pub preserve_seams: bool,
     /// Never move boundary vertices. Default `false` (they slide along the
     /// boundary).
     pub lock_boundary: bool,
@@ -145,6 +154,7 @@ impl Default for DecimateOptions {
             other_weight: 0.0,
             boundary_weight: 0.3,
             feature_angle_deg: None,
+            preserve_seams: true,
             lock_boundary: false,
             locked_vertices: Vec::new(),
             locked_faces: Vec::new(),
@@ -353,6 +363,7 @@ pub fn decimate(
         }
     }
 
+    let t_all = std::time::Instant::now();
     // ----- wedges (corner-attribute splits) ------------------------------------
     let corner_names: Vec<String> = mesh
         .attr_names(AttrDomain::Corner)
@@ -576,7 +587,23 @@ pub fn decimate(
         uv: uv_off,
         max_influences: opts.max_influences,
         erode: !opts.keep_shells,
+        seams: opts.preserve_seams,
+        track: std::env::var_os("MF_NOTRACK").is_none(),
+        max_points: std::env::var("MF_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3),
+        probes: std::env::var_os("MF_NOPROBE").is_none(),
+        combine: std::env::var("MF_COMBINE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1),
+        alpha: std::env::var("MF_ALPHA")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(16.0),
     };
+    let t_setup = t_all.elapsed();
     let mut work = Work::new(
         Input {
             pos,
@@ -599,11 +626,22 @@ pub fn decimate(
         .zip(&work.stamp)
         .filter(|(k, s)| **k == engine::Kind::Fixed && **s != NONE)
         .count();
+    let t_new = t_all.elapsed();
+    let t_run = std::time::Instant::now();
     let stats = if target_tris < triangles_before || matches!(target, DecimateTarget::Error(_)) {
         work.run(target_tris, max_cost)
     } else {
         Default::default()
     };
+    if std::env::var_os("MF_STATS").is_some() {
+        eprintln!(
+            "setup {:?} new {:?} run {:?} {:?}",
+            t_setup,
+            t_new - t_setup,
+            t_run.elapsed(),
+            stats
+        );
+    }
 
     // ----- rebuild the mesh ------------------------------------------------------------
     let mut out_index = vec![NONE; nv];
@@ -762,6 +800,9 @@ pub fn decimate(
         }
     }
 
+    if std::env::var_os("MF_STATS").is_some() {
+        eprintln!("total {:?}", t_all.elapsed());
+    }
     let triangles_after = out.num_faces();
     let reached_target = match target {
         DecimateTarget::Error(_) => true,

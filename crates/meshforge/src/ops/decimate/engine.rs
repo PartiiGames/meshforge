@@ -33,11 +33,11 @@
 //! no vertex left with a degenerate fan, no face normal turned by more than
 //! 90 degrees (or left degenerate), and no UV triangle flipped.
 
+use super::heap::{key_of, Entry, RadixHeap};
 use super::quadric::{cross, dot, lerp, sub, Gradient, Quadric};
 use crate::hash::FxBuild;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashSet;
 
 /// Dead triangle marker in `tv[t][0]` and dead vertex stamp.
 pub(super) const NONE: u32 = u32::MAX;
@@ -46,6 +46,16 @@ pub(super) const NONE: u32 = u32::MAX;
 const MAX_WEDGES: usize = 8;
 /// Most neighbours tracked when classifying a vertex (more: Fixed).
 const MAX_RING: usize = 96;
+/// Open shells with at least this many triangles count as anchors (see
+/// `Work::anchor`).
+const ANCHOR_TRIS: usize = 64;
+/// Entry tag bit: the cost was measured (see `Work::run`).
+const EXACT: u32 = 1 << 31;
+/// Most steps of a surface walk (see `Work::walk_dist2`).
+const WALK_STEPS: usize = 24;
+/// Largest radius (unit diagonal) searched for other shells near a
+/// vanishing one.
+const VANISH_RADIUS: f64 = 0.03;
 /// Heap rebuilds when collapses that were refused may have become legal.
 const MAX_ROUNDS: usize = 8;
 
@@ -79,6 +89,16 @@ pub(super) struct Params {
     pub max_influences: usize,
     /// Let collapses remove the last triangles of small open shells.
     pub erode: bool,
+    /// Attribute seams are constraint edges (`DecimateOptions::preserve_seams`).
+    pub seams: bool,
+    /// Track removed and moved input vertices and charge each collapse the
+    /// distance from them to the new fan (one-sided Hausdorff guard).
+    pub track: bool,
+    pub combine: u32,
+
+    pub probes: bool,
+    pub max_points: usize,
+    pub alpha: f64,
 }
 
 /// Everything the engine needs, in compact indices and normalised positions.
@@ -120,35 +140,16 @@ pub(super) struct Plan {
     nadj: usize,
     cands: [Cand; 4],
     ncand: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Entry {
-    cost: f64,
-    a: u32,
-    b: u32,
-    sa: u32,
-    sb: u32,
-}
-
-impl PartialEq for Entry {
-    fn eq(&self, o: &Self) -> bool {
-        self.cmp(o) == Ordering::Equal
-    }
-}
-impl Eq for Entry {}
-impl PartialOrd for Entry {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Entry {
-    // Reversed: BinaryHeap is a max-heap, we pop the cheapest edge first.
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.cost
-            .total_cmp(&self.cost)
-            .then_with(|| (o.a, o.b).cmp(&(self.a, self.b)))
-    }
+    /// Wedges of either end not on the collapsed edge (only with seams off;
+    /// they keep their id and are re-evaluated at the new position).
+    solo: [u32; 2 * MAX_WEDGES],
+    nsolo: usize,
+    /// The collapse removes every triangle of both ends (a shell vanishes
+    /// or shrinks); with an anchor the guard charges it.
+    vanish: bool,
+    /// Queue cost: the full cost of the cheapest candidate by quadric
+    /// (validity is only checked when the entry is popped).
+    pub est: f64,
 }
 
 /// What a run did.
@@ -159,6 +160,9 @@ pub(super) struct RunStats {
     pub rounds: usize,
     pub refused: usize,
     pub error_limited: bool,
+    pub pops: usize,
+    pub requeued: usize,
+    pub evals: usize,
 }
 
 pub(super) struct Work {
@@ -194,6 +198,39 @@ pub(super) struct Work {
     pub skin: Option<SkinWeights>,
     pub nva: usize,
     pub vattr: Vec<f64>,
+    /// Tracked input points (positions of removed or moved input vertices),
+    /// each carried by the live triangle nearest to it (Klein, Liebich &
+    /// Straßer 1996): `thead[t]` starts triangle `t`'s list, `pnext` links it.
+    ppos: Vec<[f64; 3]>,
+    pnext: Vec<u32>,
+    thead: Vec<u32>,
+    /// Scratch: the fan being evaluated (`(triangle, corners)`) and points.
+    pbuf: Vec<u32>,
+    ptmp: Vec<(u32, f64, u32)>,
+    /// The input surface (normalised positions), for the distance from the
+    /// simplified surface back to it.
+    rbvh: Option<crate::weights::bvh::Bvh>,
+    /// The input shells that cannot vanish (closed, or at least
+    /// [`ANCHOR_TRIS`] triangles): a vanishing shell is charged the distance
+    /// from its points to them.
+    anchor: Option<crate::weights::bvh::Bvh>,
+    /// Input positions (f32, normalised), the shell of each input triangle
+    /// and the live triangles left in each shell (track mode only).
+    pos0: Vec<[f32; 3]>,
+    tv_orig: Vec<[u32; 3]>,
+    /// Input vertex -> input triangles (CSR), for surface walks.
+    oadj: Vec<u32>,
+    oadj_start: Vec<u32>,
+    oadj_len: Vec<u32>,
+    /// Per live triangle: the largest squared distance of its points; per
+    /// vertex: the largest squared probe distance of the collapse that made
+    /// it. Queue estimates read them (track mode only).
+    terr: Vec<f32>,
+    verr: Vec<f32>,
+    /// Running ratio of measured squared distance to quadric cost.
+    ratio: f64,
+    tshell: Vec<u32>,
+    shell_live: Vec<u32>,
     params: Params,
 }
 
@@ -231,6 +268,70 @@ fn par_chunks_fill<T: Send>(
     for (i, x) in out.chunks_mut(chunk).enumerate() {
         f(i, x);
     }
+}
+
+/// Squared distance from `p` to triangle `t` (closest-point by Voronoi
+/// region of the triangle's vertices, edges and face).
+#[inline]
+fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
+    let [a, b, c] = *t;
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return dot(ap, ap);
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return dot(bp, bp);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = sub(ap, [ab[0] * v, ab[1] * v, ab[2] * v]);
+        return dot(q, q);
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return dot(cp, cp);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = sub(ap, [ac[0] * w, ac[1] * w, ac[2] * w]);
+        return dot(q, q);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let bc = sub(c, b);
+        let q = sub(bp, [bc[0] * w, bc[1] * w, bc[2] * w]);
+        return dot(q, q);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    let q = [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ];
+    let d = sub(p, q);
+    dot(d, d)
+}
+
+/// A triangle of a fan being evaluated: `(triangle, corner positions)`.
+type FanTri = (u32, [[f64; 3]; 3]);
+
+thread_local! {
+    /// Scratch fan for [`Work::effective`] (plans are built in parallel).
+    static FAN: std::cell::RefCell<Vec<FanTri>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Neighbour record used by the classifier: `(vertex, triangle count, t1, t2)`.
@@ -369,8 +470,43 @@ impl Work {
             skin: inp.skin,
             nva: inp.nva,
             vattr: inp.vattr,
+            ppos: Vec::new(),
+            pnext: Vec::new(),
+            thead: if params.track {
+                vec![NONE; nt]
+            } else {
+                Vec::new()
+            },
+            pbuf: Vec::new(),
+            ptmp: Vec::new(),
+            rbvh: None,
+            anchor: None,
+            pos0: Vec::new(),
+            tv_orig: Vec::new(),
+            oadj: Vec::new(),
+            oadj_start: Vec::new(),
+            oadj_len: Vec::new(),
+            terr: Vec::new(),
+            verr: Vec::new(),
+            ratio: 1.0,
+            tshell: Vec::new(),
+            shell_live: Vec::new(),
             params,
         };
+        if work.params.track {
+            work.pos0 = work
+                .pos
+                .iter()
+                .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+                .collect();
+            work.tv_orig = work.tv.clone();
+            work.rbvh = Some(crate::weights::bvh::Bvh::new(&work.pos0, &work.tv));
+            work.oadj = work.adj.clone();
+            work.oadj_start = work.adj_start.clone();
+            work.oadj_len = work.adj_len.clone();
+            work.terr = vec![0.0; nt];
+            work.verr = vec![0.0; nv];
+        }
         work.adj_initial = work.adj.len();
         work.locked = inp.locked.clone();
         let mut n0 = vec![[0f32; 3]; nt];
@@ -413,7 +549,78 @@ impl Work {
                 work.add_constraint_planes(v);
             }
         }
+        if work.params.track && work.params.erode {
+            work.anchor = work.anchor_bvh();
+        }
         work
+    }
+
+    /// BVH over the triangles of shells that cannot erode away (closed, or
+    /// large); `None` if every shell is small and open, or none is.
+    fn anchor_bvh(&mut self) -> Option<crate::weights::bvh::Bvh> {
+        let nv = self.pos.len();
+        let mut parent: Vec<u32> = (0..nv as u32).collect();
+        fn find(p: &mut [u32], mut x: u32) -> u32 {
+            while p[x as usize] != x {
+                p[x as usize] = p[p[x as usize] as usize];
+                x = p[x as usize];
+            }
+            x
+        }
+        for t in &self.tv {
+            let a = find(&mut parent, t[0]);
+            for &v in &t[1..] {
+                let b = find(&mut parent, v);
+                if a != b {
+                    parent[b as usize] = a;
+                }
+            }
+        }
+        let mut tris = vec![0u32; nv];
+        let mut open = vec![false; nv];
+        for t in &self.tv {
+            tris[find(&mut parent, t[0]) as usize] += 1;
+        }
+        for v in 0..nv {
+            if self.border[v] && self.stamp[v] != NONE {
+                let r = find(&mut parent, v as u32);
+                open[r as usize] = true;
+            }
+        }
+        let mut sid = vec![NONE; nv];
+        let mut nshell = 0u32;
+        let tshell: Vec<u32> = self
+            .tv
+            .iter()
+            .map(|t| {
+                let r = find(&mut parent, t[0]) as usize;
+                if sid[r] == NONE {
+                    sid[r] = nshell;
+                    nshell += 1;
+                }
+                sid[r]
+            })
+            .collect();
+        let mut live = vec![0u32; nshell as usize];
+        for &s in &tshell {
+            live[s as usize] += 1;
+        }
+        self.tshell = tshell;
+        self.shell_live = live;
+        let mut keep = Vec::new();
+        let mut erodible = false;
+        for t in &self.tv {
+            let r = find(&mut parent, t[0]) as usize;
+            if !open[r] || tris[r] as usize >= ANCHOR_TRIS {
+                keep.push(*t);
+            } else {
+                erodible = true;
+            }
+        }
+        if keep.is_empty() || !erodible {
+            return None;
+        }
+        Some(crate::weights::bvh::Bvh::new(&self.pos0, &keep))
     }
 
     // ----- adjacency helpers -------------------------------------------------
@@ -483,7 +690,9 @@ impl Work {
     /// where every triangle has its own UV); that vertex then has many wedges
     /// and is Fixed, and the wedge map refuses collapses into it.
     fn is_seam(&self, t1: u32, t2: u32, a: u32, b: u32) -> bool {
-        self.wedge_at(t1, a) != self.wedge_at(t2, a) && self.wedge_at(t1, b) != self.wedge_at(t2, b)
+        self.params.seams
+            && self.wedge_at(t1, a) != self.wedge_at(t2, a)
+            && self.wedge_at(t1, b) != self.wedge_at(t2, b)
     }
 
     fn is_feature_dihedral(&self, t1: u32, t2: u32) -> bool {
@@ -520,9 +729,9 @@ impl Work {
         let nw = self.wedges_of(v, &mut wedges);
         let kind = if locked || nw.is_none() {
             Kind::Fixed
-        } else if deg == 0 && nw == Some(1) {
+        } else if deg == 0 && (nw == Some(1) || !self.params.seams) {
             Kind::Free
-        } else if deg == 2 && nw.is_some_and(|n| n <= 2) {
+        } else if deg == 2 && nw.is_some_and(|n| n <= 2 || !self.params.seams) {
             Kind::Chain
         } else {
             Kind::Fixed
@@ -722,18 +931,30 @@ impl Work {
         } else {
             ((wb, nb), (wa, na))
         };
-        if !wg[..ng]
-            .iter()
-            .all(|w| pairs[..npairs].iter().any(|p| p.0 == *w))
-        {
+        let mut solo = [NONE; 2 * MAX_WEDGES];
+        let mut nsolo = 0;
+        for &w in &wg[..ng] {
+            if !pairs[..npairs].iter().any(|p| p.0 == w) {
+                if self.params.seams {
+                    return None;
+                }
+                solo[nsolo] = w;
+                nsolo += 1;
+            }
+        }
+        if nk + nsolo > MAX_WEDGES {
             return None;
         }
-        if mode != Mode::Half
-            && !wk[..nk]
-                .iter()
-                .all(|w| pairs[..npairs].iter().any(|p| p.1 == *w))
-        {
-            return None;
+        for &w in &wk[..nk] {
+            if !pairs[..npairs].iter().any(|p| p.1 == w) {
+                if self.params.seams && mode != Mode::Half {
+                    return None;
+                }
+                if mode != Mode::Half {
+                    solo[nsolo] = w;
+                    nsolo += 1;
+                }
+            }
         }
 
         // Merged, attribute-reduced quadric.
@@ -746,6 +967,11 @@ impl Work {
             }
             for &w in &wk[..nk] {
                 if !pairs[..npairs].iter().any(|p| p.1 == w) {
+                    q.reduce_by(self.wq_of(w), self.m);
+                }
+            }
+            for &w in &wg[..ng] {
+                if !pairs[..npairs].iter().any(|p| p.0 == w) {
                     q.reduce_by(self.wq_of(w), self.m);
                 }
             }
@@ -788,13 +1014,16 @@ impl Work {
                 nerode += 1;
             }
         }
-        if la + lb <= 2 * nadj {
+        let vanish = la + lb <= 2 * nadj;
+        if vanish {
             if !self.can_erode(keep) || !self.can_erode(gone) {
                 return None;
             }
-            erode[nerode] = pg;
-            erode[nerode + 1] = pk;
-            nerode += 2;
+            if self.anchor.is_none() {
+                erode[nerode] = pg;
+                erode[nerode + 1] = pk;
+                nerode += 2;
+            }
         }
         let mut cands = [Cand::default(); 4];
         let mut ncand = 0;
@@ -803,11 +1032,8 @@ impl Work {
                 .iter()
                 .map(|x| dot(sub(*x, p), sub(*x, p)))
                 .fold(0.0, f64::max);
-            cands[ncand] = Cand {
-                cost: q.eval(p) / wsum + lost,
-                p,
-                t,
-            };
+            let cost = q.eval(p) / wsum + lost;
+            cands[ncand] = Cand { cost, p, t };
             ncand += 1;
         };
         match mode {
@@ -837,7 +1063,7 @@ impl Work {
             }
         }
         cands[..ncand].sort_by(|x, y| x.cost.total_cmp(&y.cost));
-        Some(Plan {
+        let mut plan = Plan {
             mode,
             keep,
             gone,
@@ -847,7 +1073,39 @@ impl Work {
             nadj,
             cands,
             ncand,
-        })
+            solo,
+            nsolo,
+            vanish,
+            est: cands[0].cost,
+        };
+        if self.params.track {
+            plan.est = if vanish {
+                self.effective(&plan, &plan.cands[0], f64::INFINITY, false)
+            } else {
+                self.estimate(&plan)
+            };
+        }
+        Some(plan)
+    }
+
+    /// New attribute value of dim `d` for a wedge not on the collapsed edge,
+    /// moved to candidate `c`: its own quadric-optimal value (Hoppe 1999),
+    /// i.e. its chart's linear field extrapolated to the new position.
+    fn solo_attr(&self, w: u32, d: usize, c: &Cand) -> f64 {
+        let cur = self.wattr[w as usize * self.na + d];
+        if let Some((j, wt)) = self.qmap[d] {
+            let m = self.m;
+            let a = self.wq_of(w);
+            if a[4 * m] > 1e-300 && wt > 0.0 {
+                let s = (dot([a[3 * j], a[3 * j + 1], a[3 * j + 2]], c.p) + a[3 * m + j])
+                    / a[4 * m]
+                    / wt;
+                if s.is_finite() {
+                    return s;
+                }
+            }
+        }
+        cur
     }
 
     /// New attribute value of dim `d` for wedge pair `(g, k)` at candidate `c`.
@@ -900,6 +1158,7 @@ impl Work {
             .count()
     }
 
+    #[inline(never)]
     fn valid(&mut self, pl: &Plan, c: &Cand) -> bool {
         let (g, k) = (pl.gone, pl.keep);
         // Link condition: the rings of g and k share exactly the vertices
@@ -1003,11 +1262,18 @@ impl Work {
                 ];
             }
             let na = self.na;
+            let mut suv = [[0f64; 2]; 2 * MAX_WEDGES];
+            for (i, &w) in pl.solo[..pl.nsolo].iter().enumerate() {
+                suv[i] = [self.solo_attr(w, off, c), self.solo_attr(w, off + 1, c)];
+            }
             let uv_of = |w: u32, me: &Work| -> [f64; 2] {
                 for (i, &(wg, wk)) in pl.pairs[..pl.npairs].iter().enumerate() {
                     if w == wg || w == wk {
                         return nuv[i];
                     }
+                }
+                if let Some(i) = pl.solo[..pl.nsolo].iter().position(|&x| x == w) {
+                    return suv[i];
                 }
                 let b = w as usize * na + off;
                 [me.wattr[b], me.wattr[b + 1]]
@@ -1041,10 +1307,378 @@ impl Work {
         true
     }
 
+    // ----- Hausdorff guard ---------------------------------------------------
+
+    /// Queue estimate of a plan's full cost, without measuring anything:
+    /// the error already present around the edge (the points of its
+    /// triangles, the end points' own collapses) or the error this collapse
+    /// is predicted to add (its quadric cost times the running ratio of
+    /// measured to quadric error), whichever is larger. The exact cost is
+    /// measured when the entry is popped; an underestimate is requeued.
+    fn estimate(&self, pl: &Plan) -> f64 {
+        let (a, b) = (pl.gone, pl.keep);
+        let mut h = self.verr[a as usize].max(self.verr[b as usize]) as f64;
+        for v in [a, b] {
+            for &t in self.tris_of(v) {
+                if self.alive_tri(t) {
+                    h = h.max(self.terr[t as usize] as f64);
+                }
+            }
+        }
+        let q = pl.cands[0].cost;
+        self.combine(q, h.max(self.ratio * q))
+    }
+
+    /// Combines the quadric cost with the squared tracked-point distance.
+    #[inline]
+    fn combine(&self, q: f64, h2: f64) -> f64 {
+        match self.params.combine {
+            0 => q.max(self.params.alpha * h2),
+            _ => q + self.params.alpha * h2,
+        }
+    }
+
+    /// Fills `fan` with the triangles around the merged vertex if `pl` is
+    /// applied at `p` (every live triangle of `gone` or `keep` that does not
+    /// contain both).
+    fn build_fan(&self, pl: &Plan, p: [f64; 3], fan: &mut Vec<FanTri>) {
+        let (g, k) = (pl.gone, pl.keep);
+        fan.clear();
+        for v in [g, k] {
+            for &t in self.tris_of(v) {
+                if !self.alive_tri(t) {
+                    continue;
+                }
+                let tv = self.tv[t as usize];
+                if tv.contains(&g) && (v == k || tv.contains(&k)) {
+                    continue;
+                }
+                let c = tv.map(|x| {
+                    if x == g || x == k {
+                        p
+                    } else {
+                        self.pos[x as usize]
+                    }
+                });
+                fan.push((t, c));
+            }
+        }
+    }
+
+    /// The cost of candidate `c` with the tracked-point guard: the largest
+    /// squared distance from the points carried by the affected triangles
+    /// (and the input positions of `gone` and of a moving `keep`) to the new
+    /// fan, and from the new vertex and the midpoints of its edges to the
+    /// input surface, combined with the quadric cost. Stops early once the
+    /// result reaches `bound`.
+    fn effective(&self, pl: &Plan, c: &Cand, bound: f64, probes: bool) -> f64 {
+        if !self.params.track {
+            return c.cost;
+        }
+        if pl.vanish {
+            return self.combine(c.cost, self.vanish_cost(pl));
+        }
+        FAN.with(|f| {
+            let mut fan = f.borrow_mut();
+            self.build_fan(pl, c.p, &mut fan);
+            self.effective_fan(pl, c, bound, &fan, probes)
+        })
+    }
+
+    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri], probes: bool) -> f64 {
+        if fan.is_empty() {
+            return c.cost;
+        }
+        let (g, k) = (pl.gone, pl.keep);
+        let fan_min = |q: [f64; 3], start: f64| {
+            let mut m = start;
+            for (_, t) in fan {
+                let d = point_tri_dist2(q, t);
+                if d < m {
+                    m = d;
+                }
+            }
+            m
+        };
+        let mut worst = 0f64;
+        // Input positions that stop being vertices of the surface.
+        for v in [g, k] {
+            if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
+                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY));
+            }
+        }
+        if self.combine(c.cost, worst) >= bound {
+            return self.combine(c.cost, worst);
+        }
+        for v in [g, k] {
+            for &t in self.tris_of(v) {
+                if !self.alive_tri(t) {
+                    continue;
+                }
+                if v == k && self.tv[t as usize].contains(&g) {
+                    continue; // already seen from g
+                }
+                let mut pt = self.thead[t as usize];
+                if pt == NONE {
+                    continue;
+                }
+                let own = fan.iter().position(|f| f.0 == t);
+                while pt != NONE {
+                    let q = self.ppos[pt as usize];
+                    let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
+                    if d0 > worst {
+                        let d = fan_min(q, d0);
+                        if d > worst {
+                            worst = d;
+                            if self.combine(c.cost, worst) >= bound {
+                                return self.combine(c.cost, worst);
+                            }
+                        }
+                    }
+                    pt = self.pnext[pt as usize];
+                }
+            }
+        }
+        // Simplified -> input: the new vertex and the midpoints of its edges
+        // (each neighbour once: fan triangles list their corners in order,
+        // so the corner after the new vertex is enough).
+        if probes {
+            let p = c.p;
+            worst = worst.max(self.probe(k, p, worst));
+            for (t, _) in fan {
+                let tv = self.tv[*t as usize];
+                let i = tv.iter().position(|&x| x == g || x == k).unwrap_or(0);
+                let x = tv[(i + 1) % 3];
+                worst = worst.max(self.probe(x, lerp(p, self.pos[x as usize], 0.5), worst));
+                // Open fans: the last corner of a border triangle has no
+                // following triangle to cover it.
+                let y = tv[(i + 2) % 3];
+                if self.border[y as usize] || self.border[x as usize] {
+                    worst = worst.max(self.probe(y, lerp(p, self.pos[y as usize], 0.5), worst));
+                }
+                if self.combine(c.cost, worst) >= bound {
+                    return self.combine(c.cost, worst);
+                }
+            }
+        }
+        self.combine(c.cost, worst)
+    }
+
+    /// Squared distance from `q` to the input surface, or a value at most
+    /// `floor` if it is at most `floor`: a surface walk from `start` first;
+    /// only if that would raise `floor` (a walk can overestimate, e.g. across
+    /// layers or shells), the exact distance from the input BVH.
+    #[inline]
+    fn probe(&self, start: u32, q: [f64; 3], floor: f64) -> f64 {
+        let d = self.walk_dist2(start, q, floor);
+        if d <= floor {
+            return d;
+        }
+        if let Some(bvh) = &self.rbvh {
+            let q32 = [q[0] as f32, q[1] as f32, q[2] as f32];
+            if let Some(h) = bvh.closest_point(q32, d as f32) {
+                return d.min(h.dist2 as f64);
+            }
+        }
+        d
+    }
+
+    /// Squared distance from `q` to the input surface, found by walking the
+    /// input mesh from input vertex `start` towards `q` (steepest descent over
+    /// vertex neighbours), then the closest point on the triangles around
+    /// the vertex reached. An upper bound of the true distance (a walk can
+    /// stop in a local minimum); `floor`: stop early once the distance is
+    /// known to be at most this.
+    fn walk_dist2(&self, start: u32, q: [f64; 3], floor: f64) -> f64 {
+        let d2 = |v: u32| {
+            let p = self.pos0[v as usize];
+            let d = [p[0] as f64 - q[0], p[1] as f64 - q[1], p[2] as f64 - q[2]];
+            dot(d, d)
+        };
+        let mut u = start;
+        let mut du = d2(u);
+        if du <= floor {
+            return du;
+        }
+        for _ in 0..WALK_STEPS {
+            let mut best = (du, u);
+            let (s, n) = (
+                self.oadj_start[u as usize] as usize,
+                self.oadj_len[u as usize] as usize,
+            );
+            for &t in &self.oadj[s..s + n] {
+                for x in self.tv_orig[t as usize] {
+                    let d = d2(x);
+                    if d < best.0 {
+                        best = (d, x);
+                    }
+                }
+            }
+            if best.1 == u {
+                break;
+            }
+            (du, u) = best;
+            if du <= floor {
+                return du;
+            }
+        }
+        let (s, n) = (
+            self.oadj_start[u as usize] as usize,
+            self.oadj_len[u as usize] as usize,
+        );
+        let mut m = du;
+        for &t in &self.oadj[s..s + n] {
+            m = m.min(point_tri_dist2(q, &self.tv0(t)));
+        }
+        m
+    }
+
+    /// Squared distance from what vanishes with `pl` (the end points, the
+    /// vertices opposite, their input positions and the points carried by the
+    /// dying triangles) to the anchor shells.
+    fn vanish_cost(&self, pl: &Plan) -> f64 {
+        let (Some(anchor), Some(rbvh)) = (&self.anchor, &self.rbvh) else {
+            return 0.0;
+        };
+        let own = self.tshell[pl.adj[0] as usize];
+        let mut worst = 0f64;
+        let mut probe = |q: [f64; 3]| {
+            let q32 = [q[0] as f32, q[1] as f32, q[2] as f32];
+            if anchor.closest_point(q32, worst as f32).is_some() {
+                return;
+            }
+            // Upper bound: the anchors. Then the input triangles of other
+            // shells that still have live triangles, within that radius.
+            let mut d = anchor
+                .closest_point(q32, f32::INFINITY)
+                .map_or(f64::INFINITY, |h| h.dist2 as f64);
+            let r = d.sqrt().min(VANISH_RADIUS) as f32;
+            let lo = [q32[0] - r, q32[1] - r, q32[2] - r];
+            let hi = [q32[0] + r, q32[1] + r, q32[2] + r];
+            rbvh.for_each_box_overlap(lo, hi, |t| {
+                let s = self.tshell[t as usize];
+                if s == own || self.shell_live[s as usize] == 0 {
+                    return;
+                }
+                let c = self.tv0(t);
+                d = d.min(point_tri_dist2(q, &c));
+            });
+            worst = worst.max(d);
+        };
+        for &t in &pl.adj[..pl.nadj] {
+            for x in self.tv[t as usize] {
+                probe(self.pos[x as usize]);
+                if !self.moved[x as usize] {
+                    continue;
+                }
+                let p = self.pos0[x as usize];
+                probe([p[0] as f64, p[1] as f64, p[2] as f64]);
+            }
+            let mut pt = self.thead[t as usize];
+            while pt != NONE {
+                probe(self.ppos[pt as usize]);
+                pt = self.pnext[pt as usize];
+            }
+        }
+        worst
+    }
+
+    /// Input corner positions of input triangle `t`, by its original
+    /// vertices (vertex ids never change, only positions).
+    fn tv0(&self, t: u32) -> [[f64; 3]; 3] {
+        self.tv_orig[t as usize].map(|v| {
+            let p = self.pos0[v as usize];
+            [p[0] as f64, p[1] as f64, p[2] as f64]
+        })
+    }
+
+    /// Before a collapse: takes the points of every live triangle of `g` and
+    /// `k` into `pbuf` and adds the input positions that leave the surface.
+    fn gather_points(&mut self, pl: &Plan, c: &Cand) {
+        let (g, k) = (pl.gone, pl.keep);
+        let mut buf = std::mem::take(&mut self.pbuf);
+        buf.clear();
+        for v in [g, k] {
+            for i in 0..self.adj_len[v as usize] as usize {
+                let t = self.adj[self.adj_start[v as usize] as usize + i];
+                if !self.alive_tri(t) {
+                    continue;
+                }
+                let mut pt = std::mem::replace(&mut self.thead[t as usize], NONE);
+                while pt != NONE {
+                    buf.push(pt);
+                    pt = self.pnext[pt as usize];
+                }
+            }
+        }
+        for v in [g, k] {
+            if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
+                buf.push(self.ppos.len() as u32);
+                self.ppos.push(self.pos[v as usize]);
+                self.pnext.push(NONE);
+            }
+        }
+        self.pbuf = buf;
+    }
+
+    /// After a collapse: gives every gathered point to the nearest triangle
+    /// around `k` (points of a vanished shell are dropped).
+    fn scatter_points(&mut self, k: u32) {
+        let buf = std::mem::take(&mut self.pbuf);
+        let mut fan = FAN.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        fan.clear();
+        for &t in self.tris_of(k) {
+            if self.alive_tri(t) {
+                fan.push((t, self.tv[t as usize].map(|x| self.pos[x as usize])));
+            }
+        }
+        if !fan.is_empty() {
+            let mut tmp = std::mem::take(&mut self.ptmp);
+            tmp.clear();
+            for &pt in &buf {
+                let q = self.ppos[pt as usize];
+                let mut best = (f64::INFINITY, fan[0].0);
+                for (t, c) in &fan {
+                    let d = point_tri_dist2(q, c);
+                    if d < best.0 {
+                        best = (d, *t);
+                    }
+                }
+                tmp.push((best.1, best.0, pt));
+            }
+            // Each triangle keeps its farthest points only: the nearer ones
+            // rarely decide the maximum, and the lists stay short.
+            tmp.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            for (t, _) in &fan {
+                self.terr[*t as usize] = 0.0;
+            }
+            let mut run = (NONE, 0usize);
+            for &(t, d, pt) in &tmp {
+                if run.0 != t {
+                    run = (t, 0);
+                    self.terr[t as usize] = d as f32;
+                }
+                run.1 += 1;
+                if run.1 > self.params.max_points {
+                    continue;
+                }
+                self.pnext[pt as usize] = self.thead[t as usize];
+                self.thead[t as usize] = pt;
+            }
+            self.ptmp = tmp;
+        }
+        FAN.with(|f| *f.borrow_mut() = fan);
+        self.pbuf = buf;
+    }
+
     // ----- collapse ----------------------------------------------------------
 
+    #[inline(never)]
     fn collapse(&mut self, pl: &Plan, c: &Cand) {
         let (g, k) = (pl.gone, pl.keep);
+        if self.params.track {
+            self.gather_points(pl, c);
+        }
         // Attributes of the merged wedges (before their quadrics merge).
         if pl.mode != Mode::Half {
             let mut vals = [[0f64; 32]; 2];
@@ -1057,6 +1691,15 @@ impl Work {
             for (i, &(_, wk)) in pl.pairs[..pl.npairs].iter().enumerate() {
                 let b = wk as usize * self.na;
                 self.wattr[b..b + na].copy_from_slice(&vals[i][..na]);
+            }
+        }
+        if pl.nsolo > 0 {
+            let na = self.na;
+            for &w in &pl.solo[..pl.nsolo] {
+                for d in 0..na {
+                    let x = self.solo_attr(w, d, c);
+                    self.wattr[w as usize * na + d] = x;
+                }
             }
         }
         let ws = 4 * self.m + 1;
@@ -1104,6 +1747,9 @@ impl Work {
             if self.tv[t as usize].contains(&g) {
                 self.tv[t as usize][0] = NONE;
                 self.live_tris -= 1;
+                if let Some(n) = self.tshell.get(t as usize) {
+                    self.shell_live[*n as usize] -= 1;
+                }
             } else {
                 tmp.push(t);
             }
@@ -1192,6 +1838,9 @@ impl Work {
         if self.adj_len[ku] == 0 {
             self.stamp[ku] = NONE;
         }
+        if self.params.track {
+            self.scatter_points(k);
+        }
     }
 
     fn compact_adjacency(&mut self) {
@@ -1237,24 +1886,32 @@ impl Work {
         out
     }
 
+    /// Version tag of an edge's end points (29 bits; the top bits of an
+    /// entry's tag mark a measured cost and its candidate).
+    #[inline]
+    fn tag(&self, a: u32, b: u32) -> u32 {
+        (self.stamp[a as usize].wrapping_mul(0x9e37_79b9) ^ self.stamp[b as usize].rotate_left(16))
+            & !(EXACT | (3 << 29))
+    }
+
+    #[inline]
     fn entry(&self, a: u32, b: u32, cost: f64) -> Entry {
         Entry {
-            cost,
+            key: key_of(cost),
             a,
             b,
-            sa: self.stamp[a as usize],
-            sb: self.stamp[b as usize],
+            tag: self.tag(a, b),
         }
     }
 
-    fn build_heap(&self) -> BinaryHeap<Entry> {
+    fn build_heap(&self) -> RadixHeap {
         let edges = self.all_edges();
         let mut costs = vec![f64::NAN; edges.len()];
         par_chunks_fill(&mut costs, 1024, |ci, out| {
             for (i, c) in out.iter_mut().enumerate() {
                 let (a, b) = edges[ci * 1024 + i];
                 if let Some(p) = self.plan(a, b) {
-                    *c = p.cands[0].cost;
+                    *c = p.est;
                 }
             }
         });
@@ -1264,7 +1921,7 @@ impl Work {
             .filter(|(_, c)| !c.is_nan())
             .map(|(&(a, b), &c)| self.entry(a, b, c))
             .collect();
-        BinaryHeap::from(entries)
+        RadixHeap::from_vec(entries)
     }
 
     /// Collapses edges until at most `target` triangles are left, the cheapest
@@ -1282,41 +1939,85 @@ impl Work {
                 if self.live_tris <= target {
                     break 'rounds;
                 }
-                if self.stamp[e.a as usize] != e.sa || self.stamp[e.b as usize] != e.sb {
+                if self.stamp[e.a as usize] == NONE
+                    || self.stamp[e.b as usize] == NONE
+                    || self.tag(e.a, e.b) != e.tag & !(EXACT | (3 << 29))
+                {
                     continue;
                 }
-                if e.cost > max_cost {
+                if e.cost() > max_cost {
                     st.error_limited = true;
                     break 'rounds;
                 }
+                st.pops += 1;
                 let Some(pl) = self.plan(e.a, e.b) else {
                     continue;
                 };
-                let next = heap.peek().map_or(f64::INFINITY, |x| x.cost);
-                let mut handled = false;
-                for i in 0..pl.ncand {
-                    let c = pl.cands[i];
-                    if c.cost > max_cost {
-                        break;
+                let next = heap.peek_cost();
+                let (mut best, mut best_q) = (None::<Cand>, 0.0);
+                // A requeued entry carries its measured cost and candidate.
+                if self.params.track && e.tag & EXACT != 0 {
+                    let i = ((e.tag >> 29) & 3) as usize;
+                    if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
+                        best = Some(Cand {
+                            cost: e.cost(),
+                            ..pl.cands[i]
+                        });
+                        best_q = pl.cands[i].cost;
                     }
-                    if !self.valid(&pl, &c) {
-                        continue;
-                    }
-                    handled = true;
-                    if i > 0 && c.cost > next {
-                        heap.push(self.entry(e.a, e.b, c.cost));
-                        break;
-                    }
-                    self.collapse(&pl, &c);
-                    st.collapses += 1;
-                    collapsed += 1;
-                    st.max_cost = st.max_cost.max(c.cost);
-                    self.push_ring(pl.keep, &mut heap);
-                    break;
                 }
-                if !handled {
+                let mut best_i = 0;
+                if best.is_none() {
+                    // The cheapest valid candidate by full cost; the quadric
+                    // part is a lower bound, so the scan stops early.
+                    for i in 0..pl.ncand {
+                        let c = pl.cands[i];
+                        let bound = best.map_or(f64::INFINITY, |b| b.cost);
+                        if c.cost > max_cost || c.cost >= bound {
+                            break;
+                        }
+                        if !self.valid(&pl, &c) {
+                            continue;
+                        }
+                        st.evals += 1;
+                        let cost = self.effective(&pl, &c, bound, self.params.probes);
+                        if cost < bound {
+                            best = Some(Cand { cost, ..c });
+                            best_q = c.cost;
+                            best_i = i;
+                        }
+                    }
+                }
+                let Some(c) = best else {
                     st.refused += 1;
+                    continue;
+                };
+                // Costlier than it was queued at and than the next entry:
+                // requeue with the measured cost (lazy evaluation).
+                let kc = key_of(c.cost);
+                if kc > key_of(next) && kc > e.key {
+                    st.requeued += 1;
+                    let mut en = self.entry(e.a, e.b, c.cost);
+                    en.tag = (en.tag & !(EXACT | (3 << 29))) | EXACT | ((best_i as u32) << 29);
+                    heap.push(en);
+                    continue;
                 }
+                if c.cost > max_cost {
+                    st.error_limited = true;
+                    break 'rounds;
+                }
+                self.collapse(&pl, &c);
+                if self.params.track {
+                    let h = (c.cost - best_q).max(0.0) / self.params.alpha;
+                    self.verr[pl.keep as usize] = h as f32;
+                    if best_q > 1e-300 && !pl.vanish {
+                        self.ratio = 0.95 * self.ratio + 0.05 * (h / best_q).min(1e6);
+                    }
+                }
+                st.collapses += 1;
+                collapsed += 1;
+                st.max_cost = st.max_cost.max(c.cost);
+                self.push_ring(pl.keep, &mut heap);
             }
             if collapsed == 0 {
                 break;
@@ -1325,7 +2026,8 @@ impl Work {
         st
     }
 
-    fn push_ring(&mut self, k: u32, heap: &mut BinaryHeap<Entry>) {
+    #[inline(never)]
+    fn push_ring(&mut self, k: u32, heap: &mut RadixHeap) {
         let gen = self.next_gen();
         for i in 0..self.adj_len[k as usize] as usize {
             let t = self.adj[self.adj_start[k as usize] as usize + i];
@@ -1338,7 +2040,7 @@ impl Work {
                 }
                 self.mark[x as usize] = gen;
                 if let Some(p) = self.plan(k, x) {
-                    heap.push(self.entry(k, x, p.cands[0].cost));
+                    heap.push(self.entry(k, x, p.est));
                 }
             }
         }

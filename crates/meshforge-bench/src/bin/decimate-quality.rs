@@ -223,7 +223,9 @@ fn row(case: &str, target: &str, tool: &str, r: &QualityReport, ms: Option<f64>)
     json!({
         "case": case, "target": target, "tool": tool,
         "triangles": r.triangles_simplified,
-        "hausdorff": r.hausdorff, "mean": r.mean, "rms": r.rms,
+        "hausdorff": r.hausdorff,
+        "h_ref_to_simp": r.hausdorff_ref_to_simplified, "h_simp_to_ref": r.hausdorff_simplified_to_ref,
+        "mean": r.mean, "rms": r.rms,
         "normal_dev_mean_deg": r.normal_dev_mean_deg, "normal_dev_p95_deg": r.normal_dev_p95_deg,
         "flipped": r.flipped_faces,
         "uv_stretch_ref": r.uv_stretch_reference, "uv_stretch": r.uv_stretch_simplified,
@@ -261,7 +263,12 @@ fn md_row(v: &Value) -> String {
         v["target"].as_str().unwrap_or(""),
         v["tool"].as_str().unwrap_or(""),
         v["triangles"],
-        f("hausdorff", 100.0, 3),
+        format!(
+            "{} ({}/{})",
+            f("hausdorff", 100.0, 3),
+            f("h_ref_to_simp", 100.0, 3),
+            f("h_simp_to_ref", 100.0, 3)
+        ),
         f("mean", 100.0, 4),
         f("rms", 100.0, 4),
         f("normal_dev_mean_deg", 1.0, 2),
@@ -278,6 +285,45 @@ fn md_row(v: &Value) -> String {
     )
 }
 
+/// Runs `decimate_quality.py` in headless Blender; returns its stdout.
+#[allow(clippy::too_many_arguments)]
+fn run_blender(
+    blender: &str,
+    skip: bool,
+    threads: usize,
+    script: &Path,
+    input: &Path,
+    out: &Path,
+    object: &str,
+    ratio: f64,
+) -> String {
+    if skip {
+        return String::new();
+    }
+    let res = Command::new(blender)
+        .args([
+            "-b",
+            "--factory-startup",
+            "-t",
+            &threads.to_string(),
+            "--python",
+        ])
+        .arg(script)
+        .arg("--")
+        .arg("--in")
+        .arg(input)
+        .arg("--out")
+        .arg(out)
+        .args(["--object", object, "--ratio", &format!("{ratio:.6}")])
+        .output()
+        .expect("run blender");
+    let mut s = String::from_utf8_lossy(&res.stdout).into_owned();
+    if !res.status.success() {
+        s.push_str(&String::from_utf8_lossy(&res.stderr));
+    }
+    s
+}
+
 fn main() {
     let mut blender = "/Applications/Blender.app/Contents/MacOS/Blender".to_string();
     let mut work = std::env::temp_dir().join("meshforge-decimate-quality");
@@ -287,6 +333,8 @@ fn main() {
     let mut json_out = None;
     let mut opts = DecimateOptions::default();
     let mut skip_blender = false;
+    let mut cache: Option<PathBuf> = None;
+    let mut seams = vec![true];
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().expect("flag needs a value");
@@ -302,6 +350,18 @@ fn main() {
             "--color-weight" => opts.color_weight = v().parse().expect("number"),
             "--boundary-weight" => opts.boundary_weight = v().parse().expect("number"),
             "--skip-blender" => skip_blender = true,
+            // Keep Blender's outputs here and reuse them on later runs (the
+            // directory must stay out of git: hlab outputs are hlab data).
+            "--blender-cache" => cache = Some(PathBuf::from(v())),
+            // `on` (default), `off` (preserve_seams: false) or `both`.
+            "--seams" => {
+                seams = match v().as_str() {
+                    "on" => vec![true],
+                    "off" => vec![false],
+                    "both" => vec![true, false],
+                    x => panic!("--seams on|off|both, not {x}"),
+                }
+            }
             x => panic!("unknown flag {x}"),
         }
     }
@@ -339,33 +399,40 @@ fn main() {
                 Target::Tier(n, tris, _) => (format!("{n} ({tris})"), *tris as f64 / n_in as f64),
             };
             // Blender.
-            let out = work.join(format!("{tag}-{label}-blender.glb").replace(' ', ""));
-            let res = Command::new(if skip_blender {
-                "true"
+            let out_dir = cache.clone().unwrap_or_else(|| work.clone());
+            std::fs::create_dir_all(&out_dir).expect("cache dir");
+            let out = out_dir.join(format!("{tag}-{label}-blender.glb").replace(' ', ""));
+            let info_path = out.with_extension("json");
+            let cached: Option<Value> = cache
+                .as_ref()
+                .and_then(|_| std::fs::read(&info_path).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .filter(|_| out.exists());
+            let stdout = if cached.is_some() {
+                String::new()
             } else {
-                blender.as_str()
-            })
-            .args([
-                "-b",
-                "--factory-startup",
-                "-t",
-                &threads.to_string(),
-                "--python",
-            ])
-            .arg(&script)
-            .arg("--")
-            .arg("--in")
-            .arg(&input)
-            .arg("--out")
-            .arg(&out)
-            .args(["--object", &case.object, "--ratio", &format!("{ratio:.6}")])
-            .output()
-            .expect("run blender");
-            let stdout = String::from_utf8_lossy(&res.stdout);
-            let info: Option<Value> = stdout
-                .lines()
-                .find_map(|l| l.strip_prefix("RESULT "))
-                .and_then(|j| serde_json::from_str(j).ok());
+                run_blender(
+                    &blender,
+                    skip_blender,
+                    threads,
+                    &script,
+                    &input,
+                    &out,
+                    &case.object,
+                    ratio,
+                )
+            };
+            let info: Option<Value> = cached.or_else(|| {
+                stdout
+                    .lines()
+                    .find_map(|l| l.strip_prefix("RESULT "))
+                    .and_then(|j| serde_json::from_str(j).ok())
+            });
+            if cache.is_some() {
+                if let Some(i) = &info {
+                    std::fs::write(&info_path, i.to_string()).expect("write cache info");
+                }
+            }
             let mut target_tris = (ratio * n_in as f64).round() as usize;
             if let Some(info) = &info {
                 let bytes = std::fs::read(&out).expect("blender output");
@@ -390,27 +457,35 @@ fn main() {
                 let v = row(&case.name, &label, "Blender", &r, info["apply_ms"].as_f64());
                 println!("{}", md_row(&v));
                 rows.push(v);
-                let _ = std::fs::remove_file(&out);
-            } else {
-                eprintln!(
-                    "blender failed for {} {label}:\n{}\n{}",
-                    case.name,
-                    stdout,
-                    String::from_utf8_lossy(&res.stderr)
-                );
+                if cache.is_none() {
+                    let _ = std::fs::remove_file(&out);
+                }
+            } else if !skip_blender {
+                eprintln!("blender failed for {} {label}:\n{stdout}", case.name);
             }
             // meshforge, to Blender's count.
-            let mut m = reference.clone();
-            let t0 = Instant::now();
-            let dr =
-                decimate(&mut m, DecimateTarget::Triangles(target_tris), &opts).expect("decimate");
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            m.validate().expect("valid");
-            let r = compare(&reference, &m, &qo);
-            let mut v = row(&case.name, &label, "meshforge", &r, Some(ms));
-            v["reached_target"] = json!(dr.reached_target);
-            println!("{}", md_row(&v));
-            rows.push(v);
+            for &keep_seams in &seams {
+                let mut m = reference.clone();
+                let o = DecimateOptions {
+                    preserve_seams: keep_seams,
+                    ..opts.clone()
+                };
+                let t0 = Instant::now();
+                let dr =
+                    decimate(&mut m, DecimateTarget::Triangles(target_tris), &o).expect("decimate");
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                m.validate().expect("valid");
+                let r = compare(&reference, &m, &qo);
+                let tool = if keep_seams {
+                    "meshforge"
+                } else {
+                    "meshforge seams off"
+                };
+                let mut v = row(&case.name, &label, tool, &r, Some(ms));
+                v["reached_target"] = json!(dr.reached_target);
+                println!("{}", md_row(&v));
+                rows.push(v);
+            }
             // hlab's own tier.
             if let Target::Tier(_, _, tier) = t {
                 let r = compare(&reference, tier, &qo);
