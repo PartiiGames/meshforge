@@ -25,7 +25,7 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 20] = [
+const HAND: [&str; 22] = [
     "fist_min",
     "leak",
     "leak_max",
@@ -46,6 +46,8 @@ const HAND: [&str; 20] = [
     "flat_n",
     "gap_min",
     "gap_n",
+    "spike_n",
+    "spike_mm",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -564,6 +566,8 @@ struct Hand {
     /// mm; 0 = not measured, a measured 0 is stored as 1e-4.
     gap_min: f32,
     gap_n: usize,
+    spike_n: usize,
+    spike_mm: f32,
 }
 
 impl Hand {
@@ -597,6 +601,8 @@ impl Hand {
                 self.gap_min.min(o.gap_min)
             },
             gap_n: self.gap_n.max(o.gap_n),
+            spike_n: self.spike_n.max(o.spike_n),
+            spike_mm: self.spike_mm.max(o.spike_mm),
         }
     }
 }
@@ -695,6 +701,39 @@ fn hand_metrics(
         let (r, n) = finger_roundness(b, h, q, &skm);
         out.round_min = r;
         out.flat_n = n;
+    }
+    if want("spike_n") || want("spike_mm") {
+        // Spikes and jagged rows: growth of the umbrella vector (vertex minus
+        // its hand-neighbour mean), rigid-invariant; counted past 0.2 of
+        // the vertex's mean rest edge.
+        let n = wpos.len();
+        let (mut s0, mut s1) = (vec![[0f32; 3]; n], vec![[0f32; 3]; n]);
+        let (mut cnt, mut el) = (vec![0u32; n], vec![0f32; n]);
+        for &(u, v) in &h.edges {
+            let (u, v) = (u as usize, v as usize);
+            let l = length(sub(wpos[u], wpos[v]));
+            for (a, b) in [(u, v), (v, u)] {
+                for k in 0..3 {
+                    s0[a][k] += wpos[b][k];
+                    s1[a][k] += q[b][k];
+                }
+                cnt[a] += 1;
+                el[a] += l;
+            }
+        }
+        for v in 0..n {
+            if cnt[v] < 3 || !h.on_hand[v] {
+                continue;
+            }
+            let c = cnt[v] as f32;
+            let l0 = length(sub(wpos[v], scale(s0[v], 1.0 / c)));
+            let l1 = length(sub(q[v], scale(s1[v], 1.0 / c)));
+            let grow = l1 - l0;
+            if grow > 0.2 * el[v] / c {
+                out.spike_n += 1;
+            }
+            out.spike_mm = out.spike_mm.max(1e3 * grow);
+        }
     }
     if want("gap_min") || want("gap_n") {
         let (g, n) = finger_gaps(b, h, q);
@@ -1204,6 +1243,8 @@ pub fn eval(
                 put("flat_n", hw.flat_n as f64);
                 put("gap_min", hw.gap_min as f64);
                 put("gap_n", hw.gap_n as f64);
+                put("spike_n", hw.spike_n as f64);
+                put("spike_mm", hw.spike_mm as f64);
                 put("palm_n", palm.0 as f64);
                 put("palm_mm", palm.1 as f64);
                 put("punch_n", punch.0 as f64);
