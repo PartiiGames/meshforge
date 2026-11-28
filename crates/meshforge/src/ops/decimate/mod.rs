@@ -635,6 +635,7 @@ pub fn decimate(
         track: opts.hausdorff_guard,
         face_check: std::env::var_os("MF_NOFACE").is_none(), // TEMP knob
         one_cand: std::env::var_os("MF_ONE").is_some(), // TEMP knob
+        bounded: std::env::var_os("MF_BOUND").is_some(), // TEMP
         tol: std::env::var("MF_TOL").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0), // TEMP
         gate: std::env::var("MF_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0), // TEMP
         quadric_weight: QUADRIC_WEIGHT,
@@ -665,7 +666,11 @@ pub fn decimate(
         .filter(|(k, s)| **k == engine::Kind::Fixed && **s != NONE)
         .count();
     let stats = if target_tris < triangles_before || matches!(target, DecimateTarget::Error(_)) {
-        work.run(target_tris, max_cost)
+        if opts.hausdorff_guard && std::env::var_os("MF_BOUND").is_some() {
+            work.run_bounded(target_tris, max_cost)
+        } else {
+            work.run(target_tris, max_cost)
+        }
     } else {
         Default::default()
     };

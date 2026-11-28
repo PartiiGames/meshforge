@@ -137,6 +137,8 @@ pub(super) struct Params {
     pub gate: f64,
     /// TEMP knob: requeue tolerance (1 = exact order).
     pub tol: f64,
+    /// TEMP knob: error-bounded mode (`Work::run_bounded`).
+    pub bounded: bool,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -1170,7 +1172,7 @@ impl Work {
             vanish,
             est: cands[0].cost,
         };
-        if self.params.track {
+        if self.params.track && !self.params.bounded {
             plan.est = if vanish {
                 self.effective(&plan, &plan.cands[0], f64::INFINITY)
             } else {
@@ -2471,6 +2473,129 @@ impl Work {
             }
             self.mheap = mheap;
             if collapsed == 0 {
+                break;
+            }
+        }
+        st
+    }
+
+    /// Error-bounded variant of [`Work::run`]: collapses go in quadric
+    /// order (as without the guard), each is measured once, and one whose
+    /// tracked-point error exceeds the tolerance `eps` waits in a heap of
+    /// measured errors. When nothing within `eps` is left, `eps` grows to
+    /// the larger of 1.5 x itself and the smallest waiting error, and the
+    /// edges now within it go back. The maximum error ends within 1.5 x of
+    /// the tolerance the target needed (cf. Klein, Liebich & Strasser 1996).
+    pub fn run_bounded(&mut self, target: usize, max_cost: f64) -> RunStats {
+        let mut st = RunStats::default();
+        let qw = self.params.quadric_weight;
+        let mut eps = -1.0f64;
+        let mut wait: BinaryHeap<Measured> = BinaryHeap::new();
+        'rounds: for _ in 0..MAX_ROUNDS {
+            if self.live_tris <= target {
+                break;
+            }
+            st.rounds += 1;
+            let mut heap = self.build_heap();
+            let mut collapsed = 0usize;
+            loop {
+                let e = match heap.pop() {
+                    Some(e) => e,
+                    None => {
+                        // Raise the tolerance; the edges within it go back.
+                        let Some(m) = wait.peek() else { break };
+                        let lo = m.0.cost();
+                        if lo > max_cost {
+                            st.error_limited = true;
+                            break 'rounds;
+                        }
+                        eps = (eps * 1.5).max(lo).min(max_cost);
+                        let mut back = Vec::new();
+                        while let Some(m) = wait.peek() {
+                            if m.0.cost() > eps {
+                                break;
+                            }
+                            let m = wait.pop().expect("peeked").0;
+                            if self.stamp[m.a as usize] == NONE
+                                || self.stamp[m.b as usize] == NONE
+                                || self.tag(m.a, m.b) != m.tag & !META
+                            {
+                                continue;
+                            }
+                            if let Some(pl) = self.plan(m.a, m.b) {
+                                back.push(self.entry(m.a, m.b, pl.est));
+                            }
+                        }
+                        st.rounds += 1;
+                        heap = RadixHeap::from_vec(back);
+                        continue;
+                    }
+                };
+                if self.live_tris <= target {
+                    break 'rounds;
+                }
+                if self.stamp[e.a as usize] == NONE
+                    || self.stamp[e.b as usize] == NONE
+                    || self.tag(e.a, e.b) != e.tag & !META
+                {
+                    continue;
+                }
+                st.pops += 1;
+                let Some(pl) = self.plan(e.a, e.b) else {
+                    continue;
+                };
+                // Valid candidates in quadric order; the first within the
+                // tolerance (and facing the input) wins.
+                let mut chosen = None;
+                let mut least = f64::INFINITY;
+                for i in 0..pl.ncand {
+                    let c = pl.cands[i];
+                    if !self.valid(&pl, &c) {
+                        continue;
+                    }
+                    st.evals += 1;
+                    let full = self.effective(&pl, &c, f64::INFINITY);
+                    let mut h = (full - qw * c.cost).max(0.0);
+                    if eps < 0.0 {
+                        // First measurement sets the scale.
+                        eps = (4.0 * h).max(1e-14);
+                    }
+                    if h <= eps
+                        && self.params.face_check
+                        && !pl.vanish
+                        && self.near_layer(&pl, h)
+                        && !self.faces_input(&pl, &Cand { cost: full, ..c })
+                    {
+                        st.flip_refused += 1;
+                        h *= flip_penalty();
+                    }
+                    if h <= eps && full <= max_cost {
+                        chosen = Some((Cand { cost: full, ..c }, h));
+                        break;
+                    }
+                    least = least.min(if full > max_cost { full } else { h });
+                    if pl.vanish {
+                        break;
+                    }
+                }
+                let Some((c, h)) = chosen else {
+                    if least.is_finite() {
+                        let mut en = self.entry(e.a, e.b, least);
+                        en.ver = self.ver(e.a, e.b);
+                        wait.push(Measured(en));
+                    } else {
+                        st.refused += 1;
+                    }
+                    continue;
+                };
+                self.collapse(&pl, &c);
+                self.verr[pl.keep as usize] = h as f32;
+                st.collapses += 1;
+                collapsed += 1;
+                st.max_cost = st.max_cost.max(c.cost);
+                self.push_ring(pl.keep, &mut heap);
+            }
+            if collapsed == 0 && wait.is_empty() {
                 break;
             }
         }
