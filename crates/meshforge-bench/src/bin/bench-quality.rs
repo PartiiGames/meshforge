@@ -1,0 +1,1043 @@
+//! bench-quality: the quality half of every timed bench-blender case.
+//!
+//! ```sh
+//! target/release/bench-quality --cases bench-blender/cases.json \
+//!   --dir bench-results/<node>/<date> [--samples 100000] [--case NAME]... [--out FILE]
+//! ```
+//!
+//! In the same job as the timings, `blender_bench.py --mesh-out` and
+//! `meshforge-bench --mesh-out` write each case's result mesh (untimed) to
+//! `<dir>/meshes/blender/` and `<dir>/meshes/meshforge/` (format:
+//! `meshforge_bench::meshfile`). This tool compares the two per case and
+//! writes `<dir>/quality.json`, which `compare.py` prints next to every
+//! speed row (and without which it prints no speed number).
+//!
+//! What is measured, by op (see bench-blender/README.md, "Quality check"):
+//!
+//! * every geometric op: two-sided sampled Hausdorff and mean distance
+//!   between the two results in % of Blender's bounding-box diagonal
+//!   (`ops::decimate::quality::compare`, Blender's result as reference),
+//!   face-normal deviation at the samples (mean, p95, max), closed /
+//!   boundary / non-manifold edges of both from the raw polygons, signed
+//!   volume of both when closed;
+//! * `decimate`: also each result against the input;
+//! * `uv_*`: stretch, flips, overlap and packing of both (`uv::measure`);
+//! * `vertex_normals`: per-vertex angle of ours and Blender's against an f64
+//!   reference and against each other;
+//! * `gltf_export`: both .glb files read back (positions, normals, indices)
+//!   against the input, the triangles of the two files against each other,
+//!   both imported by `meshforge::io::gltf::import`, and their sizes.
+//!
+//! The verdict thresholds are each case's `quality` block in `cases.json`.
+
+use meshforge::ops::decimate::quality::{compare, QualityOptions, QualityReport};
+use meshforge::{Mesh, Point3};
+use meshforge_bench::meshfile::{signed_volume, MeshFile, Topology};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+const SCHEMA: &str = "meshforge-bench-quality/1";
+
+struct Args {
+    cases: String,
+    dir: PathBuf,
+    out: Option<PathBuf>,
+    samples: usize,
+    case: Vec<String>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut it = std::env::args().skip(1);
+    let mut a = Args {
+        cases: String::new(),
+        dir: PathBuf::new(),
+        out: None,
+        samples: 100_000,
+        case: Vec::new(),
+    };
+    let need = |it: &mut std::iter::Skip<std::env::Args>, f: &str| {
+        it.next().ok_or(format!("{f} needs a value"))
+    };
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--cases" => a.cases = need(&mut it, "--cases")?,
+            "--dir" => a.dir = need(&mut it, "--dir")?.into(),
+            "--out" => a.out = Some(need(&mut it, "--out")?.into()),
+            "--samples" => {
+                a.samples = need(&mut it, "--samples")?
+                    .parse()
+                    .map_err(|e| format!("--samples: {e}"))?
+            }
+            "--case" => a.case.push(need(&mut it, "--case")?),
+            o => {
+                return Err(format!(
+                    "unknown option {o}\nusage: bench-quality --cases cases.json --dir RESULTS_DIR [--samples N] [--case NAME]... [--out FILE]"
+                ))
+            }
+        }
+    }
+    if a.cases.is_empty() || a.dir.as_os_str().is_empty() {
+        return Err("--cases and --dir are required".into());
+    }
+    Ok(a)
+}
+
+/// Verdict thresholds of a case (`cases.json` `quality`), with defaults.
+struct Tol {
+    match_h: f64,
+    match_n: f64,
+    tol_h: f64,
+    tol_n: f64,
+    volume_rel: f64,
+    vs_blender_ratio: f64,
+    vn_max: f64,
+}
+
+impl Tol {
+    fn of(case: &Value) -> Tol {
+        let q = case.get("quality").cloned().unwrap_or(json!({}));
+        let g = |k: &str, d: f64| q.get(k).and_then(Value::as_f64).unwrap_or(d);
+        let match_h = g("match_hausdorff_pct", 1e-4);
+        let match_n = g("match_normal_mean_deg", 0.05);
+        Tol {
+            match_h,
+            match_n,
+            tol_h: g("tol_hausdorff_pct", match_h),
+            tol_n: g("tol_normal_mean_deg", match_n),
+            volume_rel: g("volume_rel_tol", 1e-3),
+            vs_blender_ratio: g("tol_vs_blender_ratio", 1.25),
+            vn_max: g("match_vertex_normal_max_deg", 0.01),
+        }
+    }
+}
+
+fn r(x: f64) -> f64 {
+    // Keep the JSON readable: 6 significant digits.
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let d = 5 - x.abs().log10().floor() as i32;
+    let p = 10f64.powi(d.clamp(-300, 300));
+    (x * p).round() / p
+}
+
+fn qrep(q: &QualityReport) -> Value {
+    json!({
+        "hausdorff_pct": r(q.hausdorff as f64 * 100.0),
+        "mean_pct": r(q.mean as f64 * 100.0),
+        "rms_pct": r(q.rms as f64 * 100.0),
+        "normal_mean_deg": r(q.normal_dev_mean_deg as f64),
+        "normal_p95_deg": r(q.normal_dev_p95_deg as f64),
+        "normal_max_deg": r(q.normal_dev_max_deg as f64),
+        "flipped_faces": q.flipped_faces,
+        "triangles": [q.triangles_reference, q.triangles_simplified],
+    })
+}
+
+fn topo(t: &Topology) -> Value {
+    json!({
+        "edges": t.edges, "closed": t.closed(), "boundary_edges": t.boundary_edges,
+        "nonmanifold_edges": t.nonmanifold_edges, "misoriented_edges": t.misoriented_edges,
+    })
+}
+
+fn load(path: &Path) -> Result<MeshFile, String> {
+    MeshFile::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn mesh(f: &MeshFile) -> Result<Mesh, String> {
+    f.to_mesh(&f.pos)
+}
+
+fn fmt_pct(x: f64) -> String {
+    if x == 0.0 {
+        "0".into()
+    } else if x < 1e-3 {
+        format!("{x:.1e}")
+    } else {
+        format!("{x:.3}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Geometric ops: both results against each other.
+// ---------------------------------------------------------------------------
+
+struct Geo {
+    q: QualityReport,
+    tb: Topology,
+    tm: Topology,
+    vol: Option<(f64, f64, f64)>,
+    json: Value,
+}
+
+fn geometry(b: &MeshFile, m: &MeshFile, samples: usize) -> Result<Geo, String> {
+    let (mb, mm) = (mesh(b)?, mesh(m)?);
+    let q = compare(
+        &mb,
+        &mm,
+        &QualityOptions {
+            samples,
+            ..Default::default()
+        },
+    );
+    let (tb, tm) = (Topology::of(b), Topology::of(m));
+    let vol = (tb.closed() && tm.closed()).then(|| {
+        let (vb, vm) = (signed_volume(&b.pos, b), signed_volume(&m.pos, m));
+        (vb, vm, (vm - vb).abs() / vb.abs().max(1e-300))
+    });
+    // Same counts and corner lists: also the largest per-vertex difference.
+    let same_topology = b.sizes == m.sizes && b.corners == m.corners;
+    let max_vertex_delta = (b.pos.len() == m.pos.len() && same_topology).then(|| {
+        b.pos
+            .iter()
+            .zip(&m.pos)
+            .map(|(x, y)| (0..3).map(|k| (x[k] - y[k]).abs()).fold(0f32, f32::max))
+            .fold(0f32, f32::max) as f64
+    });
+    let json = json!({
+        "counts": {
+            "blender": { "verts": b.pos.len(), "edges": tb.edges, "faces": b.sizes.len() },
+            "meshforge": { "verts": m.pos.len(), "edges": tm.edges, "faces": m.sizes.len() },
+        },
+        "ours_vs_blender": qrep(&q),
+        "topology": { "blender": topo(&tb), "meshforge": topo(&tm) },
+        "volume": vol.map(|(vb, vm, rel)| json!({ "blender": vb, "meshforge": vm, "rel_diff": r(rel) })),
+        "same_vertex_order_and_faces": same_topology,
+        "max_vertex_delta": max_vertex_delta,
+    });
+    Ok(Geo {
+        q,
+        tb,
+        tm,
+        vol,
+        json,
+    })
+}
+
+fn closed_str(g: &Geo) -> String {
+    let s = |t: &Topology| {
+        if t.closed() {
+            "closed".to_string()
+        } else {
+            format!(
+                "{} bnd/{} nm/{} mis",
+                t.boundary_edges, t.nonmanifold_edges, t.misoriented_edges
+            )
+        }
+    };
+    let (a, b) = (s(&g.tm), s(&g.tb));
+    if a == b {
+        format!("{a} both")
+    } else {
+        format!("ours {a}, Blender {b}")
+    }
+}
+
+fn geo_summary(g: &Geo) -> String {
+    let mut s = format!(
+        "H {}% mean {}% | n {:.2}°/{:.2}°/{:.2}° (mean/p95/max) | {}",
+        fmt_pct(g.q.hausdorff as f64 * 100.0),
+        fmt_pct(g.q.mean as f64 * 100.0),
+        g.q.normal_dev_mean_deg,
+        g.q.normal_dev_p95_deg,
+        g.q.normal_dev_max_deg,
+        closed_str(g)
+    );
+    if let Some((_, _, rel)) = g.vol {
+        s += &format!(" | vol Δ {rel:.1e}");
+    }
+    s
+}
+
+/// Generic verdict: match / within tolerance / differs.
+fn geo_verdict(g: &Geo, t: &Tol) -> (String, Vec<String>) {
+    let h = g.q.hausdorff as f64 * 100.0;
+    let n = g.q.normal_dev_mean_deg as f64;
+    let mut why = Vec::new();
+    let topo_same = g.tb.closed() == g.tm.closed()
+        && g.tb.boundary_edges == g.tm.boundary_edges
+        && g.tb.nonmanifold_edges == g.tm.nonmanifold_edges;
+    if !topo_same {
+        why.push("closed/boundary status differs".to_string());
+    }
+    let vol_ok = g.vol.is_none_or(|(_, _, rel)| rel <= t.volume_rel);
+    if !vol_ok {
+        why.push(format!("volumes differ by more than {:.0e}", t.volume_rel));
+    }
+    if g.q.flipped_faces > 0 {
+        why.push(format!(
+            "{} of our faces face away from Blender's",
+            g.q.flipped_faces
+        ));
+    }
+    let base_ok = topo_same && vol_ok;
+    let v = if base_ok && h <= t.match_h && n <= t.match_n {
+        "match"
+    } else if base_ok && h <= t.tol_h && n <= t.tol_n {
+        why.push(format!(
+            "H {}% <= {}%, normal mean {n:.3}° <= {}°",
+            fmt_pct(h),
+            t.tol_h,
+            t.tol_n
+        ));
+        "within tolerance"
+    } else {
+        if h > t.tol_h {
+            why.push(format!("H {}% > {}%", fmt_pct(h), t.tol_h));
+        }
+        if n > t.tol_n {
+            why.push(format!("normal mean {n:.3}° > {}°", t.tol_n));
+        }
+        "differs"
+    };
+    (v.to_string(), why)
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------
+
+/// The case input: meshforge-bench's `<case>.input.mfbq`, or for `obj_file`
+/// inputs the repository file (positions and polygons, as both benches read it).
+fn input(case: &Value, mdir: &Path, root: &Path) -> Result<MeshFile, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    if case["input"]["generator"].as_str() == Some("obj_file") {
+        let path = root.join(case["input"]["params"]["path"].as_str().unwrap_or(""));
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut f = MeshFile::default();
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            match it.next() {
+                Some("v") => {
+                    let c: Vec<f64> = it.take(3).filter_map(|x| x.parse().ok()).collect();
+                    if c.len() != 3 {
+                        return Err(format!("{}: short v line", path.display()));
+                    }
+                    f.pos.push([c[0] as f32, c[1] as f32, c[2] as f32]);
+                }
+                Some("f") => {
+                    let n = f.pos.len() as i64;
+                    let mut k = 0;
+                    for w in it {
+                        let i: i64 = w
+                            .split('/')
+                            .next()
+                            .unwrap_or("")
+                            .parse()
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        f.corners.push((if i < 0 { n + i } else { i - 1 }) as u32);
+                        k += 1;
+                    }
+                    f.sizes.push(k);
+                }
+                _ => {}
+            }
+        }
+        return Ok(f);
+    }
+    load(&mdir.join(format!("{name}.input.mfbq")))
+}
+
+// ---------------------------------------------------------------------------
+// UV cases
+// ---------------------------------------------------------------------------
+
+/// The UVs of `f` in the corner order of `inp` (each face may start at a
+/// different corner; faces must be the input's, in order).
+fn uvs_in_input_order(inp: &MeshFile, f: &MeshFile) -> Result<Vec<[f32; 2]>, String> {
+    let uv = f.uvs.as_ref().ok_or("no UVs in the result file")?;
+    if f.sizes != inp.sizes {
+        return Err("UV result does not have the input's faces".into());
+    }
+    let mut out = vec![[0f32; 2]; inp.corners.len()];
+    let mut start = 0usize;
+    for &s in &inp.sizes {
+        let s = s as usize;
+        let a = &inp.corners[start..start + s];
+        let b = &f.corners[start..start + s];
+        let rot = (0..s)
+            .find(|&k| (0..s).all(|i| b[(i + k) % s] == a[i]))
+            .ok_or("UV result changed a face's corners")?;
+        for i in 0..s {
+            out[start + i] = uv[start + (i + rot) % s];
+        }
+        start += s;
+    }
+    Ok(out)
+}
+
+fn uv_case(
+    inp: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let mut mb = inp.clone();
+    mb.uvs = Some(uvs_in_input_order(inp, b)?);
+    let mut mm = inp.clone();
+    mm.uvs = Some(uvs_in_input_order(inp, m)?);
+    let measure = |f: &MeshFile| -> Result<meshforge::uv::UvMetrics, String> {
+        meshforge::uv::measure(&f.to_mesh(&f.pos)?, meshforge::attr::UV0)
+            .ok_or("no uv layer".into())
+    };
+    let (qb, qm) = (measure(&mb)?, measure(&mm)?);
+    let j = |q: &meshforge::uv::UvMetrics| {
+        json!({
+            "charts": q.charts, "l2_stretch": r(q.l2_stretch), "max_stretch": r(q.max_stretch),
+            "p99_stretch": r(q.p99_stretch), "angle_distortion_deg": r(q.angle_distortion_deg),
+            "flipped": q.flipped, "uv_degenerate": q.uv_degenerate, "overlap": r(q.overlap),
+            "pack_efficiency": r(q.pack_efficiency), "out_of_bounds": q.out_of_bounds,
+            "seam_length": r(q.seam_length),
+        })
+    };
+    let metrics = json!({
+        "geometry": "unchanged by both (topology checked against the input)",
+        "uv": { "blender": j(&qb), "meshforge": j(&qm) },
+    });
+    let summary = format!(
+        "L2 {:.4} vs {:.4} | max {:.2} vs {:.2} | flips {} vs {} | overlap {:.2}% vs {:.2}% | pack {:.1}% vs {:.1}% | charts {} vs {} (ours vs Blender)",
+        qm.l2_stretch, qb.l2_stretch, qm.max_stretch, qb.max_stretch, qm.flipped, qb.flipped,
+        qm.overlap * 100.0, qb.overlap * 100.0, qm.pack_efficiency * 100.0, qb.pack_efficiency * 100.0,
+        qm.charts, qb.charts
+    );
+    let mut worse = Vec::new();
+    if qm.l2_stretch > qb.l2_stretch * 1.001 {
+        worse.push(format!(
+            "L2 stretch {:.4} > {:.4}",
+            qm.l2_stretch, qb.l2_stretch
+        ));
+    }
+    if qm.max_stretch > qb.max_stretch * 1.001 {
+        worse.push(format!(
+            "max stretch {:.3} > {:.3}",
+            qm.max_stretch, qb.max_stretch
+        ));
+    }
+    if qm.flipped > qb.flipped {
+        worse.push(format!("flips {} > {}", qm.flipped, qb.flipped));
+    }
+    if qm.overlap > qb.overlap + 1e-4 {
+        worse.push(format!(
+            "overlap {:.3}% > {:.3}%",
+            qm.overlap * 100.0,
+            qb.overlap * 100.0
+        ));
+    }
+    if qm.out_of_bounds > 0 {
+        worse.push(format!("{} UVs outside [0,1]²", qm.out_of_bounds));
+    }
+    let mut notes = Vec::new();
+    if qm.pack_efficiency < qb.pack_efficiency {
+        notes.push(format!(
+            "pack efficiency lower ({:.1}% vs {:.1}%)",
+            qm.pack_efficiency * 100.0,
+            qb.pack_efficiency * 100.0
+        ));
+    }
+    let v = if worse.is_empty() {
+        notes.insert(
+            0,
+            "stretch, flips and overlap no worse than Smart UV Project; charts differ by design"
+                .into(),
+        );
+        "within tolerance"
+    } else {
+        notes.extend(worse);
+        "differs"
+    };
+    Ok((metrics, summary, v.into(), notes))
+}
+
+// ---------------------------------------------------------------------------
+// Vertex normals
+// ---------------------------------------------------------------------------
+
+/// f64 angle-weighted vertex normals (Thürmer & Wüthrich 1998): Newell face
+/// normals, corner angles by atan2(|a x b|, a . b); the unnormalised sum and
+/// the sum of angles per vertex (same as bench-blender/normals_accuracy.py).
+fn reference_normals(f: &MeshFile) -> (Vec<[f64; 3]>, Vec<f64>) {
+    let p = |i: u32| f.pos[i as usize].map(|x| x as f64);
+    let mut acc = vec![[0f64; 3]; f.pos.len()];
+    let mut angsum = vec![0f64; f.pos.len()];
+    for face in f.faces() {
+        let k = face.len();
+        let mut n = [0f64; 3];
+        for i in 0..k {
+            let (a, b) = (p(face[i]), p(face[(i + 1) % k]));
+            n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        let ln = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if ln <= 0.0 {
+            continue;
+        }
+        let n = n.map(|x| x / ln);
+        for i in 0..k {
+            let c = p(face[i]);
+            let a = sub(p(face[(i + 1) % k]), c);
+            let b = sub(p(face[(i + k - 1) % k]), c);
+            let ang = len(cross(a, b)).atan2(dot(a, b));
+            let v = face[i] as usize;
+            for d in 0..3 {
+                acc[v][d] += n[d] * ang;
+            }
+            angsum[v] += ang;
+        }
+    }
+    (acc, angsum)
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn len(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+fn angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
+    len(cross(a, b)).atan2(dot(a, b)).to_degrees()
+}
+
+/// mean, p99, max of a list of angles.
+fn stats(mut v: Vec<f64>) -> Value {
+    if v.is_empty() {
+        return json!(null);
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let mean = v.iter().sum::<f64>() / v.len() as f64;
+    let p99 = v[(v.len() * 99 / 100).min(v.len() - 1)];
+    json!({ "mean_deg": r(mean), "p99_deg": r(p99), "max_deg": r(v[v.len() - 1]), "n": v.len() })
+}
+
+fn normals_case(
+    b: &MeshFile,
+    m: &MeshFile,
+    t: &Tol,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    if b.pos != m.pos || b.sizes != m.sizes {
+        return Err("vertex_normals: the two meshes differ (positions or faces)".into());
+    }
+    let nb = b.normals.as_ref().ok_or("Blender file has no normals")?;
+    let nm = m.normals.as_ref().ok_or("meshforge file has no normals")?;
+    let (acc, _) = reference_normals(m);
+    let f64v = |n: &[f32; 3]| n.map(|x| x as f64);
+    let (mut eb, mut em, mut ebm) = (Vec::new(), Vec::new(), Vec::new());
+    let mut skipped = 0;
+    for v in 0..acc.len() {
+        if len(acc[v]) < 1e-3 {
+            skipped += 1;
+            continue;
+        }
+        let (b, m) = (f64v(&nb[v]), f64v(&nm[v]));
+        eb.push(angle_deg(acc[v], b));
+        em.push(angle_deg(acc[v], m));
+        ebm.push(angle_deg(m, b));
+    }
+    let (sb, sm, sbm) = (stats(eb), stats(em), stats(ebm));
+    let g = |s: &Value, k: &str| s[k].as_f64().unwrap_or(f64::NAN);
+    let summary = format!(
+        "vs f64 ref: ours mean {:.1e}° p99 {:.1e}° max {:.1e}°; Blender mean {:.1e}° p99 {:.1e}° max {:.1e}° | ours vs Blender max {:.1e}°",
+        g(&sm, "mean_deg"), g(&sm, "p99_deg"), g(&sm, "max_deg"),
+        g(&sb, "mean_deg"), g(&sb, "p99_deg"), g(&sb, "max_deg"),
+        g(&sbm, "max_deg")
+    );
+    let metrics = json!({
+        "vs_f64_reference": { "meshforge": sm, "blender": sb },
+        "ours_vs_blender": sbm,
+        "skipped_vertices": skipped,
+        "same_positions_and_faces": true,
+    });
+    let mut notes = Vec::new();
+    let v = if g(&sbm, "max_deg") <= t.vn_max {
+        "match"
+    } else if g(&sm, "max_deg") <= g(&sb, "max_deg").max(t.vn_max) * 2.0 {
+        notes.push("ours no further from the f64 reference than Blender (max within 2x)".into());
+        "within tolerance"
+    } else {
+        notes.push("ours further from the f64 reference than Blender".into());
+        "differs"
+    };
+    Ok((metrics, summary, v.into(), notes))
+}
+
+// ---------------------------------------------------------------------------
+// glTF export
+// ---------------------------------------------------------------------------
+
+struct Glb {
+    bytes: usize,
+    pos: Vec<[f32; 3]>,
+    nrm: Option<Vec<[f32; 3]>>,
+    idx: Vec<u32>,
+}
+
+/// Reads positions, normals and indices of every mesh primitive of a .glb
+/// (our own reader, independent of meshforge's importer).
+fn read_glb(b: &[u8]) -> Result<Glb, String> {
+    if b.len() < 20 || &b[0..4] != b"glTF" {
+        return Err("not a glb".into());
+    }
+    let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let jlen = u(12);
+    let doc: Value = serde_json::from_slice(&b[20..20 + jlen]).map_err(|e| e.to_string())?;
+    let bin_start = 20 + jlen + 8;
+    let bin = b
+        .get(bin_start..bin_start + u(20 + jlen))
+        .ok_or("no BIN chunk")?;
+    let acc = |i: u64| -> Result<(Vec<f64>, usize), String> {
+        let a = &doc["accessors"][i as usize];
+        let bv = &doc["bufferViews"][a["bufferView"].as_u64().ok_or("sparse accessor")? as usize];
+        let count = a["count"].as_u64().unwrap_or(0) as usize;
+        let comps = match a["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            t => return Err(format!("accessor type {t:?}")),
+        };
+        let (csize, read): (usize, fn(&[u8]) -> f64) = match a["componentType"].as_u64() {
+            Some(5126) => (4, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64),
+            Some(5125) => (4, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64),
+            Some(5123) => (2, |s| u16::from_le_bytes([s[0], s[1]]) as f64),
+            Some(5121) => (1, |s| s[0] as f64),
+            c => return Err(format!("component type {c:?}")),
+        };
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = bv["byteStride"]
+            .as_u64()
+            .map_or(csize * comps, |s| s as usize);
+        let mut out = Vec::with_capacity(count * comps);
+        for e in 0..count {
+            for c in 0..comps {
+                let o = off + e * stride + c * csize;
+                out.push(read(bin.get(o..o + csize).ok_or("accessor out of range")?));
+            }
+        }
+        Ok((out, comps))
+    };
+    let mut g = Glb {
+        bytes: b.len(),
+        pos: Vec::new(),
+        nrm: Some(Vec::new()),
+        idx: Vec::new(),
+    };
+    for mesh in doc["meshes"].as_array().into_iter().flatten() {
+        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+            if prim["mode"].as_u64().unwrap_or(4) != 4 {
+                return Err("non-triangle primitive".into());
+            }
+            let base = g.pos.len() as u32;
+            let (p, _) = acc(prim["attributes"]["POSITION"]
+                .as_u64()
+                .ok_or("no POSITION")?)?;
+            let n = p.len() / 3;
+            g.pos.extend(
+                p.chunks_exact(3)
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]),
+            );
+            match (prim["attributes"]["NORMAL"].as_u64(), g.nrm.as_mut()) {
+                (Some(i), Some(out)) => {
+                    let (q, _) = acc(i)?;
+                    out.extend(
+                        q.chunks_exact(3)
+                            .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]),
+                    );
+                }
+                _ => g.nrm = None,
+            }
+            match prim["indices"].as_u64() {
+                Some(i) => g.idx.extend(acc(i)?.0.iter().map(|&x| base + x as u32)),
+                None => g.idx.extend(base..base + n as u32),
+            }
+        }
+    }
+    Ok(g)
+}
+
+type PosMap = fn([f32; 3]) -> [f32; 3];
+
+/// glTF (Y up) back to a Z-up frame: (x, y, z) -> (x, -z, y).
+fn from_y_up(p: [f32; 3]) -> [f32; 3] {
+    [p[0], -p[2], p[1]]
+}
+
+struct GlbCheck {
+    json: Value,
+    q: QualityReport,
+    pos_err: Option<f64>,
+    nrm_err: Option<f64>,
+    tris: Vec<[u32; 3]>,
+    axis: &'static str,
+    counts: (usize, usize),
+}
+
+fn check_glb(
+    bytes: &[u8],
+    inp: &MeshFile,
+    inp_mesh: &Mesh,
+    ref_n: &[[f64; 3]],
+    samples: usize,
+) -> Result<GlbCheck, String> {
+    let g = read_glb(bytes)?;
+    // Which frame: as-is, or Blender's Z-up -> Y-up conversion undone.
+    let err = |map: fn([f32; 3]) -> [f32; 3]| -> Option<f64> {
+        (g.pos.len() == inp.pos.len()).then(|| {
+            g.pos
+                .iter()
+                .zip(&inp.pos)
+                .map(|(a, b)| {
+                    let a = map(*a);
+                    (0..3).map(|k| (a[k] - b[k]).abs()).fold(0f32, f32::max) as f64
+                })
+                .fold(0f64, f64::max)
+        })
+    };
+    let id: fn([f32; 3]) -> [f32; 3] = |p| p;
+    let (e_id, e_y) = (err(id), err(from_y_up));
+    let (axis, map, pos_err): (&'static str, PosMap, Option<f64>) = match (e_id, e_y) {
+        (Some(a), Some(b)) if b < a => ("Z-up converted to Y-up (x, z, -y)", from_y_up, Some(b)),
+        (Some(a), _) => ("coordinates unchanged", id, Some(a)),
+        _ => ("unknown (vertex count differs from the input)", id, None),
+    };
+    let pos: Vec<Point3> = g.pos.iter().map(|p| map(*p)).collect();
+    let nrm_err = match (&g.nrm, pos_err) {
+        (Some(n), Some(_)) => Some(
+            n.iter()
+                .zip(ref_n)
+                .map(|(a, r)| angle_deg(map(*a).map(|x| x as f64), *r))
+                .fold(0f64, f64::max),
+        ),
+        _ => None,
+    };
+    let gm = Mesh::from_triangles(&pos, &g.idx).map_err(|e| e.to_string())?;
+    let q = compare(
+        inp_mesh,
+        &gm,
+        &QualityOptions {
+            samples,
+            ..Default::default()
+        },
+    );
+    // Round trip through meshforge's importer.
+    let rt = match meshforge::io::gltf::import(bytes) {
+        Ok(s) => json!({
+            "ok": true,
+            "objects": s.objects.len(),
+            "verts": s.objects.iter().map(|o| o.mesh.num_vertices()).sum::<usize>(),
+            "faces": s.objects.iter().map(|o| o.mesh.num_faces()).sum::<usize>(),
+        }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    };
+    let tris: Vec<[u32; 3]> = g.idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let json = json!({
+        "bytes": g.bytes,
+        "vertices": g.pos.len(),
+        "triangles": tris.len(),
+        "has_normals": g.nrm.is_some(),
+        "axis": axis,
+        "max_position_error": pos_err,
+        "max_normal_error_deg": nrm_err.map(r),
+        "vs_input": qrep(&q),
+        "meshforge_import": rt,
+    });
+    let counts = (g.pos.len(), tris.len());
+    Ok(GlbCheck {
+        json,
+        q,
+        pos_err,
+        nrm_err,
+        tris,
+        axis,
+        counts,
+    })
+}
+
+/// A triangle with its smallest index first (winding kept).
+fn canon(t: [u32; 3]) -> [u32; 3] {
+    let k = (0..3).min_by_key(|&i| t[i]).unwrap_or(0);
+    [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+}
+
+fn gltf_case(
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+    inp: &MeshFile,
+    samples: usize,
+    t: &Tol,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let rd = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let (bb, mb) = (
+        rd(bdir.join(format!("{name}.glb")))?,
+        rd(mdir.join(format!("{name}.glb")))?,
+    );
+    let inp_mesh = mesh(inp)?;
+    let (acc, _) = reference_normals(inp);
+    let cb = check_glb(&bb, inp, &inp_mesh, &acc, samples)?;
+    let cm = check_glb(&mb, inp, &inp_mesh, &acc, samples)?;
+    // Triangles of the two files against each other (vertex numbering is the
+    // input's when both kept it).
+    let same_tris = (cb.pos_err.is_some() && cm.pos_err.is_some()).then(|| {
+        let set: std::collections::HashSet<[u32; 3]> = cb.tris.iter().map(|&x| canon(x)).collect();
+        cm.tris.iter().filter(|&&x| set.contains(&canon(x))).count()
+    });
+    let metrics = json!({
+        "blender": cb.json,
+        "meshforge": cm.json,
+        "triangles_in_both_files": same_tris,
+        "size_ratio_ours_over_blender": r(mb.len() as f64 / bb.len() as f64),
+    });
+    let ok = |c: &GlbCheck| {
+        c.q.hausdorff as f64 * 100.0 <= t.match_h
+            && c.q.flipped_faces == 0
+            && c.nrm_err.is_some_and(|e| e <= t.match_n)
+            && c.json["meshforge_import"]["ok"] == json!(true)
+    };
+    let mut notes = Vec::new();
+    if cb.axis != cm.axis {
+        notes.push(format!(
+            "axis convention differs: ours {}, Blender {} (each relative to its own frame; compared after undoing it)",
+            cm.axis, cb.axis
+        ));
+    }
+    if let Some(n) = same_tris {
+        if n != cm.tris.len() {
+            notes.push(format!(
+                "{} of {} triangles differ in diagonal or winding between the files",
+                cm.tris.len() - n,
+                cm.tris.len()
+            ));
+        }
+    }
+    let v = if ok(&cb) && ok(&cm) && cb.counts == cm.counts {
+        "match"
+    } else if ok(&cm) {
+        notes.push("ours round-trips exactly; files differ in layout".into());
+        "within tolerance"
+    } else {
+        "differs"
+    };
+    let summary = format!(
+        "round trip vs input: pos err {} / {}, normal err {} / {}, H {}% / {}% (ours / Blender) | V {} / {}, tris {} / {} | size {:.1} / {:.1} MB",
+        cm.pos_err.map_or("–".into(), |e| format!("{e:.1e}")),
+        cb.pos_err.map_or("–".into(), |e| format!("{e:.1e}")),
+        cm.nrm_err.map_or("–".into(), |e| format!("{e:.1e}°")),
+        cb.nrm_err.map_or("–".into(), |e| format!("{e:.1e}°")),
+        fmt_pct(cm.q.hausdorff as f64 * 100.0),
+        fmt_pct(cb.q.hausdorff as f64 * 100.0),
+        cm.counts.0, cb.counts.0, cm.counts.1, cb.counts.1,
+        mb.len() as f64 / 1e6, bb.len() as f64 / 1e6,
+    );
+    Ok((metrics, summary, v.into(), notes))
+}
+
+// ---------------------------------------------------------------------------
+// Driver
+// ---------------------------------------------------------------------------
+
+fn checked_for(op: &str) -> &'static str {
+    match op {
+        "uv_unwrap_pack" | "uv_project_pack" => {
+            "UV stretch (L2, max), flips, overlap, packing, charts"
+        }
+        "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
+        "gltf_export" => {
+            "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
+        }
+        "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
+        "boolean" => "Hausdorff, normals, closed/manifold, volume",
+        _ => "Hausdorff, normals, closed/boundary, volume (closed)",
+    }
+}
+
+fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bdir = dir.join("meshes/blender");
+    let mdir = dir.join("meshes/meshforge");
+    let tol = Tol::of(case);
+    let bpath = bdir.join(format!("{name}.mfbq"));
+    let mpath = mdir.join(format!("{name}.mfbq"));
+    for p in [&bpath, &mpath] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load(&bpath)?, load(&mpath)?);
+    let (metrics, summary, verdict, notes) = match op {
+        "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
+        "vertex_normals" => normals_case(&b, &m, &tol)?,
+        "gltf_export" => gltf_case(
+            name,
+            &bdir,
+            &mdir,
+            &input(case, &mdir, root)?,
+            samples,
+            &tol,
+        )?,
+        "decimate" => {
+            let g = geometry(&b, &m, samples)?;
+            let inp = mesh(&input(case, &mdir, root)?)?;
+            let opts = QualityOptions {
+                samples,
+                ..Default::default()
+            };
+            let qb = compare(&inp, &mesh(&b)?, &opts);
+            let qm = compare(&inp, &mesh(&m)?, &opts);
+            let (hb, hm) = (qb.hausdorff as f64 * 100.0, qm.hausdorff as f64 * 100.0);
+            let (mb_, mm_) = (qb.mean as f64 * 100.0, qm.mean as f64 * 100.0);
+            let mut metrics = g.json.clone();
+            metrics["vs_input"] = json!({ "blender": qrep(&qb), "meshforge": qrep(&qm) });
+            let summary = format!(
+                "vs input: H {}% / {}%, mean {}% / {}%, normal mean {:.2}° / {:.2}°, flipped {} / {} (ours / Blender) | ours vs Blender H {}% | {}",
+                fmt_pct(hm), fmt_pct(hb), fmt_pct(mm_), fmt_pct(mb_),
+                qm.normal_dev_mean_deg, qb.normal_dev_mean_deg, qm.flipped_faces, qb.flipped_faces,
+                fmt_pct(g.q.hausdorff as f64 * 100.0), closed_str(&g)
+            );
+            let ratio = tol.vs_blender_ratio;
+            let mut notes = vec![
+                "different simplifiers: judged by error against the input, not by matching Blender"
+                    .to_string(),
+            ];
+            let v =
+                if hm <= hb * ratio && mm_ <= mb_ * ratio && qm.flipped_faces <= qb.flipped_faces {
+                    if hm <= hb && mm_ <= mb_ {
+                        notes
+                            .push("Hausdorff and mean error vs input no worse than Blender".into());
+                    } else {
+                        notes.push(format!("error vs input within {ratio}x of Blender's"));
+                    }
+                    "within tolerance"
+                } else {
+                    notes.push(format!(
+                        "error vs input more than {ratio}x Blender's, or more flipped faces"
+                    ));
+                    "differs"
+                };
+            (metrics, summary, v.to_string(), notes)
+        }
+        _ => {
+            let g = geometry(&b, &m, samples)?;
+            let (v, why) = geo_verdict(&g, &tol);
+            let mut notes = why;
+            if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
+                notes.push(n.to_string());
+            }
+            if g.json["same_vertex_order_and_faces"] == json!(true) {
+                notes.insert(
+                    0,
+                    format!(
+                        "identical faces and vertex order; max vertex difference {:.1e}",
+                        g.json["max_vertex_delta"].as_f64().unwrap_or(f64::NAN)
+                    ),
+                );
+            }
+            (g.json.clone(), geo_summary(&g), v, notes)
+        }
+    };
+    Ok(json!({
+        "name": name, "op": op, "status": "ok",
+        "checked": checked_for(op),
+        "summary": summary,
+        "verdict": verdict,
+        "notes": notes,
+        "metrics": metrics,
+    }))
+}
+
+fn main() -> ExitCode {
+    let a = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let bytes = match std::fs::read(&a.cases) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{}: {e}", a.cases);
+            return ExitCode::from(2);
+        }
+    };
+    let doc: Value = match serde_json::from_slice(&bytes) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}: {e}", a.cases);
+            return ExitCode::from(2);
+        }
+    };
+    let root = Path::new(&a.cases)
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().and_then(|d| d.parent()).map(Path::to_path_buf))
+        .unwrap_or_default();
+    let cases: Vec<&Value> = doc["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["status"].as_str() != Some("planned"))
+        .filter(|c| a.case.is_empty() || a.case.iter().any(|n| c["name"].as_str() == Some(n)))
+        .collect();
+    let mut out = Vec::new();
+    let mut failed = false;
+    for c in cases {
+        let t0 = Instant::now();
+        let name = c["name"].as_str().unwrap_or("?");
+        let mut e = std::panic::catch_unwind(|| run(c, &a.dir, &root, a.samples))
+            .unwrap_or_else(|_| Err("panic".into()))
+            .unwrap_or_else(
+                |err| json!({ "name": name, "op": c["op"], "status": "error", "error": err }),
+            );
+        e["check_ms"] = json!((t0.elapsed().as_secs_f64() * 1000.0).round());
+        if e["status"] != "ok" {
+            failed = true;
+        }
+        println!(
+            "QUALITY {name:<26} {:<16} {}",
+            e["verdict"]
+                .as_str()
+                .unwrap_or(e["status"].as_str().unwrap_or("?")),
+            e["summary"].as_str().or(e["error"].as_str()).unwrap_or("")
+        );
+        out.push(e);
+    }
+    let res = json!({
+        "schema": SCHEMA,
+        "cases_sha256": meshforge_bench_sha(&bytes),
+        "samples": a.samples,
+        "cases": out,
+    });
+    let path = a.out.clone().unwrap_or_else(|| a.dir.join("quality.json"));
+    if let Err(e) = std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&res).expect("json") + "\n",
+    ) {
+        eprintln!("{}: {e}", path.display());
+        return ExitCode::from(1);
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn meshforge_bench_sha(b: &[u8]) -> String {
+    meshforge_bench::sha256::hex(b)
+}

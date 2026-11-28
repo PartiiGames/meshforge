@@ -3,7 +3,14 @@
 """Print a Markdown score-card from blender.json and meshforge.json of one node.
 
   compare.py bench-results/<node>/<date>            # dir holding both files
-  compare.py --blender blender.json --meshforge meshforge.json [--stat median]
+  compare.py --blender blender.json --meshforge meshforge.json \
+             --quality quality.json [--stat median]
+
+Every speed row comes with its quality result from the same run
+(quality.json, written by bench-quality from both sides' result meshes):
+what was checked, the numbers and a verdict (match / within tolerance /
+differs). A case without a quality result gets no speed number: its row says
+"withheld", it is left out of the mean, and the exit code is 1.
 
 Speed-up = Blender time / meshforge time (above 1 means meshforge is faster).
 A case whose meshforge result has `extra.repeated_edits` (vertex_normals: the
@@ -72,6 +79,7 @@ def main(argv=None):
     ap.add_argument("dir", nargs="?", help="directory with blender.json and meshforge.json")
     ap.add_argument("--blender")
     ap.add_argument("--meshforge")
+    ap.add_argument("--quality", help="quality.json from bench-quality (default: <dir>/quality.json)")
     ap.add_argument("--stat", choices=("min", "median", "mean"), default="median")
     args = ap.parse_args(argv)
 
@@ -80,6 +88,15 @@ def main(argv=None):
     if not bpath or not mpath:
         ap.error("give a directory, or both --blender and --meshforge")
     b, m = load(bpath), load(mpath)
+    qpath = args.quality or (args.dir and os.path.join(args.dir, "quality.json"))
+    qcases = {}
+    qdoc = None
+    if qpath and os.path.exists(qpath):
+        with open(qpath) as f:
+            qdoc = json.load(f)
+        if not str(qdoc.get("schema", "")).startswith("meshforge-bench-quality/"):
+            sys.exit("%s: not a meshforge-bench-quality file" % qpath)
+        qcases = {c["name"]: c for c in qdoc.get("cases", [])}
 
     notes = []
     if b.get("node") != m.get("node"):
@@ -88,6 +105,10 @@ def main(argv=None):
         notes.append("threads differ: blender=%s meshforge=%s" % (b.get("threads"), m.get("threads")))
     if b.get("cases_sha256") and m.get("cases_sha256") and b["cases_sha256"] != m["cases_sha256"]:
         notes.append("cases.json differs between the two runs (sha256 mismatch)")
+    if qdoc is None:
+        notes.append("no quality.json (%s): every speed number is withheld" % qpath)
+    elif qdoc.get("cases_sha256") and b.get("cases_sha256") and qdoc["cases_sha256"] != b["cases_sha256"]:
+        notes.append("quality.json was made from a different cases.json (sha256 mismatch)")
 
     bcases = {c["name"]: c for c in b.get("cases", [])}
     mcases = {c["name"]: c for c in m.get("cases", [])}
@@ -96,19 +117,31 @@ def main(argv=None):
 
     print("### meshforge vs Blender %s, node `%s`, %s threads (%s time)\n" % (
         b.get("tool_version", "?"), b.get("node", "?"), b.get("threads", "?"), args.stat))
-    print("| case | ours ms | Blender ms | speed-up | output match | node | threads |")
-    print("|---|---:|---:|---:|:---:|---|---:|")
+    print("| case | ours ms | Blender ms | speed-up | counts match | quality checked | quality numbers | verdict | node | threads |")
+    print("|---|---:|---:|---:|:---:|---|---|---|---|---:|")
     speedups = []
     mismatches = 0
+    withheld = []
     extra_rows = []
     for n in names:
         bc, mc = bcases.get(n), mcases.get(n)
         bt = bc.get(key) if bc and bc.get("status") == "ok" else None
         mt = mc.get(key) if mc and mc.get("status") == "ok" else None
         cm = output_match(bc, mc)
+        qc = qcases.get(n)
+        q_ok = bool(qc) and qc.get("status") == "ok"
+        if q_ok:
+            qcols = (qc.get("checked", "?"), qc.get("summary", ""), "**%s**" % qc.get("verdict", "?")
+                     + ("" if not qc.get("notes") else ": " + "; ".join(qc["notes"])))
+        else:
+            why = (qc or {}).get("error") or "no quality result"
+            qcols = ("–", why, "–")
         if cm is False:
             mismatches += 1
-        if bt and mt:
+        if bt and mt and not q_ok:
+            withheld.append(n)
+            sp = "withheld"
+        elif bt and mt:
             s = bt / mt
             if cm is False:
                 sp = "(%.2fx)" % s  # not comparable: different output
@@ -119,18 +152,22 @@ def main(argv=None):
             sp = "–"
         cms = {True: "yes", False: "**no**", None: "–"}[cm]
         threads = (bc or mc).get("threads", b.get("threads"))
-        print("| %s | %s | %s | %s | %s | %s | %s |" % (
-            n, fmt_ms(mt), fmt_ms(bt), sp, cms, b.get("node", "?"), threads))
+        times = (fmt_ms(mt), fmt_ms(bt)) if q_ok else ("withheld", "withheld")
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            (n,) + times + (sp, cms) + qcols + (b.get("node", "?"), threads)))
         rep = mc.get("extra", {}).get("repeated_edits") if mc and mc.get("status") == "ok" else None
         if isinstance(rep, dict):
             rt = rep.get(key)
-            if bt and rt:
+            if bt and rt and not q_ok:
+                rsp = "withheld"
+            elif bt and rt:
                 s = bt / rt
                 rsp = ("(%.2fx)" if cm is False else "%.2fx") % s
             else:
                 rsp = "–"
-            print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s |" % (
-                n, fmt_ms(rt), fmt_ms(bt), rsp, cms, b.get("node", "?"), threads))
+            print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                (n,) + times + (rsp, cms) + ("same as above", "same normals as above", qcols[2])
+                + (b.get("node", "?"), threads)))
             extra_rows.append(n)
 
     print()
@@ -143,12 +180,23 @@ def main(argv=None):
               "re-normalising one mesh after each edit); they are not counted above.")
     if mismatches:
         print("%d case(s) have different output counts; their speed-up is shown in brackets and left out of the mean." % mismatches)
+    if withheld:
+        print("No quality result for %d case(s), so their speed is withheld and left out of the mean: %s." % (
+            len(withheld), ", ".join(withheld)))
+    if qdoc:
+        verdicts = {}
+        for n in names:
+            qc = qcases.get(n)
+            if qc and qc.get("status") == "ok":
+                verdicts[qc.get("verdict")] = verdicts.get(qc.get("verdict"), 0) + 1
+        print("Quality verdicts (ours vs Blender, same run): %s." % ", ".join(
+            "%d %s" % (c, v) for v, c in sorted(verdicts.items())))
     st = b.get("startup_ms")
     if st:
         print("Blender start-up (not included above): median %.0f ms." % st["median_ms"])
     for note in notes:
         print("WARNING: " + note)
-    return 0
+    return 1 if withheld or qdoc is None else 0
 
 
 if __name__ == "__main__":

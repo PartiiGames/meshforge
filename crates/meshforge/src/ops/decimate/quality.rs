@@ -8,8 +8,9 @@
 //!   points (deterministic) on each mesh, measured to the closest point on the
 //!   other mesh ([`Bvh::closest_point`]).
 //! * **Normal deviation.** Angle between the simplified face normal at each
-//!   sample and the reference face normal at its closest point (mean, 95th
-//!   percentile).
+//!   area sample and the reference face normal at its closest point (mean,
+//!   95th percentile, max). Vertex samples are left out: a vertex lies on
+//!   every face around it, so its "closest face" is an arbitrary one of them.
 //! * **Flipped faces.** Simplified triangles whose normal points away (dot < 0)
 //!   from the reference face nearest to their centroid. Thin features (e.g.
 //!   fingers) can produce a few false positives for any simplifier.
@@ -67,6 +68,8 @@ pub struct QualityReport {
     pub normal_dev_mean_deg: f32,
     /// 95th-percentile normal deviation in degrees.
     pub normal_dev_p95_deg: f32,
+    /// Largest normal deviation in degrees over the samples.
+    pub normal_dev_max_deg: f32,
     /// Simplified triangles facing away from the reference.
     pub flipped_faces: usize,
     /// L2 stretch of the first UV set of the reference (`None`: no UVs).
@@ -160,6 +163,20 @@ fn samples(m: &Mesh, t: &Tris, n: usize, rng: &mut Rng) -> Vec<(Point3, u32)> {
         out.push((q, i as u32));
     }
     out
+}
+
+/// Number of vertex samples [`samples`] puts first.
+fn simplified_vertex_samples(m: &Mesh, t: &Tris) -> usize {
+    let mut seen = vec![false; m.vertex_slots()];
+    let mut n = 0;
+    for tri in &t.idx {
+        for &v in tri {
+            if !std::mem::replace(&mut seen[v as usize], true) {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 fn angle_deg(a: Vec3, b: Vec3) -> f32 {
@@ -326,13 +343,17 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
     }
     let mut bwd = 0f32;
     let mut angles = Vec::with_capacity(ss.len());
-    for (p, t) in &ss {
+    let first_area_sample = simplified_vertex_samples(simplified, &ts);
+    for (k, (p, t)) in ss.iter().enumerate() {
         if let Some(h) = tr.bvh.closest_point(*p, f32::INFINITY) {
             let d = h.dist2.sqrt();
             bwd = bwd.max(d);
             sum += d as f64;
             sum2 += (d * d) as f64;
             n += 1;
+            if k < first_area_sample {
+                continue;
+            }
             angles.push(angle_deg(
                 tri_normal(simplified, ts.idx[*t as usize]),
                 tri_normal(reference, tr.idx[h.tri as usize]),
@@ -351,6 +372,7 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
             angles.iter().map(|&a| a as f64).sum::<f64>() as f32 / angles.len() as f32;
         angles.sort_by(|a, b| a.total_cmp(b));
         rep.normal_dev_p95_deg = angles[(angles.len() * 95 / 100).min(angles.len() - 1)];
+        rep.normal_dev_max_deg = angles[angles.len() - 1];
     }
 
     for idx in &ts.idx {

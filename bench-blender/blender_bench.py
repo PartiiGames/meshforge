@@ -9,7 +9,11 @@
 # Run (one case per Blender process):
 #   blender -b -t 4 --factory-startup --python blender_bench.py -- \
 #       --cases cases.json --case extrude_faces --threads 4 --repeat 5 \
-#       --out results.json [--startup-ms 812.1,799.4,801.0]
+#       --out results.json [--startup-ms 812.1,799.4,801.0] [--mesh-out DIR]
+#
+# --mesh-out DIR writes, untimed, the last repeat's result mesh of each case to
+# DIR/<case>.mfbq (format: crates/meshforge-bench/src/meshfile.rs; the .glb of
+# gltf_export as DIR/<case>.glb) for bench-quality.
 #
 # Other modes:
 #   ... -- --cases cases.json --list            print active case names, one per line
@@ -253,11 +257,75 @@ def remove_object(obj):
 
 
 # --------------------------------------------------------------------------
+# Result-mesh file (.mfbq) for the quality check, written untimed after the
+# last repeat. Format: crates/meshforge-bench/src/meshfile.rs.
+# --------------------------------------------------------------------------
+
+MFBQ_NORMALS, MFBQ_UVS, MFBQ_NO_POSITIONS = 1, 2, 4
+
+
+def write_meshfile(path, me, normals=False, uvs=False, positions=True):
+    """Writes Blender mesh `me` as polygons (corners in polygon order).
+    normals: Blender's own vertex normals. uvs: the active UV layer, stored
+    v-down (glTF convention, as meshforge stores them). positions=False: only
+    topology and corner data (UV cases; the geometry is the input's)."""
+    nv, nf, nc = len(me.vertices), len(me.polygons), len(me.loops)
+    sizes = np.empty(nf, dtype=np.int32)
+    starts = np.empty(nf, dtype=np.int32)
+    me.polygons.foreach_get("loop_total", sizes)
+    me.polygons.foreach_get("loop_start", starts)
+    # Loop index of each corner, polygon by polygon.
+    first = np.zeros(nf, dtype=np.int64)
+    first[1:] = np.cumsum(sizes)[:-1]
+    order = np.repeat(starts.astype(np.int64) - first, sizes) + np.arange(int(sizes.sum()))
+    loop_v = np.empty(nc, dtype=np.int32)
+    me.loops.foreach_get("vertex_index", loop_v)
+    flags = 0
+    chunks = []
+    if positions:
+        co = np.empty(nv * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        chunks.append(co)
+    else:
+        flags |= MFBQ_NO_POSITIONS
+        nv = 0
+    chunks += [sizes.astype("<u4"), loop_v[order].astype("<u4")]
+    if normals and positions:
+        n = np.empty(len(me.vertices) * 3, dtype=np.float32)
+        me.vertex_normals.foreach_get("vector", n)
+        chunks.append(n)
+        flags |= MFBQ_NORMALS
+    if uvs:
+        layer = me.uv_layers.active
+        if layer is None:
+            raise RuntimeError("no UV layer to write")
+        uv = np.empty(nc * 2, dtype=np.float32)
+        layer.data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)[order]
+        uv[:, 1] = 1.0 - uv[:, 1]
+        chunks.append(uv.ravel())
+        flags |= MFBQ_UVS
+    with open(path, "wb") as f:
+        f.write(b"MFBQ" + struct.pack("<5I", 1, nv, nf, int(sizes.sum()), flags))
+        for c in chunks:
+            f.write(np.ascontiguousarray(c).astype("<f4" if c.dtype.kind == "f" else "<u4").tobytes())
+
+
+def write_bm(path, bm):
+    me = bpy.data.meshes.new("mfbq_dump")
+    bm.to_mesh(me)
+    write_meshfile(path, me)
+    bpy.data.meshes.remove(me)
+
+
+# --------------------------------------------------------------------------
 # Ops. Each op is a class with:
 #   impl         : the Blender API actually timed (documented in README)
 #   prepare(i)   : untimed, builds fresh state for repeat i
 #   run()        : timed
 #   finish()     : untimed, returns output counts and frees state
+#   dump(path)   : untimed, optional: before finish() of the last repeat,
+#                  writes the result mesh (write_meshfile) for bench-quality
 # --------------------------------------------------------------------------
 
 class ExtrudeFaces:
@@ -293,6 +361,9 @@ class ExtrudeFaces:
         verts = [e for e in ret["geom"] if isinstance(e, bmesh.types.BMVert)]
         bmesh.ops.translate(self.bm, vec=self.vec, verts=verts)
 
+    def dump(self, path):
+        write_bm(path, self.bm)
+
     def finish(self):
         c = bm_counts(self.bm)
         self.bm.free()
@@ -322,6 +393,10 @@ class ExtrudeFacesEditMode:
         bpy.ops.mesh.extrude_region_shrink_fatten(
             TRANSFORM_OT_shrink_fatten={"value": self.inner.dist, "use_even_offset": False})
 
+    def dump(self, path):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        write_meshfile(path, self.obj.data)
+
     def finish(self):
         bpy.ops.object.mode_set(mode="OBJECT")
         c = mesh_counts(self.obj.data)
@@ -346,6 +421,9 @@ class ModifierApply:
 
     def run(self):
         bpy.ops.object.modifier_apply(modifier=self.mod.name)
+
+    def dump(self, path):
+        write_meshfile(path, self.obj.data)
 
     def finish(self):
         c = mesh_counts(self.obj.data)
@@ -399,6 +477,7 @@ class Decimate(ModifierApply):
         # face counts compare triangle for triangle.
         m.use_collapse_triangulate = bool(p.get("triangulate", True))
         m.use_symmetry = False
+        return m
 
 
 class Bevel(ModifierApply):
@@ -436,6 +515,9 @@ class MergeByDistance:
     def run(self):
         bmesh.ops.remove_doubles(self.bm, verts=self.bm.verts, dist=self.dist)
 
+    def dump(self, path):
+        write_bm(path, self.bm)
+
     def finish(self):
         c = bm_counts(self.bm)
         self.bm.free()
@@ -457,6 +539,9 @@ class VertexNormals:
 
     def run(self):
         self.base.vertex_normals[0].vector
+
+    def dump(self, path):
+        write_meshfile(path, self.base, normals=True)
 
     def finish(self):
         return mesh_counts(self.base), {}
@@ -501,6 +586,11 @@ class GltfExport:
 
     def run(self):
         bpy.ops.export_scene.gltf(**self.kwargs)
+
+    def dump(self, path):
+        import shutil
+        write_meshfile(path, self.base)
+        shutil.copyfile(self.path, path[:-len(".mfbq")] + ".glb")
 
     def finish(self):
         extra = {"glb_bytes": os.path.getsize(self.path)}
@@ -550,6 +640,10 @@ class UvSmartProject:
 
     def run(self):
         self._smart()
+
+    def dump(self, path):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        write_meshfile(path, self.obj.data, uvs=True, positions=False)
 
     def finish(self):
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -698,6 +792,7 @@ def script_args():
     ap.add_argument("--startup-ms", default=None, help="comma-separated wall times of 'blender -b --factory-startup --python-expr pass'")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--machine-out", default=None)
+    ap.add_argument("--mesh-out", default=None, help="directory for the result meshes (bench-quality)")
     return ap.parse_args(argv)
 
 
@@ -717,7 +812,7 @@ def summarize(times):
     }
 
 
-def run_case(case, threads, repeat, warmup, impl_name):
+def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     gen = GENERATORS[case["input"]["generator"]]
     t0 = time.perf_counter()
     pos, sizes, corners = gen(**case["input"]["params"])
@@ -740,6 +835,9 @@ def run_case(case, threads, repeat, warmup, impl_name):
         op.run()
         dt = (time.perf_counter() - t) * 1000.0
         gc.enable()
+        if mesh_out and i == warmup + repeat - 1 and hasattr(op, "dump"):
+            os.makedirs(mesh_out, exist_ok=True)
+            op.dump(os.path.join(mesh_out, case["name"] + ".mfbq"))
         out_counts, extra = op.finish()
         if i >= warmup:
             times.append(dt)
@@ -906,7 +1004,7 @@ def main():
             continue
         bpy.ops.wm.read_factory_settings(use_empty=True)
         try:
-            res = run_case(case, threads, repeat, warmup, args.impl)
+            res = run_case(case, threads, repeat, warmup, args.impl, args.mesh_out)
         except Exception as e:
             import traceback
             traceback.print_exc()
