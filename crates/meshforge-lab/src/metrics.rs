@@ -25,7 +25,7 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 18] = [
+const HAND: [&str; 20] = [
     "fist_min",
     "leak",
     "leak_max",
@@ -44,6 +44,8 @@ const HAND: [&str; 18] = [
     "fold_max",
     "round_min",
     "flat_n",
+    "gap_min",
+    "gap_n",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -93,7 +95,10 @@ pub static ALL: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
 
 /// True when a larger value is better (ratios of kept size).
 pub fn higher_is_better(name: &str) -> bool {
-    name.ends_with("fist_min") || name.ends_with("section_min") || name.ends_with("round_min")
+    name.ends_with("fist_min")
+        || name.ends_with("section_min")
+        || name.ends_with("round_min")
+        || name.ends_with("gap_min")
 }
 
 /// |value| is what counts (signed volume change).
@@ -556,6 +561,9 @@ struct Hand {
     fold_max: f32,
     round_min: f32,
     flat_n: usize,
+    /// mm; 0 = not measured, a measured 0 is stored as 1e-4.
+    gap_min: f32,
+    gap_n: usize,
 }
 
 impl Hand {
@@ -581,6 +589,14 @@ impl Hand {
                 self.round_min.min(o.round_min)
             },
             flat_n: self.flat_n.max(o.flat_n),
+            gap_min: if self.gap_min == 0.0 {
+                o.gap_min
+            } else if o.gap_min == 0.0 {
+                self.gap_min
+            } else {
+                self.gap_min.min(o.gap_min)
+            },
+            gap_n: self.gap_n.max(o.gap_n),
         }
     }
 }
@@ -680,6 +696,11 @@ fn hand_metrics(
         out.round_min = r;
         out.flat_n = n;
     }
+    if want("gap_min") || want("gap_n") {
+        let (g, n) = finger_gaps(b, h, q);
+        out.gap_min = g.max(1e-4);
+        out.gap_n = n;
+    }
     if want("estr") {
         for &(u, v) in &h.edges {
             let r = length(sub(wpos[u as usize], wpos[v as usize]));
@@ -774,6 +795,63 @@ fn finger_roundness(
         }
     }
     (mn, flat)
+}
+
+/// Neighbour-finger gaps (crowding): for each pair of adjacent non-thumb
+/// fingers, the smallest posed distance (mm) from the middle phalanx skin
+/// (axis 0.2-0.8) of one to any skin of the other. (min over pairs, number
+/// of pairs below half their rest gap.)
+fn finger_gaps(b: &Body, h: &HandCtx, q: &[Point3]) -> (f32, usize) {
+    let name = |c: usize| base_name(&b.skel, h.fingers[c].joints[0]).to_string();
+    let order = ["Index", "Middle", "Ring", "Pinky"];
+    let (mut mn, mut crowded) = (f32::INFINITY, 0usize);
+    for side in ["Left", "Right"] {
+        let find = |f: &str| {
+            (0..h.fingers.len()).find(|&c| {
+                let n = name(c);
+                n.starts_with(&format!("{side}Hand{f}"))
+            })
+        };
+        for w in order.windows(2) {
+            let (Some(a), Some(c)) = (find(w[0]), find(w[1])) else {
+                continue;
+            };
+            let f = &h.fingers[a];
+            if f.pts.len() < 3 {
+                continue;
+            }
+            let (p0, p1) = (f.pts[1], f.pts[2]);
+            let d = sub(p1, p0);
+            let l2 = dot(d, d).max(1e-12);
+            let mid: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| {
+                    h.label[v] == a as u32 && h.on_hand[v] && {
+                        let t = dot(sub(b.wpos[v], p0), d) / l2;
+                        (0.2..=0.8).contains(&t)
+                    }
+                })
+                .collect();
+            let other: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| h.label[v] == c as u32 && h.on_hand[v])
+                .collect();
+            if mid.is_empty() || other.is_empty() {
+                continue;
+            }
+            let gap = |p: &[Point3]| {
+                let mut g = f32::INFINITY;
+                for &u in &mid {
+                    for &v in &other {
+                        g = g.min(length(sub(p[u], p[v])));
+                    }
+                }
+                g
+            };
+            let (g0, g1) = (gap(&b.wpos), gap(q));
+            mn = mn.min(1e3 * g1);
+            crowded += (g1 < 0.5 * g0) as usize;
+        }
+    }
+    (if mn.is_finite() { mn } else { 0.0 }, crowded)
 }
 
 fn left_phalanx(b: &Body, o: usize) -> bool {
@@ -1124,6 +1202,8 @@ pub fn eval(
                 put("fold_max", hw.fold_max as f64);
                 put("round_min", hw.round_min as f64);
                 put("flat_n", hw.flat_n as f64);
+                put("gap_min", hw.gap_min as f64);
+                put("gap_n", hw.gap_n as f64);
                 put("palm_n", palm.0 as f64);
                 put("palm_mm", palm.1 as f64);
                 put("punch_n", punch.0 as f64);

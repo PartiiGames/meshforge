@@ -1986,8 +1986,9 @@ fn finger_pass(
     // proximal phalanx and the palm skin up to 0.6 of it behind the
     // knuckle (within `RADIAL_IN` finger radii of the axis, webs included).
     // A closed grip folds the skin there into rows of creases.
+    let mut root_smoothed = false;
     for (iters, want_dense) in [(root_smooth, true), (sparse_root_smooth, false)] {
-        if iters == 0 || stiffness.n() != n {
+        if iters == 0 || stiffness.n() != n || !dense.iter().any(|&d| d == want_dense) {
             continue;
         }
         let mut mask = vec![false; n];
@@ -2026,9 +2027,11 @@ fn finger_pass(
                 }
             }
         }
-        smooth(w, stiffness, iters as usize, 0.5, Some(&mask));
+        if mask.iter().any(|&m| m) {
+            smooth(w, stiffness, iters as usize, 0.5, Some(&mask));
+            root_smoothed = true;
+        }
     }
-    let root_smoothed = stiffness.n() == n && (root_smooth > 0 || sparse_root_smooth > 0);
     // Leakage: on vertices dominated by a finger joint, drop other fingers.
     // After root smoothing also on every vertex of a finger chain (the
     // smoothing reaches across the webs into the next finger).
