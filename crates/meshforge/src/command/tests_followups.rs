@@ -486,6 +486,13 @@ fn bbox_reports_the_evaluated_stack() {
         json!({"op":"query","object":"post","include":["bbox"]}),
     );
     assert!(q["query"].get("cage_bbox").is_none(), "{q}");
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"post","include":["counts"]}),
+    );
+    assert!(r["query"]["counts"].get("evaluated").is_none(), "{r}");
+    assert!(r["stats"].get("cage_tris").is_none(), "{r}");
+    assert_eq!(r["stats"]["tris"], 12, "{r}");
     // A radial fence: eight posts on a ring of radius 2 around the origin.
     let r = ok(
         &mut s,
@@ -497,9 +504,28 @@ fn bbox_reports_the_evaluated_stack() {
     assert!(close(&st["bbox"]["max"][0], 2.1), "{st}");
     assert!(close(&st["cage_bbox"]["min"][0], 1.9), "{st}");
     assert!(close(&st["cage_bbox"]["max"][0], 2.1), "{st}");
+    // Counts match the box: the eight posts, and the one post as cage_*.
+    assert_eq!(
+        (&st["tris"], &st["vertices"], &st["faces"]),
+        (&json!(96), &json!(64), &json!(48)),
+        "{st}"
+    );
+    assert_eq!(
+        (&st["cage_tris"], &st["cage_vertices"], &st["cage_faces"]),
+        (&json!(12), &json!(8), &json!(6)),
+        "{st}"
+    );
+    // The result's counts stay the cage's (ids index it).
+    assert_eq!(r["counts"]["faces"], 6, "{r}");
     let q = ok(
         &mut s,
-        json!({"op":"query","object":"post","include":["bbox"]}),
+        json!({"op":"query","object":"post","include":["bbox","counts"]}),
+    );
+    assert_eq!(q["query"]["counts"]["faces"], 6, "{q}");
+    assert_eq!(
+        q["query"]["counts"]["evaluated"],
+        json!({"vertices":64,"edges":96,"faces":48,"triangles":96}),
+        "{q}"
     );
     assert!(close(&q["query"]["bbox"]["min"][0], -2.1), "{q}");
     assert!(close(&q["query"]["cage_bbox"]["min"][0], 1.9), "{q}");
@@ -510,6 +536,8 @@ fn bbox_reports_the_evaluated_stack() {
     );
     assert!(close(&r["stats"]["bbox"]["min"][0], -2.1), "{r}");
     assert!(close(&r["stats"]["cage_bbox"]["min"][1], 0.9), "{r}");
+    assert_eq!(r["stats"]["tris"], 96, "{r}");
+    assert_eq!(r["stats"]["cage_tris"], 12, "{r}");
 }
 
 #[test]

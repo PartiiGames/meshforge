@@ -267,15 +267,18 @@ fn in_range(
     }
 }
 
+fn mesh_tris(m: &Mesh) -> usize {
+    m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum()
+}
+
 /// Triangles, vertices, faces and bounding box of a mesh.
 fn mesh_stats(m: &Mesh) -> Stats {
     Stats {
-        tris: m.faces().map(|f| m.face_degree(f) - 2).sum(),
+        tris: mesh_tris(m),
         vertices: m.num_vertices(),
         faces: Some(m.num_faces()),
         bbox: m.bounding_box().map(bbox_info),
-        cage_bbox: None,
-        glb_bytes: None,
+        ..Default::default()
     }
 }
 
@@ -291,11 +294,35 @@ fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
     }
 }
 
-/// [`mesh_stats`] of an object's cage, with [`object_bboxes`].
+/// Stats of what export writes for an object: its mesh, or with a
+/// modifier stack the evaluated mesh plus the cage's counts and box in the
+/// `cage_*` fields.
 fn object_stats(o: &SessionObject) -> Stats {
-    let mut st = mesh_stats(&o.mesh);
-    (st.bbox, st.cage_bbox) = object_bboxes(o);
-    st
+    if o.modifiers.is_empty() {
+        return mesh_stats(&o.mesh);
+    }
+    let cage = mesh_stats(&o.mesh);
+    Stats {
+        cage_tris: Some(cage.tris),
+        cage_vertices: Some(cage.vertices),
+        cage_faces: cage.faces,
+        cage_bbox: cage.bbox,
+        ..mesh_stats(&o.evaluated())
+    }
+}
+
+/// Counts of an object's evaluated stack (`None` without modifiers).
+fn evaluated_counts(o: &SessionObject) -> Option<EvaluatedCounts> {
+    if o.modifiers.is_empty() {
+        return None;
+    }
+    let ev = o.evaluated();
+    Some(EvaluatedCounts {
+        vertices: ev.num_vertices(),
+        edges: ev.num_edges(),
+        faces: ev.num_faces(),
+        triangles: mesh_tris(&ev),
+    })
 }
 
 fn bbox_info(b: Aabb) -> BBox {
@@ -2314,11 +2341,12 @@ impl Session {
                         vertices: m.num_vertices(),
                         edges: m.num_edges(),
                         faces: m.num_faces(),
-                        triangles: m.faces().map(|f| m.face_degree(f) - 2).sum(),
+                        triangles: mesh_tris(m),
                         vertex_slots: m.vertex_slots(),
                         face_slots: m.face_slots(),
                         shells: m.shell_ids().1,
                         boundary_loops: m.boundary_loops().len(),
+                        evaluated: evaluated_counts(o),
                     })
                 }
                 QueryItem::Bbox => (q.bbox, q.cage_bbox) = object_bboxes(o),

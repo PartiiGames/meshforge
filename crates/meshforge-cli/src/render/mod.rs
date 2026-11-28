@@ -329,9 +329,12 @@ pub struct Png {
     pub width: u32,
     pub height: u32,
     pub triangles: usize,
-    /// Back-facing triangles with at least one pixel left after the depth
-    /// test, summed over the tiles (a triangle seen in two views counts twice).
+    /// Back-facing triangles with real visible area after the depth test
+    /// (silhouette specks left out, see `hatch_back_faces`), summed over
+    /// the tiles (a triangle seen in two views counts twice).
     pub back_faces_visible: usize,
+    /// Visible pixels of those triangles, summed over the tiles.
+    pub back_face_pixels: usize,
     /// The same per tile, in sheet order.
     pub back_faces_by_tile: Vec<TileBackFaces>,
 }
@@ -342,26 +345,29 @@ pub struct TileBackFaces {
     /// The object, with `--per-object`.
     pub object: Option<String>,
     pub count: usize,
+    pub pixels: usize,
 }
 
 impl Png {
-    /// The `back_faces_visible` / `back_faces_by_view` reply fields.
-    pub fn back_faces_json(&self) -> (serde_json::Value, serde_json::Value) {
+    /// The `back_faces_visible`, `back_face_pixels` and `back_faces_by_view`
+    /// reply fields, to merge into a reply object.
+    pub fn back_faces_json(&self) -> serde_json::Map<String, serde_json::Value> {
         let per: Vec<serde_json::Value> = self
             .back_faces_by_tile
             .iter()
             .map(|t| {
-                let mut v = serde_json::json!({"view": t.view.name(), "count": t.count});
+                let mut v = serde_json::json!({"view": t.view.name(), "count": t.count, "pixels": t.pixels});
                 if let Some(o) = &t.object {
                     v["object"] = serde_json::json!(o);
                 }
                 v
             })
             .collect();
-        (
-            serde_json::json!(self.back_faces_visible),
-            serde_json::Value::Array(per),
-        )
+        let mut m = serde_json::Map::new();
+        m.insert("back_faces_visible".into(), self.back_faces_visible.into());
+        m.insert("back_face_pixels".into(), self.back_face_pixels.into());
+        m.insert("back_faces_by_view".into(), serde_json::Value::Array(per));
+        m
     }
 }
 
@@ -492,9 +498,8 @@ fn norm(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Renders one tile. Returns it and how many back-facing triangles are
-/// visible in it (at least one pixel after the depth test).
-fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> (Canvas, usize) {
+/// Renders one tile. Returns it and its visible back faces.
+fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> (Canvas, BackStats) {
     let size = opts.size as usize;
     let mut cv = Canvas::new(size, size, BG).with_ids();
     // Per triangle id of this tile (items in order): is it back-facing?
@@ -518,7 +523,7 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
         }
     }
     if !lo[0].is_finite() {
-        return (cv, 0);
+        return (cv, BackStats::default());
     }
     let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
     let margin = 0.09;
@@ -668,19 +673,69 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
     (cv, back_visible)
 }
 
+/// Back faces seen in one tile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BackStats {
+    /// Back-facing triangles with real visible area (see
+    /// [`hatch_back_faces`]).
+    pub count: usize,
+    /// Visible pixels of those triangles.
+    pub pixels: usize,
+    /// Back-facing triangles with any visible pixel, specks included (the
+    /// count before the threshold; kept for the tests' table).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub any_tris: usize,
+    /// Every visible back-face pixel, specks included.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub any_pixels: usize,
+}
+
+/// Least number of interior pixels (see [`hatch_back_faces`]) a back-facing
+/// triangle needs in a tile of `size` pixels to count: 4 at the default
+/// 512, scaled with the tile's area, at least 1.
+fn back_face_min_pixels(size: usize) -> usize {
+    ((4 * size * size) as f64 / (512.0 * 512.0)).round().max(1.0) as usize
+}
+
 /// Paints every pixel won by a back-facing triangle with the diagonal
-/// hatch (stripes about 1/64 of the tile wide, at least 3 px) and returns
-/// how many distinct back-facing triangles kept a pixel.
-fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> usize {
+/// hatch (stripes about 1/64 of the tile wide, at least 3 px) and counts
+/// the back-facing triangles with real visible area.
+///
+/// A pixel is interior when its 8 neighbours are back-face pixels too. A
+/// closed, consistently wound mesh shows back faces only as specks along
+/// silhouettes (a nearly edge-on triangle just behind the rim winning a
+/// pixel or a 1-2 px sliver): those have no interior pixels at any tile
+/// size, while flipped walls and open geometry seen from inside fill
+/// areas. A triangle counts when it owns at least
+/// [`back_face_min_pixels`] interior pixels.
+fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> BackStats {
     let stripe = (cv.w / 64).max(3);
-    let mut seen = vec![false; back.len()];
-    for y in 0..cv.h {
-        for x in 0..cv.w {
-            let id = cv.id[y * cv.w + x];
-            if id == NO_ID || !back.get(id as usize).copied().unwrap_or(false) {
+    let (w, h) = (cv.w, cv.h);
+    let is_back = |id: u32| id != NO_ID && back.get(id as usize).copied().unwrap_or(false);
+    let mut px = vec![0usize; back.len()];
+    let mut interior = vec![0usize; back.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let id = cv.id[y * w + x];
+            if !is_back(id) {
                 continue;
             }
-            seen[id as usize] = true;
+            px[id as usize] += 1;
+            if x > 0
+                && y > 0
+                && x + 1 < w
+                && y + 1 < h
+                && (y - 1..=y + 1).all(|yy| (x - 1..=x + 1).all(|xx| is_back(cv.id[yy * w + xx])))
+            {
+                interior[id as usize] += 1;
+            }
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            if !is_back(cv.id[y * w + x]) {
+                continue;
+            }
             let c = if ((x + y) / stripe) % 2 == 0 {
                 HATCH_A
             } else {
@@ -689,7 +744,19 @@ fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> usize {
             cv.put(x, y, c);
         }
     }
-    seen.iter().filter(|&&s| s).count()
+    let min = back_face_min_pixels(w.max(h));
+    let mut st = BackStats::default();
+    for (&n, &i) in px.iter().zip(&interior) {
+        if n > 0 {
+            st.any_tris += 1;
+            st.any_pixels += n;
+        }
+        if i >= min {
+            st.count += 1;
+            st.pixels += n;
+        }
+    }
+    st
 }
 
 /// Depth cue, part 1, on the shaded triangles of a tile: fog towards the
@@ -819,7 +886,8 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         back_faces_by_tile.push(TileBackFaces {
             view: *v,
             object: opts.per_object.then(|| names[k / cols].clone()),
-            count: back,
+            count: back.count,
+            pixels: back.pixels,
         });
         let (ox, oy) = ((k % cols) * size, (k / cols) * size);
         for y in 0..size {
@@ -844,6 +912,7 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         height: h as u32,
         triangles,
         back_faces_visible: back_faces_by_tile.iter().map(|t| t.count).sum(),
+        back_face_pixels: back_faces_by_tile.iter().map(|t| t.pixels).sum(),
         back_faces_by_tile,
     })
 }
@@ -958,7 +1027,7 @@ mod tests {
         let its = items(&s, &["crate".to_string()], &opts).unwrap();
         let refs: Vec<&Item> = its.iter().collect();
         let (cv, back) = render_view(&refs, View::Front, "", &opts);
-        assert_eq!(back, 0);
+        assert_eq!(back.count, 0);
         let [r, g, b] = px(&cv, 64, 64);
         assert!(r.abs_diff(g) < 16 && g.abs_diff(b) < 16, "{r},{g},{b}");
         // One face towards the camera: the fog leaves it one even colour
@@ -1010,5 +1079,108 @@ mod tests {
             row[30..64].iter().any(|&l| l <= dark),
             "no outline left of the block: {row:?}"
         );
+    }
+
+    fn props() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            ("box", json!([{"op":"create_primitive","kind":"cube","name":"a"}])),
+            ("sphere", json!([{"op":"create_primitive","kind":"uv_sphere","name":"a"}])),
+            ("cylinder", json!([{"op":"create_primitive","kind":"cylinder","name":"a"}])),
+            ("torus", json!([{"op":"create_primitive","kind":"torus","name":"a"}])),
+            ("tree", json!([
+                {"op":"create_primitive","kind":"cylinder","name":"trunk","radius":0.15,"height":1,"segments":12,"center":[0,0.5,0]},
+                {"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":12,"center":[0,1.6,0]}
+            ])),
+            ("kart", json!([
+                {"op":"create_primitive","kind":"cube","name":"body","size":1,"center":[0,0.45,0]},
+                {"op":"transform","object":"body","target":"object","scale":[1.2,0.4,2]},
+                {"op":"create_primitive","kind":"cube","name":"seat","size":0.5,"center":[0,0.8,-0.2]},
+                {"op":"create_primitive","kind":"cylinder","name":"w1","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,0.7]},
+                {"op":"transform","object":"w1","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                {"op":"create_primitive","kind":"cylinder","name":"w2","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,0.7]},
+                {"op":"transform","object":"w2","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                {"op":"create_primitive","kind":"cylinder","name":"w3","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,-0.7]},
+                {"op":"transform","object":"w3","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                {"op":"create_primitive","kind":"cylinder","name":"w4","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,-0.7]},
+                {"op":"transform","object":"w4","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"}
+            ])),
+            ("bevelled box", json!([
+                {"op":"create_primitive","kind":"cube","name":"a"},
+                {"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.1,"segments":3,"angle_deg":30}}
+            ])),
+            ("radial fence", json!([
+                {"op":"create_primitive","kind":"cube","name":"post","size":0.2,"center":[2,0.5,0]},
+                {"op":"transform","object":"post","target":"object","scale":[1,5,1],"pivot":"centroid"},
+                {"op":"array","object":"post","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
+            ])),
+            ("solid bowl", json!([
+                {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
+                {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
+                {"op":"delete_faces","object":"bowl"},
+                {"op":"solidify","object":"bowl","thickness":0.08}
+            ])),
+            ("open bowl", json!([
+                {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
+                {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
+                {"op":"delete_faces","object":"bowl"}
+            ])),
+            ("bad kart", json!([
+                {"op":"create_primitive","kind":"cube","name":"kart"},
+                {"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},
+                {"op":"extrude","object":"kart","distance":-0.4}
+            ])),
+        ]
+    }
+
+    /// The back-face count on clean closed props is 0 at every tile size
+    /// (the old any-pixel count read silhouette specks: `any` below), and
+    /// clearly non-zero on an inward extrusion and on open geometry seen
+    /// from inside. Run with --nocapture for the table.
+    #[test]
+    fn back_face_count_ignores_silhouette_specks() {
+        for size in [128u32, 256, 512, 1024] {
+            for (name, cmds) in props() {
+                let s = session(cmds);
+                let mut opts = RenderOptions::default_preview();
+                opts.size = size;
+                let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+                let png = render_session(&s, &names, &opts).unwrap();
+                let its = items(&s, &names, &opts).unwrap();
+                let refs: Vec<&Item> = its.iter().collect();
+                let (mut any_t, mut any_p) = (0, 0);
+                for &v in &opts.views {
+                    let (_, b) = render_view(&refs, v, "", &opts);
+                    any_t += b.any_tris;
+                    any_p += b.any_pixels;
+                }
+                println!(
+                    "{size:5} {name:13} any {any_t:4} tris {any_p:7} px -> count {:4} pixels {:7}",
+                    png.back_faces_visible, png.back_face_pixels
+                );
+                match name {
+                    // Its outward skin, seen from inside from above.
+                    "open bowl" => assert!(
+                        png.back_faces_visible >= 50 && png.back_face_pixels > 5000 * (size as usize / 128).pow(2),
+                        "{size} {name}: {} / {}",
+                        png.back_faces_visible,
+                        png.back_face_pixels
+                    ),
+                    "bad kart" => assert!(
+                        png.back_faces_visible >= 8 && png.back_face_pixels > 10000 * (size as usize / 128).pow(2),
+                        "{size} {name}: {} / {}",
+                        png.back_faces_visible,
+                        png.back_face_pixels
+                    ),
+                    _ => assert_eq!(
+                        (png.back_faces_visible, png.back_face_pixels),
+                        (0, 0),
+                        "{size} {name} (any-pixel count {any_t})"
+                    ),
+                }
+            }
+        }
+        assert_eq!(back_face_min_pixels(512), 4);
+        assert_eq!(back_face_min_pixels(128), 1);
+        assert_eq!(back_face_min_pixels(1024), 16);
     }
 }
