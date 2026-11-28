@@ -97,6 +97,11 @@ pub(super) struct Params {
 
     pub probes: bool,
     pub max_points: usize,
+    /// Start the guard once at most `target * switch_factor` triangles are left.
+    pub switch_factor: usize,
+    /// Try other placements when the measured error exceeds this many times
+    /// the predicted one.
+    pub anomaly: f64,
     /// Weight of the quadric cost next to the squared Hausdorff estimate.
     pub quadric_weight: f64,
 }
@@ -229,6 +234,10 @@ pub(super) struct Work {
     verr: Vec<f32>,
     /// Running ratio of measured squared distance to quadric cost.
     ratio: f64,
+    /// The Hausdorff guard is on (track mode, near the target).
+    guard: bool,
+    /// The vertex each collapsed vertex went into (track mode).
+    parent: Vec<u32>,
     tshell: Vec<u32>,
     shell_live: Vec<u32>,
     params: Params,
@@ -489,6 +498,8 @@ impl Work {
             terr: Vec::new(),
             verr: Vec::new(),
             ratio: 1.0,
+            guard: false,
+            parent: Vec::new(),
             tshell: Vec::new(),
             shell_live: Vec::new(),
             params,
@@ -506,6 +517,7 @@ impl Work {
             work.oadj_len = work.adj_len.clone();
             work.terr = vec![0.0; nt];
             work.verr = vec![0.0; nv];
+            work.parent = (0..nv as u32).collect();
         }
         work.adj_initial = work.adj.len();
         work.locked = inp.locked.clone();
@@ -1019,7 +1031,7 @@ impl Work {
             if !self.can_erode(keep) || !self.can_erode(gone) {
                 return None;
             }
-            if self.anchor.is_none() {
+            if self.anchor.is_none() || !self.guard {
                 erode[nerode] = pg;
                 erode[nerode + 1] = pk;
                 nerode += 2;
@@ -1078,7 +1090,7 @@ impl Work {
             vanish,
             est: cands[0].cost,
         };
-        if self.params.track {
+        if self.guard {
             plan.est = if vanish {
                 self.effective(&plan, &plan.cands[0], f64::INFINITY, false)
             } else {
@@ -1369,7 +1381,7 @@ impl Work {
     /// input surface, combined with the quadric cost. Stops early once the
     /// result reaches `bound`.
     fn effective(&self, pl: &Plan, c: &Cand, bound: f64, probes: bool) -> f64 {
-        if !self.params.track {
+        if !self.guard {
             return c.cost;
         }
         if pl.vanish {
@@ -1589,6 +1601,74 @@ impl Work {
         })
     }
 
+    /// Turns the guard on: every input vertex already removed or moved
+    /// becomes a tracked point on the nearest live triangle around the vertex
+    /// it was collapsed into.
+    fn enable_guard(&mut self) {
+        self.guard = true;
+        let nv = self.pos.len();
+        // Roots by path halving (sequential), then nearest triangles.
+        let mut todo: Vec<(u32, u32)> = Vec::new();
+        for v in 0..nv as u32 {
+            if self.oadj_len[v as usize] == 0 {
+                continue;
+            }
+            if self.stamp[v as usize] != NONE && !self.moved[v as usize] {
+                continue;
+            }
+            let mut r = v;
+            while self.parent[r as usize] != r {
+                let gp = self.parent[self.parent[r as usize] as usize];
+                self.parent[r as usize] = gp;
+                r = gp;
+            }
+            if self.stamp[r as usize] != NONE {
+                todo.push((v, r));
+            }
+        }
+        let mut hit = vec![(NONE, 0f64); todo.len()];
+        {
+            let me = &*self;
+            par_fill(&mut hit, |i, out| {
+                let (v, r) = todo[i];
+                let p = me.pos0[v as usize];
+                let q = [p[0] as f64, p[1] as f64, p[2] as f64];
+                for &t in me.tris_of(r) {
+                    if me.alive_tri(t) {
+                        let c = me.tv[t as usize].map(|x| me.pos[x as usize]);
+                        let d = point_tri_dist2(q, &c);
+                        if out.0 == NONE || d < out.1 {
+                            *out = (t, d);
+                        }
+                    }
+                }
+            });
+        }
+        let mut items: Vec<(u32, f64, u32)> = hit
+            .iter()
+            .zip(&todo)
+            .filter(|(h, _)| h.0 != NONE)
+            .map(|(h, &(v, _))| (h.0, h.1, v))
+            .collect();
+        items.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        let mut run = (NONE, 0usize);
+        for (t, d, v) in items {
+            if run.0 != t {
+                run = (t, 0);
+                self.terr[t as usize] = d as f32;
+            }
+            run.1 += 1;
+            if run.1 > self.params.max_points {
+                continue;
+            }
+            let p = self.pos0[v as usize];
+            let pt = self.ppos.len() as u32;
+            self.ppos.push([p[0] as f64, p[1] as f64, p[2] as f64]);
+            self.pnext.push(self.thead[t as usize]);
+            self.thead[t as usize] = pt;
+        }
+    }
+
     /// Before a collapse: takes the points of every live triangle of `g` and
     /// `k` into `pbuf` and adds the input positions that leave the surface.
     fn gather_points(&mut self, pl: &Plan, c: &Cand) {
@@ -1673,8 +1753,11 @@ impl Work {
     #[inline(never)]
     fn collapse(&mut self, pl: &Plan, c: &Cand) {
         let (g, k) = (pl.gone, pl.keep);
-        if self.params.track {
+        if self.guard {
             self.gather_points(pl, c);
+        }
+        if self.params.track {
+            self.parent[g as usize] = k;
         }
         // Attributes of the merged wedges (before their quadrics merge).
         if pl.mode != Mode::Half {
@@ -1835,7 +1918,7 @@ impl Work {
         if self.adj_len[ku] == 0 {
             self.stamp[ku] = NONE;
         }
-        if self.params.track {
+        if self.guard {
             self.scatter_points(k);
         }
     }
@@ -1925,9 +2008,21 @@ impl Work {
     /// remaining collapse costs more than `max_cost`, or nothing can collapse.
     pub fn run(&mut self, target: usize, max_cost: f64) -> RunStats {
         let mut st = RunStats::default();
-        'rounds: for _ in 0..MAX_ROUNDS {
+        // Plain quadric collapses until the guard is worth its cost: near
+        // the target (an error bound needs it from the start).
+        let switch_at = if !self.params.track {
+            0
+        } else if max_cost.is_finite() || target == 0 {
+            usize::MAX
+        } else {
+            target.saturating_mul(self.params.switch_factor)
+        };
+        'rounds: for _ in 0..MAX_ROUNDS + 1 {
             if self.live_tris <= target {
                 break;
+            }
+            if !self.guard && self.live_tris <= switch_at {
+                self.enable_guard();
             }
             st.rounds += 1;
             let mut heap = self.build_heap();
@@ -1953,7 +2048,7 @@ impl Work {
                 let next = heap.peek_cost();
                 let (mut best, mut best_q) = (None::<Cand>, 0.0);
                 // A requeued entry carries its measured cost and candidate.
-                if self.params.track && e.tag & EXACT != 0 {
+                if self.guard && e.tag & EXACT != 0 {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
                         best = Some(Cand {
@@ -1971,7 +2066,7 @@ impl Work {
                         let c = pl.cands[i];
                         let bound = best.map_or(f64::INFINITY, |b| b.cost);
                         // A lower bound of the candidate's full cost.
-                        let lb = if self.params.track {
+                        let lb = if self.guard {
                             self.params.quadric_weight * c.cost
                         } else {
                             c.cost
@@ -1988,6 +2083,14 @@ impl Work {
                             best = Some(Cand { cost, ..c });
                             best_q = c.cost;
                             best_i = i;
+                        }
+                        // Other placements only when the measured error is
+                        // far above what the quadric predicts here.
+                        if self.guard {
+                            let h = cost - self.params.quadric_weight * c.cost;
+                            if h <= self.params.anomaly * self.ratio * c.cost {
+                                break;
+                            }
                         }
                     }
                 }
@@ -2010,7 +2113,7 @@ impl Work {
                     break 'rounds;
                 }
                 self.collapse(&pl, &c);
-                if self.params.track {
+                if self.guard {
                     let h = (c.cost - self.params.quadric_weight * best_q).max(0.0);
                     self.verr[pl.keep as usize] = h as f32;
                     if best_q > 1e-300 && !pl.vanish {
@@ -2020,6 +2123,10 @@ impl Work {
                 st.collapses += 1;
                 collapsed += 1;
                 st.max_cost = st.max_cost.max(c.cost);
+                if !self.guard && self.live_tris <= switch_at {
+                    // Costs change meaning: start a new queue.
+                    continue 'rounds;
+                }
                 self.push_ring(pl.keep, &mut heap);
             }
             if collapsed == 0 {

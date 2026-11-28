@@ -375,6 +375,7 @@ class Decimate(ModifierApply):
         # face counts compare triangle for triangle.
         m.use_collapse_triangulate = bool(p.get("triangulate", True))
         m.use_symmetry = False
+        return m
 
 
 class Bevel(ModifierApply):
