@@ -131,8 +131,9 @@ def main(argv=None):
         qc = qcases.get(n)
         q_ok = bool(qc) and qc.get("status") == "ok"
         if q_ok:
-            qcols = (qc.get("checked", "?"), qc.get("summary", ""), "**%s**" % qc.get("verdict", "?")
-                     + ("" if not qc.get("notes") else ": " + "; ".join(qc["notes"])))
+            qcols = tuple(x.replace("|", "\\|") for x in (
+                qc.get("checked", "?"), qc.get("summary", ""), "**%s**" % qc.get("verdict", "?")
+                + ("" if not qc.get("notes") else ": " + "; ".join(qc["notes"]))))
         else:
             why = (qc or {}).get("error") or "no quality result"
             qcols = ("–", why, "–")
@@ -166,7 +167,7 @@ def main(argv=None):
             else:
                 rsp = "–"
             print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-                (n,) + times + (rsp, cms) + ("same as above", "same normals as above", qcols[2])
+                (n,) + ((fmt_ms(rt), fmt_ms(bt)) if q_ok else times) + (rsp, cms) + ("same as above", "same normals as above", qcols[2])
                 + (b.get("node", "?"), threads)))
             extra_rows.append(n)
 

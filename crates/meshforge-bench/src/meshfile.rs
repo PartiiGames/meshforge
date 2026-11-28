@@ -328,18 +328,35 @@ impl Topology {
     }
 }
 
-/// Signed volume (divergence theorem, f64, polygons fanned from their first
-/// corner).
+/// Signed volume (divergence theorem, f64). Each polygon is fanned from
+/// its centroid, so the result does not depend on which corner a tool lists
+/// first (a first-corner fan of a non-planar quad does).
 pub fn signed_volume(pos: &[Point3], f: &MeshFile) -> f64 {
     let p = |i: u32| pos[i as usize].map(|x| x as f64);
+    let tet = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.0
+    };
     let mut v = 0.0;
     for face in f.faces() {
-        let a = p(face[0]);
-        for k in 1..face.len().saturating_sub(1) {
-            let (b, c) = (p(face[k]), p(face[k + 1]));
-            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0;
+        let n = face.len();
+        if n < 3 {
+            continue;
+        }
+        if n == 3 {
+            v += tet(p(face[0]), p(face[1]), p(face[2]));
+            continue;
+        }
+        let mut c = [0f64; 3];
+        for &i in face {
+            let q = p(i);
+            for k in 0..3 {
+                c[k] += q[k] / n as f64;
+            }
+        }
+        for k in 0..n {
+            v += tet(c, p(face[k]), p(face[(k + 1) % n]));
         }
     }
     v

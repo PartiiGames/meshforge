@@ -238,7 +238,7 @@ fn closed_str(g: &Geo) -> String {
 
 fn geo_summary(g: &Geo) -> String {
     let mut s = format!(
-        "H {}% mean {}% | n {:.2}°/{:.2}°/{:.2}° (mean/p95/max) | {}",
+        "H {}% mean {}% · n {:.2}°/{:.2}°/{:.2}° (mean/p95/max) · {}",
         fmt_pct(g.q.hausdorff as f64 * 100.0),
         fmt_pct(g.q.mean as f64 * 100.0),
         g.q.normal_dev_mean_deg,
@@ -247,7 +247,7 @@ fn geo_summary(g: &Geo) -> String {
         closed_str(g)
     );
     if let Some((_, _, rel)) = g.vol {
-        s += &format!(" | vol Δ {rel:.1e}");
+        s += &format!(" · vol Δ {rel:.1e}");
     }
     s
 }
@@ -398,7 +398,7 @@ fn uv_case(
         "uv": { "blender": j(&qb), "meshforge": j(&qm) },
     });
     let summary = format!(
-        "L2 {:.4} vs {:.4} | max {:.2} vs {:.2} | flips {} vs {} | overlap {:.2}% vs {:.2}% | pack {:.1}% vs {:.1}% | charts {} vs {} (ours vs Blender)",
+        "L2 {:.4} vs {:.4} · max {:.2} vs {:.2} · flips {} vs {} · overlap {:.2}% vs {:.2}% · pack {:.1}% vs {:.1}% · charts {} vs {} (ours vs Blender)",
         qm.l2_stretch, qb.l2_stretch, qm.max_stretch, qb.max_stretch, qm.flipped, qb.flipped,
         qm.overlap * 100.0, qb.overlap * 100.0, qm.pack_efficiency * 100.0, qb.pack_efficiency * 100.0,
         qm.charts, qb.charts
@@ -549,7 +549,7 @@ fn normals_case(
     let (sb, sm, sbm) = (stats(eb), stats(em), stats(ebm));
     let g = |s: &Value, k: &str| s[k].as_f64().unwrap_or(f64::NAN);
     let summary = format!(
-        "vs f64 ref: ours mean {:.1e}° p99 {:.1e}° max {:.1e}°; Blender mean {:.1e}° p99 {:.1e}° max {:.1e}° | ours vs Blender max {:.1e}°",
+        "vs f64 ref: ours mean {:.1e}° p99 {:.1e}° max {:.1e}°; Blender mean {:.1e}° p99 {:.1e}° max {:.1e}° · ours vs Blender max {:.1e}°",
         g(&sm, "mean_deg"), g(&sm, "p99_deg"), g(&sm, "max_deg"),
         g(&sb, "mean_deg"), g(&sb, "p99_deg"), g(&sb, "max_deg"),
         g(&sbm, "max_deg")
@@ -832,7 +832,7 @@ fn gltf_case(
         "differs"
     };
     let summary = format!(
-        "round trip vs input: pos err {} / {}, normal err {} / {}, H {}% / {}% (ours / Blender) | V {} / {}, tris {} / {} | size {:.1} / {:.1} MB",
+        "round trip vs input: pos err {} / {}, normal err {} / {}, H {}% / {}% (ours / Blender) · V {} / {}, tris {} / {} · size {:.1} / {:.1} MB",
         cm.pos_err.map_or("–".into(), |e| format!("{e:.1e}")),
         cb.pos_err.map_or("–".into(), |e| format!("{e:.1e}")),
         cm.nrm_err.map_or("–".into(), |e| format!("{e:.1e}°")),
@@ -904,7 +904,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             let mut metrics = g.json.clone();
             metrics["vs_input"] = json!({ "blender": qrep(&qb), "meshforge": qrep(&qm) });
             let summary = format!(
-                "vs input: H {}% / {}%, mean {}% / {}%, normal mean {:.2}° / {:.2}°, flipped {} / {} (ours / Blender) | ours vs Blender H {}% | {}",
+                "vs input: H {}% / {}%, mean {}% / {}%, normal mean {:.2}° / {:.2}°, flipped {} / {} (ours / Blender) · ours vs Blender H {}% · {}",
                 fmt_pct(hm), fmt_pct(hb), fmt_pct(mm_), fmt_pct(mb_),
                 qm.normal_dev_mean_deg, qb.normal_dev_mean_deg, qm.flipped_faces, qb.flipped_faces,
                 fmt_pct(g.q.hausdorff as f64 * 100.0), closed_str(&g)
@@ -914,21 +914,26 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                 "different simplifiers: judged by error against the input, not by matching Blender"
                     .to_string(),
             ];
-            let v =
-                if hm <= hb * ratio && mm_ <= mb_ * ratio && qm.flipped_faces <= qb.flipped_faces {
-                    if hm <= hb && mm_ <= mb_ {
-                        notes
-                            .push("Hausdorff and mean error vs input no worse than Blender".into());
-                    } else {
-                        notes.push(format!("error vs input within {ratio}x of Blender's"));
-                    }
-                    "within tolerance"
+            let v = if hm <= hb * ratio
+                && mm_ <= mb_ * ratio
+                && qm.flipped_faces <= qb.flipped_faces
+            {
+                if hm <= hb && mm_ <= mb_ {
+                    notes.push("Hausdorff and mean error vs input no worse than Blender".into());
                 } else {
-                    notes.push(format!(
-                        "error vs input more than {ratio}x Blender's, or more flipped faces"
-                    ));
-                    "differs"
-                };
+                    notes.push(format!("error vs input within {ratio}x of Blender's"));
+                }
+                "within tolerance"
+            } else {
+                notes.push(format!(
+                    "error vs input: Hausdorff {:.2}x, mean {:.2}x Blender's (limit {ratio}x); flipped {} vs {}",
+                    hm / hb.max(1e-12),
+                    mm_ / mb_.max(1e-12),
+                    qm.flipped_faces,
+                    qb.flipped_faces
+                ));
+                "differs"
+            };
             (metrics, summary, v.to_string(), notes)
         }
         _ => {

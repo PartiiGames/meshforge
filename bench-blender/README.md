@@ -9,7 +9,9 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `run_farm.sh` | Runs inside a `k2 compute run` job on Linux x86_64: fetches and verifies Blender, runs every case, then runs meshforge-bench. |
 | `run_mac.sh` | The same on the shared Mac with the installed `Blender.app`, submitted through `macq`. |
 | `bench_lib.sh` | Shell helpers shared by both runners. |
-| `compare.py` | Reads `blender.json` + `meshforge.json` and prints a Markdown score-card. |
+| `compare.py` | Reads `blender.json` + `meshforge.json` + `quality.json` and prints a Markdown score-card: every speed row with its quality result. |
+| `crates/meshforge-bench/src/bin/bench-quality.rs` | The quality half of every case: compares both sides' result meshes of the same run into `quality.json` (see "Quality check"). |
+| `render_clay.py` | Clay render of one cube corner of the `bevel` case, Blender's result and ours side by side (`bevel.png`). |
 | `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note
@@ -46,7 +48,8 @@ On the shared Mac, wrap even a one-off in `macq` (see below).
 3. downloads `https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz`, falling back to the official mirrors (clarkson.edu, nluug.nl), and keeps it only if its sha256 matches;
 4. extracts it once into `<cache>/blender-5.0.1-linux-x64/` and writes a `.meshforge-verified` marker, so later jobs on the same cache skip steps 2-4;
 5. writes `machine.json`, measures Blender's start-up 3 times, runs each active case in its own Blender process, and writes `blender.json`;
-6. runs `target/release/meshforge-bench` with the same cases and threads into `meshforge.json` if the binary exists (or `$MESHFORGE_BENCH`), then prints the score-card into `scorecard.md`.
+6. runs `target/release/meshforge-bench` with the same cases and threads into `meshforge.json` if the binary exists (or `$MESHFORGE_BENCH`);
+7. both sides also write each case's result mesh, untimed, into `meshes/`; `bench-quality` (next to the meshforge-bench binary, or `$BENCH_QUALITY`) compares them into `quality.json`, `render_clay.py` renders the bevel corner into `bevel.png`, and the score-card goes into `scorecard.md`. `meshes/` is deleted afterwards unless `KEEP_MESHES=1`.
 
 Results go to `bench-results/<node>/<YYYY-MM-DD>/` (node = short hostname), with one log per case in `logs/`. One run is one thread count; use `--out-dir` to keep several.
 
@@ -87,7 +90,7 @@ python3 bench-blender/compare.py bench-results/<node>/<date>        # uses media
 python3 bench-blender/compare.py --blender a.json --meshforge b.json --stat min
 ```
 
-The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x or more), output counts match, node, threads. A case whose meshforge result carries `extra.repeated_edits` (`vertex_normals`) gets a second row, `vertex_normals (repeated edits)`: the cached-index time against the same Blender time; it is shown for information and not counted in the mean or the 2x tally. Below it: the geometric-mean speed-up, how many cases reach 2x, and Blender's start-up time (which is not included in any op time). A case whose output counts differ has its speed-up shown in brackets and left out of the mean. It warns if the two files come from different nodes, thread counts or `cases.json` versions.
+The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x or more), output counts match, what the quality check measured, its numbers, its verdict (with notes), node, threads. **No speed number without its quality number:** a case with no `ok` entry in `quality.json` (from the same run) has its times and speed-up printed as "withheld", is left out of the mean, and `compare.py` exits 1. A case whose meshforge result carries `extra.repeated_edits` (`vertex_normals`) gets a second row, `vertex_normals (repeated edits)`: the cached-index time against the same Blender time; it is shown for information and not counted in the mean or the 2x tally. Below it: the geometric-mean speed-up, how many cases reach 2x, and Blender's start-up time (which is not included in any op time). A case whose output counts differ has its speed-up shown in brackets and left out of the mean. It warns if the two files come from different nodes, thread counts or `cases.json` versions.
 
 ## The cases
 
@@ -153,6 +156,28 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 ### Expected output counts
 
 Each active case has `expect` in `cases.json`. Both sides record `output_counts` and the Blender side sets `expect_match`. All M1 cases match on Blender 5.0.1. Edges are unique undirected edges; faces are polygons (not triangles). For `gltf_export` the counts are the scene mesh's (the export does not change it); file-level counts are in `extra`.
+
+## Quality check (`bench-quality`, every case)
+
+Every timed case is also a quality comparison on the same input in the same job:
+
+1. After the last timed repeat, each side writes its result mesh, untimed: `blender_bench.py --mesh-out DIR` (from the Blender mesh or BMesh the op produced, through `foreach_get`) and `meshforge-bench --mesh-out DIR`. The format is `.mfbq` (`crates/meshforge-bench/src/meshfile.rs`: positions, polygons, optional vertex normals and corner UVs). meshforge-bench also writes the input (`<case>.input.mfbq`); `obj_file` inputs are read from the repository instead. `vertex_normals` adds each tool's own vertex normals; `gltf_export` keeps both .glb files; the UV cases write only topology and UVs (their geometry is the input's), so the CC0 body of `uv_project_body` is never written to a file.
+2. `bench-quality --cases cases.json --dir <results dir>` compares the pairs and writes `quality.json` (`meshforge-bench-quality/1`): per case `checked`, `summary`, `verdict`, `notes` and all `metrics`.
+3. `compare.py` prints those columns next to the speed and refuses a speed number without them.
+
+What is measured, by op:
+
+| op | measured | verdict |
+|---|---|---|
+| extrude, subdivide, mirror, merge, bevel, boolean (every geometric op) | two-sided sampled Hausdorff and mean distance between the two results, in % of the bounding-box diagonal of Blender's result (`ops::decimate::quality::compare`: every vertex plus 100,000 area samples per side); face-normal deviation (mean / p95 / max) at our area samples against Blender's face at the closest point; our faces facing away from Blender's; boundary, non-manifold and mis-wound edges of both, from the raw polygons; signed volume of both when both are closed; whether the two have the same faces and vertex order, and then the largest vertex difference | **match**: Hausdorff <= `match_hausdorff_pct` (1e-4 %) and normal mean <= `match_normal_mean_deg` (0.05°), same closed/boundary status, volumes within `volume_rel_tol` (1e-3), no flipped faces. **within tolerance**: the same with the case's `tol_hausdorff_pct` / `tol_normal_mean_deg`. Else **differs**, with the reason |
+| decimate | the above between the two results, plus each result against the input (Hausdorff, mean, normals, flipped faces) | different simplifiers never "match"; **within tolerance** when our Hausdorff and mean error against the input are at most `tol_vs_blender_ratio` (1.25) times Blender's and we flip no more faces |
+| uv_unwrap_pack, uv_project_pack | topology checked against the input; `uv::measure` on both (L2 / max / p99 stretch, flips, degenerate, overlap, pack efficiency, charts, seam length) | **within tolerance** when our L2 and max stretch are no worse (0.1 %), flips no more, overlap no more, no UVs outside [0,1]²; pack efficiency and chart count are reported, not judged (the charting differs by design, see above) |
+| vertex_normals | per-vertex angle of ours and of Blender's against an f64 angle-weighted reference (Newell face normals, atan2 corner angles, as in `normals_accuracy.py`) and against each other: mean, p99, max | **match** when ours and Blender's are within `match_vertex_normal_max_deg` (0.01°) everywhere |
+| gltf_export | both .glb files read back with our own reader (positions, normals, indices of every primitive): position and normal error against the input after undoing the file's axis convention, Hausdorff against the input, triangles shared by the two files (same winding), import by `meshforge::io::gltf::import`, file sizes | **match** when both files reproduce the input (Hausdorff <= 1e-4 %, normal error <= 0.05°, no flipped triangles, importable) with the same vertex and triangle counts |
+
+The thresholds are in each case's `quality` block in `cases.json` (defaults above). They were set before the first comparison run: "match" is the floating-point floor of comparing a mesh with itself (measured: Hausdorff <= 4e-6 %, normal mean <= 0.01°); bevel's tolerance is 10 % of the bevel offset.
+
+Three fixes came out of building this. The Blender side's Decimate modifier setup never returned the modifier, so as committed since 6b6baba `blender_bench.py` raised an AttributeError on `decimate_50pct` / `decimate_10pct` (`decimate-quality` drives Blender separately and was not affected). `weights::bvh` computed the closest point on a triangle in f32, and on thin triangles (booleans make many) the Voronoi-region arithmetic lost enough digits to miss by up to 1e-3 of the triangle's size: a boolean result compared with itself showed a Hausdorff of 0.056 %. It now computes in f64 (this also makes weight transfer and `decimate-quality` slightly more exact). And `quality::compare` measured the normal deviation at vertex samples too, where the "closest face" is an arbitrary one of the faces around the vertex (up to 90° on a box edge); it now uses area samples only and also reports the max.
 
 ## Decimation quality (`decimate-quality`)
 
@@ -234,7 +259,7 @@ The runners call it as:
 
 ```sh
 target/release/meshforge-bench --cases bench-blender/cases.json --threads T \
-  [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json
+  [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]
 ```
 
 It must:
@@ -245,6 +270,7 @@ It must:
 - **Timing**: for each case run `warmup + repeat` iterations; each starts from a fresh copy of the input (copy untimed); time only the op with a monotonic clock (`std::time::Instant`); keep the `repeat` timed values in `times_ms`, in milliseconds as f64, and report `min_ms`, `median_ms` (mean of the middle two for an even count), `mean_ms`, `stdev_ms` (sample standard deviation, 0 for one value).
 - **Ops**: do what `op` + `op_params` say, with the same meaning as the Blender setup above (e.g. `extrude_faces` removes the original faces of the region; `subdivide_cc` with `limit_surface: false` gives level-L Catmull-Clark positions; `mirror` welds the seam within `merge_distance`; `gltf_export` writes a real .glb with positions, normals and indices, no UVs or materials, to a temp file that is deleted afterwards).
 - **Output**: write the schema above with `tool: "meshforge"`, `node` = short hostname, `startup_ms: null`, `cases_sha256` of the cases file bytes, and per case `name`, `op`, `status`, `impl` (e.g. `"meshforge::ops::extrude_faces"`), `threads`, `warmup`, `repeat`, `input_counts`, `output_counts`, `times_ms` and the stats. `setup_ms`, `expect_match` and `extra` are optional. A failing case gets `"status": "error"` and an `"error"` string; the process still writes the file and exits 1.
+- **Result meshes**: with `--mesh-out DIR`, write the last repeat's result (untimed) as described in "Quality check".
 - **Counts**: `output_counts` counts vertices, unique undirected edges and polygons after the op, so `compare.py` can check them against Blender's.
 
 ## Local check (2026-11-27)
