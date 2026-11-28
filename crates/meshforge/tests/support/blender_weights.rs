@@ -12,7 +12,9 @@ use std::path::PathBuf;
 
 /// The dump for `<hero>_<tier>.json` (tier `full`, `game` or `phone`).
 pub fn path(hero: &str, tier: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench-results/local/w6/blender").join(format!("{hero}_{tier}.json"))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bench-results/local/w6/blender")
+        .join(format!("{hero}_{tier}.json"))
 }
 
 pub struct BlenderWeights {
@@ -34,12 +36,22 @@ pub fn load(hero: &str, tier: &str, pos: &[Point3], skel: &Skeleton) -> Option<B
         .iter()
         .map(|p| {
             let a = p.as_array().unwrap();
-            [a[0].as_f64().unwrap() as f32, a[1].as_f64().unwrap() as f32, a[2].as_f64().unwrap() as f32]
+            [
+                a[0].as_f64().unwrap() as f32,
+                a[1].as_f64().unwrap() as f32,
+                a[2].as_f64().unwrap() as f32,
+            ]
         })
         .collect();
     let bw = j["weights"].as_array()?;
     // Grid hash on 1 mm cells.
-    let cell = |p: Point3| [(p[0] * 1e3).floor() as i64, (p[1] * 1e3).floor() as i64, (p[2] * 1e3).floor() as i64];
+    let cell = |p: Point3| {
+        [
+            (p[0] * 1e3).floor() as i64,
+            (p[1] * 1e3).floor() as i64,
+            (p[2] * 1e3).floor() as i64,
+        ]
+    };
     let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
     for (i, &p) in bp.iter().enumerate() {
         grid.entry(cell(p)).or_default().push(i);
@@ -96,7 +108,14 @@ pub fn load(hero: &str, tier: &str, pos: &[Point3], skel: &Skeleton) -> Option<B
         weights,
         unmatched,
         empty,
-        warnings: j["warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+        warnings: j["warnings"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
         seconds: j["parent_set_seconds"].as_f64().unwrap_or(0.0),
     })
 }

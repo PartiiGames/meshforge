@@ -68,6 +68,10 @@ name = "auto_weights_hlab"
 required-features = ["weights", "gltf"]
 
 [[test]]
+name = "w6_council"
+required-features = ["weights", "gltf"]
+
+[[test]]
 name = "auto_weights_synth"
 required-features = ["weights"]
 

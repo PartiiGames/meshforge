@@ -22,11 +22,15 @@
 //!    self-crossing boundary is split in two and retried, down to single
 //!    faces, so the output has no flipped triangles.
 //! 5. **Packing** (`pack.rs`): uniform texel density, rotation, skyline
-//!    raster packing with a guaranteed margin.
+//!    raster packing with a guaranteed margin. Project mode with many
+//!    charts (128 or more) packs the charts' bounding rectangles with a
+//!    continuous skyline instead (`boxpack.rs`): far cheaper, at the cost of
+//!    the space small charts could nest into.
 //!
 //! [`metrics::measure`] reports stretch, angle distortion, flips, charts,
 //! seam length and packing efficiency for any UV layer.
 
+mod boxpack;
 mod chart;
 mod geom;
 pub mod metrics;
@@ -306,15 +310,11 @@ fn project_and_split(
         }
         // Build and project (parallel).
         let c: &Ctx = ctx;
-        let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_init(
-            keep,
-            || c.scratch(),
-            |scratch, (faces, d)| {
-                let cm = c.build_with(scratch, faces);
-                let uv = project::project(&cm, d);
-                (cm, d, uv)
-            },
-        );
+        let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {
+            let cm = c.build_scratch(faces);
+            let uv = project::project(&cm, d);
+            (cm, d, uv)
+        });
         for (cm, d, r) in results {
             match r {
                 Some(uv) => done.push((cm, uv)),
@@ -433,12 +433,14 @@ fn finish(
     // Deterministic chart order: by smallest face id.
     done.sort_by_key(|(cm, _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
 
+    // The packer takes each chart's UVs (replaced by `packed.uvs`) and
+    // borrows its triangles and boundary.
     let mut pcs: Vec<pack::PackChart> = done
-        .iter()
+        .iter_mut()
         .map(|(cm, uv)| pack::PackChart {
-            uv: uv.clone(),
-            tris: cm.tris.clone(),
-            boundary: cm.boundary.clone(),
+            uv: std::mem::take(uv),
+            tris: &cm.tris,
+            boundary: &cm.boundary,
             area3d: cm.area3d(),
         })
         .collect();
@@ -460,35 +462,39 @@ fn finish(
             // Store in the glTF convention (v down).
             out.push((h, [p[0] as f32, (1.0 - p[1]) as f32]));
         }
-        // Flip check on the stored (f32) values.
+    }
+    // Per chart (in parallel): flipped triangles on the stored (f32)
+    // values, and UV area.
+    let idx: Vec<usize> = (0..done.len()).collect();
+    let per_chart: Vec<(usize, f64)> = par_map(&idx, |&i| {
+        let cm = &done[i].0;
+        let uv = &packed.uvs[i];
+        let mut flipped = 0;
         for t in &cm.tris {
             let q = t.map(|w| {
                 let p = uv[w as usize];
                 [p[0] as f32 as f64, (1.0 - (1.0 - p[1]) as f32 as f64)]
             });
-            let a3 = geom::len3(geom::cross3(
-                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
-                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
-            ));
-            let scale = geom::dot3(
-                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
-                geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]),
-            )
-            .max(geom::dot3(
-                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
-                geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]),
-            ));
+            let e1 = geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]);
+            let e2 = geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]);
+            let a3 = geom::len3(geom::cross3(e1, e2));
+            let scale = geom::dot3(e1, e1).max(geom::dot3(e2, e2));
             if a3 > 2e-12 * scale && geom::orient2(q[0], q[1], q[2]) < 0.0 {
-                report.flipped += 1;
+                flipped += 1;
             }
         }
-        report.pack_efficiency += cm
+        let area = cm
             .tris
             .iter()
             .map(|t| {
                 0.5 * geom::orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]).abs()
             })
             .sum::<f64>();
+        (flipped, area)
+    });
+    for (f, a) in per_chart {
+        report.flipped += f;
+        report.pack_efficiency += a;
     }
     report.charts = done.len();
     report.seam_edges = mesh
@@ -508,20 +514,28 @@ pub(crate) fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Se
     use rayon::prelude::*;
     v.par_iter().map(f).collect()
 }
-/// `par_map` over owned items with per-thread state from `init`.
+/// `par_map` with mutable access to each item.
 #[cfg(feature = "rayon")]
-fn par_map_init<T: Send, S, R: Send>(
-    v: Vec<T>,
-    init: impl Fn() -> S + Sync + Send,
-    f: impl Fn(&mut S, T) -> R + Sync + Send,
+pub(crate) fn par_map_mut<T: Send, R: Send>(
+    v: &mut [T],
+    f: impl Fn(&mut T) -> R + Sync + Send,
 ) -> Vec<R> {
     use rayon::prelude::*;
-    v.into_par_iter().map_init(init, f).collect()
+    v.par_iter_mut().map(f).collect()
 }
 #[cfg(not(feature = "rayon"))]
-fn par_map_init<T, S, R>(v: Vec<T>, init: impl Fn() -> S, f: impl Fn(&mut S, T) -> R) -> Vec<R> {
-    let mut s = init();
-    v.into_iter().map(|t| f(&mut s, t)).collect()
+pub(crate) fn par_map_mut<T, R>(v: &mut [T], f: impl Fn(&mut T) -> R) -> Vec<R> {
+    v.iter_mut().map(f).collect()
+}
+/// `par_map` over owned items.
+#[cfg(feature = "rayon")]
+fn par_map_owned<T: Send, R: Send>(v: Vec<T>, f: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+    use rayon::prelude::*;
+    v.into_par_iter().map(f).collect()
+}
+#[cfg(not(feature = "rayon"))]
+fn par_map_owned<T, R>(v: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
+    v.into_iter().map(f).collect()
 }
 #[cfg(not(feature = "rayon"))]
 pub(crate) fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {

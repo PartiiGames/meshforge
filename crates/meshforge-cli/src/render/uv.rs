@@ -169,6 +169,8 @@ pub fn render_uv(
             width: w as u32,
             height: h as u32,
             triangles: 0,
+            back_faces_visible: 0,
+            back_faces_by_tile: Vec::new(),
         },
         report,
     ))
