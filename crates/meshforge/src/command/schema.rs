@@ -535,7 +535,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on).")
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
                 .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),

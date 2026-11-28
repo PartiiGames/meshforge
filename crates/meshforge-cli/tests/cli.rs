@@ -1266,6 +1266,8 @@ fn preview_counts_and_hatches_back_faces() {
     let j = r.json();
     let n = j["preview"]["back_faces_visible"].as_u64().unwrap();
     assert!(n > 0, "{j}");
+    assert!(j["preview"]["back_face_pixels"].as_u64().unwrap() > 10_000, "{j}");
+    assert!(j["preview"]["back_faces_by_view"][0]["pixels"].as_u64().unwrap() > 0, "{j}");
     assert_eq!(j["preview"]["back_faces_by_view"][0]["view"], "front");
     assert_eq!(j["preview"]["materials"], true);
     assert!(r.stderr.contains("visible back faces"), "{}", r.stderr);
@@ -1315,7 +1317,17 @@ fn preview_counts_and_hatches_back_faces() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["preview"]["back_faces_visible"], 0, "{j}");
+    assert_eq!(j["preview"]["back_face_pixels"], 0, "{j}");
     assert_eq!(j["preview"]["materials"], false);
+    // A clean sphere and torus: silhouette specks (the default 512 tiles
+    // show a few back-face pixels at the rims) neither count nor warn.
+    let round = r#"[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},{"op":"create_primitive","kind":"torus","name":"ring","center":[2,0,0]}]"#;
+    let r = run_in(&d, &["apply", "-e", round, "--preview", "round.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["back_faces_visible"], 0, "{j}");
+    assert_eq!(j["preview"]["back_face_pixels"], 0, "{j}");
+    assert!(!r.stderr.contains("back faces"), "{}", r.stderr);
     assert_eq!(magenta("ok.png"), 0);
     let (_, _, rgb) = decode_png(&std::fs::read(d.join("ok.png")).unwrap());
     let red = rgb
@@ -1337,6 +1349,16 @@ fn bbox_is_evaluated_in_info_and_replies() {
     let x = |v: &Value| v.as_f64().unwrap();
     assert!((x(&st["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{st}");
     assert!((x(&st["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{st}");
+    assert_eq!((&st["tris"], &st["cage_tris"]), (&serde_json::json!(96), &serde_json::json!(12)), "{st}");
+    assert_eq!((&st["vertices"], &st["cage_vertices"]), (&serde_json::json!(64), &serde_json::json!(8)), "{st}");
+    assert_eq!((&st["faces"], &st["cage_faces"]), (&serde_json::json!(48), &serde_json::json!(6)), "{st}");
+    // --dry-run: cage counts with the evaluated ones beside them.
+    let r = run_in(&d, &["apply", "-e", batch, "--dry-run"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let o = &r.json()["dry_run"]["objects"][0];
+    assert_eq!(o["counts"]["faces"], 6, "{o}");
+    assert_eq!(o["counts"]["evaluated"]["triangles"], 96, "{o}");
+    assert!((x(&o["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{o}");
     let j = run_in(&d, &["info", "f.mfs"], None).json();
     assert!((x(&j["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{j}");
     assert!((x(&j["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{j}");

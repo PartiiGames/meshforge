@@ -316,8 +316,8 @@ impl Session {
                 vertices: st.vertices,
                 faces: None,
                 bbox: bbox.map(bbox_info),
-                cage_bbox: None,
                 glb_bytes: Some(glb.len()),
+                ..Default::default()
             }),
             ..Default::default()
         })

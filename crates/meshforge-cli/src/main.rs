@@ -210,8 +210,9 @@ A depth cue darkens surfaces farther along the view axis and outlines depth jump
 parts read apart from above (--no-depth-cue turns it off).
 Visible back faces are drawn as a magenta/black diagonal hatch, on any material (no material
 colour looks like it): flipped normals, an inside-out extrusion, or open geometry seen from
-inside. The reply counts them: \"back_faces_visible\" (summed over views) and
-\"back_faces_by_view\"; a clean closed prop has 0. --no-materials draws every face grey.
+inside. The reply counts them: \"back_faces_visible\" (triangles with real visible area,
+summed over views; specks along silhouettes are left out), \"back_face_pixels\" (their
+visible pixels) and \"back_faces_by_view\"; a clean closed prop has 0. --no-materials draws every face grey.
 Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
 drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
     )]
@@ -357,24 +358,26 @@ fn render_preview(
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
     let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
-    let (back, back_by_view) = png.back_faces_json();
     let back_note = if png.back_faces_visible > 0 {
         format!(
-            "; {} visible back faces (hatched): flipped normals or open geometry seen from inside",
-            png.back_faces_visible
+            "; {} visible back faces ({} px, hatched): flipped normals or open geometry seen from inside",
+            png.back_faces_visible, png.back_face_pixels
         )
     } else {
         String::new()
     };
-    Ok(Out {
-        json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
+    let mut j = json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names,
             "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
             "highlight": opts.highlight, "wireframe": opts.wireframe, "depth_cue": opts.depth_cue,
             "materials": opts.materials,
             "modifiers": if opts.cage { "cage" } else { "evaluated" },
-            "back_faces_visible": back, "back_faces_by_view": back_by_view,
-            "ms": (ms * 10.0).round() / 10.0}),
+            "ms": (ms * 10.0).round() / 10.0});
+    if let Some(o) = j.as_object_mut() {
+        o.extend(png.back_faces_json());
+    }
+    Ok(Out {
+        json: j,
         text: format!(
             "wrote {out} ({}x{}, {} views, {} triangles, {} shading, {ms:.0} ms){back_note}\n",
             png.width,
