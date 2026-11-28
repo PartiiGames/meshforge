@@ -462,6 +462,67 @@ impl Bvh {
         }
         best
     }
+
+    /// Like [`Bvh::closest_point`], but the point-triangle test runs in
+    /// `f64`. The `f32` test loses most of its digits on thin triangles (off
+    /// by up to ~1e-3 of the triangle's size; booleans make many), which is
+    /// fine for weights but not for measuring distances between meshes. Used
+    /// by `ops::decimate::quality` and the bench comparator; the weights code
+    /// keeps the `f32` [`Bvh::closest_point`] so its output does not change.
+    pub fn closest_point_f64(&self, p: Point3, max_dist2: f32) -> Option<PointHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best: Option<PointHit> = None;
+        let mut best_d2 = max_dist2;
+        let mut stack = [(0u32, 0f32); 64];
+        let mut sp = 1usize;
+        stack[0] = (0, box_dist2(&self.nodes[0], p));
+        while sp > 0 {
+            sp -= 1;
+            let (ni, nd) = stack[sp];
+            if nd > best_d2 {
+                continue;
+            }
+            let node = &self.nodes[ni as usize];
+            if node.count > 0 {
+                let s = node.first as usize;
+                for i in s..s + node.count as usize {
+                    let (q, bary) = closest_on_tri_f64_pt(p, &self.verts[i]);
+                    let dq = sub(q, p);
+                    let d2 = dot(dq, dq);
+                    if d2 < best_d2 || (best.is_none() && d2 <= best_d2) {
+                        best_d2 = d2;
+                        best = Some(PointHit {
+                            tri: self.tri_id[i],
+                            point: q,
+                            bary,
+                            dist2: d2,
+                        });
+                    }
+                }
+            } else {
+                let (l, r) = (node.first, node.first + 1);
+                let dl = box_dist2(&self.nodes[l as usize], p);
+                let dr = box_dist2(&self.nodes[r as usize], p);
+                // Push the far child first so the near one is popped next.
+                let (near, dn, far, df) = if dl <= dr {
+                    (l, dl, r, dr)
+                } else {
+                    (r, dr, l, dl)
+                };
+                if df <= best_d2 && sp < stack.len() {
+                    stack[sp] = (far, df);
+                    sp += 1;
+                }
+                if dn <= best_d2 && sp < stack.len() {
+                    stack[sp] = (near, dn);
+                    sp += 1;
+                }
+            }
+        }
+        best
+    }
 }
 
 /// Entry distance of the ray into the node box, if it overlaps `(t_min, t_max)`.
@@ -534,14 +595,78 @@ fn ray_tri(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Optio
 }
 
 /// Closest point on triangle `v` to `p`, by Voronoi region of the triangle
-/// (vertex, edge or face), with barycentrics. The region tests and
-/// barycentrics are differences of products, which lose most of their
-/// digits in `f32` on thin triangles (the closest point was off by up to
-/// ~1e-3 of the triangle size), so this runs in `f64`.
+/// (vertex, edge or face), with barycentrics.
 fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
+    let (a, b, c) = (v[0], v[1], v[2]);
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let t = d1 / (d1 - d3);
+        return (lerp(a, ab, t), [1.0 - t, t, 0.0]);
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let t = d2 / (d2 - d6);
+        return (lerp(a, ac, t), [1.0 - t, 0.0, t]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (lerp(b, sub(c, b), t), [0.0, 1.0 - t, t]);
+    }
+    let sum = va + vb + vc;
+    if !(sum > 0.0) || !sum.is_finite() {
+        // Degenerate (zero-area) triangle: fall back to the nearest vertex.
+        let da = dot(ap, ap);
+        let db = dot(bp, bp);
+        let dc = dot(cp, cp);
+        return if da <= db && da <= dc {
+            (a, [1.0, 0.0, 0.0])
+        } else if db <= dc {
+            (b, [0.0, 1.0, 0.0])
+        } else {
+            (c, [0.0, 0.0, 1.0])
+        };
+    }
+    let denom = 1.0 / sum;
+    let s = vb * denom;
+    let t = vc * denom;
+    let q = [
+        a[0] + ab[0] * s + ac[0] * t,
+        a[1] + ab[1] * s + ac[1] * t,
+        a[2] + ab[2] * s + ac[2] * t,
+    ];
+    (q, [1.0 - s - t, s, t])
+}
+
+#[inline]
+fn lerp(a: Point3, d: Vec3, t: f32) -> Point3 {
+    [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
+}
+
+/// [`closest_on_tri`] computed in `f64` (see [`Bvh::closest_point_f64`]).
+fn closest_on_tri_f64_pt(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
     let w = |x: Point3| [x[0] as f64, x[1] as f64, x[2] as f64];
-    let (a, b, c, p) = (w(v[0]), w(v[1]), w(v[2]), w(p));
-    let (q, bary) = closest_on_tri_f64(p, a, b, c);
+    let (q, bary) = closest_on_tri_f64(w(p), w(v[0]), w(v[1]), w(v[2]));
     (
         [q[0] as f32, q[1] as f32, q[2] as f32],
         [bary[0] as f32, bary[1] as f32, bary[2] as f32],
@@ -632,11 +757,11 @@ mod tests {
     use crate::Mesh;
 
     #[test]
-    fn closest_point_exact_on_thin_triangles() {
+    fn closest_point_f64_exact_on_thin_triangles() {
         // Thin triangles from a boolean result: the centroid lies on the
-        // triangle, so its closest point is itself (f32 region tests were
-        // off by 9e-5 and 2e-5 here).
-        for t in [
+        // triangle, so its closest point is itself. The f32 test is off by
+        // 9e-5 and 2e-5 here; the f64 one is exact.
+        let tris = [
             [
                 [0.5448951f32, 0.81549317, 0.19509032],
                 [0.60414094, 0.72682554, 0.2976319],
@@ -647,11 +772,15 @@ mod tests {
                 [-0.6, -0.7, 0.37502334],
                 [-0.60121363, -0.6876781, 0.3947949],
             ],
-        ] {
+        ];
+        for t in tris {
             let p: Point3 = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
-            let (q, _) = closest_on_tri(p, &t);
+            let (q, _) = closest_on_tri_f64_pt(p, &t);
             let d = sub(q, p);
             assert!(dot(d, d).sqrt() < 1e-6, "{:?}", dot(d, d).sqrt());
+            let bvh = Bvh::new(&t, &[[0, 1, 2]]);
+            let h = bvh.closest_point_f64(p, f32::INFINITY).unwrap();
+            assert!(h.dist2.sqrt() < 1e-6);
         }
     }
 

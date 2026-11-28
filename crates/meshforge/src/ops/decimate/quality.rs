@@ -6,7 +6,7 @@
 //! * **Surface distance.** Two-sided Hausdorff distance, mean and RMS,
 //!   estimated from samples: every vertex plus `samples` area-uniform random
 //!   points (deterministic) on each mesh, measured to the closest point on the
-//!   other mesh ([`Bvh::closest_point`]).
+//!   other mesh ([`Bvh::closest_point_f64`]).
 //! * **Normal deviation.** Angle between the simplified face normal at each
 //!   area sample and the reference face normal at its closest point (mean,
 //!   95th percentile, max). Vertex samples are left out: a vertex lies on
@@ -333,7 +333,7 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
     let (mut sum, mut sum2, mut n) = (0f64, 0f64, 0usize);
     let mut fwd = 0f32;
     for (p, _) in &sr {
-        if let Some(h) = ts.bvh.closest_point(*p, f32::INFINITY) {
+        if let Some(h) = ts.bvh.closest_point_f64(*p, f32::INFINITY) {
             let d = h.dist2.sqrt();
             fwd = fwd.max(d);
             sum += d as f64;
@@ -345,7 +345,7 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
     let mut angles = Vec::with_capacity(ss.len());
     let first_area_sample = simplified_vertex_samples(simplified, &ts);
     for (k, (p, t)) in ss.iter().enumerate() {
-        if let Some(h) = tr.bvh.closest_point(*p, f32::INFINITY) {
+        if let Some(h) = tr.bvh.closest_point_f64(*p, f32::INFINITY) {
             let d = h.dist2.sqrt();
             bwd = bwd.max(d);
             sum += d as f64;
@@ -378,7 +378,7 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
     for idx in &ts.idx {
         let p = idx.map(|v| simplified.positions()[v as usize]);
         let c = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
-        if let Some(h) = tr.bvh.closest_point(c, f32::INFINITY) {
+        if let Some(h) = tr.bvh.closest_point_f64(c, f32::INFINITY) {
             let ns = tri_normal(simplified, *idx);
             let nr = tri_normal(reference, tr.idx[h.tri as usize]);
             if dot(ns, nr) < 0.0 {
@@ -403,7 +403,10 @@ pub fn compare(reference: &Mesh, simplified: &Mesh, opts: &QualityOptions) -> Qu
         let (mut sum, mut worst, mut n) = (0f64, 0f32, 0usize);
         let mut acc: Vec<(u16, f32)> = Vec::new();
         for v in simplified.vertices() {
-            let Some(h) = tr.bvh.closest_point(simplified.position(v), f32::INFINITY) else {
+            let Some(h) = tr
+                .bvh
+                .closest_point_f64(simplified.position(v), f32::INFINITY)
+            else {
                 continue;
             };
             acc.clear();
