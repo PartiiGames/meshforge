@@ -696,20 +696,30 @@ knuckle row too (`finger_root_cos` −1.1, no gain), more `finger_smoothing`
 (8: crumple 75 → 47 alone, but tip drift 8.6 → 9.1 mm), tip lag 0.2-0.4
 (trades tip drift against punch-through).
 
-hlab grip_fist, sum over hero-man/woman game/phone (worst frame; lab
-loops 1-3, macq job 1946):
+hlab grip_fist, sum over hero-man/woman game/phone (worst frame; final
+lab run in macq job 1990, main settings vs the new defaults):
 
 | | plain main | plain grip | hlab | rebuilt main | rebuilt grip | hlab +c |
 |---|---|---|---|---|---|---|
-| crumple | 75 | 16 | 39 | 118 | 96 | 82 |
-| folds > 60° | 326 | 172 | 314 | 504 | 383 | 304 |
-| flips | 73 | 38 | 177 | 164 | 83 | 88 |
-| self-intersections | 781 | 520 | 958 | 800 | 465 | 142 |
-| edges over/under-stretched | 232 | 100 | 136 | 270 | 215 | 274 |
-| punch-through | 7 | 0 | 2 | 16 | 6 | 1 |
+| crumple | 75 | 17 | 39 | 118 | 95 | 82 |
+| folds > 60° | 326 | 168 | 314 | 504 | 380 | 304 |
+| flips | 73 | 36 | 177 | 164 | 80 | 88 |
+| self-intersections | 781 | 525 | 958 | 800 | 479 | 142 |
+| on two fingers | 371 | 397 | 418 | 227 | 227 | 55 |
+| edges over/under-stretched | 232 | 100 | 136 | 270 | 219 | 274 |
+| punch-through | 7 | 1 | 2 | 16 | 7 | 1 |
 
-Overhead, twist and the cuff are unchanged; fist curl crumple 236 → 191,
-self-intersections 2708 → 1732; synthetic fist min unchanged (0.713).
+Overhead, twist and the cuff are unchanged; fist curl crumple 236 → 192,
+self-intersections 2708 → 1702; synthetic fist min unchanged (0.713);
+finger leak 1 → 9 vertices (hlab 188). Phone hands are unchanged.
+
+Council 7 (3 blind judges, macq job 1990, same protocol as council 6):
+plain ours 30, hlab 16, tie 2 (grip 0-11-1, overhead 9-3, curl 12-0,
+twist 9-2-1); rebuilt correctives ours 33, hlab 15 (grip 6-6: both game
+bodies 3-0 ours, both phone bodies 3-0 hlab; overhead 6-6, curl 12-0,
+twist 9-3). The metric gains did not carry to plain grip: judges saw our
+game fingers flatter and crowding each other (two-finger intersections
+371 → 397), and the phone fists, unchanged from main, crumpled. Open.
 With correctives the knuckle and fist targets stay hlab's deltas, made
 for hlab's weights, which is most of the remaining self-intersection gap.
 
