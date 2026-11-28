@@ -142,6 +142,9 @@ impl fmt::Display for MouthError {
 }
 impl std::error::Error for MouthError {}
 
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -536,6 +539,200 @@ pub fn refine_mouth_gated(
     Ok((r.0, r.1, 0.0))
 }
 
+/// Settings for [`round_corners`].
+#[derive(Clone, Copy, Debug)]
+pub struct RoundCorners {
+    /// Reach from each corner along the lip line, as a fraction of the
+    /// mouth width (default 0.2). Nothing beyond it changes.
+    pub radius: f32,
+    /// Blend from the target's own V towards the round arc, 0..1
+    /// (default 0.8).
+    pub strength: f32,
+    /// How far the corner moves outwards when fully open, as a fraction of
+    /// the mouth width (default 0.02): corners go out, not in.
+    pub out: f32,
+    /// Lip separation (fraction of the width) that counts as fully open
+    /// (default 0.05).
+    pub open_at: f32,
+    /// Horizontal reach of the round arc from the corner, as a fraction of
+    /// the mouth width (default 0.12). Must be below `radius`.
+    pub arc: f32,
+    /// How far the lip-line change carries into the surrounding lip skin,
+    /// as a fraction of the mouth width (default 0.05).
+    pub spread: f32,
+}
+
+impl Default for RoundCorners {
+    fn default() -> Self {
+        RoundCorners { radius: 0.2, strength: 0.8, out: 0.02, open_at: 0.05, arc: 0.12, spread: 0.05 }
+    }
+}
+
+/// Rounds the open-mouth corners of a jaw-open target.
+///
+/// In the target's open pose each lip edge leaves the corner as a straight
+/// arm, so the opening is a pinched V. For each corner this reshapes the
+/// opening into a quarter ellipse: an arm vertex at distance `x` inwards
+/// of the corner (in the face plane) gets the vertical offset
+/// `b * sqrt(1 - (1 - x/a)^2)` for `x < a`, where `a = arc * width` and `b`
+/// is the arm's own offset at `x = a`, measured from the target (so the
+/// arc meets the untouched lip line with the same height). The vertex
+/// moves `strength * open` of the way there, `open` being how far the
+/// target parts the lips at that corner (0 closed .. 1 at `open_at`). The
+/// corner moves outwards by `out * width * open`, and the change carries
+/// into the lip skin within `spread * width` of the lip line (nearest
+/// changed vertex in the open pose, smooth falloff). Closed lips (no
+/// parting) are left alone. Only the target's deltas change: rest
+/// positions, vertex order, every other attribute and other targets are
+/// untouched; nothing beyond `radius * width` from a corner moves.
+/// `movable` (one flag per vertex, e.g. [`same_component`] of a corner)
+/// keeps teeth, tongue and the mouth bag still when they share the mesh.
+/// Apply it to the jaw-open target; expressions that mix in jaw open get
+/// their share. Deterministic.
+pub fn round_corners(
+    positions: &[[f32; 3]],
+    mouth: &Mouth,
+    target: &mut super::SparseDeltas,
+    rc: &RoundCorners,
+    movable: Option<&[bool]>,
+) {
+    let ok = |v: usize| movable.is_none_or(|m| m.get(v).copied().unwrap_or(false));
+    let n = positions.len();
+    if rc.strength <= 0.0 && rc.out <= 0.0 {
+        return;
+    }
+    let w = mouth.width;
+    let lat = sub(mouth.corner_pos[0], mouth.corner_pos[1]);
+    let up = {
+        let u = cross(mouth.forward, lat);
+        let l = len(u).max(1e-12);
+        [u[0] / l, u[1] / l, u[2] / l]
+    };
+    let near_line = |p: [f32; 3]| mouth.contact_pos.iter().any(|&c| len(sub(p, c)) < 0.08 * w);
+    let mut dense = target.to_dense(n);
+    let orig = dense.clone();
+    let mut changed = false;
+    let a = rc.arc.min(rc.radius * 0.95) * w;
+    for (ci, &cp) in mouth.corner_pos.iter().enumerate() {
+        let c0 = mouth.corners[ci] as usize;
+        if c0 >= n {
+            continue;
+        }
+        let cpos = positions[c0];
+        let mut inw = sub(mouth.corner_pos[1 - ci], cp);
+        let d = dot(inw, up);
+        inw = [inw[0] - d * up[0], inw[1] - d * up[1], inw[2] - d * up[2]];
+        let l = len(inw).max(1e-12);
+        inw = [inw[0] / l, inw[1] / l, inw[2] / l];
+        let cd = orig[c0];
+        let c_def = add(cpos, cd);
+        // Arms: lip-line vertices inward of the corner within reach.
+        let arms: Vec<usize> = (0..n)
+            .filter(|&v| {
+                let r0 = sub(positions[v], cpos);
+                ok(v) && len(r0) < rc.radius * w && len(r0) > 0.0 && dot(r0, inw) > 0.0 && near_line(positions[v])
+            })
+            .collect();
+        // Which lip: the side the target moves it to, relative to the corner.
+        let side = |v: usize| if dot(sub(orig[v], cd), up) >= 0.0 { 1.0f32 } else { -1.0 };
+        // How open the corner is: mean parting of the arms beyond rest.
+        let mut part = 0f32;
+        for &v in &arms {
+            let y = dot(sub(add(positions[v], orig[v]), c_def), up).abs();
+            let y0 = dot(sub(positions[v], cpos), up).abs();
+            part += (y - y0).max(0.0);
+        }
+        let open = if arms.is_empty() { 0.0 } else { (part / arms.len() as f32 / (rc.open_at * w)).clamp(0.0, 1.0) };
+        if open <= 0.0 {
+            continue;
+        }
+        let shift = scale3(inw, -rc.out * w * open);
+        let c_new = add(c_def, shift);
+        // Arc height per lip: the arms' mean offset around x = a.
+        let mut bsum = [0f32; 2];
+        let mut bcnt = [0f32; 2];
+        for &v in &arms {
+            let r = sub(add(positions[v], orig[v]), c_new);
+            let x = dot(r, inw);
+            if x > 0.8 * a && x < 1.25 * a {
+                let k = if side(v) > 0.0 { 0 } else { 1 };
+                bsum[k] += dot(r, up).abs();
+                bcnt[k] += 1.0;
+            }
+        }
+        // Lip-line displacement (deformed space) per changed vertex.
+        let mut moved: Vec<(usize, [f32; 3])> = Vec::new();
+        for v in 0..n {
+            if positions[v] == cpos && ok(v) {
+                moved.push((v, shift));
+            }
+        }
+        for &v in &arms {
+            let p = add(positions[v], orig[v]);
+            let r = sub(p, c_new);
+            let x = dot(r, inw);
+            let k = if side(v) > 0.0 { 0 } else { 1 };
+            if x <= 0.0 || x >= a || bcnt[k] == 0.0 {
+                // Outside the arc: the corner shift fades out over the reach.
+                let t = (len(sub(positions[v], cpos)) / (rc.radius * w)).clamp(0.0, 1.0);
+                let f = (1.0 - t) * (1.0 - t);
+                moved.push((v, scale3(shift, f)));
+                continue;
+            }
+            let b = bsum[k] / bcnt[k];
+            let u = 1.0 - x / a;
+            let yt = side(v) * b * (1.0 - u * u).max(0.0).sqrt();
+            let y = dot(r, up);
+            let dy = rc.strength * open * (yt - y);
+            let t = (len(sub(positions[v], cpos)) / (rc.radius * w)).clamp(0.0, 1.0);
+            let f = (1.0 - t) * (1.0 - t);
+            moved.push((v, add(scale3(up, dy), scale3(shift, f))));
+        }
+        let mut is_moved = vec![false; n];
+        for &(v, _) in &moved {
+            is_moved[v] = true;
+        }
+        for &(v, dv) in &moved {
+            dense[v] = add(orig[v], dv);
+            changed = true;
+        }
+        // Carry into the lip skin: nearest changed vertex in the open pose.
+        let sp = rc.spread * w;
+        if sp > 0.0 && !moved.is_empty() {
+            let dpos: Vec<([f32; 3], [f32; 3])> =
+                moved.iter().map(|&(v, dv)| (add(positions[v], orig[v]), dv)).collect();
+            for v in 0..n {
+                if !ok(v) || is_moved[v] || len(sub(positions[v], cpos)) >= rc.radius * w {
+                    continue;
+                }
+                let p = add(positions[v], orig[v]);
+                let mut best = (f32::INFINITY, [0f32; 3]);
+                for &(q, dv) in &dpos {
+                    let dd = len(sub(p, q));
+                    if dd < best.0 {
+                        best = (dd, dv);
+                    }
+                }
+                if best.0 < sp {
+                    let t = best.0 / sp;
+                    let f = 1.0 - t * t * (3.0 - 2.0 * t);
+                    if f > 0.0 {
+                        dense[v] = add(orig[v], scale3(best.1, f));
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        *target = super::SparseDeltas::from_dense(&dense);
+    }
+}
+
+fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +789,61 @@ mod tests {
         let (r, _, _) =
             refine_mouth(&p, &f, &m, &opts, 60, &super::super::RefineOptions::default()).unwrap();
         assert!(r.added_triangles() <= 60);
+    }
+
+    /// Jaw-open-like target on the flat lips: each lip wall moves away from
+    /// the other in proportion to its distance from the nearer corner (a V).
+    fn v_open(p: &[[f32; 3]]) -> super::super::SparseDeltas {
+        let d: Vec<[f32; 3]> = p
+            .iter()
+            .map(|q| {
+                let k = 0.2 * (0.025 - q[0].abs()).max(0.0);
+                [0.0, if q[1] > 0.0 { k } else { -k }, 0.0]
+            })
+            .collect();
+        super::super::SparseDeltas::from_dense(&d)
+    }
+
+    fn lips_mouth(p: &[[f32; 3]], f: &[[u32; 3]]) -> Mouth {
+        let hint = MouthHint { center: [0.0; 3], radius: 0.05, up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, 1.0] };
+        let opts = MouthOptions { contact_eps: 0.0015, ..MouthOptions::default() };
+        detect_mouth(p, f, &hint, &opts).unwrap()
+    }
+
+    #[test]
+    fn round_corners_rounds_open_and_keeps_closed() {
+        let (p, f) = lips();
+        let m = lips_mouth(&p, &f);
+        let rc = RoundCorners::default();
+        // Closed lips: nothing changes.
+        let mut closed = super::super::SparseDeltas::from_dense(&vec![[0.0; 3]; p.len()]);
+        let before = closed.clone();
+        round_corners(&p, &m, &mut closed, &rc, None);
+        assert_eq!(closed.to_dense(p.len()), before.to_dense(p.len()));
+        // Nothing movable: nothing changes.
+        let mut t = v_open(&p);
+        let orig = t.to_dense(p.len());
+        round_corners(&p, &m, &mut t, &rc, Some(&vec![false; p.len()]));
+        assert_eq!(t.to_dense(p.len()), orig);
+        // Open: changes stay within the reach, and the lips part more next
+        // to the corners (the V turns into a rounded opening).
+        let mut t = v_open(&p);
+        round_corners(&p, &m, &mut t, &rc, None);
+        let after = t.to_dense(p.len());
+        let mut grew = 0;
+        for i in 0..p.len() {
+            if after[i] != orig[i] {
+                let dc = m.corner_pos.iter().map(|&c| len(sub(p[i], c))).fold(f32::INFINITY, f32::min);
+                assert!(dc < rc.radius * m.width + 1e-6, "vertex {i} moved {dc} from a corner");
+                if after[i][1].abs() > orig[i][1].abs() + 1e-6 {
+                    grew += 1;
+                }
+            }
+        }
+        assert!(grew > 0, "no lip vertex opened further");
+        // Deterministic.
+        let mut t2 = v_open(&p);
+        round_corners(&p, &m, &mut t2, &rc, None);
+        assert_eq!(t2.to_dense(p.len()), after);
     }
 }
