@@ -564,6 +564,104 @@ Council 3: ours vs Blender 44–3; vs hlab plain 22–24, correctives on 21–25
   sleeve is 3–4 vertices vs hlab 0–1; ours has less garment poke-through
   (0–1 vs 3–17).
 
+## 13. W7: determinism, and the shoulder, cuff and fist fixes
+
+### 13.1 Determinism
+
+`auto_weights`, `auto_weights_with` and `transfer_weights` give bit-identical
+output across runs, across rayon pools of 1, 2, 4 and 8 threads, with rayon
+off (`--no-default-features --features weights`), and on wasm32 vs native.
+`tests/determinism.rs` hashes the full output (FNV-1a over joints, weight
+bits and `weights8`) on synthetic meshes and on the CC0 body (phone, game,
+full, `ShoulderStyle::Hlab`, and transfers onto the CC0 shorts and top),
+runs each case twice and in each thread pool, and checks the hashes it
+records. Sources of nondeterminism and what fixed them:
+
+- Parallel work: every rayon stage is an ordered `map`/`collect` over fixed
+  chunks (RHS batches of 16, matches per vertex); no parallel float
+  reduction, no work stealing in a sum. Nothing to change.
+- Hash maps: none on a path that orders floats; sorts break ties by joint
+  index (`total_cmp` then index).
+- Platform maths: `atan2` (winding number, intrinsic Laplacian), `asin`
+  (skeleton roles) and `cos` (transfer normal threshold) come from the
+  `libm` crate (MIT/Apache-2.0, already a dependency through pulp), not the
+  platform libm, which differs between macOS, glibc and wasm.
+- FMA: faer's supernodal Cholesky uses dense SIMD kernels with fused
+  multiply-add on aarch64 and x86-64 but not on wasm. The weights solver
+  forces the simplicial factorisation (`LltAnalysis::portable`,
+  `SupernodalThreshold::FORCE_SIMPLICIAL`), whose scalar loops round the same
+  everywhere. Every hlab body already factors simplicially under faer's own
+  rule (full bodies up to 18.6k vertices: factor 4.6–4.8 ms, solve ~19 ms),
+  so the speed cost on hlab inputs is zero. The UV solver keeps faer's
+  choice.
+
+Native aarch64 and wasm32-wasip1 (node, with and without simd128) give the
+same CC0 hashes (`bench-weights --det-hash`). The synthetic cases build
+their inputs with std `sin`/`cos`, so they carry no wasm hash. x86-64 is
+not yet measured; nothing in the path depends on the ISA after the two
+fixes above.
+
+### 13.2 Correctives rebuilt from our weights (test harness only)
+
+hlab's shipped shoulder (`shoulder_grid`) and elbow (`hinge`) correctives
+are DQS − LBS at sample poses, taken from hlab's own weights. The harness
+(`tests/support/rebuild.rs`) rebuilds them from any weights by the same rule
+(bind-space `M⁻¹(DQS − LBS)` per sample pose [KCZO08], peak per grid node,
+clamped to the shipped target's largest delta), so the evaluator compares
+like with like: hlab's weights + hlab's correctives against our weights +
+correctives rebuilt from ours. Fidelity against the shipped deltas, rebuilt
+from hlab's weights: man game shoulder_front cos 0.96, shoulder_up 0.94,
+elbow 0.92; woman game 0.45–0.75 (hlab's woman targets also move the fused
+sweatshirt). Knuckle, fist, knee and hip correctives keep hlab's deltas.
+`W5_CORRECTIVES=rebuilt` in `w5_render_dump` renders that comparison.
+
+### 13.3 Fixes
+
+- **Shoulder smoothing** (`shoulder_smoothing`, default 8): masked cotan
+  smoothing over each shoulder (−0.6 to 0.45 upper-arm lengths along the
+  arm, within 0.6 lengths of its axis) after the shoulder and twist passes.
+  It widens the clavicle/spine → upper-arm blends that fold into ridges at
+  the deltoid and the armpit under a raised arm.
+- **Loose cloth** (`TransferOptions::loose_blend`, 1.5 for garment shells
+  inside `auto_weights`, 0 for plain `transfer_weights`): a matched garment
+  vertex farther than the exact band from the body averages the body's
+  weights over a ball of radius 1.5 × its distance (≤ 3 % of the body
+  diagonal) around its closest point, walked over the body surface. A
+  sleeve cuff 75 mm off the forearm axis got hand 0.26 and 0.65 on the two
+  ends of one triangle from closest-point copy; the rings then rolled by
+  different angles and folded into a fin.
+- **Fist on sparse hands** (W6 regression): `finger_smoothing` 4 over the
+  whole finger blurred the dorsal knuckle ring of 1–2 ring-per-phalanx hands
+  to 50/50 (synthetic 90° fist min 0.49–0.67 on phone and game, gate 0.72).
+  Now sparse chains smooth only off the back of the finger (cosine to the
+  palm above −0.4) plus the hand ring around the finger base, with the back
+  held; grip_fist is unchanged from W6 (game man/woman flips 88/55, crumple
+  50/44). Dense chains (hero hands, 5–10 rings per phalanx; measured per
+  chain as the shorter phalanx over the median ring spacing) smooth whole,
+  get no tip lag (it cost them 0.01–0.02 of fist min) and a 0.7× knuckle
+  blend. All 12 hlab samples pass: fist min 0.72–0.93.
+
+### 13.4 Results (hlab game and phone bodies; A hlab, B ours)
+
+Overhead (`test_arms_overhead`): ridge = edges whose dihedral grows by more
+than 40°, thru = skin vertices / area that end up outside the posed base
+layer at the armpit, bal = balloon mm. Twist (`test_forearm_twist`): kink =
+base-layer cuff edges folding by more than 30°, thru = forearm skin through
+the sleeve.
+
+| body | metric | A | B W6 | B W7 | A+c | B+c W6 | B+c W7 |
+|---|---|---|---|---|---|---|---|
+| man game | ridge / rmax° / bal mm | 34 / 173 / 0.6 | 36 / 161 / 1.2 | 24 / 137 / 1.4 | 44 / 166 / 18.0 | 25 / 114 / 19.6 | 15 / 69 / 20.7 |
+| man phone | ridge / rmax° / bal mm | 18 / 136 / 0.6 | 14 / 140 / 1.2 | 14 / 94 / 2.3 | 17 / 104 / 18.0 | 14 / 122 / 18.5 | 8 / 113 / 21.0 |
+| woman game | ridge / thru n, cm² | 44 / 37, 163 | 31 / 23, 115 | 18 / 11, 42 | 56 / 41, 179 | 46 / 12, 45 | 25 / 9, 35 |
+| woman phone | ridge / thru n, cm² / umb | 24 / 18, 213 / 1.20 | 17 / 20, 250 / 1.42 | 10 / 13, 162 / 1.40 | 36 / 19, 214 | 20 / 15, 186 | 13 / 18, 191 |
+| woman game | cuff kink n / max° / thru | 7 / 55 / 1 | 18 / 97 / 4 | 10 / 46 / 4 | same (no twist corrective) | | |
+| woman phone | cuff kink n / max° / thru | 4 / 49 / 1 | 6 / 42 / 3 | 5 / 53 / 2 | | | |
+
+Open: balloon under a raised arm is higher than hlab's (1.4–2.3 mm vs 0.6);
+the woman's cuff still folds more than hlab's (10 vs 7 edges) and 2–4
+forearm skin vertices show through the sleeve (hlab 1).
+
 ## Method sources and patent status
 
 | Method | Source | Status |

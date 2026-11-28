@@ -576,7 +576,7 @@ pub fn finger_palm_dirs(fingers: &[Chain], thumb: &[bool]) -> Vec<Option<Vec3>> 
                 if length(a) > 0.0 && length(b) > 0.0 {
                     let (a, b) = (normalize(a), normalize(b));
                     curl = crate::math::add(curl, sub(b, a));
-                    bend += length(cross(a, b)).asin();
+                    bend += libm::asinf(length(cross(a, b)));
                 }
             }
             if bend > 3f32.to_radians() {

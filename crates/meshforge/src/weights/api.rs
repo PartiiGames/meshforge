@@ -210,6 +210,14 @@ pub struct TransferOptions {
     /// Smoothing iterations over shells that had no match (closest-point
     /// fallback). Default 10.
     pub fallback_smoothing_iters: u32,
+    /// Loose cloth (design §13): a matched vertex at distance `d` beyond the
+    /// exact band takes the body's weights averaged over a ball of radius
+    /// `loose_blend · (d − exact)` (capped at 3 % of the source diagonal)
+    /// around its closest point, not the closest point's weights alone, so
+    /// cloth standing off the body (a sleeve cuff) does not fold where the
+    /// skin under it changes joint quickly. 0 = closest point only (the
+    /// default here; [`AutoWeightsOptions`] uses 1.5 for garment shells).
+    pub loose_blend: f32,
 }
 
 /// Vertices a [`PartRule`] applies to.
@@ -282,6 +290,7 @@ impl Default for TransferOptions {
             parts: Vec::new(),
             weld_epsilon_rel: 1e-5,
             fallback_smoothing_iters: 10,
+            loose_blend: 0.0,
         }
     }
 }
@@ -352,6 +361,13 @@ pub struct AutoWeightsOptions {
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
+    /// Masked smoothing steps (cotan, λ = 0.5) over each shoulder after the
+    /// shoulder and twist passes (design §13): rows within 0.6 upper-arm
+    /// lengths of the arm axis, from 0.6 lengths behind the shoulder joint
+    /// to 0.45 down the arm, with the rest held fixed. It widens the
+    /// clavicle → upper-arm and spine → upper-arm blends, which under a
+    /// raised arm fold into ridges at the deltoid and the armpit. Default 8.
+    pub shoulder_smoothing: u32,
     /// Largest total hand + finger weight on transferred garment shells
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
     /// forearm twist instead of rolling with the hand. Default 1 (off): on
@@ -392,11 +408,17 @@ impl Default for AutoWeightsOptions {
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
             shoulder_style: ShoulderStyle::Heat,
+            shoulder_smoothing: 8,
             sleeve_hand_cap: 1.0,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
-            transfer: TransferOptions::default(),
+            // Garment shells stand off the body: blend the body's weights
+            // under loose cloth (design §13, the cuff fold).
+            transfer: TransferOptions {
+                loose_blend: 1.5,
+                ..TransferOptions::default()
+            },
             max_factor_bytes: 48 << 20,
             visibility_candidates: 6,
         }
