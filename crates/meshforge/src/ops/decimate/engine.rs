@@ -2583,7 +2583,7 @@ impl Work {
                         break;
                     }
                     least = least.min(if full > max_cost { full } else { h });
-                    if pl.vanish {
+                    if pl.vanish || self.params.one_cand {
                         break;
                     }
                 }
