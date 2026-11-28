@@ -26,8 +26,7 @@
 //!    normal of its own faces (or its cluster direction, whichever keeps the
 //!    most tilted face flatter). A chart whose projection folds (a triangle
 //!    turned away from the direction, or the boundary crossing itself, as on
-//!    a spiral ramp, or coplanar faces overlapping with touching boundaries)
-//!    is bisected and retried; a single face falls back to
+//!    a spiral ramp) is bisected and retried; a single face falls back to
 //!    its own plane, then to LSCM.
 
 use super::chart::{ChartMesh, Ctx};
@@ -204,6 +203,7 @@ pub(crate) fn directions(normal: &[V3], weight: &[f64], cos_half: f64) -> Vec<V3
                     *d = nd;
                 }
             }
+            if std::env::var_os("MF_DBG").is_some() { eprintln!("DBG kmeans cells {} dirs {} moved {moved:e}", cells.len(), dirs.len()); }
             if moved < 1e-6 {
                 break;
             }
@@ -256,6 +256,7 @@ pub(crate) fn project_charts(
         }
     }
     let dirs = directions(&nm.tri, &weight, cos_half);
+    super::prof("directions");
     // Per face: the direction that keeps its most tilted triangle flattest
     // (faces without a normal get their own chart).
     const NODIR: u32 = u32::MAX;
@@ -277,6 +278,7 @@ pub(crate) fn project_charts(
         }
         bi
     });
+    super::prof("assign");
     let mut dir_of = vec![NODIR; nf];
     for (f, d) in live_faces.iter().zip(best_dir) {
         dir_of[f.index()] = d;
@@ -317,9 +319,10 @@ pub(crate) fn project_charts(
     }
     // Merge small fragments into the neighbour sharing the longest border,
     // if every fragment face stays within the slack cone of its direction.
-    let cos_merge = (half * 1.25).min(80f64.to_radians()).cos();
+    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let cos_merge = (half * ev("MF_MF", 1.25)).min(80f64.to_radians()).cos();
     let total_faces = m.num_faces();
-    let small = (total_faces / 2000).clamp(2, 16);
+    let small = ((total_faces / 2000).clamp(2, 16) as f64 * ev("MF_SMALL", 1.0)) as usize;
     let mut parent: Vec<u32> = (0..comps.len() as u32).collect();
     fn root(p: &mut [u32], mut x: u32) -> u32 {
         while p[x as usize] != x {
@@ -365,6 +368,8 @@ pub(crate) fn project_charts(
             }
         }
     }
+    super::prof("comps+merge");
+    eprintln!("  dirs {} comps {}", dirs.len(), comps.len());
     let mut merged: Vec<Vec<FaceId>> = vec![Vec::new(); comps.len()];
     for (c, list) in comps.into_iter().enumerate() {
         let r = root(&mut parent, c as u32) as usize;
@@ -386,6 +391,7 @@ pub(crate) fn project_charts(
         };
         out.push((faces, d));
     }
+    if std::env::var_os("MF_UVSTAT").is_some() { eprintln!("  merged charts {}", out.len()); }
     out
 }
 
@@ -395,19 +401,23 @@ pub(crate) fn project_charts(
 /// that improves it (a cheap minimax refinement).
 pub(crate) fn chart_direction(faces: &[FaceId], nm: &Normals, cluster: V3) -> V3 {
     let mut s = [0.0; 3];
+    // The chart's triangle normals, gathered once (the loop below scans them
+    // up to ten times).
+    let mut tn: Vec<V3> = Vec::with_capacity(faces.len() * 2);
     for f in faces {
         s = add3(s, scale3(nm.face[f.index()], nm.area[f.index()]));
+        for t in nm.tris_of(*f) {
+            if nm.tri_area[t] > 0.0 && dot3(nm.tri[t], nm.tri[t]) > 0.5 {
+                tn.push(nm.tri[t]);
+            }
+        }
     }
     let worst = |d: V3| -> (f64, V3) {
         let mut w = (f64::INFINITY, d);
-        for &f in faces {
-            for t in nm.tris_of(f) {
-                if nm.tri_area[t] > 0.0 && dot3(nm.tri[t], nm.tri[t]) > 0.5 {
-                    let c = dot3(nm.tri[t], d);
-                    if c < w.0 {
-                        w = (c, nm.tri[t]);
-                    }
-                }
+        for n in &tn {
+            let c = dot3(*n, d);
+            if c < w.0 {
+                w = (c, *n);
             }
         }
         w
@@ -526,9 +536,7 @@ pub(crate) fn project(cm: &ChartMesh, d: V3) -> Option<Vec<V2>> {
             return None;
         }
     }
-    if cm.faces.len() > 1
-        && (wraps_around_a_wedge(cm, &uv) || param::boundary_self_intersects(cm, &uv))
-    {
+    if cm.faces.len() > 1 && (wraps_around_a_wedge(cm, &uv) || param::boundary_self_intersects(cm, &uv)) {
         return None;
     }
     Some(uv)

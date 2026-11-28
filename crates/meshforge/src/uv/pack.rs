@@ -33,11 +33,11 @@ pub enum PackRotation {
     Arbitrary,
 }
 
-pub(crate) struct PackChart {
+pub(crate) struct PackChart<'a> {
     pub uv: Vec<V2>,
-    pub tris: Vec<[u32; 3]>,
+    pub tris: &'a [[u32; 3]],
     /// Boundary edges `[from, to]` (empty: rasterise the triangles).
-    pub boundary: Vec<[u32; 2]>,
+    pub boundary: &'a [[u32; 2]],
     pub area3d: f64,
 }
 
@@ -74,11 +74,15 @@ struct Orient {
     sumb: i64,
 }
 
+/// Fast effort: from this many charts on, pack bounding rectangles instead
+/// of rasters.
+const BOX_MIN_CHARTS: usize = 128;
+
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
 
 pub(crate) fn pack(
-    charts: &mut [PackChart],
+    charts: &mut [PackChart<'_>],
     margin: f64,
     rotation: PackRotation,
     effort: PackEffort,
@@ -90,10 +94,9 @@ pub(crate) fn pack(
             margin_reduced: false,
         };
     }
-    // 1. Normalise scale and orientation; move each bbox to the origin.
-    let mut size: Vec<V2> = Vec::with_capacity(nc);
-    let mut area_tot = 0.0;
-    for c in charts.iter_mut() {
+    // 1. Normalise scale and orientation; move each bbox to the origin
+    //    (in parallel: one convex hull per chart).
+    let norm: Vec<(V2, f64)> = super::par_map_mut(charts, |c| {
         let a_uv: f64 = c
             .tris
             .iter()
@@ -134,9 +137,13 @@ pub(crate) fn pack(
             p[0] -= lo[0];
             p[1] -= lo[1];
         }
-        size.push([hi[0] - lo[0], hi[1] - lo[1]]);
-        area_tot += if a_uv > 0.0 { c.area3d } else { 0.0 };
-    }
+        (
+            [hi[0] - lo[0], hi[1] - lo[1]],
+            if a_uv > 0.0 { c.area3d } else { 0.0 },
+        )
+    });
+    let mut size: Vec<V2> = norm.iter().map(|n| n.0).collect();
+    let mut area_tot: f64 = norm.iter().map(|n| n.1).sum();
     if super::geom::not_gt(area_tot, 0.0) {
         area_tot = size
             .iter()
@@ -175,6 +182,35 @@ pub(crate) fn pack(
             }
         }
     }
+    super::prof("pack-normalise");
+    if effort == PackEffort::Fast
+        && (nc >= BOX_MIN_CHARTS || std::env::var_os("MF_BOX").is_some())
+        && std::env::var_os("MF_NOBOX").is_none()
+    {
+        if let Some(l) = super::boxpack::pack_boxes(&size, margin, rotation != PackRotation::None) {
+            let s = l.side;
+            let uvs = charts
+                .iter()
+                .zip(&size)
+                .zip(&l.place)
+                .map(|((c, sz), p)| {
+                    c.uv.iter()
+                        .map(|q| {
+                            let q = if p.rot { [sz[1] - q[1], q[0]] } else { *q };
+                            [
+                                ((q[0] + p.x) / s).clamp(0.0, 1.0),
+                                ((q[1] + p.y) / s).clamp(0.0, 1.0),
+                            ]
+                        })
+                        .collect()
+                })
+                .collect();
+            return PackOutput {
+                uvs,
+                margin_reduced: false,
+            };
+        }
+    }
     let rots: &[u8] = if rotation == PackRotation::None {
         &[0]
     } else {
@@ -194,7 +230,9 @@ pub(crate) fn pack(
     if max_side > 0.0 {
         k = k.min(MAX_RASTER / max_side);
     }
+    super::prof("pack-normalise");
     let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
+    super::prof("pack-raster");
     let texels: Vec<f64> = rasters
         .iter()
         .map(|(_, _, p)| {
@@ -267,6 +305,7 @@ pub(crate) fn pack(
             best = Some((l.side as f64, l, m0));
         }
     }
+    super::prof("pack-first");
     let ((oi, sc), _, h0, ok0) = best_strategy;
     let mut w = w0;
     let mut ratio = 1.05f64;
@@ -326,7 +365,7 @@ struct Layout {
     side: usize,
 }
 
-fn finish(charts: &[PackChart], l: Layout, k: f64, reduced: bool) -> PackOutput {
+fn finish(charts: &[PackChart<'_>], l: Layout, k: f64, reduced: bool) -> PackOutput {
     let s = l.side.max(1) as f64;
     let uvs = charts
         .iter()
@@ -364,7 +403,7 @@ fn rotate_cont(q: V2, r: u8, w: f64, h: f64) -> V2 {
 
 /// Conservative raster profiles of one chart at scale `k`: per column
 /// bottom/top and per row left/right, plus the mask size.
-fn raster(c: &PackChart, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
+fn raster(c: &PackChart<'_>, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
     let mut wq = 0.0f64;
     let mut hq = 0.0f64;
     for p in &c.uv {
@@ -414,7 +453,7 @@ fn raster(c: &PackChart, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
                     hi[i] = hi[i].max(j1);
                 }
             };
-        for e in &c.boundary {
+        for e in c.boundary {
             let p = c.uv[e[0] as usize];
             let q = c.uv[e[1] as usize];
             let (p, q) = ([p[0] * k, p[1] * k], [q[0] * k, q[1] * k]);
@@ -820,7 +859,7 @@ mod tests {
         assert!(diff < 1e-9 || diff > 1.0 - 1e-9, "{got}");
     }
 
-    fn square(at: V2, s: f64) -> PackChart {
+    fn square(at: V2, s: f64) -> PackChart<'static> {
         PackChart {
             uv: vec![
                 at,
@@ -828,8 +867,8 @@ mod tests {
                 [at[0] + s, at[1] + s],
                 [at[0], at[1] + s],
             ],
-            tris: vec![[0, 1, 2], [0, 2, 3]],
-            boundary: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+            tris: &[[0, 1, 2], [0, 2, 3]],
+            boundary: &[[0, 1], [1, 2], [2, 3], [3, 0]],
             area3d: s * s,
         }
     }
@@ -906,14 +945,14 @@ mod tests {
                 .collect();
             let with_b = PackChart {
                 uv: uv.clone(),
-                tris: tris.clone(),
-                boundary,
+                tris: &tris,
+                boundary: &boundary,
                 area3d: 1.0,
             };
             let without = PackChart {
                 uv,
-                tris,
-                boundary: Vec::new(),
+                tris: &tris,
+                boundary: &[],
                 area3d: 1.0,
             };
             let (w1, h1, p1) = raster(&with_b, 1.0);

@@ -176,7 +176,31 @@ def gen_boolean_b(generator, params):
     raise ValueError("generator %r has no second operand" % generator)
 
 
+# Repository root: file inputs are paths relative to it.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def gen_obj_file(path):
+    """A mesh file from the repository (positions and polygons only, OBJ
+    corner order). Used for the CC0 body; read as numbers, never rendered."""
+    pos, sizes, corners = [], [], []
+    with open(os.path.join(REPO_ROOT, path)) as fh:
+        for line in fh:
+            t = line.split()
+            if not t:
+                continue
+            if t[0] == "v":
+                pos.append([float(x) for x in t[1:4]])
+            elif t[0] == "f":
+                idx = [int(w.split("/")[0]) for w in t[1:]]
+                idx = [i - 1 if i > 0 else len(pos) + i for i in idx]
+                sizes.append(len(idx))
+                corners.extend(idx)
+    return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
+
+
 GENERATORS = {
+    "obj_file": gen_obj_file,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
     "cube": gen_cube,
