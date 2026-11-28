@@ -285,7 +285,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
-    /// Replaces a modifier's parameters and/or toggles it.
+    /// Replaces a modifier's parameters (whole, or only some keys with
+    /// `set`) and/or toggles it.
     SetModifier {
         /// Object name.
         object: String,
@@ -294,6 +295,10 @@ pub enum Command {
         /// New definition (default: keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modifier: Option<crate::modifiers::ModifierEntry>,
+        /// Only these keys change, e.g. `{"count":5}`: merged into the
+        /// existing modifier and validated (the type cannot change).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<serde_json::Map<String, serde_json::Value>>,
         /// Enable or disable (default: keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
@@ -438,6 +443,9 @@ pub enum Command {
         /// Largest face count an op may produce for one object.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_faces: Option<u64>,
+        /// Largest face count of all objects together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_total_faces: Option<u64>,
     },
     /// Insets faces inside their outline, joined by a ring of quads.
     Inset {
@@ -1110,7 +1118,7 @@ pub struct SelectionInfo {
 }
 
 /// Longest id list put in a result; longer lists are truncated (counts stay exact).
-pub const MAX_LISTED_IDS: usize = 4096;
+pub const MAX_LISTED_IDS: usize = 50;
 
 /// A bounding box as reported to the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -1191,6 +1199,18 @@ pub struct ValidateInfo {
     /// Some of them, as vertex id pairs (at most 16).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degenerate_edge_ids: Vec<[u32; 2]>,
+    /// Face pairs that pass through each other (an unclamped bevel, an
+    /// inset folding over, overlapping parts joined into one object).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub self_intersections: usize,
+    /// Some of them (at most 16), lower face id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub self_intersection_pairs: Vec<[u32; 2]>,
+    /// Set when the self-intersection check was capped on a big mesh: it
+    /// probed only this many of the mesh's triangles, so the count is a
+    /// lower bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_intersections_sampled: Option<String>,
 }
 
 fn is_zero(x: &usize) -> bool {
@@ -1221,6 +1241,11 @@ pub struct Stats {
 pub struct Limits {
     /// Largest face count an op may produce for one object.
     pub max_faces: u64,
+    /// Largest face count of all objects together.
+    pub max_total_faces: u64,
+    /// Faces of all objects now (objects with modifiers count with their
+    /// predicted evaluated size).
+    pub total_faces: u64,
 }
 
 /// A material of the session (glTF PBR metallic-roughness).
@@ -1352,6 +1377,10 @@ pub struct CommandResult {
     /// True if an id list above was cut at [`MAX_LISTED_IDS`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ids_truncated: bool,
+    /// Full lengths of the id lists above that were cut (keys
+    /// `new_faces`, `new_vertices`, `deleted_faces`, `deleted_vertices`).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub id_counts: std::collections::BTreeMap<String, usize>,
     /// Number of vertices moved (`transform`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_vertices: Option<usize>,
@@ -1421,6 +1450,15 @@ pub enum CommandError {
     Parse {
         /// Parser message (names the bad field or op).
         detail: String,
+        /// Path of the offending key, dotted for nested keys (`noise.seed`,
+        /// `select.faces_facing`), when it can be told; `op` for an unknown
+        /// op.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// The type that key takes (the schema's vocabulary: `int`,
+        /// `number[3]`, `object`, ...), when known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
     },
     /// No object has this name.
     UnknownObject {
@@ -1485,15 +1523,21 @@ pub enum CommandError {
         #[serde(skip_serializing_if = "Option::is_none")]
         hint: Option<String>,
     },
-    /// The command would make more faces than the session's `max_faces`.
+    /// The command would make more faces than the session's `max_faces`
+    /// (one object), or `max_total_faces` (all objects together).
     /// Checked before anything is allocated; nothing changed.
     BudgetExceeded {
         /// The op.
         op: String,
-        /// Predicted face count of the object the op would produce.
+        /// Predicted face count of the object the op would produce (with
+        /// `limit_kind: "total"`: of the whole session afterwards).
         estimated_faces: u64,
         /// The session limit (`set_limits` changes it).
         limit: u64,
+        /// `"total"` when the session-wide `max_total_faces` was hit; absent
+        /// for the per-object `max_faces`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
         #[serde(skip_serializing_if = "Option::is_none")]
         field: Option<String>,
@@ -1573,7 +1617,21 @@ fn list(names: &[String]) -> String {
 impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CommandError::Parse { detail } => write!(f, "invalid command: {detail}"),
+            CommandError::Parse {
+                detail,
+                field,
+                expected,
+            } => {
+                write!(f, "invalid command: ")?;
+                match field {
+                    Some(k) if !detail.contains(&format!("`{k}`")) => write!(f, "{k}: {detail}")?,
+                    _ => write!(f, "{detail}")?,
+                }
+                if let Some(t) = expected {
+                    write!(f, " (expected {t})")?;
+                }
+                Ok(())
+            }
             CommandError::UnknownObject { name, available } => {
                 write!(f, "object '{name}' does not exist; {}", list(available))
             }
@@ -1660,12 +1718,19 @@ impl fmt::Display for CommandError {
                 op,
                 estimated_faces,
                 limit,
+                limit_kind,
                 hint,
                 ..
-            } => write!(
-                f,
-                "{op} would make about {estimated_faces} faces, over the session limit of {limit} (max_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
-            ),
+            } => match limit_kind.as_deref() {
+                Some("total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} faces in all objects, over the session limit of {limit} (max_total_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
+                ),
+                _ => write!(
+                    f,
+                    "{op} would make about {estimated_faces} faces, over the session limit of {limit} (max_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
+                ),
+            },
             CommandError::NotImplemented { op } => write!(
                 f,
                 "op '{op}' is defined but not implemented in this build yet; nothing was changed"

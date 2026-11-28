@@ -2,7 +2,7 @@
 //! calls, so an agent can make many small edits.
 //!
 //! Format (JSON): `{"format":"meshforge-session","version":1,"meshforge":"0.1.0",
-//! "max_faces":N|null,"log":[command, ...]}`. The log holds every state-changing
+//! "max_faces":N|null,"max_total_faces":N|null (optional),"log":[command, ...]}`. The log holds every state-changing
 //! command applied so far (file imports are embedded as `import_gltf` /
 //! `import_obj` commands with their data), and loading replays it through
 //! `Session::apply_json`. The kernel is deterministic, so replay rebuilds the
@@ -27,6 +27,7 @@ pub struct SessionFile {
     pub existed: bool,
     pub log: Vec<Value>,
     pub max_faces: Option<u64>,
+    pub max_total_faces: Option<u64>,
 }
 
 /// True if `path` starts like a session file (whatever its extension).
@@ -53,6 +54,7 @@ impl SessionFile {
             existed: std::path::Path::new(path).exists(),
             log: Vec::new(),
             max_faces: None,
+            max_total_faces: None,
         };
         let mut session = Session::new();
         if !std::path::Path::new(path).exists() {
@@ -75,10 +77,9 @@ impl SessionFile {
             .hint("rebuild the session from its source commands with this meshforge version"));
         }
         sf.max_faces = v["max_faces"].as_u64();
-        // Replay under the limit the session was built with.
-        if let Some(m) = sf.max_faces {
-            crate::limits::apply(&mut session, m);
-        }
+        sf.max_total_faces = v["max_total_faces"].as_u64();
+        // Replay under the limits the session was built with.
+        crate::limits::apply(&mut session, sf.max_faces, sf.max_total_faces);
         sf.log = v["log"].as_array().cloned().unwrap_or_default();
         for (i, cmd) in sf.log.iter().enumerate() {
             let reply: Value =
@@ -107,7 +108,7 @@ impl SessionFile {
     pub fn save(&self) -> CliResult<()> {
         let v = json!({
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
-            "max_faces": self.max_faces, "log": self.log,
+            "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log": self.log,
         });
         let tmp = format!("{}.tmp{}", self.path, std::process::id());
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;

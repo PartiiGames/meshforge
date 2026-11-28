@@ -48,11 +48,25 @@ fn moved(m: Mesh, t: [f32; 3]) -> Mesh {
 
 /// Asserts the structural guarantees; returns the volume.
 pub(crate) fn check(m: &Mesh, what: &str) -> f64 {
+    check_with(m, what, true)
+}
+
+/// [`check`]; `slivers`: also require no zero-area face / zero-length edge.
+fn check_with(m: &Mesh, what: &str, slivers: bool) -> f64 {
     if let Err(e) = m.validate() {
         panic!("{what}: invalid mesh: {:?}", &e[..e.len().min(5)]);
     }
     let bl = m.boundary_loops();
     assert!(bl.is_empty(), "{what}: {} boundary loops", bl.len());
+    let bad = super::cleanup::degenerate_count(m);
+    if slivers {
+        assert_eq!(bad, 0, "{what}: {bad} zero-area faces / zero-length edges");
+    } else {
+        assert!(
+            bad <= 16,
+            "{what}: {bad} zero-area faces / zero-length edges"
+        );
+    }
     let chi = m.euler_characteristic();
     let shells = m.shells().len() as i64;
     assert!(
@@ -150,12 +164,16 @@ fn run(a: &Mesh, b: &Mesh, op: BooleanOp) -> Mesh {
 
 /// Runs all three ops, checks structure and the volume identities.
 fn all_three(a: &Mesh, b: &Mesh, tol: f64, what: &str) -> [f64; 3] {
+    all_three_with(a, b, tol, what, true)
+}
+
+fn all_three_with(a: &Mesh, b: &Mesh, tol: f64, what: &str, slivers: bool) -> [f64; 3] {
     let u = run(a, b, BooleanOp::Union);
     let d = run(a, b, BooleanOp::Difference);
     let i = run(a, b, BooleanOp::Intersection);
-    let vu = check(&u, &format!("{what} union"));
-    let vd = check(&d, &format!("{what} difference"));
-    let vi = check(&i, &format!("{what} intersection"));
+    let vu = check_with(&u, &format!("{what} union"), slivers);
+    let vd = check_with(&d, &format!("{what} difference"), slivers);
+    let vi = check_with(&i, &format!("{what} intersection"), slivers);
     let (va, vb) = (volume(a), volume(b));
     let scale = va.abs().max(vb.abs()).max(1e-9);
     assert!(
@@ -428,6 +446,32 @@ fn grid_of_cylinders() {
     assert_no_self_intersections(&s, 500, "drilled");
 }
 
+#[test]
+fn box_minus_cylinder_has_no_slivers() {
+    // Lindii's case: before the clean-up this left 2-3 zero-area faces and
+    // 2-4 zero-length edges (validate failed until merge_by_distance).
+    let bx = Mesh::cube(1.0);
+    for (r, h, s) in [
+        (0.2, 2.0, 24),
+        (0.3, 2.0, 16),
+        (0.25, 1.5, 32),
+        (0.5, 2.0, 16),
+        (0.45, 3.0, 40),
+    ] {
+        let c = Mesh::cylinder(r, h, s, true);
+        let out = boolean_with_report(&bx, &c, BooleanOp::Difference, &opts()).unwrap();
+        let v = check(&out.mesh, "box - cylinder");
+        // Exact volume of the box minus the prism the cylinder cuts out.
+        let ang = std::f64::consts::TAU / s as f64;
+        let prism = 0.5 * (r as f64).powi(2) * ang.sin() * s as f64;
+        let expect = 1.0 - prism.min(1.0);
+        assert!((v - expect).abs() < 1e-5, "volume {v} vs {expect}");
+        for op in [BooleanOp::Union, BooleanOp::Intersection] {
+            check(&run(&bx, &c, op), "box/cylinder");
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Shape {
     Cube(f32),
@@ -488,11 +532,39 @@ proptest! {
     }
 
     #[test]
+    fn boxes_cylinders_spheres_validate(
+        sx in prop::array::uniform3(0.3f32..2.0),
+        r in 0.1f32..0.9, h in 0.3f32..3.0, seg in 3u32..40,
+        sr in 0.2f32..1.2, ss in 4u32..24, sg in 3u32..12,
+        tc in prop::array::uniform3(-0.8f32..0.8),
+        ts in prop::array::uniform3(-0.8f32..0.8),
+        rot in prop::array::uniform3(-1.6f32..1.6),
+    ) {
+        // Random boxes, cylinders and spheres: every boolean result is closed,
+        // valid, and has no zero-area face or zero-length edge (`check`).
+        let mut bx = Mesh::cube(1.0);
+        for p in bx.positions_mut() {
+            for k in 0..3 { p[k] *= sx[k]; }
+        }
+        let cyl = transformed(Mesh::cylinder(r, h, seg, true), rot, 1.0, tc);
+        let sph = moved(Mesh::uv_sphere(sr, ss, sg), ts);
+        all_three(&bx, &cyl, 1e-4, "box/cylinder");
+        all_three(&bx, &sph, 1e-4, "box/sphere");
+        all_three(&cyl, &sph, 1e-4, "cylinder/sphere");
+    }
+
+    #[test]
     fn lattice_configurations(sa in shape(), sb in shape(), la in lattice(), lb in lattice()) {
         let fix = |s: &Shape| match s { Shape::Cube(_) => Shape::Cube(1.0), x => x.clone() };
         let a = transformed(make(&fix(&sa)), la.0, 1.0, la.1);
         let b = transformed(make(&fix(&sb)), lb.0, 1.0, lb.1);
-        all_three(&a, &b, 1e-4, "lattice");
+        // Rotations by multiples of 90 degrees carry ~1e-7 of float noise,
+        // so faces are coplanar only up to noise. About one case in a
+        // thousand keeps zero-length edges whose collapse would pinch the
+        // surface (e.g. three coincident vertices joined in a loop where
+        // two cubes touch along an edge); the clean-up leaves those rather
+        // than break manifoldness, so here they are bounded, not zero.
+        all_three_with(&a, &b, 1e-4, "lattice", false);
     }
 
     #[test]

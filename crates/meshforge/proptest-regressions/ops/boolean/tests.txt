@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b47cc1a9d25061aa5dcaa3f1a559ff1498aecd52ff914ed200485b58e5d6140c # shrinks to sa = Cube(0.5), sb = Cube(0.5), la = ([3.1415927, 0.0, 1.5707964], [0.0, 0.25, 0.0]), lb = ([0.0, 0.0, 0.0], [-0.25, 0.0, -1.0])
+cc 42e4e15b28750d1265bf97086753c539509d778ce36890cc82ea1609e08498ec # shrinks to sa = Cube(0.5), sb = Sphere(7, 4), la = ([3.1415927, 0.0, 1.5707964], [0.25, -0.25, -1.5]), lb = ([0.0, 4.712389, 1.5707964], [0.25, 0.0, -1.0])
+cc b1f49cdbd3eaae504d764007d6d4d611afa239d3a6461785924410acc07a8906 # shrinks to sx = [0.3, 0.3, 0.3], r = 0.8130434, h = 1.8848678, seg = 10, sr = 0.59808946, ss = 9, sg = 6, tc = [0.7263864, -0.101953834, -0.2930254], ts = [-0.21154906, -0.20672299, -0.5482721], rot = [-0.7988161, -0.6264177, 0.8431586]
+cc 22be322202d1b044f1b7765f6a3145644d86a59175451caa51d15f8e008293e0 # shrinks to sa = Cube(0.5), sb = Cube(0.5), la = ([0.0, 0.0, 0.0], [-0.25, 0.5, 0.0]), lb = ([0.0, 0.0, 3.1415927], [-1.25, -0.5, 0.0])
+cc 42c5c10c4ba0f4c0efe08f0a9c27d27007dc55c8d3fb3f11e344bfca3babfb4e # shrinks to sa = Cube(0.5), sb = Cube(0.5), la = ([4.712389, 0.0, 3.1415927], [1.0, 0.0, 0.0]), lb = ([1.5707964, 3.1415927, 3.1415927], [1.0, 1.0, 1.0])
+cc b81347f772e735e52a5b3ce393ffae35d3dd394e79b044396fb846561c2469c3 # shrinks to sx = [0.3, 0.3, 0.3], r = 0.7750797, h = 2.737843, seg = 3, sr = 0.6768526, ss = 5, sg = 3, tc = [-0.14156932, 0.7259056, 0.44140992], ts = [-0.34136114, 0.33203986, 0.5993805], rot = [-1.0794189, 0.44848424, -1.0038519]

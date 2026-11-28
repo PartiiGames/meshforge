@@ -25,10 +25,10 @@
 //! mesh that validates.
 
 pub(crate) mod bevel;
-mod corner_normals;
-mod displace;
 pub mod boolean;
+mod corner_normals;
 pub mod decimate;
+mod displace;
 mod extrude;
 mod inset;
 mod join;
@@ -36,6 +36,7 @@ mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
+mod self_intersect;
 mod subdivide;
 pub(crate) mod util;
 
@@ -44,13 +45,13 @@ pub use bevel::{
     predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
     WidthMode, MAX_BEVEL_SEGMENTS,
 };
-pub use corner_normals::{corner_normals, NormalMode};
-pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
     BooleanOptions, BooleanOutput, BooleanStats,
 };
+pub use corner_normals::{corner_normals, NormalMode};
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
+pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
@@ -60,4 +61,5 @@ pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
+pub use self_intersect::{self_intersections, SelfIntersections};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};

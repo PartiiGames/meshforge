@@ -151,6 +151,10 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     ("modifier[]", "array of modifier objects (a whole stack)"),
     (
+        "modifier keys",
+        "some keys of a modifier object (its type's fields and \"enabled\"), e.g. {\"count\":5}",
+    ),
+    (
         "number | number[3]",
         "a number (uniform) or an [x, y, z] array",
     ),
@@ -374,14 +378,15 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_modifier",
-        summary: "Replaces the modifier at index and/or switches it on or off.",
+        summary: "Changes the modifier at index: only some keys (set, merged into the existing modifier and validated), a whole new definition (modifier), and/or switches it on or off.",
         fields: &[
             OBJECT,
             Field::req("index", "int", "Stack position."),
-            Field::opt("modifier", "modifier", "New definition. Default: keep."),
+            Field::opt("set", "modifier keys", "The keys to change, e.g. {\"count\":5}; the rest stay. The type cannot change. Not with modifier."),
+            Field::opt("modifier", "modifier", "Whole new definition. Default: keep. Not with set."),
             Field::opt("enabled", "bool", "Enable or disable. Default: keep."),
         ],
-        example: r#"{"op":"set_modifier","object":"rounded","index":1,"enabled":false}"#,
+        example: r#"{"op":"set_modifier","object":"fence","index":0,"set":{"count":5}}"#,
     },
     OpSpec {
         op: "remove_modifier",
@@ -511,8 +516,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_limits",
-        summary: "Sets the face budget max_faces (session default 200000): the largest face count one object may reach through any command, checked before allocating. Without fields it reports the limits. Not recorded in undo history.",
-        fields: &[Field::opt("max_faces", "int", "Face budget per object. Omitted: report only.").range(1.0, 16777216.0)],
+        summary: "Sets the face budgets, checked before allocating: max_faces (default 200000), the largest face count one object may reach through any command, and max_total_faces (default 1000000), the most faces all objects may have together. Without fields it reports the limits and the current total_faces. Not recorded in undo history.",
+        fields: &[
+            Field::opt("max_faces", "int", "Face budget per object. Omitted: unchanged.").range(1.0, 16777216.0),
+            Field::opt("max_total_faces", "int", "Face budget for all objects together. Omitted: unchanged.").range(1.0, 67108864.0),
+        ],
         example: r#"{"op":"set_limits","max_faces":500000}"#,
     },
     OpSpec {
@@ -862,8 +870,8 @@ macro_rules! errors {
 }
 
 errors! {
-    Parse { detail: String::new() } =>
-        "not JSON, unknown op, unknown or missing field, or a wrong type; detail names it";
+    Parse { detail: String::new(), field: Some(String::new()), expected: Some(String::new()) } =>
+        "not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told";
     UnknownObject { name: String::new(), available: Vec::new() } =>
         "no object has that name; available lists the names";
     ObjectExists { name: String::new() } =>
@@ -878,8 +886,8 @@ errors! {
         "the command needs a selection in domain needed (or explicit ids) and there is none";
     InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
         "a value is out of range or inconsistent; field and reason say which, valid_range and hint (when present) what is accepted";
-    BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, field: Some(String::new()), hint: String::new() } =>
-        "the op would make more faces than the session's max_faces (checked before allocating; nothing changed); field names the driving argument, set_limits raises the limit";
+    BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, limit_kind: Some(String::new()), field: Some(String::new()), hint: String::new() } =>
+        "the op would make more faces than the session's max_faces for one object, or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     OpFailed { op: String::new(), reason: String::new() } =>
@@ -952,6 +960,211 @@ pub fn op_json(spec: &OpSpec) -> Value {
         "fields": spec.fields.iter().map(field_json).collect::<Vec<_>>(),
         "example": serde_json::from_str::<Value>(spec.example).unwrap_or(Value::Null),
     })
+}
+
+/// Finds the key a parse error is about, for [`CommandError::Parse`]'s
+/// `field` (a dotted path for nested keys, e.g. `noise.seed`) and
+/// `expected` (its type in the [`TYPES`] vocabulary), by checking the
+/// command against its op's [`OpSpec`]. `(None, None)` when it cannot tell.
+pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Option<String>) {
+    let Some(obj) = v.as_object() else {
+        return (None, None);
+    };
+    let Some(spec) = obj.get("op").and_then(Value::as_str).and_then(op_spec) else {
+        return (Some("op".into()), Some("string".into()));
+    };
+    let named = |prefix: &str| -> Option<String> {
+        let rest = &detail[detail.find(prefix)? + prefix.len()..];
+        let rest = rest.strip_prefix('`')?;
+        Some(rest[..rest.find('`')?].to_string())
+    };
+    // Selector keys are listed in SELECTOR_KEYS, not as fields.
+    if let (Some(k), Some(Value::Object(sel))) = (named("unknown field "), obj.get("select")) {
+        if sel.contains_key(&k) && spec.fields.iter().any(|f| f.ty == "selector") {
+            return (Some(format!("select.{k}")), Some("selector".into()));
+        }
+    }
+    let found = if let Some(k) = named("unknown variant ") {
+        // An unknown modifier type (the only tagged values inside commands;
+        // an unknown op was handled above).
+        let types: Vec<&str> = MODIFIER_TYPES.iter().map(|m| m.ty).collect();
+        let expected = Some(format!("one of {}", types.join(", ")));
+        spec.fields
+            .iter()
+            .find_map(|f| match (f.ty, obj.get(f.name)) {
+                ("modifier", Some(v))
+                    if v.get("type").and_then(Value::as_str) == Some(k.as_str()) =>
+                {
+                    Some((format!("{}.type", f.name), expected.clone()))
+                }
+                ("modifier[]", Some(Value::Array(a))) => a
+                    .iter()
+                    .position(|v| v.get("type").and_then(Value::as_str) == Some(k.as_str()))
+                    .map(|i| (format!("{}.{i}.type", f.name), expected.clone())),
+                _ => None,
+            })
+    } else if let Some(k) = named("unknown field ") {
+        find_key(spec.fields, obj, "", &|fields, o, key| {
+            key == k && fields.iter().all(|f| f.name != key) && o.contains_key(key)
+        })
+        .map(|p| (p, None))
+    } else if let Some(k) = named("missing field ") {
+        find_missing(spec.fields, obj, "", &k)
+    } else {
+        None
+    };
+    match found.or_else(|| find_mismatch(spec.fields, obj, "")) {
+        Some((p, ty)) => (Some(p), ty),
+        None => (None, None),
+    }
+}
+
+/// Keys of a nested object value: a field's `children`, or the parameters
+/// of a modifier object's type.
+fn nested_fields(f: &Field, v: &Value) -> Option<&'static [Field]> {
+    if !f.children.is_empty() {
+        return Some(f.children);
+    }
+    if f.ty == "modifier" {
+        let ty = v.get("type")?.as_str()?;
+        return MODIFIER_TYPES.iter().find(|m| m.ty == ty).map(|m| m.fields);
+    }
+    None
+}
+
+/// The nested objects of `obj` with their fields and paths (modifier
+/// arrays as `modifiers.0`, ...).
+fn nested<'a>(
+    fields: &'static [Field],
+    obj: &'a Map<String, Value>,
+    prefix: &str,
+) -> Vec<(&'static [Field], &'a Map<String, Value>, String)> {
+    let mut out = Vec::new();
+    for f in fields {
+        match obj.get(f.name) {
+            Some(v @ Value::Object(o)) => {
+                if let Some(c) = nested_fields(f, v) {
+                    out.push((c, o, join_path(prefix, f.name)));
+                }
+            }
+            Some(Value::Array(a)) if f.ty == "modifier[]" => {
+                let el = Field {
+                    ty: "modifier",
+                    ..*f
+                };
+                for (i, v) in a.iter().enumerate() {
+                    if let (Some(c), Value::Object(o)) = (nested_fields(&el, v), v) {
+                        out.push((c, o, format!("{}.{i}", join_path(prefix, f.name))));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn join_path(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() {
+        key.to_string()
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+/// First key (depth first) of `obj` or a nested object for which `hit`
+/// holds; `op` at the top level is skipped.
+fn find_key(
+    fields: &'static [Field],
+    obj: &Map<String, Value>,
+    prefix: &str,
+    hit: &dyn Fn(&[Field], &Map<String, Value>, &str) -> bool,
+) -> Option<String> {
+    for key in obj.keys() {
+        if prefix.is_empty() && key == "op" {
+            continue;
+        }
+        if hit(fields, obj, key) {
+            return Some(join_path(prefix, key));
+        }
+    }
+    for (c, o, path) in nested(fields, obj, prefix) {
+        if let Some(p) = find_key(c, o, &path, hit) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_missing(
+    fields: &'static [Field],
+    obj: &Map<String, Value>,
+    prefix: &str,
+    key: &str,
+) -> Option<(String, Option<String>)> {
+    if let Some(f) = fields
+        .iter()
+        .find(|f| f.name == key && f.required && !obj.contains_key(key))
+    {
+        return Some((join_path(prefix, key), Some(f.ty.to_string())));
+    }
+    for (c, o, path) in nested(fields, obj, prefix) {
+        if let Some(r) = find_missing(c, o, &path, key) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// First present key whose value does not have its declared type.
+fn find_mismatch(
+    fields: &'static [Field],
+    obj: &Map<String, Value>,
+    prefix: &str,
+) -> Option<(String, Option<String>)> {
+    for f in fields {
+        let Some(v) = obj.get(f.name) else { continue };
+        if v.is_null() && !f.required {
+            continue;
+        }
+        let path = join_path(prefix, f.name);
+        if !value_has_type(f.ty, v) {
+            return Some((path, Some(f.ty.to_string())));
+        }
+    }
+    for (c, o, path) in nested(fields, obj, prefix) {
+        if let Some(r) = find_mismatch(c, o, &path) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// Whether `v` fits a [`TYPES`] type (unknown types match anything).
+fn value_has_type(ty: &str, v: &Value) -> bool {
+    let num = |x: &Value| x.is_number();
+    let int = |x: &Value| x.as_u64().is_some();
+    let arr = |x: &Value, n: Option<usize>, el: &dyn Fn(&Value) -> bool| {
+        x.as_array()
+            .is_some_and(|a| n.is_none_or(|n| a.len() == n) && a.iter().all(el))
+    };
+    match ty {
+        "string" | "base64" => v.is_string(),
+        "number" => num(v),
+        "int" => int(v),
+        "bool" => v.is_boolean(),
+        "number[3]" => arr(v, Some(3), &num),
+        "number[3|4]" => arr(v, None, &num),
+        "int[]" => arr(v, None, &int),
+        "int[2]" => arr(v, Some(2), &int),
+        "string[]" => arr(v, None, &|x: &Value| x.is_string()),
+        "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
+        "number | number[3]" => num(v) || arr(v, Some(3), &num),
+        "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
+        "object" | "modifier" | "selector" | "modifier keys" => v.is_object(),
+        "modifier[]" => arr(v, None, &|x: &Value| x.is_object()),
+        _ => true,
+    }
 }
 
 /// The `select` selector schema.
@@ -1072,6 +1285,7 @@ mod tests {
             "base64" => json!("AA=="),
             "number[3|4]" => json!([0.5, 0.5, 0.5]),
             "object" => json!({}),
+            "modifier keys" => json!({"enabled": true}),
             "selector" => json!({"all": true}),
             t => panic!("type {t:?} is not in TYPES' sample list"),
         }

@@ -565,6 +565,7 @@ fn undo_memory_cap_and_step_limit() {
         max_faces: DEFAULT_MAX_FACES,
         undo_memory_cap: 1 << 20,
         undo_max_steps: 3,
+        ..Default::default()
     });
     for i in 0..5 {
         cube(&mut s, &format!("c{i}"));
@@ -941,7 +942,15 @@ fn boolean_command() {
         &mut s,
         json!({"op":"boolean","object":"a","with":"g","mode":"union"}),
     );
-    assert_eq!(e["code"], "op_failed");
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "with");
+    assert!(e["hint"].as_str().unwrap().contains("solidify"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"boolean","object":"g","with":"a","mode":"union"}),
+    );
+    assert_eq!(e["code"], "invalid_argument");
+    assert_eq!(e["field"], "object");
     let e = err(
         &mut s,
         json!({"op":"boolean","object":"a","with":"b","mode":"xor"}),

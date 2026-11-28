@@ -1056,3 +1056,190 @@ fn docs_worked_chair_example() {
         "a closed chair has no problems: {j}"
     );
 }
+
+#[test]
+fn lindii_followups_cli() {
+    let d = tmpdir("followups");
+    // Imports over the face budget: budget_exceeded (not io), with fields.
+    std::fs::write(
+        d.join("plate.obj"),
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n",
+    )
+    .unwrap();
+    let r = run_in(
+        &d,
+        &["apply", "--in", "plate.obj", "--max-faces", "1"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "budget_exceeded", "{j}");
+    assert_eq!(j["error"]["field"], "data");
+    assert!(r.stderr.contains("--max-faces"), "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--in",
+            "a=plate.obj",
+            "--in",
+            "b=plate.obj",
+            "--max-total-faces",
+            "3",
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["limit_kind"], "total", "{j}");
+    assert!(r.stderr.contains("--max-total-faces"), "{}", r.stderr);
+    // --max-total-faces is stored in the session.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "--max-total-faces",
+            "100",
+            "-e",
+            CUBE,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["info", "s.mfs"], None);
+    assert_eq!(r.json()["session"]["max_total_faces"], 100);
+    // Parse errors: field path and expected type, and the fix line says it.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"uv_sphere","name":"rock"},{"op":"displace","object":"rock","noise":{"seed":"x"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "noise.seed");
+    assert_eq!(j["error"]["expected"], "int");
+    assert_eq!(j["failed_index"], 1);
+    assert!(r.stderr.contains("'noise.seed' takes int"), "{}", r.stderr);
+    // Unknown modifier type: the hint lists modifier types, not ops.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"add_modifier","object":"post","modifier":{"type":"wave"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.contains("Modifier types:") && h.contains("subdivide") && !h.contains("create_primitive"),
+        "{h}"
+    );
+    // Open boolean operand.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"box"},{"op":"create_primitive","kind":"grid","name":"sheet"},{"op":"boolean","object":"box","with":"sheet","mode":"union"}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "invalid_argument");
+    assert_eq!(j["error"]["field"], "with");
+}
+
+#[test]
+fn apply_preview_uses_preview_defaults() {
+    let d = tmpdir("apply-preview");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"select","object":"post","select":{"all":true}}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--preview", "p.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], false, "{j}");
+    assert_eq!(j["preview"]["wireframe"], false);
+    assert_eq!(j["preview"]["shading"], "auto");
+    let (w, _, rgb) = decode_png(&std::fs::read(d.join("p.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert_eq!(
+        orange, 0,
+        "no selection colour without --highlight-selection"
+    );
+    assert!(w > 0);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            batch,
+            "--preview",
+            "q.png",
+            "--highlight-selection",
+            "--wireframe",
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], true, "{j}");
+    assert_eq!(j["preview"]["wireframe"], true);
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("q.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert!(orange > 100, "selection shown when asked ({orange})");
+}
+
+#[test]
+fn preview_uv_and_info_with_modifiers() {
+    let d = tmpdir("uv-info");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"uv_unwrap","object":"crate"},{"op":"add_modifier","object":"crate","modifier":{"type":"array","count":5,"offset":[2,0,0]}}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "c.mfs", "-e", batch], None).code,
+        0
+    );
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv.png", "--uv", "--json"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["uv"], "uv0");
+    assert!(j["objects"][0]["charts"].as_u64().unwrap() >= 1, "{j}");
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("uv.png")).unwrap());
+    let coloured = rgb
+        .chunks_exact(3)
+        .filter(|p| p.iter().max().unwrap() - p.iter().min().unwrap() > 40)
+        .count();
+    assert!(coloured > 1000, "charts are filled ({coloured} px)");
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv2.png", "--uv", "uv7", "--json"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "no_uv_layer");
+    // info: the stack and evaluated counts next to the cage.
+    let r = run_in(&d, &["info", "c.mfs"], None);
+    let j = r.json();
+    let o = &j["object_details"][0];
+    assert_eq!(o["faces"], 6);
+    assert_eq!(o["modifiers"]["evaluated"]["faces"], 30, "{o}");
+    assert_eq!(o["modifiers"]["stack"][0]["type"], "array");
+    assert_eq!(j["totals"]["evaluated_faces"], 30);
+    let r = run_in(&d, &["info", "c.mfs", "--text"], None);
+    assert!(
+        r.stdout.contains("modifiers: array -> evaluated"),
+        "{}",
+        r.stdout
+    );
+}
