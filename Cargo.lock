@@ -816,6 +816,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "faer",
+ "libm",
  "proptest",
  "rayon",
  "serde",
@@ -839,6 +840,18 @@ dependencies = [
  "clap",
  "meshforge",
  "miniz_oxide",
+ "serde_json",
+]
+
+[[package]]
+name = "meshforge-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "meshforge",
+ "miniz_oxide",
+ "rayon",
+ "serde",
  "serde_json",
 ]
 

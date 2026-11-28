@@ -1,0 +1,10 @@
+{
+  "bodies": ["hero-man/game", "hero-woman/game"],
+  "poses": ["grip_fist", "sfist"],
+  "metrics": ["grip", "sfist.fist_min", "sfist.crumple"],
+  "summary": ["grip.fist_min", "grip.crumple", "grip.flip", "grip.xpen", "sfist.fist_min"],
+  "sweep": {
+    "options.finger_smoothing": [1, 2, 4, 8],
+    "options.finger_tip_lag": [0.2, 0.3, 0.4]
+  }
+}

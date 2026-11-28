@@ -1,0 +1,23 @@
+[package]
+name = "meshforge-lab"
+description = "Parameter hot-reload harness for meshforge's skin weights: load bodies once, re-weight and re-measure on every params.json change (docs/lab.md)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "meshforge-lab"
+path = "src/main.rs"
+
+[dependencies]
+meshforge = { path = "../meshforge", features = ["rayon", "gltf", "weights"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# zlib for the PNG writer (MIT OR Zlib OR Apache-2.0; used under MIT/Apache).
+miniz_oxide = "0.8"
+# SIGTERM/SIGINT handler (macq --yield sends TERM). MIT OR Apache-2.0.
+libc = "0.2"

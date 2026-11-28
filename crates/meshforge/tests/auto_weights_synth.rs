@@ -205,8 +205,11 @@ fn t2_finger_low_poly() {
             &s,
             &AutoWeightsOptions {
                 // The knuckle-profile checks below: no tip lag (it moves the
-                // last knuckle's split on purpose, design §12.1).
+                // last knuckle's split on purpose, design §12.1) and the W6
+                // smoothing (2; the default 4 of §12.2 softens the profile by
+                // design, checked on hlab's bodies instead).
                 finger_tip_lag: 0.0,
+                finger_smoothing: 2,
                 ..Default::default()
             },
         );
@@ -323,8 +326,11 @@ fn t2_finger_dorsal_shift() {
             &s,
             &AutoWeightsOptions {
                 // The knuckle-profile checks below: no tip lag (it moves the
-                // last knuckle's split on purpose, design §12.1).
+                // last knuckle's split on purpose, design §12.1) and the W6
+                // smoothing (2; the default 4 of §12.2 softens the profile by
+                // design, checked on hlab's bodies instead).
                 finger_tip_lag: 0.0,
+                finger_smoothing: 2,
                 ..Default::default()
             },
         );
@@ -335,6 +341,7 @@ fn t2_finger_dorsal_shift() {
             &AutoWeightsOptions {
                 finger_dorsal_shift: 0.0,
                 finger_tip_lag: 0.0,
+                finger_smoothing: 2,
                 ..Default::default()
             },
         );

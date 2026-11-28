@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/meshforge", "crates/meshforge-wasm", "crates/meshforge-bench", "crates/meshforge-cli"]
+members = ["crates/meshforge", "crates/meshforge-wasm", "crates/meshforge-bench", "crates/meshforge-cli", "crates/meshforge-lab"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -14,7 +14,8 @@ rust-version = "1.85"
 lto = true
 codegen-units = 1
 
-# Fast iteration builds (no LTO, many codegen units, incremental).
+# Iteration loops (targeted tests on hlab bodies, sweeps, harnesses): fast and
+# incremental, no LTO. Benchmarks and shipped builds keep `release`.
 # Use: cargo test --profile loop --test x filter
 [profile.loop]
 inherits = "release"

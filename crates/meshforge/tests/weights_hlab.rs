@@ -38,6 +38,7 @@ fn samples() -> Vec<PathBuf> {
 }
 
 #[test]
+#[allow(clippy::needless_range_loop)] // c indexes both K columns and the mass vector
 fn hlab_laplacian_and_heat_solve() {
     let paths = samples();
     if paths.is_empty() {
@@ -73,13 +74,13 @@ fn hlab_laplacian_and_heat_solve() {
         let n = w.num_vertices();
         assert!(!lap.stats.flip_limit_hit, "{label}");
         let mut scale = 0f64;
-        for c in 0..n {
+        for (c, &m) in lap.mass.iter().enumerate().take(n) {
             for (r, v) in k.col(c) {
                 assert!(v.is_finite(), "{label}");
                 assert!(r == c || v <= 0.0, "{label}: positive off-diagonal");
                 scale = scale.max(v.abs());
             }
-            assert!(lap.mass[c] > 0.0, "{label}: zero mass");
+            assert!(m > 0.0, "{label}: zero mass");
         }
         let mut y = vec![0.0; n];
         k.mul_vec(&vec![1.0; n], &mut y);

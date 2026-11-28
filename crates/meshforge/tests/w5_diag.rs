@@ -11,6 +11,8 @@ mod blender_weights;
 mod correctives;
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
+#[path = "support/rebuild.rs"]
+mod rebuild;
 
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::{length, sub};
@@ -676,7 +678,11 @@ fn w5_render_dump() {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../bench-results/local")
         .join(sub_dir);
-    let with_corr = std::env::var("W5_CORRECTIVES").is_ok_and(|v| v == "1");
+    // W5_CORRECTIVES=rebuilt: column A with hlab's shipped correctives,
+    // column B with the shoulder and elbow correctives rebuilt from B's
+    // weights by hlab's rule (DQS − LBS, tests/support/rebuild.rs).
+    let rebuilt = std::env::var("W5_CORRECTIVES").is_ok_and(|v| v == "rebuilt");
+    let with_corr = rebuilt || std::env::var("W5_CORRECTIVES").is_ok_and(|v| v == "1");
     // W5_COMPARE=blender: column A is Blender's automatic weights (local
     // dumps from bench-blender/run_auto_weights.sh) instead of hlab's.
     let vs_blender = std::env::var("W5_COMPARE").is_ok_and(|v| v == "blender");
@@ -701,13 +707,32 @@ fn w5_render_dump() {
                 wa
             };
             let idx: Vec<u32> = tris.iter().flatten().copied().collect();
-            let wb = auto_weights_with(
-                &TriMeshRef::new(&pos, &idx),
-                &skel,
-                &AutoWeightsOptions::default(),
-            )
-            .unwrap()
-            .weights;
+            // W5_SHOULDER=hlab: our column with ShoulderStyle::Hlab.
+            let hlab_shoulder = std::env::var("W5_SHOULDER").is_ok_and(|v| v == "hlab");
+            let bopts = AutoWeightsOptions {
+                shoulder_style: if hlab_shoulder {
+                    meshforge::weights::ShoulderStyle::Hlab
+                } else {
+                    meshforge::weights::ShoulderStyle::Heat
+                },
+                ..Default::default()
+            };
+            // Diagnostic overrides (W7): shoulder smoothing, loose cloth,
+            // sleeve hand cap.
+            let mut bopts = bopts;
+            let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+            if let Some(x) = envf("W7_SSMOOTH") {
+                bopts.shoulder_smoothing = x as u32;
+            }
+            if let Some(x) = envf("W7_LOOSE") {
+                bopts.transfer.loose_blend = x;
+            }
+            if let Some(x) = envf("W6_CUFF") {
+                bopts.sleeve_hand_cap = x;
+            }
+            let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &bopts)
+                .unwrap()
+                .weights;
             // Part per triangle: 0 = skin (largest welded shell), 1 = base layer.
             let wd = weld(&TriMeshRef::new(&pos, &idx), 1e-5);
             let sh = Shells::new(&wd.positions, &wd.tris);
@@ -733,8 +758,13 @@ fn w5_render_dump() {
             };
             assert!(
                 !with_corr || corr.is_some(),
-                "{hero}/{tier}: W5_CORRECTIVES=1 but no correctives"
+                "{hero}/{tier}: W5_CORRECTIVES set but no correctives"
             );
+            let all: Vec<usize> = (0..pos.len()).collect();
+            let corr_b = match &corr {
+                Some(c) if rebuilt => Some(rebuild::rebuild(c, &skel, &pos, &wb, &all).corr),
+                _ => corr.clone(),
+            };
             for clip in [
                 "test_arms_overhead",
                 "test_fist_curl",
@@ -745,6 +775,10 @@ fn w5_render_dump() {
                     continue;
                 };
                 let src = match &corr {
+                    Some(c) => c.morphed_at(&g, clip, 8, &skel, &pose, &pos),
+                    None => pos.clone(),
+                };
+                let src_b = match &corr_b {
                     Some(c) => c.morphed_at(&g, clip, 8, &skel, &pose, &pos),
                     None => pos.clone(),
                 };
@@ -788,9 +822,10 @@ fn w5_render_dump() {
                     }
                 };
                 let qa = skin_lbs(&src, &wa, &skel, &pose);
-                let qb = skin_lbs(&src, &wb, &skel, &pose);
+                let qb = skin_lbs(&src_b, &wb, &skel, &pose);
                 let meta = serde_json::json!({
-                    "correctives": with_corr,
+                    "correctives": if rebuilt { "A shipped, B rebuilt from B" } else if with_corr { "shipped" } else { "none" },
+                    "b_shoulder_style": if hlab_shoulder { "hlab" } else { "heat" },
                     "hero": hero, "tier": tier, "clip": clip, "region": region,
                     "center": center, "views": views, "half": half,
                     "vertices": pos.len(), "triangles": tris.len(), "columns": ["A", "B"],

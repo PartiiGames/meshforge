@@ -1,0 +1,21 @@
+{
+  "note": "edit and save: the lab re-weights, re-measures and re-renders",
+  "options": {
+    "finger_smoothing": 2,
+    "finger_tip_lag": 0.3,
+    "finger_blend": 0.5,
+    "finger_dorsal_shift": 0.75,
+    "sleeve_hand_cap": 1.0,
+    "twist_ramp": [0.15, 0.85],
+    "transfer": {"exact_distance": null}
+  },
+  "correctives": "both",
+  "bodies": ["hero-man/game", "hero-man/phone", "hero-woman/game", "hero-woman/phone", "cc0/game"],
+  "poses": ["grip_fist", "sfist", "test_fist_curl", "test_arms_overhead", "test_forearm_twist"],
+  "metrics": ["all"],
+  "renders": [
+    {"body": "hero-woman/game", "pose": "test_forearm_twist"},
+    {"body": "hero-man/game", "pose": "grip_fist", "correctives": "shipped"},
+    {"body": "cc0/game", "pose": "test_arms_overhead", "columns": ["B"]}
+  ]
+}
