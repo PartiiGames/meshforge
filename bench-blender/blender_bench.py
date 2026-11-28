@@ -360,6 +360,23 @@ class Mirror(ModifierApply):
         return m
 
 
+class Decimate(ModifierApply):
+    impl = ("Decimate modifier (Collapse, use_collapse_triangulate=True, no symmetry)"
+            " + bpy.ops.object.modifier_apply")
+
+    def setup_modifier(self, obj):
+        p = self.case["op_params"]
+        if p.get("method", "collapse") != "collapse":
+            raise ValueError("only method = collapse is supported")
+        m = obj.modifiers.new("decimate", "DECIMATE")
+        m.decimate_type = "COLLAPSE"
+        m.ratio = float(p["ratio"])
+        # Keep the result triangulated (meshforge outputs triangles), so
+        # face counts compare triangle for triangle.
+        m.use_collapse_triangulate = bool(p.get("triangulate", True))
+        m.use_symmetry = False
+
+
 class Bevel(ModifierApply):
     impl = "Bevel modifier (edges, limit method ANGLE, offset width) + bpy.ops.object.modifier_apply"
 
@@ -615,6 +632,7 @@ OPS = {
 
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
+    "decimate": {"default": Decimate},
 }
 
 
@@ -711,6 +729,8 @@ def run_case(case, threads, repeat, warmup, impl_name):
         "times_ms": times,
     }
     res.update(summarize(times))
+    if case.get("count_tolerance"):
+        res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")
     if exp and "volume" in (extra or {}):
         # Boolean cases: closed output, volume within tolerance if pinned.

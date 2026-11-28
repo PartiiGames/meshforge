@@ -18,6 +18,7 @@
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
+//! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -27,6 +28,7 @@ pub(crate) mod bevel;
 mod corner_normals;
 mod displace;
 pub mod boolean;
+pub mod decimate;
 mod extrude;
 mod inset;
 mod join;
@@ -48,6 +50,7 @@ pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
     BooleanOptions, BooleanOutput, BooleanStats,
 };
+pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};

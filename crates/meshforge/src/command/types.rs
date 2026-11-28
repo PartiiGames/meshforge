@@ -128,6 +128,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_isolated_vertices: bool,
     },
+    /// Simplifies the object to fewer triangles by quadric edge collapse
+    /// (`meshforge::ops::decimate`). Give exactly one of `ratio`,
+    /// `triangles`, `error`. The result is all triangles and every id changes.
+    Decimate {
+        /// Object name.
+        object: String,
+        /// Keep this fraction of the triangles, in (0, 1].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f32>,
+        /// Keep at most this many triangles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        triangles: Option<u32>,
+        /// Collapse while the error stays below this, relative to the
+        /// bounding-box diagonal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<f32>,
+        /// Vertices that must not move (their faces are kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_vertices: Option<Vec<u32>>,
+        /// Also lock the vertices of the current selection (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_selection: bool,
+        /// Keep edges sharper than this many degrees like seams (default: none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature_angle: Option<f32>,
+        /// Never move boundary vertices (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_boundary: bool,
+        /// Never remove a small shell entirely (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_shells: bool,
+    },
     /// Scales, then rotates, then translates vertices about a pivot.
     Transform {
         /// Object name.
@@ -530,6 +562,7 @@ pub const ALL_OPS: &[&str] = &[
     "merge_by_distance",
     "loop_cut",
     "delete_faces",
+    "decimate",
     "transform",
     "bevel",
     "array",
@@ -569,6 +602,7 @@ impl Command {
             Command::MergeByDistance { .. } => "merge_by_distance",
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
+            Command::Decimate { .. } => "decimate",
             Command::Transform { .. } => "transform",
             Command::Bevel { .. } => "bevel",
             Command::Array { .. } => "array",

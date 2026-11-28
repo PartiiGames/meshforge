@@ -329,3 +329,39 @@ pub(crate) fn boolean(
         ..Default::default()
     })
 }
+
+/// Decimate to `target` (checked by the caller). Rebuilds the mesh: returns
+/// the vertex/face remap (a surviving vertex keeps its identity; each old
+/// face maps to the first triangle derived from it).
+pub(crate) fn decimate(
+    mesh: &mut Mesh,
+    target: crate::ops::DecimateTarget,
+    opts: &crate::ops::DecimateOptions,
+) -> OpResult {
+    let r = crate::ops::decimate(mesh, target, opts).map_err(|e| failed("decimate", e))?;
+    let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
+    let remap = Remap {
+        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        halfedges: Vec::new(),
+        faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
+    };
+    let mut warnings = Vec::new();
+    if r.target_triangles >= r.triangles_before {
+        warnings.push(format!(
+            "target {} is at or above the current {} triangles: nothing to decimate \
+             (the mesh was only triangulated)",
+            r.target_triangles, r.triangles_before
+        ));
+    } else if !r.reached_target {
+        warnings.push(format!(
+            "stopped at {} triangles (target {}): no further collapse is legal \
+             (locks, seams, boundaries or topology)",
+            r.triangles_after, r.target_triangles
+        ));
+    }
+    Ok(OpOutcome {
+        remap: Some(remap),
+        warnings,
+        ..Default::default()
+    })
+}
