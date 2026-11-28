@@ -840,6 +840,7 @@ name = "meshforge-wasm"
 version = "0.1.0"
 dependencies = [
  "meshforge",
+ "serde_json",
  "wasm-bindgen",
 ]
 

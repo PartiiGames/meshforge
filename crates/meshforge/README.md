@@ -38,11 +38,40 @@ let weights = auto_weights(&TriMeshRef::from(&tris), &skel);
 assert_eq!(weights.len(), tris.positions.len());
 ```
 
-## Features
+## Cargo features
 
-- `gltf` (default): glTF 2.0 import and export.
-- `command` (default): the agent command API.
-- `rayon` (off): multithreaded kernels. Everything works without it, including in wasm.
+Everything except `rayon` is on by default, so `meshforge = "0.1"` gets the
+whole kernel. For a smaller build (wasm especially), turn defaults off and
+pick what you need:
+
+```toml
+# auto skin weights, weight transfer and glTF only (what hlab's wasm uses)
+meshforge = { version = "0.1", default-features = false, features = ["gltf", "weights"] }
+```
+
+| feature | default | what it adds | needs |
+|---|---|---|---|
+| `gltf` | on | glTF 2.0 import and export (`io::gltf`) | serde_json |
+| `command` | on | the JSON agent API (`command::Session`) | `gltf`, `modifiers`, serde |
+| `weights` | on | `weights::auto_weights`, `weights::transfer_weights` and their building blocks | faer |
+| `uv` | on | UV unwrap and packing (`uv`) | faer |
+| `boolean` | on | mesh booleans (`ops::boolean`) | |
+| `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
+| `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
+| `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
+
+Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
+`SkinWeights`, `TriMesh`, primitives, OBJ import and the light edit ops
+(`extrude_faces`, `inset_faces`, `loop_cut`, `merge_by_distance`, `mirror`,
+`subdivide_catmull_clark`, normals, `displace`, `join_meshes`,
+`corner_normals`).
+
+With `command` on and `uv` or `boolean` off, `uv_unwrap` and `boolean`
+commands still parse but answer `{"code":"unsupported_op","op":..,"feature":..,"hint":..}`.
+
+`scripts/check-features.sh` in the repository builds and lints every
+combination (each feature alone, none, the weights set, all) for native and
+`wasm32-unknown-unknown`.
 
 ## Licence
 

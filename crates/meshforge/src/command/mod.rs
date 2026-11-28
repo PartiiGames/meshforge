@@ -475,6 +475,7 @@ impl Session {
                     Some(o) => format!("{} {o}", cmd.op_name()),
                     None => cmd.op_name().to_string(),
                 };
+                check_supported(&cmd)?;
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
                 match self.dispatch(cmd, &mut tx) {
@@ -1290,6 +1291,9 @@ impl Session {
                     })?;
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
+            #[cfg(not(feature = "boolean"))]
+            Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
+            #[cfg(feature = "boolean")]
             Command::Boolean { object, with, mode } => {
                 // The face budget was checked in `predict` before dispatch;
                 // the op also enforces it strictly after the intersection pass.
@@ -1602,6 +1606,9 @@ impl Session {
                 res.modifiers = Some(o.modifiers_info());
                 Ok(res)
             }
+            #[cfg(not(feature = "uv"))]
+            Command::UvUnwrap { .. } => Err(CommandError::unsupported("uv_unwrap", "uv")),
+            #[cfg(feature = "uv")]
             Command::UvUnwrap {
                 object,
                 method,
@@ -2223,6 +2230,22 @@ fn edges_between(m: &Mesh, vs: &[VertId]) -> Vec<crate::EdgeId> {
             sel[m.from_vertex(h).index()] && sel[m.to_vertex(h).index()]
         })
         .collect()
+}
+
+/// Rejects an op whose cargo feature is off with `unsupported_op`, before the
+/// budget check or anything else looks at it. Every such op also has a
+/// `#[cfg(not(feature = ...))]` arm in `dispatch` and in `budget::predict`.
+fn check_supported(cmd: &Command) -> Result<(), CommandError> {
+    #[cfg(not(feature = "boolean"))]
+    if let Command::Boolean { .. } = cmd {
+        return Err(CommandError::unsupported("boolean", "boolean"));
+    }
+    #[cfg(not(feature = "uv"))]
+    if let Command::UvUnwrap { .. } = cmd {
+        return Err(CommandError::unsupported("uv_unwrap", "uv"));
+    }
+    let _ = cmd;
+    Ok(())
 }
 
 fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {

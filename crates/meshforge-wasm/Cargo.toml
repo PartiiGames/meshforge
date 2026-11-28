@@ -1,6 +1,6 @@
 [package]
 name = "meshforge-wasm"
-description = "wasm-bindgen bindings for meshforge: the command API plus fast preview buffers."
+description = "wasm-bindgen bindings for meshforge: the command API, fast preview buffers and skin weights."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,29 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# Features mirror meshforge's. `default` is the full build (web/pkg);
+# `weights-only` is the small build for hlab (web/pkg-weights): mesh core,
+# glTF import/export, auto weights and weight transfer, no command API.
+# scripts/build-wasm.sh builds both.
+[features]
+default = ["full"]
+full = ["command", "weights", "uv", "boolean", "bevel", "modifiers"]
+weights-only = ["weights"]
+## The JSON command `Session` and preview buffers.
+command = ["meshforge/command"]
+## `auto_weights_glb` / `transfer_weights_glb` (glb in, skinned glb out).
+weights = ["meshforge/weights", "meshforge/gltf", "dep:serde_json"]
+gltf = ["meshforge/gltf"]
+uv = ["meshforge/uv"]
+boolean = ["meshforge/boolean"]
+bevel = ["meshforge/bevel"]
+modifiers = ["meshforge/modifiers"]
+
 [dependencies]
-meshforge = { path = "../meshforge" }
+meshforge = { path = "../meshforge", default-features = false }
+# Already compiled into meshforge by `gltf`; used here for the weights options
+# and reports.
+serde_json = { version = "1", optional = true }
 # Pinned to the wasm-bindgen CLI version used by scripts/build-wasm.sh; the
 # two must match exactly.
 wasm-bindgen = "=0.2.122"

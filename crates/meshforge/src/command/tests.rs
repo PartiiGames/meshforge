@@ -884,13 +884,16 @@ fn doc_examples_run_in_sequence() {
         }
         let code = out["error"]["code"].as_str().unwrap_or_default();
         let op: Value = serde_json::from_str(&ex).unwrap();
-        // Stubbed ops, and the placeholder glTF bytes.
-        let expected =
-            code == "not_implemented" || (op["op"] == "import_gltf" && code == "invalid_argument");
+        // Stubbed ops, ops whose cargo feature is off, and the placeholder
+        // glTF bytes.
+        let expected = code == "not_implemented"
+            || code == "unsupported_op"
+            || (op["op"] == "import_gltf" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
     }
 }
 
+#[cfg(feature = "boolean")]
 #[test]
 fn boolean_command() {
     let mut s = Session::new();
@@ -948,6 +951,7 @@ fn boolean_command() {
     assert_eq!(e["code"], "parse");
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn uv_unwrap_command() {
     let mut s = Session::new();
@@ -999,4 +1003,30 @@ fn uv_unwrap_command() {
     // Undo restores the previous layer state.
     let out: Value = serde_json::from_str(&s.apply_json(r#"{"op":"undo"}"#)).unwrap();
     assert_eq!(out["ok"], true);
+}
+
+/// Without their cargo features, `boolean` and `uv_unwrap` still parse but
+/// answer `unsupported_op` (naming the feature) before any other check.
+#[cfg(any(not(feature = "boolean"), not(feature = "uv")))]
+#[test]
+fn ops_without_their_feature_are_unsupported() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    let mut cases = Vec::new();
+    if cfg!(not(feature = "boolean")) {
+        cases.push((json!({"op":"boolean","object":"a","with":"missing","mode":"union"}), "boolean", "boolean"));
+    }
+    if cfg!(not(feature = "uv")) {
+        cases.push((json!({"op":"uv_unwrap","object":"missing"}), "uv_unwrap", "uv"));
+    }
+    for (cmd, op, feature) in cases {
+        let out: Value = serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap();
+        assert_eq!(out["ok"], false, "{out}");
+        let e = &out["error"];
+        assert_eq!(e["code"], "unsupported_op", "{out}");
+        assert_eq!(e["op"], op);
+        assert_eq!(e["feature"], feature);
+        assert!(e["hint"].as_str().unwrap().contains(feature));
+        assert!(e["message"].as_str().unwrap().contains("nothing was changed"));
+    }
 }

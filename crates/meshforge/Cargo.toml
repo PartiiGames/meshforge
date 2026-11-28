@@ -13,25 +13,107 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["gltf", "command"]
+# Every feature is in `default`, so a plain `meshforge = "0.x"` gets the whole
+# kernel. Turn defaults off and pick features for a smaller build (the
+# weights-only wasm uses `gltf` + `weights`). The mesh core (Mesh, Scene,
+# Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
+# inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
+# built. See README.md "Cargo features".
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
-## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf` for import/export.
-command = ["gltf", "dep:serde"]
+## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
+## for import/export and `modifiers` (every object carries a modifier stack).
+## `uv_unwrap` and `boolean` parse without their features but answer
+## `unsupported_op`.
+command = ["gltf", "modifiers", "dep:serde"]
+## Automatic skin weights (`weights::auto_weights`) and weight transfer
+## (`weights::transfer_weights`). Pulls in faer (sparse Cholesky).
+weights = ["dep:faer"]
+## UV unwrap and packing (`uv`). Pulls in faer (conformal flattening).
+uv = ["dep:faer"]
+## Mesh booleans (`ops::boolean`).
+boolean = []
+## Bevel edges / vertices (`ops::bevel_edges`, `ops::bevel_vertices`).
+bevel = []
+## Array, solidify and the non-destructive modifier stack (`modifiers`).
+## Needs `bevel` (the stack has a bevel modifier; array and solidify share
+## bevel's mesh assembler).
+modifiers = ["bevel"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
-rayon = ["dep:rayon", "faer/rayon"]
+rayon = ["dep:rayon", "faer?/rayon"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
-# Sparse Cholesky for the weights solvers (MIT). Kept behind weights::solver::SpdSolver.
-faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+# Sparse Cholesky for the weights and UV solvers (MIT). Kept behind weights::solver::SpdSolver.
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]
 proptest = "1"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
+
+# Integration tests that need a feature are skipped (not failed) without it,
+# so `cargo test --no-default-features --features ...` works for any set.
+[[test]]
+name = "auto_weights_cc0"
+required-features = ["weights"]
+
+[[test]]
+name = "auto_weights_hlab"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "auto_weights_synth"
+required-features = ["weights"]
+
+[[test]]
+name = "bevel_props"
+required-features = ["bevel"]
+
+[[test]]
+name = "budget_alloc"
+required-features = ["command"]
+
+[[test]]
+name = "hlab"
+required-features = ["gltf"]
+
+[[test]]
+name = "lindii"
+required-features = ["command"]
+
+[[test]]
+name = "props"
+required-features = ["gltf"]
+
+[[test]]
+name = "uv_props"
+required-features = ["uv"]
+
+[[test]]
+name = "w5_diag"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "weights_hlab"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "weights_transfer"
+required-features = ["weights"]
+
+[[test]]
+name = "weights_transfer_cc0"
+required-features = ["weights"]
+
+[[test]]
+name = "weights_transfer_hlab"
+required-features = ["weights", "gltf"]
+
 [[bench]]
 name = "core"
 harness = false
+required-features = ["gltf"]

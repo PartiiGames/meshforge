@@ -27,7 +27,9 @@
 //!
 //! and update the matching `docs/command-api.md` entry if the semantics differ.
 
-use super::types::{Axis, BooleanMode, CommandError};
+use super::types::{Axis, CommandError};
+#[cfg(feature = "boolean")]
+use super::types::BooleanMode;
 use crate::mesh::{Mesh, Remap};
 use crate::{FaceId, HalfEdgeId, VertId};
 
@@ -249,6 +251,7 @@ pub(crate) fn solidify(mesh: &mut Mesh, opts: &crate::modifiers::SolidifyOptions
 }
 
 /// UV-unwrap the whole mesh (options already validated by the caller).
+#[cfg(feature = "uv")]
 pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpResult {
     let had_layer = mesh
         .attr(crate::attr::AttrDomain::Corner, &opts.layer)
@@ -300,6 +303,7 @@ pub(crate) fn uv_unwrap(mesh: &mut Mesh, opts: &crate::uv::UnwrapOptions) -> OpR
 /// Replaces `mesh` by `mesh <mode> other` (both closed). Renumbers everything:
 /// no old id survives, so the selection is cleared. `max_faces` is a strict
 /// output bound checked before re-triangulating.
+#[cfg(feature = "boolean")]
 pub(crate) fn boolean(
     mesh: &mut Mesh,
     other: &Mesh,
