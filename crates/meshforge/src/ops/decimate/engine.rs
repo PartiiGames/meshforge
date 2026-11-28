@@ -104,6 +104,8 @@ pub(super) struct Params {
     pub anomaly: f64,
     pub exact_est: u32,
     pub trust: bool,
+    pub cap: bool,
+    pub plain_safe: bool,
     /// Weight of the quadric cost next to the squared Hausdorff estimate.
     pub quadric_weight: f64,
 }
@@ -829,6 +831,12 @@ impl Work {
         if self.stamp[a as usize] == NONE || self.stamp[b as usize] == NONE || a == b {
             return None;
         }
+        // Before the guard starts: interior collapses only (borders, seams,
+        // features and vanishing shells wait for the guard).
+        let early = self.params.track && !self.guard && self.params.plain_safe;
+        if early && (self.kind[a as usize] != Kind::Free || self.kind[b as usize] != Kind::Free) {
+            return None;
+        }
         // One pass over each end's triangles: live counts, the triangles on
         // the edge, and each end's wedges.
         let mut adj = [NONE; 2];
@@ -1029,6 +1037,9 @@ impl Work {
             }
         }
         let vanish = la + lb <= 2 * nadj;
+        if vanish && early {
+            return None;
+        }
         if vanish {
             if !self.can_erode(keep) || !self.can_erode(gone) {
                 return None;
@@ -1403,12 +1414,18 @@ impl Work {
             return c.cost;
         }
         let (g, k) = (pl.gone, pl.keep);
-        let fan_min = |q: [f64; 3], start: f64| {
+        // The distance from `q` to the fan, or any value at most `floor` once
+        // it is known to be at most `floor` (only distances above the current
+        // worst matter).
+        let fan_min = |q: [f64; 3], start: f64, floor: f64| {
             let mut m = start;
             for (_, t) in fan {
                 let d = point_tri_dist2(q, t);
                 if d < m {
                     m = d;
+                    if m <= floor {
+                        break;
+                    }
                 }
             }
             m
@@ -1417,7 +1434,7 @@ impl Work {
         // Input positions that stop being vertices of the surface.
         for v in [g, k] {
             if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
-                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY));
+                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst));
             }
         }
         if self.combine(c.cost, worst) >= bound {
@@ -1440,7 +1457,7 @@ impl Work {
                     let q = self.ppos[pt as usize];
                     let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
                     if d0 > worst {
-                        let d = fan_min(q, d0);
+                        let d = fan_min(q, d0, worst);
                         if d > worst {
                             worst = d;
                             if self.combine(c.cost, worst) >= bound {
@@ -1542,6 +1559,9 @@ impl Work {
         let mut m = du;
         for &t in &self.oadj[s..s + n] {
             m = m.min(point_tri_dist2(q, &self.tv0(t)));
+            if m <= floor {
+                break;
+            }
         }
         m
     }
@@ -2063,6 +2083,20 @@ impl Work {
                     }
                 }
                 let mut best_i = 0;
+                // Evaluations stop once a candidate is known to cost more
+                // than the next entry: then the edge is requeued with the
+                // smallest such lower bound and measured again when popped.
+                let cap = if self.guard && self.params.cap {
+                    let k = key_of(next).max(e.key);
+                    if k >= f32::INFINITY.to_bits() {
+                        f64::INFINITY
+                    } else {
+                        f32::from_bits(k + 1) as f64
+                    }
+                } else {
+                    f64::INFINITY
+                };
+                let mut lbmin = f64::INFINITY;
                 if best.is_none() {
                     // The cheapest valid candidate by full cost; the quadric
                     // part is a lower bound, so the scan stops early.
@@ -2078,11 +2112,19 @@ impl Work {
                         if lb > max_cost || lb >= bound {
                             break;
                         }
+                        if lb >= cap {
+                            lbmin = lbmin.min(lb);
+                            break;
+                        }
                         if !self.valid(&pl, &c) {
                             continue;
                         }
                         st.evals += 1;
-                        let cost = self.effective(&pl, &c, bound, self.params.probes);
+                        let cost = self.effective(&pl, &c, bound.min(cap), self.params.probes);
+                        if cost >= cap && cost < bound {
+                            lbmin = lbmin.min(cost);
+                            continue;
+                        }
                         if cost < bound {
                             best = Some(Cand { cost, ..c });
                             best_q = c.cost;
@@ -2099,7 +2141,12 @@ impl Work {
                     }
                 }
                 let Some(c) = best else {
-                    st.refused += 1;
+                    if lbmin < f64::INFINITY {
+                        st.requeued += 1;
+                        heap.push(self.entry(e.a, e.b, lbmin));
+                    } else {
+                        st.refused += 1;
+                    }
                     continue;
                 };
                 // Costlier than it was queued at and than the next entry:

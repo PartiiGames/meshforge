@@ -612,12 +612,14 @@ pub fn decimate(
         seams: opts.preserve_seams,
         track: std::env::var_os("MF_NOTRACK").is_none(),
         quadric_weight: QUADRIC_WEIGHT,
-        max_points: std::env::var("MF_K").ok().and_then(|s| s.parse().ok()).unwrap_or(3),
+        max_points: std::env::var("MF_K").ok().and_then(|s| s.parse().ok()).unwrap_or(64),
         probes: std::env::var_os("MF_NOPROBE").is_none(),
         switch_factor: std::env::var("MF_SWITCH").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0),
         exact_est: std::env::var("MF_EST").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
-        trust: std::env::var_os("MF_NOTRUST").is_none(),
-        anomaly: std::env::var("MF_ANOM").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0),
+        trust: std::env::var_os("MF_TRUST").is_some(),
+        cap: std::env::var_os("MF_CAP").is_some(),
+        plain_safe: std::env::var_os("MF_PLAINSAFE").is_some(),
+        anomaly: std::env::var("MF_ANOM").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0),
     };
     let t_setup = t_all.elapsed();
     let mut work = Work::new(
