@@ -10,6 +10,43 @@ any call returns `ok: false` (except in blocks marked "fails on purpose"), if
 a block uses a name it did not declare, or if a `console.log(...) // value`
 comment does not match what the call printed.
 
+## Changes in 0.2.0-rc.2 (upgrading from rc.1)
+
+If a game was written against 0.2.0-rc.1, these changes can break it. Each
+comes with a one-line fix. The full list is in CHANGELOG.md.
+
+* **`meshData()` / `exportGlb()` of a missing name throw** `MeshforgeError`
+  `unknown_object` (rc.1 returned `null`). Fix: check first,
+  `if ((await s.objects()).includes(name)) ...`, or wrap the call in
+  `try { ... } catch (err) { if (err.code !== "unknown_object") throw err; }`.
+* **Bad session options throw** `invalid_argument` (`0`, `-1`, `2.5`,
+  `"5000"`, or an unknown key such as `max_faces`); rc.1 silently used the
+  defaults. Fix: pass positive whole numbers with the camelCase names,
+  `meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 })`.
+* **`meshforge.version` / `info.version` are the release** (`"0.2.0-rc.2"`),
+  no longer the crate version. Fix: read `info.crateVersion` if you wanted
+  the crate's (`"0.1.0"`).
+* **A batch `apply([...])` is one undo step.** Code that undid a batch with
+  `{ op: "undo", steps: N }` now undoes too much. Fix: undo a batch with one
+  `{ op: "undo" }`, and drop any grouping of your own.
+* **Error field `range` is now `valid_range`.** Fix: read
+  `r.error.valid_range` on a reply (`err.error.valid_range` on a thrown
+  `MeshforgeError`), and show `error.hint`, which almost every error now has;
+  other new fields: `reason`, `expected`, `detail`, `limit`, `limit_kind`,
+  `estimated_faces`.
+* **Boolean walls take the cutter's material**, or the target's most-used
+  material when the cutter has none (rc.1 made them default grey). Fix:
+  delete any code that repainted the walls after a boolean; give the cutter
+  a material if you want the walls a different colour.
+* **New thrown codes** to expect in `catch`: `not_initialized`,
+  `init_failed`, `freed`, `worker_error`, `terminated`, `not_supported`,
+  `not_in_build`. Fix: switch on `err.code` and read `err.error.hint`.
+
+New, nothing to fix: `meshforge.memoryBytes()`; `meshforge.version` is
+readable before `init()`; phone budgets `maxFaces: 5000`,
+`maxTotalFaces: 20000` (see "Budgets"). Still true: Partii's import map has
+no `three/addons/` (no OrbitControls, no GLTFLoader).
+
 ## Runtime or CLI?
 
 * **Runtime (this page):** geometry that changes while someone plays:
