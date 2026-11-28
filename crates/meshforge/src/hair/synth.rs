@@ -181,7 +181,7 @@ impl Grow<'_> {
         let crown = add(c, [0.0, 0.85 * r, -0.35 * r]);
         let away = sub(p, crown);
         let d: Vec3 = match self.style {
-            Style::Short => add([0.0, -0.25, -1.0], scale(away, 2.0 / r)),
+            Style::Short => add([0.0, -0.3, -1.0], scale(away, 0.6 / r)),
             Style::Bob | Style::Long => {
                 let mut d = scale(away, 1.0 / r);
                 if (root[2] - c[2]) > 0.3 * r {
