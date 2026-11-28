@@ -14,6 +14,16 @@ rust-version = "1.85"
 lto = true
 codegen-units = 1
 
+# Iteration loops (targeted tests on hlab bodies, sweeps, harnesses): fast and
+# incremental, no LTO. Benchmarks and shipped builds keep `release`.
+# Use: cargo test --profile loop --test x filter
+[profile.loop]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = false
+
 [profile.release-wasm]
 inherits = "release"
 opt-level = "z"
