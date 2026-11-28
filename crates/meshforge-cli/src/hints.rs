@@ -73,7 +73,34 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
         .or_else(|| cmd.and_then(|c| c.get("object")).and_then(Value::as_str))
         .unwrap_or("NAME");
     match code {
-        "parse" => parse_hint(err["detail"].as_str().unwrap_or(""), cmd),
+        "parse" if err["field"].as_str().is_some_and(|f| f.ends_with(".type"))
+            && err["detail"].as_str().is_some_and(|d| d.contains("unknown variant")) =>
+        {
+            // An unknown modifier type: list the modifier types, not the ops.
+            let detail = err["detail"].as_str().unwrap_or("");
+            let bad = apidoc::first_backticked(detail).unwrap_or_default();
+            let types: Vec<&str> = meshforge::command::schema::MODIFIER_TYPES
+                .iter()
+                .map(|m| m.ty)
+                .collect();
+            let near = apidoc::nearest(&bad, types.iter().copied(), 2);
+            let mut s = String::new();
+            if !near.is_empty() {
+                s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
+            }
+            s.push_str(&format!(
+                "Modifier types: {}. Run 'meshforge ops --json' (its \"modifier\" section) for each type's fields",
+                types.join(", ")
+            ));
+            s
+        }
+        "parse" => {
+            let h = parse_hint(err["detail"].as_str().unwrap_or(""), cmd);
+            match (err["field"].as_str(), err["expected"].as_str()) {
+                (Some(f), Some(t)) if f != "op" => format!("'{f}' takes {t}. {h}"),
+                _ => h,
+            }
+        }
         "unknown_object" => {
             let name = err["name"].as_str().unwrap_or("");
             let avail: Vec<&str> = err["available"]
@@ -125,6 +152,19 @@ pub fn for_api_error(err: &Value, cmd: Option<&Value>, ctx: &HintCtx) -> String 
                 Some(e) => format!("change '{field}'. {e}"),
                 None => format!("change '{field}'"),
             }
+        }
+        "budget_exceeded" => {
+            let limit = err["limit"].as_u64().unwrap_or(0);
+            let total = err["limit_kind"].as_str() == Some("total");
+            let what = err["hint"].as_str().unwrap_or("make it smaller");
+            let (flag, key) = if total {
+                ("--max-total-faces", "max_total_faces")
+            } else {
+                ("--max-faces", "max_faces")
+            };
+            format!(
+                "{what}; or raise the limit ({limit}) with {flag} N, or {{\"op\":\"set_limits\",\"{key}\":N}} before this command"
+            )
         }
         "not_implemented" => format!(
             "this meshforge build ({}) does not implement '{}' yet; run 'meshforge ops' for what works",

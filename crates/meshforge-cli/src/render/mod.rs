@@ -2,7 +2,10 @@
 //!
 //! Orthographic views framed on the geometry, z-buffer, Lambert shading with
 //! the same normals the GLB export writes (flat, smooth, auto by angle, or
-//! keep),  with a fill light and a rim light, optional wireframe of the
+//! keep) and the faces' material base colours (unmaterialed faces grey),
+//! with a fill light and a rim light, a depth cue (fog along the view axis
+//! and dark outlines where the depth jumps, so stacked parts read apart in
+//! top views), optional wireframe of the
 //! polygon edges, selection highlight, back faces tinted red (so flipped
 //! normals stand out), a small world-axis gizmo and a label per view. Views are
 //! tiled into one PNG. Single-threaded and free of randomness, so the same
@@ -11,10 +14,11 @@
 mod font;
 mod png;
 mod raster;
+pub mod uv;
 
 use crate::apidoc::nearest;
 use crate::error::{CliError, CliResult};
-use meshforge::attr::{AttrDomain, NORMAL};
+use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
 use meshforge::ops::{corner_normals, NormalMode};
 use meshforge::Mesh;
@@ -271,19 +275,23 @@ pub struct RenderOptions {
     pub labels: bool,
     /// One row of views per object.
     pub per_object: bool,
+    /// Fog along the view axis and outlines at depth jumps.
+    pub depth_cue: bool,
 }
 
 impl RenderOptions {
     pub fn default_preview() -> Self {
+        // The same defaults as `meshforge preview`.
         RenderOptions {
             size: 512,
             views: vec![View::Front, View::Right, View::Top, View::ThreeQuarter],
-            wireframe: true,
-            highlight: true,
+            wireframe: false,
+            highlight: false,
             shading: Shading::export_default(),
             cage: false,
             labels: true,
             per_object: false,
+            depth_cue: true,
         }
     }
 }
@@ -304,6 +312,9 @@ struct Item {
     nrm: Vec<[[f32; 3]; 3]>,
     tris: Vec<[u32; 3]>,
     tri_sel: Vec<bool>,
+    /// Display-space base colour of each triangle's material (`None`: the
+    /// default grey).
+    tri_color: Vec<Option<Rgb>>,
     edges: Vec<[u32; 2]>,
     sel_verts: Vec<u32>,
 }
@@ -315,14 +326,25 @@ pub struct Png {
     pub triangles: usize,
 }
 
-const BG: [u8; 3] = [52, 55, 61];
-const BORDER: [u8; 3] = [30, 32, 36];
+pub(crate) const BG: [u8; 3] = [52, 55, 61];
+pub(crate) const BORDER: [u8; 3] = [30, 32, 36];
 const WIRE: [u8; 3] = [22, 24, 28];
-const LABEL: [u8; 3] = [205, 209, 216];
+pub(crate) const LABEL: [u8; 3] = [205, 209, 216];
 const BASE: Rgb = [0.78, 0.80, 0.84];
 const SELECTED: Rgb = [1.0, 0.56, 0.18];
 const BACKFACE: Rgb = [0.86, 0.32, 0.36];
 const VERT_SEL: [u8; 3] = [255, 196, 40];
+const OUTLINE: [u8; 3] = [16, 17, 20];
+
+/// Linear to sRGB (display) for one channel.
+fn srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
 
 fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Vec<Item>> {
     let mut out = Vec::new();
@@ -361,6 +383,23 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 .map(|t| t.map(|h| cn.get(h.index()).copied().unwrap_or([0.0; 3])))
                 .collect()
         };
+        // Material base colours (linear in the session) as display albedo.
+        let palette: Vec<Rgb> = session
+            .materials()
+            .iter()
+            .map(|mi| [srgb(mi.color[0]), srgb(mi.color[1]), srgb(mi.color[2])])
+            .collect();
+        let tri_color: Vec<Option<Rgb>> =
+            match m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()) {
+                Some(layer) => tri_faces
+                    .iter()
+                    .map(|&f| {
+                        let k = *layer.get(f as usize)?;
+                        palette.get(usize::try_from(k).ok()?).copied()
+                    })
+                    .collect(),
+                None => vec![None; tris.len()],
+            };
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
         if opts.highlight && on_cage {
             match o.selection.domain {
@@ -390,6 +429,7 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             nrm,
             tris,
             tri_sel,
+            tri_color,
             edges,
             sel_verts,
         });
@@ -486,7 +526,7 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
             let albedo = if it.tri_sel[ti] {
                 SELECTED
             } else if front {
-                BASE
+                it.tri_color[ti].unwrap_or(BASE)
             } else {
                 BACKFACE
             };
@@ -505,6 +545,12 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
                 cv.triangle([sv[a], sv[b], sv[c]], |_, _, _| col);
             }
         }
+    }
+    if opts.depth_cue {
+        depth_cue(&mut cv, ext);
+    }
+    for &it in items {
+        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p)).collect();
         for e in &it.edges {
             let (a, b) = (e[0] as usize, e[1] as usize);
             if a < sv.len() && b < sv.len() {
@@ -556,6 +602,70 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
         cv.text(6 * scale, 6 * scale, scale, label, LABEL);
     }
     cv
+}
+
+/// Depth cue on the shaded triangles of a tile: fog towards the background
+/// along the view axis (the nearest surface keeps its colour, the farthest
+/// is darkened by 45%), then a dark outline on the far side of every depth
+/// jump larger than 1.5% of the framed extent `ext` (silhouettes, and the
+/// edge of a part standing on another). Wireframe and labels are drawn
+/// after it, untouched.
+fn depth_cue(cv: &mut Canvas, ext: f32) {
+    let (w, h) = (cv.w, cv.h);
+    let (mut zmin, mut zmax) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &z in cv.z.iter().filter(|z| z.is_finite()) {
+        zmin = zmin.min(z);
+        zmax = zmax.max(z);
+    }
+    if !zmin.is_finite() {
+        return;
+    }
+    let range = (zmax - zmin).max(1e-12);
+    let bg = BG.map(|c| c as f32);
+    for i in 0..w * h {
+        let z = cv.z[i];
+        if !z.is_finite() {
+            continue;
+        }
+        let far = 1.0 - (z - zmin) / range;
+        let k = 0.45 * far;
+        for (px, b) in cv.rgb[i * 3..i * 3 + 3].iter_mut().zip(bg) {
+            let v = *px as f32;
+            *px = (v + (b * 0.6 - v) * k).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let jump = 0.015 * ext;
+    let mut mark = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let z = cv.z[i];
+            for (dx, dy) in [(1usize, 0usize), (0, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= w || ny >= h {
+                    continue;
+                }
+                let j = ny * w + nx;
+                let zn = cv.z[j];
+                if !z.is_finite() && !zn.is_finite() {
+                    continue;
+                }
+                let d = if z.is_finite() && zn.is_finite() {
+                    (z - zn).abs()
+                } else {
+                    f32::INFINITY
+                };
+                if d > jump {
+                    mark[if z < zn { i } else { j }] = true;
+                }
+            }
+        }
+    }
+    for (i, &m) in mark.iter().enumerate() {
+        if m {
+            cv.rgb[i * 3..i * 3 + 3].copy_from_slice(&OUTLINE);
+        }
+    }
 }
 
 /// Renders `names` (objects of `session`) into a PNG.
@@ -632,4 +742,98 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         height: h as u32,
         triangles,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn session(cmds: serde_json::Value) -> Session {
+        let mut s = Session::new();
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(&cmds.to_string())).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        s
+    }
+
+    fn tile(s: &Session, view: View, cue: bool) -> Canvas {
+        let mut opts = RenderOptions::default_preview();
+        opts.size = 128;
+        opts.labels = false;
+        opts.depth_cue = cue;
+        let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+        let its = items(s, &names, &opts).unwrap();
+        let refs: Vec<&Item> = its.iter().collect();
+        render_view(&refs, view, "", &opts)
+    }
+
+    fn px(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * cv.w + x) * 3;
+        [cv.rgb[i], cv.rgb[i + 1], cv.rgb[i + 2]]
+    }
+
+    #[test]
+    fn red_cube_previews_red() {
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"crate"},
+            {"op":"set_material","object":"crate","name":"paint","color":[0.8,0.05,0.05]}
+        ]));
+        for view in [View::Front, View::Top, View::ThreeQuarter] {
+            let cv = tile(&s, view, true);
+            let [r, g, b] = px(&cv, 64, 64);
+            assert!(
+                r > 70 && r as u32 > 2 * g as u32 && r as u32 > 2 * b as u32,
+                "{view:?}: {r},{g},{b}"
+            );
+        }
+        // Unmaterialed faces stay grey.
+        let grey = session(json!({"op":"create_primitive","kind":"cube","name":"crate"}));
+        let [r, g, b] = px(&tile(&grey, View::Front, true), 64, 64);
+        assert!(
+            r.abs_diff(g) < 16 && g.abs_diff(b) < 16 && r > 80,
+            "{r},{g},{b}"
+        );
+    }
+
+    #[test]
+    fn per_face_materials_colour_their_faces() {
+        // A green top on a brown crate: the top view is green, the front brown.
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"crate"},
+            {"op":"set_material","object":"crate","name":"wood","color":[0.4,0.2,0.05]},
+            {"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}},
+            {"op":"set_material","object":"crate","name":"moss","color":[0.05,0.6,0.05],"target":"selection"}
+        ]));
+        let [r, g, b] = px(&tile(&s, View::Top, true), 64, 64);
+        assert!(g > r && g > b, "top {r},{g},{b}");
+        let [r, g, b] = px(&tile(&s, View::Front, true), 64, 64);
+        assert!(r > g && g > b, "front {r},{g},{b}");
+    }
+
+    #[test]
+    fn top_view_depth_cue_separates_stacked_parts() {
+        // A small block standing on a wide slab, same material: seen from
+        // above both tops face the camera and shade alike, so only the depth
+        // cue tells them apart.
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"slab","size":2},
+            {"op":"transform","object":"slab","target":"object","scale":[1,0.2,1]},
+            {"op":"create_primitive","kind":"cube","name":"block","size":0.6,"center":[0,0.5,0]}
+        ]));
+        let plain = tile(&s, View::Top, false);
+        let cued = tile(&s, View::Top, true);
+        let lum = |p: [u8; 3]| p.iter().map(|&c| c as u32).sum::<u32>();
+        // Without the cue the two tops are the same colour ...
+        assert!(lum(px(&plain, 64, 64)).abs_diff(lum(px(&plain, 64, 20))) < 6);
+        // ... with it the lower slab is clearly darker than the block on top.
+        let (top, low) = (lum(px(&cued, 64, 64)), lum(px(&cued, 64, 20)));
+        assert!(top > low + 60, "block {top} vs slab {low}");
+        // And the block's outline is drawn on the slab around it.
+        let row: Vec<u32> = (0..128).map(|x| lum(px(&cued, x, 64))).collect();
+        let dark = lum(OUTLINE) + 3;
+        assert!(
+            row[30..64].iter().any(|&l| l <= dark),
+            "no outline left of the block: {row:?}"
+        );
+    }
 }

@@ -16,6 +16,21 @@
 //!  "limit":200000,"field":"segments","hint":"lower segments/rings"}
 //! ```
 //!
+//! A second limit, `max_total_faces` (default [`DEFAULT_MAX_TOTAL_FACES`]),
+//! caps the faces of all objects together, so `duplicate`, `join` or many
+//! small primitives cannot get past the per-object limit. The session total
+//! after the command is the sum over objects with the affected object's
+//! prediction substituted (a new object is added; `join` without
+//! `keep_sources` removes its sources). An object with modifiers counts with
+//! its predicted evaluated size. Over the limit (and above the current total,
+//! so shrinking never fails) the same error comes back with
+//! `"limit_kind":"total"`:
+//!
+//! ```json
+//! {"code":"budget_exceeded","op":"duplicate","estimated_faces":1048576,
+//!  "limit":1000000,"limit_kind":"total","hint":"..."}
+//! ```
+//!
 //! All arithmetic is `u64` and saturating, so absurd arguments (a 2^32
 //! segment count, 50 subdivision levels) predict `u64::MAX` instead of
 //! overflowing.
@@ -56,6 +71,10 @@ use crate::{FaceId, Mesh, VertId};
 pub const DEFAULT_MAX_FACES: u64 = 200_000;
 /// Largest `max_faces` a session accepts.
 pub const MAX_FACES_CEILING: u64 = 1 << 24;
+/// Default `max_total_faces` (all objects of a session together).
+pub const DEFAULT_MAX_TOTAL_FACES: u64 = 1_000_000;
+/// Largest `max_total_faces` a session accepts.
+pub const MAX_TOTAL_FACES_CEILING: u64 = 1 << 26;
 
 pub(crate) const DEF_SEGMENTS: u32 = 16;
 pub(crate) const DEF_SPHERE_RINGS: u32 = 8;
@@ -327,7 +346,11 @@ impl Session {
                 };
                 Some(
                     Prediction::grow(m, faces)
-                        .field(if ratio.is_some() { "ratio" } else { "triangles" })
+                        .field(if ratio.is_some() {
+                            "ratio"
+                        } else {
+                            "triangles"
+                        })
                         .hint("lower ratio / triangles"),
                 )
             }
@@ -433,6 +456,7 @@ impl Session {
                 object,
                 index,
                 modifier,
+                set,
                 enabled,
             } => {
                 let o = self.object(object)?;
@@ -440,6 +464,8 @@ impl Session {
                 let e = st.get_mut(*index)?;
                 if let Some(m) = modifier {
                     *e = m.clone();
+                } else if let Some(keys) = set {
+                    *e = super::merge_modifier(e, keys).ok()?;
                 }
                 if let Some(b) = enabled {
                     e.enabled = *b;
@@ -492,19 +518,96 @@ impl Session {
         self.predict(cmd).map(|p| p.faces)
     }
 
-    /// Fails with `budget_exceeded` if `p` is over the limit.
-    pub(crate) fn check_prediction(&self, op: &str, p: Prediction) -> Result<(), CommandError> {
+    /// Fails with `budget_exceeded` if `p` is over the per-object limit, or
+    /// the session total would go over `max_total_faces` (`removed`: faces
+    /// of the objects the command replaces or deletes, counted as now).
+    pub(crate) fn check_prediction(
+        &self,
+        op: &str,
+        p: Prediction,
+        removed: u64,
+    ) -> Result<(), CommandError> {
         let limit = self.max_faces();
         if p.faces > limit && p.faces > p.current {
             return Err(CommandError::BudgetExceeded {
                 op: op.into(),
                 estimated_faces: p.faces,
                 limit,
+                limit_kind: None,
                 field: p.field.map(str::to_string),
                 hint: p.hint.into(),
             });
         }
+        let total_now = self.total_faces();
+        let total = total_now.saturating_sub(removed).saturating_add(p.faces);
+        let tlimit = self.max_total_faces();
+        if total > tlimit && total > total_now {
+            return Err(CommandError::BudgetExceeded {
+                op: op.into(),
+                estimated_faces: total,
+                limit: tlimit,
+                limit_kind: Some("total".into()),
+                field: p.field.map(str::to_string),
+                hint:
+                    "delete_object or decimate objects you no longer need, or make this one smaller"
+                        .into(),
+            });
+        }
         Ok(())
+    }
+
+    /// Faces of one object for the session total: its own faces, or the
+    /// predicted size of its evaluated modifier stack.
+    fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
+        if o.modifiers.is_empty() {
+            o.mesh.num_faces() as u64
+        } else {
+            stack_prediction(&o.mesh, o.modifiers.entries()).faces
+        }
+    }
+
+    /// Faces of all objects together (the quantity `max_total_faces`
+    /// limits); objects with modifiers count with their predicted evaluated
+    /// size.
+    pub fn total_faces(&self) -> u64 {
+        self.objects
+            .iter()
+            .map(|o| self.object_total_faces(o))
+            .fold(0, u64::saturating_add)
+    }
+
+    /// Faces (as counted by [`Session::total_faces`]) of the objects `cmd`
+    /// replaces or removes: the object an edit changes; nothing for commands
+    /// that add a new object, except `join`'s removed sources.
+    fn replaced_faces(&self, cmd: &Command) -> u64 {
+        let of = |n: &str| self.object(n).map_or(0, |o| self.object_total_faces(o));
+        match cmd {
+            Command::CreatePrimitive { .. }
+            | Command::Duplicate { .. }
+            | Command::ImportGltf { .. }
+            | Command::ImportObj { .. } => 0,
+            Command::Join {
+                objects,
+                keep_sources,
+                ..
+            } => {
+                if *keep_sources {
+                    0
+                } else {
+                    let mut seen: Vec<&str> = Vec::new();
+                    objects
+                        .iter()
+                        .filter(|n| {
+                            let new = !seen.contains(&n.as_str());
+                            seen.push(n);
+                            new
+                        })
+                        .map(|n| of(n))
+                        .fold(0, u64::saturating_add)
+                }
+            }
+            c => super::command_object(c).map_or(0, of),
+        }
     }
 
     /// Budget check for a new object of `faces` faces (for dispatch arms
@@ -518,13 +621,13 @@ impl Session {
     ) -> Result<(), CommandError> {
         let mut p = Prediction::new_object(faces).hint(hint);
         p.field = field;
-        self.check_prediction(op, p)
+        self.check_prediction(op, p, 0)
     }
 
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
         match self.predict(cmd) {
-            Some(p) => self.check_prediction(cmd.op_name(), p),
+            Some(p) => self.check_prediction(cmd.op_name(), p, self.replaced_faces(cmd)),
             None => Ok(()),
         }
     }

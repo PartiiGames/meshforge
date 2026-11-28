@@ -18,10 +18,14 @@ pub struct RunArgs {
     pub session: Option<String>,
     pub dry_run: bool,
     pub max_faces: Option<u64>,
+    pub max_total_faces: Option<u64>,
     pub inputs: Vec<String>,
     pub out: Option<String>,
     pub object: Option<String>,
     pub preview: Option<String>,
+    /// `--preview` options (preview's defaults: both off).
+    pub preview_wireframe: bool,
+    pub preview_highlight: bool,
     pub keep_base64: bool,
 }
 
@@ -272,15 +276,19 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
         None => (None, Session::new()),
     };
-    if let Some(m) = a.max_faces {
-        if let Some(f) = sfile.as_mut() {
-            f.max_faces = Some(m);
+    if let Some(f) = sfile.as_mut() {
+        if a.max_faces.is_some() {
+            f.max_faces = a.max_faces;
+        }
+        if a.max_total_faces.is_some() {
+            f.max_total_faces = a.max_total_faces;
         }
     }
     let max_faces = a.max_faces.or(sfile.as_ref().and_then(|f| f.max_faces));
-    if let Some(m) = max_faces {
-        crate::limits::apply(&mut session, m);
-    }
+    let max_total = a
+        .max_total_faces
+        .or(sfile.as_ref().and_then(|f| f.max_total_faces));
+    crate::limits::apply(&mut session, max_faces, max_total);
 
     let mut ctx = HintCtx {
         session: a.session.clone(),
@@ -467,15 +475,28 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             extra.insert("bbox".into(), stats["bbox"].clone());
         }
         if let Some(path) = &a.preview {
-            let opts = render::RenderOptions::default_preview();
+            let mut opts = render::RenderOptions::default_preview();
+            opts.wireframe = a.preview_wireframe;
+            opts.highlight = a.preview_highlight;
             let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
             let png = render::render_session(&session, &names, &opts)?;
             write_file(path, &png.bytes)?;
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
             extra.insert("preview_path".into(), json!(path));
+            extra.insert(
+                "preview".into(),
+                json!({"path": path, "width": png.width, "height": png.height,
+                    "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+                    "highlight": opts.highlight, "wireframe": opts.wireframe,
+                    "depth_cue": opts.depth_cue}),
+            );
         }
         if let Some(f) = &sfile {
-            if f.existed || !f.log.is_empty() || a.max_faces.is_some() {
+            if f.existed
+                || !f.log.is_empty()
+                || a.max_faces.is_some()
+                || a.max_total_faces.is_some()
+            {
                 f.save()?;
                 extra.insert("session".into(), json!(f.path));
             } else {

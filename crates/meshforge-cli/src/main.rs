@@ -113,9 +113,19 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Face budget for this session (stored in --session). Enforced by the core.
         #[arg(long, value_name = "N")]
         max_faces: Option<u64>,
-        /// Also render a preview PNG contact sheet.
+        /// Face budget for all objects together (default 1000000; stored in --session).
+        #[arg(long, value_name = "N")]
+        max_total_faces: Option<u64>,
+        /// Also render a preview PNG contact sheet (same defaults as 'meshforge preview':
+        /// export shading, material colours, no wireframe, no selection highlight).
         #[arg(long, value_name = "OUT.png")]
         preview: Option<String>,
+        /// --preview: overlay polygon edges.
+        #[arg(long, requires = "preview")]
+        wireframe: bool,
+        /// --preview: colour the current selection (orange faces, yellow vertices).
+        #[arg(long, requires = "preview")]
+        highlight_selection: bool,
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
@@ -185,12 +195,16 @@ Examples:
   meshforge preview out/tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
   meshforge preview chair.glb -o rows.png --per-object
   meshforge preview crate.mfs -o sel.png --highlight-selection
+  meshforge preview crate.mfs -o uv.png --uv              (UV layout of uv0, one tile per object)
 
 Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z), back,
 side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
 Shading uses the normals the GLB export writes (default: export_glb's default, auto with
 hard edges above 30 degrees), so the sheet looks like the asset in the game; --shading flat
 shows the facets. The reply reports \"shading\" (and \"angle_deg\").
+Faces are coloured by their material (set_material, or the file's glTF materials; others grey).
+A depth cue darkens surfaces farther along the view axis and outlines depth jumps, so stacked
+parts read apart from above (--no-depth-cue turns it off).
 Back faces are drawn red: red means flipped normals or open geometry seen from inside.
 Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
 drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
@@ -233,6 +247,13 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
         /// No view labels.
         #[arg(long)]
         no_labels: bool,
+        /// No depth cue (fog along the view axis and outlines at depth jumps).
+        #[arg(long)]
+        no_depth_cue: bool,
+        /// Draw the UV layout of this corner layer instead of 3D views (default uv0):
+        /// the unit square, faces filled per chart, chart borders dark, flipped faces red.
+        #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "uv0")]
+        uv: Option<String>,
         /// Only these objects (repeatable; default all).
         #[arg(long, value_name = "NAME")]
         object: Vec<String>,
@@ -257,6 +278,7 @@ fn render_preview(
     opts: render::RenderOptions,
     objects: Vec<String>,
     commands: Option<String>,
+    uv: Option<String>,
 ) -> CliResult<Out> {
     render::check_png_path(out)?;
     let mut session = if file.to_ascii_lowercase().ends_with(".mfs") {
@@ -307,6 +329,21 @@ fn render_preview(
         objects
     };
     let t0 = std::time::Instant::now();
+    if let Some(layer) = uv {
+        let (png, charts) =
+            render::uv::render_uv(&session, &names, &layer, opts.size, opts.labels)?;
+        error::write_file(out, &png.bytes)?;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        return Ok(Out {
+            json: json!({"file": file, "out": out, "width": png.width, "height": png.height,
+                "bytes": png.bytes.len(), "uv": layer, "objects": charts,
+                "ms": (ms * 10.0).round() / 10.0}),
+            text: format!(
+                "wrote {out} ({}x{}, UV layout of '{layer}', {ms:.0} ms)\n",
+                png.width, png.height
+            ),
+        });
+    }
     let png = render::render_session(&session, &names, &opts)?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
@@ -315,6 +352,7 @@ fn render_preview(
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names,
             "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+            "highlight": opts.highlight, "wireframe": opts.wireframe, "depth_cue": opts.depth_cue,
             "modifiers": if opts.cage { "cage" } else { "evaluated" },
             "ms": (ms * 10.0).round() / 10.0}),
         text: format!(
@@ -346,7 +384,10 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             out,
             object,
             max_faces,
+            max_total_faces,
             preview,
+            wireframe,
+            highlight_selection,
             keep_base64,
         } => run::run(run::RunArgs {
             commands,
@@ -354,10 +395,13 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             session,
             dry_run,
             max_faces,
+            max_total_faces,
             inputs,
             out,
             object,
             preview,
+            preview_wireframe: wireframe,
+            preview_highlight: highlight_selection,
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
@@ -387,6 +431,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             cage,
             per_object,
             no_labels,
+            no_depth_cue,
+            uv,
             object,
             commands,
         } => {
@@ -406,8 +452,9 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 cage,
                 labels: !no_labels,
                 per_object,
+                depth_cue: !no_depth_cue,
             };
-            render_preview(&file, &out, opts, object, commands)
+            render_preview(&file, &out, opts, object, commands, uv)
         }
         Cmd::Ops { op } => commands::commands(op.as_deref()),
     }
