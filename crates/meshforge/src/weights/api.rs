@@ -365,7 +365,11 @@ pub struct AutoWeightsOptions {
     /// Extra masked smoothing steps (cotan, λ = 0.5) on the palm side of
     /// each finger root: the first 0.6 of the proximal phalanx and the palm
     /// skin up to 0.6 phalanx behind the knuckle (not the thumb), where a
-    /// closed grip folds rows of creases. Default 0.
+    /// closed grip folds rows of creases. Dense finger chains only (3+
+    /// rings per phalanx: game and full hands). Default 32 (grip loop,
+    /// with [`Self::finger_palm_widen`] 1.5: hlab grip_fist crumple 75 → 16,
+    /// folds 326 → 172, flips 73 → 38 over the four game/phone bodies,
+    /// plain skinning; 0 turns it off).
     pub finger_root_smoothing: u32,
     /// Which side of the finger roots [`Self::finger_root_smoothing`]
     /// covers: vertices whose cosine to the palm direction is above this.
@@ -374,7 +378,8 @@ pub struct AutoWeightsOptions {
     pub finger_root_cos: f32,
     /// Palm-side knuckle blend widening (grip work): past the base, each
     /// knuckle blend is up to (1 + this) as wide on the palm side, at most
-    /// the shorter phalanx (not the thumb). Default 0.
+    /// the shorter phalanx (not the thumb). Dense finger chains only.
+    /// Default 1.5 (see [`Self::finger_root_smoothing`]); 0 turns it off.
     pub finger_palm_widen: f32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
@@ -433,9 +438,9 @@ impl Default for AutoWeightsOptions {
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
             finger_palm_shift: 0.0,
-            finger_root_smoothing: 0,
+            finger_root_smoothing: 32,
             finger_root_cos: -0.4,
-            finger_palm_widen: 0.0,
+            finger_palm_widen: 1.5,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: 0.45,

@@ -1066,6 +1066,10 @@ fn smoothstep(x: f32) -> f32 {
 /// `finger_smoothing` (see [`finger_pass`]).
 const FINGER_PALM_COS: f32 = -0.4;
 
+/// Rings per phalanx from which a finger chain counts as dense for the
+/// grip options (`finger_palm_widen`, `finger_root_smoothing`).
+const FINGER_DENSE_RINGS: f32 = 3.0;
+
 
 // ---------------------------------------------------------------- twist pass
 
@@ -1576,9 +1580,13 @@ fn finger_pass(
         }
     }
     // Rings per phalanx per chain (the shorter phalanx at each knuckle over
-    // the ring spacing there, median over the knuckles): sets how many of
-    // the `smooth_iters` smoothing steps the chain gets (below).
+    // the ring spacing there, median over the knuckles): the grip options
+    // (`palm_widen`, `root_smooth`) act only on dense chains, at least
+    // FINGER_DENSE_RINGS rings per phalanx (game/full hands; phone hands
+    // have 1–2 and gain nothing from a wider blend).
+    let mut dense = vec![false; rig.fingers.len()];
     for (c, ch) in rig.fingers.iter().enumerate() {
+        let mut rings = Vec::new();
         for k in 1..knots[c].len() {
             let sp = &mut spacing[c][k];
             let ring = if sp.is_empty() {
@@ -1589,6 +1597,13 @@ fn finger_pass(
             };
             let cap = 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k));
             halfw[c][k] = halfw[c][k].max(0.6 * ring).min(cap).max(1e-6);
+            if ring > 0.0 {
+                rings.push(2.0 * cap / ring);
+            }
+        }
+        if !rings.is_empty() {
+            rings.sort_by(f32::total_cmp);
+            dense[c] = rings[rings.len() / 2] >= FINGER_DENSE_RINGS;
         }
     }
     // Dorsal shift per knuckle: `dorsal` × the finger radius there (median
@@ -1837,7 +1852,7 @@ fn finger_pass(
         // Palm widen: the knuckle blends past the base are up to
         // (1 + palm_widen) as wide on the palm side (at most the shorter
         // phalanx), spreading the inner fold of a closed grip over more rows.
-        let hw: &[f32] = if palm_widen > 0.0 && front > 0.0 && !thumb[ci] {
+        let hw: &[f32] = if palm_widen > 0.0 && front > 0.0 && !thumb[ci] && dense[ci] {
             widen_buf.clear();
             widen_buf.extend(halfw[ci].iter().enumerate().map(|(k, &h)| {
                 if k == 0 {
@@ -1932,6 +1947,7 @@ fn finger_pass(
             if c != u32::MAX {
                 let ci = c as usize;
                 mask[v] = !thumb[ci]
+                    && dense[ci]
                     && varc[v] < 0.6 * rig.fingers[ci].seg_len(0)
                     && palm_cos[v] > root_cos;
                 continue;
@@ -1939,7 +1955,7 @@ fn finger_pass(
             let p = body.positions[v];
             let row = w.get(v);
             for (ci, ch) in rig.fingers.iter().enumerate() {
-                if thumb[ci] || ch.base.is_none() || !radius[ci].is_finite() {
+                if thumb[ci] || !dense[ci] || ch.base.is_none() || !radius[ci].is_finite() {
                     continue;
                 }
                 let on = row.iter().any(|i| {
@@ -1962,13 +1978,19 @@ fn finger_pass(
         }
         smooth(w, stiffness, root_smooth as usize, 0.5, Some(&mask));
     }
+    let root_smoothed = root_smooth > 0 && stiffness.n() == n;
     // Leakage: on vertices dominated by a finger joint, drop other fingers.
+    // After root smoothing also on every vertex of a finger chain (the
+    // smoothing reaches across the webs into the next finger).
     for v in 0..n {
         let row = w.get(v);
         let Some(top) = row.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) else {
             continue;
         };
-        let c = chain_of[top.bone as usize];
+        let mut c = chain_of[top.bone as usize];
+        if root_smoothed && vchain[v] != u32::MAX && dense[vchain[v] as usize] {
+            c = vchain[v];
+        }
         if c == u32::MAX {
             continue;
         }
