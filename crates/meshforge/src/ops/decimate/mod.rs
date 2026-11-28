@@ -169,8 +169,9 @@ pub struct DecimateOptions {
     /// the module docs). Default `true`. `false` uses the quadric cost alone:
     /// several times faster, but thin parts, garment edges and small shells
     /// can drift far from the input (worse maximum error than Blender on the
-    /// hlab characters). The guard is not 2x Blender's speed on the bench
-    /// sphere (about 1.1-1.5x); quadric-only is 4.6-5.8x (see
+    /// hlab characters). The guard runs at roughly Blender's speed (0.8-1.5x
+    /// on the bench sphere, by node) and is meant for offline LOD builds;
+    /// quadric-only (4-6x Blender) is the speed path (see
     /// `bench-blender/README.md`).
     pub hausdorff_guard: bool,
     /// Never move boundary vertices. Default `false` (they slide along the
