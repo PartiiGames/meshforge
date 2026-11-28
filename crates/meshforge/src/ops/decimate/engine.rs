@@ -83,9 +83,19 @@ const MAX_RING: usize = 96;
 const ANCHOR_TRIS: usize = 64;
 /// Entry tag bit: the cost was measured (see `Work::run`).
 const EXACT: u32 = 1 << 31;
+/// Entry flag: the collapse leaves a triangle facing away from the input
+/// and was deferred at a penalty; when taken, it is allowed.
+const FLIPOK: u32 = 1 << 28;
+/// Tag bits that are not the end points' version.
+const META: u32 = EXACT | (3 << 29) | FLIPOK;
+/// Cost factor (squared distance: twice the distance) of a collapse that
+/// leaves a triangle facing away from the input triangle nearest it.
+const FLIP_PENALTY: f64 = 4.0;
 /// Most steps of a surface walk (see `Work::walk_dist2`).
 const WALK_STEPS: usize = 24;
-/// Smallest batch of guard measurements run in parallel.
+/// Smallest batch of guard measurements worth running in parallel (a
+/// fork-join costs more than a few measurements, and much more on a loaded
+/// machine where idle workers must be woken).
 const PAR_BATCH: usize = 8;
 /// Largest radius (unit diagonal) searched for other shells near a
 /// vanishing one.
@@ -203,7 +213,6 @@ pub(super) struct RunStats {
     pub evals: usize,
     pub flip_refused: usize,
     pub batches: usize,
-    pub par_batches: usize,
 }
 
 pub(super) struct Work {
@@ -2076,7 +2085,7 @@ impl Work {
     #[inline]
     fn tag(&self, a: u32, b: u32) -> u32 {
         (self.stamp[a as usize].wrapping_mul(0x9e37_79b9) ^ self.stamp[b as usize].rotate_left(16))
-            & !(EXACT | (3 << 29))
+            & !META
     }
 
     /// An entry carrying a cost measured at the current geometry.
@@ -2096,7 +2105,7 @@ impl Work {
         heap: &mut RadixHeap,
         mheap: &mut BinaryHeap<Measured>,
         st: &mut RunStats,
-    ) {
+    ) -> bool {
         let mut batch = std::mem::take(&mut self.batch);
         batch.clear();
         batch.push(first);
@@ -2107,11 +2116,21 @@ impl Work {
             let Some(e) = heap.pop() else { break };
             if self.stamp[e.a as usize] == NONE
                 || self.stamp[e.b as usize] == NONE
-                || self.tag(e.a, e.b) != e.tag & !(EXACT | (3 << 29))
+                || self.tag(e.a, e.b) != e.tag & !META
             {
                 continue;
             }
             batch.push(e);
+        }
+        if batch.len() < PAR_BATCH {
+            // Too few to share out: measuring the others ahead of time would
+            // mostly be wasted (a collapse nearby makes them stale). The
+            // first one is measured and taken as usual.
+            for &e in &batch[1..] {
+                heap.push(e);
+            }
+            self.batch = batch;
+            return false;
         }
         let mut out = std::mem::take(&mut self.batch_out);
         out.clear();
@@ -2119,27 +2138,17 @@ impl Work {
         {
             let me = &*self;
             let b = &batch;
-            let f = |i: usize, o: &mut (u32, f64)| {
+            par_fill(&mut out, |i, o| {
                 let e = b[i];
                 let Some(pl) = me.plan(e.a, e.b) else { return };
                 let idx = [0, 1, 2, 3];
                 if let Some((j, cost)) = me.cheapest(&pl, &idx[..pl.ncand]) {
                     *o = (j as u32, cost);
                 }
-            };
-            // A fork-join costs more than a few measurements (and much more
-            // on a loaded machine, where idle workers must be woken).
-            if batch.len() >= PAR_BATCH {
-                par_fill(&mut out, f);
-            } else {
-                for (i, o) in out.iter_mut().enumerate() {
-                    f(i, o);
-                }
-            }
+            });
         }
         st.evals += batch.len();
         st.batches += 1;
-        st.par_batches += (batch.len() >= PAR_BATCH) as usize;
         for (e, &(j, cost)) in batch.iter().zip(&out) {
             if j == NONE {
                 continue;
@@ -2153,6 +2162,7 @@ impl Work {
         }
         self.batch = batch;
         self.batch_out = out;
+        true
     }
 
     #[inline]
@@ -2225,22 +2235,30 @@ impl Work {
                 }
                 if self.stamp[e.a as usize] == NONE
                     || self.stamp[e.b as usize] == NONE
-                    || self.tag(e.a, e.b) != e.tag & !(EXACT | (3 << 29))
+                    || self.tag(e.a, e.b) != e.tag & !META
                 {
                     continue;
                 }
                 let trusted = guard && self.trusted(&e);
                 // Queue keys of the guard are estimates: only a measured
                 // cost ends an error-bounded run.
-                if (!guard || trusted) && e.cost() > max_cost {
+                let real = if trusted && e.tag & FLIPOK != 0 {
+                    e.cost() / FLIP_PENALTY
+                } else {
+                    e.cost()
+                };
+                if (!guard || trusted) && real > max_cost {
                     st.error_limited = true;
                     break 'rounds;
                 }
                 st.pops += 1;
                 // Measure a batch of the cheapest unmeasured edges in
                 // parallel; they go back with their measured costs.
-                if guard && !trusted && self.params.batch > 1 {
-                    self.measure_batch(e, &mut heap, &mut mheap, &mut st);
+                if guard
+                    && !trusted
+                    && self.params.batch > 1
+                    && self.measure_batch(e, &mut heap, &mut mheap, &mut st)
+                {
                     continue;
                 }
                 let Some(pl) = self.plan(e.a, e.b) else {
@@ -2249,19 +2267,21 @@ impl Work {
                 let next = heap
                     .peek_cost()
                     .min(mheap.peek().map_or(f64::INFINITY, |m| m.0.cost()));
-                let (mut best, mut best_q) = (None::<Cand>, 0.0);
+                let (mut best, mut best_q, mut best_i) = (None::<Cand>, 0.0, 0usize);
                 // A measured entry carries its cost and candidate.
+                let flip_ok = trusted && e.tag & FLIPOK != 0;
                 if trusted && !pl.vanish {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
+                        let cost = if flip_ok { e.cost() / FLIP_PENALTY } else { e.cost() };
                         best = Some(Cand {
-                            cost: e.cost(),
+                            cost,
                             ..pl.cands[i]
                         });
                         best_q = pl.cands[i].cost;
+                        best_i = i;
                     }
                 }
-                let mut best_i = 0;
                 if best.is_none() && guard {
                     // The cheapest valid candidate by full cost.
                     let mut idx = [0usize; 4];
@@ -2320,9 +2340,19 @@ impl Work {
                     st.error_limited = true;
                     break 'rounds;
                 }
-                if guard && self.params.face_check && !pl.vanish && !self.faces_input(&pl, &c) {
-                    st.refused += 1;
+                if guard
+                    && self.params.face_check
+                    && !pl.vanish
+                    && !flip_ok
+                    && !self.faces_input(&pl, &c)
+                {
+                    // Deferred, not refused: refusing leaves only worse
+                    // collapses at low triangle counts.
                     st.flip_refused += 1;
+                    let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
+                    en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
+                    en.ver = self.ver(e.a, e.b);
+                    mheap.push(Measured(en));
                     continue;
                 }
                 self.collapse(&pl, &c);
