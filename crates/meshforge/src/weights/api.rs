@@ -367,6 +367,15 @@ pub struct AutoWeightsOptions {
     /// skin up to 0.6 phalanx behind the knuckle (not the thumb), where a
     /// closed grip folds rows of creases. Default 0.
     pub finger_root_smoothing: u32,
+    /// Which side of the finger roots [`Self::finger_root_smoothing`]
+    /// covers: vertices whose cosine to the palm direction is above this.
+    /// Default −0.4 (all but the back of the finger); below −1 covers the
+    /// dorsal knuckle row too.
+    pub finger_root_cos: f32,
+    /// Palm-side knuckle blend widening (grip work): past the base, each
+    /// knuckle blend is up to (1 + this) as wide on the palm side, at most
+    /// the shorter phalanx (not the thumb). Default 0.
+    pub finger_palm_widen: f32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
@@ -425,6 +434,8 @@ impl Default for AutoWeightsOptions {
             finger_tip_lag: 0.3,
             finger_palm_shift: 0.0,
             finger_root_smoothing: 0,
+            finger_root_cos: -0.4,
+            finger_palm_widen: 0.0,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: 0.45,

@@ -186,6 +186,8 @@ pub fn auto_weights_with(
             opts.finger_tip_lag,
             opts.finger_palm_shift,
             opts.finger_root_smoothing,
+            opts.finger_root_cos,
+            opts.finger_palm_widen,
         );
     }
     if opts.smoothing.iterations > 0 {
@@ -1441,6 +1443,8 @@ fn finger_pass(
     tip_lag: f32,
     palm_shift: f32,
     root_smooth: u32,
+    root_cos: f32,
+    palm_widen: f32,
 ) {
     if rig.fingers.is_empty() {
         return;
@@ -1771,6 +1775,7 @@ fn finger_pass(
     let mut palm_cos = vec![0f32; n];
     let mut prof = Vec::new();
     let mut shift_buf: Vec<f32> = Vec::new();
+    let mut widen_buf: Vec<f32> = Vec::new();
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..n {
         let c = vchain[v];
@@ -1829,7 +1834,23 @@ fn finger_pass(
             }
         }
         let sh = (!shift_buf.is_empty()).then_some(&shift_buf[..]);
-        chain_profile(varc[v], &knots[ci], &halfw[ci], sh, &mut prof);
+        // Palm widen: the knuckle blends past the base are up to
+        // (1 + palm_widen) as wide on the palm side (at most the shorter
+        // phalanx), spreading the inner fold of a closed grip over more rows.
+        let hw: &[f32] = if palm_widen > 0.0 && front > 0.0 && !thumb[ci] {
+            widen_buf.clear();
+            widen_buf.extend(halfw[ci].iter().enumerate().map(|(k, &h)| {
+                if k == 0 {
+                    h
+                } else {
+                    (h * (1.0 + palm_widen * front)).min(ch.seg_len(k - 1).min(ch.seg_len(k)))
+                }
+            }));
+            &widen_buf
+        } else {
+            &halfw[ci]
+        };
+        chain_profile(varc[v], &knots[ci], hw, sh, &mut prof);
         // Tip lag: the distal phalanx keeps a share of the middle one, so a
         // curled fingertip trails its joint a little instead of driving
         // straight into the palm (design §12).
@@ -1900,7 +1921,7 @@ fn finger_pass(
         smooth(w, stiffness, smooth_iters as usize, 0.5, Some(&mask));
     }
     // Finger roots (`finger_root_smoothing`): more smoothing on the palm
-    // side of each finger's base knuckle only, over the first 0.6 of the
+    // side (cosine to the palm above `root_cos`) of each finger's base knuckle, over the first 0.6 of the
     // proximal phalanx and the palm skin up to 0.6 of it behind the
     // knuckle (within `RADIAL_IN` finger radii of the axis, webs included).
     // A closed grip folds the skin there into rows of creases.
@@ -1912,7 +1933,7 @@ fn finger_pass(
                 let ci = c as usize;
                 mask[v] = !thumb[ci]
                     && varc[v] < 0.6 * rig.fingers[ci].seg_len(0)
-                    && palm_cos[v] > FINGER_PALM_COS;
+                    && palm_cos[v] > root_cos;
                 continue;
             }
             let p = body.positions[v];
@@ -1932,7 +1953,7 @@ fn finger_pass(
                 if sa > -0.6 * l0
                     && sa < 0.6 * l0
                     && d2.sqrt() < RADIAL_IN * radius[ci]
-                    && palm_cos_of(ci, p).is_some_and(|x| x > FINGER_PALM_COS)
+                    && palm_cos_of(ci, p).is_some_and(|x| x > root_cos)
                 {
                     mask[v] = true;
                     break;
