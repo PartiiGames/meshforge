@@ -55,7 +55,7 @@ pub struct MouthOptions {
     pub corner_radius: f32,
     /// Levels for the inner-roll region (default 1).
     pub roll_levels: u8,
-    /// Levels for the corner region (default 1).
+    /// Levels at the corner (default 1); graded down to 1 at the corner radius.
     pub corner_levels: u8,
     /// How far in front of the lip line (along `forward`, model units) the
     /// roll region may reach (default 0.5 mm).
@@ -196,6 +196,38 @@ impl Adjacency {
     pub(crate) fn neighbours(&self, w: u32) -> &[u32] {
         &self.nb[self.off[w as usize] as usize..self.off[w as usize + 1] as usize]
     }
+    /// Connected component per welded vertex (the smallest welded index in it).
+    pub(crate) fn components(&self) -> Vec<u32> {
+        let nw = self.wrep.len();
+        let mut comp = vec![u32::MAX; nw];
+        let mut stack = Vec::new();
+        for s in 0..nw as u32 {
+            if comp[s as usize] != u32::MAX {
+                continue;
+            }
+            comp[s as usize] = s;
+            stack.push(s);
+            while let Some(v) = stack.pop() {
+                for &u in self.neighbours(v) {
+                    if comp[u as usize] == u32::MAX {
+                        comp[u as usize] = s;
+                        stack.push(u);
+                    }
+                }
+            }
+        }
+        comp
+    }
+}
+
+/// Vertices in the same connected component (welded by position) as
+/// `seed`. Mouth parts that are separate pieces (teeth, gums, tongue, a
+/// mouth bag) in the same primitive come out false.
+pub fn same_component(positions: &[[f32; 3]], triangles: &[[u32; 3]], seed: u32) -> Vec<bool> {
+    let adj = Adjacency::new(positions, triangles);
+    let comp = adj.components();
+    let c = comp[adj.gw[seed as usize] as usize];
+    adj.gw.iter().map(|&w| comp[w as usize] == c).collect()
 }
 
 /// Finds the lip contact line and the lip corners (see the module docs).
@@ -212,6 +244,7 @@ pub fn detect_mouth(
         return Err(MouthError::BadIndex);
     }
     let adj = Adjacency::new(positions, triangles);
+    let comp = adj.components();
     let wpos = |w: u32| positions[adj.wrep[w as usize] as usize];
     let nw = adj.wrep.len();
     let mut ball: Vec<u32> = (0..nw as u32)
@@ -231,7 +264,9 @@ pub fn detect_mouth(
             .iter()
             .take_while(|&&b| wpos(b)[0] - pa[0] < eps)
             .map(|&b| (b, len(sub(wpos(b), pa))))
-            .filter(|&(_, d)| d < eps)
+            // Lips only: both sides of a contact are one surface (a tooth
+            // in front of a lip is a separate piece, not a contact).
+            .filter(|&(b, d)| d < eps && comp[b as usize] == comp[a as usize])
             .collect();
         if partners.is_empty() {
             continue;
@@ -312,26 +347,39 @@ pub fn detect_mouth(
 }
 
 /// Per-vertex refinement levels for a detected mouth (see the module
-/// docs); `scale` multiplies both region radii.
+/// docs). `scale` grows the region from the corners: the corner disks have
+/// radius `scale * corner_radius * width`, and the inner-roll band (within
+/// `roll_radius * width` of the lip line, on or behind it) is taken only up
+/// to `scale * 0.6 * width` from the nearer corner, so a small budget buys
+/// the corners first and a larger one runs the roll in toward the middle.
 pub fn mouth_levels(
     positions: &[[f32; 3]],
     mouth: &Mouth,
     opts: &MouthOptions,
     scale: f32,
 ) -> Vec<u8> {
-    let rr = scale * opts.roll_radius * mouth.width;
+    let rr = opts.roll_radius * mouth.width;
     let rc = scale * opts.corner_radius * mouth.width;
+    let reach = scale * 0.6 * mouth.width;
     positions
         .iter()
         .map(|&p| {
-            if len(sub(p, mouth.center)) > mouth.width + rr.max(rc) {
+            let dc = mouth
+                .corner_pos
+                .iter()
+                .map(|&c| len(sub(p, c)))
+                .fold(f32::INFINITY, f32::min);
+            if dc > reach.max(rc) + rr {
                 return 0;
             }
             let mut l = 0;
-            if opts.corner_levels > 0 && mouth.corner_pos.iter().any(|&c| len(sub(p, c)) < rc) {
-                l = opts.corner_levels;
+            if opts.corner_levels > 0 && dc < rc {
+                // Graded: the full level at the corner, one less per
+                // 1/corner_levels of the radius outwards.
+                let k = opts.corner_levels as f32;
+                l = (opts.corner_levels - ((dc / rc) * k) as u8).max(1);
             }
-            if l < opts.roll_levels {
+            if l < opts.roll_levels && dc < reach {
                 let near = mouth
                     .contact_pos
                     .iter()
@@ -349,8 +397,10 @@ pub fn mouth_levels(
 }
 
 /// Refines the mouth within a triangle budget: the largest region scale
-/// (0..=2, bisection, deterministic) whose refinement adds at most
-/// `max_added_triangles`. Returns the refinement, its levels and the scale.
+/// (0..=2, deterministic) whose refinement adds at most
+/// `max_added_triangles`, with no triangle made worse at rest
+/// ([`rest_quality_bad`](super::rest_quality_bad)). Returns the refinement,
+/// its levels and the scale.
 pub fn refine_mouth(
     positions: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -359,27 +409,96 @@ pub fn refine_mouth(
     max_added_triangles: usize,
     ropts: &super::RefineOptions,
 ) -> Result<(super::Refined, Vec<u8>, f32), super::RefineError> {
-    let run = |s: f32| -> Result<(super::Refined, Vec<u8>), super::RefineError> {
-        let lv = mouth_levels(positions, mouth, opts, s);
+    refine_mouth_gated(positions, triangles, mouth, opts, max_added_triangles, ropts, |r| {
+        super::rest_quality_bad(positions, triangles, r)
+    })
+}
+
+/// [`refine_mouth`] with a caller's acceptance test: `gate` returns the
+/// original triangles it rejects (e.g. ones that newly flip under a morph;
+/// empty = accept). The scale for the budget is found by bisection; then the
+/// rejected triangles' vertices are taken out of the region (their 1-ring
+/// too on a repeat) and the refinement rerun, up to 8 times, before the
+/// scale steps down by 8% (up to 12 times). Scale 0 (no refinement) if
+/// nothing passes. Deterministic.
+pub fn refine_mouth_gated(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    mouth: &Mouth,
+    opts: &MouthOptions,
+    max_added_triangles: usize,
+    ropts: &super::RefineOptions,
+    gate: impl Fn(&super::Refined) -> Vec<u32>,
+) -> Result<(super::Refined, Vec<u8>, f32), super::RefineError> {
+    let n = positions.len();
+    // Only the lips' own surface: separate pieces (teeth, gums, tongue, a
+    // mouth bag) in the same primitive keep their vertices and triangles.
+    let skin = same_component(positions, triangles, mouth.corners[0]);
+    let run = |s: f32, blocked: &[bool]| -> Result<(super::Refined, Vec<u8>), super::RefineError> {
+        let mut lv = mouth_levels(positions, mouth, opts, s);
+        for ((l, &b), &k) in lv.iter_mut().zip(blocked).zip(&skin) {
+            if b || !k {
+                *l = 0;
+            }
+        }
         Ok((super::refine_region(positions, triangles, &lv, ropts)?, lv))
     };
+    let none = vec![false; n];
     let (mut lo, mut hi) = (0f32, 2f32);
-    let mut best = run(0.0)?;
-    let full = run(hi)?;
-    if full.0.added_triangles() <= max_added_triangles {
-        return Ok((full.0, full.1, hi));
-    }
-    for _ in 0..12 {
-        let mid = 0.5 * (lo + hi);
-        let r = run(mid)?;
-        if r.0.added_triangles() <= max_added_triangles {
-            lo = mid;
-            best = r;
-        } else {
-            hi = mid;
+    if run(hi, &none)?.0.added_triangles() <= max_added_triangles {
+        lo = hi;
+    } else {
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            if run(mid, &none)?.0.added_triangles() <= max_added_triangles {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
     }
-    Ok((best.0, best.1, lo))
+    // Vertex -> triangles, for 1-ring blocking.
+    let mut vt: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (f, t) in triangles.iter().enumerate() {
+        for &v in t {
+            vt[v as usize].push(f as u32);
+        }
+    }
+    let mut blocked = vec![false; n];
+    let mut hits = vec![0u8; triangles.len()];
+    let mut s = lo;
+    for _ in 0..12 {
+        if s <= 0.0 {
+            break;
+        }
+        for _ in 0..8 {
+            let r = run(s, &blocked)?;
+            if r.0.added_triangles() > max_added_triangles {
+                break;
+            }
+            let bad = gate(&r.0);
+            if bad.is_empty() {
+                return Ok((r.0, r.1, s));
+            }
+            for &f in &bad {
+                let f = f as usize;
+                hits[f] = hits[f].saturating_add(1);
+                for &v in &triangles[f] {
+                    blocked[v as usize] = true;
+                    if hits[f] > 1 {
+                        for &g in &vt[v as usize] {
+                            for &w in &triangles[g as usize] {
+                                blocked[w as usize] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        s *= 0.92;
+    }
+    let r = run(0.0, &none)?;
+    Ok((r.0, r.1, 0.0))
 }
 
 #[cfg(test)]

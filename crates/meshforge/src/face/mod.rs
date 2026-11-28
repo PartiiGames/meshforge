@@ -13,8 +13,9 @@
 mod mouth;
 mod refine;
 
-pub use mouth::{detect_mouth, mouth_levels, refine_mouth, Mouth, MouthError, MouthHint, MouthOptions};
+pub use mouth::{
+    detect_mouth, mouth_levels, refine_mouth, refine_mouth_gated, same_component, Mouth, MouthError, MouthHint, MouthOptions};
 pub use refine::{
-    refine_region, retarget_morphs, MorphTransfer, ParentMap, RefineError, RefineOptions,
+    refine_region, rest_quality_bad, rest_quality_ok, retarget_morphs, MorphTransfer, ParentMap, RefineError, RefineOptions,
     Refined, Row, SparseDeltas, Stencil, MAX_LEVELS,
 };

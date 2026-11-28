@@ -15,7 +15,7 @@ mod font;
 mod render;
 
 use meshforge::face::{
-    detect_mouth, refine_mouth, retarget_morphs, MorphTransfer, Mouth, MouthHint, MouthOptions,
+    detect_mouth, refine_mouth_gated, rest_quality_bad, retarget_morphs, MorphTransfer, Mouth, MouthHint, MouthOptions,
     RefineOptions, SparseDeltas,
 };
 use render::*;
@@ -352,6 +352,7 @@ fn measure(v: &Variant, ctx: &Ctx) -> Value {
         let mut area = 0f32;
         let mut area10 = 0f32;
         let mut flips = 0;
+        let mut flipped_src = std::collections::BTreeSet::new();
         for (f, t) in v.tris.iter().enumerate() {
             if !patch[f] {
                 continue;
@@ -368,6 +369,7 @@ fn measure(v: &Variant, ctx: &Ctx) -> Value {
             }
             if dot(fnormal(&v.pos, t), fnormal(&def, t)) < 0.0 {
                 flips += 1;
+                flipped_src.insert(v.source[f]);
             }
         }
         let mut corners = Vec::new();
@@ -407,6 +409,7 @@ fn measure(v: &Variant, ctx: &Ctx) -> Value {
                 "tris_below_10deg": below10,
                 "rest_area_pct_below_10deg": r2(100.0 * area10 / area.max(1e-12)),
                 "flips": flips,
+                "flipped_original_triangles": flipped_src.len(),
                 "corner_loop": corners,
                 "roll_band": {"edges": band_n, "max_dihedral_deg": r2(band_max), "mean_dihedral_deg": r2(band_sum / band_n.max(1) as f32)},
             }),
@@ -483,6 +486,21 @@ struct Built {
     time_ms: f64,
     morph_entries_added: usize,
     refined: meshforge::face::Refined,
+    /// Other geometry drawn with the head (hlab hero: eyes, teeth, tongue,
+    /// mouth bag), and its teeth/gum/bag/tongue triangles for the gap.
+    extra: Option<(Variant, Vec<u32>)>,
+}
+
+/// Draws the extra geometry first, then clears its ids so per-pixel ids
+/// refer to the head mesh only.
+fn draw_extra(t: &mut Tile, cam: &Camera, b: &Built, w: &[f32; 3]) {
+    if let Some((x, _)) = &b.extra {
+        let keep = head_keep(x, &b.ctx.mouth);
+        t.clay(cam, &x.deformed(w), &x.tris, &keep);
+        for id in t.id.iter_mut() {
+            *id = u32::MAX;
+        }
+    }
 }
 
 fn hint(skel: &HashMap<String, V3>) -> MouthHint {
@@ -495,6 +513,62 @@ fn hint(skel: &HashMap<String, V3>) -> MouthHint {
     }
 }
 
+/// Acceptance gate: original triangles (not flipped before) with a child
+/// that flips under a test expression (Frames retarget).
+fn new_flips(head: &Head, dense: &[Vec<V3>], sparse: &[SparseDeltas], r: &meshforge::face::Refined) -> Vec<u32> {
+    let mut bad = Vec::new();
+    let fm = retarget_morphs(&head.pos, &head.tris, r, sparse, MorphTransfer::Frames);
+    let n_all = r.positions.len();
+    let fd: Vec<Vec<V3>> = fm.iter().map(|s| s.to_dense(n_all)).collect();
+    let deform = |base: &[V3], m: &[Vec<V3>], w: &[f32; 3]| {
+        let mut p = base.to_vec();
+        for (k, d) in m.iter().enumerate() {
+            if w[k] != 0.0 {
+                for (q, e) in p.iter_mut().zip(d) {
+                    *q = add(*q, scale(*e, w[k]));
+                }
+            }
+        }
+        p
+    };
+    for (_, w) in EXPRS.iter().skip(1) {
+        let db = deform(&head.pos, dense, w);
+        let da = deform(&r.positions, &fd, w);
+        let flipped_before: Vec<bool> =
+            head.tris.iter().map(|t| dot(fnormal(&head.pos, t), fnormal(&db, t)) < 0.0).collect();
+        let nt = head.tris.len();
+        let mut cmin = vec![f32::INFINITY; nt];
+        let mut cbad = vec![0u32; nt];
+        for (t, &src) in r.triangles.iter().zip(&r.source) {
+            if !flipped_before[src as usize] && dot(fnormal(&r.positions, t), fnormal(&da, t)) < 0.0 {
+                bad.push(src);
+            }
+            let a = tri_angles(&da, t);
+            let m = a[0].min(a[1]).min(a[2]);
+            let s = src as usize;
+            cmin[s] = cmin[s].min(m);
+            cbad[s] += (m < 10.0) as u32;
+        }
+        // Deformed quality: no child sharper than min(parent, 10 deg), and a
+        // parent under 10 deg leaves at most one child under 10 deg.
+        for s in 0..nt {
+            if cmin[s].is_finite() {
+                let a = tri_angles(&db, &head.tris[s]);
+                let pm = a[0].min(a[1]).min(a[2]);
+                if cmin[s] < pm.min(10.0) - 1e-3 || (pm < 10.0 && cbad[s] > 1) {
+                    bad.push(s as u32);
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// Corner levels for this run (`FACE_CORNER_LEVELS`, default 2).
+fn corner_levels() -> u8 {
+    std::env::var("FACE_CORNER_LEVELS").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
+}
+
 fn build(
     head: &Head,
     mouth: &Mouth,
@@ -503,7 +577,7 @@ fn build(
     synth: Option<&Synth>,
     budget: usize,
 ) -> Result<Built, String> {
-    let opts = MouthOptions::default();
+    let opts = MouthOptions { corner_levels: corner_levels(), ..MouthOptions::default() };
     let sparse: Vec<SparseDeltas> = dense.iter().map(|d| SparseDeltas::from_dense(d)).collect();
     let ro = RefineOptions::default();
     // Time: budgeted refinement + Frames retarget, best of 5.
@@ -511,8 +585,14 @@ fn build(
     let mut res = None;
     for _ in 0..5 {
         let t0 = Instant::now();
-        let (r, lv, sc) = refine_mouth(&head.pos, &head.tris, mouth, &opts, budget, &ro)
-            .map_err(|e| e.to_string())?;
+        let (r, lv, sc) = refine_mouth_gated(&head.pos, &head.tris, mouth, &opts, budget, &ro, |r| {
+            let mut bad = rest_quality_bad(&head.pos, &head.tris, r);
+            bad.extend(new_flips(head, &dense, &sparse, r));
+            bad.sort_unstable();
+            bad.dedup();
+            bad
+        })
+        .map_err(|e| e.to_string())?;
         let m = retarget_morphs(&head.pos, &head.tris, &r, &sparse, MorphTransfer::Frames);
         best = best.min(t0.elapsed().as_secs_f64() * 1000.0);
         res = Some((r, lv, sc, m));
@@ -559,6 +639,7 @@ fn build(
         time_ms: best,
         morph_entries_added,
         refined: r,
+        extra: None,
     })
 }
 
@@ -623,6 +704,71 @@ fn head_keep(v: &Variant, mouth: &Mouth) -> Vec<bool> {
 
 const BG: [f32; 3] = [0.13, 0.14, 0.16];
 
+
+/// Blind clay sheet for a judging council: no wireframe, no landmarks, the
+/// two meshes as "P" and "Q" in an order fixed by a hash of the tag (the key
+/// is returned, written by the caller to a separate file).
+/// Rows: neutral, smile, jaw 0.8 (front) and smile (3/4); columns: P head,
+/// Q head, P mouth, Q mouth.
+fn render_blind(b: &Built, dir: &str, tag: &str) -> (String, bool) {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in tag.bytes().chain(*b"face-council-v1") {
+        h = (h ^ c as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    let swap = (h >> 17) & 1 == 1; // true: P = after
+    let (p, q) = if swap { (&b.frames, &b.before) } else { (&b.before, &b.frames) };
+    let mouth = &b.ctx.mouth;
+    let keep0 = head_keep(&b.before, mouth);
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for (f, t) in b.before.tris.iter().enumerate() {
+        if keep0[f] {
+            for &i in t {
+                let v = b.before.pos[i as usize];
+                for d in 0..3 {
+                    lo[d] = lo[d].min(v[d]);
+                    hi[d] = hi[d].max(v[d]);
+                }
+            }
+        }
+    }
+    let hc = scale(add(lo, hi), 0.5);
+    let (tw, th) = (300usize, 360usize);
+    let upp_head = ((hi[1] - lo[1]) / (th as f32 * 0.86)).max((hi[0] - lo[0]).max(hi[2] - lo[2]) / (tw as f32 * 0.86));
+    let upp_mouth = 1.6 * mouth.width / tw as f32;
+    let rows: [(&str, [f32; 3], f32); 4] = [
+        ("NEUTRAL", EXPRS[0].1, 0.0),
+        ("SMILE", EXPRS[1].1, 0.0),
+        ("JAW 0.8", EXPRS[2].1, 0.0),
+        ("3/4 SMILE", EXPRS[1].1, -38.0),
+    ];
+    let mut tiles = Vec::new();
+    for (name, w, yaw) in rows {
+        for close in [false, true] {
+            for (lab, v) in [("P", p), ("Q", q)] {
+                let keep = head_keep(v, mouth);
+                let def = v.deformed(&w);
+                let cam = if close {
+                    let mc = if name == "JAW 0.8" { add(mouth.center, [0.0, -0.006, 0.0]) } else { mouth.center };
+                    Camera { yaw, center: mc, upp: upp_mouth }
+                } else {
+                    Camera { yaw, center: hc, upp: upp_head }
+                };
+                let mut t = Tile::new(tw, th, BG);
+                draw_extra(&mut t, &cam, b, &w);
+                t.clay(&cam, &def, &v.tris, &keep);
+                t.text(6, 6, 3, lab, [0.95, 0.9, 0.6]);
+                t.text(6, th - 22, 2, name, [0.95, 0.9, 0.6]);
+                tiles.push(t);
+            }
+        }
+    }
+    let (w, h2, rgb) = sheet(&tiles, 4, 6, BG);
+    std::fs::create_dir_all(dir).unwrap();
+    let path = format!("{dir}/{tag}.png");
+    std::fs::write(&path, png(w, h2, &rgb)).unwrap();
+    (path, swap)
+}
 fn render_sheets(b: &Built, out: &str, tag: &str) -> Value {
     let mouth = &b.ctx.mouth;
     let views = [("front", 0f32), ("3/4", -38f32)];
@@ -669,6 +815,7 @@ fn render_sheets(b: &Built, out: &str, tag: &str) -> Value {
                 let def = v.deformed(&w);
                 let cam = Camera { yaw, center: hc, upp: upp_head };
                 let mut t = Tile::new(tw, th, BG);
+                draw_extra(&mut t, &cam, b, &w);
                 t.clay(&cam, &def, &v.tris, &keep);
                 let lab = format!("{} {} {}", v.label.to_uppercase(), vname, ename.to_uppercase());
                 t.text(6, 6, 2, &lab, [0.95, 0.9, 0.6]);
@@ -677,6 +824,7 @@ fn render_sheets(b: &Built, out: &str, tag: &str) -> Value {
                 let mc = if ename == "jaw 0.8" { add(mouth.center, [0.0, -0.006, 0.0]) } else { mouth.center };
                 let cam = Camera { yaw, center: mc, upp: upp_mouth };
                 let mut t = Tile::new(mw, mh, BG);
+                draw_extra(&mut t, &cam, b, &w);
                 t.clay(&cam, &def, &v.tris, &keep);
                 let px = t.id.iter().filter(|&&id| id != u32::MAX && rf[id as usize]).count();
                 roll_px.insert(format!("{} {} {}", v.label, vname, ename), json!(px));
@@ -720,6 +868,319 @@ fn render_sheets(b: &Built, out: &str, tag: &str) -> Value {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Lip-to-teeth gap at the canine (hlab request): teeth/gum are the mesh's
+// connected components (welded by position) other than the skin component,
+// lying behind the lip line near the mouth. Inner-lip edge points are the
+// lip contact positions (and, after refinement, every vertex whose parents
+// are all contact vertices) in the canine band: 0.22..0.48 of the mouth
+// width from the centre, each side. Gap = distance from each edge point to
+// the nearest teeth triangle, under the expression.
+// ---------------------------------------------------------------------------
+
+/// Moller-Trumbore ray/triangle hit distance (both sides).
+fn ray_tri(o: V3, d: V3, a: V3, b: V3, c: V3) -> Option<f32> {
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = sub(o, a);
+    let u = dot(tv, pv) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qv = cross(tv, e1);
+    let w = dot(d, qv) * inv;
+    if w < 0.0 || u + w > 1.0 {
+        return None;
+    }
+    let h = dot(e2, qv) * inv;
+    (h > 0.0).then_some(h)
+}
+
+fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    // Ericson, Real-Time Collision Detection, 5.1.5.
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let den = 1.0 / (va + vb + vc);
+    add(a, add(scale(ab, vb * den), scale(ac, vc * den)))
+}
+
+/// Component id per vertex (welded by exact position).
+fn components(pos: &[V3], tris: &[[u32; 3]]) -> Vec<u32> {
+    let mut key: HashMap<[u32; 3], u32> = HashMap::new();
+    let rep: Vec<u32> = pos
+        .iter()
+        .enumerate()
+        .map(|(i, p)| *key.entry(p.map(f32::to_bits)).or_insert(i as u32))
+        .collect();
+    let mut par: Vec<u32> = (0..pos.len() as u32).collect();
+    fn find(par: &mut [u32], mut x: u32) -> u32 {
+        while par[x as usize] != x {
+            par[x as usize] = par[par[x as usize] as usize];
+            x = par[x as usize];
+        }
+        x
+    }
+    for t in tris {
+        let a = find(&mut par, rep[t[0] as usize]);
+        for &v in &t[1..] {
+            let b = find(&mut par, rep[v as usize]);
+            if a != b {
+                let (lo, hi) = (a.min(b), a.max(b));
+                par[hi as usize] = lo;
+            }
+        }
+        let _ = a;
+    }
+    // Second pass: path-compress everything.
+    (0..pos.len() as u32).map(|i| { let r = rep[i as usize]; find(&mut par, r) }).collect()
+}
+
+struct Teeth {
+    /// Separate teeth/gum components found (else `tris` is the interior).
+    separate: bool,
+    tris: Vec<u32>,
+    comps: usize,
+    edge_old: Vec<u32>,
+    side: Vec<i8>,
+}
+
+/// Teeth/gum triangles and the canine-band inner-lip edge vertices of a
+/// variant. `None` when no teeth component lies behind the lips.
+fn teeth_parts(v: &Variant, mouth: &Mouth, parents: Option<&meshforge::face::ParentMap>) -> Option<Teeth> {
+    let comp = components(&v.pos, &v.tris);
+    let w = mouth.width;
+    let lat = normalize(sub(mouth.corner_pos[0], mouth.corner_pos[1]));
+    let fwd = mouth.forward;
+    let skin = comp[mouth.corners[0] as usize];
+    let mut stats: BTreeMap<u32, (usize, V3, usize)> = BTreeMap::new();
+    for (i, p) in v.pos.iter().enumerate() {
+        let e = stats.entry(comp[i]).or_insert((0, [0.0; 3], 0));
+        e.0 += 1;
+        if len(sub(*p, mouth.center)) < 1.5 * w {
+            e.1 = add(e.1, *p);
+            e.2 += 1;
+        }
+    }
+    let teeth_comps: Vec<u32> = stats
+        .iter()
+        .filter(|(&c, s)| {
+            c != skin && s.2 > 0 && {
+                let cen = scale(s.1, 1.0 / s.2 as f32);
+                dot(sub(cen, mouth.center), fwd) < 0.0 && (cen[1] - mouth.center[1]).abs() < 0.8 * w
+            }
+        })
+        .map(|(&c, _)| c)
+        .collect();
+    // Without separate teeth, the "interior": skin triangles at least 4 mm
+    // behind the lip line, within 0.7 width of the centre (mouth bag, gums).
+    let depth = |p: V3| {
+        let c = mouth
+            .contact_pos
+            .iter()
+            .min_by(|a, b| len(sub(**a, p)).total_cmp(&len(sub(**b, p))))
+            .copied()
+            .unwrap_or(mouth.center);
+        dot(sub(c, p), fwd)
+    };
+    let tris: Vec<u32> = v
+        .tris
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            if teeth_comps.is_empty() {
+                t.iter().all(|&i| {
+                    let p = v.pos[i as usize];
+                    comp[i as usize] == skin && depth(p) >= 0.004 && len(sub(p, mouth.center)) < 0.7 * w
+                })
+            } else {
+                teeth_comps.contains(&comp[t[0] as usize])
+            }
+        })
+        .map(|(f, _)| f as u32)
+        .collect();
+    let mut is_contact = vec![false; v.pos.len()];
+    for &c in &mouth.contact {
+        if (c as usize) < is_contact.len() {
+            is_contact[c as usize] = true;
+        }
+    }
+    if let Some(pm) = parents {
+        for (k, pr) in pm.parents.iter().enumerate() {
+            let i = pm.num_old + k;
+            if is_contact[pr[0] as usize] && is_contact[pr[1] as usize] {
+                is_contact[i] = true;
+            }
+        }
+    }
+    let mut edge_old = Vec::new();
+    let mut side = Vec::new();
+    for i in 0..v.pos.len() {
+        if !is_contact[i] || comp[i] != skin {
+            continue;
+        }
+        let x = dot(sub(v.pos[i], mouth.center), lat) / w;
+        if x.abs() >= 0.22 && x.abs() <= 0.48 {
+            edge_old.push(i as u32);
+            side.push(if x > 0.0 { 0 } else { 1 });
+        }
+    }
+    Some(Teeth { separate: !teeth_comps.is_empty(), tris, comps: teeth_comps.len(), edge_old, side })
+}
+
+fn canine_gap(
+    v: &Variant,
+    mouth: &Mouth,
+    parents: Option<&meshforge::face::ParentMap>,
+    ext: Option<&(Variant, Vec<u32>)>,
+) -> Value {
+    let Some(mut t) = teeth_parts(v, mouth, parents) else {
+        return json!({"teeth_found": false});
+    };
+    if ext.is_some() {
+        t.separate = true;
+        t.comps = 0;
+    }
+    let mut ex = serde_json::Map::new();
+    for (name, w) in EXPRS {
+        let def = v.deformed(&w);
+        // Teeth geometry: the other primitive (hero) or this mesh's pieces.
+        let (tpos, ttris): (Vec<V3>, Vec<[u32; 3]>) = match ext {
+            Some((x, list)) => (x.deformed(&w), list.iter().map(|&f| x.tris[f as usize]).collect()),
+            None => (def.clone(), t.tris.iter().map(|&f| v.tris[f as usize]).collect()),
+        };
+        let own = ext.is_none();
+        let mut per = [Vec::new(), Vec::new()];
+        for (k, &i) in t.edge_old.iter().enumerate() {
+            let p = def[i as usize];
+            let d = ttris
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|j| tpos[j as usize]);
+                    len(sub(p, closest_on_tri(p, a, b, c)))
+                })
+                .fold(f32::INFINITY, f32::min);
+            per[t.side[k] as usize].push(d * 1000.0);
+        }
+        let st = |x: &Vec<f32>| {
+            let n = x.len().max(1) as f32;
+            json!({"edge_points": x.len(), "mean_mm": r2(x.iter().sum::<f32>() / n), "max_mm": r2(x.iter().fold(0f32, |a, &b| a.max(b)))})
+        };
+        // Void depth: from each edge point on the side the 3/4 camera sees
+        // (character's left), along the camera's view ray, the distance to
+        // the first interior/teeth triangle hit (capped at 50 mm = "open").
+        let (sy, cy) = (-38f32).to_radians().sin_cos();
+        let d = [sy, 0.0, -cy];
+        let mut vd = Vec::new();
+        for (k, &i) in t.edge_old.iter().enumerate() {
+            if t.side[k] != 0 {
+                continue;
+            }
+            let o = add(def[i as usize], scale(d, 0.0005));
+            let mut best = 0.05f32;
+            for tri in &ttris {
+                if own && tri.contains(&i) {
+                    continue;
+                }
+                let [a, b, c] = tri.map(|j| tpos[j as usize]);
+                if let Some(h) = ray_tri(o, d, a, b, c) {
+                    best = best.min(h);
+                }
+            }
+            vd.push(best * 1000.0);
+        }
+        ex.insert(name.into(), json!({"left": st(&per[0]), "right": st(&per[1]), "void_depth_3q_left": st(&vd)}));
+    }
+    let nt = ext.map(|e| e.1.len()).unwrap_or(t.tris.len());
+    json!({"teeth_found": t.separate, "teeth_source": if ext.is_some() { "hero mouth primitive (teeth_upper, teeth_lower, teeth_bag, tongue)" } else if t.separate { "separate pieces in this primitive" } else { "none: skin interior 4 mm behind the lips" }, "teeth_components": t.comps, "teeth_triangles": nt, "by_expression": Value::Object(ex)})
+}
+
+/// Close-up of the canine at 3/4 smile, before and after (teeth tinted).
+fn render_canine(b: &Built, mouth: &Mouth, out: &str, tag: &str) -> Option<String> {
+    let mut tiles = Vec::new();
+    for (v, pm) in [(&b.before, None), (&b.frames, Some(&b.refined.parent_map))] {
+        let t = teeth_parts(v, mouth, pm)?;
+        let w = EXPRS[1].1;
+        let def = v.deformed(&w);
+        let keep = head_keep(v, mouth);
+        // The canine on the side facing the 3/4 camera (yaw -38: character's left).
+        let lat = normalize(sub(mouth.corner_pos[0], mouth.corner_pos[1]));
+        let side = 0i8;
+        let pts: Vec<V3> = t.edge_old.iter().zip(&t.side).filter(|(_, &s)| s == side).map(|(&i, _)| def[i as usize]).collect();
+        let c = if pts.is_empty() {
+            add(mouth.center, scale(lat, -0.35 * mouth.width))
+        } else {
+            scale(pts.iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / pts.len() as f32)
+        };
+        for (yaw, lab) in [(-38f32, "3/4"), (-60f32, "side-3/4")] {
+            let cam = Camera { yaw, center: add(c, scale(lat, -0.15 * mouth.width)), upp: 1.25 * mouth.width / 300.0 };
+            let mut tile = Tile::new(300, 240, BG);
+            // Teeth tinted warm: the extra primitive's mouth parts, or this
+            // mesh's separate pieces.
+            let tint = |tile: &mut Tile, set: &std::collections::HashSet<u32>| {
+                for px in 0..tile.id.len() {
+                    let id = tile.id[px];
+                    if id != u32::MAX && set.contains(&id) {
+                        let q = tile.rgb[px];
+                        tile.rgb[px] = [q[0] * 0.75 + 0.2, q[1] * 0.85 + 0.1, q[2] * 0.6];
+                    }
+                }
+            };
+            if let Some((x, list)) = &b.extra {
+                let xk = head_keep(x, mouth);
+                tile.clay(&cam, &x.deformed(&w), &x.tris, &xk);
+                tint(&mut tile, &list.iter().copied().collect());
+                for id in tile.id.iter_mut() {
+                    *id = u32::MAX;
+                }
+            }
+            tile.clay(&cam, &def, &v.tris, &keep);
+            if b.extra.is_none() {
+                tint(&mut tile, &t.tris.iter().copied().collect());
+            }
+            for &p in &pts {
+                tile.dot(&cam, p, 2, [0.95, 0.2, 0.15]);
+            }
+            tile.text(6, 6, 2, &format!("{} {} SMILE CANINE", v.label.to_uppercase(), lab), [0.95, 0.9, 0.6]);
+            tiles.push(tile);
+        }
+    }
+    let (w, h, rgb) = sheet(&tiles, 2, 6, BG);
+    let p = format!("{out}/{tag}_canine_smile.png");
+    std::fs::write(&p, png(w, h, &rgb)).ok()?;
+    Some(p)
+}
+
 // ---------------------------------------------------------------------------
 // hlab heads (all rights reserved: read from the given paths, outputs only
 // under the git-ignored bench-results/local; never committed or sent away)
@@ -731,6 +1192,7 @@ fn glb_json(bytes: &[u8]) -> Value {
 }
 
 struct HlabHead {
+    prim: usize,
     head: Head,
     raw: meshforge::io::gltf::RawPrimitive,
     names: Vec<String>,
@@ -738,6 +1200,56 @@ struct HlabHead {
 }
 
 fn load_hlab(path: &str) -> Result<HlabHead, String> {
+    load_hlab_prim(path, None)
+}
+
+/// The head primitive of an hlab file: at hero the skin primitive that
+/// starts above 1.3 m (the head), else primitive 0 (the skin atlas).
+fn head_prim(doc: &Value) -> usize {
+    let prims = doc.pointer("/meshes/0/primitives").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (i, p) in prims.iter().enumerate() {
+        let mat = p.get("material").and_then(Value::as_u64).and_then(|m| doc.pointer(&format!("/materials/{m}/name"))).and_then(Value::as_str);
+        let acc = p.pointer("/attributes/POSITION").and_then(Value::as_u64).unwrap_or(0);
+        let miny = doc.pointer(&format!("/accessors/{acc}/min/1")).and_then(Value::as_f64).unwrap_or(0.0);
+        if mat == Some("skin") && miny > 1.3 {
+            return i;
+        }
+    }
+    0
+}
+
+/// The hero mouth primitive (extras `hlab_parts` naming teeth_upper) and the
+/// triangles of its teeth, gums, mouth bag and tongue.
+fn load_mouth_parts(path: &str) -> Option<(HlabHead, Vec<u32>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let doc = glb_json(&bytes);
+    let prims = doc.pointer("/meshes/0/primitives")?.as_array()?.clone();
+    let (pi, parts) = prims.iter().enumerate().find_map(|(i, p)| {
+        let parts = p.pointer("/extras/hlab_parts")?.as_object()?;
+        parts.contains_key("teeth_upper").then(|| (i, parts.clone()))
+    })?;
+    let h = load_hlab_prim(path, Some(pi)).ok()?;
+    let mut inpart = vec![false; h.head.pos.len()];
+    for k in ["teeth_upper", "teeth_lower", "teeth_bag", "tongue"] {
+        if let Some(r) = parts.get(k).and_then(Value::as_array) {
+            let (a, n) = (r[0].as_u64()? as usize, r[1].as_u64()? as usize);
+            for v in inpart.iter_mut().skip(a).take(n) {
+                *v = true;
+            }
+        }
+    }
+    let list = h
+        .head
+        .tris
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.iter().all(|&i| inpart[i as usize]))
+        .map(|(f, _)| f as u32)
+        .collect();
+    Some((h, list))
+}
+
+fn load_hlab_prim(path: &str, prim: Option<usize>) -> Result<HlabHead, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let doc = glb_json(&bytes);
     let names: Vec<String> = doc
@@ -745,11 +1257,13 @@ fn load_hlab(path: &str) -> Result<HlabHead, String> {
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
         .unwrap_or_default();
-    let raw = meshforge::io::gltf::read_primitive(&bytes, 0, 0).map_err(|e| e.to_string())?;
+    let prim = prim.unwrap_or_else(|| head_prim(&doc));
+    let raw = meshforge::io::gltf::read_primitive(&bytes, 0, prim).map_err(|e| e.to_string())?;
     let p = raw.attribute("POSITION").unwrap();
     let pos: Vec<V3> = p.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     let tris: Vec<[u32; 3]> = raw.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     Ok(HlabHead {
+        prim,
         head: Head { name: path.to_string(), pos, tris },
         raw,
         names,
@@ -772,6 +1286,24 @@ fn target_dense(h: &HlabHead, name: &str) -> Vec<V3> {
 /// Mouth hint from the smile shapes: the strongest-moving vertices of
 /// mouthSmileLeft + Right sit around the lip corners; their mean is near
 /// the middle of the mouth.
+/// An hlab expression preset (mesh extras `hlab_expressions`) as one dense
+/// delta: the weighted sum of its targets.
+fn hlab_expression(h: &HlabHead, name: &str) -> Option<Vec<V3>> {
+    let doc = glb_json(&h.bytes);
+    let ex = doc.pointer("/meshes/0/extras/hlab_expressions")?.as_array()?;
+    let e = ex.iter().find(|e| e.get("name").and_then(Value::as_str) == Some(name))?;
+    let w = e.get("weights")?.as_object()?;
+    let n = h.head.pos.len();
+    let mut out = vec![[0f32; 3]; n];
+    for (t, wv) in w {
+        let k = wv.as_f64()? as f32;
+        for (o, d) in out.iter_mut().zip(target_dense(h, t)) {
+            *o = add(*o, scale(d, k));
+        }
+    }
+    Some(out)
+}
+
 fn hlab_hint(h: &HlabHead) -> MouthHint {
     let l = target_dense(h, "mouthSmileLeft");
     let r = target_dense(h, "mouthSmileRight");
@@ -872,8 +1404,18 @@ fn lin_extend<const N: usize>(v: &mut Vec<f32>, vals: &[f32], pm: &meshforge::fa
 
 fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
     let heroes = ["hero-man", "hero-woman"];
+    let mut blind_key = serde_json::Map::new();
     for hero in heroes {
-        let full_path = format!("{dir}/{hero}/body_full.glb");
+        let rc = std::path::Path::new(&format!("{dir}/samples-hero/{hero}/hero.glb")).exists();
+        let tier_path = |tier: &str| -> String {
+            match (rc, tier) {
+                (true, "full") => format!("{dir}/samples-hero/{hero}/hero.glb"),
+                (true, t) => format!("{dir}/samples/{hero}/{t}.glb"),
+                (false, "full") => format!("{dir}/{hero}/body_full.glb"),
+                (false, t) => format!("{dir}/{hero}/{t}/body.glb"),
+            }
+        };
+        let full_path = tier_path("full");
         let full = match load_hlab(&full_path) {
             Ok(h) => h,
             Err(e) => {
@@ -891,12 +1433,40 @@ fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
         };
         let detect_ms = t0.elapsed().as_secs_f64() * 1000.0;
         for (tier, file, budget) in [("full", "body_full.glb", 600usize), ("game", "game/body.glb", 150), ("phone", "phone/body.glb", 60)] {
-            let h = if tier == "full" { load_hlab(&full_path) } else { load_hlab(&format!("{dir}/{hero}/{file}")) };
-            let Ok(h) = h else { continue };
+            let _ = file;
+            let path = tier_path(tier);
+            let Ok(h) = load_hlab(&path) else { continue };
             let mouth = if tier == "full" { landmarks.clone() } else { landmarks.snap_to(&h.head.pos) };
-            let dense: Vec<Vec<V3>> = MORPHS.iter().map(|m| target_dense(&h, m)).collect();
+            // hlab's own "smile" expression (a mix of their targets) as the
+            // smile channel; jawOpen as the jaw channel.
+            let n = h.head.pos.len();
+            let dense: Vec<Vec<V3>> = vec![
+                target_dense(&h, "jawOpen"),
+                hlab_expression(&h, "smile").unwrap_or_else(|| target_dense(&h, "mouthSmileLeft")),
+                if hlab_expression(&h, "smile").is_some() { vec![[0.0; 3]; n] } else { target_dense(&h, "mouthSmileRight") },
+            ];
             let b = match build(&h.head, &mouth, &landmarks, dense, None, budget) {
-                Ok(b) => b,
+                Ok(mut b) => {
+                    if let Some((x, list)) = load_mouth_parts(&path) {
+                        let n = x.head.pos.len();
+                        let has = hlab_expression(&x, "smile").is_some();
+                        let morphs = vec![
+                            target_dense(&x, "jawOpen"),
+                            hlab_expression(&x, "smile").unwrap_or_else(|| target_dense(&x, "mouthSmileLeft")),
+                            if has { vec![[0.0; 3]; n] } else { target_dense(&x, "mouthSmileRight") },
+                        ];
+                        let v = Variant {
+                            label: "mouth parts".into(),
+                            pos: x.head.pos.clone(),
+                            tris: x.head.tris.clone(),
+                            source: (0..x.head.tris.len() as u32).collect(),
+                            num_old: n,
+                            morphs,
+                        };
+                        b.extra = Some((v, list));
+                    }
+                    b
+                }
                 Err(e) => {
                     report.insert(format!("{hero}/{tier}"), json!({"error": e}));
                     continue;
@@ -905,12 +1475,12 @@ fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
             let t1 = Instant::now();
             let prim = refined_primitive(&h, &b.refined);
             let all_ms = t1.elapsed().as_secs_f64() * 1000.0;
-            let glb = meshforge::io::gltf::write_primitive(&h.bytes, 0, 0, &prim).unwrap();
+            let glb = meshforge::io::gltf::write_primitive(&h.bytes, 0, h.prim, &prim).unwrap();
             let gpath = format!("{out}/hlab/{hero}_{tier}_refined.glb");
             std::fs::create_dir_all(format!("{out}/hlab")).unwrap();
             std::fs::write(&gpath, &glb).unwrap();
             // Old vertices unchanged after a write/read round trip.
-            let back = meshforge::io::gltf::read_primitive(&glb, 0, 0).unwrap();
+            let back = meshforge::io::gltf::read_primitive(&glb, 0, h.prim).unwrap();
             let n = h.head.pos.len();
             let mut old_ok = true;
             for (name, nc, vals) in &h.raw.attributes {
@@ -932,7 +1502,8 @@ fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
                 - h.raw.targets.iter().flatten().map(|c| c.deltas.indices.len()).sum::<usize>();
             let level_counts: Vec<usize> = (0u8..=2).map(|l| b.levels.iter().filter(|&&x| x == l).count()).collect();
             let mut entry = json!({
-                "file": file,
+                "file": path.rsplit("rc7.1/").next().unwrap_or(&path),
+                "primitive": h.prim,
                 "targets": h.names.len(),
                 "budget_added_tris": budget,
                 "region_scale": r4(b.scale),
@@ -951,15 +1522,32 @@ fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
                 "after_smooth": measure(&b.smooth, &b.ctx),
                 "after_frames": measure(&b.frames, &b.ctx),
             });
+            {
+                let o = entry.as_object_mut().unwrap();
+                o.insert("canine_gap_before".into(), canine_gap(&b.before, &mouth, None, b.extra.as_ref()));
+                o.insert("canine_gap_after".into(), canine_gap(&b.frames, &mouth, Some(&b.refined.parent_map), b.extra.as_ref()));
+            }
             if tier != "phone" {
+                if let Some(p) = render_canine(&b, &mouth, out, &format!("{hero}_{tier}")) {
+                    entry.as_object_mut().unwrap().insert("canine_sheet".into(), json!(p));
+                }
                 let r = render_sheets(&b, out, &format!("{hero}_{tier}"));
                 entry.as_object_mut().unwrap().insert("render".into(), r);
+                let tag = format!("{hero}_{tier}");
+                let (path, swap) = render_blind(&b, &format!("{out}/blind"), &tag);
+                blind_key.insert(tag, json!({"sheet": path, "P": if swap { "after" } else { "before" }, "Q": if swap { "before" } else { "after" }}));
             }
             eprintln!("{hero}/{tier}: +{} tris", b.frames.tris.len() - b.before.tris.len());
             report.insert(format!("{hero}/{tier}"), entry);
         }
     }
+    std::fs::write(
+        format!("{out}/blind_key.json"),
+        serde_json::to_string_pretty(&Value::Object(blind_key)).unwrap(),
+    )
+    .unwrap();
 }
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());

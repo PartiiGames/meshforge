@@ -449,6 +449,15 @@ pub fn refine_region(
                 }
             }
         }
+        // Halo: the region's vertices and their first ring.
+        let mut halo: Vec<bool> = (0..wpos.len()).map(|w| wt[w] >= k).collect();
+        for t in &wtris {
+            if t.iter().any(|&w| wt[w as usize] >= k) {
+                for &w in t {
+                    halo[w as usize] = true;
+                }
+            }
+        }
         // Longest-edge closure (Rivara 1984): a triangle with any split edge
         // also gets its longest edge split, so a neighbour is only ever
         // bisected through its longest edge and angles stay bounded.
@@ -466,6 +475,18 @@ pub fn refine_region(
                     continue;
                 }
                 if c == 0 {
+                    continue;
+                }
+                if !t.iter().any(|&w| halo[w as usize]) {
+                    // Outside the halo: no longest-edge propagation (it would
+                    // run long fans across a coarse mesh); plain red-green.
+                    if c == 2 {
+                        red[i] = true;
+                        changed = true;
+                        for j in 0..3 {
+                            mark(t[j], t[(j + 1) % 3], &mut split, &mut split_order);
+                        }
+                    }
                     continue;
                 }
                 let j = longest(t, &wpos);
@@ -636,7 +657,7 @@ pub fn refine_region(
         let touched: Vec<bool> = (0..out.len())
             .map(|i| i >= nt || out[i] != triangles[i])
             .collect();
-        flip_pass(&positions_out, &mut out, &touched);
+        flip_pass(&positions_out, &mut out, &touched, n as u32);
     }
     Ok(Refined {
         triangles: out,
@@ -688,7 +709,7 @@ fn ndot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// Min-angle-improving flips between a touched triangle and any neighbour
 /// (deterministic: triangle order, edge order, a few passes).
-fn flip_pass(p: &[[f32; 3]], tris: &mut [[u32; 3]], touched: &[bool]) {
+fn flip_pass(p: &[[f32; 3]], tris: &mut [[u32; 3]], touched: &[bool], num_old: u32) {
     let cos_planar = 30f64.to_radians().cos();
     let mut he: FxHashMap<(u32, u32), u32> = FxHashMap::default();
     for (i, t) in tris.iter().enumerate() {
@@ -716,6 +737,11 @@ fn flip_pass(p: &[[f32; 3]], tris: &mut [[u32; 3]], touched: &[bool]) {
                 let Some(k) = k else { continue };
                 let d = u[(k + 2) % 3];
                 if c == d || he.contains_key(&(c, d)) || he.contains_key(&(d, c)) {
+                    continue;
+                }
+                // Only between triangles that both use a new vertex: triangles
+                // of original vertices keep their original connectivity.
+                if !t.iter().any(|&v| v >= num_old) || !u.iter().any(|&v| v >= num_old) {
                     continue;
                 }
                 let (n1, n2) = (tnormal(p, t), tnormal(p, u));
@@ -754,6 +780,42 @@ fn flip_pass(p: &[[f32; 3]], tris: &mut [[u32; 3]], touched: &[bool]) {
             break;
         }
     }
+}
+
+/// Original triangles the refinement made worse at rest: a child's smallest
+/// angle falls below min(parent's smallest angle, 10 degrees), or a parent
+/// under 10 degrees leaves more than one child under 10 degrees. Empty means
+/// the patch's minimum angle and its count of triangles under 10 degrees are
+/// no worse than before. Sorted.
+pub fn rest_quality_bad(positions: &[[f32; 3]], triangles: &[[u32; 3]], r: &Refined) -> Vec<u32> {
+    let nt = triangles.len();
+    let lim = 10f64.to_radians();
+    let mut child_min = vec![f64::INFINITY; nt];
+    let mut child_bad = vec![0u32; nt];
+    let mut touched = vec![false; nt];
+    for (i, t) in r.triangles.iter().enumerate() {
+        let s = r.source[i] as usize;
+        if i >= nt || *t != triangles[s] {
+            touched[s] = true;
+        }
+        let a = angles(&r.positions, *t);
+        child_min[s] = child_min[s].min(a);
+        child_bad[s] += (a < lim) as u32;
+    }
+    (0..nt)
+        .filter(|&s| {
+            touched[s] && {
+                let pa = angles(positions, triangles[s]);
+                child_min[s] < pa.min(lim) - 1e-6 || (pa < lim && child_bad[s] > 1)
+            }
+        })
+        .map(|s| s as u32)
+        .collect()
+}
+
+/// True if [`rest_quality_bad`] finds nothing.
+pub fn rest_quality_ok(positions: &[[f32; 3]], triangles: &[[u32; 3]], r: &Refined) -> bool {
+    rest_quality_bad(positions, triangles, r).is_empty()
 }
 
 /// Welds vertices by exact position: (welded id of each vertex, first vertex
