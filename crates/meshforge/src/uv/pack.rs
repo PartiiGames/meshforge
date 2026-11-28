@@ -46,7 +46,8 @@ pub(crate) struct PackChart {
 pub(crate) enum PackEffort {
     /// Six (order, scoring) strategies, then up to six width refinements.
     Full,
-    /// Two strategies, then up to three width refinements.
+    /// Two strategies, up to three width refinements, a coarser x step and
+    /// fewer texels per chart.
     Fast,
 }
 
@@ -180,7 +181,13 @@ pub(crate) fn pack(
         &[0, 1, 2, 3]
     };
     // Fixed texel density: about `target` texels of chart area in total.
-    let target = (1500.0 * nc as f64).clamp(250_000.0, 1_500_000.0);
+    // (Fast: fewer texels per chart; costs well under 1 % of efficiency on
+    // many-chart inputs and cuts the layout time.)
+    let per_chart = match effort {
+        PackEffort::Full => 1500.0,
+        PackEffort::Fast => 600.0,
+    };
+    let target = (per_chart * nc as f64).clamp(250_000.0, 1_500_000.0);
     // Slivers can have a long side but no area: cap the raster size.
     let max_side = size.iter().map(|s| s[0].max(s[1])).fold(0.0, f64::max);
     let mut k = (target / area_tot).sqrt();
