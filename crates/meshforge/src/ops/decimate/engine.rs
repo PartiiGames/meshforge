@@ -207,6 +207,13 @@ pub(super) struct Plan {
     pub vh_exact: bool,
 }
 
+/// What [`Work::flip_alternative`] did.
+enum Alt {
+    Collapse,
+    Requeued,
+    Defer,
+}
+
 /// What a run did.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RunStats {
@@ -2474,7 +2481,7 @@ impl Work {
                         }
                     }
                 }
-                let Some(c) = best else {
+                let Some(mut c) = best else {
                     st.refused += 1;
                     continue;
                 };
@@ -2504,14 +2511,30 @@ impl Work {
                     && self.near_layer(&pl, c.cost - self.params.quadric_weight * best_q)
                     && !self.faces_input(&pl, &c)
                 {
-                    // Deferred, not refused: refusing leaves only worse
-                    // collapses at low triangle counts.
-                    st.flip_refused += 1;
-                    let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
-                    en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
-                    en.ver = self.ver(e.a, e.b);
-                    mheap.push(Measured(en));
-                    continue;
+                    match self.flip_alternative(
+                        &pl,
+                        &mut c,
+                        &mut best_q,
+                        &mut best_i,
+                        max_cost,
+                        next,
+                        e,
+                        &mut mheap,
+                        &mut st,
+                    ) {
+                        Alt::Collapse => {}
+                        Alt::Requeued => continue,
+                        Alt::Defer => {
+                            // Deferred, not refused: refusing leaves only
+                            // worse collapses at low triangle counts.
+                            st.flip_refused += 1;
+                            let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
+                            en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
+                            en.ver = self.ver(e.a, e.b);
+                            mheap.push(Measured(en));
+                            continue;
+                        }
+                    }
                 }
                 self.collapse(&pl, &c);
                 if guard {
@@ -2532,6 +2555,68 @@ impl Work {
             }
         }
         st
+    }
+
+    /// The chosen candidate of `pl` would turn a triangle away from the
+    /// input: tries the other valid candidates, cheapest first, for one that
+    /// faces the input and costs less than the deferral's penalised cost.
+    /// [`Alt::Collapse`]: `c` (and `best_q`, `best_i`) now hold it and it
+    /// still comes before `next`; [`Alt::Requeued`]: it went back in the
+    /// queue at its cost; [`Alt::Defer`]: none.
+    #[allow(clippy::too_many_arguments)]
+    fn flip_alternative(
+        &mut self,
+        pl: &Plan,
+        c: &mut Cand,
+        best_q: &mut f64,
+        best_i: &mut usize,
+        max_cost: f64,
+        next: f64,
+        e: Entry,
+        mheap: &mut BinaryHeap<Measured>,
+        st: &mut RunStats,
+    ) -> Alt {
+        let qw = self.params.quadric_weight;
+        let mut idx = [0usize; 4];
+        let mut n = 0;
+        for i in 0..pl.ncand {
+            if i != *best_i && qw * pl.cands[i].cost <= max_cost && self.valid(pl, &pl.cands[i]) {
+                idx[n] = i;
+                n += 1;
+            }
+        }
+        let limit = c.cost * FLIP_PENALTY;
+        while n > 0 {
+            st.evals += 1;
+            let Some((i, cost)) = self.cheapest(pl, &idx[..n]) else {
+                return Alt::Defer;
+            };
+            if cost >= limit || cost > max_cost {
+                return Alt::Defer;
+            }
+            let alt = Cand { cost, ..pl.cands[i] };
+            if self.near_layer(pl, cost - qw * pl.cands[i].cost) && !self.faces_input(pl, &alt) {
+                let j = idx[..n].iter().position(|&x| x == i).expect("from idx");
+                idx[j] = idx[n - 1];
+                n -= 1;
+                continue;
+            }
+            if key_of(cost) <= key_of(next) {
+                *c = alt;
+                *best_q = pl.cands[i].cost;
+                *best_i = i;
+                return Alt::Collapse;
+            }
+            // Not the cheapest collapse any more: back in the queue with
+            // this candidate and its measured cost.
+            st.requeued += 1;
+            let mut en = self.entry(e.a, e.b, cost);
+            en.tag |= EXACT | ((i as u32) << 29);
+            en.ver = self.ver(e.a, e.b);
+            mheap.push(Measured(en));
+            return Alt::Requeued;
+        }
+        Alt::Defer
     }
 
     fn push_ring(&mut self, k: u32, heap: &mut RadixHeap) {

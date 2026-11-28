@@ -57,7 +57,8 @@
 //!   fan, may not turn any face normal by more than 90° (nor make a face
 //!   degenerate) and may not flip a triangle in UV space. With the guard, a
 //!   collapse near another layer whose new triangles would face away from
-//!   the nearest input triangle is deferred at four times its cost.
+//!   the nearest input triangle tries the other candidates first, then is
+//!   deferred at four times its cost.
 //! * **Skin weights** are interpolated along the collapsed edge, pruned to the
 //!   top [`DecimateOptions::max_influences`] (default 8) and renormalised.
 //!   Vertex-domain float layers are interpolated the same way, integer layers
