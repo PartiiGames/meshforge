@@ -11,16 +11,20 @@ crate-type = ["cdylib", "rlib"]
 
 # Features mirror meshforge's. `default` is the full build (web/pkg);
 # `weights-only` is the small build for hlab (web/pkg-weights): mesh core,
-# glTF import/export, auto weights and weight transfer, no command API.
-# scripts/build-wasm.sh builds both.
+# glTF import/export, auto weights and weight transfer, no command API;
+# `weights-lod` adds decimate_glb. scripts/build-wasm.sh builds them.
 [features]
 default = ["full"]
-full = ["command", "weights", "uv", "boolean", "bevel", "modifiers"]
+full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate"]
 weights-only = ["weights"]
+## weights-only plus `decimate_glb` (LOD tiers).
+weights-lod = ["weights", "decimate"]
 ## The JSON command `Session` and preview buffers.
 command = ["meshforge/command"]
 ## `auto_weights_glb` / `transfer_weights_glb` (glb in, skinned glb out).
 weights = ["meshforge/weights", "meshforge/gltf", "dep:serde_json"]
+## `decimate_glb` (glb in, decimated glb out).
+decimate = ["meshforge/decimate", "meshforge/gltf", "dep:serde_json"]
 gltf = ["meshforge/gltf"]
 uv = ["meshforge/uv"]
 boolean = ["meshforge/boolean"]

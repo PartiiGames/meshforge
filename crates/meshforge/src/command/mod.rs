@@ -22,6 +22,7 @@ mod budget;
 mod edit_ops;
 mod ops_ext;
 mod preview;
+pub mod schema;
 mod select;
 #[cfg(test)]
 mod tests;
@@ -633,8 +634,10 @@ impl Session {
             self.redo.len()
         };
         if available == 0 {
-            return Err(CommandError::NothingTo {
-                action: action.into(),
+            return Err(if undo {
+                CommandError::NothingToUndo
+            } else {
+                CommandError::NothingToRedo
             });
         }
         let mut res = CommandResult {
@@ -677,7 +680,11 @@ impl Session {
             } else {
                 self.undo.push_back(entry);
             }
-            res.reverted.push(e.label);
+            if undo {
+                res.reverted.push(e.label);
+            } else {
+                res.reapplied.push(e.label);
+            }
         }
         if steps as usize > available {
             res.warnings
@@ -1317,6 +1324,66 @@ impl Session {
                     }
                     Ok(Default::default())
                 })
+            }
+            #[cfg(not(feature = "decimate"))]
+            Command::Decimate { .. } => Err(CommandError::unsupported("decimate", "decimate")),
+            #[cfg(feature = "decimate")]
+            Command::Decimate {
+                object,
+                ratio,
+                triangles,
+                error,
+                lock_vertices,
+                lock_selection,
+                feature_angle,
+                lock_boundary,
+                keep_shells,
+            } => {
+                use crate::ops::{DecimateOptions, DecimateTarget};
+                let idx = self.require(&object)?;
+                let target = match (ratio, triangles, error) {
+                    (Some(r), None, None) => {
+                        if !(r > 0.0 && r <= 1.0) {
+                            return Err(CommandError::invalid("ratio", "must be in (0, 1]"));
+                        }
+                        DecimateTarget::Ratio(r)
+                    }
+                    (None, Some(t), None) => DecimateTarget::Triangles(t as usize),
+                    (None, None, Some(e)) => {
+                        if !(e.is_finite() && e >= 0.0) {
+                            return Err(CommandError::invalid("error", "must be >= 0"));
+                        }
+                        DecimateTarget::Error(e)
+                    }
+                    _ => {
+                        return Err(CommandError::invalid(
+                            "ratio",
+                            "give exactly one of ratio, triangles, error",
+                        ))
+                    }
+                };
+                if let Some(a) = feature_angle {
+                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
+                        return Err(CommandError::invalid("feature_angle", "must be in [0, 180]"));
+                    }
+                }
+                let o = &self.objects[idx];
+                let mut locked: Vec<VertId> = Vec::new();
+                if let Some(ids) = lock_vertices {
+                    select::check_vertices(&o.mesh, &o.name, &ids)?;
+                    locked.extend(ids.into_iter().map(VertId::new));
+                }
+                if lock_selection {
+                    locked.extend(o.selection.vertex_ids(&o.mesh).into_iter().map(VertId::new));
+                }
+                let opts = DecimateOptions {
+                    locked_vertices: locked,
+                    feature_angle_deg: feature_angle,
+                    lock_boundary,
+                    keep_shells,
+                    ..Default::default()
+                };
+                self.run_edit(tx, op, idx, |m| edit_ops::decimate(m, target, &opts))
             }
             Command::Transform {
                 object,
@@ -2168,6 +2235,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::MergeByDistance { object, .. }
         | Command::LoopCut { object, .. }
         | Command::DeleteFaces { object, .. }
+        | Command::Decimate { object, .. }
         | Command::Transform { object, .. }
         | Command::Bevel { object, .. }
         | Command::Array { object, .. }
@@ -2236,16 +2304,11 @@ fn edges_between(m: &Mesh, vs: &[VertId]) -> Vec<crate::EdgeId> {
 /// budget check or anything else looks at it. Every such op also has a
 /// `#[cfg(not(feature = ...))]` arm in `dispatch` and in `budget::predict`.
 fn check_supported(cmd: &Command) -> Result<(), CommandError> {
-    #[cfg(not(feature = "boolean"))]
-    if let Command::Boolean { .. } = cmd {
-        return Err(CommandError::unsupported("boolean", "boolean"));
+    let op = cmd.op_name();
+    match unavailable_feature(op) {
+        Some(feature) => Err(CommandError::unsupported(op, feature)),
+        None => Ok(()),
     }
-    #[cfg(not(feature = "uv"))]
-    if let Command::UvUnwrap { .. } = cmd {
-        return Err(CommandError::unsupported("uv_unwrap", "uv"));
-    }
-    let _ = cmd;
-    Ok(())
 }
 
 fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {

@@ -24,13 +24,15 @@ COMBOS=(
   "weights|weights"
   "uv|uv"
   "boolean|boolean"
+  "decimate|decimate"
   "bevel|bevel"
   "modifiers|modifiers"
   "rayon|rayon"
   "weights-set|gltf,weights"
   "command-lite|command,weights"
-  "default|gltf,command,weights,uv,boolean,bevel,modifiers"
-  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,rayon"
+  "weights-lod|gltf,weights,decimate"
+  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate"
+  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,rayon"
 )
 
 PASSED=()
@@ -56,7 +58,8 @@ for c in "${COMBOS[@]}"; do
   fi
 done
 
-for c in "full|" "weights-only|--no-default-features --features weights-only"; do
+for c in "full|" "weights-only|--no-default-features --features weights-only" \
+  "weights-lod|--no-default-features --features weights-lod"; do
   label=${c%%|*}
   # shellcheck disable=SC2206
   extra=(${c#*|})

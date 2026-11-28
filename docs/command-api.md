@@ -81,7 +81,7 @@ through JSON commands. The same contract works natively
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
-| `reverted` | `undo` / `redo`: labels of the steps reverted |
+| `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
@@ -252,6 +252,29 @@ else to the current selection's vertices, else applies to all vertices.
 ```json
 {"op":"merge_by_distance","object":"box","distance":0.0001}
 ```
+
+### decimate
+
+Simplifies the object by quadric edge collapse (`meshforge::ops::decimate`).
+Give exactly one target: `ratio` (fraction of the triangles to keep, in
+(0, 1]), `triangles` (keep at most this many) or `error` (stop when the
+collapse error would exceed this fraction of the bounding-box diagonal).
+Quads and n-gons are triangulated first; the result is all triangles and
+every id changes (the result reports the renumbering like `subdivide`).
+
+UVs, normals, colours and skin weights are carried across; UV seams and open
+boundaries only collapse along themselves. Optional: `lock_vertices` (ids
+that must not move; their faces are kept), `lock_selection` (also lock the
+current selection's vertices, e.g. a selected face or hands region),
+`feature_angle` (degrees; sharper edges are kept like seams), `lock_boundary`,
+`keep_shells` (never remove a small disconnected piece entirely). A
+`warnings` entry says if the target could not be reached.
+
+```json
+{"op":"decimate","object":"box","ratio":0.5,"feature_angle":40}
+```
+
+For an hlab phone tier: `{"op":"decimate","object":"body","triangles":7700}`.
 
 ### delete_faces
 
@@ -652,7 +675,9 @@ oldest steps are dropped first).
 {"op":"redo","steps":1}
 ```
 
-Result: `reverted` (labels such as `"transform box"`), `changed_objects`.
+Result: `reverted` for undo, `reapplied` for redo (labels such as
+`"transform box"`), `changed_objects`. With nothing to undo or redo the
+error code is `nothing_to_undo` / `nothing_to_redo`.
 
 ### boolean
 
@@ -696,6 +721,10 @@ Errors: `op_failed` if an operand is open or intersects itself;
 
 ## Error codes
 
+`meshforge ops --json` (or `meshforge::command::schema::ops_schema()`) gives
+every op's fields with types, defaults and ranges, the selector keys and
+these codes with their fields, generated from the parser.
+
 | code | meaning |
 |---|---|
 | `parse` | not JSON, unknown `op`, unknown or missing field, wrong type |
@@ -707,8 +736,8 @@ Errors: `op_failed` if an operand is open or intersects itself;
 | `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted, `hint` what to do |
 | `budget_exceeded` | the command would make more than `max_faces` faces; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
 | `not_implemented` | the op is part of the API but not in this build yet |
-| `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`); `op`, `feature` and `hint` say which; nothing changed |
+| `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
-| `nothing_to` | nothing to undo / redo |
+| `nothing_to_undo`, `nothing_to_redo` | the undo / redo history is empty |
 | `internal` | a kernel bug; the command was rolled back |

@@ -8,7 +8,8 @@
 //!
 //! With the `weights` feature (in both the full and the `weights-only`
 //! build), `auto_weights_glb` and `transfer_weights_glb` take glb bytes and
-//! return a skinned glb plus a JSON report.
+//! return a skinned glb plus a JSON report. With `decimate` (full and
+//! `weights-lod`), `decimate_glb` simplifies every mesh of a glb.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "command")]
@@ -16,23 +17,46 @@ mod session;
 #[cfg(feature = "command")]
 pub use session::{MeshBuffers, Session};
 
+#[cfg(any(feature = "weights", feature = "decimate"))]
+mod glb;
+#[cfg(any(feature = "weights", feature = "decimate"))]
+pub use glb::GlbResult;
+#[cfg(feature = "decimate")]
+mod lod;
+#[cfg(feature = "decimate")]
+pub use lod::decimate_glb;
 #[cfg(feature = "weights")]
 mod weights;
 #[cfg(feature = "weights")]
-pub use weights::{auto_weights_glb, transfer_weights_glb, WeightsResult};
+pub use weights::{auto_weights_glb, transfer_weights_glb};
 
 /// The meshforge version and the cargo features this wasm was built with,
-/// e.g. `"0.1.0 command,weights,uv,boolean,bevel,modifiers"`.
+/// e.g. `"0.1.0 weights,gltf"` for the weights-only build.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn build_info() -> String {
     let feats: Vec<&str> = [
         ("command", cfg!(feature = "command")),
         ("weights", cfg!(feature = "weights")),
-        ("gltf", cfg!(feature = "gltf") || cfg!(feature = "weights") || cfg!(feature = "command")),
+        ("decimate", cfg!(feature = "decimate")),
+        (
+            "gltf",
+            cfg!(any(
+                feature = "gltf",
+                feature = "weights",
+                feature = "decimate",
+                feature = "command"
+            )),
+        ),
         ("uv", cfg!(feature = "uv")),
         ("boolean", cfg!(feature = "boolean")),
-        ("bevel", cfg!(feature = "bevel") || cfg!(feature = "modifiers") || cfg!(feature = "command")),
-        ("modifiers", cfg!(feature = "modifiers") || cfg!(feature = "command")),
+        (
+            "bevel",
+            cfg!(feature = "bevel") || cfg!(feature = "modifiers") || cfg!(feature = "command"),
+        ),
+        (
+            "modifiers",
+            cfg!(feature = "modifiers") || cfg!(feature = "command"),
+        ),
     ]
     .into_iter()
     .filter_map(|(n, on)| on.then_some(n))

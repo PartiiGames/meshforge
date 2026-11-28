@@ -16,6 +16,7 @@
 //! - `weights`: automatic skin weights and weight transfer (`weights`).
 //! - `uv`: UV unwrap and packing (`uv`).
 //! - `boolean`: mesh booleans (`ops::boolean`).
+//! - `decimate`: quadric edge-collapse simplification (`ops::decimate`).
 //! - `bevel`: edge and vertex bevel (`ops::bevel_edges`, `ops::bevel_vertices`).
 //! - `modifiers`: array, solidify and the modifier stack (`modifiers`); needs `bevel`.
 //! - `rayon` (off): multithreaded kernels. Everything works without it,
@@ -50,12 +51,16 @@ pub mod trimesh;
 pub mod uv;
 #[cfg(feature = "weights")]
 pub mod weights;
-/// Without `weights`, booleans (the BVH) and UV (the sparse solver) still use
-/// parts of `src/weights/`; build just those, crate-private.
-#[cfg(all(not(feature = "weights"), any(feature = "uv", feature = "boolean")))]
+/// Without `weights`, booleans and decimate's quality metrics (the BVH) and
+/// UV (the sparse solver) still use parts of `src/weights/`; build just
+/// those, crate-private.
+#[cfg(all(
+    not(feature = "weights"),
+    any(feature = "uv", feature = "boolean", feature = "decimate")
+))]
 #[allow(dead_code, clippy::neg_cmp_op_on_partial_ord)]
 pub(crate) mod weights {
-    #[cfg(feature = "boolean")]
+    #[cfg(any(feature = "boolean", feature = "decimate"))]
     pub(crate) mod bvh;
     #[cfg(feature = "uv")]
     pub(crate) mod solver;

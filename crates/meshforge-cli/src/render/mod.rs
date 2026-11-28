@@ -1,7 +1,8 @@
 //! `render-preview`: a CPU software rasteriser so an agent can look at a mesh.
 //!
-//! Orthographic views framed on the geometry, z-buffer, flat or smooth Lambert
-//! shading with a fill light and a rim light, optional wireframe of the
+//! Orthographic views framed on the geometry, z-buffer, Lambert shading with
+//! the same normals the GLB export writes (flat, smooth, auto by angle, or
+//! keep),  with a fill light and a rim light, optional wireframe of the
 //! polygon edges, selection highlight, back faces tinted red (so flipped
 //! normals stand out), a small world-axis gizmo and a label per view. Views are
 //! tiled into one PNG. Single-threaded and free of randomness, so the same
@@ -13,7 +14,10 @@ mod raster;
 
 use crate::apidoc::nearest;
 use crate::error::{CliError, CliResult};
-use meshforge::command::{Domain, Session};
+use meshforge::attr::{AttrDomain, NORMAL};
+use meshforge::command::{schema, Domain, Session};
+use meshforge::ops::{corner_normals, NormalMode};
+use meshforge::Mesh;
 use raster::{Canvas, Rgb, Sv};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +137,126 @@ pub fn parse_views(s: &str) -> CliResult<Vec<View>> {
     Ok(v)
 }
 
+/// Which normals the preview shades with: the same choices as
+/// `export_glb`'s `normals`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shading {
+    /// One normal per face (faceted).
+    Flat,
+    /// Smooth across every edge.
+    Smooth,
+    /// Hard edges where faces meet at more than this many degrees.
+    Auto(f32),
+    /// Normals stored on the mesh (unedited import), else smooth.
+    Keep,
+}
+
+pub const SHADING_NAMES: &[&str] = &["auto", "flat", "smooth", "keep"];
+
+impl Shading {
+    pub fn name(self) -> &'static str {
+        match self {
+            Shading::Flat => "flat",
+            Shading::Smooth => "smooth",
+            Shading::Auto(_) => "auto",
+            Shading::Keep => "keep",
+        }
+    }
+
+    pub fn angle_deg(self) -> Option<f32> {
+        match self {
+            Shading::Auto(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// What a plain `{"op":"export_glb"}` writes, read from the core's
+    /// schema (an older core without `normals` exports smooth normals).
+    pub fn export_default() -> Shading {
+        let Some(spec) = schema::op_spec("export_glb") else {
+            return Shading::Smooth;
+        };
+        let default_of = |name: &str| {
+            spec.fields
+                .iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.default)
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        };
+        let angle = default_of("angle_deg")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(30.0) as f32;
+        match default_of("normals").as_ref().and_then(|v| v.as_str()) {
+            Some("auto") => Shading::Auto(angle),
+            Some("flat") => Shading::Flat,
+            Some("keep") => Shading::Keep,
+            _ => Shading::Smooth,
+        }
+    }
+
+    /// `--shading NAME [--angle-deg N]`; `None` = the export default.
+    pub fn parse(name: Option<&str>, angle: Option<f32>) -> CliResult<Shading> {
+        if let Some(a) = angle {
+            if !a.is_finite() || !(0.0..=180.0).contains(&a) {
+                return Err(CliError::usage(format!("--angle-deg {a} is out of range"))
+                    .hint("use 0..=180 degrees (30 keeps boxes crisp and cylinders round)"));
+            }
+        }
+        let s = match name {
+            None => Shading::export_default(),
+            Some(n) => match n.trim().to_ascii_lowercase().as_str() {
+                "flat" => Shading::Flat,
+                "smooth" => Shading::Smooth,
+                "keep" => Shading::Keep,
+                "auto" => Shading::Auto(30.0),
+                other => {
+                    let near = nearest(other, SHADING_NAMES.iter().copied(), 1);
+                    let mut h = format!("valid: {}", SHADING_NAMES.join(", "));
+                    if !near.is_empty() {
+                        h = format!("did you mean '{}'? {h}", near[0]);
+                    }
+                    return Err(CliError::usage(format!("unknown shading '{other}'")).hint(h));
+                }
+            },
+        };
+        match (s, angle) {
+            (Shading::Auto(_), Some(a)) => Ok(Shading::Auto(a)),
+            (Shading::Auto(_), None) => Ok(Shading::Auto(
+                Shading::export_default().angle_deg().unwrap_or(30.0),
+            )),
+            (_, Some(_)) => Err(
+                CliError::usage("--angle-deg only applies to --shading auto")
+                    .hint("drop --angle-deg, or pass --shading auto"),
+            ),
+            (s, None) => Ok(s),
+        }
+    }
+
+    /// Unit normal per corner (half-edge slot), as the exporter computes it.
+    fn corner_normals(self, m: &Mesh) -> Vec<[f32; 3]> {
+        match self {
+            Shading::Flat => corner_normals(m, NormalMode::Flat),
+            Shading::Smooth => corner_normals(m, NormalMode::Smooth),
+            Shading::Auto(a) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
+            Shading::Keep => {
+                if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
+                    c.to_vec()
+                } else if let Some(v) = m.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3())
+                {
+                    let mut out = vec![[0.0; 3]; m.halfedge_slots()];
+                    for h in m.halfedges() {
+                        out[h.index()] =
+                            v.get(m.from_vertex(h).index()).copied().unwrap_or([0.0; 3]);
+                    }
+                    out
+                } else {
+                    corner_normals(m, NormalMode::Smooth)
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
     /// Pixel size of each (square) view tile.
@@ -140,7 +264,10 @@ pub struct RenderOptions {
     pub views: Vec<View>,
     pub wireframe: bool,
     pub highlight: bool,
-    pub smooth: bool,
+    pub shading: Shading,
+    /// Draw each object's own mesh (the cage) instead of its evaluated
+    /// modifier stack.
+    pub cage: bool,
     pub labels: bool,
     /// One row of views per object.
     pub per_object: bool,
@@ -153,7 +280,8 @@ impl RenderOptions {
             views: vec![View::Front, View::Right, View::Top, View::ThreeQuarter],
             wireframe: true,
             highlight: true,
-            smooth: false,
+            shading: Shading::export_default(),
+            cage: false,
             labels: true,
             per_object: false,
         }
@@ -172,7 +300,8 @@ pub fn check_png_path(p: &str) -> CliResult<()> {
 /// Geometry of one object ready to draw.
 struct Item {
     pos: Vec<[f32; 3]>,
-    nrm: Vec<[f32; 3]>,
+    /// Normal of each triangle corner (unused for flat shading).
+    nrm: Vec<[[f32; 3]; 3]>,
     tris: Vec<[u32; 3]>,
     tri_sel: Vec<bool>,
     edges: Vec<[u32; 2]>,
@@ -203,33 +332,46 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             return Err(CliError::usage(format!("no object named '{n}'"))
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
-        let b = session.preview_buffers(n, false).unwrap_or_default();
-        let pos: Vec<[f32; 3]> = b
-            .positions
-            .chunks_exact(3)
-            .map(|p| [p[0], p[1], p[2]])
+        // What export writes: the modifier stack evaluated (unless --cage).
+        // Selection ids name cage elements, so they are only highlighted
+        // when the drawn mesh is the cage.
+        let evaluated;
+        let on_cage = opts.cage || o.modifiers.is_empty();
+        let m: &Mesh = if on_cage {
+            &o.mesh
+        } else {
+            evaluated = o.evaluated();
+            &evaluated
+        };
+        let pos: Vec<[f32; 3]> = m.positions().to_vec();
+        let ht = m.triangulate();
+        let tris: Vec<[u32; 3]> = ht
+            .iter()
+            .map(|t| t.map(|h| m.from_vertex(h).raw()))
             .collect();
-        let nrm: Vec<[f32; 3]> = b
-            .normals
-            .chunks_exact(3)
-            .map(|p| [p[0], p[1], p[2]])
+        let tri_faces: Vec<u32> = ht
+            .iter()
+            .map(|t| m.face(t[0]).map_or(u32::MAX, |f| f.raw()))
             .collect();
-        let tris: Vec<[u32; 3]> = b
-            .indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]])
-            .collect();
+        let nrm: Vec<[[f32; 3]; 3]> = if opts.shading == Shading::Flat {
+            Vec::new()
+        } else {
+            let cn = opts.shading.corner_normals(m);
+            ht.iter()
+                .map(|t| t.map(|h| cn.get(h.index()).copied().unwrap_or([0.0; 3])))
+                .collect()
+        };
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
-        if opts.highlight {
+        if opts.highlight && on_cage {
             match o.selection.domain {
                 Domain::Faces => {
-                    let mut set = vec![false; o.mesh.face_slots()];
+                    let mut set = vec![false; m.face_slots()];
                     for &f in &o.selection.ids {
                         if let Some(s) = set.get_mut(f as usize) {
                             *s = true;
                         }
                     }
-                    for (t, &f) in tri_sel.iter_mut().zip(&b.tri_faces) {
+                    for (t, &f) in tri_sel.iter_mut().zip(&tri_faces) {
                         *t = set.get(f as usize).copied().unwrap_or(false);
                     }
                 }
@@ -238,8 +380,8 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
         }
         let mut edges = Vec::new();
         if opts.wireframe {
-            for e in o.mesh.edges() {
-                let (a, b) = o.mesh.edge_vertices(e);
+            for e in m.edges() {
+                let (a, b) = m.edge_vertices(e);
                 edges.push([a.raw(), b.raw()]);
             }
         }
@@ -348,8 +490,8 @@ fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -
             } else {
                 BACKFACE
             };
-            if opts.smooth {
-                let (na, nb, nc) = (it.nrm[a], it.nrm[b], it.nrm[c]);
+            if opts.shading != Shading::Flat {
+                let [na, nb, nc] = it.nrm[ti];
                 cv.triangle([sv[a], sv[b], sv[c]], |w0, w1, w2| {
                     let n = norm([
                         (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,

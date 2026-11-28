@@ -9,3 +9,4 @@ fuzz/artifacts/
 fuzz/Cargo.lock
 testdata/hlab
 web/pkg-weights/
+web/pkg-weights-lod/

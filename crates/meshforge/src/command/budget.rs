@@ -303,6 +303,34 @@ impl Session {
                         .hint("use lower-resolution operands"),
                 )
             }
+            #[cfg(not(feature = "decimate"))]
+            Command::Decimate { .. } => None,
+            #[cfg(feature = "decimate")]
+            Command::Decimate {
+                object,
+                ratio,
+                triangles,
+                ..
+            } => {
+                // Never adds geometry, but the result is all triangles: a quad
+                // mesh at ratio 0.9 has more faces after than before. Predict
+                // the target (an error target is bounded by the triangulation).
+                let m = mesh(object)?;
+                let tris = m
+                    .faces()
+                    .map(|f| m.face_degree(f).saturating_sub(2) as u64)
+                    .sum::<u64>();
+                let faces = match (ratio, triangles) {
+                    (Some(r), _) => ((tris as f64) * f64::from(r.clamp(0.0, 1.0))).floor() as u64,
+                    (None, Some(t)) => tris.min(u64::from(*t)),
+                    _ => tris,
+                };
+                Some(
+                    Prediction::grow(m, faces)
+                        .field(if ratio.is_some() { "ratio" } else { "triangles" })
+                        .hint("lower ratio / triangles"),
+                )
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(

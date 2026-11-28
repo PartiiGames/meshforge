@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Builds crates/meshforge-wasm for the browser and node (ES module + .wasm).
 #
-#   scripts/build-wasm.sh            # both builds, then a size table
+#   scripts/build-wasm.sh            # all three builds, then a size table
 #   scripts/build-wasm.sh full       # web/pkg/meshforge_wasm{.js,_bg.wasm}
 #   scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights{.js,_bg.wasm}
+#   scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod{.js,_bg.wasm}
 #
 # full: every feature (command Session, preview buffers, weights, booleans,
-#   UV, bevel, modifiers); the preview page and web/test use it.
+#   UV, bevel, modifiers, decimate); the preview page and web/test use it.
 # weights: `--no-default-features --features weights-only`: mesh core, glTF
 #   import/export, auto_weights_glb and transfer_weights_glb (for hlab).
 #   Built with its own cargo profile (release-wasm-weights, same settings) so
-#   the two builds keep separate caches.
+#   the builds keep separate caches.
+# lod: weights plus decimate_glb (`--features weights-lod`), for LOD tiers.
+#   Built by `all` too, so the size table shows what decimate costs.
 #
 # Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at the
 # exact version pinned in crates/meshforge-wasm/Cargo.toml. Runs wasm-opt -Oz
@@ -20,8 +23,8 @@ cd "$(dirname "$0")/.."
 
 WHICH=${1:-all}
 case "$WHICH" in
-  all | full | weights) ;;
-  *) echo "usage: $0 [all|full|weights]" >&2; exit 2 ;;
+  all | full | weights | lod) ;;
+  *) echo "usage: $0 [all|full|weights|lod]" >&2; exit 2 ;;
 esac
 
 WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")}
@@ -59,7 +62,7 @@ build() {
   local raw gz
   raw=$(wc -c < "$wasm" | tr -d ' ')
   gz=$(gzip -9 -c "$wasm" | wc -c | tr -d ' ')
-  SIZES+=("$(printf '%-8s %-44s %10s %10s %10s' "$label" "$wasm" "$bindgen" "$raw" "$gz")")
+  SIZES+=("$(printf '%-8s %-52s %10s %10s %10s' "$label" "$wasm" "$bindgen" "$raw" "$gz")")
 }
 
 if [ "$WHICH" = all ] || [ "$WHICH" = full ]; then
@@ -69,7 +72,11 @@ if [ "$WHICH" = all ] || [ "$WHICH" = weights ]; then
   build weights release-wasm-weights web/pkg-weights meshforge_weights \
     --no-default-features --features weights-only
 fi
+if [ "$WHICH" = all ] || [ "$WHICH" = lod ]; then
+  build lod release-wasm-lod web/pkg-weights-lod meshforge_weights_lod \
+    --no-default-features --features weights-lod
+fi
 
 echo
-printf '%-8s %-44s %10s %10s %10s\n' build file bindgen shipped gzip-9
+printf '%-8s %-52s %10s %10s %10s\n' build file bindgen shipped gzip-9
 for s in "${SIZES[@]}"; do echo "$s"; done

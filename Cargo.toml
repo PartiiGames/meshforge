@@ -23,3 +23,6 @@ panic = "abort"
 # cache apart from the full build (scripts/build-wasm.sh).
 [profile.release-wasm-weights]
 inherits = "release-wasm"
+
+[profile.release-wasm-lod]
+inherits = "release-wasm"

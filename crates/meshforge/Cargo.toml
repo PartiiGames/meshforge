@@ -19,19 +19,21 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
 ## for import/export and `modifiers` (every object carries a modifier stack).
-## `uv_unwrap` and `boolean` parse without their features but answer
-## `unsupported_op`.
+## `uv_unwrap`, `boolean` and `decimate` parse without their features but
+## answer `unsupported_op`.
 command = ["gltf", "modifiers", "dep:serde"]
 ## Automatic skin weights (`weights::auto_weights`) and weight transfer
 ## (`weights::transfer_weights`). Pulls in faer (sparse Cholesky).
 weights = ["dep:faer"]
 ## UV unwrap and packing (`uv`). Pulls in faer (conformal flattening).
 uv = ["dep:faer"]
+## Quadric edge-collapse simplification (`ops::decimate`), e.g. for LOD tiers.
+decimate = []
 ## Mesh booleans (`ops::boolean`).
 boolean = []
 ## Bevel edges / vertices (`ops::bevel_edges`, `ops::bevel_vertices`).
@@ -76,6 +78,10 @@ required-features = ["bevel"]
 [[test]]
 name = "budget_alloc"
 required-features = ["command"]
+
+[[test]]
+name = "decimate_props"
+required-features = ["decimate"]
 
 [[test]]
 name = "hlab"

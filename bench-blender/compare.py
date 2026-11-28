@@ -48,13 +48,23 @@ def output_match(bc, mc):
     if "volume" in be and "volume" in me:
         vb, vm = be["volume"], me["volume"]
         return bool(be.get("closed")) and bool(me.get("closed")) and abs(vb - vm) <= 1e-3 * max(abs(vb), 1e-12)
-    return counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"))
+    tol = (bc or {}).get("count_tolerance") or (mc or {}).get("count_tolerance")
+    return counts_match(bc and bc.get("output_counts"), mc and mc.get("output_counts"), tol)
 
 
-def counts_match(a, b):
+def counts_match(a, b, tol=None):
+    """Exact match, or within the relative `count_tolerance` of the case
+    (decimate: the two simplifiers stop a few triangles apart)."""
     if not a or not b:
         return None
-    return all(a.get(k) == b.get(k) for k in COUNT_KEYS)
+    tol = tol or {}
+
+    def ok(k):
+        x, y = a.get(k), b.get(k)
+        if k in tol and x is not None and y is not None:
+            return abs(x - y) <= tol[k] * max(abs(x), abs(y), 1)
+        return x == y
+    return all(ok(k) for k in COUNT_KEYS)
 
 
 def main(argv=None):

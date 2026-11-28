@@ -13,9 +13,9 @@ mod sha256;
 
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
-    bevel_edges, boolean_with_report, edges_by_angle, extrude_faces, merge_by_distance, mirror,
-    subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp, BooleanOptions,
-    MirrorOptions, NormalTopology,
+    bevel_edges, boolean_with_report, decimate, edges_by_angle, extrude_faces, merge_by_distance,
+    mirror, subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp,
+    BooleanOptions, DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -560,6 +560,29 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
+        "decimate" => {
+            // Collapse decimation to `ratio` of the triangles. The output is
+            // all triangles (Blender side: use_collapse_triangulate = True).
+            if p.get("method").and_then(Value::as_str).unwrap_or("collapse") != "collapse" {
+                return Err("only method = collapse is supported".into());
+            }
+            let ratio = f(&p, "ratio", 0.5) as f32;
+            Ok((
+                "meshforge::ops::decimate (QEM edge collapse)".into(),
+                Box::new(move |mut m| {
+                    let opts = DecimateOptions::default();
+                    let (t, r) = timed(|| decimate(&mut m, DecimateTarget::Ratio(ratio), &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let extra = json!({
+                        "triangles_before": r.triangles_before,
+                        "triangles_after": r.triangles_after,
+                        "target_triangles": r.target_triangles,
+                        "max_error_rel": r.max_error,
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         "uv_unwrap_pack" => {
             let opts = meshforge::uv::UnwrapOptions {
                 margin: f(&p, "margin", 0.001) as f32,
@@ -726,6 +749,9 @@ fn run_case(case: &Value, threads: usize, warmup: usize, repeat: usize) -> Value
             res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
+        if let Some(tol) = case.get("count_tolerance") {
+            res["count_tolerance"] = tol.clone();
+        }
         if repeat > 0 {
             for (k, v) in stats(&times).as_object().expect("object") {
                 res[k] = v.clone();

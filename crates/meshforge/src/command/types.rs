@@ -128,6 +128,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_isolated_vertices: bool,
     },
+    /// Simplifies the object to fewer triangles by quadric edge collapse
+    /// (`meshforge::ops::decimate`). Give exactly one of `ratio`,
+    /// `triangles`, `error`. The result is all triangles and every id changes.
+    Decimate {
+        /// Object name.
+        object: String,
+        /// Keep this fraction of the triangles, in (0, 1].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f32>,
+        /// Keep at most this many triangles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        triangles: Option<u32>,
+        /// Collapse while the error stays below this, relative to the
+        /// bounding-box diagonal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<f32>,
+        /// Vertices that must not move (their faces are kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_vertices: Option<Vec<u32>>,
+        /// Also lock the vertices of the current selection (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_selection: bool,
+        /// Keep edges sharper than this many degrees like seams (default: none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature_angle: Option<f32>,
+        /// Never move boundary vertices (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_boundary: bool,
+        /// Never remove a small shell entirely (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_shells: bool,
+    },
     /// Scales, then rotates, then translates vertices about a pivot.
     Transform {
         /// Object name.
@@ -530,6 +562,7 @@ pub const ALL_OPS: &[&str] = &[
     "merge_by_distance",
     "loop_cut",
     "delete_faces",
+    "decimate",
     "transform",
     "bevel",
     "array",
@@ -569,6 +602,7 @@ impl Command {
             Command::MergeByDistance { .. } => "merge_by_distance",
             Command::LoopCut { .. } => "loop_cut",
             Command::DeleteFaces { .. } => "delete_faces",
+            Command::Decimate { .. } => "decimate",
             Command::Transform { .. } => "transform",
             Command::Bevel { .. } => "bevel",
             Command::Array { .. } => "array",
@@ -1361,9 +1395,12 @@ pub struct CommandResult {
     /// `set_material`: faces assigned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assigned_faces: Option<usize>,
-    /// Labels of the commands undone or redone.
+    /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
+    /// Labels of the commands re-applied (`redo`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reapplied: Vec<String>,
     /// Undo/redo depth.
     pub history: HistoryInfo,
     /// Non-fatal notes.
@@ -1497,11 +1534,10 @@ pub enum CommandError {
         /// Encoder message.
         reason: String,
     },
-    /// Nothing to undo / redo.
-    NothingTo {
-        /// `undo` or `redo`.
-        action: String,
-    },
+    /// `undo` with an empty undo history.
+    NothingToUndo,
+    /// `redo` with an empty redo history.
+    NothingToRedo,
     /// A kernel invariant broke (a bug); the command was rolled back.
     Internal {
         /// Details.
@@ -1509,9 +1545,33 @@ pub enum CommandError {
     },
 }
 
+/// Ops that exist in the API but need a cargo feature: `(op, feature)`.
+pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
+    ("boolean", "boolean"),
+    ("uv_unwrap", "uv"),
+    ("decimate", "decimate"),
+];
+
+/// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
+const FEATURE_GATED_ON: &[bool] = &[
+    cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "decimate"),
+];
+
+/// The cargo feature `op` needs if this build was compiled without it
+/// (`None` when the op is available). Such ops still parse; applying one
+/// answers `unsupported_op`, and `ops_schema` lists it under `unavailable_ops`.
+pub fn unavailable_feature(op: &str) -> Option<&'static str> {
+    FEATURE_GATED_OPS
+        .iter()
+        .zip(FEATURE_GATED_ON)
+        .find(|((o, _), _)| *o == op)
+        .and_then(|(&(_, f), &on)| (!on).then_some(f))
+}
+
 impl CommandError {
     /// An `unsupported_op` for an op whose cargo feature is off.
-    #[allow(dead_code)] // unused when every feature is on
     pub(crate) fn unsupported(op: &str, feature: &str) -> Self {
         CommandError::UnsupportedOp {
             op: op.into(),
@@ -1665,7 +1725,8 @@ impl fmt::Display for CommandError {
                 write!(f, "{format} import failed: {reason}")
             }
             CommandError::Export { reason } => write!(f, "export failed: {reason}"),
-            CommandError::NothingTo { action } => write!(f, "nothing to {action}"),
+            CommandError::NothingToUndo => write!(f, "nothing to undo"),
+            CommandError::NothingToRedo => write!(f, "nothing to redo"),
             CommandError::Internal { reason } => write!(
                 f,
                 "internal error (the command was rolled back; please report): {reason}"

@@ -56,6 +56,7 @@ meshforge = { version = "0.1", default-features = false, features = ["gltf", "we
 | `weights` | on | `weights::auto_weights`, `weights::transfer_weights` and their building blocks | faer |
 | `uv` | on | UV unwrap and packing (`uv`) | faer |
 | `boolean` | on | mesh booleans (`ops::boolean`) | |
+| `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
@@ -66,8 +67,10 @@ Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
 `subdivide_catmull_clark`, normals, `displace`, `join_meshes`,
 `corner_normals`).
 
-With `command` on and `uv` or `boolean` off, `uv_unwrap` and `boolean`
-commands still parse but answer `{"code":"unsupported_op","op":..,"feature":..,"hint":..}`.
+With `command` on and `uv`, `boolean` or `decimate` off, those commands
+still parse but answer `{"code":"unsupported_op","op":..,"feature":..,"hint":..}`,
+and `command::schema::ops_schema()` lists them under `unavailable_ops`
+instead of `ops`.
 
 `scripts/check-features.sh` in the repository builds and lints every
 combination (each feature alone, none, the weights set, all) for native and

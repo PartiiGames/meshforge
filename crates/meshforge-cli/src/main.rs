@@ -1,7 +1,9 @@
 //! `meshforge`: command-line front end of the meshforge modelling kernel.
 //!
-//! Every subcommand prints human text by default and one JSON object with
-//! `--json` (`apply` always prints JSON). Diagnostics go to stderr. Exit codes:
+//! `apply`, `info`, `validate` and `ops` print one JSON object on stdout by
+//! default (`--text` for humans; `apply` is always JSON); `preview`, `weights`
+//! and `transfer` print text, or JSON with `--json`. Diagnostics go to
+//! stderr. Exit codes:
 //! 0 ok, 1 command error, 2 usage error. See docs/cli.md.
 #![forbid(unsafe_code)]
 
@@ -25,7 +27,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::process::ExitCode;
 
-/// Result of a subcommand: JSON for `--json`, text otherwise.
+/// Result of a subcommand: JSON (default for agents), or text.
 pub struct Out {
     pub json: Value,
     pub text: String,
@@ -39,21 +41,27 @@ Examples:
   cat steps.json | meshforge apply - --session crate.mfs
   meshforge apply --session crate.mfs -e '{\"op\":\"extrude\",\"object\":\"crate\",\"distance\":0.1}'
   meshforge preview crate.mfs -o out/crate.png --wireframe
-  meshforge info chair.glb --json
-  meshforge validate chair.glb
+  meshforge info crate.mfs                            per-object counts and bbox (JSON; --text for humans)
+  meshforge validate chair.glb --text
   meshforge weights body.glb --skeleton-from rig.glb --out skinned.glb
   meshforge transfer skinned.glb jacket.glb --out jacket_skinned.glb
 
 Exit codes: 0 ok, 1 command error (incl. unreadable files; JSON error on stdout), 2 usage error.
-'apply' always prints JSON on stdout; the others print text, or one JSON object with --json
-({\"ok\":false,\"error\":{...}} on failure). Logs and diagnostics go to stderr.";
+'apply', 'info', 'validate' and 'ops' print one JSON object on stdout (--text for humans);
+'preview', 'weights' and 'transfer' print text, or JSON with --json. On failure the JSON is
+{\"ok\":false,\"error\":{...}}. Logs and diagnostics go to stderr. Missing output
+directories are created (and reported on stderr).";
 
 #[derive(Parser)]
 #[command(name = "meshforge", version, about = "meshforge: modelling, rigging and mesh editing from the shell (pure Rust, CPU only).", after_help = TOP_HELP)]
 struct Cli {
-    /// Print one machine-readable JSON object on stdout.
+    /// Print one machine-readable JSON object on stdout (already the default
+    /// for apply, info, validate and ops).
     #[arg(long, global = true)]
     json: bool,
+    /// Print human-readable text instead of JSON (info, validate, ops).
+    #[arg(long, global = true, conflicts_with = "json")]
+    text: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -112,20 +120,20 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         #[arg(long)]
         keep_base64: bool,
     },
-    /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file.
+    /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
-        after_help = "Examples:\n  meshforge info chair.glb\n  meshforge info chair.glb --json"
+        after_help = "Examples:\n  meshforge info chair.glb\n  meshforge info crate.mfs          (a session: per-object counts, bbox, selection, history)\n  meshforge info chair.glb --text"
     )]
     Info {
-        /// .glb, .gltf or .obj file.
+        /// .glb, .gltf, .obj or .mfs file.
         file: String,
     },
     /// Import a file and report problems, each with how to fix it (exit 1 if any error).
     #[command(
-        after_help = "Examples:\n  meshforge validate chair.glb\n  meshforge validate chair.glb --json"
+        after_help = "Examples:\n  meshforge validate chair.glb\n  meshforge validate crate.mfs\n  meshforge validate chair.glb --text"
     )]
     Validate {
-        /// .glb, .gltf or .obj file.
+        /// .glb, .gltf, .obj or .mfs file.
         file: String,
     },
     /// Automatic skin weights (bone heat) for a mesh against a skeleton.
@@ -180,8 +188,12 @@ Examples:
 
 Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z), back,
 side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
+Shading uses the normals the GLB export writes (default: export_glb's default, auto with
+hard edges above 30 degrees), so the sheet looks like the asset in the game; --shading flat
+shows the facets. The reply reports \"shading\" (and \"angle_deg\").
 Back faces are drawn red: red means flipped normals or open geometry seen from inside.
-Selected faces are orange (selected vertices: yellow dots). The gizmo shows X red, Y green, Z blue."
+Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
+drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
     )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.
@@ -201,9 +213,20 @@ Selected faces are orange (selected vertices: yellow dots). The gizmo shows X re
         /// Colour the current selection (from a session, or set with --commands).
         #[arg(long)]
         highlight_selection: bool,
-        /// Smooth shading (default: flat, which shows the faces).
-        #[arg(long)]
+        /// Normals to shade with, as export_glb's "normals": auto, flat, smooth or keep
+        /// (default: what a plain export writes, i.e. auto at 30 degrees).
+        #[arg(long, value_name = "MODE")]
+        shading: Option<String>,
+        /// Hard-edge angle for --shading auto (default 30).
+        #[arg(long, value_name = "DEG")]
+        angle_deg: Option<f32>,
+        /// Same as --shading smooth (kept for compatibility).
+        #[arg(long, hide = true, conflicts_with = "shading")]
         smooth: bool,
+        /// Draw the objects' own meshes (the cages edit commands act on) instead of
+        /// their evaluated modifier stacks (what export writes; the default).
+        #[arg(long)]
+        cage: bool,
         /// One row of views per object, labelled with its name.
         #[arg(long)]
         per_object: bool,
@@ -220,7 +243,7 @@ Selected faces are orange (selected vertices: yellow dots). The gizmo shows X re
     /// List every command of the JSON command API, with fields and an example. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops\n  meshforge ops extrude\n  meshforge ops --json"
+        after_help = "Examples:\n  meshforge ops                 JSON: every op with typed fields, the selector keys, error codes\n  meshforge ops extrude         one op\n  meshforge ops --text          human-readable list"
     )]
     Ops {
         /// Show one op in detail.
@@ -290,15 +313,26 @@ fn render_preview(
     let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
     Ok(Out {
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
-            "triangles": png.triangles, "views": views, "objects": names, "ms": (ms * 10.0).round() / 10.0}),
+            "triangles": png.triangles, "views": views, "objects": names,
+            "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+            "modifiers": if opts.cage { "cage" } else { "evaluated" },
+            "ms": (ms * 10.0).round() / 10.0}),
         text: format!(
-            "wrote {out} ({}x{}, {} views, {} triangles, {ms:.0} ms)\n",
+            "wrote {out} ({}x{}, {} views, {} triangles, {} shading, {ms:.0} ms)\n",
             png.width,
             png.height,
             opts.views.len(),
-            png.triangles
+            png.triangles,
+            shading_label(opts.shading)
         ),
     })
+}
+
+fn shading_label(s: render::Shading) -> String {
+    match s.angle_deg() {
+        Some(a) => format!("{} {a} deg", s.name()),
+        None => s.name().to_string(),
+    }
 }
 
 fn dispatch(cmd: Cmd) -> CliResult<Out> {
@@ -347,7 +381,10 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             views,
             wireframe,
             highlight_selection,
+            shading,
+            angle_deg,
             smooth,
+            cage,
             per_object,
             no_labels,
             object,
@@ -358,7 +395,15 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 views: render::parse_views(&views)?,
                 wireframe,
                 highlight: highlight_selection,
-                smooth,
+                shading: render::Shading::parse(
+                    if smooth {
+                        Some("smooth")
+                    } else {
+                        shading.as_deref()
+                    },
+                    angle_deg,
+                )?,
+                cage,
                 labels: !no_labels,
                 per_object,
             };
@@ -375,9 +420,14 @@ fn print_stdout(s: &str) {
 }
 
 fn main() -> ExitCode {
-    let wants_json = std::env::args()
-        .skip(1)
-        .any(|a| a == "--json" || a == "apply" || a == "run");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_json = !args.iter().any(|a| a == "--text")
+        && args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--json" | "apply" | "run" | "info" | "validate" | "ops" | "commands"
+            )
+        });
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
@@ -413,7 +463,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let json_mode = cli.json || matches!(cli.cmd, Cmd::Apply { .. });
+    let json_mode = match cli.cmd {
+        Cmd::Apply { .. } => true,
+        Cmd::Info { .. } | Cmd::Validate { .. } | Cmd::Ops { .. } => !cli.text,
+        _ => cli.json,
+    };
     match dispatch(cli.cmd) {
         Ok(out) => {
             if json_mode {

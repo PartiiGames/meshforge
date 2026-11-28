@@ -5,112 +5,14 @@
 //! Errors use the command API's shape: the report is
 //! `{"ok":false,"error":{"code":..,"message":..,"hint":..}}` and `glb()` is empty.
 
-use meshforge::io::gltf;
+use crate::glb::{export, fail, finish, import, options, Fail, GlbResult};
 use meshforge::weights::{
     auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, SkinnedMeshRef,
     TransferOptions, TransferSource, TriMeshRef, WeightsReport,
 };
 use meshforge::{Point3, Scene, SkinWeights};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
-
-/// The result of a weights call: a JSON report and, on success, glb bytes.
-#[wasm_bindgen]
-pub struct WeightsResult {
-    ok: bool,
-    report: String,
-    glb: Vec<u8>,
-}
-
-#[wasm_bindgen]
-impl WeightsResult {
-    /// Whether the call succeeded.
-    pub fn ok(&self) -> bool {
-        self.ok
-    }
-    /// The JSON report (`{"ok":true,...}` or `{"ok":false,"error":{...}}`).
-    pub fn report_json(&self) -> String {
-        self.report.clone()
-    }
-    /// `Uint8Array` with the skinned glb (empty on error). Moves the bytes
-    /// out: a second call returns an empty array.
-    pub fn glb(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.glb)
-    }
-}
-
-struct Fail {
-    code: &'static str,
-    message: String,
-    hint: String,
-}
-
-fn fail(code: &'static str, message: impl Into<String>, hint: impl Into<String>) -> Fail {
-    Fail {
-        code,
-        message: message.into(),
-        hint: hint.into(),
-    }
-}
-
-fn finish(r: Result<(Value, Vec<u8>), Fail>) -> WeightsResult {
-    match r {
-        Ok((mut v, glb)) => {
-            v["ok"] = json!(true);
-            v["glb_bytes"] = json!(glb.len());
-            WeightsResult {
-                ok: true,
-                report: v.to_string(),
-                glb,
-            }
-        }
-        Err(f) => WeightsResult {
-            ok: false,
-            report: json!({"ok": false, "error": {"code": f.code, "message": f.message, "hint": f.hint}})
-                .to_string(),
-            glb: Vec::new(),
-        },
-    }
-}
-
-/// Parses an options object, rejecting unknown keys. `""` means `{}`.
-fn options(json: &str, known: &[&str]) -> Result<Map<String, Value>, Fail> {
-    if json.trim().is_empty() {
-        return Ok(Map::new());
-    }
-    let v: Value = serde_json::from_str(json).map_err(|e| {
-        fail(
-            "parse",
-            format!("options are not JSON: {e}"),
-            "pass a JSON object such as {} or \"\"",
-        )
-    })?;
-    let Value::Object(m) = v else {
-        return Err(fail(
-            "parse",
-            "options must be a JSON object",
-            "pass {} or \"\"",
-        ));
-    };
-    if let Some(k) = m.keys().find(|k| !known.contains(&k.as_str())) {
-        return Err(fail(
-            "parse",
-            format!("unknown option '{k}'"),
-            format!("known options: {}", known.join(", ")),
-        ));
-    }
-    Ok(m)
-}
-
-fn import(bytes: &[u8], what: &str) -> Result<Scene, Fail> {
-    gltf::import(bytes).map_err(|e| {
-        fail(
-            "import",
-            format!("cannot import the {what}: {e}"),
-            "pass the bytes of a binary glTF 2.0 file (.glb)",
-        )
-    })
-}
 
 fn lower_debug<T: std::fmt::Debug>(t: T) -> String {
     let mut out = String::new();
@@ -161,16 +63,6 @@ fn to_skin(w: &[Influences4]) -> SkinWeights {
     SkinWeights::from_fixed(&j, &wt).unwrap_or_default()
 }
 
-fn export(scene: &Scene) -> Result<Vec<u8>, Fail> {
-    gltf::export_glb(scene).map_err(|e| {
-        fail(
-            "export",
-            format!("cannot encode the glb: {e}"),
-            "this is a meshforge bug; please report it",
-        )
-    })
-}
-
 /// Automatic skin weights (heat diffusion) for every mesh in `body`.
 ///
 /// The skeleton comes from `skeleton_glb` (a glb with a skinned mesh bound to
@@ -178,7 +70,7 @@ fn export(scene: &Scene) -> Result<Vec<u8>, Fail> {
 /// `{"skin": 0}` picks which glTF skin is the skeleton (default 0).
 /// Returns the meshes of `body` skinned to that skeleton, as a glb.
 #[wasm_bindgen]
-pub fn auto_weights_glb(body: &[u8], skeleton_glb: &[u8], options_json: &str) -> WeightsResult {
+pub fn auto_weights_glb(body: &[u8], skeleton_glb: &[u8], options_json: &str) -> GlbResult {
     finish(auto_weights_impl(body, skeleton_glb, options_json))
 }
 
@@ -269,7 +161,7 @@ fn auto_weights_impl(
 /// prefix out of the result. Returns the target meshes skinned to the source
 /// skeleton, as a glb.
 #[wasm_bindgen]
-pub fn transfer_weights_glb(source: &[u8], target: &[u8], options_json: &str) -> WeightsResult {
+pub fn transfer_weights_glb(source: &[u8], target: &[u8], options_json: &str) -> GlbResult {
     finish(transfer_impl(source, target, options_json))
 }
 
@@ -398,6 +290,7 @@ fn transfer_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meshforge::io::gltf;
     use meshforge::math::mat4_from_trs;
     use meshforge::{Mesh, Skeleton};
 
