@@ -47,6 +47,7 @@ fn main() {
             }
             "--keep-shells" => opts.keep_shells = true,
             "--seams-off" => opts.preserve_seams = false,
+            "--no-guard" => opts.hausdorff_guard = false,
             x => targets.push(x.parse::<usize>().expect("triangle target")),
         }
     }
@@ -127,7 +128,12 @@ fn main() {
                     ..Default::default()
                 }
             }
-            None => decimate(&mut m, DecimateTarget::Triangles(target), &opts).expect("decimate"),
+            None => {
+                let t = std::time::Instant::now();
+                let r = decimate(&mut m, DecimateTarget::Triangles(target), &opts).expect("decimate");
+                println!("  decimate {target}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+                r
+            }
         };
         let mt = tri_idx(&m);
         let bvh = Bvh::new(m.positions(), &mt);

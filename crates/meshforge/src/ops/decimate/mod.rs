@@ -633,10 +633,12 @@ pub fn decimate(
         erode: !opts.keep_shells,
         seams: opts.preserve_seams,
         track: opts.hausdorff_guard,
+        face_check: std::env::var_os("MF_NOFACE").is_none(), // TEMP knob
         quadric_weight: QUADRIC_WEIGHT,
         max_points: MAX_POINTS,
         batch: BATCH,
     };
+    let t_prof = std::time::Instant::now(); // TEMP PROF
     let mut work = Work::new(
         Input {
             pos,
@@ -664,6 +666,9 @@ pub fn decimate(
     } else {
         Default::default()
     };
+    if std::env::var_os("MF_STATS").is_some() {
+        eprintln!("TEMP PROF new+run {:?} {:?}", t_prof.elapsed(), stats);
+    }
 
     // ----- rebuild the mesh ------------------------------------------------------------
     let mut out_index = vec![NONE; nv];

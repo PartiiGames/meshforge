@@ -85,6 +85,8 @@ const ANCHOR_TRIS: usize = 64;
 const EXACT: u32 = 1 << 31;
 /// Most steps of a surface walk (see `Work::walk_dist2`).
 const WALK_STEPS: usize = 24;
+/// Smallest batch of guard measurements run in parallel.
+const PAR_BATCH: usize = 8;
 /// Largest radius (unit diagonal) searched for other shells near a
 /// vanishing one.
 const VANISH_RADIUS: f64 = 0.03;
@@ -111,6 +113,9 @@ pub(super) struct Params {
     pub cos_flip: f64,
     /// Minimum cosine between a face normal and its input normal.
     pub cos_orig: f64,
+    /// Refuse collapses leaving a triangle that faces away from the input
+    /// triangle nearest its centroid (guard mode only).
+    pub face_check: bool,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -196,6 +201,9 @@ pub(super) struct RunStats {
     pub pops: usize,
     pub requeued: usize,
     pub evals: usize,
+    pub flip_refused: usize,
+    pub batches: usize,
+    pub par_batches: usize,
 }
 
 pub(super) struct Work {
@@ -1620,6 +1628,89 @@ impl Work {
         m
     }
 
+    /// Whether every triangle around the merged vertex, if `pl` is applied
+    /// with `c`, faces the same way as the input triangle nearest its
+    /// centroid (the test of [`super::quality`]'s flipped faces). Layered
+    /// parts (garments over a body, cards) can otherwise end up with
+    /// triangles whose nearest input is the back of another layer.
+    fn faces_input(&self, pl: &Plan, c: &Cand) -> bool {
+        let Some(bvh) = &self.rbvh else {
+            return true;
+        };
+        FAN.with(|f| {
+            let mut fan = f.borrow_mut();
+            self.build_fan(pl, c.p, &mut fan);
+            for (t, p) in fan.iter() {
+                let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                let q = [
+                    (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+                    (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+                    (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+                ];
+                let tv = self.tv[*t as usize];
+                let start = tv
+                    .into_iter()
+                    .find(|&x| x != pl.gone && x != pl.keep)
+                    .unwrap_or(pl.keep);
+                let (d, mut near) = self.walk_tri(start, q);
+                let q32 = [q[0] as f32, q[1] as f32, q[2] as f32];
+                if let Some(h) = bvh.closest_point(q32, d as f32) {
+                    near = h.tri;
+                }
+                if near == NONE {
+                    continue;
+                }
+                let o = self.n0[near as usize].map(f64::from);
+                if dot(o, n) < 0.0 {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
+    /// The input triangle nearest `q` found by a surface walk from input
+    /// vertex `start` (squared distance, triangle; an upper bound).
+    fn walk_tri(&self, start: u32, q: [f64; 3]) -> (f64, u32) {
+        let d2 = |v: u32| {
+            let p = self.pos0[v as usize];
+            let d = [p[0] as f64 - q[0], p[1] as f64 - q[1], p[2] as f64 - q[2]];
+            dot(d, d)
+        };
+        let (mut u, mut du) = (start, d2(start));
+        for _ in 0..WALK_STEPS {
+            let mut best = (du, u);
+            let (s, n) = (
+                self.oadj_start[u as usize] as usize,
+                self.oadj_len[u as usize] as usize,
+            );
+            for &t in &self.oadj[s..s + n] {
+                for x in self.tv_orig[t as usize] {
+                    let d = d2(x);
+                    if d < best.0 {
+                        best = (d, x);
+                    }
+                }
+            }
+            if best.1 == u {
+                break;
+            }
+            (du, u) = best;
+        }
+        let (s, n) = (
+            self.oadj_start[u as usize] as usize,
+            self.oadj_len[u as usize] as usize,
+        );
+        let mut m = (f64::INFINITY, NONE);
+        for &t in &self.oadj[s..s + n] {
+            let d = point_tri_dist2(q, &self.tv0(t));
+            if d < m.0 {
+                m = (d, t);
+            }
+        }
+        m
+    }
+
     /// Squared distance from what vanishes with `pl` (the end points, the
     /// vertices opposite, their input positions and the points carried by the
     /// dying triangles) to the anchor shells.
@@ -2020,16 +2111,27 @@ impl Work {
         {
             let me = &*self;
             let b = &batch;
-            par_fill(&mut out, |i, o| {
+            let f = |i: usize, o: &mut (u32, f64)| {
                 let e = b[i];
                 let Some(pl) = me.plan(e.a, e.b) else { return };
                 let idx = [0, 1, 2, 3];
                 if let Some((j, cost)) = me.cheapest(&pl, &idx[..pl.ncand]) {
                     *o = (j as u32, cost);
                 }
-            });
+            };
+            // A fork-join costs more than a few measurements (and much more
+            // on a loaded machine, where idle workers must be woken).
+            if batch.len() >= PAR_BATCH {
+                par_fill(&mut out, f);
+            } else {
+                for (i, o) in out.iter_mut().enumerate() {
+                    f(i, o);
+                }
+            }
         }
         st.evals += batch.len();
+        st.batches += 1;
+        st.par_batches += (batch.len() >= PAR_BATCH) as usize;
         for (e, &(j, cost)) in batch.iter().zip(&out) {
             if j == NONE {
                 continue;
@@ -2209,6 +2311,11 @@ impl Work {
                 if c.cost > max_cost {
                     st.error_limited = true;
                     break 'rounds;
+                }
+                if guard && self.params.face_check && !pl.vanish && !self.faces_input(&pl, &c) {
+                    st.refused += 1;
+                    st.flip_refused += 1;
+                    continue;
                 }
                 self.collapse(&pl, &c);
                 if guard {
