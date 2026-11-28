@@ -476,11 +476,13 @@ fn uv_unwrap_replaces_primitive_uvs_quietly() {
 #[test]
 fn bbox_reports_the_evaluated_stack() {
     let mut s = Session::new();
-    ok(
+    let r = ok(
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"post","size":0.2,"center":[2,0,0]}),
     );
-    // Without modifiers: bbox is the mesh, no cage_bbox.
+    assert_eq!(r["stats"]["tris"], 12, "{r}");
+    assert!(r["stats"].get("cage_tris").is_none(), "{r}");
+    // Without modifiers: bbox is the mesh, no cage_bbox, no cage_* counts.
     let q = ok(
         &mut s,
         json!({"op":"query","object":"post","include":["bbox"]}),
@@ -491,8 +493,6 @@ fn bbox_reports_the_evaluated_stack() {
         json!({"op":"query","object":"post","include":["counts"]}),
     );
     assert!(r["query"]["counts"].get("evaluated").is_none(), "{r}");
-    assert!(r["stats"].get("cage_tris").is_none(), "{r}");
-    assert_eq!(r["stats"]["tris"], 12, "{r}");
     // A radial fence: eight posts on a ring of radius 2 around the origin.
     let r = ok(
         &mut s,

@@ -163,7 +163,7 @@ const API = `declare module "meshforge" {
     deleted_vertices?: number[];
     counts?: { vertices: number; edges: number; faces: number };
     selection?: { domain: "faces" | "vertices"; count: number; ids: number[]; truncated?: boolean };
-    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; glb_bytes?: number };
+    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number };
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
