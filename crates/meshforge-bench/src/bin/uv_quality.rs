@@ -371,8 +371,8 @@ fn main() {
             r["splits"] = json!(rep.splits);
             r["topology_cuts"] = json!(rep.topology_cuts);
             eprintln!(
-                "  {name} {meth}: splits {} topology cuts {} warnings {:?}",
-                rep.splits, rep.topology_cuts, rep.warnings
+                "  {name} {meth}: splits {} topology cuts {} warnings {:?} min {:.2} ms",
+                rep.splits, rep.topology_cuts, rep.warnings, times[0]
             );
             out.push(r);
         }

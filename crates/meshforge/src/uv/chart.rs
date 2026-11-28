@@ -83,9 +83,21 @@ impl<'a> Ctx<'a> {
         cm
     }
 
-    /// A scratch buffer for [`Ctx::build_with`].
-    pub fn scratch(&self) -> Vec<u32> {
-        vec![u32::MAX; self.mesh.halfedge_slots()]
+    /// [`Ctx::build_with`] with a per-thread scratch buffer (allocated
+    /// once per thread and grown as needed), so charts can be built in
+    /// parallel without a mesh-sized allocation per task.
+    pub fn build_scratch(&self, faces: Vec<FaceId>) -> ChartMesh {
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        SCRATCH.with(|s| {
+            let mut s = s.borrow_mut();
+            let n = self.mesh.halfedge_slots();
+            if s.len() < n {
+                s.resize(n, u32::MAX);
+            }
+            self.build_with(&mut s, faces)
+        })
     }
 
     /// [`Ctx::build`] with caller-owned scratch (one per thread; every

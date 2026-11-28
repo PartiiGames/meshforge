@@ -454,6 +454,25 @@ pub(crate) fn boundary_self_intersects(cm: &ChartMesh, uv: &[V2]) -> bool {
     if nb < 4 {
         return false;
     }
+    let cross = |i: usize, j: usize| -> bool {
+        let ei = cm.boundary[i];
+        let ej = cm.boundary[j];
+        if ei[0] == ej[0] || ei[0] == ej[1] || ei[1] == ej[0] || ei[1] == ej[1] {
+            return false;
+        }
+        let (p1, p2) = (uv[ei[0] as usize], uv[ei[1] as usize]);
+        let (p3, p4) = (uv[ej[0] as usize], uv[ej[1] as usize]);
+        let d1 = orient2(p3, p4, p1);
+        let d2 = orient2(p3, p4, p2);
+        let d3 = orient2(p1, p2, p3);
+        let d4 = orient2(p1, p2, p4);
+        ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+            && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    };
+    // Small boundaries: every pair, no buckets to allocate.
+    if nb <= 40 {
+        return (0..nb).any(|i| (i + 1..nb).any(|j| cross(i, j)));
+    }
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for e in &cm.boundary {
@@ -486,21 +505,8 @@ pub(crate) fn boundary_self_intersects(cm: &ChartMesh, uv: &[V2]) -> bool {
     }
     for bk in &buckets {
         for (ii, &i) in bk.iter().enumerate() {
-            let ei = cm.boundary[i as usize];
             for &j in &bk[ii + 1..] {
-                let ej = cm.boundary[j as usize];
-                if ei[0] == ej[0] || ei[0] == ej[1] || ei[1] == ej[0] || ei[1] == ej[1] {
-                    continue;
-                }
-                let (p1, p2) = (uv[ei[0] as usize], uv[ei[1] as usize]);
-                let (p3, p4) = (uv[ej[0] as usize], uv[ej[1] as usize]);
-                let d1 = orient2(p3, p4, p1);
-                let d2 = orient2(p3, p4, p2);
-                let d3 = orient2(p1, p2, p3);
-                let d4 = orient2(p1, p2, p4);
-                if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-                    && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
-                {
+                if cross(i as usize, j as usize) {
                     return true;
                 }
             }
