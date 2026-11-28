@@ -419,8 +419,10 @@ pub fn refine_mouth(
 /// [`refine_mouth`] with a caller's acceptance test: `gate` returns the
 /// original triangles it rejects (e.g. ones that newly flip under a morph;
 /// empty = accept). Up to 16 repair rounds: fit the scale to the budget by
-/// bisection, refine, and take the rejected triangles' vertices out of the
-/// region (wider rings on repeats). Then the scale steps down by 8%
+/// bisection, refine, and keep the rejected triangles whole
+/// ([`refine_region_protected`](super::refine_region_protected)); a triangle
+/// rejected a third time also takes its vertices (then wider rings) out of
+/// the region. Then the scale steps down by 8%
 /// (up to 12 times). Scale 0 (no refinement) if nothing passes.
 /// Deterministic.
 pub fn refine_mouth_gated(
@@ -436,6 +438,7 @@ pub fn refine_mouth_gated(
     // Only the lips' own surface: separate pieces (teeth, gums, tongue, a
     // mouth bag) in the same primitive keep their vertices and triangles.
     let skin = same_component(positions, triangles, mouth.corners[0]);
+    let protect = std::cell::RefCell::new(vec![false; triangles.len()]);
     let run = |s: f32, blocked: &[bool]| -> Result<(super::Refined, Vec<u8>), super::RefineError> {
         let mut lv = mouth_levels(positions, mouth, opts, s);
         for ((l, &b), &k) in lv.iter_mut().zip(blocked).zip(&skin) {
@@ -443,7 +446,8 @@ pub fn refine_mouth_gated(
                 *l = 0;
             }
         }
-        Ok((super::refine_region(positions, triangles, &lv, ropts)?, lv))
+        let pr = protect.borrow();
+        Ok((super::refine_region_protected(positions, triangles, &lv, &pr, ropts)?, lv))
     };
     let none = vec![false; n];
     // Largest scale within the budget with the current blocked set.
@@ -486,6 +490,12 @@ pub fn refine_mouth_gated(
         for &f in &bad {
             let f = f as usize;
             hits[f] = hits[f].saturating_add(1);
+            // First, keep the triangle whole (its edges unsplit); only if it
+            // keeps coming back, take vertices out of the region too.
+            protect.borrow_mut()[f] = true;
+            if hits[f] < 3 {
+                continue;
+            }
             // Block the triangle's vertices, then one more ring per repeat
             // (closure can reach it from further out).
             let mut front: Vec<u32> = triangles[f].to_vec();
@@ -493,7 +503,7 @@ pub fn refine_mouth_gated(
                 blocked[v as usize] = true;
             }
             // Rings: 0, 1, 2, 4, 6, ... (closure chains along slivers).
-            let rings = if hits[f] <= 2 { hits[f] - 1 } else { 2 * (hits[f] - 2) };
+            let rings = 2 * (hits[f] - 3);
             for _ in 0..rings {
                 let mut next = Vec::new();
                 for &v in &front {

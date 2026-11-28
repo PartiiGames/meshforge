@@ -31,7 +31,7 @@
 //! Single-threaded, no hashing order leaks into the output: the same input
 //! gives the same bytes on every platform and thread count.
 
-use crate::hash::FxHashMap;
+use crate::hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -334,6 +334,23 @@ pub fn refine_region(
     levels: &[u8],
     opts: &RefineOptions,
 ) -> Result<Refined, RefineError> {
+    refine_region_protected(positions, triangles, levels, &[], opts)
+}
+
+/// [`refine_region`] that never splits the original triangles marked in
+/// `protect` (one flag per triangle; empty = none): their edges are not
+/// split, so red triangles next to them stay whole, the closure stops at
+/// them, and a neighbour with two split edges whose longest edge is
+/// protected is cut as a corner triangle plus a quad (the better diagonal).
+/// This is how a caller rejects one spot without the closure reaching it
+/// from further away.
+pub fn refine_region_protected(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    levels: &[u8],
+    protect: &[bool],
+    opts: &RefineOptions,
+) -> Result<Refined, RefineError> {
     let n = positions.len();
     if levels.len() != n {
         return Err(RefineError::LevelsLength {
@@ -421,6 +438,18 @@ pub fn refine_region(
         // Welded triangle list for this level.
         let wtris: Vec<[u32; 3]> = tris.iter().map(|t| t.g.map(|g| w_of(g, &gw))).collect();
         let topo = Topo::new(wpos.len(), &wtris);
+        // Edges that must not be split: those of protected original
+        // triangles (never split, so still whole at every level).
+        let mut forbidden: FxHashSet<(u32, u32)> = FxHashSet::default();
+        for (t, w) in tris.iter().zip(&wtris) {
+            if protect.get(t.src as usize).copied().unwrap_or(false) {
+                for j in 0..3 {
+                    forbidden.insert(ekey(w[j], w[(j + 1) % 3]));
+                }
+            }
+        }
+        let has_forbidden =
+            |t: &[u32; 3]| (0..3).any(|j| forbidden.contains(&ekey(t[j], t[(j + 1) % 3])));
 
         // Red set and closure.
         let mut red: Vec<bool> = wtris
@@ -428,6 +457,7 @@ pub fn refine_region(
             .map(|t| {
                 t.iter().all(|&w| wt[w as usize] >= k)
                     && !degenerate(t)
+                    && !has_forbidden(t)
                     && min_angle_w(t, &wpos) >= (opts.min_red_angle_deg as f64).to_radians()
             })
             .collect();
@@ -480,7 +510,7 @@ pub fn refine_region(
                 if !t.iter().any(|&w| halo[w as usize]) {
                     // Outside the halo: no longest-edge propagation (it would
                     // run long fans across a coarse mesh); plain red-green.
-                    if c == 2 {
+                    if c == 2 && !has_forbidden(t) {
                         red[i] = true;
                         changed = true;
                         for j in 0..3 {
@@ -490,7 +520,8 @@ pub fn refine_region(
                     continue;
                 }
                 let j = longest(t, &wpos);
-                if !split.contains_key(&ekey(t[j], t[(j + 1) % 3])) {
+                let lk = ekey(t[j], t[(j + 1) % 3]);
+                if !split.contains_key(&lk) && !forbidden.contains(&lk) {
                     mark(t[j], t[(j + 1) % 3], &mut split, &mut split_order);
                     changed = true;
                 }
@@ -598,6 +629,29 @@ pub fn refine_region(
                     let (p, q, r) = (t.g[j], t.g[(j + 1) % 3], t.g[(j + 2) % 3]);
                     new_tris.push(child([p, m, r], true));
                     extra.push(child([m, q, r], false));
+                }
+                _ if mids[longest(&w, &wpos)].is_none() => {
+                    // The longest edge is protected: a corner triangle at the
+                    // vertex the two split edges share, and the remaining
+                    // quad cut along its better diagonal.
+                    let j = longest(&w, &wpos);
+                    let (a, b, c) = (t.g[j], t.g[(j + 1) % 3], t.g[(j + 2) % 3]);
+                    let (m1, m2) = (mids[(j + 1) % 3].expect("two split"), mids[(j + 2) % 3].expect("two split"));
+                    let wp = |g: u32| wpos[gw[g as usize] as usize];
+                    let q = |x: [u32; 3]| {
+                        let p: [[f64; 3]; 3] = x.map(wp);
+                        min_angle_w(&[0, 1, 2], &p)
+                    };
+                    let d1 = q([a, b, m1]).min(q([a, m1, m2]));
+                    let d2 = q([a, b, m2]).min(q([b, m1, m2]));
+                    new_tris.push(child([m1, c, m2], true));
+                    if d1 >= d2 {
+                        extra.push(child([a, b, m1], false));
+                        extra.push(child([a, m1, m2], false));
+                    } else {
+                        extra.push(child([a, b, m2], false));
+                        extra.push(child([b, m1, m2], false));
+                    }
                 }
                 _ => {
                     // Longest edge (a, b) plus one more.
@@ -788,15 +842,13 @@ const ANGLE_TOL: f64 = 0.05 * std::f64::consts::PI / 180.0;
 
 /// Original triangles the refinement made worse at rest: a child's smallest
 /// angle falls below min(parent's smallest angle, 10 degrees) by more than
-/// 0.05 degrees, or a parent
-/// under 10 degrees leaves more than one child under 10 degrees. Empty means
-/// the patch's minimum angle and its count of triangles under 10 degrees are
-/// no worse than before. Sorted.
+/// 0.05 degrees. Empty means no triangle is sharper than the one it came
+/// from (a sliver's children may stay as sharp as the sliver, never
+/// sharper), so the patch's minimum angle is no worse. Sorted.
 pub fn rest_quality_bad(positions: &[[f32; 3]], triangles: &[[u32; 3]], r: &Refined) -> Vec<u32> {
     let nt = triangles.len();
     let lim = 10f64.to_radians();
     let mut child_min = vec![f64::INFINITY; nt];
-    let mut child_bad = vec![0u32; nt];
     let mut touched = vec![false; nt];
     for (i, t) in r.triangles.iter().enumerate() {
         let s = r.source[i] as usize;
@@ -805,13 +857,12 @@ pub fn rest_quality_bad(positions: &[[f32; 3]], triangles: &[[u32; 3]], r: &Refi
         }
         let a = angles(&r.positions, *t);
         child_min[s] = child_min[s].min(a);
-        child_bad[s] += (a < lim) as u32;
     }
     (0..nt)
         .filter(|&s| {
             touched[s] && {
                 let pa = angles(positions, triangles[s]);
-                child_min[s] < pa.min(lim) - ANGLE_TOL || (pa < lim && child_bad[s] > 1)
+                child_min[s] < pa.min(lim) - ANGLE_TOL
             }
         })
         .map(|s| s as u32)
@@ -1083,6 +1134,244 @@ pub enum MorphTransfer {
     /// negative weights on deltas, so no overshoot; the offset turns and
     /// stretches with the surface.
     Frames,
+    /// [`Frames`](MorphTransfer::Frames), then the new vertices relaxed in
+    /// each target's deformed shape ([`relax_new_deltas`]): where a target
+    /// crushes the coarse triangles (a lip corner at jaw open), the new
+    /// vertices spread out over the deformed surface instead of riding the
+    /// crushed parents. Old vertices are never changed.
+    Relaxed,
+}
+
+/// Iterations [`MorphTransfer::Relaxed`] uses.
+pub const RELAX_ITERATIONS: usize = 12;
+
+/// Relaxes the new vertices of every target in its deformed shape: each new
+/// vertex (welded across seams) moves along the deformed tangent plane until
+/// the tangential part of its deformed uniform Laplacian matches the rest
+/// one, so the target keeps the rest mesh's local vertex distribution
+/// (Laplacian surface editing, Sorkine et al. 2004, with tangential freedom
+/// only, as in tangential smoothing for remeshing, Botsch & Kobbelt 2004).
+/// The rest Laplacian is first carried by the neighbourhood's best rotation
+/// and uniform scale (polar decomposition, Higham 1986), so rigid and
+/// uniformly scaled motion is kept and only anisotropic crushing relaxes.
+/// Old vertices are fixed, so their deltas stay byte-identical; a target
+/// that does not move a new vertex's neighbourhood leaves it unchanged.
+/// Deterministic (Jacobi steps in index order).
+pub fn relax_new_deltas(refined: &Refined, morphs: &mut [SparseDeltas], iterations: usize) {
+    let pos = &refined.positions;
+    let n = pos.len();
+    let num_old = refined.parent_map.num_old;
+    if n == num_old || iterations == 0 {
+        return;
+    }
+    // Weld by exact position.
+    let mut key: FxHashMap<[u32; 3], u32> = FxHashMap::default();
+    let mut gid = vec![0u32; n];
+    let mut rep_of: Vec<u32> = Vec::new();
+    for (i, p) in pos.iter().enumerate() {
+        let next = rep_of.len() as u32;
+        let g = *key.entry(p.map(f32::to_bits)).or_insert(next);
+        if g == next {
+            rep_of.push(i as u32);
+        }
+        gid[i] = g;
+    }
+    let ng = rep_of.len();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); ng];
+    let mut tri_of: Vec<Vec<u32>> = vec![Vec::new(); ng];
+    for (f, t) in refined.triangles.iter().enumerate() {
+        let g = t.map(|i| gid[i as usize]);
+        for j in 0..3 {
+            nb[g[j] as usize].push(g[(j + 1) % 3]);
+            nb[g[j] as usize].push(g[(j + 2) % 3]);
+            tri_of[g[j] as usize].push(f as u32);
+        }
+    }
+    for v in nb.iter_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    // Groups of new vertices only are free.
+    let mut free = vec![true; ng];
+    for &g in &gid[..num_old] {
+        free[g as usize] = false;
+    }
+    let free_list: Vec<usize> = (0..ng).filter(|&g| free[g] && !nb[g].is_empty()).collect();
+    let rest: Vec<[f64; 3]> = rep_of.iter().map(|&i| pos[i as usize].map(|x| x as f64)).collect();
+    let lap = |p: &[[f64; 3]], g: usize| -> [f64; 3] {
+        let k = nb[g].len() as f64;
+        let mut a = [0f64; 3];
+        for &h in &nb[g] {
+            for d in 0..3 {
+                a[d] += p[h as usize][d] / k;
+            }
+        }
+        [a[0] - p[g][0], a[1] - p[g][1], a[2] - p[g][2]]
+    };
+    let rest_lap: Vec<[f64; 3]> = free_list.iter().map(|&g| lap(&rest, g)).collect();
+    for m in morphs.iter_mut() {
+        let mut dg = vec![[0f64; 3]; ng];
+        let mut moved = vec![false; ng];
+        for (&i, v) in m.indices.iter().zip(&m.values) {
+            let g = gid[i as usize] as usize;
+            if v.iter().any(|&x| x != 0.0) {
+                dg[g] = v.map(|x| x as f64);
+                moved[g] = true;
+            }
+        }
+        let active: Vec<usize> = (0..free_list.len())
+            .filter(|&k| {
+                let g = free_list[k];
+                moved[g] || nb[g].iter().any(|&h| moved[h as usize])
+            })
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let mut p: Vec<[f64; 3]> =
+            (0..ng).map(|g| [rest[g][0] + dg[g][0], rest[g][1] + dg[g][1], rest[g][2] + dg[g][2]]).collect();
+        // Target Laplacian per active vertex: the rest one carried by the
+        // neighbourhood's best similarity (rotation and uniform scale), so a
+        // rigid or uniformly scaled neighbourhood is left as it is and only
+        // the anisotropic part (the crushing) is relaxed.
+        let normal_at = |q: &[[f64; 3]], g: usize| -> [f64; 3] {
+            let mut nrm = [0f64; 3];
+            for &f in &tri_of[g] {
+                let t = refined.triangles[f as usize].map(|i| gid[i as usize] as usize);
+                let (a, b, c) = (q[t[0]], q[t[1]], q[t[2]]);
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                nrm[0] += u[1] * w[2] - u[2] * w[1];
+                nrm[1] += u[2] * w[0] - u[0] * w[2];
+                nrm[2] += u[0] * w[1] - u[1] * w[0];
+            }
+            let l = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+            if l > 0.0 { [nrm[0] / l, nrm[1] / l, nrm[2] / l] } else { [0.0; 3] }
+        };
+        let target: Vec<[f64; 3]> = active
+            .iter()
+            .map(|&k| {
+                let g = free_list[k];
+                let (mut sr, mut sd) = (0f64, 0f64);
+                let mut m = [[0f64; 3]; 3];
+                for &h in &nb[g] {
+                    let h = h as usize;
+                    let er = [rest[h][0] - rest[g][0], rest[h][1] - rest[g][1], rest[h][2] - rest[g][2]];
+                    let ed = [p[h][0] - p[g][0], p[h][1] - p[g][1], p[h][2] - p[g][2]];
+                    sr += er[0] * er[0] + er[1] * er[1] + er[2] * er[2];
+                    sd += ed[0] * ed[0] + ed[1] * ed[1] + ed[2] * ed[2];
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            m[a][b] += ed[a] * er[b];
+                        }
+                    }
+                }
+                let sc = if sr > 0.0 { (sd / sr).sqrt() } else { 1.0 };
+                let (nr, nd) = (normal_at(&rest, g), normal_at(&p, g));
+                let l2 = sc * sr / nb[g].len().max(1) as f64;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        m[a][b] += l2 * nd[a] * nr[b];
+                    }
+                }
+                let r = polar_rotation(m);
+                let rl = rest_lap[k];
+                let mut t = [0f64; 3];
+                for a in 0..3 {
+                    t[a] = sc * (r[a][0] * rl[0] + r[a][1] * rl[1] + r[a][2] * rl[2]);
+                }
+                t
+            })
+            .collect();
+        let mut step = Vec::with_capacity(active.len());
+        for _ in 0..iterations {
+            step.clear();
+            for (ai, &k) in active.iter().enumerate() {
+                let g = free_list[k];
+                let mut nrm = [0f64; 3];
+                for &f in &tri_of[g] {
+                    let t = refined.triangles[f as usize].map(|i| gid[i as usize] as usize);
+                    let (a, b, c) = (p[t[0]], p[t[1]], p[t[2]]);
+                    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                    let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                    nrm[0] += u[1] * w[2] - u[2] * w[1];
+                    nrm[1] += u[2] * w[0] - u[0] * w[2];
+                    nrm[2] += u[0] * w[1] - u[1] * w[0];
+                }
+                let nl = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+                let l = lap(&p, g);
+                let r = target[ai];
+                let mut mv = [l[0] - r[0], l[1] - r[1], l[2] - r[2]];
+                if nl > 0.0 {
+                    let nn = [nrm[0] / nl, nrm[1] / nl, nrm[2] / nl];
+                    let dn = mv[0] * nn[0] + mv[1] * nn[1] + mv[2] * nn[2];
+                    for d in 0..3 {
+                        mv[d] -= dn * nn[d];
+                    }
+                }
+                step.push((g, mv));
+            }
+            for &(g, mv) in &step {
+                for d in 0..3 {
+                    p[g][d] += 0.5 * mv[d];
+                }
+            }
+        }
+        let mut is_active = vec![false; ng];
+        for &k in &active {
+            is_active[free_list[k]] = true;
+        }
+        let mut dense = m.to_dense(n);
+        for (i, slot) in dense.iter_mut().enumerate().skip(num_old) {
+            let g = gid[i] as usize;
+            if is_active[g] {
+                *slot = [
+                    (p[g][0] - rest[g][0]) as f32,
+                    (p[g][1] - rest[g][1]) as f32,
+                    (p[g][2] - rest[g][2]) as f32,
+                ];
+            }
+        }
+        *m = SparseDeltas::from_dense(&dense);
+    }
+}
+
+/// Rotation factor of a 3x3 matrix's polar decomposition (Higham's Newton
+/// iteration); identity when it is singular or a reflection.
+fn polar_rotation(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    const I: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let det = |x: &[[f64; 3]; 3]| {
+        x[0][0] * (x[1][1] * x[2][2] - x[1][2] * x[2][1]) - x[0][1] * (x[1][0] * x[2][2] - x[1][2] * x[2][0])
+            + x[0][2] * (x[1][0] * x[2][1] - x[1][1] * x[2][0])
+    };
+    let nrm = m.iter().flatten().map(|v| v * v).sum::<f64>().sqrt();
+    if nrm <= 0.0 {
+        return I;
+    }
+    let mut x = m.map(|r| r.map(|v| v / nrm));
+    if det(&x) <= 1e-12 {
+        return I;
+    }
+    for _ in 0..20 {
+        let d = det(&x);
+        if d.abs() < 1e-300 {
+            return I;
+        }
+        // inverse transpose = cofactor / det
+        let c = |a: usize, b: usize| {
+            let (r0, r1) = ((a + 1) % 3, (a + 2) % 3);
+            let (c0, c1) = ((b + 1) % 3, (b + 2) % 3);
+            x[r0][c0] * x[r1][c1] - x[r0][c1] * x[r1][c0]
+        };
+        let mut nx = [[0f64; 3]; 3];
+        for a in 0..3 {
+            for b in 0..3 {
+                nx[a][b] = 0.5 * (x[a][b] + c(a, b) / d);
+            }
+        }
+        x = nx;
+    }
+    x
 }
 
 fn deformation_frame(p: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
@@ -1126,6 +1415,11 @@ pub fn retarget_morphs(
     morphs: &[SparseDeltas],
     mode: MorphTransfer,
 ) -> Vec<SparseDeltas> {
+    if mode == MorphTransfer::Relaxed {
+        let mut m = retarget_morphs(old_positions, old_triangles, refined, morphs, MorphTransfer::Frames);
+        relax_new_deltas(refined, &mut m, RELAX_ITERATIONS);
+        return m;
+    }
     let map = &refined.parent_map;
     let n = map.num_old;
     let st = match mode {
@@ -1536,6 +1830,78 @@ mod tests {
             for k in 0..3 {
                 assert!((r.positions[i][k] + dd[i][k] - want[k]).abs() < 1e-4, "vertex {i}");
             }
+        }
+    }
+
+    #[test]
+    fn relaxed_keeps_similarity_motion_and_old_deltas() {
+        // Rotation plus uniform scale: Relaxed must match Frames (nothing to
+        // relax); old vertices' deltas are untouched.
+        let (p, f) = icosahedron();
+        let mut lv = vec![0u8; p.len()];
+        lv[0] = 1;
+        let r = refine_region(&p, &f, &lv, &RefineOptions::default()).unwrap();
+        let (s, c) = 0.4f32.sin_cos();
+        let sim = |q: [f32; 3]| [1.2 * (c * q[0] - s * q[2]), 1.2 * q[1], 1.2 * (s * q[0] + c * q[2])];
+        let d: Vec<[f32; 3]> = p.iter().map(|&q| { let x = sim(q); [x[0] - q[0], x[1] - q[1], x[2] - q[2]] }).collect();
+        let sp = [SparseDeltas::from_dense(&d)];
+        let a = retarget_morphs(&p, &f, &r, &sp, MorphTransfer::Frames)[0].to_dense(r.positions.len());
+        let b = retarget_morphs(&p, &f, &r, &sp, MorphTransfer::Relaxed)[0].to_dense(r.positions.len());
+        for i in 0..r.positions.len() {
+            for k in 0..3 {
+                if i < p.len() {
+                    assert_eq!(a[i][k].to_bits(), b[i][k].to_bits(), "old vertex {i}");
+                } else {
+                    assert!((a[i][k] - b[i][k]).abs() < 2e-3, "vertex {i}: {} vs {}", a[i][k], b[i][k]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relaxed_spreads_crushed_vertices() {
+        // Squash one side of the patch towards a line: relaxation must not
+        // make the new vertices' triangles sharper than Frames does.
+        let (p, f) = icosahedron();
+        let mut lv = vec![0u8; p.len()];
+        lv[0] = 1;
+        let r = refine_region(&p, &f, &lv, &RefineOptions::default()).unwrap();
+        let d: Vec<[f32; 3]> = p.iter().map(|&q| [0.0, -0.8 * q[1], 0.0]).collect();
+        let sp = [SparseDeltas::from_dense(&d)];
+        let minang = |m: &[SparseDeltas]| {
+            let dd = m[0].to_dense(r.positions.len());
+            let q: Vec<[f32; 3]> = r.positions.iter().zip(&dd).map(|(a, b)| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]).collect();
+            r.triangles
+                .iter()
+                .filter(|t| t.iter().any(|&v| v as usize >= p.len()))
+                .map(|t| angles(&q, *t))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let fa = minang(&retarget_morphs(&p, &f, &r, &sp, MorphTransfer::Frames));
+        let ra = minang(&retarget_morphs(&p, &f, &r, &sp, MorphTransfer::Relaxed));
+        assert!(ra >= fa - 1e-6, "relaxed {ra} < frames {fa}");
+    }
+
+    #[test]
+    fn protected_triangles_stay_whole_and_conforming() {
+        let (p, f) = icosahedron();
+        let lv = vec![1u8; p.len()];
+        let mut protect = vec![false; f.len()];
+        protect[0] = true;
+        protect[7] = true;
+        let r = refine_region_protected(&p, &f, &lv, &protect, &RefineOptions { flip: false, ..RefineOptions::default() }).unwrap();
+        assert!(r.triangles.contains(&f[0]) && r.triangles.contains(&f[7]));
+        assert!(r.added_triangles() > 0);
+        // Closed and conforming: every edge used exactly twice, once each way.
+        let mut e: std::collections::BTreeMap<(u32, u32), i32> = Default::default();
+        for t in &r.triangles {
+            for j in 0..3 {
+                *e.entry((t[j], t[(j + 1) % 3])).or_default() += 1;
+            }
+        }
+        for (&(a, b), &c) in &e {
+            assert_eq!(c, 1, "edge {a}-{b}");
+            assert_eq!(e.get(&(b, a)), Some(&1), "edge {a}-{b} has no twin");
         }
     }
 

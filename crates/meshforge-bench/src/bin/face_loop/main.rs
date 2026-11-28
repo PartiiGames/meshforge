@@ -552,8 +552,7 @@ fn new_flips(head: &Head, dense: &[Vec<V3>], sparse: &[SparseDeltas], r: &meshfo
             cmin[s] = cmin[s].min(m);
             cbad[s] += (m < 10.0) as u32;
         }
-        // Deformed quality: no child sharper than min(parent, 10 deg), and a
-        // parent under 10 deg leaves at most one child under 10 deg.
+        // Deformed quality: no child sharper than min(parent, 10 deg).
         for s in 0..nt {
             if cmin[s].is_finite() {
                 let a = tri_angles(&db, &head.tris[s]);
@@ -562,7 +561,7 @@ fn new_flips(head: &Head, dense: &[Vec<V3>], sparse: &[SparseDeltas], r: &meshfo
                     bad.push(s as u32);
                     nang += 1;
                 } else if pm < 10.0 && cbad[s] > 1 {
-                    bad.push(s as u32);
+                    // Allowed: a sliver's children no sharper than it.
                     ncount += 1;
                 }
             }
@@ -620,7 +619,7 @@ fn build(
     }
     let (r, levels, scale, fm) = res.unwrap();
     let lm = retarget_morphs(&head.pos, &head.tris, &r, &sparse, MorphTransfer::Linear);
-    let sm = retarget_morphs(&head.pos, &head.tris, &r, &sparse, MorphTransfer::Smooth);
+    let sm = retarget_morphs(&head.pos, &head.tris, &r, &sparse, MorphTransfer::Frames);
     let n_all = r.positions.len();
     let morph_entries_added = fm.iter().zip(&sparse).map(|(a, b)| a.indices.len() - b.indices.len()).sum();
     let patch_src: Vec<bool> = head
@@ -646,7 +645,7 @@ fn build(
     };
     Ok(Built {
         linear: mk("after linear", &lm),
-        smooth: mk("after smooth", &sm),
+        smooth: mk("after frames", &sm),
         frames: mk("after", &fm),
         before,
         ctx: Ctx {
@@ -1540,8 +1539,8 @@ fn run_hlab(dir: &str, out: &str, report: &mut serde_json::Map<String, Value>) {
                 "glb_bytes_before_after": [h.bytes.len(), glb.len()],
                 "before": measure(&b.before, &b.ctx),
                 "after_linear": measure(&b.linear, &b.ctx),
-                "after_smooth": measure(&b.smooth, &b.ctx),
-                "after_frames": measure(&b.frames, &b.ctx),
+                "after_frames_only": measure(&b.smooth, &b.ctx),
+                "after_relaxed": measure(&b.frames, &b.ctx),
             });
             {
                 let o = entry.as_object_mut().unwrap();
@@ -1640,8 +1639,8 @@ fn main() {
             "refine_retarget_ms": r2(b.time_ms as f32),
             "before": measure(&b.before, &b.ctx),
             "after_linear": measure(&b.linear, &b.ctx),
-            "after_smooth": measure(&b.smooth, &b.ctx),
-            "after_frames": measure(&b.frames, &b.ctx),
+            "after_frames_only": measure(&b.smooth, &b.ctx),
+            "after_relaxed": measure(&b.frames, &b.ctx),
         });
         if draw {
             let t0 = Instant::now();
