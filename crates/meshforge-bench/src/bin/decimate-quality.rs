@@ -257,18 +257,19 @@ fn md_row(v: &Value) -> String {
         ),
         _ => "–".into(),
     };
+    let h = format!(
+        "{} ({}/{})",
+        f("hausdorff", 100.0, 3),
+        f("h_ref_to_simp", 100.0, 3),
+        f("h_simp_to_ref", 100.0, 3)
+    );
     format!(
         "| {} | {} | {} | {} | {} | {} | {} | {} / {} | {} | {} | {} {} | {} {} | {} / {} | {} |",
         v["case"].as_str().unwrap_or(""),
         v["target"].as_str().unwrap_or(""),
         v["tool"].as_str().unwrap_or(""),
         v["triangles"],
-        format!(
-            "{} ({}/{})",
-            f("hausdorff", 100.0, 3),
-            f("h_ref_to_simp", 100.0, 3),
-            f("h_simp_to_ref", 100.0, 3)
-        ),
+        h,
         f("mean", 100.0, 4),
         f("rms", 100.0, 4),
         f("normal_dev_mean_deg", 1.0, 2),
