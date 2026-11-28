@@ -345,7 +345,8 @@ pub enum Command {
         /// Object name.
         object: String,
         /// `auto` (default): automatic charts that also respect `seams`;
-        /// `seams`: charts are the regions between seams only.
+        /// `seams`: charts are the regions between seams only; `project`:
+        /// fast planar projection of normal-direction groups.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<UvMethod>,
         /// Extra seam edges, each named by its two vertex ids.
@@ -370,6 +371,14 @@ pub enum Command {
         /// developable proxy, degrees (default 12; smaller = more charts).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_deviation_deg: Option<f32>,
+        /// Project charts: largest angle between face normals in one chart,
+        /// degrees (default 66; smaller = more charts, less stretch).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_limit_deg: Option<f32>,
+        /// Project charts: 0 (default) = every face counts the same when
+        /// choosing projection directions, 1 = by face area.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area_weight: Option<f32>,
     },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
@@ -648,6 +657,8 @@ pub enum UvMethod {
     Auto,
     /// Only the given seams cut.
     Seams,
+    /// Planar projection charts grouped by normal direction (fast).
+    Project,
 }
 
 /// `uv_unwrap` flattening.

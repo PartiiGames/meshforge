@@ -587,6 +587,28 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
+        "uv_project_pack" => {
+            let opts = meshforge::uv::UnwrapOptions {
+                charts: meshforge::uv::ChartMode::Project,
+                margin: f(&p, "margin", 0.001) as f32,
+                angle_limit_deg: f(&p, "angle_limit_deg", 66.0) as f32,
+                area_weight: f(&p, "area_weight", 0.0) as f32,
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::uv::unwrap (project charts: normal-direction groups, orthographic projection, skyline raster packing)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::unwrap(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let q = meshforge::uv::measure(&m, &opts.layer).ok_or("no uv layer")?;
+                    let extra = json!({
+                        "charts": r.charts, "flipped": q.flipped, "l2_stretch": q.l2_stretch,
+                        "max_stretch": q.max_stretch, "pack_efficiency": q.pack_efficiency,
+                    });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         "uv_unwrap_pack" => {
             let opts = meshforge::uv::UnwrapOptions {
                 margin: f(&p, "margin", 0.001) as f32,

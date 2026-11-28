@@ -1764,6 +1764,8 @@ impl Session {
                 flatten,
                 rotate,
                 max_deviation_deg,
+                angle_limit_deg,
+                area_weight,
             } => {
                 let idx = self.require(&object)?;
                 let o = &self.objects[idx];
@@ -1772,6 +1774,7 @@ impl Session {
                     opts.charts = match mth {
                         UvMethod::Auto => crate::uv::ChartMode::Auto,
                         UvMethod::Seams => crate::uv::ChartMode::Seams,
+                        UvMethod::Project => crate::uv::ChartMode::Project,
                     };
                 }
                 for pair in seams.unwrap_or_default() {
@@ -1822,6 +1825,18 @@ impl Session {
                         ));
                     }
                     opts.max_deviation_deg = d;
+                }
+                if let Some(a) = angle_limit_deg {
+                    if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
+                        return Err(CommandError::invalid("angle_limit_deg", "must be in (0, 180]"));
+                    }
+                    opts.angle_limit_deg = a;
+                }
+                if let Some(w) = area_weight {
+                    if !w.is_finite() || !(0.0..=1.0).contains(&w) {
+                        return Err(CommandError::invalid("area_weight", "must be in 0 ..= 1"));
+                    }
+                    opts.area_weight = w;
                 }
                 if let Some(a) = o.mesh.attr(AttrDomain::Corner, &opts.layer) {
                     if a.kind() != crate::attr::AttrKind::Vec2 {

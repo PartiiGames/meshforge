@@ -103,6 +103,7 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `vertex_normals` | UV sphere 1024 x 512 | recompute all face + vertex normals | `Mesh.vertex_normals` after a positions change clears the cache |
 | `gltf_export` | grid n=1000 (1M faces) | write a .glb | `bpy.ops.export_scene.gltf` (bundled glTF add-on) |
 | `uv_unwrap_pack` | UV sphere 256 x 128 | automatic charts, flatten, pack into [0,1]² with margin 0.001 | `bpy.ops.uv.smart_project` (`--impl angle_based`: `bpy.ops.uv.unwrap` ANGLE_BASED + `bpy.ops.uv.pack_islands`) |
+| `uv_project_pack` | UV sphere 256 x 128 | planar-projection charts (angle limit 66°, area weight 0), pack with margin 0.001 | `bpy.ops.uv.smart_project` with the same angle limit, area weight and margin |
 | `boolean_union` | two UV spheres 128 x 64, r=1, B offset by (0.5, 0, 0) | A ∪ B | Boolean modifier (Exact solver) + `bpy.ops.object.modifier_apply` |
 | `boolean_difference` | UV sphere 128 x 64 minus a 5 x 5 grid of 32-segment cylinders (r=0.1, h=3, spacing 0.35, along z) | A − B | same |
 | `decimate_50pct` / `decimate_10pct` | UV sphere 1024 x 512 (1,046,528 triangles) | Collapse decimate to 50 % / 10 % of the triangles | Decimate modifier (Collapse) + `bpy.ops.object.modifier_apply` |
@@ -124,6 +125,7 @@ How each op is set up in Blender:
 - **decimate**: modifier `DECIMATE`, `decimate_type=COLLAPSE`, `ratio` from `op_params`, `use_collapse_triangulate=True` (keep the result triangulated, as meshforge's is; otherwise Blender rejoins triangles into quads and face counts stop being comparable), `use_symmetry=False`, no vertex group. Adding the modifier is untimed; `modifier_apply` is timed. meshforge side: `meshforge::ops::decimate` with `DecimateTarget::Ratio` and default options. Both read the ratio as a fraction of the input's triangles. Two simplifiers need not stop on the same triangle, so these cases carry `"count_tolerance": {"verts": 0.01, "edges": 0.01, "faces": 0.01}` (relative); both runners copy it into their result and `compare.py` accepts counts within it (on Blender 5.0.1 the counts were in fact identical). Speed alone says little here: compare quality with `decimate-quality` too.
 - **gltf_export**: `export_format="GLB"`, normals on, no UVs, no materials, no tangents or colours, no animation, skins, morphs, cameras, lights or extras, no Draco, +Y up, `use_selection=False`, `export_apply=False`. The result also records the .glb size and the vertex and triangle counts read back from the file.
 
+- **uv_project_pack**: the like-for-like Smart UV Project comparison. Blender: the same setup and timed call as `uv_unwrap_pack`, with `angle_limit`, `area_weight` and `island_margin` from `op_params`. meshforge: `uv::unwrap` with `ChartMode::Project` (`method: "project"`): faces grouped by normal direction, each chart projected orthographically, skyline raster packing. The meanings of the angle limit differ: ours bounds the angle between normals inside one chart (each face within about half of it of its projection direction), so at the same value we make more charts with less stretch. Quality is measured by `uv_quality --method project` against `uv_quality.py --methods smart_project`.
 - **uv_unwrap_pack**: edit mode, all faces selected (untimed). Default: the timed call is `bpy.ops.uv.smart_project(angle_limit=66°, margin_method="FRACTION", island_margin=0.001, area_weight=0, correct_aspect=True, scale_to_bounds=False)`, which segments, projects and packs in one operator. `--impl angle_based`: Smart UV Project, Seams from Islands and select-all run untimed; the timed calls are `bpy.ops.uv.unwrap(method="ANGLE_BASED", fill_holes=True, margin_method="FRACTION", margin=0.001)` and `bpy.ops.uv.pack_islands(rotate=True, scale=True, margin_method="FRACTION", margin=0.001)`. The two are not the same work: smart_project projects each island flat (fast, more stretch); meshforge's `uv::unwrap` segments, solves LSCM + ARAP per chart and packs, which is closer to the `angle_based` path in quality. Counts do not change. Quality (stretch, flips, packing) is measured separately by `crates/meshforge-bench/src/bin/uv_quality.rs` with `uv_quality.py` on several inputs.
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
@@ -300,3 +302,29 @@ Blender does not keep UV seams (seam deviation 1-4.5 % of the diagonal,
 UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
+
+### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
+
+Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.
+
+Timed case: `uv_project_pack` 7.27 ms vs 23.9 ms (**3.29x**); an earlier run on k2n11 (job fb813d32) gave 14.1 vs 44.0 ms (3.13x).
+
+| input | method | charts | L2 stretch | max stretch | flips | pack eff | ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| uv_sphere_64x32 | meshforge project | 24 | 1.0012 | 1.11 | 0 | 59.5% | 1.2 |
+| uv_sphere_64x32 | Smart UV Project | 6 | 1.0227 | 1.57 | 0 | 53.0% | 1.5 |
+| body_game | meshforge project | 784 | 1.0013 | 1.34 | 0 | 36.3% | 35.1 |
+| body_game | Smart UV Project | 487 | 1.0185 | 1.68 | 0 | 24.4% | 10.4 |
+| cylinder_48x12 | meshforge project | 10 | 1.0005 | 1.06 | 0 | 73.8% | 0.3 |
+| cylinder_48x12 | Smart UV Project | 6 | 1.0216 | 1.91 | 0 | 76.3% | 0.4 |
+| torus_64x24 | meshforge project | 42 | 1.0011 | 1.10 | 0 | 42.3% | 1.3 |
+| torus_64x24 | Smart UV Project | 10 | 1.0221 | 1.60 | 0 | 45.7% | 1.1 |
+| mechanical | meshforge project | 21 | 1.0000 | 1.00 | 0 | 77.8% | 0.2 |
+| mechanical | Smart UV Project | 21 | 1.0000 | 1.00 | 0 | 76.7% | 0.2 |
+| uv_sphere_256x128 | meshforge project | 26 | 1.0011 | 1.12 | 0 | 64.8% | 7.4 |
+| uv_sphere_256x128 | Smart UV Project | 6 | 1.0224 | 1.59 | 0 | 53.9% | 24.0 |
+
+Stretch is no worse anywhere (L2 and max), with 0 flips and 0 overlap. Pack efficiency is higher on 4 of 6 inputs and lower on the cylinder (-2.5 points) and the torus (-3.4). Speed: 3.3x on the large sphere, about even on the small inputs, and **3.4x slower on the body**, where packing 784 charts dominates.
+
+`auto` on the same node, before (33df5a4) and after: the same quality numbers on every input, and faster: sphere 64 9.6 to 5.4 ms, body 77.6 to 54.6, cylinder 4.0 to 1.4, torus 8.3 to 4.1, mechanical 2.6 to 0.6, sphere 256 97.2 to 90.7 (that one is dominated by ARAP).
+
