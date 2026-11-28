@@ -140,6 +140,8 @@ pub fn auto_weights_with(
             &rig,
             opts.finger_blend,
             opts.finger_dorsal_shift,
+            &heat.stiffness,
+            opts.finger_smoothing,
         );
     }
     if opts.smoothing.iterations > 0 {
@@ -187,7 +189,8 @@ pub fn auto_weights_with(
             .collect();
         if !transfer_shells.is_empty() {
             match transfer_from_body(&transfer_shells, &wd, &shells, &rig, opts, &body, &body_w) {
-                Ok(rows) => {
+                Ok(mut rows) => {
+                    cuff_cap(&mut rows, &wd.positions, &rig, skel, opts.sleeve_hand_cap);
                     for (wv, row) in rows {
                         set_row(&mut welded, wv as usize, &row);
                     }
@@ -1090,6 +1093,15 @@ fn chain_profile(s: f32, knots: &[f32], h: &[f32], shift: Option<&[f32]>, out: &
 fn chain_arc(chain: &Chain, p: Point3) -> (f32, f32) {
     let (i, t, d2) = chain.project(p);
     let m = chain.joints.len();
+    // Behind the first joint the position is signed (negative), so a base
+    // blend centred on the first joint sees the palm as behind it.
+    if i == 0 && t <= 0.0 {
+        let l0 = chain.seg_len(0);
+        if l0 > 0.0 {
+            let d = scale(sub(chain.points[1], chain.points[0]), 1.0 / l0);
+            return (dot(sub(p, chain.points[0]), d).min(0.0), d2);
+        }
+    }
     let start: f32 = (0..i).map(|k| chain.seg_len(k)).sum();
     let plain = start + t * chain.seg_len(i);
     // Knuckle nearest in arc terms: the start of segment i, or of i + 1.
@@ -1117,37 +1129,64 @@ fn chain_arc(chain: &Chain, p: Point3) -> (f32, f32) {
     (s.clamp(sk - 0.5 * l0, sk + 0.5 * l1), d2)
 }
 
-/// Finger chains (design §4.2): vertices whose significant bones (> 0.05)
-/// are all in one finger chain plus its hand get their finger share
-/// re-split along the chain with a smoothstep per knuckle of half-width
-/// `max(β·L, 0.6·ring spacing)`; the hand's share from heat is kept. Where
-/// the rig shows the palm side ([`Rig::finger_palm`]), the knuckle blend is
-/// centred `dorsal` finger radii towards the tip on the back of the finger
-/// (see [`AutoWeightsOptions::finger_dorsal_shift`]) and widened to a
-/// finger radius on the palm side. Then weight from other fingers' joints
-/// is removed from every finger vertex.
-fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal: f32) {
+/// Finger chains (design §4.2, revised in W6 §12). A vertex is re-split when
+/// its significant bones (> 0.05) include one finger chain and otherwise
+/// only that chain's base (the hand) or bones outside every finger: the
+/// sum of its chain and base weights is redistributed over `[base, F1 …
+/// Fm]` by a smoothstep profile along the chain's arc length, and its other
+/// bones keep their heat weights.
+///
+/// The profile is broad, as in heat diffusion itself [BP07] and in
+/// hand-painted rigs: each knuckle blend has half-width `β·min(Lk, Lk+1)`
+/// (capped at half the shorter phalanx, so with the default `β = 0.5` the
+/// weight of a phalanx is a hat that peaks at its middle), and the base
+/// blend sits on the first joint (fingers: the knuckle, half-width `β·L1`)
+/// or, for the thumb, whose first bone is the metacarpal inside the palm,
+/// on the middle of that bone (half-width `L1/2`): the thenar skin follows
+/// the hand and the thumb in proportion. Narrow blends (W5's `β = 0.15`,
+/// nearly rigid phalanges) kept the knuckle radius but crumpled and
+/// interpenetrated the fold and tore the thumb base under LBS (the W5
+/// council, design §12).
+///
+/// Where the rig shows the palm side ([`Rig::finger_palm`]), the knuckle
+/// blend is centred `dorsal` finger radii towards the tip on the back of
+/// the finger (see [`AutoWeightsOptions::finger_dorsal_shift`]). Then
+/// `smooth_iters` Jacobi steps of cotan smoothing over the finger vertices
+/// (and their neighbours), and weight from other fingers' joints is removed
+/// from every vertex dominated by a finger joint.
+#[allow(clippy::too_many_arguments)]
+fn finger_pass(
+    w: &mut SkinWeights,
+    body: &SubMesh,
+    rig: &Rig,
+    beta: f32,
+    dorsal: f32,
+    stiffness: &super::sparse::SymCsc,
+    smooth_iters: u32,
+) {
     if rig.fingers.is_empty() {
         return;
     }
     let n = w.len();
     let nj = rig.pos.len();
-    // Chain of each finger joint.
+    let beta = beta.clamp(0.0, 0.5);
+    // Chain of each finger joint, and whether a joint is some chain's base.
     let mut chain_of = vec![u32::MAX; nj];
     for (c, ch) in rig.fingers.iter().enumerate() {
         for &j in &ch.joints {
             chain_of[j as usize] = c as u32;
         }
     }
+    let thumb: Vec<bool> = (0..rig.fingers.len()).map(|c| rig.finger_thumb.get(c).copied().unwrap_or(false)).collect();
     // Eligible vertices and their chain / arc position.
     let mut vchain = vec![u32::MAX; n];
     let mut varc = vec![0f32; n];
     let mut vrad = vec![0f32; n];
+    let mut multi: Vec<u32> = Vec::new();
     for v in 0..n {
         let row = w.get(v);
         let mut chain = u32::MAX;
         let mut ok = true;
-        let mut has_finger = false;
         for i in row.iter().filter(|i| i.weight > 0.05) {
             let c = chain_of[i.bone as usize];
             if c != u32::MAX {
@@ -1156,43 +1195,78 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
                     break;
                 }
                 chain = c;
-                has_finger = true;
             }
         }
-        if !ok || !has_finger {
+        if !ok {
+            // Two chains: clearly on one finger (its axis nearer than 0.6×
+            // any other's) makes it that finger's vertex; diffusion fills
+            // unattached fingertips from whatever is attached nearby, which
+            // can be the neighbouring finger.
+            let p = body.positions[v];
+            let mut d: Vec<(f32, u32)> = row
+                .iter()
+                .filter(|i| i.weight > 0.05 && chain_of[i.bone as usize] != u32::MAX)
+                .map(|i| chain_of[i.bone as usize])
+                .collect::<std::collections::BTreeSet<u32>>()
+                .into_iter()
+                .map(|c| (rig.fingers[c as usize].project(p).2, c))
+                .collect();
+            d.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let base0 = rig.fingers[d[0].1 as usize].base;
+            if d.len() >= 2
+                && d[0].0 < 0.36 * d[1].0
+                && d.iter().all(|x| rig.fingers[x.1 as usize].base == base0)
+            {
+                chain = d[0].1;
+            } else {
+                multi.push(v as u32);
+                continue;
+            }
+        }
+        if chain == u32::MAX {
             continue;
         }
+        // Other fingers' joints (below 0.05) are dropped by the leakage
+        // step; any other significant bone that is some other chain's base
+        // (a second hand) disqualifies the vertex.
         let base = rig.fingers[chain as usize].base;
-        let all_in = row
-            .iter()
-            .filter(|i| i.weight > 0.05)
-            .all(|i| chain_of[i.bone as usize] == chain || Some(i.bone) == base);
-        if all_in {
-            vchain[v] = chain;
-            let (s, d2) = chain_arc(&rig.fingers[chain as usize], body.positions[v]);
-            varc[v] = s;
-            vrad[v] = d2.sqrt();
+        let foreign_base = row.iter().filter(|i| i.weight > 0.05).any(|i| {
+            Some(i.bone) != base && rig.fingers.iter().any(|ch| ch.base == Some(i.bone))
+        });
+        if foreign_base {
+            continue;
         }
+        vchain[v] = chain;
+        let (s, d2) = chain_arc(&rig.fingers[chain as usize], body.positions[v]);
+        varc[v] = s;
+        vrad[v] = d2.sqrt();
     }
-    // Knuckle positions and half-widths per chain.
+    // Knots per chain: the base blend first, then the knuckles (start of
+    // segments 1..m), with half-widths.
     let mut knots: Vec<Vec<f32>> = Vec::with_capacity(rig.fingers.len());
     let mut halfw: Vec<Vec<f32>> = Vec::with_capacity(rig.fingers.len());
-    for ch in &rig.fingers {
+    for (c, ch) in rig.fingers.iter().enumerate() {
         let m = ch.joints.len();
         let lens: Vec<f32> = (0..m).map(|i| ch.seg_len(i)).collect();
-        let mut kn = Vec::new();
+        let (b0, h0) = if thumb[c] {
+            (0.5 * lens[0], 0.5 * lens[0])
+        } else {
+            (0.0, (beta * lens[0]).min(0.5 * lens[0]))
+        };
+        let mut kn = vec![b0];
+        let mut h = vec![h0.max(1e-6)];
         let mut acc = 0.0;
-        for len in lens.iter().take(m.saturating_sub(1)) {
-            acc += len;
+        for k in 0..m.saturating_sub(1) {
+            acc += lens[k];
             kn.push(acc);
+            h.push((beta * lens[k].min(lens[k + 1])).max(1e-6));
         }
-        let h: Vec<f32> = (0..kn.len())
-            .map(|k| beta * lens[k].min(lens[k + 1]))
-            .collect();
         knots.push(kn);
         halfw.push(h);
     }
-    // Ring spacing near each knuckle: median axial edge length.
+    // Sparse rings: a knuckle blend at least 0.6 ring spacings wide (the
+    // median axial edge length near the knuckle), so a ring-per-phalanx
+    // finger still blends. Capped at half the shorter phalanx.
     let mut spacing: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
     for t in &body.tris {
         for e in 0..3 {
@@ -1207,17 +1281,17 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
                 continue;
             }
             let ch = &rig.fingers[c];
-            for (k, &kn) in knots[c].iter().enumerate() {
-                let lim = 0.5 * ch.seg_len(k).min(ch.seg_len(k + 1));
+            for k in 1..knots[c].len() {
+                let lim = 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k));
                 let mid = 0.5 * (varc[u] + varc[v]);
-                if (mid - kn).abs() < lim {
+                if (mid - knots[c][k]).abs() < lim {
                     spacing[c][k].push(ds);
                 }
             }
         }
     }
     for (c, ch) in rig.fingers.iter().enumerate() {
-        for k in 0..knots[c].len() {
+        for k in 1..knots[c].len() {
             let sp = &mut spacing[c][k];
             let ring = if sp.is_empty() {
                 0.0
@@ -1225,18 +1299,15 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
                 sp.sort_by(f32::total_cmp);
                 sp[sp.len() / 2]
             };
-            let cap = 0.45 * ch.seg_len(k).min(ch.seg_len(k + 1));
+            let cap = 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k));
             halfw[c][k] = halfw[c][k].max(0.6 * ring).min(cap).max(1e-6);
         }
     }
     // Dorsal shift per knuckle: `dorsal` × the finger radius there (median
-    // distance of the chain's vertices near the knuckle to its polyline), or
-    // × 0.8 of the blend half-width where rings are sparse (the half-width
-    // is then wider than the finger and sets the knuckle ring's split). The
-    // palm side gets a blend at least one finger radius wide (a wide fold
-    // keeps more of the palm side than a sharp one under LBS).
+    // distance of the chain's vertices near the knuckle to its polyline),
+    // limited so the shifted blend centre stays in the first half of the
+    // distal phalanx. The base blend is never shifted.
     let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
-    let mut palm_hw: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
     if dorsal > 0.0 && dorsal.is_finite() {
         let mut near: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
         for v in 0..n {
@@ -1245,8 +1316,8 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
                 continue;
             }
             let ch = &rig.fingers[c as usize];
-            for (k, &kn) in knots[c as usize].iter().enumerate() {
-                if (varc[v] - kn).abs() < 0.5 * ch.seg_len(k).min(ch.seg_len(k + 1)) {
+            for k in 1..knots[c as usize].len() {
+                if (varc[v] - knots[c as usize][k]).abs() < 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k)) {
                     near[c as usize][k].push(vrad[v]);
                 }
             }
@@ -1255,59 +1326,151 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
             if rig.finger_palm[c].is_none() {
                 continue;
             }
-            let nk = knots[c].len();
-            let radius: Vec<f32> = (0..nk)
+            let d: Vec<f32> = (0..knots[c].len())
                 .map(|k| {
+                    if k == 0 {
+                        return 0.0;
+                    }
                     let r = &mut near[c][k];
                     if r.is_empty() {
                         return 0.0;
                     }
                     r.sort_by(f32::total_cmp);
-                    r[r.len() / 2]
-                })
-                .collect();
-            let d: Vec<f32> = (0..nk)
-                .map(|k| {
-                    // The shifted blend ends before the next joint (its
-                    // ring stays whole) and its centre in the first half
-                    // of the distal phalanx.
-                    let next = ch.seg_len(k + 1);
-                    (dorsal * radius[k].max(0.8 * halfw[c][k]))
-                        .min(next - halfw[c][k])
-                        .min(0.5 * next)
-                        .max(0.0)
-                })
-                .collect();
-            let hp: Vec<f32> = (0..nk)
-                .map(|k| {
-                    let cap = 0.45 * ch.seg_len(k).min(ch.seg_len(k + 1));
-                    halfw[c][k].max(radius[k].min(cap))
+                    let radius = r[r.len() / 2];
+                    (dorsal * radius).min(0.5 * ch.seg_len(k)).max(0.0)
                 })
                 .collect();
             shift[c] = Some(d);
-            palm_hw[c] = Some(hp);
         }
     }
-    // Rebuild the finger share.
-    let mut prof = Vec::new();
-    let (mut shift_buf, mut hw_buf): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
-    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    // Finger radius per chain: 1.2 × the median axis distance of the
+    // chain's vertices over the middle of the second phalanx (finger skin
+    // only; all the chain's vertices if fewer than 4).
+    // Skin farther than `RADIAL_IN` radii from the axis is not finger skin
+    // (the palm under a resting, slightly curled finger sees the proximal
+    // phalanx as its nearest bone); its finger share fades to the base by
+    // `RADIAL_IN + RADIAL_W` radii.
+    const RADIAL_IN: f32 = 2.0;
+    const RADIAL_W: f32 = 0.8;
+    let mut radii: Vec<Vec<f32>> = vec![Vec::new(); rig.fingers.len()];
+    let mut radii_all: Vec<Vec<f32>> = vec![Vec::new(); rig.fingers.len()];
     for v in 0..n {
         let c = vchain[v];
         if c == u32::MAX {
             continue;
         }
         let ch = &rig.fingers[c as usize];
+        radii_all[c as usize].push(vrad[v]);
+        if ch.joints.len() >= 2 {
+            let (l0, l1) = (ch.seg_len(0), ch.seg_len(1));
+            if varc[v] > l0 + 0.2 * l1 && varc[v] < l0 + 0.8 * l1 {
+                radii[c as usize].push(vrad[v]);
+            }
+        }
+    }
+    let radius: Vec<f32> = radii
+        .iter_mut()
+        .zip(radii_all.iter_mut())
+        .map(|(r, a)| {
+            let r = if r.len() >= 4 { r } else { a };
+            if r.is_empty() {
+                return f32::INFINITY;
+            }
+            r.sort_by(f32::total_cmp);
+            // The proximal phalanx is thicker than the middle one.
+            1.2 * r[r.len() / 2]
+        })
+        .collect();
+    // 1 on finger skin; towards 0 beyond `RADIAL_IN` radii, only over the
+    // palm and the first phalanx (gated off by its end).
+    // Cosine of the vertex's offset from chain `c`'s axis to the palm
+    // direction (1 = palm side), when the rig shows it.
+    let palm_cos = |c: usize, p: Point3| -> Option<f32> {
+        let palm = rig.finger_palm[c]?;
+        let ch = &rig.fingers[c];
+        let (i, t, _) = ch.project(p);
+        let (a, b) = (ch.points[i], ch.points[i + 1]);
+        let axis = add(a, scale(sub(b, a), t));
+        let d = sub(b, a);
+        let ld = length(d);
+        let off = sub(p, axis);
+        let lo = length(off);
+        if ld <= 0.0 || lo <= 0.0 {
+            return Some(0.0);
+        }
+        let d = scale(d, 1.0 / ld);
+        let pl = sub(palm, scale(d, dot(palm, d)));
+        let lp = length(pl);
+        if lp <= 1e-6 {
+            return Some(0.0);
+        }
+        Some((dot(off, pl) / (lo * lp)).clamp(-1.0, 1.0))
+    };
+    // Applies on the palm side only (the back of the knuckle is finger
+    // skin however far it bulges); everywhere for the thumb.
+    let radial_keep = |c: usize, s: f32, d: f32, p: Point3| -> f32 {
+        let r = radius[c];
+        if !r.is_finite() || r <= 0.0 {
+            return 1.0;
+        }
+        let l0 = rig.fingers[c].seg_len(0);
+        let gate = 1.0 - smoothstep((s - 0.5 * l0) / (0.5 * l0).max(1e-6));
+        let side = palm_cos(c, p).map_or(1.0, |cs| smoothstep((cs + 0.7) / 0.5));
+        1.0 - gate * side * smoothstep((d / r - RADIAL_IN) / RADIAL_W)
+    };
+    // Vertices on two chains (palm between the thumb and the index, the
+    // webs): no re-split, but each chain's weight fades to its base by the
+    // same radial rule.
+    for &v in &multi {
+        let v = v as usize;
+        let p = body.positions[v];
+        let row = w.get(v).to_vec();
+        let mut out: Vec<Influence> = Vec::with_capacity(row.len() + 2);
+        for i in &row {
+            let c = chain_of[i.bone as usize];
+            if c == u32::MAX {
+                out.push(*i);
+                continue;
+            }
+            let ch = &rig.fingers[c as usize];
+            let (sa, d2) = chain_arc(ch, p);
+            let k = radial_keep(c as usize, sa, d2.sqrt(), p);
+            out.push(Influence {
+                bone: i.bone,
+                weight: i.weight * k,
+            });
+            if k < 1.0 {
+                out.push(Influence {
+                    bone: ch.base.unwrap_or(ch.joints[0]),
+                    weight: i.weight * (1.0 - k),
+                });
+            }
+        }
+        set_row(w, v, &out);
+    }
+    // Rebuild the chain + base share.
+    let mut prof = Vec::new();
+    let mut shift_buf: Vec<f32> = Vec::new();
+    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    for v in 0..n {
+        let c = vchain[v];
+        if c == u32::MAX {
+            continue;
+        }
+        let ci = c as usize;
+        let ch = &rig.fingers[ci];
         let row = w.get(v);
-        let share: f32 = row
-            .iter()
-            .filter(|i| chain_of[i.bone as usize] == c)
-            .map(|i| i.weight)
-            .sum();
-        // Side of the finger: `side` is the cosine to the palm direction
-        // (-1 straight away from the palm, 1 towards it). The back takes the
-        // dorsal shift, the palm side the wide blend, in proportion.
-        let side = rig.finger_palm[c as usize].map_or(0.0, |palm| {
+        // Every finger of this hand (other chains' weight on a vertex that is
+        // clearly on this finger) and the base.
+        let same_hand = |b: u16| {
+            let cb = chain_of[b as usize];
+            cb != u32::MAX && rig.fingers[cb as usize].base == ch.base
+        };
+        let in_share = |i: &&Influence| same_hand(i.bone) || Some(i.bone) == ch.base;
+        let share: f32 = row.iter().filter(in_share).map(|i| i.weight).sum();
+        // Back of the finger (cosine to the palm direction below 0) takes
+        // the dorsal shift in proportion.
+        let back = rig.finger_palm[ci].map_or(0.0, |palm| {
             let p = body.positions[v];
             let (i, t, _) = ch.project(p);
             let (a, b) = (ch.points[i], ch.points[i + 1]);
@@ -1325,35 +1488,60 @@ fn finger_pass(w: &mut SkinWeights, body: &SubMesh, rig: &Rig, beta: f32, dorsal
             if lp <= 1e-6 {
                 return 0.0;
             }
-            (dot(off, pl) / (lo * lp)).clamp(-1.0, 1.0)
+            (-(dot(off, pl) / (lo * lp))).clamp(0.0, 1.0)
         });
-        let (back, front) = ((-side).max(0.0), side.max(0.0));
-        let ci = c as usize;
         shift_buf.clear();
-        hw_buf.clear();
-        hw_buf.extend_from_slice(&halfw[ci]);
-        if let (Some(d), Some(hp)) = (&shift[ci], &palm_hw[ci]) {
+        if let Some(d) = &shift[ci] {
             shift_buf.extend(d.iter().map(|x| x * back));
-            for (h, &p) in hw_buf.iter_mut().zip(hp) {
-                *h += (p - *h) * front;
-            }
         }
         let sh = (!shift_buf.is_empty()).then_some(&shift_buf[..]);
-        chain_profile(varc[v], &knots[ci], &hw_buf, sh, &mut prof);
+        chain_profile(varc[v], &knots[ci], &halfw[ci], sh, &mut prof);
+        let keep = radial_keep(ci, varc[v], vrad[v], body.positions[v]);
+        if keep < 1.0 {
+            let moved: f32 = prof[1..].iter().map(|x| x * (1.0 - keep)).sum();
+            for x in prof[1..].iter_mut() {
+                *x *= keep;
+            }
+            prof[0] += moved;
+        }
         buf.clear();
         buf.extend(
             row.iter()
-                .filter(|i| chain_of[i.bone as usize] == u32::MAX)
+                .filter(|i| !same_hand(i.bone) && Some(i.bone) != ch.base)
                 .copied(),
         );
+        if let Some(b) = ch.base {
+            buf.push(Influence {
+                bone: b,
+                weight: share * prof[0],
+            });
+        } else {
+            // No base joint: its part goes to the first finger joint.
+            buf.push(Influence {
+                bone: ch.joints[0],
+                weight: share * prof[0],
+            });
+        }
         for (k, &j) in ch.joints.iter().enumerate() {
             buf.push(Influence {
                 bone: j,
-                weight: share * prof[k],
+                weight: share * prof[k + 1],
             });
         }
         let b = buf.clone();
         set_row(w, v, &b);
+    }
+    // Smoothing over the finger vertices and their one-ring.
+    if smooth_iters > 0 && stiffness.n() == n {
+        let mut mask = vec![false; n];
+        for t in &body.tris {
+            if t.iter().any(|&v| vchain[v as usize] != u32::MAX) {
+                for &v in t {
+                    mask[v as usize] = true;
+                }
+            }
+        }
+        smooth(w, stiffness, smooth_iters as usize, 0.5, Some(&mask));
     }
     // Leakage: on vertices dominated by a finger joint, drop other fingers.
     for v in 0..n {
@@ -1591,6 +1779,75 @@ fn transfer_from_body(
             (wv, infl)
         })
         .collect())
+}
+
+/// Sleeve cuffs (design §12): on transferred shells around a wrist, the
+/// total weight of the hand and its fingers is capped at `cap`, the excess
+/// going to the hand's parent joint (the forearm or its twist joint). The
+/// transfer copies the hand weight of the skin under the cuff, so a cuff
+/// would roll with the hand and shear under a forearm twist; cloth rests
+/// on the wrist instead. The cap applies up to 10 % of the forearm length
+/// past the wrist joint and fades out over the next 20 %, so a glove's
+/// hand still follows the hand. `cap >= 1` disables it.
+fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel: &Skeleton, cap: f32) {
+    if !(cap < 1.0) || rig.fingers.is_empty() {
+        return;
+    }
+    let cap = cap.max(0.0);
+    // Per hand: (hand joint, its parent, forearm start, hand joints).
+    let mut hands: Vec<(u16, u16, Point3, Vec<u16>)> = Vec::new();
+    for ch in &rig.fingers {
+        let Some(h) = ch.base else { continue };
+        let Some(par) = skel.bones.get(h as usize).and_then(|b| b.parent) else { continue };
+        // The forearm start: the first ancestor that is not a twist joint.
+        let mut a = par;
+        while rig.roles.get(a as usize) == Some(&JointRole::Twist) {
+            match skel.bones[a as usize].parent {
+                Some(p) => a = p,
+                None => break,
+            }
+        }
+        match hands.iter_mut().find(|x| x.0 == h) {
+            Some(e) => e.3.extend(ch.joints.iter().copied()),
+            None => {
+                let mut js = vec![h];
+                js.extend(ch.joints.iter().copied());
+                hands.push((h, par, rig.pos[a as usize], js));
+            }
+        }
+    }
+    for (wv, row) in rows.iter_mut() {
+        let p = pos[*wv as usize];
+        for (h, par, a, js) in &hands {
+            let share: f32 = row.iter().filter(|i| js.contains(&i.bone)).map(|i| i.weight).sum();
+            if share <= cap {
+                continue;
+            }
+            let b = rig.pos[*h as usize];
+            let d = sub(b, *a);
+            let l2 = dot(d, d);
+            if l2 <= 0.0 {
+                continue;
+            }
+            let t = dot(sub(p, *a), d) / l2;
+            let lim = cap + (1.0 - cap) * smoothstep((t - 1.1) / 0.2);
+            if share <= lim {
+                continue;
+            }
+            let k = lim / share;
+            let mut moved = 0.0;
+            for i in row.iter_mut() {
+                if js.contains(&i.bone) {
+                    moved += i.weight * (1.0 - k);
+                    i.weight *= k;
+                }
+            }
+            row.push(Influence {
+                bone: *par,
+                weight: moved,
+            });
+        }
+    }
 }
 
 /// Closest point on the body, barycentric blend of its corner weights.

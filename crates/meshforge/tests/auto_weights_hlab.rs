@@ -15,6 +15,8 @@
 #![allow(clippy::needless_range_loop)]
 
 mod common;
+#[path = "support/correctives.rs"]
+mod correctives;
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
 
@@ -37,6 +39,9 @@ struct Body {
 }
 
 /// Every skinned object merged (positions, triangles, shipped weights).
+/// A per-frame metric on (skinned positions, pose): (max, p95)-style pair.
+type Metric<'a> = dyn Fn(&[Point3], &[Mat4]) -> (f32, f32) + 'a;
+
 fn load(bytes: &[u8]) -> Option<Body> {
     let (scene, _) = import_with(bytes, &ImportOptions::default(), None).ok()?;
     let mut b = Body {
@@ -296,12 +301,28 @@ fn hlab_baseline_auto_weights() {
             .filter(|s| s.role == meshforge::weights::ShellRole::Body)
             .map(|s| s.vertices)
             .sum();
-        for (col, w) in [("A", &b.w), ("B", &out.weights)] {
-            let worst = |clip: &str, f: &dyn Fn(&[Mat4]) -> (f32, f32), lower_is_worse: bool| -> (f32, f32) {
+        // "+c": hlab's corrective shapes on (tests/support/correctives.rs,
+        // from hlab's CORRECTIVES.md), added in bind space before skinning.
+        let corr = Glb::parse(&bytes).and_then(|g| correctives::Correctives::load(&g, &b.pos));
+        let mut cols: Vec<(&str, &Vec<Influences4>, bool)> = vec![("A", &b.w, false), ("B", &out.weights, false)];
+        if corr.is_some() {
+            cols.push(("A+c", &b.w, true));
+            cols.push(("B+c", &out.weights, true));
+        }
+        for (col, w, with_c) in cols {
+            let src_at = |clip: &str, k: usize, pose: &[Mat4]| -> Vec<Point3> {
+                match (&corr, clips.as_ref()) {
+                    (Some(c), Some(g)) if with_c => c.morphed_at(g, clip, k, &b.skel, pose, &b.pos),
+                    (Some(c), None) if with_c => c.rules_only(&b.skel, pose, &b.pos),
+                    _ => b.pos.clone(),
+                }
+            };
+            let worst = |clip: &str, f: &Metric, lower_is_worse: bool| -> (f32, f32) {
                 let frames = clips.as_ref().map(|g| clip_frames(g, clip, &b.skel)).unwrap_or_default();
                 let mut acc = if lower_is_worse { (f32::INFINITY, f32::INFINITY) } else { (0.0, 0.0) };
-                for pose in &frames {
-                    let v = f(pose);
+                for (k, pose) in frames.iter().enumerate() {
+                    let src = src_at(clip, k, pose);
+                    let v = f(&src, pose);
                     acc = if lower_is_worse { (acc.0.min(v.0), acc.1.min(v.1)) } else { (acc.0.max(v.0), acc.1.max(v.1)) };
                 }
                 if frames.is_empty() {
@@ -312,30 +333,35 @@ fn hlab_baseline_auto_weights() {
             };
             let bal = worst(
                 "test_arms_overhead",
-                &|p| {
-                    let l = shoulder_balloon(&b.pos, w, &b.skel, "Left", p);
-                    let r = shoulder_balloon(&b.pos, w, &b.skel, "Right", p);
+                &|src, p| {
+                    let l = shoulder_balloon_src(&b.pos, src, w, &b.skel, "Left", p);
+                    let r = shoulder_balloon_src(&b.pos, src, w, &b.skel, "Right", p);
                     (l.0.max(r.0), l.1.max(r.1))
                 },
                 false,
             );
-            let fist_of = |p: &[Mat4]| {
-                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", p);
-                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", p);
+            let fist_of = |src: &[Point3], p: &[Mat4]| {
+                let l = knuckle_ratio_src(&b.pos, src, w, &b.skel, "Left", p);
+                let r = knuckle_ratio_src(&b.pos, src, w, &b.skel, "Right", p);
                 (l.0.min(r.0), 0.5 * (l.1 + r.1))
             };
             let fist = worst("test_fist_curl", &fist_of, true);
             let grip = worst("grip_fist", &fist_of, true);
             let sfist = {
-                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", &posed(&b.skel, &fist_pose(&b.skel, "Left", 90.0)));
-                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", &posed(&b.skel, &fist_pose(&b.skel, "Right", 90.0)));
+                let (pl, pr) = (posed(&b.skel, &fist_pose(&b.skel, "Left", 90.0)), posed(&b.skel, &fist_pose(&b.skel, "Right", 90.0)));
+                let rules = |p: &[Mat4]| match &corr {
+                    Some(c) if with_c => c.rules_only(&b.skel, p, &b.pos),
+                    _ => b.pos.clone(),
+                };
+                let l = knuckle_ratio_src(&b.pos, &rules(&pl), w, &b.skel, "Left", &pl);
+                let r = knuckle_ratio_src(&b.pos, &rules(&pr), w, &b.skel, "Right", &pr);
                 (l.0.min(r.0), 0.5 * (l.1 + r.1))
             };
             let twist = worst(
                 "test_forearm_twist",
-                &|p| {
-                    let l = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Left", p);
-                    let r = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Right", p);
+                &|src, p| {
+                    let l = forearm_section_ratio_src(&b.pos, src, &b.tris, w, &b.skel, "Left", p);
+                    let r = forearm_section_ratio_src(&b.pos, src, &b.tris, w, &b.skel, "Right", p);
                     (l.min(r), 0.0)
                 },
                 true,
@@ -345,8 +371,9 @@ fn hlab_baseline_auto_weights() {
             let dv = {
                 let frames = clips.as_ref().map(|g| clip_frames(g, "test_arms_overhead", &b.skel)).unwrap_or_default();
                 let mut best = f32::NAN;
-                for pose in &frames {
-                    let v = (100.0 * volume_change(&b.pos, &skin_tris, w, &b.skel, pose)) as f32;
+                for (k, pose) in frames.iter().enumerate() {
+                    let src = src_at("test_arms_overhead", k, pose);
+                    let v = (100.0 * volume_change_src(&b.pos, &src, &skin_tris, w, &b.skel, pose)) as f32;
                     if best.is_nan() || v.abs() > best.abs() {
                         best = v;
                     }

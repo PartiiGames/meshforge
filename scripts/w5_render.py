@@ -12,7 +12,7 @@ Owner's clothing rule, enforced here: a dump is the WHOLE fused primitive
 script refuses to render (exit 2) a dump without base-layer triangles, and
 it always draws every triangle; it never draws or writes the skin alone.
 
-Usage: python3 scripts/w5_render.py [dump_dir] [out_dir] [seed]
+Usage: python3 scripts/w5_render.py [dump_dir] [out_dir] [seed] [key_path]
 Images and the key are local results (bench-results/local/ is git-ignored);
 the inputs are all-rights-reserved and must never be committed.
 """
@@ -200,7 +200,9 @@ def main():
         }
         print(out)
     # Key kept out of the image folder the judges see.
-    with open(os.path.join(root, "council_key.json"), "w") as f:
+    key_path = sys.argv[4] if len(sys.argv) > 4 else os.path.join(root, "council_key.json")
+    os.makedirs(os.path.dirname(os.path.abspath(key_path)), exist_ok=True)
+    with open(key_path, "w") as f:
         json.dump({"seed": seed, "cases": key}, f, indent=1)
     # What the judges may see: region and pose only.
     with open(os.path.join(out_dir, "cases.txt"), "w") as f:

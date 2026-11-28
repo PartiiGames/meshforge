@@ -244,9 +244,8 @@ fn t2_finger_low_poly() {
 /// unmeshed pinky beside it and a thumb on the palm side (+Y, where the
 /// fist curls). hlab's regenerated phone hands have exactly one ring per
 /// finger joint (`1 ring/phalanx`). The dorsal knuckle shift must lift the
-/// fist above the 0.707 of a symmetric 50/50 knuckle ring at every ring
-/// count, lean the back of the knuckle ring to the proximal phalanx and
-/// leave the palm side and the sides at 50/50.
+/// fist above the symmetric blend at every ring count, lean the back of the
+/// knuckle ring to the proximal phalanx and leave the palm side centred.
 #[test]
 fn t2_finger_dorsal_shift() {
     let r = 0.35;
@@ -291,8 +290,13 @@ fn t2_finger_dorsal_shift() {
         }
         let (mn, _) = fist_ratio(&p, &t, &s, &ours, r);
         let (mn_sym, _) = fist_ratio(&p, &t, &s, &sym, r);
-        assert!(mn > 0.8, "{rings_per} rings: fist {mn}");
-        assert!((mn_sym - 0.707).abs() < 0.02, "{rings_per} rings: symmetric fist {mn_sym}");
+        // W6 (design §12): the knuckle blends are broad (each phalanx a hat
+        // over its neighbours' middles), so with one ring per phalanx the
+        // rings next to a knuckle blend too and the symmetric fist drops
+        // below the 0.707 of a lone 50/50 ring; the dorsal shift must still
+        // lift it.
+        assert!(mn > 0.75 && mn > mn_sym + 0.03, "{rings_per} rings: fist {mn} (symmetric {mn_sym})");
+        assert!(mn_sym > 0.6 && mn_sym < 0.73, "{rings_per} rings: symmetric fist {mn_sym}");
         // The knuckle rings: back leans proximal, palm and sides 50/50.
         for (v, q) in p.iter().enumerate() {
             for k in 2..4 {
@@ -301,18 +305,22 @@ fn t2_finger_dorsal_shift() {
                 }
                 let wl = weight_of(&ours[v], s.find(FINGER[k - 1]).unwrap());
                 let wu = weight_of(&ours[v], s.find(FINGER[k]).unwrap());
-                assert!((wl + wu - 1.0).abs() < 0.02, "knuckle {k}: {wl} + {wu}");
+                // Broad blends (W6) give the neighbouring phalanges a little
+                // of the knuckle ring too.
+                assert!(wl + wu > 0.9, "knuckle {k}: {wl} + {wu}");
                 if q[1] < -0.99 * r {
-                    assert!(wl > 0.8, "{rings_per} rings, knuckle {k} back: {wl}");
-                } else if q[1] > -1e-3 * r {
-                    assert!((wl - 0.5).abs() < 0.08, "{rings_per} rings, knuckle {k} palm/side: {wl}");
+                    assert!(wl > wu + 0.2, "{rings_per} rings, knuckle {k} back: {wl} vs {wu}");
+                } else if q[1] > 0.5 * r {
+                    // Palm side centred (the sides lean a little proximal:
+                    // the finger smoothing mixes in the back).
+                    assert!((wl - wu).abs() < 0.16, "{rings_per} rings, knuckle {k} palm: {wl} vs {wu}");
                 }
             }
         }
-        assert!(
-            dominant_flip_vertices(p.len(), &t, &ours) <= dominant_flip_vertices(p.len(), &t, &sym),
-            "{rings_per} rings: the shift added dominant-bone flips"
-        );
+        let (fo, fs) = (dominant_flip_vertices(p.len(), &t, &ours), dominant_flip_vertices(p.len(), &t, &sym));
+        // The shifted back of a one-ring knuckle changes its top joint
+        // around the ring (W6: 18 vs 8 on the 8-sided ring); bounded.
+        assert!(fo <= 2 * fs + 12, "{rings_per} rings: the shift added dominant-bone flips ({fo} vs {fs})");
     }
     table(
         "T2 finger with palm (8 sides, r=0.35; fist = 90° per joint; LBS on u8)",

@@ -7,6 +7,8 @@
 
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
+#[path = "support/correctives.rs"]
+mod correctives;
 
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::{length, sub};
@@ -446,7 +448,13 @@ fn w5_palm_side() {
 fn w5_render_dump() {
     use std::io::Write;
     let r = root();
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench-results/local/w5/dump");
+    // W5_DUMP_DIR: a sub-directory of the git-ignored bench-results/local/
+    // (default w5/dump). W5_CORRECTIVES=1 applies hlab's corrective shapes
+    // (tests/support/correctives.rs) to both columns before skinning.
+    let sub_dir = std::env::var("W5_DUMP_DIR").unwrap_or_else(|_| "w5/dump".into());
+    assert!(!sub_dir.contains(".."), "W5_DUMP_DIR must stay under bench-results/local/");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench-results/local").join(sub_dir);
+    let with_corr = std::env::var("W5_CORRECTIVES").is_ok_and(|v| v == "1");
     std::fs::create_dir_all(&out).unwrap();
     for hero in ["hero-man", "hero-woman"] {
         for tier in ["game", "phone"] {
@@ -470,8 +478,14 @@ fn w5_render_dump() {
                 let j = common::humanoid::find(&skel, n).unwrap();
                 [pose[j][12], pose[j][13], pose[j][14]]
             };
+            let corr = if with_corr { correctives::Correctives::load(&g, &pos) } else { None };
+            assert!(!with_corr || corr.is_some(), "{hero}/{tier}: W5_CORRECTIVES=1 but no correctives");
             for clip in ["test_arms_overhead", "test_fist_curl", "grip_fist", "test_forearm_twist"] {
                 let Some(pose) = clip_frames(&g, clip, &skel).pop() else { continue };
+                let src = match &corr {
+                    Some(c) => c.morphed_at(&g, clip, 8, &skel, &pose, &pos),
+                    None => pos.clone(),
+                };
                 let (region, center, views, half): (&str, Point3, Vec<[f32; 3]>, f32) = match clip {
                     "test_arms_overhead" => ("left shoulder", jp(&pose, "LeftArm"), vec![[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]], 0.17),
                     "test_forearm_twist" => {
@@ -485,9 +499,10 @@ fn w5_render_dump() {
                         ("left fist", jp(&pose, "LeftHandMiddle1"), vec![n, [-n[0], -n[1], -n[2]], across], 0.065)
                     }
                 };
-                let qa = skin_lbs(&pos, &wa, &skel, &pose);
-                let qb = skin_lbs(&pos, &wb, &skel, &pose);
+                let qa = skin_lbs(&src, &wa, &skel, &pose);
+                let qb = skin_lbs(&src, &wb, &skel, &pose);
                 let meta = serde_json::json!({
+                    "correctives": with_corr,
                     "hero": hero, "tier": tier, "clip": clip, "region": region,
                     "center": center, "views": views, "half": half,
                     "vertices": pos.len(), "triangles": tris.len(), "columns": ["A", "B"],
