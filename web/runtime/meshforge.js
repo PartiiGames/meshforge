@@ -1,0 +1,19 @@
+// meshforge browser runtime, full build: modelling sessions, booleans, UV, bevel, modifiers, decimate, skin weights.
+//
+//   import meshforge from "meshforge";
+//   await meshforge.init();
+//
+// Docs: docs/partii-runtime.md. Types: meshforge.d.ts.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import * as glue from './meshforge_glue.js';
+import { createApi, toThree, MeshforgeError } from './meshforge-core.js';
+
+const api = createApi(glue, {
+  variant: 'full',
+  wasmUrl: new URL('./meshforge_bg.wasm', import.meta.url),
+  moduleUrl: import.meta.url,
+});
+
+export default api;
+export const { init, session, autoWeights, transferWeights, decimate, schema, worker, createWorker } = api;
+export { toThree, MeshforgeError };
