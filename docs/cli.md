@@ -105,8 +105,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`.
 * `--dry-run` applies everything in memory and adds
-  `"dry_run":{"objects":[{"name","counts","bbox"}]}` (plus `cage_bbox` for
-  objects with modifiers, see "Notes"); nothing is written
+  `"dry_run":{"objects":[{"name","counts","bbox"}]}` (plus `cage_bbox`, and
+  `counts.evaluated` with the evaluated stack's counts, for objects with
+  modifiers, see "Notes"); nothing is written
   (no `-o`, no export paths, no session save).
 * `--max-faces N` sets the session's per-object face budget and
   `--max-total-faces N` the budget for all objects together; both are stored
@@ -118,7 +119,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   selection highlight. Add `--wireframe` and/or `--highlight-selection` to
   show them, `--no-materials` for a shape-only grey pass. The reply says
   what was drawn and how many back faces are visible (see `preview`):
-  `"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true,"materials":true,"back_faces_visible":10,"back_faces_by_view":[{"view":"front","count":2},{"view":"side","count":2},{"view":"top","count":0},{"view":"iso","count":6}]}`
+  `"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true,"materials":true,"back_faces_visible":10,"back_face_pixels":202306,"back_faces_by_view":[{"view":"front","count":2,"pixels":70560},{"view":"side","count":2,"pixels":70560},{"view":"top","count":0,"pixels":0},{"view":"iso","count":6,"pixels":61186}]}`
   (that is a red box whose top was extruded inwards, `distance` -0.4; a clean
   box gives 0 in every view). Visible back faces also print a `warning:` on
   stderr.
@@ -190,12 +191,21 @@ so an inside-out part reads even when it is painted red. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
 so it shows as clean stripes, not flicker. The reply counts them:
-`"back_faces_visible"` is the number of back-facing triangles with at least
-one visible pixel after the depth test, summed over the views (a triangle
-seen in two views counts twice), and `"back_faces_by_view"` gives
-`[{"view","count"}]` per tile (with `"object"` under `--per-object`). A
-closed, consistently wound prop has 0; the text output adds "N visible
-back faces". `--no-materials` draws every face grey (shape only).
+`"back_faces_visible"` is the number of back-facing triangles with real
+visible area after the depth test, summed over the views (a triangle seen
+in two views counts twice); `"back_face_pixels"` is those triangles'
+visible pixels; `"back_faces_by_view"` gives `[{"view","count","pixels"}]`
+per tile (with `"object"` under `--per-object`). Real area: the triangle
+owns at least 4 interior pixels at the default 512 px tile (scaled with
+the tile's area, at least 1), an interior pixel being one whose 8
+neighbours are back-face pixels too. That leaves out the specks a closed
+mesh shows along its silhouettes (a nearly edge-on triangle behind the rim
+winning a pixel or a 1-2 px sliver), which the hatch still draws. A closed,
+consistently wound prop (box, sphere, torus, a kart of boxes and
+cylinders, a solidified bowl: its inner wall faces the camera) has 0; an
+inward extrusion's walls or an open bowl without thickness seen from above
+(the inside of its outward skin) count; the text output and `apply
+--preview`'s stderr warning add "N visible back faces (P px)" only then. `--no-materials` draws every face grey (shape only).
 `--highlight-selection` colours selected faces
 orange (selected vertices yellow); with a `.mfs` the session's selection is
 used, or set one with `--commands`. `--per-object` draws one row per object.
@@ -444,6 +454,11 @@ against the same session steps back.
   act on. A radial fence (one 0.2 post at x=2, `array` count 8 around Y)
   reports `"bbox":{"min":[-2.1,-0.1,-2.1],"max":[2.1,0.1,2.1],...}` and
   `"cage_bbox":{"min":[1.9,-0.1,-0.1],"max":[2.1,0.1,0.1],...}`.
+  Result `stats` counts follow the same rule: `tris`, `vertices`, `faces`
+  are what export writes (the fence: 96 tris, 64 vertices, 48 faces) and
+  `cage_tris`, `cage_vertices`, `cage_faces` the post itself (12, 8, 6).
+  The result's `counts` and `query` `counts` stay the cage's (their ids
+  are what edits take); `query` adds `counts.evaluated` for the stack.
 * **Skinning** (`weights`, `transfer`) is not in the JSON command API yet, so
   those subcommands call `meshforge::weights` directly.
 * Units are metres, Y is up, the front of a model faces +Z.

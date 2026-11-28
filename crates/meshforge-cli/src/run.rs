@@ -497,20 +497,19 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
             if png.back_faces_visible > 0 {
                 eprintln!(
-                    "warning: {path}: {} visible back faces (magenta hatch): flipped normals or open geometry seen from inside",
-                    png.back_faces_visible
+                    "warning: {path}: {} visible back faces ({} px, magenta hatch): flipped normals or open geometry seen from inside",
+                    png.back_faces_visible, png.back_face_pixels
                 );
             }
-            let (back, back_by_view) = png.back_faces_json();
+            let mut pv = json!({"path": path, "width": png.width, "height": png.height,
+                "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
+                "highlight": opts.highlight, "wireframe": opts.wireframe,
+                "depth_cue": opts.depth_cue, "materials": opts.materials});
+            if let Some(o) = pv.as_object_mut() {
+                o.extend(png.back_faces_json());
+            }
             extra.insert("preview_path".into(), json!(path));
-            extra.insert(
-                "preview".into(),
-                json!({"path": path, "width": png.width, "height": png.height,
-                    "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
-                    "highlight": opts.highlight, "wireframe": opts.wireframe,
-                    "depth_cue": opts.depth_cue, "materials": opts.materials,
-                    "back_faces_visible": back, "back_faces_by_view": back_by_view}),
-            );
+            extra.insert("preview".into(), pv);
         }
         if let Some(f) = &sfile {
             if f.existed

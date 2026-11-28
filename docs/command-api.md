@@ -85,7 +85,7 @@ through JSON commands. The same contract works natively
 | `moved_vertices` | `transform`, `displace`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
-| `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards; `bbox` is what export writes (the evaluated stack when `object` has modifiers, and then `cage_bbox` is the box of its own mesh, which edits and selectors act on; counts stay the cage's); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
+| `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
@@ -529,7 +529,9 @@ count does not change, so `max_faces` never blocks it.
 
 Reads information without changing anything. `include` lists any of:
 `counts` (live and slot counts, triangles, shells, boundary loops; 0 loops =
-closed), `bbox` (what export writes; for an object with modifiers the
+closed; these are the object's own mesh, whose ids edits use, and for an
+object with modifiers `counts.evaluated` adds `{vertices, edges, faces,
+triangles}` of the evaluated stack, matching `bbox`), `bbox` (what export writes; for an object with modifiers the
 evaluated stack, plus `cage_bbox` for its own mesh), `selection`, `faces` (id, centroid, normal, area, vertex
 ids), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and

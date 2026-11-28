@@ -1163,6 +1163,24 @@ pub struct QueryCounts {
     pub shells: usize,
     /// Open boundary loops (0 = closed).
     pub boundary_loops: usize,
+    /// Objects with a modifier stack only: counts of the evaluated mesh
+    /// (what export writes, like `bbox`). The fields above are the cage's,
+    /// whose ids edits and selectors use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluated: Option<EvaluatedCounts>,
+}
+
+/// Counts of an object's evaluated modifier stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct EvaluatedCounts {
+    /// Vertices.
+    pub vertices: usize,
+    /// Edges.
+    pub edges: usize,
+    /// Faces.
+    pub faces: usize,
+    /// Triangles after triangulation.
+    pub triangles: usize,
 }
 
 /// One face, from `query`.
@@ -1241,7 +1259,9 @@ fn is_zero(x: &usize) -> bool {
     *x == 0
 }
 
-/// Size and extent of an object, or of an export.
+/// Size and extent of an object, or of an export. For an object with a
+/// modifier stack, `tris`, `vertices`, `faces` and `bbox` are the evaluated
+/// mesh's (what export writes) and the `cage_*` fields the object's own.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Stats {
     /// Triangles (after triangulating n-gons).
@@ -1260,6 +1280,16 @@ pub struct Stats {
     /// mesh (the cage that edits and selectors act on).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cage_bbox: Option<BBox>,
+    /// Objects with a modifier stack only: triangles of the cage (`tris`
+    /// is then the evaluated mesh's, like `bbox`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_tris: Option<usize>,
+    /// Objects with a modifier stack only: live vertices of the cage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_vertices: Option<usize>,
+    /// Objects with a modifier stack only: live faces of the cage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage_faces: Option<usize>,
     /// `export_glb`: file size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
