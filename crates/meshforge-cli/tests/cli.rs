@@ -1384,4 +1384,23 @@ fn validate_reports_self_intersection_with_a_fix() {
         "{j}"
     );
     assert!(!j.to_string().contains("should not happen"), "{j}");
+    // Two overlapping boxes joined into one object: a warning, still valid.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"create_primitive","kind":"cube","name":"lid","size":0.6,"center":[0.2,0.5,0]},{"op":"join","objects":["crate","lid"],"name":"crate"}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "crate.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "crate.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let j = r.json();
+    assert_eq!(j["valid"], true, "{j}");
+    let probs = j["problems"].as_array().unwrap();
+    let p = probs
+        .iter()
+        .find(|p| p["kind"] == "overlapping_parts")
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(p["severity"], "warning");
+    assert!(p["fix"].as_str().unwrap().contains("boolean union"), "{p}");
+    assert!(
+        !probs.iter().any(|p| p["kind"] == "self_intersection"),
+        "{j}"
+    );
 }

@@ -300,10 +300,12 @@ meshforge validate prop.glb [--text]      # also takes a .mfs
 Imports the file and lists problems, each with `severity` (error, warning,
 info), `kind`, `message` and `fix`: non-manifold geometry cut on import,
 degenerate or zero-area faces, zero-length edges, isolated vertices, NaN
-positions, open meshes, faces passing through each other
-(`self_intersection`, an error: an unclamped bevel, a folded inset, an
-over-thick solidify, or overlapping parts joined into one object; the fix
-names `clamp`, `boolean` and solidify `thickness`), broken connectivity
+positions, open meshes, faces of one connected surface passing through each
+other (`self_intersection`, an error: an unclamped bevel, a folded inset, an
+over-thick solidify; the fix names `clamp`, `boolean` and solidify
+`thickness`), separate parts of one object overlapping (`overlapping_parts`,
+a warning: normal for kitbashed game props, the file stays valid; boolean
+union them only if they must be one watertight surface), broken connectivity
 (`invalid_topology`, a meshforge bug: report the file),
 suspicious scale, skin problems (no skeleton, joints out of range, unweighted
 vertices, weights not summing to 1), and morph targets/animations that a
@@ -321,8 +323,16 @@ A box bevelled with `"width":0.8,"clamp":false`, exported and validated:
 
 ```text
 block.glb: INVALID (1 error(s), 0 warning(s))
-  error: 252 face pairs of 'block' pass through each other (e.g. faces [[12,15],[12,16],...])
-      fix: an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Overlapping parts joined into one object: keep them as separate objects, or boolean union them into one solid. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {"include":["faces"],"faces":[ids]} shows where those faces are
+  error: 252 face pairs of one connected surface of 'block' pass through each other (e.g. faces [[12,15],[12,16],...])
+      fix: an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Parts welded into one surface that overlap: boolean union them instead. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {"include":["faces"],"faces":[ids]} shows where those faces are
+```
+
+A crate with a smaller lid box overlapping it, joined into one object (exit 0):
+
+```text
+crate.glb: valid (0 error(s), 1 warning(s))
+  warning: 8 face pairs of separate parts of 'crate' overlap (e.g. faces [[6,14],[6,15],...])
+      fix: fine for games (overlapping kitbashed parts render correctly); boolean union them if they must be one watertight surface (3D printing, booleans, solidify)
 ```
 
 ### weights

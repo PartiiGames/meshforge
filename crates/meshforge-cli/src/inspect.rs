@@ -546,8 +546,20 @@ pub fn validate(path: &str) -> CliResult<Out> {
                 ""
             };
             probs.push(Problem { severity: "error", kind: "self_intersection", object: obj.clone(),
-                message: format!("{lower}{si} face pairs of '{name}' pass through each other (e.g. faces {})", v["self_intersection_pairs"]),
-                fix: "an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Overlapping parts joined into one object: keep them as separate objects, or boolean union them into one solid. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {\"include\":[\"faces\"],\"faces\":[ids]} shows where those faces are".into() });
+                message: format!("{lower}{si} face pairs of one connected surface of '{name}' pass through each other (e.g. faces {})", v["self_intersection_pairs"]),
+                fix: "an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Parts welded into one surface that overlap: boolean union them instead. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {\"include\":[\"faces\"],\"faces\":[ids]} shows where those faces are".into() });
+        }
+        // Separate parts overlapping (kitbashing): normal in game props.
+        let op = v["overlapping_parts"].as_u64().unwrap_or(0);
+        if op > 0 {
+            let lower = if v["self_intersections_sampled"].is_string() {
+                "at least "
+            } else {
+                ""
+            };
+            probs.push(Problem { severity: "warning", kind: "overlapping_parts", object: obj.clone(),
+                message: format!("{lower}{op} face pairs of separate parts of '{name}' overlap (e.g. faces {})", v["overlapping_part_pairs"]),
+                fix: "fine for games (overlapping kitbashed parts render correctly); boolean union them if they must be one watertight surface (3D printing, booleans, solidify)".into() });
         }
         let degenerate = v["degenerate_edges"].as_u64().unwrap_or(0);
         if degenerate > 0 {

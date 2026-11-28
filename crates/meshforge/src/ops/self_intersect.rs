@@ -10,6 +10,11 @@
 //! "probe" side (spread evenly over the mesh), each against every triangle
 //! whose box it overlaps. [`SelfIntersections::complete`] says whether
 //! every triangle was probed.
+//!
+//! Pairs are also split by connected shell: two faces of different shells
+//! crossing are overlapping parts (kitbashed pieces joined into one
+//! object, normal in game props); two faces of one shell crossing are a
+//! surface passing through itself (an unclamped bevel, a folded inset).
 
 use crate::math::Point3;
 use crate::mesh::Mesh;
@@ -17,10 +22,20 @@ use crate::mesh::Mesh;
 /// Result of [`self_intersections`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfIntersections {
-    /// Distinct crossing face pairs found.
+    /// Distinct crossing face pairs found (both kinds below).
     pub count: usize,
     /// Up to 16 example face pairs (lower id first).
     pub pairs: Vec<[u32; 2]>,
+    /// Of `count`, pairs whose faces belong to one connected shell (the
+    /// surface crosses itself).
+    pub within_shell: usize,
+    /// Up to 16 of them.
+    pub within_shell_pairs: Vec<[u32; 2]>,
+    /// Of `count`, pairs whose faces belong to different shells
+    /// (overlapping parts).
+    pub between_shells: usize,
+    /// Up to 16 of them.
+    pub between_shell_pairs: Vec<[u32; 2]>,
     /// Triangles probed.
     pub probed: usize,
     /// Triangles in the mesh.
@@ -173,6 +188,23 @@ pub fn self_intersections(m: &Mesh, max_triangles: usize) -> SelfIntersections {
     found.sort_unstable();
     found.dedup();
     out.count = found.len();
+    if !found.is_empty() {
+        let (shell, _) = m.shell_ids();
+        let sh = |f: u32| shell.get(f as usize).copied();
+        for &p in &found {
+            if sh(p[0]) == sh(p[1]) {
+                out.within_shell += 1;
+                if out.within_shell_pairs.len() < 16 {
+                    out.within_shell_pairs.push(p);
+                }
+            } else {
+                out.between_shells += 1;
+                if out.between_shell_pairs.len() < 16 {
+                    out.between_shell_pairs.push(p);
+                }
+            }
+        }
+    }
     found.truncate(16);
     out.pairs = found;
     out
@@ -197,6 +229,10 @@ mod tests {
         let r = self_intersections(&j, 10_000);
         assert!(r.count > 0, "{r:?}");
         assert!(!r.pairs.is_empty());
+        // ... and they are two shells: overlapping parts, not a surface
+        // crossing itself.
+        assert_eq!((r.between_shells, r.within_shell), (r.count, 0), "{r:?}");
+        assert!(!r.between_shell_pairs.is_empty());
         // Touching (shared plane) does not count.
         let mut t = Mesh::cube(1.0);
         for p in t.positions_mut() {

@@ -533,9 +533,13 @@ closed), `bbox` (what export writes; for an object with modifiers the
 evaluated stack, plus `cage_bbox` for its own mesh), `selection`, `faces` (id, centroid, normal, area, vertex
 ids), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
-`self_intersections`: the number of face pairs that pass through each other,
-with up to 16 `self_intersection_pairs`; `valid` is false if there are
-any. On meshes over 20000 triangles an even sample of 20000 is probed and
+`self_intersections`: the number of face pairs of one connected shell that
+pass through each other (the surface crosses itself), with up to 16
+`self_intersection_pairs`; `valid` is false if there are any.
+`overlapping_parts` counts pairs from different shells (separate parts
+overlapping in one object, normal for kitbashed props), with up to 16
+`overlapping_part_pairs` and a note in `warnings`; they leave `valid` true.
+On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
 skeleton), `modifiers` (the modifier stack, see above). Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else

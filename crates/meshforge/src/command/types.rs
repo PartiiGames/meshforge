@@ -1193,11 +1193,15 @@ pub struct VertexInfo {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ValidateInfo {
     /// True if the mesh passes every invariant and has no degenerate
-    /// (zero-area) faces or zero-length edges.
+    /// (zero-area) faces, zero-length edges or surfaces crossing
+    /// themselves. Overlapping parts do not make it false.
     pub valid: bool,
     /// Problems found (at most 64).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// Notes that leave the mesh valid (overlapping parts).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Faces with (near) zero area.
     #[serde(skip_serializing_if = "is_zero")]
     pub zero_area_faces: usize,
@@ -1210,13 +1214,22 @@ pub struct ValidateInfo {
     /// Some of them, as vertex id pairs (at most 16).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degenerate_edge_ids: Vec<[u32; 2]>,
-    /// Face pairs that pass through each other (an unclamped bevel, an
-    /// inset folding over, overlapping parts joined into one object).
+    /// Face pairs of one connected shell that pass through each other: the
+    /// surface crosses itself (an unclamped bevel, an inset folding over).
+    /// An error.
     #[serde(skip_serializing_if = "is_zero")]
     pub self_intersections: usize,
     /// Some of them (at most 16), lower face id first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub self_intersection_pairs: Vec<[u32; 2]>,
+    /// Face pairs of different shells that pass through each other:
+    /// separate parts overlapping in one object (kitbashing). A warning:
+    /// fine for games; boolean union them for one watertight surface.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub overlapping_parts: usize,
+    /// Some of them (at most 16), lower face id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overlapping_part_pairs: Vec<[u32; 2]>,
     /// Set when the self-intersection check was capped on a big mesh: it
     /// probed only this many of the mesh's triangles, so the count is a
     /// lower bound.

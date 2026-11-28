@@ -570,3 +570,35 @@ fn modifier_integer_errors_say_the_bound() {
     assert_eq!(e["field"], "count", "{e}");
     assert_eq!(e["expected"], "int, count >= 1", "{e}");
 }
+
+#[test]
+fn overlapping_parts_warn_but_stay_valid() {
+    // Two boxes joined into one object, overlapping: kitbashing.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"crate"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"lid","size":0.6,"center":[0.2,0.5,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"join","objects":["crate","lid"],"name":"crate"}),
+    );
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"crate","include":["validate"]}),
+    );
+    let v = &q["query"]["validate"];
+    assert_eq!(v["valid"], true, "{v}");
+    assert!(v["overlapping_parts"].as_u64().unwrap() > 0, "{v}");
+    assert!(!v["overlapping_part_pairs"].as_array().unwrap().is_empty());
+    assert!(v.get("self_intersections").is_none(), "{v}");
+    assert!(v.get("errors").is_none(), "{v}");
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("boolean union"),
+        "{v}"
+    );
+}

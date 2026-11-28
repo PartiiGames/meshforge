@@ -10,7 +10,8 @@ use crate::io::{base64, gltf};
 use crate::math::{length, sub};
 use crate::{FaceId, Mesh, Scene, VertId};
 
-/// Topology validation plus zero-area faces and zero-length edges.
+/// Topology validation plus zero-area faces, zero-length edges, faces of one
+/// shell crossing (errors) and separate parts overlapping (a warning).
 pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     let mut info = ValidateInfo::default();
     if let Err(e) = m.validate() {
@@ -36,8 +37,10 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
         }
     }
     let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
-    info.self_intersections = si.count;
-    info.self_intersection_pairs = si.pairs;
+    info.self_intersections = si.within_shell;
+    info.self_intersection_pairs = si.within_shell_pairs;
+    info.overlapping_parts = si.between_shells;
+    info.overlapping_part_pairs = si.between_shell_pairs;
     if !si.complete {
         info.self_intersections_sampled = Some(format!(
             "probed {} of {} triangles (capped on big meshes), so the count is a lower bound",
@@ -60,6 +63,12 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
         info.errors.push(format!(
             "{} face pairs pass through each other (e.g. {:?}); an unclamped bevel or an inset that folds over does this: undo it and use clamp: true or a smaller width",
             info.self_intersections, info.self_intersection_pairs
+        ));
+    }
+    if info.overlapping_parts > 0 {
+        info.warnings.push(format!(
+            "{} face pairs of separate parts overlap (e.g. {:?}); fine for games; boolean union them if they must be one watertight surface",
+            info.overlapping_parts, info.overlapping_part_pairs
         ));
     }
     info.valid = info.errors.is_empty();
