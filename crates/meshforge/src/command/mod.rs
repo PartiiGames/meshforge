@@ -1828,7 +1828,10 @@ impl Session {
                 }
                 if let Some(a) = angle_limit_deg {
                     if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
-                        return Err(CommandError::invalid("angle_limit_deg", "must be in (0, 180]"));
+                        return Err(CommandError::invalid(
+                            "angle_limit_deg",
+                            "must be in (0, 180]",
+                        ));
                     }
                     opts.angle_limit_deg = a;
                 }
