@@ -42,7 +42,6 @@ use std::collections::{BinaryHeap, HashSet};
 /// Which parts of a guard cost to measure.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
-    All,
     /// The tracked points only (a lower bound of the full cost).
     Points,
     /// The probes only, from this squared distance of the points.
@@ -200,6 +199,12 @@ pub(super) struct Plan {
     /// Queue cost: the full cost of the cheapest candidate by quadric
     /// (validity is only checked when the entry is popped).
     pub est: f64,
+    /// The squared distance charged when the collapse removes a shell (see
+    /// `vanish_cost`); it does not depend on the candidate.
+    pub vh: f64,
+    /// `vh` is the exact current value (else a lower bound from an earlier
+    /// measurement, or unknown: measured when the plan is evaluated).
+    pub vh_exact: bool,
 }
 
 /// What a run did.
@@ -294,6 +299,12 @@ pub(super) struct Work {
     batch_out: Vec<(u32, f64)>,
     tshell: Vec<u32>,
     shell_live: Vec<u32>,
+    /// Bumped whenever a shell loses its last triangle.
+    shell_epoch: u32,
+    /// Vanish costs by edge: (version, shell epoch, cost). A vanish cost
+    /// changes only with the edge's version (its shell's geometry and
+    /// points) or when another shell disappears.
+    vcache: std::sync::Mutex<std::collections::HashMap<u64, (u32, u32, f64)>>,
     params: Params,
 }
 
@@ -560,6 +571,8 @@ impl Work {
             batch_out: Vec::new(),
             tshell: Vec::new(),
             shell_live: Vec::new(),
+            shell_epoch: 0,
+            vcache: Default::default(),
             params,
         };
         if work.params.track {
@@ -1153,10 +1166,17 @@ impl Work {
             nsolo,
             vanish,
             est: cands[0].cost,
+            vh: 0.0,
+            vh_exact: false,
         };
         if self.params.track {
             plan.est = if vanish {
-                self.effective(&plan, &plan.cands[0], f64::INFINITY)
+                // Queue key only: the exact value is measured when the
+                // plan is evaluated (a stale one is a lower bound).
+                let (h, exact) = self.vanish_lookup(&plan);
+                plan.vh = h;
+                plan.vh_exact = exact;
+                self.combine(plan.cands[0].cost, h)
             } else {
                 self.estimate(&plan)
             };
@@ -1442,17 +1462,13 @@ impl Work {
     /// (and the input positions of `gone` and of a moving `keep`) to the new
     /// fan, and from the new vertex and the midpoints of its edges to the
     /// input surface, combined with the quadric cost. Stops early once the
-    /// result reaches `bound`.
-    fn effective(&self, pl: &Plan, c: &Cand, bound: f64) -> f64 {
-        self.effective_stage(pl, c, bound, Stage::All)
-    }
-
+    /// result reaches `bound`. In two stages (see [`Stage`]).
     fn effective_stage(&self, pl: &Plan, c: &Cand, bound: f64, stage: Stage) -> f64 {
         if !self.params.track {
             return c.cost;
         }
         if pl.vanish {
-            return self.combine(c.cost, self.vanish_cost(pl));
+            return self.combine(c.cost, self.vanish_exact(pl));
         }
         FAN.with(|f| {
             let mut fan = f.borrow_mut();
@@ -1470,6 +1486,14 @@ impl Work {
         // Candidates come by quadric cost (usually also the order of the
         // full cost); each later one is measured against the best so far
         // and stops as soon as it cannot beat it.
+        if self.params.track && pl.vanish {
+            // The vanish cost does not depend on the candidate: once.
+            let v = self.vanish_exact(pl);
+            return idx
+                .iter()
+                .map(|&i| (i, self.combine(pl.cands[i].cost, v)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+        }
         let mut best: Option<(usize, f64)> = None;
         for &i in idx {
             let bound = best.map_or(f64::INFINITY, |b| b.1);
@@ -1521,6 +1545,15 @@ impl Work {
         if self.combine(c.cost, worst) >= bound {
             return self.combine(c.cost, worst);
         }
+        // How far each kept triangle's moving corner goes: a point of
+        // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
+        // the corner's move of its fan triangle (the fan triangle is `t` with
+        // one corner moved; its closest point moves at most that far).
+        let len = |a: [f64; 3], b: [f64; 3]| {
+            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            dot(d, d).sqrt()
+        };
+        let mv = [len(c.p, self.pos[g as usize]), len(c.p, self.pos[k as usize])];
         // Two passes: every triangle's farthest point first (it usually
         // decides the maximum), then the rest of each list.
         for pass in 0..2 {
@@ -1540,6 +1573,13 @@ impl Work {
                     pt = self.pnext[pt as usize];
                 }
                 let own = fan.iter().position(|f| f.0 == t);
+                if own.is_some() {
+                    let r = (self.terr[t as usize] as f64).sqrt() * (1.0 + 1e-6)
+                        + mv[(v == k) as usize];
+                    if r * r <= worst {
+                        continue;
+                    }
+                }
                 while pt != NONE {
                     let q = self.ppos[pt as usize];
                     let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
@@ -1800,6 +1840,43 @@ impl Work {
         m
     }
 
+    /// The cached vanish cost of `pl`'s edge: (value, exact). Exact while
+    /// the edge's version and the shell epoch are unchanged; otherwise an
+    /// estimate for the queue key (with the same version it is even a lower
+    /// bound: shells only disappear, and each point's distance is a minimum
+    /// over the shells left).
+    fn vanish_lookup(&self, pl: &Plan) -> (f64, bool) {
+        let key = edge_key(pl.gone, pl.keep);
+        let ver = self.ver(pl.gone, pl.keep);
+        match self.vcache.lock().unwrap().get(&key) {
+            Some(&(v, e, h)) => (h, v == ver && e == self.shell_epoch),
+            None => (0.0, false),
+        }
+    }
+
+    /// The exact vanish cost of `pl`.
+    fn vanish_exact(&self, pl: &Plan) -> f64 {
+        if pl.vh_exact {
+            pl.vh
+        } else {
+            self.vanish_cached(pl)
+        }
+    }
+
+    /// The exact vanish cost of `pl`, from the cache when still current.
+    fn vanish_cached(&self, pl: &Plan) -> f64 {
+        let key = edge_key(pl.gone, pl.keep);
+        let tag = (self.ver(pl.gone, pl.keep), self.shell_epoch);
+        if let Some(&(v, e, h)) = self.vcache.lock().unwrap().get(&key) {
+            if (v, e) == tag {
+                return h;
+            }
+        }
+        let h = self.vanish_cost(pl);
+        self.vcache.lock().unwrap().insert(key, (tag.0, tag.1, h));
+        h
+    }
+
     /// Squared distance from what vanishes with `pl` (the end points, the
     /// vertices opposite, their input positions and the points carried by the
     /// dying triangles) to the anchor shells.
@@ -2020,6 +2097,9 @@ impl Work {
                 self.live_tris -= 1;
                 if let Some(n) = self.tshell.get(t as usize) {
                     self.shell_live[*n as usize] -= 1;
+                    if self.shell_live[*n as usize] == 0 {
+                        self.shell_epoch = self.shell_epoch.wrapping_add(1);
+                    }
                 }
             } else {
                 tmp.push(t);

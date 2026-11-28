@@ -26,7 +26,10 @@
 //!   input surface (a walk over the input mesh, confirmed with a BVH). The
 //!   cost of a collapse is that squared distance plus a sixteenth of the
 //!   quadric cost. A shell that vanishes is charged the distance from its
-//!   points to the other shells still present.
+//!   points to the other shells still present (kept per edge until its
+//!   shell changes or another shell disappears). A tracked triangle's
+//!   points are skipped as a whole when its farthest point plus the move of
+//!   its moving corner cannot raise the maximum.
 //! * **Collapse.** Greedy edge collapse ordered by a monotone radix heap
 //!   (Ahuja et al. 1990) with lazy invalidation (per-vertex version stamps).
 //!   Queue keys are estimates (the error already measured around the edge,
@@ -52,7 +55,9 @@
 //! * **Topology safety.** Each collapse must satisfy the link condition (no
 //!   non-manifold edges, no fins), may not leave a vertex with a degenerate
 //!   fan, may not turn any face normal by more than 90° (nor make a face
-//!   degenerate) and may not flip a triangle in UV space.
+//!   degenerate) and may not flip a triangle in UV space. With the guard, a
+//!   collapse near another layer whose new triangles would face away from
+//!   the nearest input triangle is deferred at four times its cost.
 //! * **Skin weights** are interpolated along the collapsed edge, pruned to the
 //!   top [`DecimateOptions::max_influences`] (default 8) and renormalised.
 //!   Vertex-domain float layers are interpolated the same way, integer layers
