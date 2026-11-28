@@ -126,6 +126,9 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// --preview: colour the current selection (orange faces, yellow vertices).
         #[arg(long, requires = "preview")]
         highlight_selection: bool,
+        /// --preview: shape only, every face grey (ignore materials).
+        #[arg(long, requires = "preview")]
+        no_materials: bool,
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
@@ -205,7 +208,10 @@ shows the facets. The reply reports \"shading\" (and \"angle_deg\").
 Faces are coloured by their material (set_material, or the file's glTF materials; others grey).
 A depth cue darkens surfaces farther along the view axis and outlines depth jumps, so stacked
 parts read apart from above (--no-depth-cue turns it off).
-Back faces are drawn red: red means flipped normals or open geometry seen from inside.
+Visible back faces are drawn as a magenta/black diagonal hatch, on any material (no material
+colour looks like it): flipped normals, an inside-out extrusion, or open geometry seen from
+inside. The reply counts them: \"back_faces_visible\" (summed over views) and
+\"back_faces_by_view\"; a clean closed prop has 0. --no-materials draws every face grey.
 Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
 drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
     )]
@@ -250,6 +256,9 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
         /// No depth cue (fog along the view axis and outlines at depth jumps).
         #[arg(long)]
         no_depth_cue: bool,
+        /// Shape only: every face grey, materials ignored.
+        #[arg(long)]
+        no_materials: bool,
         /// Draw the UV layout of this corner layer instead of 3D views (default uv0):
         /// the unit square, faces filled per chart, chart borders dark, flipped faces red.
         #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "uv0")]
@@ -348,15 +357,26 @@ fn render_preview(
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
     let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
+    let (back, back_by_view) = png.back_faces_json();
+    let back_note = if png.back_faces_visible > 0 {
+        format!(
+            "; {} visible back faces (hatched): flipped normals or open geometry seen from inside",
+            png.back_faces_visible
+        )
+    } else {
+        String::new()
+    };
     Ok(Out {
         json: json!({"file": file, "out": out, "width": png.width, "height": png.height, "bytes": png.bytes.len(),
             "triangles": png.triangles, "views": views, "objects": names,
             "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
             "highlight": opts.highlight, "wireframe": opts.wireframe, "depth_cue": opts.depth_cue,
+            "materials": opts.materials,
             "modifiers": if opts.cage { "cage" } else { "evaluated" },
+            "back_faces_visible": back, "back_faces_by_view": back_by_view,
             "ms": (ms * 10.0).round() / 10.0}),
         text: format!(
-            "wrote {out} ({}x{}, {} views, {} triangles, {} shading, {ms:.0} ms)\n",
+            "wrote {out} ({}x{}, {} views, {} triangles, {} shading, {ms:.0} ms){back_note}\n",
             png.width,
             png.height,
             opts.views.len(),
@@ -388,6 +408,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview,
             wireframe,
             highlight_selection,
+            no_materials,
             keep_base64,
         } => run::run(run::RunArgs {
             commands,
@@ -402,6 +423,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview,
             preview_wireframe: wireframe,
             preview_highlight: highlight_selection,
+            preview_materials: !no_materials,
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
@@ -432,6 +454,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             per_object,
             no_labels,
             no_depth_cue,
+            no_materials,
             uv,
             object,
             commands,
@@ -453,6 +476,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 labels: !no_labels,
                 per_object,
                 depth_cue: !no_depth_cue,
+                materials: !no_materials,
             };
             render_preview(&file, &out, opts, object, commands, uv)
         }

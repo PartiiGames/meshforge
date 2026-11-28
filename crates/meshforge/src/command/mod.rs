@@ -96,6 +96,11 @@ pub struct SessionObject {
     /// Non-destructive modifiers evaluated on top of `mesh` for preview and
     /// export. Edit commands change `mesh` (the cage).
     pub modifiers: ModifierStack,
+    /// `uv0` holds the UVs a primitive was created with (kept through edits,
+    /// `duplicate`, and `join`/`boolean` of such objects), not an unwrap or an
+    /// imported layout, so `uv_unwrap` replaces it without a warning. Cleared
+    /// when `uv_unwrap` writes `uv0`; false for imported objects.
+    pub(crate) uv0_generated: bool,
 }
 
 impl SessionObject {
@@ -269,8 +274,28 @@ fn mesh_stats(m: &Mesh) -> Stats {
         vertices: m.num_vertices(),
         faces: Some(m.num_faces()),
         bbox: m.bounding_box().map(bbox_info),
+        cage_bbox: None,
         glb_bytes: None,
     }
+}
+
+/// (`bbox`, `cage_bbox`) of an object: the evaluated mesh's box and the
+/// cage's when it has modifiers (the stack's stage cache makes this cheap
+/// after the first evaluation), else the mesh's box and `None`.
+fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
+    let cage = o.mesh.bounding_box().map(bbox_info);
+    if o.modifiers.is_empty() {
+        (cage, None)
+    } else {
+        (o.evaluated().bounding_box().map(bbox_info), cage)
+    }
+}
+
+/// [`mesh_stats`] of an object's cage, with [`object_bboxes`].
+fn object_stats(o: &SessionObject) -> Stats {
+    let mut st = mesh_stats(&o.mesh);
+    (st.bbox, st.cage_bbox) = object_bboxes(o);
+    st
 }
 
 fn bbox_info(b: Aabb) -> BBox {
@@ -786,7 +811,7 @@ impl Session {
             object: Some(o.name.clone()),
             counts: Some(counts(&o.mesh)),
             selection: Some(o.selection.info()),
-            stats: Some(mesh_stats(&o.mesh)),
+            stats: Some(object_stats(o)),
             ..Default::default()
         }
     }
@@ -831,6 +856,7 @@ impl Session {
             skeleton,
             selection: Selection::empty(),
             modifiers: ModifierStack::new(),
+            uv0_generated: false,
         });
     }
 
@@ -1254,7 +1280,9 @@ impl Session {
                     None => self.unique_name(kind.as_str()),
                 };
                 self.insert_object(tx, name.clone(), mesh, None);
-                let mut res = self.base_result(op, self.objects.len() - 1);
+                let new = self.objects.len() - 1;
+                self.objects[new].uv0_generated = true;
+                let mut res = self.base_result(op, new);
                 res.created_objects = vec![name.clone()];
                 res.changed_objects = vec![name];
                 Ok(res)
@@ -1365,8 +1393,13 @@ impl Session {
                 let idx = self.require(&object)?;
                 let widx = self.require(&with)?;
                 let other = self.objects[widx].mesh.clone();
+                let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
-                self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))
+                let res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))?;
+                // The result carries the operand's UVs too.
+                self.objects[idx].uv0_generated &= other_generated;
+                Ok(res)
             }
             Command::DeleteFaces {
                 object,
@@ -1624,6 +1657,7 @@ impl Session {
                         "e.g. \"set\":{\"count\":5}",
                     ));
                 }
+                let partial = set.is_some();
                 let modifier = match (modifier, set) {
                     (Some(_), Some(_)) => return Err(CommandError::invalid_with(
                         "set",
@@ -1639,7 +1673,21 @@ impl Session {
                     (None, None) => None,
                 };
                 if let Some(m) = &modifier {
-                    check_modifier(m)?;
+                    check_modifier(m).map_err(|e| match e {
+                        // A partial change names the key as given: set.count.
+                        CommandError::InvalidArgument {
+                            field,
+                            reason,
+                            valid_range,
+                            hint,
+                        } if partial => CommandError::InvalidArgument {
+                            field: field.replacen("modifier.", "set.", 1),
+                            reason,
+                            valid_range,
+                            hint,
+                        },
+                        e => e,
+                    })?;
                 }
                 self.save_modifiers(tx, idx);
                 let e = &mut self.objects[idx].modifiers.entries_mut()[index];
@@ -1849,7 +1897,14 @@ impl Session {
                         ));
                     }
                 }
-                self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts))
+                // Replacing a primitive's generated uv0 is expected: no warning.
+                let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
+                let res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
+                if opts.layer == crate::attr::UV0 {
+                    self.objects[idx].uv0_generated = false;
+                }
+                Ok(res)
             }
             Command::Select {
                 object,
@@ -1864,7 +1919,7 @@ impl Session {
                 let mut res = self.base_result(op, idx);
                 if empty {
                     res.warnings.push(format!(
-                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox"
+                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox (cage_bbox when the object has modifiers: selectors act on the cage)"
                     ));
                 }
                 Ok(res)
@@ -2266,14 +2321,7 @@ impl Session {
                         boundary_loops: m.boundary_loops().len(),
                     })
                 }
-                QueryItem::Bbox => {
-                    q.bbox = m.bounding_box().map(|b| BBox {
-                        min: b.min,
-                        max: b.max,
-                        center: b.center(),
-                        size: b.size(),
-                    })
-                }
+                QueryItem::Bbox => (q.bbox, q.cage_bbox) = object_bboxes(o),
                 QueryItem::Selection => q.selection = Some(o.selection.info()),
                 QueryItem::Faces => {
                     let ids: Vec<u32> = match &faces {
@@ -2441,9 +2489,25 @@ fn check_supported(cmd: &Command) -> Result<(), CommandError> {
 }
 
 fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {
-    m.kind
-        .validate()
-        .map_err(|e| CommandError::invalid(&format!("modifier.{}", e.field), e.reason))
+    m.kind.validate().map_err(|e| {
+        // The accepted range comes from the field's own schema bound; the
+        // bound the value breaks when it is a number (count >= 1).
+        let value = serde_json::to_value(m)
+            .ok()
+            .and_then(|v| v.get(e.field).and_then(Value::as_f64));
+        let range = schema::modifier_field(crate::modifiers::Modifier::type_name(&m.kind), e.field)
+            .and_then(|f| f.range)
+            .map(|r| match value {
+                Some(x) => r.violated(e.field, x),
+                None => r.text(e.field),
+            });
+        CommandError::InvalidArgument {
+            field: format!("modifier.{}", e.field),
+            reason: e.reason,
+            valid_range: range,
+            hint: None,
+        }
+    })
 }
 
 /// `entry` with the keys of `set` changed (`set_modifier`'s `set`). Errors
@@ -2484,10 +2548,28 @@ pub(crate) fn merge_modifier(
         Ok(e) => Ok(e),
         Err(err) => {
             // Name the first key that fails on its own.
-            let key = set
+            let bad = set
                 .iter()
-                .find(|kv| merged(&mut std::iter::once(*kv)).is_err())
-                .map_or("set".to_string(), |(k, _)| format!("set.{k}"));
+                .find(|kv| merged(&mut std::iter::once(*kv)).is_err());
+            let key = bad.map_or("set".to_string(), |(k, _)| format!("set.{k}"));
+            // A known key with a bad value: say what that field accepts,
+            // from its own schema type and bound (`count >= 1`).
+            let field = bad.and_then(|(k, _)| schema::modifier_field(ty.as_str()?, k));
+            if let (Some((_, v)), Some(f)) = (bad, field) {
+                let (reason, range) = match (f.range, v.as_f64()) {
+                    (Some(r), Some(x)) => {
+                        let want = r.violated(f.name, x);
+                        let whole = if f.ty == "int" {
+                            "a whole number with "
+                        } else {
+                            ""
+                        };
+                        (format!("must be {whole}{want}, got {v}"), want)
+                    }
+                    _ => (format!("must be {}, got {v}", f.ty), f.ty.to_string()),
+                };
+                return Err(CommandError::invalid_with(&key, reason, range, ""));
+            }
             Err(CommandError::invalid_with(
                 &key,
                 err.to_string(),

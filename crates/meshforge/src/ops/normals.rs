@@ -127,7 +127,11 @@ pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>)
         if scratch.len() < kw {
             scratch.resize(kw, [0.0; 3]);
         }
-        let mut d = Dest { lo: b[c], o, win: &mut scratch[..kw] };
+        let mut d = Dest {
+            lo: b[c],
+            o,
+            win: &mut scratch[..kw],
+        };
         let mut strays = Vec::new();
         let used = chunk(mesh, fr(c), fr(c + 1), &mut d, &mut strays);
         let win = d.win[..used].to_vec();
@@ -140,12 +144,18 @@ pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>)
     #[cfg(feature = "rayon")]
     let outs: Vec<ChunkOut> = {
         use rayon::prelude::*;
-        split_ranges(&mut out, &b).into_par_iter().map_init(Vec::new, pass1).collect()
+        split_ranges(&mut out, &b)
+            .into_par_iter()
+            .map_init(Vec::new, pass1)
+            .collect()
     };
     #[cfg(not(feature = "rayon"))]
     let outs: Vec<ChunkOut> = {
         let mut scratch = Vec::new();
-        split_ranges(&mut out, &b).into_iter().map(|x| pass1(&mut scratch, x)).collect()
+        split_ranges(&mut out, &b)
+            .into_iter()
+            .map(|x| pass1(&mut scratch, x))
+            .collect()
     };
     let pass2 = |(c, o): (usize, &mut [Vec3])| {
         let (lo, hi) = (b[c], b[c + 1]);
@@ -241,7 +251,11 @@ fn add(a: &mut Vec3, x: Vec3) {
 fn normalize_all(o: &mut [Vec3]) {
     for a in o.iter_mut() {
         let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() { 1.0 / l } else { 0.0 };
+        let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() {
+            1.0 / l
+        } else {
+            0.0
+        };
         *a = [a[0] * s, a[1] * s, a[2] * s];
     }
 }
@@ -258,7 +272,14 @@ fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -
     let (mut qn, mut tn) = (0usize, 0usize);
     let mut f = f0;
     loop {
-        walk(mesh, &mut f, f1, [&mut qb, &mut tb], [&mut qn, &mut tn], &mut ngons);
+        walk(
+            mesh,
+            &mut f,
+            f1,
+            [&mut qb, &mut tb],
+            [&mut qn, &mut tn],
+            &mut ngons,
+        );
         let last = f >= f1;
         if last {
             // Pad the partial blocks: padding lanes repeat lane 0's first
@@ -329,7 +350,14 @@ fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -
 /// `bl` from entry `n[0]` / `n[1]` on, until either kind fills `BATCH`
 /// blocks; n-gon face slots go to `ngons`.
 #[inline(never)]
-fn walk(mesh: &Mesh, f: &mut usize, f1: usize, bl: [&mut [u32; BATCH * SLOTS]; 2], n: [&mut usize; 2], ngons: &mut Vec<u32>) {
+fn walk(
+    mesh: &Mesh,
+    f: &mut usize,
+    f1: usize,
+    bl: [&mut [u32; BATCH * SLOTS]; 2],
+    n: [&mut usize; 2],
+    ngons: &mut Vec<u32>,
+) {
     let he = &mesh.he[..];
     let f_he = &mesh.f_he[..f1];
     let [qb, tb] = bl;
@@ -395,15 +423,27 @@ fn place<const WIN: bool>(d: &mut Dest, v: u32, x: Vec3, used: &mut usize) -> bo
 /// Weighted normal of corner `i`, lane `j` of a block's weights.
 #[inline(always)]
 fn wget(w: &[f32; 3 * SLOTS], i: usize, j: usize) -> Vec3 {
-    [w[3 * i * W + j], w[(3 * i + 1) * W + j], w[(3 * i + 2) * W + j]]
+    [
+        w[3 * i * W + j],
+        w[(3 * i + 1) * W + j],
+        w[(3 * i + 2) * W + j],
+    ]
 }
 
 /// Adds corners `0..K` of a block (all lanes; padding lanes add zero) to
 /// `d`. Returns the window entries used and whether a corner fell outside
 /// the range and the window (see [`push_strays`]).
 #[inline(always)]
-fn scatter<const K: usize, const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
-    let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
+fn scatter<const K: usize, const WIN: bool>(
+    d: &mut Dest,
+    c: &[u32; SLOTS],
+    w: &[f32; 3 * SLOTS],
+) -> (usize, bool) {
+    let mut d = Dest {
+        lo: d.lo,
+        o: &mut *d.o,
+        win: &mut *d.win,
+    };
     let (mut used, mut miss) = (0usize, false);
     for i in 0..K {
         for j in 0..W {
@@ -414,7 +454,11 @@ fn scatter<const K: usize, const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &
 }
 
 #[inline(never)]
-fn scatter_tris<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+fn scatter_tris<const WIN: bool>(
+    d: &mut Dest,
+    c: &[u32; SLOTS],
+    w: &[f32; 3 * SLOTS],
+) -> (usize, bool) {
     scatter::<3, WIN>(d, c, w)
 }
 
@@ -422,7 +466,11 @@ fn scatter_tris<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * S
 /// lane `j` across its edge 2-3, as in row-ordered grids) the corners that
 /// consecutive lanes share are summed first: 18 vertices instead of 32.
 #[inline(never)]
-fn scatter_quads<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * SLOTS]) -> (usize, bool) {
+fn scatter_quads<const WIN: bool>(
+    d: &mut Dest,
+    c: &[u32; SLOTS],
+    w: &[f32; 3 * SLOTS],
+) -> (usize, bool) {
     let mut strip = true;
     for j in 0..W - 1 {
         strip &= (c[3 * W + j] == c[j + 1]) & (c[2 * W + j] == c[W + j + 1]);
@@ -430,14 +478,23 @@ fn scatter_quads<const WIN: bool>(d: &mut Dest, c: &[u32; SLOTS], w: &[f32; 3 * 
     if !strip {
         return scatter::<4, WIN>(d, c, w);
     }
-    let mut d = Dest { lo: d.lo, o: &mut *d.o, win: &mut *d.win };
+    let mut d = Dest {
+        lo: d.lo,
+        o: &mut *d.o,
+        win: &mut *d.win,
+    };
     let (mut used, mut miss) = (0usize, false);
     // Corners 0 and 3 run along one side of the strip, 1 and 2 the other.
     for (a, z) in [(0, 3), (1, 2)] {
         miss |= !place::<WIN>(&mut d, c[a * W], wget(w, a, 0), &mut used);
         for j in 1..W {
             let (p, q) = (wget(w, a, j), wget(w, z, j - 1));
-            miss |= !place::<WIN>(&mut d, c[a * W + j], [p[0] + q[0], p[1] + q[1], p[2] + q[2]], &mut used);
+            miss |= !place::<WIN>(
+                &mut d,
+                c[a * W + j],
+                [p[0] + q[0], p[1] + q[1], p[2] + q[2]],
+                &mut used,
+            );
         }
         miss |= !place::<WIN>(&mut d, c[z * W + W - 1], wget(w, z, W - 1), &mut used);
     }
@@ -681,7 +738,11 @@ impl NormalTopology {
                 cv.resize(s + SLOTS, 0);
                 for j in 0..W {
                     // Padding lanes repeat lane 0's first vertex: zero area.
-                    let c = if j < blk.len() { corners(blk[j] as usize) } else { [cv[s]; 4] };
+                    let c = if j < blk.len() {
+                        corners(blk[j] as usize)
+                    } else {
+                        [cv[s]; 4]
+                    };
                     for i in 0..4 {
                         cv[s + i * W + j] = c[i];
                     }
@@ -705,7 +766,10 @@ impl NormalTopology {
             let n1 = ngon_off.len() - 1;
             part.push([b0, b1, b2, n0, n1].map(|x| x as u32));
         }
-        assert!(cv.len() <= u32::MAX as usize && ngon_v.len() <= u32::MAX as usize, "mesh too large");
+        assert!(
+            cv.len() <= u32::MAX as usize && ngon_v.len() <= u32::MAX as usize,
+            "mesh too large"
+        );
         NormalTopology {
             counts: counts(mesh),
             part_len,
@@ -734,7 +798,10 @@ impl NormalTopology {
     /// [`NormalTopology::vertex_normals`] into a caller-provided buffer of
     /// one entry per vertex slot.
     pub fn vertex_normals_into(&self, mesh: &Mesh, out: &mut [Vec3]) {
-        assert!(self.counts_match(mesh), "NormalTopology used with a different mesh topology");
+        assert!(
+            self.counts_match(mesh),
+            "NormalTopology used with a different mesh topology"
+        );
         debug_assert!(
             *self == NormalTopology::build(mesh, Some(self.part_len)),
             "stale NormalTopology"
@@ -748,7 +815,9 @@ impl NormalTopology {
         #[cfg(feature = "rayon")]
         {
             use rayon::prelude::*;
-            out.par_chunks_mut(self.part_len).enumerate().for_each(|(p, o)| run(p, o));
+            out.par_chunks_mut(self.part_len)
+                .enumerate()
+                .for_each(|(p, o)| run(p, o));
         }
         #[cfg(not(feature = "rayon"))]
         for (p, o) in out.chunks_mut(self.part_len).enumerate() {
@@ -765,9 +834,15 @@ impl NormalTopology {
         let mut q = [[[0.0f32; W]; 3]; 4];
         // Corners outside the partition are skipped (no window: `false`):
         // their faces are also listed by the partitions that own them.
-        let mut d = Dest { lo, o: &mut *o, win: &mut [] };
+        let mut d = Dest {
+            lo,
+            o: &mut *o,
+            win: &mut [],
+        };
         for b in b0..b2 {
-            let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS].try_into().expect("block");
+            let c: &[u32; SLOTS] = self.cv[b * SLOTS..(b + 1) * SLOTS]
+                .try_into()
+                .expect("block");
             if b < b1 {
                 gather(pos, c, 3, &mut q);
                 tri_math_outlined(&q, &mut w);
@@ -789,7 +864,11 @@ impl NormalTopology {
         // Branch-free normalisation (zero for zero sums, like `normalize`).
         for a in o.iter_mut() {
             let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-            let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() { 1.0 / l } else { 0.0 };
+            let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() {
+                1.0 / l
+            } else {
+                0.0
+            };
             *a = [a[0] * s, a[1] * s, a[2] * s];
         }
     }
@@ -807,7 +886,9 @@ fn gather(pos: &[Vec3], c: &[u32; SLOTS], k: usize, p: &mut [[L; 3]; 4]) {
     // lets the compiler drop the bounds checks.
     // (`checked_sub`, not `- 1`: that wraps for an empty slice in release
     // builds, and then the bounds checks stay.)
-    let Some(last) = pos.len().checked_sub(1) else { return };
+    let Some(last) = pos.len().checked_sub(1) else {
+        return;
+    };
     for (i, pi) in p.iter_mut().enumerate().take(k) {
         for j in 0..W {
             let q = pos[(c[i * W + j] as usize).min(last)];
@@ -856,7 +937,11 @@ fn lunit(m: &[L; 3]) -> [L; 3] {
     let mut r = [[0.0f32; W]; 3];
     for j in 0..W {
         let l = l2[j].sqrt();
-        let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() { 1.0 / l } else { 0.0 };
+        let s = if l > f32::MIN_POSITIVE * 16.0 && l.is_finite() {
+            1.0 / l
+        } else {
+            0.0
+        };
         for k in 0..3 {
             r[k][j] = m[k][j] * s;
         }
@@ -907,7 +992,12 @@ fn tri_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
 #[inline(always)]
 fn quad_math(p: &[[L; 3]; 4], w: &mut [f32; 3 * SLOTS]) {
     let n = lunit(&lcross(&lsub(&p[2], &p[0]), &lsub(&p[3], &p[1])));
-    let e = [lsub(&p[1], &p[0]), lsub(&p[2], &p[1]), lsub(&p[3], &p[2]), lsub(&p[0], &p[3])];
+    let e = [
+        lsub(&p[1], &p[0]),
+        lsub(&p[2], &p[1]),
+        lsub(&p[3], &p[2]),
+        lsub(&p[0], &p[3]),
+    ];
     for i in 0..4 {
         let ep = &e[(i + 3) & 3];
         let x = lcross(ep, &e[i]);
@@ -1031,8 +1121,15 @@ mod tests {
                 let c = p(vs[i]);
                 let a = p(vs[(i + 1) % k]);
                 let b = p(vs[(i + k - 1) % k]);
-                let (a, b) = ([a[0] - c[0], a[1] - c[1], a[2] - c[2]], [b[0] - c[0], b[1] - c[1], b[2] - c[2]]);
-                let x = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                let (a, b) = (
+                    [a[0] - c[0], a[1] - c[1], a[2] - c[2]],
+                    [b[0] - c[0], b[1] - c[1], b[2] - c[2]],
+                );
+                let x = [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ];
                 let s = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
                 let ang = s.atan2(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
                 for d in 0..3 {
@@ -1071,7 +1168,11 @@ mod tests {
                 assert!(b.iter().all(|x| x.is_finite()), "{v:?}: {b:?}");
                 continue;
             }
-            let x = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let x = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
             let s = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
             let e = s.atan2(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
             let lb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
@@ -1119,10 +1220,10 @@ mod tests {
             vec![2, 5, 6],
             vec![2, 7, 8], // bowtie at 2
             vec![9, 10, 11, 12],
-            vec![12, 11, 10, 13], // flipped neighbour
+            vec![12, 11, 10, 13],     // flipped neighbour
             vec![14, 15, 14, 16, 17], // repeated vertex
             vec![18, 19, 20],
-            vec![18, 18, 19], // collapses to a degenerate
+            vec![18, 18, 19],                 // collapses to a degenerate
             vec![21, 22, 23, 24, 25, 26, 27], // n-gon
             vec![22, 21, 28],
             vec![29, 30, 31, 32],
@@ -1167,7 +1268,10 @@ mod tests {
             let p = g.pos[v];
             pos[perm[v] as usize] = [p[0], p[1], 0.05 * (p[0] * 3.0).sin()];
         }
-        let faces: Vec<Vec<u32>> = g.faces().map(|f| g.face_vertices(f).map(|v| perm[v.index()]).collect()).collect();
+        let faces: Vec<Vec<u32>> = g
+            .faces()
+            .map(|f| g.face_vertices(f).map(|v| perm[v.index()]).collect())
+            .collect();
         v.push(("shuffled grid", Mesh::from_polygons(&pos, &faces).unwrap()));
         // Tombstones and isolated vertices.
         let mut g = Mesh::grid(6, 6, 1.0, 1.0);
@@ -1177,8 +1281,19 @@ mod tests {
         g.add_vertex([5.0, 5.0, 5.0]);
         v.push(("tombstones", g));
         // Degenerate geometry: a collapsed quad and a needle triangle.
-        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1e-7, 0.0], [1.0, 0.0, 0.0]];
-        v.push(("degenerate", Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3], vec![1, 4, 5], vec![1, 6, 4]]).unwrap()));
+        let pos = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1e-7, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        v.push((
+            "degenerate",
+            Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3], vec![1, 4, 5], vec![1, 6, 4]]).unwrap(),
+        ));
         v
     }
 
@@ -1300,16 +1415,21 @@ mod tests {
         #[cfg(feature = "gltf")]
         {
             // `HLAB_DIR` overrides the default sample location.
-            let root = std::env::var_os("HLAB_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/hlab")
-            });
+            let root = std::env::var_os("HLAB_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/hlab")
+                });
             if let Ok(dirs) = std::fs::read_dir(&root) {
                 let mut dirs: Vec<_> = dirs.filter_map(|d| d.ok()).map(|d| d.path()).collect();
                 dirs.sort();
                 for d in dirs {
                     if let Ok(b) = std::fs::read(d.join("hero.glb")) {
                         let scene = crate::io::gltf::import(&b).unwrap();
-                        let name: &'static str = Box::leak(format!("hlab {}", d.file_name().unwrap().to_string_lossy()).into_boxed_str());
+                        let name: &'static str = Box::leak(
+                            format!("hlab {}", d.file_name().unwrap().to_string_lossy())
+                                .into_boxed_str(),
+                        );
                         cases.push((name, scene.objects[0].mesh.clone()));
                     }
                 }
@@ -1322,7 +1442,10 @@ mod tests {
             let topo = NormalTopology::new(&m);
             let a = topo.vertex_normals(&m);
             let fmt = |s: [f64; 4]| {
-                format!("max {:.2e} rad, max/cond {:.2e}, {} of {} > 1e-6", s[0], s[1], s[2], s[3])
+                format!(
+                    "max {:.2e} rad, max/cond {:.2e}, {} of {} > 1e-6",
+                    s[0], s[1], s[2], s[3]
+                )
             };
             eprintln!("{name}\n  cached:   {}", fmt(err_stats(&m, &a)));
             eprintln!("  uncached: {}", fmt(err_stats(&m, &vertex_normals(&m))));
@@ -1331,7 +1454,10 @@ mod tests {
                 // Compact first so vertex indices are dense.
                 let mut c = m.clone();
                 c.compact();
-                let faces: Vec<Vec<u32>> = c.faces().map(|f| c.face_vertices(f).map(|v| v.raw()).collect()).collect();
+                let faces: Vec<Vec<u32>> = c
+                    .faces()
+                    .map(|f| c.face_vertices(f).map(|v| v.raw()).collect())
+                    .collect();
                 let pos: Vec<f32> = c.positions().iter().flatten().copied().collect();
                 let j = serde_json::json!({ "name": name, "positions": pos, "faces": faces });
                 let file = dir.join(format!("{}.json", name.replace(' ', "_")));

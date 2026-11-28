@@ -105,7 +105,9 @@ pub fn auto_weights_with(
     let n_in = mesh.positions.len();
     if mesh.indices.is_empty() || n_in == 0 {
         let w = nearest_bone_rows(mesh.positions, &rig);
-        report.warnings.push("no triangles: nearest bone per vertex".into());
+        report
+            .warnings
+            .push("no triangles: nearest bone per vertex".into());
         report.fallback_used = true;
         return Ok(WeightsOutput {
             weights8: (k_out == 8).then(|| w.iter().map(widen).collect()),
@@ -199,9 +201,9 @@ pub fn auto_weights_with(
                         methods[s] = ShellMethod::Transfer;
                     }
                 }
-                Err(e) => report
-                    .warnings
-                    .push(format!("transfer to non-body shells failed ({e}); closest point used")),
+                Err(e) => report.warnings.push(format!(
+                    "transfer to non-body shells failed ({e}); closest point used"
+                )),
             }
         }
         for &s in &others {
@@ -474,7 +476,10 @@ fn inside_body(
 /// Start of the bone that ends at `Head` (the neck), if any.
 fn neck_of_head(rig: &Rig) -> Option<Point3> {
     let hp = rig.pos[rig.head? as usize];
-    rig.bones.iter().find(|b| b.b == hp && b.a != hp).map(|b| b.a)
+    rig.bones
+        .iter()
+        .find(|b| b.b == hp && b.a != hp)
+        .map(|b| b.a)
 }
 
 /// Role of every shell (design §3.1, §4.4).
@@ -817,7 +822,15 @@ fn heat_solve(
     let origins = ray_origins(&body.positions, &body.tris, diag);
     clock.lap(report, "bvh");
     let mut att: Vec<Attach> = par_map(n, |v| {
-        attach_vertex(body.positions[v], origins[v], rig, Some(&bvh), cands, heat_c, d_floor)
+        attach_vertex(
+            body.positions[v],
+            origins[v],
+            rig,
+            Some(&bvh),
+            cands,
+            heat_c,
+            d_floor,
+        )
     });
     drop(bvh);
     // Shells with no attached vertex, and (Method::Heat) unattached vertices,
@@ -1179,7 +1192,9 @@ fn finger_pass(
             chain_of[j as usize] = c as u32;
         }
     }
-    let thumb: Vec<bool> = (0..rig.fingers.len()).map(|c| rig.finger_thumb.get(c).copied().unwrap_or(false)).collect();
+    let thumb: Vec<bool> = (0..rig.fingers.len())
+        .map(|c| rig.finger_thumb.get(c).copied().unwrap_or(false))
+        .collect();
     // Eligible vertices and their chain / arc position.
     let mut vchain = vec![u32::MAX; n];
     let mut varc = vec![0f32; n];
@@ -1232,9 +1247,10 @@ fn finger_pass(
         // step; any other significant bone that is some other chain's base
         // (a second hand) disqualifies the vertex.
         let base = rig.fingers[chain as usize].base;
-        let foreign_base = row.iter().filter(|i| i.weight > 0.05).any(|i| {
-            Some(i.bone) != base && rig.fingers.iter().any(|ch| ch.base == Some(i.bone))
-        });
+        let foreign_base = row
+            .iter()
+            .filter(|i| i.weight > 0.05)
+            .any(|i| Some(i.bone) != base && rig.fingers.iter().any(|ch| ch.base == Some(i.bone)));
         if foreign_base {
             continue;
         }
@@ -1311,7 +1327,8 @@ fn finger_pass(
     // distal phalanx. The base blend is never shifted.
     let mut shift: Vec<Option<Vec<f32>>> = vec![None; rig.fingers.len()];
     if dorsal > 0.0 && dorsal.is_finite() {
-        let mut near: Vec<Vec<Vec<f32>>> = knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
+        let mut near: Vec<Vec<Vec<f32>>> =
+            knots.iter().map(|k| vec![Vec::new(); k.len()]).collect();
         for v in 0..n {
             let c = vchain[v];
             if c == u32::MAX || rig.finger_palm[c as usize].is_none() {
@@ -1319,7 +1336,9 @@ fn finger_pass(
             }
             let ch = &rig.fingers[c as usize];
             for k in 1..knots[c as usize].len() {
-                if (varc[v] - knots[c as usize][k]).abs() < 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k)) {
+                if (varc[v] - knots[c as usize][k]).abs()
+                    < 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k))
+                {
                     near[c as usize][k].push(vrad[v]);
                 }
             }
@@ -1599,9 +1618,7 @@ fn chain_weights(ch: &Chain, p: Point3, blend: f32, base_frac: f32, out: &mut Ve
     let mut prof = Vec::new();
     chain_profile(s, &kn, &h, None, &mut prof);
     let base_w = match ch.base {
-        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => {
-            1.0 - smoothstep(s / (base_frac * lens[0]))
-        }
+        Some(_) if base_frac > 0.0 && lens[0] > 0.0 => 1.0 - smoothstep(s / (base_frac * lens[0])),
         _ => 0.0,
     };
     for (k, &j) in ch.joints.iter().enumerate() {
@@ -1646,7 +1663,12 @@ fn weight_other_shell(
         v
     };
     let c = shell_centroid(s, wd, shells);
-    let one = |j: u16| [Influence { bone: j, weight: 1.0 }];
+    let one = |j: u16| {
+        [Influence {
+            bone: j,
+            weight: 1.0,
+        }]
+    };
     match role {
         ShellRole::Eye => {
             let e = rig
@@ -1775,7 +1797,11 @@ fn transfer_from_body(
             topts.exclude_joints.push(j as u16);
         }
     }
-    let (out, _) = transfer_weights_prepared(&src, &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()), &topts)?;
+    let (out, _) = transfer_weights_prepared(
+        &src,
+        &TriMeshRef::new(&dst.positions, dst.tris.as_flattened()),
+        &topts,
+    )?;
     Ok(out
         .weights
         .iter()
@@ -1801,7 +1827,13 @@ fn transfer_from_body(
 /// on the wrist instead. The cap applies up to 10 % of the forearm length
 /// past the wrist joint and fades out over the next 20 %, so a glove's
 /// hand still follows the hand. `cap >= 1` disables it.
-fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel: &Skeleton, cap: f32) {
+fn cuff_cap(
+    rows: &mut [(u32, Vec<Influence>)],
+    pos: &[Point3],
+    rig: &Rig,
+    skel: &Skeleton,
+    cap: f32,
+) {
     if !(cap < 1.0) || rig.fingers.is_empty() {
         return;
     }
@@ -1810,7 +1842,9 @@ fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel:
     let mut hands: Vec<(u16, u16, Point3, Vec<u16>)> = Vec::new();
     for ch in &rig.fingers {
         let Some(h) = ch.base else { continue };
-        let Some(par) = skel.bones.get(h as usize).and_then(|b| b.parent) else { continue };
+        let Some(par) = skel.bones.get(h as usize).and_then(|b| b.parent) else {
+            continue;
+        };
         // The forearm start: the first ancestor that is not a twist joint.
         let mut a = par;
         while rig.roles.get(a as usize) == Some(&JointRole::Twist) {
@@ -1831,7 +1865,11 @@ fn cuff_cap(rows: &mut [(u32, Vec<Influence>)], pos: &[Point3], rig: &Rig, skel:
     for (wv, row) in rows.iter_mut() {
         let p = pos[*wv as usize];
         for (h, par, a, js) in &hands {
-            let share: f32 = row.iter().filter(|i| js.contains(&i.bone)).map(|i| i.weight).sum();
+            let share: f32 = row
+                .iter()
+                .filter(|i| js.contains(&i.bone))
+                .map(|i| i.weight)
+                .sum();
             if share <= cap {
                 continue;
             }

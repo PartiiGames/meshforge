@@ -7,7 +7,13 @@ pub struct Canvas {
     pub h: usize,
     pub rgb: Vec<u8>,
     pub z: Vec<f32>,
+    /// Id of the triangle that won the depth test per pixel ([`NO_ID`]:
+    /// none). Empty unless made with [`Canvas::with_ids`].
+    pub id: Vec<u32>,
 }
+
+/// No triangle at this pixel.
+pub const NO_ID: u32 = u32::MAX;
 
 /// A vertex in screen space: x right, y down (pixels), z larger = nearer.
 #[derive(Clone, Copy, Debug)]
@@ -32,7 +38,14 @@ impl Canvas {
             h,
             rgb,
             z: vec![f32::NEG_INFINITY; w * h],
+            id: Vec::new(),
         }
+    }
+
+    /// Also records which triangle covers each pixel (see [`Canvas::id`]).
+    pub fn with_ids(mut self) -> Self {
+        self.id = vec![NO_ID; self.w * self.h];
+        self
     }
 
     #[inline]
@@ -43,7 +56,18 @@ impl Canvas {
 
     /// Fills a triangle; `shade(b0, b1, b2)` returns the colour at the given
     /// barycentric weights (of v0, v1, v2).
-    pub fn triangle(&mut self, v: [Sv; 3], mut shade: impl FnMut(f32, f32, f32) -> Rgb) {
+    pub fn triangle(&mut self, v: [Sv; 3], shade: impl FnMut(f32, f32, f32) -> Rgb) {
+        self.triangle_id(v, NO_ID, shade);
+    }
+
+    /// [`Canvas::triangle`] that records `id` where it wins the depth test
+    /// (when the canvas keeps ids).
+    pub fn triangle_id(
+        &mut self,
+        v: [Sv; 3],
+        id: u32,
+        mut shade: impl FnMut(f32, f32, f32) -> Rgb,
+    ) {
         let [a, b, c] = v;
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if !area.is_finite() || area.abs() < 1e-12 {
@@ -71,6 +95,9 @@ impl Canvas {
                 let i = py as usize * self.w + px as usize;
                 if z > self.z[i] {
                     self.z[i] = z;
+                    if let Some(slot) = self.id.get_mut(i) {
+                        *slot = id;
+                    }
                     let col = shade(w0, w1, w2);
                     self.put(
                         px as usize,

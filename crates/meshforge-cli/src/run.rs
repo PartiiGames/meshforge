@@ -26,6 +26,8 @@ pub struct RunArgs {
     /// `--preview` options (preview's defaults: both off).
     pub preview_wireframe: bool,
     pub preview_highlight: bool,
+    /// `--preview` without `--no-materials`.
+    pub preview_materials: bool,
     pub keep_base64: bool,
 }
 
@@ -440,7 +442,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 &mut session,
                 &json!({"op":"query","object":o,"include":["counts","bbox"]}),
             )?;
-            objs.push(json!({"name": o, "counts": q["result"]["query"]["counts"], "bbox": q["result"]["query"]["bbox"]}));
+            let qq = &q["result"]["query"];
+            let mut ob = json!({"name": o, "counts": qq["counts"], "bbox": qq["bbox"]});
+            if !qq["cage_bbox"].is_null() {
+                ob["cage_bbox"] = qq["cage_bbox"].clone();
+            }
+            objs.push(ob);
         }
         extra.insert(
             "dry_run".into(),
@@ -456,7 +463,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         session.objects().len()
                     );
                 }
-                let stats = session_stats(&mut session)?;
+                if session.objects().iter().any(|o| !o.modifiers.is_empty()) {
+                    eprintln!(
+                        "note: {path}: OBJ holds each object's own mesh (the cage); modifier stacks are not written (apply_modifier bakes them, or write .glb)"
+                    );
+                }
+                let stats = session_stats(&mut session, true)?;
                 (crate::objwrite::write_obj(&session).into_bytes(), stats)
             } else {
                 export_glb(&mut session)?
@@ -478,17 +490,26 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             let mut opts = render::RenderOptions::default_preview();
             opts.wireframe = a.preview_wireframe;
             opts.highlight = a.preview_highlight;
+            opts.materials = a.preview_materials;
             let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
             let png = render::render_session(&session, &names, &opts)?;
             write_file(path, &png.bytes)?;
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
+            if png.back_faces_visible > 0 {
+                eprintln!(
+                    "warning: {path}: {} visible back faces (magenta hatch): flipped normals or open geometry seen from inside",
+                    png.back_faces_visible
+                );
+            }
+            let (back, back_by_view) = png.back_faces_json();
             extra.insert("preview_path".into(), json!(path));
             extra.insert(
                 "preview".into(),
                 json!({"path": path, "width": png.width, "height": png.height,
                     "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
                     "highlight": opts.highlight, "wireframe": opts.wireframe,
-                    "depth_cue": opts.depth_cue}),
+                    "depth_cue": opts.depth_cue, "materials": opts.materials,
+                    "back_faces_visible": back, "back_faces_by_view": back_by_view}),
             );
         }
         if let Some(f) = &sfile {
@@ -563,8 +584,10 @@ pub fn check_glb_path(p: &str) -> CliResult<()> {
 }
 
 /// Triangles, vertices and bounding box over every object, from `query`
-/// (`{"tris","vertices","bbox"}` like the export stats).
-fn session_stats(session: &mut Session) -> CliResult<Value> {
+/// (`{"tris","vertices","bbox"}` like the export stats). `cage`: the boxes
+/// of the objects' own meshes (what an OBJ holds) instead of their
+/// evaluated modifier stacks.
+fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
     let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
     let (mut tris, mut verts) = (0u64, 0u64);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -576,7 +599,12 @@ fn session_stats(session: &mut Session) -> CliResult<Value> {
         let q = &q["result"]["query"];
         tris += q["counts"]["triangles"].as_u64().unwrap_or(0);
         verts += q["counts"]["vertices"].as_u64().unwrap_or(0);
-        if let (Some(mn), Some(mx)) = (q["bbox"]["min"].as_array(), q["bbox"]["max"].as_array()) {
+        let b = if cage && !q["cage_bbox"].is_null() {
+            &q["cage_bbox"]
+        } else {
+            &q["bbox"]
+        };
+        if let (Some(mn), Some(mx)) = (b["min"].as_array(), b["max"].as_array()) {
             for k in 0..3 {
                 lo[k] = lo[k].min(mn[k].as_f64().unwrap_or(0.0));
                 hi[k] = hi[k].max(mx[k].as_f64().unwrap_or(0.0));

@@ -1243,3 +1243,164 @@ fn preview_uv_and_info_with_modifiers() {
         r.stdout
     );
 }
+
+#[test]
+fn preview_counts_and_hatches_back_faces() {
+    let d = tmpdir("backfaces");
+    // An inward extrusion of a red box: its new walls face in.
+    let bad = r#"[{"op":"create_primitive","kind":"cube","name":"kart"},{"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]},{"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},{"op":"extrude","object":"kart","distance":-0.4}]"#;
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            bad,
+            "--session",
+            "bad.mfs",
+            "--preview",
+            "bad.png",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let n = j["preview"]["back_faces_visible"].as_u64().unwrap();
+    assert!(n > 0, "{j}");
+    assert_eq!(j["preview"]["back_faces_by_view"][0]["view"], "front");
+    assert_eq!(j["preview"]["materials"], true);
+    assert!(r.stderr.contains("visible back faces"), "{}", r.stderr);
+    let magenta = |file: &str| {
+        let (_, _, rgb) = decode_png(&std::fs::read(d.join(file)).unwrap());
+        rgb.chunks_exact(3)
+            .filter(|p| p[0] == 255 && p[1] == 0 && p[2] == 255)
+            .count()
+    };
+    assert!(magenta("bad.png") > 1000, "hatch drawn");
+    // `preview` reports the same count, with materials or without.
+    let r = run_in(&d, &["preview", "bad.mfs", "-o", "p.png", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["back_faces_visible"].as_u64(), Some(n));
+    let r = run_in(
+        &d,
+        &[
+            "preview",
+            "bad.mfs",
+            "-o",
+            "g.png",
+            "--no-materials",
+            "--json",
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["materials"], false);
+    assert_eq!(j["back_faces_visible"].as_u64(), Some(n));
+    assert!(magenta("g.png") > 1000);
+    let r = run_in(&d, &["preview", "bad.mfs", "-o", "t.png"], None);
+    assert!(r.stdout.contains("visible back faces"), "{}", r.stdout);
+    // A clean red box: none.
+    let clean = r#"[{"op":"create_primitive","kind":"cube","name":"kart"},{"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]}]"#;
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            clean,
+            "--preview",
+            "ok.png",
+            "--no-materials",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["back_faces_visible"], 0, "{j}");
+    assert_eq!(j["preview"]["materials"], false);
+    assert_eq!(magenta("ok.png"), 0);
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("ok.png")).unwrap());
+    let red = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 60)
+        .count();
+    assert_eq!(red, 0, "--no-materials draws grey");
+}
+
+#[test]
+fn bbox_is_evaluated_in_info_and_replies() {
+    let d = tmpdir("bbox-eval");
+    // A radial fence: one post at x=2, eight copies around the origin.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"fence","size":0.2,"center":[2,0,0]},{"op":"add_modifier","object":"fence","modifier":{"type":"array","count":8,"axis":"y"}}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--session", "f.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let st = &j["results"][1]["stats"];
+    let x = |v: &Value| v.as_f64().unwrap();
+    assert!((x(&st["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{st}");
+    assert!((x(&st["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{st}");
+    let j = run_in(&d, &["info", "f.mfs"], None).json();
+    assert!((x(&j["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{j}");
+    assert!((x(&j["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{j}");
+    let o = &j["object_details"][0];
+    assert!((x(&o["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{o}");
+    assert!((x(&o["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{o}");
+    // --out: GLB stats are the evaluated box; OBJ holds the cage.
+    let r = run_in(&d, &["apply", "--session", "f.mfs", "-o", "f.glb"], None);
+    assert!((x(&r.json()["bbox"]["min"][0]) + 2.1).abs() < 1e-4);
+    let r = run_in(&d, &["apply", "--session", "f.mfs", "-o", "f.obj"], None);
+    assert!((x(&r.json()["bbox"]["min"][0]) - 1.9).abs() < 1e-4);
+    assert!(
+        r.stderr.contains("modifier stacks are not written"),
+        "{}",
+        r.stderr
+    );
+    // No modifiers: no cage_bbox.
+    let j = run_in(&d, &["info", "f.glb"], None).json();
+    assert!(j["cage_bbox"].is_null(), "{j}");
+    assert!(j["object_details"][0]["cage_bbox"].is_null());
+}
+
+#[test]
+fn validate_reports_self_intersection_with_a_fix() {
+    let d = tmpdir("self-intersect");
+    // An unclamped bevel wider than the box folds it through itself.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"block"},{"op":"bevel","object":"block","select":{"all":true},"width":0.8,"clamp":false}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "block.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "block.glb", "--json"], None);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    let j = r.json();
+    let probs = j["problems"].as_array().unwrap();
+    let p = probs
+        .iter()
+        .find(|p| p["kind"] == "self_intersection")
+        .unwrap_or_else(|| panic!("{j}"));
+    let fix = p["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("clamp") && fix.contains("boolean") && fix.contains("solidify"),
+        "{fix}"
+    );
+    assert!(
+        !probs.iter().any(|p| p["kind"] == "invalid_topology"),
+        "{j}"
+    );
+    assert!(!j.to_string().contains("should not happen"), "{j}");
+    // Two overlapping boxes joined into one object: a warning, still valid.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"create_primitive","kind":"cube","name":"lid","size":0.6,"center":[0.2,0.5,0]},{"op":"join","objects":["crate","lid"],"name":"crate"}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "crate.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "crate.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let j = r.json();
+    assert_eq!(j["valid"], true, "{j}");
+    let probs = j["problems"].as_array().unwrap();
+    let p = probs
+        .iter()
+        .find(|p| p["kind"] == "overlapping_parts")
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(p["severity"], "warning");
+    assert!(p["fix"].as_str().unwrap().contains("boolean union"), "{p}");
+    assert!(
+        !probs.iter().any(|p| p["kind"] == "self_intersection"),
+        "{j}"
+    );
+}
