@@ -987,10 +987,22 @@ fn uv_unwrap_command() {
         r#"{"op":"uv_unwrap","object":"box","seams":[[0,7]]}"#,
         r#"{"op":"uv_unwrap","object":"box","layer":"normal"}"#,
         r#"{"op":"uv_unwrap","object":"box","method":"lscm"}"#,
+        r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":0}"#,
+        r#"{"op":"uv_unwrap","object":"box","method":"project","area_weight":2}"#,
     ] {
         let out: Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
         assert_eq!(out["ok"], false, "{bad}");
     }
+    // Project mode: a cube projects into its six faces without stretch.
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"area_weight":0.5,"layer":"uv2"}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let uv = &out["result"]["uv"];
+    assert_eq!(uv["charts"], 6, "{uv}");
+    assert_eq!(uv["flipped"], 0);
+    assert!(uv["max_stretch"].as_f64().unwrap() < 1.0001, "{uv}");
     // The face budget never blocks it: the face count does not change.
     let out: Value = serde_json::from_str(&s.apply_json(
         r#"[{"op":"set_limits","max_faces":1},{"op":"uv_unwrap","object":"box"}]"#,

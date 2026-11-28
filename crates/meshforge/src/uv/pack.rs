@@ -36,7 +36,18 @@ pub enum PackRotation {
 pub(crate) struct PackChart {
     pub uv: Vec<V2>,
     pub tris: Vec<[u32; 3]>,
+    /// Boundary edges `[from, to]` (empty: rasterise the triangles).
+    pub boundary: Vec<[u32; 2]>,
     pub area3d: f64,
+}
+
+/// How hard the packer searches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PackEffort {
+    /// Six (order, scoring) strategies, then up to six width refinements.
+    Full,
+    /// Two strategies, then up to three width refinements.
+    Fast,
 }
 
 pub(crate) struct PackOutput {
@@ -50,18 +61,27 @@ pub(crate) struct PackOutput {
 struct Orient {
     w: usize,
     h: usize,
-    bot: Vec<i32>,
     top: Vec<i32>,
-    /// Dilated bottom profile over columns `-m .. w + m`.
-    dbot: Vec<i32>,
     dbot_min: i32,
     top_max: i32,
+    /// Dilated bottom profile over columns `-m .. w + m` (empty columns at
+    /// a large negative value).
+    dbot64: Vec<i64>,
+    /// Largest finite `dbot`.
+    dmax: i64,
+    /// Sum of the finite `bot` values.
+    sumb: i64,
 }
 
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
 
-pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation) -> PackOutput {
+pub(crate) fn pack(
+    charts: &mut [PackChart],
+    margin: f64,
+    rotation: PackRotation,
+    effort: PackEffort,
+) -> PackOutput {
     let nc = charts.len();
     if nc == 0 {
         return PackOutput {
@@ -167,7 +187,7 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
     if max_side > 0.0 {
         k = k.min(MAX_RASTER / max_side);
     }
-    let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = charts.iter().map(|c| raster(c, k)).collect();
+    let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
     let texels: Vec<f64> = rasters
         .iter()
         .map(|(_, _, p)| {
@@ -200,42 +220,69 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
             strategies.push((oi, sc));
         }
     }
-    let try_width = |w: f64, ratio: f64, oi: usize, sc: Scoring| -> (Layout, usize, bool) {
-        let m = if margin > 0.0 {
+    // Width refinements and the coarse x step (footprint / stride_div).
+    let (refinements, stride_div) = match effort {
+        PackEffort::Full => (6, 8),
+        PackEffort::Fast => {
+            strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
+            (3, 4)
+        }
+    };
+    let margin_texels = |w: f64, ratio: f64| -> usize {
+        if margin > 0.0 {
             (margin * w * ratio).ceil() as usize
         } else {
             0
-        };
-        let ors: Vec<Vec<Orient>> = rasters
-            .iter()
-            .map(|(cw, ch, p)| orientations(*cw, *ch, p, rots, m))
-            .collect();
-        let l = layout(&ors, &orders[oi], rots, w.ceil() as usize, m, sc);
-        let ok = margin <= 0.0 || m as f64 >= margin * l.side as f64 - 1e-9;
-        (l, m, ok)
+        }
     };
-    let mut best_strategy = (strategies[0], usize::MAX);
-    for &(oi, sc) in &strategies {
-        let (l, m, ok) = try_width(w0, 1.05, oi, sc);
+    let orient_all = |m: usize| -> Vec<Vec<Orient>> {
+        super::par_map(&rasters, |(cw, ch, p)| orientations(*cw, *ch, p, rots, m))
+    };
+    let run = |ors: &[Vec<Orient>], w: f64, m: usize, oi: usize, sc: Scoring| -> (Layout, bool) {
+        let l = layout(ors, &orders[oi], rots, w.ceil() as usize, m, sc, stride_div);
+        let ok = margin <= 0.0 || m as f64 >= margin * l.side as f64 - 1e-9;
+        (l, ok)
+    };
+    // Every strategy at the first width (in parallel; same result as in
+    // sequence), then refine the width with the best one.
+    let m0 = margin_texels(w0, 1.05);
+    let mut ors = orient_all(m0);
+    let mut ors_m = m0;
+    let first: Vec<(Layout, bool)> =
+        super::par_map(&strategies, |&(oi, sc)| run(&ors, w0, m0, oi, sc));
+    // (strategy, side, height, ok) of the best strategy at w0.
+    let mut best_strategy = (strategies[0], usize::MAX, 0usize, false);
+    for (&st, (l, ok)) in strategies.iter().zip(first) {
         if l.side < best_strategy.1 {
-            best_strategy = ((oi, sc), l.side);
+            best_strategy = (st, l.side, l.height, ok);
         }
         if ok && best.as_ref().is_none_or(|b| (l.side as f64) < b.0) {
-            best = Some((l.side as f64, l, m));
+            best = Some((l.side as f64, l, m0));
         }
     }
-    let best_strategy = best_strategy.0;
-    let (oi, sc) = best_strategy;
+    let ((oi, sc), _, h0, ok0) = best_strategy;
     let mut w = w0;
     let mut ratio = 1.05f64;
-    for _ in 0..6 {
-        let (l, m, ok) = try_width(w, ratio, oi, sc);
-        let h = l.height as f64;
-        if ok {
-            if best.as_ref().is_none_or(|b| (l.side as f64) < b.0) {
-                best = Some((l.side as f64, l, m));
+    // The first refinement step is the layout already made at w0.
+    let mut cached = Some((h0 as f64, ok0));
+    for _ in 0..refinements {
+        let (h, ok) = match cached.take() {
+            Some(c) => c,
+            None => {
+                let m = margin_texels(w, ratio);
+                if m != ors_m {
+                    ors = orient_all(m);
+                    ors_m = m;
+                }
+                let (l, ok) = run(&ors, w, m, oi, sc);
+                let h = l.height as f64;
+                if ok && best.as_ref().is_none_or(|b| (l.side as f64) < b.0) {
+                    best = Some((l.side as f64, l, m));
+                }
+                (h, ok)
             }
-        } else {
+        };
+        if !ok {
             ratio *= 1.05;
         }
         let adj = (h / w).sqrt();
@@ -247,7 +294,10 @@ pub(crate) fn pack(charts: &mut [PackChart], margin: f64, rotation: PackRotation
     let reduced = best.is_none();
     let l = match best {
         Some((_, l, _)) => l,
-        None => try_width(w0, 1.0, oi, sc).0,
+        None => {
+            let m = margin_texels(w0, 1.0);
+            run(&orient_all(m), w0, m, oi, sc).0
+        }
     };
     finish(charts, l, k, reduced)
 }
@@ -320,6 +370,51 @@ fn raster(c: &PackChart, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
     let mut ct = vec![i32::MIN; w];
     let mut rl = vec![i32::MAX; h];
     let mut rr = vec![i32::MIN; h];
+    let clampi = |v: f64, n: usize| -> usize { (v.max(0.0) as usize).min(n - 1) };
+    // The extreme texels of every column and row of a region lie on its
+    // boundary, so a fold-free chart only needs its boundary edges
+    // rasterised (conservatively: every texel a segment touches).
+    let fold_free = !c.boundary.is_empty()
+        && c.tris.iter().all(|t| {
+            orient2(
+                c.uv[t[0] as usize],
+                c.uv[t[1] as usize],
+                c.uv[t[2] as usize],
+            ) > 0.0
+        });
+    if fold_free {
+        let seg_cols =
+            |a: V2, b: V2, n_major: usize, n_minor: usize, lo: &mut [i32], hi: &mut [i32]| {
+                // a, b in (major, minor) coordinates.
+                let (a, b) = if a[0] <= b[0] { (a, b) } else { (b, a) };
+                let eps = 1e-9 * (1.0 + a[0].abs().max(b[0].abs()));
+                let i0 = clampi((a[0] - eps).floor(), n_major);
+                let i1 = clampi((b[0] + eps).ceil() - 1.0, n_major).max(i0);
+                let dx = b[0] - a[0];
+                for i in i0..=i1 {
+                    let (y0, y1) = if dx > 0.0 {
+                        let xa = (i as f64).max(a[0]);
+                        let xb = ((i + 1) as f64).min(b[0]);
+                        let ya = a[1] + (b[1] - a[1]) * ((xa - a[0]) / dx).clamp(0.0, 1.0);
+                        let yb = a[1] + (b[1] - a[1]) * ((xb - a[0]) / dx).clamp(0.0, 1.0);
+                        (ya.min(yb), ya.max(yb))
+                    } else {
+                        (a[1].min(b[1]), a[1].max(b[1]))
+                    };
+                    let j0 = clampi((y0 - eps).floor(), n_minor) as i32;
+                    let j1 = (clampi((y1 + eps).ceil() - 1.0, n_minor) as i32).max(j0);
+                    lo[i] = lo[i].min(j0);
+                    hi[i] = hi[i].max(j1);
+                }
+            };
+        for e in &c.boundary {
+            let p = c.uv[e[0] as usize];
+            let q = c.uv[e[1] as usize];
+            let (p, q) = ([p[0] * k, p[1] * k], [q[0] * k, q[1] * k]);
+            seg_cols(p, q, w, h, &mut cb, &mut ct);
+            seg_cols([p[1], p[0]], [q[1], q[0]], h, w, &mut rl, &mut rr);
+        }
+    }
     let mut mark = |i: usize, j: usize| {
         let (ii, jj) = (i as i32, j as i32);
         cb[i] = cb[i].min(jj);
@@ -327,8 +422,7 @@ fn raster(c: &PackChart, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
         rl[j] = rl[j].min(ii);
         rr[j] = rr[j].max(ii);
     };
-    let clampi = |v: f64, n: usize| -> usize { (v.max(0.0) as usize).min(n - 1) };
-    for t in &c.tris {
+    for t in c.tris.iter().filter(|_| !fold_free) {
         let mut p = t.map(|i| [c.uv[i as usize][0] * k, c.uv[i as usize][1] * k]);
         let o = orient2(p[0], p[1], p[2]);
         let (mut x0, mut y0, mut x1, mut y1) = (
@@ -418,17 +512,21 @@ fn orientations(w: usize, h: usize, prof: &[Vec<i32>; 4], rots: &[u8], m: usize)
                     (0..h).map(|x| flip(rl[x], w)).collect(),
                 ),
             };
-            // Dilated bottom: sliding minimum over 2m+1 columns, minus m.
-            let mi = m as i64;
+            // Dilated bottom: sliding minimum over 2m+1 columns, minus m
+            // (monotone deque; dbot[c] covers bot[c - 2m ..= c]).
             let mut dbot = vec![i32::MAX; ow + 2 * m];
+            let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
             for (c, d) in dbot.iter_mut().enumerate() {
-                let cc = c as i64 - mi;
-                let a = (cc - mi).max(0);
-                let b = (cc + mi).min(ow as i64 - 1);
-                let mut v = i32::MAX;
-                for x in a..=b {
-                    v = v.min(bot[x as usize]);
+                if c < ow {
+                    while dq.back().is_some_and(|&b| bot[b] >= bot[c]) {
+                        dq.pop_back();
+                    }
+                    dq.push_back(c);
                 }
+                while dq.front().is_some_and(|&f| f + 2 * m < c) {
+                    dq.pop_front();
+                }
+                let v = dq.front().map_or(i32::MAX, |&f| bot[f]);
                 *d = if v == i32::MAX {
                     i32::MAX
                 } else {
@@ -437,14 +535,36 @@ fn orientations(w: usize, h: usize, prof: &[Vec<i32>; 4], rots: &[u8], m: usize)
             }
             let dbot_min = dbot.iter().copied().min().unwrap_or(0);
             let top_max = top.iter().copied().max().unwrap_or(0);
+            let dmax = dbot
+                .iter()
+                .copied()
+                .filter(|&d| d != i32::MAX)
+                .max()
+                .unwrap_or(0) as i64;
+            let sumb = bot
+                .iter()
+                .filter(|&&b| b != i32::MAX)
+                .map(|&b| b as i64)
+                .sum();
+            let dbot64 = dbot
+                .iter()
+                .map(|&d| {
+                    if d == i32::MAX {
+                        i64::MIN / 4
+                    } else {
+                        d as i64
+                    }
+                })
+                .collect();
             Orient {
                 w: ow,
                 h: oh,
-                bot,
                 top,
-                dbot,
+                dbot64,
                 dbot_min,
                 top_max,
+                dmax,
+                sumb,
             }
         })
         .collect()
@@ -466,6 +586,7 @@ fn layout(
     width: usize,
     m: usize,
     sc: Scoring,
+    stride_div: usize,
 ) -> Layout {
     let nc = ors.len();
     let mut place = vec![(0u8, 0i64, 0i64); nc];
@@ -479,9 +600,10 @@ fn layout(
     }
     let mut sky = vec![0i64; width];
     let mut prefix = vec![0i64; width + 1];
-    let mut wmax: [Vec<i64>; 2] = [Vec::with_capacity(width), Vec::with_capacity(width)];
-    let mut wmax_span: [usize; 2];
-    let mut dq: Vec<usize> = Vec::with_capacity(width);
+    // Skyline maximum per block of BLOCK columns: the maximum over the full
+    // blocks inside a footprint bounds the window maximum from below.
+    const BLOCK: usize = 16;
+    let mut blk = vec![0i64; width.div_ceil(BLOCK)];
     let mut height = 0i64;
     let mut used_w = 0i64;
     for &ci in order {
@@ -489,39 +611,27 @@ fn layout(
         for (i, s) in sky.iter().enumerate() {
             prefix[i + 1] = prefix[i] + s;
         }
-        wmax_span = [usize::MAX; 2];
         for (oi, o) in ors[ci].iter().enumerate() {
             let span = o.w + 2 * m;
             if span > width {
                 continue;
             }
             let last = width - span;
-            // Sliding maximum of the skyline over the footprint (lower bound
-            // on y) and prefix sums (waste in O(1): every mask column is set).
-            let slot = if wmax_span[0] == span || wmax_span[0] == usize::MAX {
-                0
-            } else {
-                1
+            // A lower bound on the skyline maximum over the footprint (so on
+            // y), and prefix sums (waste in O(1): every mask column is set).
+            let (sky_r, blk_r) = (&sky, &blk);
+            let win_lb = move |xl: usize| -> i64 {
+                let end = xl + span;
+                let (b0, b1) = (xl.div_ceil(BLOCK), end / BLOCK);
+                if b1 > b0 {
+                    blk_r[b0..b1].iter().copied().max().unwrap_or(0)
+                } else {
+                    sky_r[xl..end].iter().copied().max().unwrap_or(0)
+                }
             };
-            if wmax_span[slot] != span {
-                sliding_max(&sky, span, &mut wmax[slot], &mut dq);
-                wmax_span[slot] = span;
-            }
-            let wmax = &wmax[slot];
-            let dmax = o
-                .dbot
-                .iter()
-                .copied()
-                .filter(|&d| d != i32::MAX)
-                .max()
-                .unwrap_or(0) as i64;
+            let dmax = o.dmax;
             let y0 = ((m as i64) - o.dbot_min as i64).max(0);
-            let sumb: i64 = o
-                .bot
-                .iter()
-                .filter(|&&b| b != i32::MAX)
-                .map(|&b| b as i64)
-                .sum();
+            let sumb = o.sumb;
             let wl = o.w as i64;
             let topoff = o.top_max as i64 + 1 + m as i64;
             let mk = |y: i64, xl: usize| -> (i64, i64, i64, i64) {
@@ -535,15 +645,20 @@ fn layout(
             let mut local: Option<(i64, i64, i64, i64)> = best.map(|b| (b.0, b.1, b.2, b.3));
             let mut found = false;
             let try_x = |xl: usize, local: &mut Option<(i64, i64, i64, i64)>, found: &mut bool| {
-                let lb = y0.max(wmax[xl] - dmax);
+                let lb = y0.max(win_lb(xl) - dmax);
                 // y >= lb and waste grows with y, so mk(lb) bounds the key below.
                 if local.is_some_and(|b| mk(lb, xl) >= b) {
                     return;
                 }
-                let mut y = y0;
-                for (s, &d) in sky[xl..xl + span].iter().zip(&o.dbot) {
-                    if d != i32::MAX {
-                        y = y.max(s - d as i64);
+                // Exact y = max(y0, sky - dbot), starting from the bound and
+                // giving up as soon as the partial maximum is already worse.
+                let mut y = lb;
+                for (sc, dc) in sky[xl..xl + span].chunks(32).zip(o.dbot64.chunks(32)) {
+                    for (s, d) in sc.iter().zip(dc) {
+                        y = y.max(s - d);
+                    }
+                    if local.is_some_and(|b| mk(y, xl) >= b) {
+                        return;
                     }
                 }
                 let kk = mk(y, xl);
@@ -552,7 +667,7 @@ fn layout(
                     *found = true;
                 }
             };
-            let stride = (span / 8).max(1);
+            let stride = (span / stride_div).max(1);
             let mut xl = 0;
             loop {
                 try_x(xl, &mut local, &mut found);
@@ -586,6 +701,11 @@ fn layout(
                 *s = (*s).max(y + o.top[c] as i64 + 1);
             }
         }
+        let x0 = x as usize;
+        for b in x0 / BLOCK..(x0 + o.w).div_ceil(BLOCK).min(blk.len()) {
+            let e = ((b + 1) * BLOCK).min(width);
+            blk[b] = sky[b * BLOCK..e].iter().copied().max().unwrap_or(0);
+        }
         height = height.max(y + o.top_max as i64 + 1 + m as i64);
         used_w = used_w.max(xl + (o.w + 2 * m) as i64);
         place[ci] = (rots[oi], x, y);
@@ -595,25 +715,6 @@ fn layout(
         dims,
         height: height as usize,
         side: height.max(used_w) as usize,
-    }
-}
-
-/// `out[i] = max(v[i .. i + w])` for every full window (monotone deque).
-fn sliding_max(v: &[i64], w: usize, out: &mut Vec<i64>, dq: &mut Vec<usize>) {
-    out.clear();
-    dq.clear();
-    let mut head = 0;
-    for i in 0..v.len() {
-        while dq.len() > head && v[*dq.last().expect("non-empty")] <= v[i] {
-            dq.pop();
-        }
-        dq.push(i);
-        if dq[head] + w <= i {
-            head += 1;
-        }
-        if i + 1 >= w {
-            out.push(v[dq[head]]);
-        }
     }
 }
 
@@ -721,6 +822,7 @@ mod tests {
                 [at[0], at[1] + s],
             ],
             tris: vec![[0, 1, 2], [0, 2, 3]],
+            boundary: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
             area3d: s * s,
         }
     }
@@ -730,7 +832,7 @@ mod tests {
         let mut cs: Vec<PackChart> = (0..20)
             .map(|i| square([0.0, 0.0], 1.0 + (i % 3) as f64))
             .collect();
-        let out = pack(&mut cs, 0.01, PackRotation::Arbitrary);
+        let out = pack(&mut cs, 0.01, PackRotation::Arbitrary, PackEffort::Full);
         assert!(!out.margin_reduced);
         let boxes: Vec<[f64; 4]> = out
             .uvs
@@ -770,5 +872,53 @@ mod tests {
             }
         }
         assert!(area > 0.6, "fill {area}");
+    }
+
+    #[test]
+    fn boundary_raster_matches_triangle_raster() {
+        // A star-shaped fan (concave), at several scales and rotations.
+        for (scale, rot) in [(7.3, 0.0), (19.1, 0.4), (3.2, 1.1), (40.0, 2.5)] {
+            let n = 11;
+            let mut uv = vec![[0.0, 0.0]];
+            for i in 0..n {
+                let a = rot + 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+                let r = if i % 2 == 0 { 1.0 } else { 0.45 };
+                uv.push([r * a.cos(), r * a.sin()]);
+            }
+            let lo = uv
+                .iter()
+                .fold([f64::INFINITY; 2], |l, p| [l[0].min(p[0]), l[1].min(p[1])]);
+            for p in &mut uv {
+                *p = [(p[0] - lo[0]) * scale / 2.0, (p[1] - lo[1]) * scale / 2.0];
+            }
+            let tris: Vec<[u32; 3]> = (0..n as u32)
+                .map(|i| [0, 1 + i, 1 + (i + 1) % n as u32])
+                .collect();
+            let boundary: Vec<[u32; 2]> = (0..n as u32)
+                .map(|i| [1 + i, 1 + (i + 1) % n as u32])
+                .collect();
+            let with_b = PackChart {
+                uv: uv.clone(),
+                tris: tris.clone(),
+                boundary,
+                area3d: 1.0,
+            };
+            let without = PackChart {
+                uv,
+                tris,
+                boundary: Vec::new(),
+                area3d: 1.0,
+            };
+            let (w1, h1, p1) = raster(&with_b, 1.0);
+            let (w2, h2, p2) = raster(&without, 1.0);
+            assert_eq!((w1, h1), (w2, h2));
+            for k in 0..4 {
+                for (a, b) in p1[k].iter().zip(&p2[k]) {
+                    // Same texels, up to one texel more where an edge just touches.
+                    let loose = if k % 2 == 0 { *a <= *b } else { *a >= *b };
+                    assert!(loose && (a - b).abs() <= 1, "profile {k}: {a} vs {b}");
+                }
+            }
+        }
     }
 }
