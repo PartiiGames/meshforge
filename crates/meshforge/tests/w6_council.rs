@@ -1364,7 +1364,7 @@ fn w6_cuff_rows() {
             0,
             meshforge::math::dot(sub(b.pos[v], e0), normalize(sub(h0, e0))) / length(sub(h0, e0)),
         );
-        if raw < 0.3 || raw > 1.3 {
+        if !(0.3..=1.3).contains(&raw) {
             continue;
         }
         let bin = (raw * 10.0).floor() as i32;
