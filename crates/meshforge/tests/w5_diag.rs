@@ -717,6 +717,19 @@ fn w5_render_dump() {
                 },
                 ..Default::default()
             };
+            // Diagnostic overrides (W7): shoulder smoothing, loose cloth,
+            // sleeve hand cap.
+            let mut bopts = bopts;
+            let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+            if let Some(x) = envf("W7_SSMOOTH") {
+                bopts.shoulder_smoothing = x as u32;
+            }
+            if let Some(x) = envf("W7_LOOSE") {
+                bopts.transfer.loose_blend = x;
+            }
+            if let Some(x) = envf("W6_CUFF") {
+                bopts.sleeve_hand_cap = x;
+            }
             let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &bopts)
                 .unwrap()
                 .weights;

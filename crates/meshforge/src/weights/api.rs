@@ -216,7 +216,7 @@ pub struct TransferOptions {
     /// around its closest point, not the closest point's weights alone, so
     /// cloth standing off the body (a sleeve cuff) does not fold where the
     /// skin under it changes joint quickly. 0 = closest point only (the
-    /// default here; [`AutoWeightsOptions`] uses 1.5 for garment shells).
+    /// default here; [`AutoWeightsOptions`] uses 1.0 for garment shells).
     pub loose_blend: f32,
 }
 
@@ -366,13 +366,20 @@ pub struct AutoWeightsOptions {
     /// lengths of the arm axis, from 0.6 lengths behind the shoulder joint
     /// to 0.45 down the arm, with the rest held fixed. It widens the
     /// clavicle → upper-arm and spine → upper-arm blends, which under a
-    /// raised arm fold into ridges at the deltoid and the armpit. Default 8.
+    /// raised arm fold into ridges at the deltoid and the armpit. Tapered:
+    /// step i of n covers the region shrunk by (1 − i/n). Default 0: at 8 it
+    /// cut ridges (man game 36 → 24) and armpit show-through (woman game
+    /// 21 → 14 vertices) and helped with correctives, but plain skinning
+    /// grew a pinch at the arm–torso junction and a ledge across the deltoid
+    /// that council 5 marked down.
     pub shoulder_smoothing: u32,
     /// Largest total hand + finger weight on transferred garment shells
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
-    /// forearm twist instead of rolling with the hand. Default 1 (off): on
-    /// hlab's fused base layer it let the cuff separate from the wrist skin
-    /// (poke 0 → 2–7 at 0.35); a loose cuff may want 0.35–0.6.
+    /// forearm twist instead of rolling with the hand. Default 0.45 (design
+    /// §13, council 5: with 1.0 the cuff lip took hand 0.65 and flared into
+    /// a fin under a forearm roll; at 0.45 hlab's woman cuff folds on 2
+    /// edges vs 10, and pokes 6 vertices / 2.4 mm through the wrist skin vs
+    /// hlab's 10 / 7.3 mm). 1 turns it off.
     pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
@@ -408,15 +415,15 @@ impl Default for AutoWeightsOptions {
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
             shoulder_style: ShoulderStyle::Heat,
-            shoulder_smoothing: 8,
-            sleeve_hand_cap: 1.0,
+            shoulder_smoothing: 0,
+            sleeve_hand_cap: 0.45,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights
             // under loose cloth (design §13, the cuff fold).
             transfer: TransferOptions {
-                loose_blend: 1.5,
+                loose_blend: 1.0,
                 ..TransferOptions::default()
             },
             max_factor_bytes: 48 << 20,

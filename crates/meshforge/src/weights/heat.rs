@@ -161,15 +161,17 @@ pub fn auto_weights_with(
         }
     }
     if opts.shoulder_smoothing > 0 && heat.stiffness.n() == body_w.len() {
-        let mask = shoulder_region(&body.positions, &rig);
-        if mask.contains(&true) {
-            smooth(
-                &mut body_w,
-                &heat.stiffness,
-                opts.shoulder_smoothing as usize,
-                0.5,
-                Some(&mask),
-            );
+        // Tapered: step i of n smooths a region shrunk by (1 − i/n), so the
+        // centre gets every step and the edge one, with no hard mask edge
+        // for a ledge to form at.
+        let n_it = opts.shoulder_smoothing as usize;
+        for it in 0..n_it {
+            let f = 1.0 - it as f32 / n_it as f32;
+            let mask = shoulder_region(&body.positions, &rig, f);
+            if !mask.contains(&true) {
+                break;
+            }
+            smooth(&mut body_w, &heat.stiffness, 1, 0.5, Some(&mask));
         }
     }
     if opts.finger_blend > 0.0 {
@@ -1055,19 +1057,11 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Finger vertices of sparse chains with a cosine to the palm direction
-/// above this (all but the back of the finger) are smoothed by
+/// Finger vertices with a cosine to the palm direction above this (all but
+/// the back of the finger) are smoothed by
 /// `finger_smoothing` (see [`finger_pass`]).
 const FINGER_PALM_COS: f32 = -0.4;
 
-/// Rings per phalanx above which a chain counts as dense: whole-finger
-/// smoothing, and from here to `FINGER_HERO_RINGS` the tip lag fades out
-/// and the knuckle blend narrows.
-const FINGER_DENSE_RINGS: f32 = 3.0;
-
-/// Rings per phalanx from which a finger chain gets no tip lag and a 0.7×
-/// knuckle blend (hlab hero hands; see [`finger_pass`]).
-const FINGER_HERO_RINGS: f32 = 5.0;
 
 // ---------------------------------------------------------------- twist pass
 
@@ -1250,7 +1244,7 @@ fn shoulder_hlab_pass(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) -> Vec<boo
 /// Rows smoothed by `shoulder_smoothing`: per shoulder, with L the upper-arm
 /// length and s the position along the upper arm from the shoulder joint in
 /// units of L, s in [−0.6, 0.45] and within 0.6 L of the arm axis.
-fn shoulder_region(pos: &[Point3], rig: &Rig) -> Vec<bool> {
+fn shoulder_region(pos: &[Point3], rig: &Rig, f: f32) -> Vec<bool> {
     let mut m = vec![false; pos.len()];
     for sh in &rig.shoulders {
         let (a, e) = (rig.pos[sh.arm as usize], rig.pos[sh.elbow as usize]);
@@ -1262,10 +1256,10 @@ fn shoulder_region(pos: &[Point3], rig: &Rig) -> Vec<bool> {
         for (v, &p) in pos.iter().enumerate() {
             let rel = sub(p, a);
             let s = dot(rel, d) / l;
-            if !(-0.6..=0.45).contains(&s) {
+            if !(-0.6 * f..=0.45 * f).contains(&s) {
                 continue;
             }
-            if length(sub(rel, scale(d, s * l))) < 0.6 * l {
+            if length(sub(rel, scale(d, s * l))) < 0.6 * l * (0.5 + 0.5 * f) {
                 m[v] = true;
             }
         }
@@ -1576,43 +1570,17 @@ fn finger_pass(
     // Rings per phalanx per chain (the shorter phalanx at each knuckle over
     // the ring spacing there, median over the knuckles): sets how many of
     // the `smooth_iters` smoothing steps the chain gets (below).
-    let mut density = vec![f32::INFINITY; rig.fingers.len()];
-    let mut rings: Vec<Vec<f32>> = knots.iter().map(|k| vec![0.0; k.len()]).collect();
     for (c, ch) in rig.fingers.iter().enumerate() {
-        let mut dens = Vec::new();
         for k in 1..knots[c].len() {
             let sp = &mut spacing[c][k];
-            if !sp.is_empty() {
-                sp.sort_by(f32::total_cmp);
-                rings[c][k] = sp[sp.len() / 2];
-                dens.push(ch.seg_len(k - 1).min(ch.seg_len(k)) / rings[c][k]);
-            }
-        }
-        if !dens.is_empty() {
-            dens.sort_by(f32::total_cmp);
-            density[c] = dens[dens.len() / 2];
-        }
-    }
-    // Dense chains (hero hands, 5–10 rings per phalanx) can hold a sharper
-    // knuckle without a ring landing on 50/50, so their blend narrows to
-    // 0.7× and the tip lag fades out (both tuned for 1–2 ring phone and
-    // game hands): `dense_f` goes 0 → 1 from FINGER_DENSE_RINGS to
-    // FINGER_HERO_RINGS rings per phalanx.
-    let dense_f: Vec<f32> = density
-        .iter()
-        .map(|&d| {
-            if d.is_finite() {
-                ((d - FINGER_DENSE_RINGS) / (FINGER_HERO_RINGS - FINGER_DENSE_RINGS)).clamp(0.0, 1.0)
-            } else {
+            let ring = if sp.is_empty() {
                 0.0
-            }
-        })
-        .collect();
-    for (c, ch) in rig.fingers.iter().enumerate() {
-        for k in 1..knots[c].len() {
+            } else {
+                sp.sort_by(f32::total_cmp);
+                sp[sp.len() / 2]
+            };
             let cap = 0.5 * ch.seg_len(k - 1).min(ch.seg_len(k));
-            let base = halfw[c][k] * (1.0 - 0.3 * dense_f[c]);
-            halfw[c][k] = base.max(0.6 * rings[c][k]).min(cap).max(1e-6);
+            halfw[c][k] = halfw[c][k].max(0.6 * ring).min(cap).max(1e-6);
         }
     }
     // Dorsal shift per knuckle: `dorsal` × the finger radius there (median
@@ -1820,7 +1788,7 @@ fn finger_pass(
         // curled fingertip trails its joint a little instead of driving
         // straight into the palm (design §12).
         let m = prof.len();
-        let tip_lag = tip_lag.clamp(0.0, 0.5) * (1.0 - dense_f[ci]);
+        let tip_lag = tip_lag.clamp(0.0, 0.5);
         if tip_lag > 0.0 && ch.joints.len() >= 2 {
             let moved = prof[m - 1] * tip_lag;
             prof[m - 1] -= moved;
@@ -1863,19 +1831,16 @@ fn finger_pass(
     }
     // Smoothing over the fingers and their one-ring (design §13). It evens
     // out the knuckle folds that crumple in a grip (W6: `finger_smoothing`
-    // 2 → 4), but on the back of a sparse finger (phone and game hands, 1–2
-    // rings per phalanx) it also blurs the dorsal knuckle ring towards
-    // 50/50, which collapses in a fist (fist min 0.49–0.67 at 4 steps). So
-    // on chains below FINGER_DENSE_RINGS only vertices off the back of the
-    // finger (cosine to the palm direction above FINGER_PALM_COS) and the
-    // hand vertices around the finger base move; the back holds, as
-    // boundary values. Dense chains (hero hands) have rings to spare and
-    // smooth whole.
+    // 2 → 4), but on the back of the finger it also blurs the dorsal
+    // knuckle ring towards 50/50, which collapses in a fist on sparse hands
+    // (phone and game, 1–2 rings per phalanx: fist min 0.49–0.67 at 4
+    // steps). So only finger vertices off the back of the finger (cosine to
+    // the palm direction above FINGER_PALM_COS) and the hand vertices around
+    // the finger bases move; the back holds, as boundary values.
     if smooth_iters > 0 && stiffness.n() == n {
         let mut mask = vec![false; n];
         for v in 0..n {
-            let c = vchain[v];
-            mask[v] = c != u32::MAX && (palm_cos[v] > FINGER_PALM_COS || dense_f[c as usize] > 0.0);
+            mask[v] = vchain[v] != u32::MAX && palm_cos[v] > FINGER_PALM_COS;
         }
         for t in &body.tris {
             if t.iter().any(|&v| vchain[v as usize] != u32::MAX) {

@@ -180,12 +180,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native aarch64 (bench-weights --det-hash under node).
-    ("cc0/phone", 0x7ac2d53fd1c36d1d, 0x7ac2d53fd1c36d1d),
-    ("cc0/game", 0x13e5b12c965a071c, 0x13e5b12c965a071c),
-    ("cc0/game/hlab-shoulder", 0x551dea0026494a7d, 0x551dea0026494a7d),
-    ("cc0/full", 0x698b976c64d3036e, 0x698b976c64d3036e),
+    ("cc0/phone", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
+    ("cc0/game", 0xfe86e4d3757914ed, 0xfe86e4d3757914ed),
+    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd, 0x9514bc9f223804bd),
+    ("cc0/full", 0xbf42b5d4177add3b, 0xbf42b5d4177add3b),
     ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
-    ("cc0/transfer/top", 0xafe4572c20f80899, 0xafe4572c20f80899),
+    ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
 ];
 
 fn expected(name: &str) -> Option<u64> {

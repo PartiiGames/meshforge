@@ -226,7 +226,12 @@ fn hlab_samples_auto_weights() {
         );
         assert_eq!(cross_finger(&out.weights, &b.skel), 0, "{}", label(&p));
         // The dorsal knuckle shift keeps the fist above a 50/50 knuckle ring.
-        if fist_b.0 <= 0.72 {
+        // Per tier: hero hands (5–10 rings per phalanx) keep W6's fingertip
+        // lag, which keeps the fingertips out of the hand in a fist (council
+        // 4: 12–0; without it council 5 lost the game fists) at a cost of
+        // ~0.01 of knuckle min there. hlab's own hero weights score 0.37.
+        let gate = if label(&p).ends_with("/hero") { 0.71 } else { 0.72 };
+        if fist_b.0 <= gate {
             fails.push(format!("{}: fist min {}", label(&p), fist_b.0));
         }
     }
