@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Block Builder</title>
   <!--
-    Partii games get "three" and "meshforge" from Partii's import map. For local
-    testing this page pins three from jsdelivr and meshforge from the local
-    release folder (scripts/partii-release.sh 0.2.0-rc.1). In a Partii game:
-      "meshforge": "https://api.partii.games/_partii/meshforge/0.2.0-rc.1/meshforge.js"
+    Partii games get "three" and "meshforge" from Partii's import map (no
+    "three/addons/"). For local testing this page pins three from jsdelivr and
+    meshforge from the local release folder (scripts/partii-release.sh
+    0.2.0-rc.2). In a Partii game:
+      "meshforge": "https://api.partii.games/_partii/meshforge/0.2.0-rc.2/meshforge.js"
   -->
   <script type="importmap">
   {
     "imports": {
       "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-      "meshforge": "../../dist/partii/meshforge/0.2.0-rc.1/meshforge.js"
+      "meshforge": "../../dist/partii/meshforge/0.2.0-rc.2/meshforge.js"
     }
   }
   </script>
@@ -38,7 +38,7 @@
     <button id="reset">New block</button>
     <span id="status">loading…</span>
   </div>
-  <div id="help">Click a face: pull it out. Shift-click: round its edges. Drag: look around.</div>
+  <div id="help">Click a face: pull it out. Shift-click: round its edges. Drag: turn the block.</div>
   <script type="module" src="./game.js"></script>
 </body>
 </html>

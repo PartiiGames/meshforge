@@ -10,7 +10,7 @@
 # Contents:
 #   meshforge.js               the API (full build): import meshforge from "meshforge"
 #   meshforge-weights.js       the same API over the weights-only build
-#   meshforge-core.js          shared wrapper code (imported by both)
+#   meshforge-core.js          shared wrapper code (imported by both; RELEASE stamped with <ver>)
 #   meshforge-worker.js        module worker (meshforge.worker())
 #   meshforge_glue.js, meshforge_bg.wasm                  wasm-bindgen glue + wasm (full)
 #   meshforge-weights_glue.js, meshforge-weights_bg.wasm  same (weights-only)
@@ -43,8 +43,11 @@ node scripts/gen-dts.mjs --check
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp web/runtime/meshforge.js web/runtime/meshforge-weights.js web/runtime/meshforge-core.js \
+cp web/runtime/meshforge.js web/runtime/meshforge-weights.js \
   web/runtime/meshforge-worker.js web/runtime/meshforge.d.ts "$OUT/"
+# The release version, so init() and meshforge.version report it.
+sed "s/^const RELEASE = null;\$/const RELEASE = '$VER';/" web/runtime/meshforge-core.js > "$OUT/meshforge-core.js"
+grep -q "^const RELEASE = '$VER';\$" "$OUT/meshforge-core.js" || { echo "could not stamp RELEASE in meshforge-core.js" >&2; exit 1; }
 # Glue files are renamed; their default wasm URL follows (the wrappers pass
 # the URL explicitly anyway).
 sed 's/meshforge_wasm_bg\.wasm/meshforge_bg.wasm/' web/pkg/meshforge_wasm.js > "$OUT/meshforge_glue.js"

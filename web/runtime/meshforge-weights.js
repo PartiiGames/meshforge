@@ -2,7 +2,7 @@
 //
 //   import meshforge from "meshforge-weights";
 //   await meshforge.init();
-//   const r = meshforge.autoWeights(bodyGlb, skeletonGlb);
+//   const r = meshforge.autoWeights(characterGlb, skeletonGlb); // a clothed character or a prop;
 //
 // Docs: docs/partii-runtime.md. Types: meshforge.d.ts.
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,5 +16,5 @@ const api = createApi(glue, {
 });
 
 export default api;
-export const { init, session, autoWeights, transferWeights, decimate, schema, worker, createWorker } = api;
+export const { init, session, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
 export { toThree, MeshforgeError };

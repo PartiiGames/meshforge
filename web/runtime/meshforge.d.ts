@@ -6,8 +6,10 @@ declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** meshforge crate version, e.g. "0.1.0". */
+    /** The release (the folder in the URL), e.g. "0.2.0-rc.2". */
     version: string;
+    /** The meshforge crate version inside it, e.g. "0.1.0". */
+    crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
     variant: "full" | "weights";
@@ -15,17 +17,63 @@ declare module "meshforge" {
     initMs: number;
   }
 
-  /** The error object of a failed reply. */
+  /**
+   * The error object of a failed reply (and MeshforgeError.error). Keys
+   * besides code and message appear when they apply (see "On:"); hint is
+   * on almost every error.
+   */
   export interface CommandErrorInfo {
     code: ErrorCode | (string & {});
+    /** What is wrong (in a batch: "command N (op) failed: ..."). */
     message: string;
-    /** The argument at fault (dotted path for nested keys). */
+    /** The argument at fault (dotted path for nested keys, e.g. "noise.seed"). On: parse, invalid_argument, budget_exceeded. */
     field?: string;
-    /** The allowed range or type, when there is one. */
-    range?: string;
+    /** The parser's own message. On: parse. */
+    detail?: string;
+    /** The type the field takes, with its bound when a number breaks it ("int, count >= 1"). On: parse. */
     expected?: string;
-    /** What to do instead. */
+    /** What is accepted ("count >= 1", "< about 0.0500"). On: invalid_argument. */
+    valid_range?: string;
+    /** Why the value or the edit was refused. On: invalid_argument, op_failed, import, export, internal. */
+    reason?: string;
+    /** What to do instead, often with an example command. Read it first. The runtime adds one to every failed reply (the same text as the CLI), and MeshforgeError carries one. */
     hint?: string;
+    /** The object name given. On: unknown_object, object_exists. */
+    name?: string;
+    /** The object names that exist. On: unknown_object. */
+    available?: string[];
+    /** The object the command acted on. On: face_not_found, vertex_not_found, edge_not_found, empty_selection. */
+    object?: string;
+    /** The face id given. On: face_not_found. */
+    face?: number;
+    /** Live faces of the object. On: face_not_found. */
+    faces?: number;
+    /** Face ids run 0..face_slots-1 (some may be deleted). On: face_not_found. */
+    face_slots?: number;
+    /** The vertex id given. On: vertex_not_found. */
+    vertex?: number;
+    /** Live vertices of the object. On: vertex_not_found. */
+    vertices?: number;
+    /** Vertex ids run 0..vertex_slots-1 (some may be deleted). On: vertex_not_found. */
+    vertex_slots?: number;
+    /** The two vertex ids given. On: edge_not_found. */
+    edge?: [number, number];
+    /** The selection domain the command needs. On: empty_selection. */
+    needed?: "faces" | "vertices";
+    /** The domain of the current selection. On: empty_selection. */
+    current?: "faces" | "vertices";
+    /** The op at fault. On: budget_exceeded, not_implemented, unsupported_op, op_failed. */
+    op?: string;
+    /** Faces the command would have made (predicted before allocating). On: budget_exceeded. */
+    estimated_faces?: number;
+    /** The face limit it would break. On: budget_exceeded. */
+    limit?: number;
+    /** "object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces). On: budget_exceeded. */
+    limit_kind?: "object" | "total";
+    /** The cargo feature the op needs. On: unsupported_op. */
+    feature?: string;
+    /** The file format being decoded. On: import. */
+    format?: string;
     [key: string]: unknown;
   }
 
@@ -61,10 +109,11 @@ declare module "meshforge" {
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
 
+  /** Unknown keys, and values that are not whole numbers in range, throw MeshforgeError invalid_argument. */
   export interface SessionOptions {
-    /** Largest face count one object may reach (default 200000). */
+    /** Largest face count one object may reach (default 200000; 1..16777216). */
     maxFaces?: number;
-    /** Largest face count of all objects together (default 1000000). */
+    /** Largest face count of all objects together (default 1000000; 1..67108864). */
     maxTotalFaces?: number;
   }
 
@@ -105,7 +154,7 @@ declare module "meshforge" {
   }
 
   export interface Session {
-    /** Runs a command (or a batch, or JSON text). Never throws on a bad command: read `ok`. */
+    /** Runs a command (or a batch: one undo step; or JSON text). Never throws on a bad command: read `ok`. Throws `freed` after free(). */
     apply(cmd: Command | string): Reply;
     apply(cmds: Command[]): BatchReply;
     undo(steps?: number): Reply;
@@ -115,8 +164,8 @@ declare module "meshforge" {
     history(): { undo: number; redo: number };
     limits(): { maxFaces: number; maxTotalFaces: number; totalFaces: number };
     selection(name: string): { domain: "faces" | "vertices"; ids: Uint32Array } | null;
-    /** null if there is no such object. Throws MeshforgeError on a bad option. */
-    meshData(name: string, opts?: MeshDataOptions): MeshData | null;
+    /** Throws MeshforgeError: unknown_object if there is no such object, invalid_argument on a bad option. */
+    meshData(name: string, opts?: MeshDataOptions): MeshData;
     /** Binary glTF of the named objects (default all). Throws MeshforgeError on failure. */
     exportGlb(names?: string | string[], opts?: ExportOptions): Uint8Array;
     /** Frees the session's wasm memory. */
@@ -133,7 +182,7 @@ declare module "meshforge" {
     history(): Promise<{ undo: number; redo: number }>;
     limits(): Promise<{ maxFaces: number; maxTotalFaces: number; totalFaces: number }>;
     selection(name: string): Promise<{ domain: "faces" | "vertices"; ids: Uint32Array } | null>;
-    meshData(name: string, opts?: MeshDataOptions): Promise<MeshData | null>;
+    meshData(name: string, opts?: MeshDataOptions): Promise<MeshData>;
     exportGlb(names?: string | string[], opts?: ExportOptions): Promise<Uint8Array>;
     free(): Promise<void>;
   }
@@ -166,11 +215,14 @@ declare module "meshforge" {
   }
 
   export class MeshforgeError extends Error {
-    code: string;
+    code: ErrorCode | (string & {});
     error: CommandErrorInfo;
   }
 
-  /** Loads the .wasm next to this module (or from `src`). Idempotent. */
+  /** The release version, e.g. "0.2.0-rc.2" (null in a source checkout). */
+  export const version: string | null;
+
+  /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
   export function init(src?: string | URL | BufferSource | WebAssembly.Module): Promise<BuildInfo>;
   export function session(opts?: SessionOptions): Session;
   export function autoWeights(body: Uint8Array | ArrayBuffer, skeleton: Uint8Array | ArrayBuffer, opts?: AutoWeightsOptions): GlbReply;
@@ -178,7 +230,9 @@ declare module "meshforge" {
   export function decimate(glb: Uint8Array | ArrayBuffer, opts?: DecimateOptions): GlbReply;
   /** The command schema (`meshforge ops --json`). */
   export function schema(): any;
-  /** THREE.Mesh from meshData() (pass your THREE namespace). */
+  /** Bytes of wasm memory held: it grows and never shrinks; memory of freed sessions is reused. */
+  export function memoryBytes(): number;
+  /** THREE.Mesh from meshData() (pass your THREE namespace). Throws invalid_argument without THREE or meshData. */
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
@@ -192,10 +246,12 @@ declare module "meshforge" {
     transferWeights: typeof transferWeights;
     decimate: typeof decimate;
     schema: typeof schema;
+    memoryBytes: typeof memoryBytes;
     toThree: typeof toThree;
     worker: typeof worker;
     createWorker: typeof createWorker;
     readonly info: BuildInfo | null;
+    readonly version: string | null;
     MeshforgeError: typeof MeshforgeError;
   };
   export default meshforge;
@@ -849,7 +905,7 @@ declare module "meshforge" {
     | { faces: number[]; }
     /** These vertex ids (a vertex selection). */
     | { vertices: number[]; };
-  /** Error codes in replies' error.code. */
+  /** Error codes: replies' error.code, and MeshforgeError.code. */
   export type ErrorCode =
     /** not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told (with the field's bound when a number breaks it: "int, count >= 1") */
     | "parse"
@@ -884,7 +940,21 @@ declare module "meshforge" {
     /** redo with an empty redo history (see history.redo in any result) */
     | "nothing_to_redo"
     /** a kernel bug; the command was rolled back */
-    | "internal";
+    | "internal"
+    /** a call before `await meshforge.init()` (thrown) */
+    | "not_initialized"
+    /** init() could not fetch or compile the .wasm (thrown; init() can be retried, or fall back to prebuilt .glb files) */
+    | "init_failed"
+    /** the call needs the full build (meshforge.js); this is the weights-only build (thrown) */
+    | "not_in_build"
+    /** a session used after free() (thrown); create a new one */
+    | "freed"
+    /** the worker failed to start or crashed (e.g. a CSP that blocks blob: workers); use the main-thread API */
+    | "worker_error"
+    /** a worker call pending when terminate() was called */
+    | "terminated"
+    /** Worker is not available in this environment */
+    | "not_supported";
 }
 
 /** The weights-only build: same API, modelling calls throw not_in_build. */

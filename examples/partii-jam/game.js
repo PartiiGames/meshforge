@@ -1,9 +1,10 @@
 // Block Builder: a tiny meshforge + three.js toy (template for Partii games).
 // Click a face to extrude it, shift-click to bevel it, drill a hole with a
-// boolean, paint, undo/redo. Every edit is a meshforge command; the result
-// goes straight to three.js with meshData() + toThree() (no glb round trip).
+// boolean, paint, undo/redo, drag to turn. Every edit is a meshforge
+// command; the result goes straight to three.js with meshData() + toThree()
+// (no glb round trip). Partii's import map has three but no three/addons/
+// (no OrbitControls), so a drag turns the block.
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import meshforge from 'meshforge';
 
 const $ = (id) => document.getElementById(id);
@@ -18,7 +19,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1d2330);
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
 camera.position.set(3.2, 2.6, 4.2);
-const controls = new OrbitControls(camera, renderer.domElement);
+camera.lookAt(0, 0, 0);
+const pivot = new THREE.Group(); // holds the block; a drag turns it
+scene.add(pivot);
 scene.add(new THREE.HemisphereLight(0xddeeff, 0x334455, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(3, 5, 2);
@@ -31,28 +34,27 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => {
-  controls.update();
-  renderer.render(scene, camera);
-});
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
 
 // --- meshforge --------------------------------------------------------------
 // The whole session lives in a Worker, so heavy ops (boolean, bevel) never
 // stall a frame. Every call is async; `await` works the same on the
 // main-thread API (meshforge.session()), so this code would run there too.
-await meshforge.init();
+const info = await meshforge.init(); // info.version: the release, e.g. "0.2.0-rc.2"
 const mf = await meshforge.worker();
-const s = await mf.session({ maxFaces: 20000 });
+const s = await mf.session({ maxFaces: 5000, maxTotalFaces: 20000 }); // phone budgets
 let block = null; // the THREE.Mesh showing object "block"
 let busy = false;
 
-// Runs commands, reports errors, and redraws the block.
+// Runs commands, reports errors, and redraws the block. An array of commands
+// is one undo step, so each player action (the drill is three commands) is
+// one Undo.
 async function run(cmds) {
   if (busy) return null;
   busy = true;
   try {
     const r = await s.apply(cmds);
-    if (!r.ok) status(`${r.error.code}: ${r.error.message}`);
+    if (!r.ok) status(`${r.error.code}: ${r.error.message}${r.error.hint ? ` (${r.error.hint})` : ''}`);
     await redraw();
     return r;
   } finally {
@@ -61,10 +63,13 @@ async function run(cmds) {
 }
 
 async function redraw() {
+  if (!(await s.objects()).includes('block')) return;
   const data = await s.meshData('block', { normals: 'auto', angleDeg: 30 });
-  if (!data) return;
   block = meshforge.toThree(THREE, data, { mesh: block ?? undefined });
-  if (!block.parent) scene.add(block);
+  if (!block.parent) pivot.add(block);
+  // The picker shows the current paint, also after undo and redo.
+  const paint = block.material.find((m) => m.name === 'paint');
+  if (paint) $('color').value = `#${paint.color.getHexString()}`;
   const h = await s.history();
   $('undo').disabled = h.undo === 0;
   $('redo').disabled = h.redo === 0;
@@ -86,12 +91,17 @@ function paintColor() {
   return [c.r, c.g, c.b];
 }
 
-// --- input ------------------------------------------------------------------
+// --- input: click a face, drag to turn ---------------------------------------
 const ray = new THREE.Raycaster();
-let down = null;
-renderer.domElement.addEventListener('pointerdown', (e) => (down = [e.clientX, e.clientY]));
+let down = null; // [x, y, rotation at pointerdown]
+renderer.domElement.addEventListener('pointerdown', (e) => (down = [e.clientX, e.clientY, pivot.rotation.y]));
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (down && e.buttons) pivot.rotation.y = down[2] + (e.clientX - down[0]) * 0.01;
+});
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return; // a drag, not a click
+  const d = down;
+  down = null;
+  if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 4) return; // a drag, not a click
   const p = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(p, camera);
   const hit = block && ray.intersectObject(block)[0];
@@ -101,6 +111,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   else run({ op: 'extrude', object: 'block', faces: [face], distance: 0.4 });
 });
 
+// One batch: one undo step. The drill has no material, so the hole's walls
+// take the block's paint.
 $('drill').onclick = () =>
   run([
     { op: 'create_primitive', kind: 'cylinder', name: 'drill', radius: 0.3, height: 20, segments: 32 },
@@ -119,8 +131,11 @@ await newBlock();
 // For tests: state the page exposes.
 window.__jam = {
   ready: true,
+  version: info.version,
   run,
   busy: () => busy,
   triangles: () => block?.userData.triFaces.length ?? 0,
-  color: () => block?.material[0].color.getHexString(), // sRGB hex
+  color: () => (block?.material.find((m) => m.name === 'paint') ?? block?.material[0])?.color.getHexString(), // sRGB hex
+  materials: () => [...new Set(block?.material.map((m) => m.name) ?? [])],
+  rotation: () => pivot.rotation.y,
 };

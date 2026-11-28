@@ -20,6 +20,7 @@
 
 mod budget;
 mod edit_ops;
+pub mod hints;
 mod ops_ext;
 mod preview;
 pub mod schema;
@@ -69,6 +70,12 @@ pub struct SessionOptions {
     /// [`DEFAULT_MAX_TOTAL_FACES`], at most [`MAX_TOTAL_FACES_CEILING`]; 0 =
     /// the default). Checked the same way.
     pub max_total_faces: u64,
+    /// A JSON array given to [`Session::apply_json`] is one undo step (one
+    /// transaction) instead of one step per command (default false; the
+    /// browser runtime turns it on). Single commands are unchanged; an
+    /// `undo` / `redo` inside a batch closes the step, and the commands
+    /// after it start a new one.
+    pub batch_undo_step: bool,
 }
 
 impl Default for SessionOptions {
@@ -78,6 +85,7 @@ impl Default for SessionOptions {
             undo_max_steps: 256,
             max_faces: DEFAULT_MAX_FACES,
             max_total_faces: DEFAULT_MAX_TOTAL_FACES,
+            batch_undo_step: false,
         }
     }
 }
@@ -164,6 +172,8 @@ struct UndoEntry {
     label: String,
     items: Vec<Saved>,
     bytes: usize,
+    /// Commands recorded in this step (more than 1 for a batch step).
+    commands: usize,
 }
 
 /// A modelling session: named objects and skeletons, per-object selections,
@@ -177,6 +187,9 @@ pub struct Session {
     history_bytes: usize,
     opts: SessionOptions,
     materials: Vec<MaterialInfo>,
+    /// While a batch runs with `batch_undo_step`: `Some(true)` once the
+    /// batch has opened its undo step (later commands join it).
+    batch_step: Option<bool>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -214,6 +227,51 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
+    }
+}
+
+/// A boolean cutter's faces with no material (`-1`, or no material layer)
+/// take the target's most used material, so a drilled hole's walls match
+/// the object it was drilled into. Faces with their own material keep it.
+/// The cutter object itself is not changed (this runs on a copy).
+#[cfg(feature = "boolean")]
+fn cutter_takes_target_material(target: &Mesh, cutter: &mut Mesh) {
+    use crate::attr::MATERIAL;
+    let Some(t) = target
+        .attr(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32())
+    else {
+        return;
+    };
+    let mut tally: Vec<(i32, usize)> = Vec::new();
+    for f in target.faces() {
+        let m = t[f.raw() as usize];
+        if m < 0 {
+            continue;
+        }
+        match tally.iter_mut().find(|(k, _)| *k == m) {
+            Some((_, n)) => *n += 1,
+            None => tally.push((m, 1)),
+        }
+    }
+    // Most used; ties go to the lowest material index.
+    let Some(&(main, _)) = tally
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+    else {
+        return;
+    };
+    let n = cutter.face_slots();
+    if cutter.attr(AttrDomain::Face, MATERIAL).is_none() {
+        let _ = cutter.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![-1; n]));
+    }
+    if let Some(layer) = cutter
+        .attr_mut(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32_mut())
+    {
+        for m in layer.iter_mut().filter(|m| **m < 0) {
+            *m = main;
+        }
     }
 }
 
@@ -525,6 +583,9 @@ impl Session {
             Ok(Value::Array(cmds)) => {
                 let mut results = Vec::with_capacity(cmds.len());
                 let mut failure = None;
+                if self.opts.batch_undo_step {
+                    self.batch_step = Some(false);
+                }
                 for (i, c) in cmds.into_iter().enumerate() {
                     match self.apply_value(c) {
                         Ok(r) => results.push(serde_json::to_value(r).unwrap_or(Value::Null)),
@@ -534,6 +595,7 @@ impl Session {
                         }
                     }
                 }
+                self.batch_step = None;
                 match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
@@ -701,12 +763,42 @@ impl Session {
             self.history_bytes -= e.bytes;
         }
         self.history_bytes += bytes;
-        self.undo.push_back(UndoEntry {
-            label,
-            items,
-            bytes,
-        });
+        match (self.batch_step, self.undo.back_mut()) {
+            // A later command of a batch: join the batch's step. Undo swaps
+            // items back in reverse, so appending keeps the order right.
+            (Some(true), Some(step)) => {
+                step.items.extend(items);
+                step.bytes += bytes;
+                step.commands += 1;
+            }
+            _ => {
+                self.undo.push_back(UndoEntry {
+                    label,
+                    items,
+                    bytes,
+                    commands: 1,
+                });
+                if self.batch_step.is_some() {
+                    self.batch_step = Some(true);
+                }
+            }
+        }
         self.trim_history();
+        // Trimming drops the oldest steps first, so the batch's step goes
+        // only when nothing else is left: the next command opens a new one.
+        if self.undo.is_empty() && self.batch_step.is_some() {
+            self.batch_step = Some(false);
+        }
+    }
+
+    /// An undo label: `"transform box"`, or for a batch step
+    /// `"create_primitive drill (+2 more)"`.
+    fn step_label(e: &UndoEntry) -> String {
+        if e.commands > 1 {
+            format!("{} (+{} more)", e.label, e.commands - 1)
+        } else {
+            e.label.clone()
+        }
     }
 
     fn trim_history(&mut self) {
@@ -724,6 +816,10 @@ impl Session {
 
     fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
+        // Inside a batch, undo/redo closes the batch's step.
+        if self.batch_step.is_some() {
+            self.batch_step = Some(false);
+        }
         let steps = steps.unwrap_or(1);
         if steps == 0 {
             return Err(CommandError::invalid("steps", "must be >= 1"));
@@ -753,7 +849,16 @@ impl Session {
             .expect("checked");
             self.history_bytes -= e.bytes;
             let mut back = Vec::with_capacity(e.items.len());
-            for item in e.items.into_iter().rev() {
+            let label = Self::step_label(&e);
+            // Items are stored in the order they were recorded. Undo swaps
+            // them back newest first; redo replays them oldest first (this
+            // matters for a batch step, where later commands depend on
+            // earlier ones).
+            let mut items = e.items;
+            if undo {
+                items.reverse();
+            }
+            for item in items {
                 let name = match &item {
                     Saved::Object { name, .. }
                     | Saved::Positions { name, .. }
@@ -767,23 +872,23 @@ impl Session {
                     }
                 }
             }
-            back.reverse();
+            if undo {
+                back.reverse();
+            }
             let bytes = back.iter().map(saved_bytes).sum();
             self.history_bytes += bytes;
             let entry = UndoEntry {
-                label: e.label.clone(),
+                label: e.label,
                 items: back,
                 bytes,
+                commands: e.commands,
             };
             if undo {
                 self.redo.push(entry);
+                res.reverted.push(label);
             } else {
                 self.undo.push_back(entry);
-            }
-            if undo {
-                res.reverted.push(e.label);
-            } else {
-                res.reapplied.push(e.label);
+                res.reapplied.push(label);
             }
         }
         if steps as usize > available {
@@ -1419,7 +1524,8 @@ impl Session {
                 // the op also enforces it strictly after the intersection pass.
                 let idx = self.require(&object)?;
                 let widx = self.require(&with)?;
-                let other = self.objects[widx].mesh.clone();
+                let mut other = self.objects[widx].mesh.clone();
+                cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
                 let res =
