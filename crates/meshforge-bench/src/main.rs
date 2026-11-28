@@ -2,14 +2,17 @@
 //!
 //! ```sh
 //! target/release/meshforge-bench --cases bench-blender/cases.json --threads T \
-//!   [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json
+//!   [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json \
+//!   [--mesh-out DIR]
 //! ```
+//!
+//! `--mesh-out DIR` writes, untimed, the last repeat's result mesh of every
+//! case to `DIR/<case>.mfbq` (and the input to `DIR/<case>.input.mfbq`, the
+//! .glb of `gltf_export` to `DIR/<case>.glb`) for `bench-quality`.
 //!
 //! Implements the contract in `bench-blender/README.md`: the same input
 //! generators (vertex order and winding), the same cases, only the op timed,
 //! and the `meshforge-bench-results/1` JSON schema.
-
-mod sha256;
 
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
@@ -18,6 +21,7 @@ use meshforge::ops::{
     DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
+use meshforge_bench::meshfile::MeshFile;
 use serde_json::{json, Value};
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -32,16 +36,18 @@ struct Args {
     warmup: Option<usize>,
     case: Vec<String>,
     out: String,
+    mesh_out: Option<String>,
 }
 
 fn usage() -> &'static str {
-    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json"
+    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]"
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let (mut cases, mut threads, mut repeat, mut warmup, mut out) = (None, None, None, None, None);
     let mut case = Vec::new();
+    let mut mesh_out = None;
     let num = |s: Option<String>, f: &str| -> Result<usize, String> {
         s.ok_or(format!("{f} needs a value"))?
             .parse::<usize>()
@@ -55,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
             "--warmup" => warmup = Some(num(it.next(), "--warmup")?),
             "--case" => case.push(it.next().ok_or("--case needs a value")?),
             "--out" => out = Some(it.next().ok_or("--out needs a value")?),
+            "--mesh-out" => mesh_out = Some(it.next().ok_or("--mesh-out needs a value")?),
             "-h" | "--help" => return Err(usage().to_string()),
             x => return Err(format!("unknown option {x}\n{}", usage())),
         }
@@ -70,6 +77,7 @@ fn parse_args() -> Result<Args, String> {
         warmup,
         case,
         out: out.ok_or("--out is required")?,
+        mesh_out,
     })
 }
 
@@ -778,7 +786,55 @@ fn stats(t: &[f64]) -> Value {
     json!({ "min_ms": s[0], "median_ms": median, "mean_ms": mean, "stdev_ms": stdev })
 }
 
-fn run_case(case: &Value, threads: usize, warmup: usize, repeat: usize) -> Value {
+/// Writes the result of a case (untimed, after the last repeat) for
+/// `bench-quality`: `<case>.mfbq`, the input as `<case>.input.mfbq` (not for
+/// `obj_file` inputs, which `bench-quality` reads from the repository), and
+/// for `gltf_export` the .glb. The UV cases do not change geometry, so only
+/// their topology and UVs are written. `vertex_normals` and `gltf_export`
+/// recompute their (deterministic) output from the result mesh with the
+/// function that was timed.
+fn dump_case(
+    dir: &std::path::Path,
+    case: &Value,
+    base: &Mesh,
+    out: &Mesh,
+    extra: &Value,
+) -> Result<(), String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(io)?;
+    if case["input"]["generator"].as_str() != Some("obj_file") {
+        MeshFile::from_mesh(base, None, None)
+            .write(&dir.join(format!("{name}.input.mfbq")))
+            .map_err(io)?;
+    }
+    let file = match op {
+        "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
+        "uv_unwrap_pack" | "uv_project_pack" => {
+            MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()
+        }
+        _ => MeshFile::from_mesh(out, None, None),
+    };
+    file.write(&dir.join(format!("{name}.mfbq"))).map_err(io)?;
+    if op == "gltf_export" {
+        let bytes =
+            export_glb(&Scene::from_mesh("grid", out.clone())).map_err(|e| e.to_string())?;
+        if extra["glb_bytes"].as_u64() != Some(bytes.len() as u64) {
+            return Err("gltf_export: re-export differs in size from the timed export".into());
+        }
+        std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
+    }
+    Ok(())
+}
+
+fn run_case(
+    case: &Value,
+    threads: usize,
+    warmup: usize,
+    repeat: usize,
+    mesh_out: Option<&std::path::Path>,
+) -> Value {
     let name = case["name"].as_str().unwrap_or("?").to_string();
     let op = case["op"].as_str().unwrap_or("?").to_string();
     let mut res = json!({
@@ -805,6 +861,9 @@ fn run_case(case: &Value, threads: usize, warmup: usize, repeat: usize) -> Value
             last = Some((out, extra));
         }
         let (out, extra) = last.ok_or("warmup + repeat is 0")?;
+        if let Some(dir) = mesh_out {
+            dump_case(dir, case, &base, &out, &extra)?;
+        }
         let oc = counts(&out);
         if let Some(e) = case.get("expect") {
             res["expect_match"] = json!(["verts", "edges", "faces"]
@@ -963,7 +1022,13 @@ fn main() -> ExitCode {
     for c in selected {
         let r = pool.install(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_case(c, args.threads, warmup, repeat)
+                run_case(
+                    c,
+                    args.threads,
+                    warmup,
+                    repeat,
+                    args.mesh_out.as_deref().map(std::path::Path::new),
+                )
             }))
         });
         let r = r.unwrap_or_else(|_| {
@@ -994,7 +1059,7 @@ fn main() -> ExitCode {
         "tool_version": version,
         "node": hostname(),
         "threads": args.threads,
-        "cases_sha256": sha256::hex(&bytes),
+        "cases_sha256": meshforge_bench::sha256::hex(&bytes),
         "timestamp": timestamp(),
         "startup_ms": null,
         "cases": results,
