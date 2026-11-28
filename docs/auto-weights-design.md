@@ -464,6 +464,53 @@ on the man): the correctives are tuned to hlab's weights. Shoulders,
 volume and twist did not change (balloon, dV%, twist columns equal to W5).
 Native `auto_weights` 11–89 ms on the shared, loaded Mac.
 
+
+### 12.1 Council 2 follow-up
+
+Council 2 (plain hlab 32 / ours 12 / tie 4; with hlab's correctives
+34 / 11 / 3) cited "nail chips" on the fists, a shoulder bulge with hlab's
+correctives on, and the woman's cuff.
+
+- **Nail chips are fingertips through the hand, not nail shells.** The nails
+  are part of the connected skin (the only extra shells are base-layer
+  pieces). No vertex sits off its neighbours' blend by more than 0.7 of an
+  edge, for hlab or ours. Rendered by dominant bone, the chips are distal
+  phalanges that come out through the far side of the hand. New metric
+  `punch` (`w6_punch`): finger vertices whose segment from their own posed
+  bone axis crosses the hand skin an odd number of times. `test_fist_curl`
+  drives about 330 fingertip vertices up to 14 mm into the palm with *any*
+  of the weights (hlab's too, correctives on or off). Ours were rigid on the
+  distal bone (1.00) where hlab keeps 0.10–0.27 on the middle phalanx out to
+  the tip. *Fix:* `finger_tip_lag` (default 0.3) keeps that share. Game
+  grip_fist punch-through 14–16 → 4–7 (hlab 0–1), test_fist_curl 271–280 →
+  259–266 (hlab 220–223). Grip self-intersections 542/710 → 400/512, edge
+  stretch 148/134 → 126/118. The cost is the fingertip off its axis (tip mm
+  3–8).
+- **Shoulder with hlab's correctives.** Our upper arm does *not* reach
+  further onto the torso. It reaches less: on top of the shoulder hlab gives
+  the upper arm 0.14–0.45 plus Spine2/Neck 0.2–0.4, and keeps Spine2
+  0.2–0.3 and ArmTwist 0.2–0.4 out to 0.2 arm lengths. Ours: clavicle
+  0.7–1.0 on top, Arm 0.6–0.75 plus clavicle 0.25 down the arm. hlab's
+  shoulder-grid shapes move these vertices by up to 54 mm and are built for
+  their falloff. We tried two fixes and removed both. A clavicle cap changed
+  nothing (this clip does not move the clavicle against the spine). A
+  top-of-shoulder clavicle → arm blend did not change the balloon. Open:
+  correctives built against our weights, or a transfer of hlab's shoulder
+  falloff.
+- **Cuff.** `sleeve_hand_cap` stays off (see above). On hlab's fused base
+  layer ours has the least poke-through: woman 0–1 vertices vs hlab 3–17.
+  Ours has 3–4 skin vertices through the sleeve vs hlab's 0–1.
+
+**Blender (column C)**, Blender 5.0.1 "With Automatic Weights", headless on
+the same Mac (`bench-blender/run_auto_weights.sh`, black box). The input is
+the same fused body; only the glTF skin joints deform. hero-woman phone
+failed ("Bone Heat Weighting: failed to find solution for one or more
+bones", 3437 of 4000 vertices unweighted). The other bodies leave 32–100
+vertices unweighted, which stay at rest and show as spikes. Against Blender
+(game bodies, grip_fist): flips 41–44 vs 66–73, edge stretch 118–126 vs
+122–148, leakage 0 vs 47–56, twist section 0.82–0.85 vs 0.58–0.79,
+gradient p99 5–6 vs 22–32. Worse: crumple 48–52 vs 34–37, fingertip offset.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

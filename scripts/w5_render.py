@@ -165,6 +165,7 @@ def main():
         if sorted(cols) != ["A", "B"]:
             sys.exit(f"{fn}: expected columns A and B")
         case = f"case{k + 1:02d}"
+        labels = meta.get("labels", {"A": "hlab (A)", "B": "meshforge (B)"})
         order = ["A", "B"]
         rng.shuffle(order)
         letters = ["P", "Q"]
@@ -195,8 +196,8 @@ def main():
             "tier": meta["tier"],
             "clip": meta["clip"],
             "region": meta["region"],
-            "P": "hlab (A)" if order[0] == "A" else "meshforge (B)",
-            "Q": "hlab (A)" if order[1] == "A" else "meshforge (B)",
+            "P": labels[order[0]],
+            "Q": labels[order[1]],
         }
         print(out)
     # Key kept out of the image folder the judges see.

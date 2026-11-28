@@ -17,6 +17,8 @@
 mod common;
 #[path = "support/correctives.rs"]
 mod correctives;
+#[path = "support/blender_weights.rs"]
+mod blender_weights;
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
 
@@ -304,10 +306,21 @@ fn hlab_baseline_auto_weights() {
         // "+c": hlab's corrective shapes on (tests/support/correctives.rs,
         // from hlab's CORRECTIVES.md), added in bind space before skinning.
         let corr = Glb::parse(&bytes).and_then(|g| correctives::Correctives::load(&g, &b.pos));
+        // "C": Blender's automatic weights, when bench-blender/run_auto_weights.sh
+        // has written them (local only).
+        let comps: Vec<&str> = lab.split('/').collect();
+        let tier = if comps.len() > 2 { comps[1] } else { "full" };
+        let bl = blender_weights::load(comps[0], tier, &b.pos, &b.skel);
         let mut cols: Vec<(&str, &Vec<Influences4>, bool)> = vec![("A", &b.w, false), ("B", &out.weights, false)];
+        if let Some(c) = &bl {
+            cols.push(("C", &c.weights, false));
+        }
         if corr.is_some() {
             cols.push(("A+c", &b.w, true));
             cols.push(("B+c", &out.weights, true));
+            if let Some(c) = &bl {
+                cols.push(("C+c", &c.weights, true));
+            }
         }
         for (col, w, with_c) in cols {
             let src_at = |clip: &str, k: usize, pose: &[Mat4]| -> Vec<Point3> {

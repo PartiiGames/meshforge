@@ -187,7 +187,12 @@ fn t2_finger_low_poly() {
     let mut rows = Vec::new();
     for rings_per in [1, 2, 3] {
         let (p, t) = finger_mesh(rings_per, r);
-        let ours = run(&p, &t, &s, &AutoWeightsOptions::default());
+        let ours = run(&p, &t, &s, &AutoWeightsOptions {
+            // The knuckle-profile checks below: no tip lag (it moves the
+            // last knuckle's split on purpose, design §12.1).
+            finger_tip_lag: 0.0,
+            ..Default::default()
+        });
         let heat_only = run(
             &p,
             &t,
@@ -270,13 +275,19 @@ fn t2_finger_dorsal_shift() {
     let mut rows = Vec::new();
     for rings_per in [1, 2, 3] {
         let (p, t) = finger_mesh(rings_per, r);
-        let ours = run(&p, &t, &s, &AutoWeightsOptions::default());
+        let ours = run(&p, &t, &s, &AutoWeightsOptions {
+            // The knuckle-profile checks below: no tip lag (it moves the
+            // last knuckle's split on purpose, design §12.1).
+            finger_tip_lag: 0.0,
+            ..Default::default()
+        });
         let sym = run(
             &p,
             &t,
             &s,
             &AutoWeightsOptions {
                 finger_dorsal_shift: 0.0,
+                finger_tip_lag: 0.0,
                 ..Default::default()
             },
         );

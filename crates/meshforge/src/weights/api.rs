@@ -328,6 +328,11 @@ pub struct AutoWeightsOptions {
     /// Jacobi smoothing steps (cotan, λ = 0.5) over the finger vertices
     /// and their one-ring after the finger pass (design §12). Default 2.
     pub finger_smoothing: u32,
+    /// Share of the distal phalanx's weight that stays on the middle
+    /// phalanx out to the fingertip (design §12), so a curled tip trails
+    /// its joint instead of driving into the palm. Default 0.3; 0 makes
+    /// the distal phalanx rigid. Clamped to [0, 0.5].
+    pub finger_tip_lag: f32,
     /// Largest total hand + finger weight on transferred garment shells
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
     /// forearm twist instead of rolling with the hand. Default 1 (off): on
@@ -366,6 +371,7 @@ impl Default for AutoWeightsOptions {
             finger_blend: 0.5,
             finger_dorsal_shift: 0.75,
             finger_smoothing: 2,
+            finger_tip_lag: 0.3,
             sleeve_hand_cap: 1.0,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,

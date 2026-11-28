@@ -142,6 +142,7 @@ pub fn auto_weights_with(
             opts.finger_dorsal_shift,
             &heat.stiffness,
             opts.finger_smoothing,
+            opts.finger_tip_lag,
         );
     }
     if opts.smoothing.iterations > 0 {
@@ -1163,6 +1164,7 @@ fn finger_pass(
     dorsal: f32,
     stiffness: &super::sparse::SymCsc,
     smooth_iters: u32,
+    tip_lag: f32,
 ) {
     if rig.fingers.is_empty() {
         return;
@@ -1496,6 +1498,16 @@ fn finger_pass(
         }
         let sh = (!shift_buf.is_empty()).then_some(&shift_buf[..]);
         chain_profile(varc[v], &knots[ci], &halfw[ci], sh, &mut prof);
+        // Tip lag: the distal phalanx keeps a share of the middle one, so a
+        // curled fingertip trails its joint a little instead of driving
+        // straight into the palm (design §12).
+        let m = prof.len();
+        let tip_lag = tip_lag.clamp(0.0, 0.5);
+        if tip_lag > 0.0 && ch.joints.len() >= 2 {
+            let moved = prof[m - 1] * tip_lag;
+            prof[m - 1] -= moved;
+            prof[m - 2] += moved;
+        }
         let keep = radial_keep(ci, varc[v], vrad[v], body.positions[v]);
         if keep < 1.0 {
             let moved: f32 = prof[1..].iter().map(|x| x * (1.0 - keep)).sum();

@@ -92,7 +92,10 @@ fn cc0_body_metrics() {
         assert!(m[9] > 0.8, "{tier}: forearm twist section {}", m[9]);
         let knuckle_gate = if tier == "full" { 0.55 } else { 0.62 };
         assert!(m[4] > knuckle_gate, "{tier}: knuckle radius {}", m[4]);
-        assert!(m[1] <= 10.0, "{tier}: {} small dominant islands", m[1]);
+        // Small dominant-bone islands: the W6 tip lag moves the distal
+        // crossover, which splits a few 2–3 vertex labels on the phone
+        // fingertips (weights stay smooth): 8 → 12 there.
+        assert!(m[1] <= 14.0, "{tier}: {} small dominant islands", m[1]);
     }
 }
 
