@@ -151,6 +151,7 @@ impl Mesh {
     /// Like [`Mesh::from_flat_polygons`], but an edge used by more than two
     /// faces is paired within face groups (`groups[f]` per input face) instead
     /// of cut, where each group uses it once in each direction.
+    #[cfg(feature = "boolean")]
     pub(crate) fn from_flat_polygons_grouped(
         positions: &[Point3],
         corners: &[u32],

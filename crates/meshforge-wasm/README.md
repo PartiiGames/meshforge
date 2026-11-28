@@ -29,26 +29,79 @@ colours); `flat = false` gives one render vertex per mesh vertex with smooth
 normals and no UVs. Each `MeshBuffers` getter moves its array out, so read
 each once.
 
+## Weights (glb in, glb out)
+
+In the full build and the small `weights-only` build:
+
+```js
+import init, { auto_weights_glb, transfer_weights_glb, decimate_glb, build_info } from './pkg-weights/meshforge_weights.js';
+await init();
+build_info();                                        // "0.1.0 weights,gltf"
+
+// Skin every mesh in body.glb to the skeleton of rig.glb (or pass an empty
+// Uint8Array to use body.glb's own skin). Options: {"skin": 0}.
+const r = auto_weights_glb(bodyBytes, rigBytes, '');
+if (!r.ok()) console.error(JSON.parse(r.report_json()).error);   // {code, message, hint}
+const skinned = r.glb();                             // Uint8Array, read once
+r.free();
+
+// Body weights onto a garment. Options: {"exclude_joints": ["hair"]} (name prefixes).
+const t = transfer_weights_glb(skinned, garmentBytes, '');
+const garment = t.glb();
+
+// weights-lod and full builds only: LOD tiers, weights kept.
+// Options: exactly one of {"ratio":0.5}, {"triangles":5000}, {"error":0.001}; "lock_boundary".
+const lod1 = decimate_glb(skinned, '{"ratio":0.5}').glb();
+```
+
+Each call returns a `GlbResult`: `ok()`, `report_json()` (`{"ok":true,...}`
+with per-object stats, or `{"ok":false,"error":{"code","message","hint"}}`)
+and `glb()`.
+
+## Cargo features
+
+Mirror meshforge's (see `crates/meshforge/README.md`): `command`, `weights`,
+`decimate`, `uv`, `boolean`, `bevel`, `modifiers`, `gltf`; `full` (default)
+is all of them; `weights-only` = `weights`; `weights-lod` = `weights` +
+`decimate`.
+
 ## Build
 
 ```sh
-scripts/build-wasm.sh    # -> web/pkg/meshforge_wasm.js + meshforge_wasm_bg.wasm
-node --test web/test/*.test.mjs
+scripts/build-wasm.sh            # all three builds, then a size table
+scripts/build-wasm.sh full       # web/pkg/meshforge_wasm.js + meshforge_wasm_bg.wasm
+scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights.js + _bg.wasm
+scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod.js + _bg.wasm
+node --test web/test/*.test.mjs  # uses the full build
 ```
 
 The script checks that the wasm-bindgen CLI matches the crate (pinned to
 `=0.2.122`), builds with the `release-wasm` profile (opt-level z, LTO,
-panic=abort), runs `wasm-bindgen --target web`, then `wasm-opt -Oz` when it
-is on PATH.
+panic=abort; the weights builds use copies of it, `release-wasm-weights` and
+`release-wasm-lod`, so the caches stay apart), runs `wasm-bindgen --target
+web`, then `wasm-opt -Oz` when it is on PATH.
 
 ## Size
 
-Measured 2026-11-27 (rustc stable, wasm-bindgen 0.2.122, Binaryen 125),
-including the command API, glTF/OBJ import/export, the meshopt decoder,
-the edit ops (v0.1.0 adds them plus the faer-based solver used by weights):
+Measured 2026-11-27 on Sterling's Mac (M-series, rustc stable 1.98,
+wasm-bindgen 0.2.122, Binaryen 125), shipped = after `wasm-opt -Oz`:
 
-| stage | bytes |
-|---|---|
-| after wasm-bindgen | 1,190,746 |
-| after wasm-opt -Oz (shipped) | 541,578 |
-| shipped, gzip -9 | 214,196 |
+| build | features | shipped bytes | gzip -9 |
+|---|---|---|---|
+| full | everything | 1,540,076 | 591,021 |
+| weights-only | mesh core, glTF, auto/transfer weights | 654,600 | 262,344 |
+| weights-lod | weights-only + decimate | 715,921 | 288,449 |
+
+What each feature costs in the full build (full minus that feature, gzip -9):
+`command` (with the bevel and modifiers it needs) 304 KB, `weights` 70 KB,
+`uv` 42 KB, `boolean` 35 KB, `decimate` 23 KB. In the weights builds,
+`decimate` costs 26 KB gzip. By `twiggy` on the pre-wasm-opt binaries (name
+section excluded): in the full build the command layer is the largest piece
+(`command` 257 KB, of which the serde-derived `command::types` is 153 KB, plus
+`serde_json` 144 KB: about 23 % of 1.78 MB); in the weights-only build it is
+faer + gemm + pulp (the sparse Cholesky, 195 KB, about 25 % of 0.79 MB), then
+`io::gltf` (45 KB), `weights::heat` (31 KB) and `weights::transfer` (19 KB).
+
+History: 0.1.0 (no weights bindings) was 214 KB gzip; by 2026-11-27 the
+same feature set plus booleans, UV, bevel/modifiers and the new ops was
+492 KB.
