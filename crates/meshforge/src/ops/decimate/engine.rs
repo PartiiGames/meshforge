@@ -139,6 +139,8 @@ pub(super) struct Params {
     pub tol: f64,
     /// TEMP knob: error-bounded mode (`Work::run_bounded`).
     pub bounded: bool,
+    /// TEMP knob: tolerance growth factor.
+    pub grow: f64,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -2509,7 +2511,7 @@ impl Work {
                             st.error_limited = true;
                             break 'rounds;
                         }
-                        eps = (eps * 1.5).max(lo).min(max_cost);
+                        eps = (eps * self.params.grow).max(lo).min(max_cost);
                         let mut back = Vec::new();
                         while let Some(m) = wait.peek() {
                             if m.0.cost() > eps {
@@ -2554,7 +2556,14 @@ impl Work {
                         continue;
                     }
                     st.evals += 1;
-                    let full = self.effective(&pl, &c, f64::INFINITY);
+                    // Stops as soon as the tolerance is exceeded (then `h`
+                    // is a lower bound, enough to order the waiting edges).
+                    let bound = if eps < 0.0 {
+                        f64::INFINITY
+                    } else {
+                        (eps + qw * c.cost).min(max_cost) * (1.0 + 1e-9)
+                    };
+                    let full = self.effective(&pl, &c, bound);
                     let mut h = (full - qw * c.cost).max(0.0);
                     if eps < 0.0 {
                         // First measurement sets the scale.

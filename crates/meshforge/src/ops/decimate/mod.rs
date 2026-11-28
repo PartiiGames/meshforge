@@ -636,6 +636,7 @@ pub fn decimate(
         face_check: std::env::var_os("MF_NOFACE").is_none(), // TEMP knob
         one_cand: std::env::var_os("MF_ONE").is_some(), // TEMP knob
         bounded: std::env::var_os("MF_BOUND").is_some(), // TEMP
+        grow: std::env::var("MF_GROW").ok().and_then(|x| x.parse().ok()).unwrap_or(2.0), // TEMP
         tol: std::env::var("MF_TOL").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0), // TEMP
         gate: std::env::var("MF_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0), // TEMP
         quadric_weight: QUADRIC_WEIGHT,
