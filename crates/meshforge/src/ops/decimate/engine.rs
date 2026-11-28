@@ -128,6 +128,8 @@ pub(super) struct Params {
     /// Refuse collapses leaving a triangle that faces away from the input
     /// triangle nearest its centroid (guard mode only).
     pub face_check: bool,
+    /// TEMP knob: measure only the cheapest valid candidate by quadric.
+    pub one_cand: bool,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -1478,7 +1480,8 @@ impl Work {
         // full cost); each later one is measured against the best so far
         // and stops as soon as it cannot beat it.
         let mut best: Option<(usize, f64)> = None;
-        for &i in idx {
+        let n = if self.params.one_cand { idx.len().min(1) } else { idx.len() };
+        for &i in &idx[..n] {
             let bound = best.map_or(f64::INFINITY, |b| b.1);
             let c = &pl.cands[i];
             let lb = self.effective_stage(pl, c, bound, Stage::Points);
