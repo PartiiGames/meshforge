@@ -150,7 +150,10 @@ pub fn parse(v: &Value) -> Result<Params, String> {
             return Err(format!("render {}: frame {} > 8", r.body, r.frame));
         }
         if !["none", "shipped", "rebuilt"].contains(&r.correctives.as_str()) {
-            return Err(format!("render {}: correctives none | shipped | rebuilt", r.body));
+            return Err(format!(
+                "render {}: correctives none | shipped | rebuilt",
+                r.body
+            ));
         }
         if r.columns.is_empty() || r.columns.iter().any(|c| c != "A" && c != "B") {
             return Err(format!("render {}: columns are \"A\" and/or \"B\"", r.body));

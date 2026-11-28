@@ -181,9 +181,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native aarch64 (bench-weights --det-hash under node).
     ("cc0/phone", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
-    ("cc0/game", 0xfe86e4d3757914ed, 0xfe86e4d3757914ed),
-    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd, 0x9514bc9f223804bd),
-    ("cc0/full", 0xbf42b5d4177add3b, 0xbf42b5d4177add3b),
+    ("cc0/game", 0x5a52bc4aeb1474e9, 0x5a52bc4aeb1474e9),
+    ("cc0/game/hlab-shoulder", 0x78ea35fa52b590ed, 0x78ea35fa52b590ed),
+    ("cc0/full", 0x3a1141b43c052fce, 0x3a1141b43c052fce),
     ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
     ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
 ];

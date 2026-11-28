@@ -26,8 +26,22 @@ use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const HAND: [&str; 16] = [
-    "fist_min", "leak", "leak_max", "flip", "crumple", "pen", "xpen", "tip_mm", "estr", "palm_n",
-    "palm_mm", "punch_n", "punch_mm", "crum_root", "fold", "fold_max",
+    "fist_min",
+    "leak",
+    "leak_max",
+    "flip",
+    "crumple",
+    "pen",
+    "xpen",
+    "tip_mm",
+    "estr",
+    "palm_n",
+    "palm_mm",
+    "punch_n",
+    "punch_mm",
+    "crum_root",
+    "fold",
+    "fold_max",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",

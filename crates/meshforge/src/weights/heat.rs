@@ -1070,7 +1070,6 @@ const FINGER_PALM_COS: f32 = -0.4;
 /// grip options (`finger_palm_widen`, `finger_root_smoothing`).
 const FINGER_DENSE_RINGS: f32 = 3.0;
 
-
 // ---------------------------------------------------------------- twist pass
 
 /// Upper-arm twist ramp of [`ShoulderStyle::Hlab`], as measured on hlab's
@@ -1959,7 +1958,8 @@ fn finger_pass(
                     continue;
                 }
                 let on = row.iter().any(|i| {
-                    i.weight > 0.05 && (Some(i.bone) == ch.base || chain_of[i.bone as usize] == ci as u32)
+                    i.weight > 0.05
+                        && (Some(i.bone) == ch.base || chain_of[i.bone as usize] == ci as u32)
                 });
                 if !on {
                     continue;
