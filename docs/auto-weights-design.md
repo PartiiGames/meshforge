@@ -615,33 +615,38 @@ elbow 0.92; woman game 0.45–0.75 (hlab's woman targets also move the fused
 sweatshirt). Knuckle, fist, knee and hip correctives keep hlab's deltas.
 `W5_CORRECTIVES=rebuilt` in `w5_render_dump` renders that comparison.
 
-### 13.3 Fixes
+### 13.3 Fixes (after council 5)
 
-- **Shoulder smoothing** (`shoulder_smoothing`, default 8): masked cotan
-  smoothing over each shoulder (−0.6 to 0.45 upper-arm lengths along the
-  arm, within 0.6 lengths of its axis) after the shoulder and twist passes.
-  It widens the clavicle/spine → upper-arm blends that fold into ridges at
-  the deltoid and the armpit under a raised arm.
-- **Loose cloth** (`TransferOptions::loose_blend`, 1.5 for garment shells
+- **Fist on sparse hands** (W6 regression): `finger_smoothing` 4 over the
+  whole finger blurred the dorsal knuckle ring of 1–2 ring-per-phalanx
+  hands to 50/50 (synthetic 90° fist min 0.49–0.67 on phone and game, gate
+  0.72). Now only finger vertices off the back of the finger (cosine to the
+  palm above −0.4) and the hand ring around the finger bases are smoothed;
+  the back holds. Phone/game fist min 0.74–0.93; game grip_fist equals W6
+  (flips 30/29, crumple 42/32, punch-through 1/6).
+- **Fist curl, council 5** (lost 4-6 after 12-0): a first version also
+  dropped W6's tip lag on dense chains (5–10 rings per phalanx) for +0.01
+  of fist min on hero hands. The baseline game bodies have hands of that
+  density, so fingertips punched through the back of the hand (grip punch
+  31/30). Removed. Hero hands keep the lag and score 0.713–0.718, gated at
+  0.71 (phone/game 0.72; hlab's own hero weights 0.37).
+- **Cuff fin** (`sleeve_hand_cap`, default 0.45; was 1 = off): with no cap
+  the cuff lip took hand ≈0.65 and flared into a fin under a forearm roll.
+  Woman cuff kink 10/5 → 2/2 (hlab 7/4); cuff poke-through 6 vertices /
+  2.4 mm (hlab 10 / 7.3 mm).
+- **Loose cloth** (`TransferOptions::loose_blend`, 1.0 for garment shells
   inside `auto_weights`, 0 for plain `transfer_weights`): a matched garment
   vertex farther than the exact band from the body averages the body's
-  weights over a ball of radius 1.5 × its distance (≤ 3 % of the body
-  diagonal) around its closest point, walked over the body surface. A
-  sleeve cuff 75 mm off the forearm axis got hand 0.26 and 0.65 on the two
-  ends of one triangle from closest-point copy; the rings then rolled by
-  different angles and folded into a fin.
-- **Fist on sparse hands** (W6 regression): `finger_smoothing` 4 over the
-  whole finger blurred the dorsal knuckle ring of 1–2 ring-per-phalanx hands
-  to 50/50 (synthetic 90° fist min 0.49–0.67 on phone and game, gate 0.72).
-  Now sparse chains smooth only off the back of the finger (cosine to the
-  palm above −0.4) plus the hand ring around the finger base, with the back
-  held; grip_fist is unchanged from W6 (game man/woman flips 88/55, crumple
-  50/44). Dense chains (hero hands, 5–10 rings per phalanx; measured per
-  chain as the shorter phalanx over the median ring spacing) smooth whole,
-  get no tip lag (it cost them 0.01–0.02 of fist min) and a 0.7× knuckle
-  blend. All 12 hlab samples pass: fist min 0.72–0.93.
+  weights over a ball of radius 1.0 × its distance (≤ 3 % of the body
+  diagonal) around its closest point, walked over the body surface.
+- **Shoulder smoothing** (`shoulder_smoothing`, default 0, tapered): masked
+  cotan smoothing over each shoulder, step i of n over the region shrunk by
+  (1 − i/n). At 8 it cut ridges (man game 36 → 24) and armpit show-through
+  (woman game 21 → 14), but in plain skinning it pinched the arm–torso
+  junction and left a ledge across the deltoid (council 5: plain overhead
+  4-8), so it is off by default.
 
-### 13.4 Results (hlab game and phone bodies; A hlab, B ours)
+### 13.4 Results after council 4 (superseded by 13.3; A hlab, B ours)
 
 Overhead (`test_arms_overhead`): ridge = edges whose dihedral grows by more
 than 40°, thru = skin vertices / area that end up outside the posed base
