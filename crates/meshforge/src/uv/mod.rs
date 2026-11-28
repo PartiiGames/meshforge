@@ -22,7 +22,10 @@
 //!    self-crossing boundary is split in two and retried, down to single
 //!    faces, so the output has no flipped triangles.
 //! 5. **Packing** (`pack.rs`): uniform texel density, rotation, skyline
-//!    raster packing with a guaranteed margin.
+//!    raster packing with a guaranteed margin. Project mode with many
+//!    charts (128 or more) packs the charts' bounding rectangles with a
+//!    continuous skyline instead (`boxpack.rs`): far cheaper, at the cost of
+//!    the space small charts could nest into.
 //!
 //! [`metrics::measure`] reports stretch, angle distortion, flips, charts,
 //! seam length and packing efficiency for any UV layer.
@@ -253,43 +256,21 @@ pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvE
     Ok(report)
 }
 
-thread_local!(static PT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
-pub(crate) fn prof(name: &str) {
-    if std::env::var_os("MF_UVPROF").is_none() {
-        return;
-    }
-    let now = std::time::Instant::now();
-    PT.with(|c| {
-        if let Some(t) = c.get() {
-            eprintln!("  prof {name}: {:.3} ms", (now - t).as_secs_f64() * 1e3);
-        }
-        c.set(Some(now));
-    });
-}
-pub(crate) fn prof_reset() {
-    PT.with(|c| c.set(Some(std::time::Instant::now())));
-}
-
 fn compute(
     mesh: &Mesh,
     opts: &UnwrapOptions,
     existing: &[EdgeId],
 ) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
     let mut report = UnwrapReport::default();
-    prof_reset();
     let mut ctx = Ctx::new(mesh);
     for e in opts.seams.iter().chain(existing) {
         ctx.cut[e.index()] = true;
     }
-    prof("ctx");
     let done = match opts.charts {
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
     };
-    prof("charts");
-    let r = finish(mesh, &ctx, done, opts, report);
-    prof("finish");
-    r
+    finish(mesh, &ctx, done, opts, report)
 }
 
 /// Project mode: group faces by normal, project each chart, bisect folds.
@@ -299,14 +280,12 @@ fn project_and_split(
     report: &mut UnwrapReport,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
     let nm = project::Normals::new(ctx);
-    prof("normals");
     let charts = project::project_charts(
         ctx,
         &nm,
         opts.angle_limit_deg as f64,
         opts.area_weight as f64,
     );
-    prof("project_charts");
     // Faces tilted further than this from their chart's direction are
     // peeled off into their own charts (bounds the worst stretch).
     let cap = (0.5 * opts.angle_limit_deg as f64 * 1.35).min(85.0);
@@ -319,21 +298,16 @@ fn project_and_split(
         let dirs: Vec<V3> = par_map(&batch, |(faces, cluster)| {
             project::chart_direction(faces, &nm, *cluster)
         });
-        prof("sr-dir");
         let mut keep: Vec<(Vec<FaceId>, V3)> = Vec::with_capacity(batch.len());
         for ((faces, _), d) in batch.into_iter().zip(dirs) {
             match project::peel_steep(ctx, &faces, &nm, d, cos_cap) {
                 Some(pieces) => {
-                    if std::env::var_os("MF_UVSTAT").is_some() {
-                        eprintln!("  peel {} faces -> {} pieces", faces.len(), pieces.len());
-                    }
                     report.splits += 1;
                     pending.extend(pieces.into_iter().map(|p| (p, d)));
                 }
                 None => keep.push((faces, d)),
             }
         }
-        prof("sr-peel");
         // Build and project (parallel).
         let c: &Ctx = ctx;
         let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {
@@ -341,15 +315,11 @@ fn project_and_split(
             let uv = project::project(&cm, d);
             (cm, d, uv)
         });
-        prof("sr-build");
         for (cm, d, r) in results {
             match r {
                 Some(uv) => done.push((cm, uv)),
                 None => match ctx.bisect(&cm.faces) {
                     Some(pieces) => {
-                        if std::env::var_os("MF_UVSTAT").is_some() {
-                            eprintln!("  fold-bisect {} faces", cm.faces.len());
-                        }
                         report.splits += 1;
                         pending.extend(pieces.into_iter().map(|p| (p, d)));
                     }
@@ -367,28 +337,6 @@ fn project_and_split(
                 },
             }
         }
-        prof("split-round");
-    }
-    if std::env::var_os("MF_UVSTAT").is_some() {
-        let mut h = [0usize; 8];
-        for (cm, _) in &done {
-            let n = cm.faces.len();
-            let b = match n {
-                1 => 0,
-                2 => 1,
-                3..=4 => 2,
-                5..=8 => 3,
-                9..=16 => 4,
-                17..=64 => 5,
-                65..=256 => 6,
-                _ => 7,
-            };
-            h[b] += 1;
-        }
-        eprintln!(
-            "  chart sizes 1:{} 2:{} 3-4:{} 5-8:{} 9-16:{} 17-64:{} 65-256:{} >256:{}",
-            h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]
-        );
     }
     done
 }
@@ -501,9 +449,7 @@ fn finish(
     } else {
         pack::PackEffort::Full
     };
-    prof("pcs");
     let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);
-    prof("pack");
     if packed.margin_reduced {
         report
             .warnings

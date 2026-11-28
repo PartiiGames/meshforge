@@ -74,8 +74,11 @@ struct Orient {
     sumb: i64,
 }
 
-/// Fast effort: from this many charts on, pack bounding rectangles instead
-/// of rasters.
+/// Fast effort: from this many charts on, pack bounding rectangles
+/// ([`super::boxpack`]) instead of rasters. With hundreds of small charts
+/// (an organic mesh in project mode) the raster layout dominated the whole
+/// unwrap (about 80 % of 20 ms on the CC0 body) while rectangles lose little:
+/// the charts are small and convex enough that their rectangles fill well.
 const BOX_MIN_CHARTS: usize = 128;
 
 /// Largest raster side of one chart, in texels.
@@ -182,11 +185,7 @@ pub(crate) fn pack(
             }
         }
     }
-    super::prof("pack-normalise");
-    if effort == PackEffort::Fast
-        && (nc >= BOX_MIN_CHARTS || std::env::var_os("MF_BOX").is_some())
-        && std::env::var_os("MF_NOBOX").is_none()
-    {
+    if effort == PackEffort::Fast && nc >= BOX_MIN_CHARTS {
         if let Some(l) = super::boxpack::pack_boxes(&size, margin, rotation != PackRotation::None) {
             let s = l.side;
             let uvs = charts
@@ -230,9 +229,7 @@ pub(crate) fn pack(
     if max_side > 0.0 {
         k = k.min(MAX_RASTER / max_side);
     }
-    super::prof("pack-normalise");
     let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
-    super::prof("pack-raster");
     let texels: Vec<f64> = rasters
         .iter()
         .map(|(_, _, p)| {
@@ -305,7 +302,6 @@ pub(crate) fn pack(
             best = Some((l.side as f64, l, m0));
         }
     }
-    super::prof("pack-first");
     let ((oi, sc), _, h0, ok0) = best_strategy;
     let mut w = w0;
     let mut ratio = 1.05f64;
