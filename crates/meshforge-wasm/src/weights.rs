@@ -7,7 +7,7 @@
 
 use crate::glb::{export, fail, finish, import, options, Fail, GlbResult};
 use meshforge::weights::{
-    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, SkinnedMeshRef,
+    auto_weights_with, transfer_weights_prepared, AutoWeightsOptions, Influences4, ShoulderStyle, SkinnedMeshRef,
     TransferOptions, TransferSource, TriMeshRef, WeightsReport,
 };
 use meshforge::{Point3, Scene, SkinWeights};
@@ -67,7 +67,9 @@ fn to_skin(w: &[Influences4]) -> SkinWeights {
 ///
 /// The skeleton comes from `skeleton_glb` (a glb with a skinned mesh bound to
 /// the armature) or, when that is empty, from `body` itself. `options_json`:
-/// `{"skin": 0}` picks which glTF skin is the skeleton (default 0).
+/// `{"skin": 0}` picks which glTF skin is the skeleton (default 0);
+/// `{"shoulder_style": "hlab"}` weights the shoulders like hlab's bodies,
+/// for bodies that ship hlab's shoulder correctives (default `"heat"`).
 /// Returns the meshes of `body` skinned to that skeleton, as a glb.
 #[wasm_bindgen]
 pub fn auto_weights_glb(body: &[u8], skeleton_glb: &[u8], options_json: &str) -> GlbResult {
@@ -79,7 +81,18 @@ fn auto_weights_impl(
     skeleton_glb: &[u8],
     options_json: &str,
 ) -> Result<(Value, Vec<u8>), Fail> {
-    let opts = options(options_json, &["skin"])?;
+    let opts = options(options_json, &["skin", "shoulder_style"])?;
+    let shoulder_style = match opts.get("shoulder_style").map(|v| v.as_str()) {
+        None | Some(Some("heat")) => ShoulderStyle::Heat,
+        Some(Some("hlab")) => ShoulderStyle::Hlab,
+        _ => {
+            return Err(fail(
+                "invalid_argument",
+                "shoulder_style must be \"heat\" or \"hlab\"",
+                "e.g. {\"shoulder_style\":\"hlab\"}",
+            ))
+        }
+    };
     let skin = match opts.get("skin") {
         None => 0,
         Some(v) => v.as_u64().ok_or_else(|| {
@@ -127,7 +140,10 @@ fn auto_weights_impl(
     let o = auto_weights_with(
         &TriMeshRef::new(&pos, &tri),
         &skel,
-        &AutoWeightsOptions::default(),
+        &AutoWeightsOptions {
+            shoulder_style,
+            ..Default::default()
+        },
     )
     .map_err(|e| {
         fail(

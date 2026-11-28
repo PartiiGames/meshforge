@@ -511,6 +511,59 @@ vertices unweighted, which stay at rest and show as spikes. Against Blender
 122–148, leakage 0 vs 47–56, twist section 0.82–0.85 vs 0.58–0.79,
 gradient p99 5–6 vs 22–32. Worse: crumple 48–52 vs 34–37, fingertip offset.
 
+### 12.2 Council 3 follow-up
+
+Council 3: ours vs Blender 44–3; vs hlab plain 22–24, correctives on 21–25
+(we lose grip 1–10 plain, overhead 0–12 and twist 4–7 with correctives).
+
+- **`shoulder_style: Hlab`** (opt-in; default `Heat` is unchanged). For
+  bodies that ship hlab's shoulder correctives, which are built for hlab's
+  falloff. Measured on hlab's weights per arm, with s along the upper arm
+  in upper-arm lengths L and the side around the arm axis: the clavicle has
+  about half our share over s −0.55…−0.15 and none from s 0.1; the upper arm
+  has more on top and in front near the joint; Spine2 more behind and in
+  the armpit, Neck more far behind; the arm twist ramps much sooner (0.65–
+  0.74 at s 0.3, ours 0.24–0.32). In `test_arms_overhead` only the upper arm
+  moves (spine, clavicle and neck stay still), so the balloon follows the
+  arm group's share (Arm + ArmTwist) times the corrective deltas. The pass
+  (`shoulder_hlab_pass`) is built from skeleton roles, not vertex ids: the
+  shoulder is found by walking up from each hand to the first joint with 3
+  or more children (the upper spine), giving clavicle, upper arm, elbow,
+  spine and the neck (the spine child above the head). The clavicle keeps a
+  piecewise-linear k(s) (0.1 far behind, 0.5 over the clavicle, 0.1 down
+  the arm). The rest goes to the upper arm by how far up/front the vertex
+  is, else to the neck (far behind) or the spine. Then the armpit near the
+  joint (s −0.25…0.3, full over −0.1…0.15) gets a torso share for the spine
+  (up to 0.5 underneath, 0.45 behind, about 0.05 in front, none on top),
+  taken from the arm group. A larger front share (first try: 0.3) made a fin
+  at the front of the armpit with the correctives, where Spine2 reached 0.34
+  against hlab's 0.06, on the edge of the shoulder-grid deltas. The
+  upper-arm twist ramp is (−0.05, 0.5). Everything fades out from 0.4 to
+  0.55 L off the arm axis, and 4 masked smoothing iterations run over the
+  changed rows plus one ring. Balloon with correctives on (game man, game
+  woman, phone woman): `Heat` 23.6 / 25.6 / 24.6 mm, `Hlab` 17.5 / 16.6 /
+  15.5 mm, hlab 18.0 / 20.2 / 17.0 mm. Plain balloon with `Hlab` is 1.6 /
+  2.3 / 0.8 mm (`Heat` 1.2 / 1.1 / 0.7, hlab 0.6 / 1.4 / 0.9). Exposed as
+  `{"shoulder_style":"hlab"}` in wasm `auto_weights_glb` and
+  `--shoulder-style hlab` in the CLI.
+- **Grip fist, plain.** The crumpled triangles (area under 15 % of rest) sit
+  in the ring and pinky knuckle folds (`w6_crumple_where`). Narrowing the
+  knuckle blends on the palm side made it worse (more flips and
+  self-intersections) and was removed. More masked smoothing after the
+  finger pass helps: `finger_smoothing` 2 → 4. Game grip_fist (man/woman):
+  flips 44/41 → 30/29 (hlab 90/68), crumple 52/48 → 42/32 (hlab 18), self-
+  intersections 400/512 → 300/378 (hlab 358/388), punch-through 4/7 → 1/6
+  (hlab 1/0), edge stretch 126/118 → 122/108 (hlab 70/62). 6–8 iterations
+  start leaking between fingers on the phone tier, so 4.
+- **Twist with correctives.** hlab ships no corrective for
+  `test_forearm_twist`: the plain and correctives-on frames are identical
+  for A and B, so the council 3 swing (ours 7–5 plain, 4–7 with
+  correctives) is judge variance on the same images. Our forearm twist
+  share ramps to 0.99 at the wrist (hlab 0.7, hand taking the rest), and our
+  section ratio is higher (0.83–0.85 vs 0.74). Skin through the woman's
+  sleeve is 3–4 vertices vs hlab 0–1; ours has less garment poke-through
+  (0–1 vs 3–17).
+
 ## Method sources and patent status
 
 | Method | Source | Status |

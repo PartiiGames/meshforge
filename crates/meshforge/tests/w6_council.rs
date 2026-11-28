@@ -44,7 +44,7 @@ mod xfer;
 
 use common::humanoid::{find, fist_pose, jpos, posed, ppos};
 use meshforge::io::gltf::{import_with, ImportOptions};
-use meshforge::math::{cross, dot, length, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize, sub, Mat4};
+use meshforge::math::{add, cross, dot, scale, length, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize, sub, Mat4};
 use meshforge::weights::bvh::Bvh;
 use meshforge::weights::metrics::{polyline_distance, skin_lbs};
 use meshforge::weights::skeleton_roles::seg_closest;
@@ -640,6 +640,9 @@ fn opts() -> AutoWeightsOptions {
     }
     if let Some(x) = env("W6_TIPLAG") {
         o.finger_tip_lag = x;
+    }
+    if std::env::var("W6_SHOULDER").is_ok_and(|v| v == "hlab") {
+        o.shoulder_style = meshforge::weights::ShoulderStyle::Hlab;
     }
     if let Some(x) = env("W6_CUFF") {
         o.sleeve_hand_cap = x;
@@ -1567,9 +1570,39 @@ fn w6_shoulder_rows() {
     // Balloon (worst frame, both sides) and volume change (last frame).
     let wpos: Vec<Point3> = b.rep.iter().map(|&i| b.pos[i]).collect();
     let mut summary = String::new();
+    // Fins: umbrella-vector change (rest -> last frame) over the mean ring
+    // edge, on welded vertices within 0.2 m of either shoulder joint.
+    let nw = wpos.len();
+    let mut ring: Vec<HashSet<u32>> = vec![HashSet::new(); nw];
+    for t in &b.skin {
+        for k in 0..3 {
+            ring[t[k] as usize].insert(t[(k + 1) % 3]);
+            ring[t[(k + 1) % 3] as usize].insert(t[k]);
+        }
+    }
+    let arms: Vec<Point3> = ["LeftArm", "RightArm"].iter().map(|n| jpos(&b.skel, find(&b.skel, n).unwrap())).collect();
+    let umb = |q: &[Point3], v: usize| {
+        let r = &ring[v];
+        let m = r.iter().fold([0.0f32; 3], |a, &u| add(a, q[u as usize]));
+        sub(q[v], scale(m, 1.0 / r.len() as f32))
+    };
+    let fins = |q: &[Point3]| {
+        let (mut mx, mut cnt) = (0.0f32, 0);
+        for v in 0..nw {
+            if ring[v].len() < 3 || !arms.iter().any(|&a| length(sub(wpos[v], a)) < 0.2) {
+                continue;
+            }
+            let e = ring[v].iter().map(|&u| length(sub(wpos[u as usize], wpos[v]))).sum::<f32>() / ring[v].len() as f32;
+            let x = length(sub(umb(q, v), umb(&wpos, v))) / e.max(1e-6);
+            mx = mx.max(x);
+            cnt += (x > 0.5) as usize;
+        }
+        (mx, cnt)
+    };
     for (col, w, wc) in [("A", &b.wa, false), ("B", &wb, false), ("A+c", &b.wa, true), ("B+c", &wb, true)] {
         let mut bal = 0.0f32;
         let mut dv = 0.0f64;
+        let mut fin = (0.0f32, 0usize);
         for (k, p) in frames.iter().enumerate() {
             let sp = if wc { c.morphed_at(gc, "test_arms_overhead", k, &b.skel, p, &b.pos) } else { b.pos.clone() };
             for side in ["Left", "Right"] {
@@ -1579,11 +1612,37 @@ fn w6_shoulder_rows() {
                 let ww: Vec<Influences4> = b.rep.iter().map(|&i| w[i]).collect();
                 let spw: Vec<Point3> = b.rep.iter().map(|&i| sp[i]).collect();
                 dv = 100.0 * common::humanoid::volume_change_src(&wpos, &spw, &b.skin, &ww, &b.skel, p);
+                fin = fins(&skin_lbs(&spw, &ww, &b.skel, p));
             }
         }
-        summary += &format!(" | {col} bal {:5.1}mm dV {:+5.2}%", 1e3 * bal, dv);
+        summary += &format!(" | {col} bal {:5.1}mm dV {:+5.2}% fin {:.2}/{}", 1e3 * bal, dv, fin.0, fin.1);
     }
     eprintln!("SHOULDER {f}{summary}");
+    if std::env::var("W6_FINS").is_ok() {
+        // Worst fin vertices with B+c vs A+c, last frame.
+        let ww = |w: &[Influences4]| b.rep.iter().map(|&i| w[i]).collect::<Vec<_>>();
+        let spw: Vec<Point3> = b.rep.iter().map(|&i| src[i]).collect();
+        let (wwa, wwb) = (ww(&b.wa), ww(&wb));
+        let (qa, qb) = (skin_lbs(&spw, &wwa, &b.skel, pose), skin_lbs(&spw, &wwb, &b.skel, pose));
+        let mut v_f: Vec<(f32, f32, usize)> = (0..nw)
+            .filter(|&v| ring[v].len() >= 3 && arms.iter().any(|&a| length(sub(wpos[v], a)) < 0.2))
+            .map(|v| {
+                let e = ring[v].iter().map(|&u| length(sub(wpos[u as usize], wpos[v]))).sum::<f32>() / ring[v].len() as f32;
+                (length(sub(umb(&qb, v), umb(&wpos, v))) / e, length(sub(umb(&qa, v), umb(&wpos, v))) / e, v)
+            })
+            .collect();
+        v_f.sort_by(|x, y| y.0.total_cmp(&x.0));
+        for &(fb, fa, v) in v_f.iter().take(8) {
+            let (t, d2) = seg_closest(r0, r1, wpos[v]);
+            eprintln!(
+                "fin w{v} B {fb:.2} A {fa:.2} pos {:+.3} {:+.3} {:+.3} t {t:.2} r {:.0}mm delta {:.1}mm | A[{}] | B[{}]",
+                wpos[v][0], wpos[v][1], wpos[v][2], 1e3 * d2.sqrt(), 1e3 * length(sub(spw[v], wpos[v])), row(&wwa[v]), row(&wwb[v])
+            );
+            for &u in ring[v].iter().take(6) {
+                eprintln!("      ring w{u} delta {:.1}mm B[{}]", 1e3 * length(sub(spw[u as usize], wpos[u as usize])), row(&wwb[u as usize]));
+            }
+        }
+    }
     for &(d, v) in rows.iter().take(40) {
         if !seen.insert((b.pos[v][0] * 1e4) as i32 * 7 + (b.pos[v][1] * 1e4) as i32) {
             continue;
@@ -1628,5 +1687,275 @@ fn w6_arm_falloff() {
     eprintln!("{f}: arm weight by position along the arm (cm from the joint)");
     for ((cm, top), (sa, sb, n)) in buckets {
         eprintln!("  {:>3} cm {:<6} n {:>4}  A {:.2}  B {:.2}", cm, if top { "top" } else { "bottom" }, n, sa / n as f32, sb / n as f32);
+    }
+}
+
+/// hlab's (A) and our (B) shoulder falloff: mean weight of clavicle (C),
+/// upper arm (U), arm twist (T), the clavicle's parent (P), the neck (N) and
+/// the rest (O), by position along the upper arm (s in upper-arm lengths
+/// from the shoulder joint) and side around the arm axis (top/front/back/
+/// bottom; glTF +Y up, +Z front), within 0.45 arm lengths of the axis.
+#[test]
+#[ignore]
+fn w6_shoulder_profile() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-man/game/body.glb".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let wb = auto_weights_with(&TriMeshRef::new(&b.pos, &b.idx), &b.skel, &opts()).unwrap().weights;
+    let j = |n: &str| find(&b.skel, n).unwrap();
+    let (c, u, t, p, n, e) = (j("LeftShoulder"), j("LeftArm"), j("LeftArmTwist"), j("Spine2"), j("Neck"), j("LeftForeArm"));
+    let (a0, a1) = (jpos(&b.skel, u), jpos(&b.skel, e));
+    let l = length(sub(a1, a0));
+    let d = normalize(sub(a1, a0));
+    let groups = |w: &Influences4| {
+        let mut g = [0.0f32; 6];
+        for k in 0..4 {
+            let x = w.0[k] as usize;
+            let i = if x == c { 0 } else if x == u { 1 } else if x == t { 2 } else if x == p { 3 } else if x == n { 4 } else { 5 };
+            g[i] += w.1[k];
+        }
+        g
+    };
+    let mut acc: std::collections::BTreeMap<(i32, usize), ([f32; 6], [f32; 6], usize)> = Default::default();
+    for v in 0..b.pos.len() {
+        if b.pos[v][0] <= 0.02 {
+            continue; // left side only (character's left = +X)
+        }
+        let rel = sub(b.pos[v], a0);
+        let s = dot(rel, d) / l;
+        let rv = sub(rel, meshforge::math::scale(d, s * l));
+        if length(rv) > 0.45 * l || !(-0.7..0.6).contains(&s) {
+            continue;
+        }
+        let side = if rv[1].abs() >= rv[2].abs() { if rv[1] > 0.0 { 0 } else { 3 } } else if rv[2] > 0.0 { 1 } else { 2 };
+        let e = acc.entry(((s * 10.0).floor() as i32, side)).or_insert(([0.0; 6], [0.0; 6], 0));
+        let (ga, gb) = (groups(&b.wa[v]), groups(&wb[v]));
+        for k in 0..6 {
+            e.0[k] += ga[k];
+            e.1[k] += gb[k];
+        }
+        e.2 += 1;
+    }
+    eprintln!("{f}: L = {:.0} mm. Columns C U T P N O (clavicle, arm, arm twist, spine parent, neck, other)", 1e3 * l);
+    let names = ["top", "front", "back", "bottom"];
+    for ((s, side), (ga, gb, cnt)) in acc {
+        let fm = |g: [f32; 6]| g.iter().map(|x| format!("{:.2}", x / cnt as f32)).collect::<Vec<_>>().join(" ");
+        eprintln!("  s {:+.1} {:<6} n {:>3} | A {} | B {}", s as f32 / 10.0, names[side], cnt, fm(ga), fm(gb));
+    }
+}
+
+/// The balloon metric's own vertices (left upper arm, t < 0.5, within 1.5
+/// median radii of the axis): top radial excess for B+c at the last
+/// arms-overhead frame, with A+c's at the same vertex and both rows.
+#[test]
+#[ignore]
+fn w6_balloon_rows() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-man/game/body.glb".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let wb = auto_weights_with(&TriMeshRef::new(&b.pos, &b.idx), &b.skel, &opts()).unwrap().weights;
+    let g = gltf_anim::Glb::parse(&std::fs::read(r.join(&f)).unwrap()).unwrap();
+    let c = correctives::Correctives::load(&g, &b.pos).unwrap();
+    let gc = b.clips.as_ref().unwrap();
+    let frames = clip_frames(gc, "test_arms_overhead", &b.skel);
+    let (a, fo) = (find(&b.skel, "LeftArm").unwrap(), find(&b.skel, "LeftForeArm").unwrap());
+    let (a0, a1) = (jpos(&b.skel, a), jpos(&b.skel, fo));
+    let mid = meshforge::math::add(a0, meshforge::math::scale(sub(a1, a0), 0.5));
+    let mut near: Vec<f32> = b.pos.iter().filter(|p| length(sub(**p, mid)) < 0.25 * length(sub(a1, a0))).map(|p| seg_closest(a0, a1, *p).1.sqrt()).collect();
+    near.sort_by(f32::total_cmp);
+    let rr = near[near.len() / 2];
+    let name = |j: u16| base_name(&b.skel, j as usize).replace("Left", "L.");
+    let row = |w: &Influences4| (0..4).filter(|&k| w.1[k] > 0.004).map(|k| format!("{}:{:.2}", name(w.0[k]), w.1[k])).collect::<Vec<_>>().join(" ");
+    let mut best: Vec<(f32, f32, usize, usize, f32)> = Vec::new();
+    for (k, pose) in frames.iter().enumerate() {
+        let src = c.morphed_at(gc, "test_arms_overhead", k, &b.skel, pose, &b.pos);
+        let qa = skin_lbs(&src, &b.wa, &b.skel, pose);
+        let qb = skin_lbs(&src, &wb, &b.skel, pose);
+        let (p0, p1) = (ppos(pose, a), ppos(pose, fo));
+        for v in 0..b.pos.len() {
+            let (t, d2) = seg_closest(a0, a1, b.pos[v]);
+            if !(t < 0.5 && d2.sqrt() < 1.5 * rr) {
+                continue;
+            }
+            let r0 = d2.sqrt();
+            let ea = seg_closest(p0, p1, qa[v]).1.sqrt() - r0;
+            let eb = seg_closest(p0, p1, qb[v]).1.sqrt() - r0;
+            best.push((eb, ea, v, k, t));
+        }
+    }
+    best.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut seen = HashSet::new();
+    let mut n = 0;
+    for &(eb, ea, v, k, t) in &best {
+        if n >= 12 || !seen.insert(v) {
+            continue;
+        }
+        n += 1;
+        let delta = length(sub(c.morphed_at(gc, "test_arms_overhead", k, &b.skel, &frames[k], &b.pos)[v], b.pos[v]));
+        eprintln!("v{v:<5} f{k} t {t:.2} B+c {:5.1}mm A+c {:5.1}mm delta {:4.1}mm | A[{}] | B[{}]", 1e3 * eb, 1e3 * ea, 1e3 * delta, row(&b.wa[v]), row(&wb[v]));
+    }
+}
+
+/// How far each joint's skinning transform moves a point 10 cm from it in
+/// the last arms-overhead frame (mm), for the spine/shoulder joints and
+/// hlab's helper joints.
+#[test]
+#[ignore]
+fn w6_helper_motion() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-man/game/body.glb".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let clip = std::env::var("W6_CLIP").unwrap_or_else(|_| "test_arms_overhead".into());
+    let pose = clip_frames(b.clips.as_ref().unwrap(), &clip, &b.skel).pop().unwrap();
+    for j in 0..b.skel.bones.len() {
+        let n = base_name(&b.skel, j);
+        if !(n.starts_with("hl_") || n.starts_with("Spine") || n == "Neck" || n.contains("Shoulder") || n == "LeftArm") {
+            continue;
+        }
+        let m = mat4_mul(&pose[j], &b.skel.inverse_bind(j).unwrap());
+        let p = jpos(&b.skel, j);
+        let mv = |o: Point3| {
+            let q = meshforge::math::add(p, o);
+            1e3 * length(sub(mat4_transform_point(&m, q), q))
+        };
+        let parent = b.skel.bones[j].parent.map(|x| base_name(&b.skel, x as usize).to_string()).unwrap_or_default();
+        eprintln!("{n:<14} parent {parent:<14} moves +x {:6.1} +y {:6.1} +z {:6.1} mm", mv([0.1, 0.0, 0.0]), mv([0.0, 0.1, 0.0]), mv([0.0, 0.0, 0.1]));
+    }
+}
+
+/// Where grip_fist crumples (triangle area under 15 % of rest) and flips,
+/// by the triangle's nearest joint, worst frame, A vs B.
+#[test]
+#[ignore]
+fn w6_crumple_where() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-man/game/body.glb".into());
+    let clip = std::env::var("W6_CLIP").unwrap_or_else(|_| "grip_fist".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let wb = auto_weights_with(&TriMeshRef::new(&b.pos, &b.idx), &b.skel, &opts()).unwrap().weights;
+    let h = hand_ctx(&b);
+    let frames = clip_frames(b.clips.as_ref().unwrap(), &clip, &b.skel);
+    let wpos: Vec<Point3> = b.rep.iter().map(|&i| b.pos[i]).collect();
+    for (col, w) in [("A", &b.wa), ("B", &wb)] {
+        let ww: Vec<Influences4> = b.rep.iter().map(|&i| w[i]).collect();
+        let mut best: (usize, std::collections::BTreeMap<String, usize>) = (0, Default::default());
+        for pose in &frames {
+            let q = skin_lbs(&wpos, &ww, &b.skel, pose);
+            let mut m: std::collections::BTreeMap<String, usize> = Default::default();
+            let mut n = 0;
+            for (t, &(o, _)) in h.tris.iter().zip(&h.tri_bones) {
+                let (_, a0) = tri_normal(&wpos, t);
+                let (_, a1) = tri_normal(&q, t);
+                if a0 > 0.0 && a1 < 0.15 * a0 {
+                    *m.entry(base_name(&b.skel, o).to_string()).or_default() += 1;
+                    n += 1;
+                }
+            }
+            if n > best.0 {
+                best = (n, m);
+            }
+        }
+        eprintln!("{f} {col} {clip}: crumpled {} -> {:?}", best.0, best.1);
+    }
+}
+
+/// Forearm twist share along the forearm (elbow 0 → wrist 1, 0.1 bins):
+/// mean ForeArmTwist / (ForeArm + ForeArmTwist), and mean hand weight, for
+/// A and B; then the forearm section ratio near the wrist in the twist clip
+/// with hlab's correctives on (A+c, B+c, worst frame).
+#[test]
+#[ignore]
+fn w6_forearm_profile() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-woman/game/body.glb".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let wb = auto_weights_with(&TriMeshRef::new(&b.pos, &b.idx), &b.skel, &opts()).unwrap().weights;
+    let j = |n: &str| find(&b.skel, n).unwrap();
+    let (fa, tw, hd) = (j("LeftForeArm"), j("LeftForeArmTwist"), j("LeftHand"));
+    let (a0, a1) = (jpos(&b.skel, fa), jpos(&b.skel, hd));
+    let l = length(sub(a1, a0));
+    let mut acc = [[0.0f32; 5]; 13];
+    for v in 0..b.pos.len() {
+        let (_, d2) = seg_closest(a0, a1, b.pos[v]);
+        if d2.sqrt() > 0.25 * l {
+            continue;
+        }
+        let t = dot(sub(b.pos[v], a0), normalize(sub(a1, a0))) / l;
+        if !(-0.1..1.15).contains(&t) {
+            continue;
+        }
+        let bin = ((t + 0.1) * 10.0).floor() as usize;
+        let g = |w: &Influences4, x: usize| (0..4).filter(|&k| w.0[k] as usize == x).map(|k| w.1[k]).sum::<f32>();
+        for (o, w) in [(0, &b.wa[v]), (2, &wb[v])] {
+            let (f0, t0) = (g(w, fa), g(w, tw));
+            if f0 + t0 > 0.05 {
+                acc[bin][o] += t0 / (f0 + t0);
+            }
+            acc[bin][o + 1] += g(w, hd);
+        }
+        acc[bin][4] += 1.0;
+    }
+    eprintln!("{f}: forearm L {:.0} mm; per bin: twist share A, hand A | twist share B, hand B", 1e3 * l);
+    for (k, a) in acc.iter().enumerate() {
+        if a[4] > 0.0 {
+            eprintln!("  t {:+.1} n {:>3} | A {:.2} {:.2} | B {:.2} {:.2}", k as f32 / 10.0 - 0.1, a[4], a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]);
+        }
+    }
+    // Section ratio near the wrist, with and without correctives.
+    let g = gltf_anim::Glb::parse(&std::fs::read(r.join(&f)).unwrap()).unwrap();
+    let c = correctives::Correctives::load(&g, &b.pos);
+    let gc = b.clips.as_ref().unwrap();
+    let frames = clip_frames(gc, "test_forearm_twist", &b.skel);
+    let tris: Vec<[u32; 3]> = b.skin.iter().map(|t| t.map(|v| b.rep[v as usize] as u32)).collect();
+    for (col, w, wc) in [("A", &b.wa, false), ("B", &wb, false), ("A+c", &b.wa, true), ("B+c", &wb, true)] {
+        let mut worst = f32::INFINITY;
+        for (k, pose) in frames.iter().enumerate() {
+            let src = match &c {
+                Some(c) if wc => c.morphed_at(gc, "test_forearm_twist", k, &b.skel, pose, &b.pos),
+                _ => b.pos.clone(),
+            };
+            let x = common::humanoid::forearm_section_ratio_src(&b.pos, &src, &tris, w, &b.skel, "Left", pose);
+            worst = worst.min(x);
+        }
+        eprintln!("  twist section ratio (min over frames) {col}: {worst:.3}");
+    }
+}
+
+/// Which hlab correctives a clip drives (max weight over its frames, from
+/// the clip tracks plus the runtime rules), with each target's vertex count
+/// and largest delta.
+#[test]
+#[ignore]
+fn w6_clip_correctives() {
+    let r = root();
+    let f = std::env::var("W6_BODY").unwrap_or_else(|_| "hero-woman/game/body.glb".into());
+    let clip = std::env::var("W6_CLIP").unwrap_or_else(|_| "test_forearm_twist".into());
+    let Some(b) = load(&r.join(&f), &r) else { return };
+    let g = gltf_anim::Glb::parse(&std::fs::read(r.join(&f)).unwrap()).unwrap();
+    let c = correctives::Correctives::load(&g, &b.pos).unwrap();
+    let gc = b.clips.as_ref().unwrap();
+    let frames = clip_frames(gc, &clip, &b.skel);
+    let n = c.names.len();
+    let mut mx = vec![0.0f32; n];
+    for (k, pose) in frames.iter().enumerate() {
+        let m = c.morphed_at(gc, &clip, k, &b.skel, pose, &b.pos);
+        let _ = m;
+        let names = gc.animation_names();
+        let mut w = names.iter().position(|x| *x == clip).map(|ai| c.clip_weights(gc, ai, gc.duration(ai).unwrap_or(0.0) * k as f32 / 8.0)).unwrap_or_else(|| vec![0.0; n]);
+        c.apply_rules(&b.skel, pose, &mut w);
+        for t in 0..n {
+            mx[t] = mx[t].max(w[t].abs());
+        }
+    }
+    for t in 0..n {
+        if mx[t] > 0.01 {
+            let one: Vec<f32> = (0..n).map(|x| if x == t { 1.0 } else { 0.0 }).collect();
+            let m = c.morph(&b.pos, &one);
+            let (cnt, big) = m.iter().zip(&b.pos).fold((0, 0.0f32), |(c0, b0), (p, q)| {
+                let d = length(sub(*p, *q));
+                (c0 + (d > 1e-5) as usize, b0.max(d))
+            });
+            eprintln!("  {:<28} max weight {:.2}  {} vertices, max delta {:.1} mm", c.names[t], mx[t], cnt, 1e3 * big);
+        }
     }
 }

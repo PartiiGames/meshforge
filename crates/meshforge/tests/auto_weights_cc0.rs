@@ -5,6 +5,7 @@
 mod common;
 use common::humanoid::*;
 use common::*;
+use meshforge::math::{length, sub};
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
 
 fn weights(b: &Cc0, o: &AutoWeightsOptions) -> (Vec<Influences4>, meshforge::weights::WeightsReport) {
@@ -214,4 +215,32 @@ fn cc0_merged_body_and_garments() {
     let alone = weights(&b, &AutoWeightsOptions::default()).0;
     assert_eq!(&out.weights[..b.positions.len()], &alone[..]);
     eprintln!("merged: {:?} in {:.1} ms", out.report.shells, out.report.total_ms());
+}
+
+/// `ShoulderStyle` (design §12.2): the default is `Heat`, and `Hlab` only
+/// changes rows around the shoulders (valid rows, the hands, legs and head
+/// untouched), lowering the clavicle share there.
+#[test]
+fn cc0_shoulder_style() {
+    use meshforge::weights::ShoulderStyle;
+    assert_eq!(AutoWeightsOptions::default().shoulder_style, ShoulderStyle::Heat);
+    let b = cc0_body("game");
+    let s = &b.skel;
+    let (heat, _) = weights(&b, &AutoWeightsOptions::default());
+    let (hlab, _) = weights(&b, &AutoWeightsOptions { shoulder_style: ShoulderStyle::Hlab, ..Default::default() });
+    let arm = ["Left", "Right"].map(|side| {
+        let (fa, ua) = (find(s, &format!("{side}ForeArm")).unwrap(), find(s, &format!("{side}Arm")).unwrap());
+        (jpos(s, ua), length(sub(jpos(s, fa), jpos(s, ua))))
+    });
+    let mut changed = 0;
+    for v in 0..b.positions.len() {
+        if heat[v] == hlab[v] {
+            continue;
+        }
+        changed += 1;
+        let near = arm.iter().any(|&(a, l)| length(sub(b.positions[v], a)) < 1.3 * l);
+        assert!(near, "vertex {v} changed {:?} -> {:?} away from the shoulders", heat[v], hlab[v]);
+    }
+    eprintln!("ShoulderStyle::Hlab changed {changed} of {} rows", b.positions.len());
+    assert!(changed > 50, "Hlab changed only {changed} rows");
 }

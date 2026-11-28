@@ -286,6 +286,22 @@ impl Default for TransferOptions {
     }
 }
 
+/// Shoulder weighting (design §12.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShoulderStyle {
+    /// The heat result: the clavicle takes the top of the shoulder, the
+    /// upper-arm twist ramps over (0.15, 0.85) of the upper arm.
+    #[default]
+    Heat,
+    /// hlab's falloff, for bodies that ship hlab's shoulder correctives:
+    /// the clavicle keeps about half its heat share, the rest goes to the
+    /// upper arm (top and front, near the joint), the clavicle's parent
+    /// (back, armpit) and the neck (far behind the joint); the armpit and
+    /// the front of the arm near the joint share the upper arm with the
+    /// spine; the upper-arm twist ramps over (−0.05, 0.5) of the upper arm.
+    Hlab,
+}
+
 /// Options of `auto_weights_with` (design §4, §7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoWeightsOptions {
@@ -326,13 +342,16 @@ pub struct AutoWeightsOptions {
     /// and the knuckle stays round. 0 gives the symmetric blend.
     pub finger_dorsal_shift: f32,
     /// Jacobi smoothing steps (cotan, λ = 0.5) over the finger vertices
-    /// and their one-ring after the finger pass (design §12). Default 2.
+    /// and their one-ring after the finger pass (design §12). Default 4.
     pub finger_smoothing: u32,
     /// Share of the distal phalanx's weight that stays on the middle
     /// phalanx out to the fingertip (design §12), so a curled tip trails
     /// its joint instead of driving into the palm. Default 0.3; 0 makes
     /// the distal phalanx rigid. Clamped to [0, 0.5].
     pub finger_tip_lag: f32,
+    /// How the shoulder is weighted (design §12.2). Default
+    /// [`ShoulderStyle::Heat`].
+    pub shoulder_style: ShoulderStyle,
     /// Largest total hand + finger weight on transferred garment shells
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
     /// forearm twist instead of rolling with the hand. Default 1 (off): on
@@ -370,8 +389,9 @@ impl Default for AutoWeightsOptions {
             rigid_shells: Vec::new(),
             finger_blend: 0.5,
             finger_dorsal_shift: 0.75,
-            finger_smoothing: 2,
+            finger_smoothing: 4,
             finger_tip_lag: 0.3,
+            shoulder_style: ShoulderStyle::Heat,
             sleeve_hand_cap: 1.0,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,

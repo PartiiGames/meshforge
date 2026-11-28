@@ -475,7 +475,13 @@ fn w5_render_dump() {
                 wa
             };
             let idx: Vec<u32> = tris.iter().flatten().copied().collect();
-            let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &AutoWeightsOptions::default()).unwrap().weights;
+            // W5_SHOULDER=hlab: our column with ShoulderStyle::Hlab.
+            let hlab_shoulder = std::env::var("W5_SHOULDER").is_ok_and(|v| v == "hlab");
+            let bopts = AutoWeightsOptions {
+                shoulder_style: if hlab_shoulder { meshforge::weights::ShoulderStyle::Hlab } else { meshforge::weights::ShoulderStyle::Heat },
+                ..Default::default()
+            };
+            let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &bopts).unwrap().weights;
             // Part per triangle: 0 = skin (largest welded shell), 1 = base layer.
             let wd = weld(&TriMeshRef::new(&pos, &idx), 1e-5);
             let sh = Shells::new(&wd.positions, &wd.tris);
@@ -516,6 +522,7 @@ fn w5_render_dump() {
                 let qb = skin_lbs(&src, &wb, &skel, &pose);
                 let meta = serde_json::json!({
                     "correctives": with_corr,
+                    "b_shoulder_style": if hlab_shoulder { "hlab" } else { "heat" },
                     "hero": hero, "tier": tier, "clip": clip, "region": region,
                     "center": center, "views": views, "half": half,
                     "vertices": pos.len(), "triangles": tris.len(), "columns": ["A", "B"],
