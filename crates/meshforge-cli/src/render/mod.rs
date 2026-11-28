@@ -499,7 +499,12 @@ fn norm(a: [f32; 3]) -> [f32; 3] {
 }
 
 /// Renders one tile. Returns it and its visible back faces.
-fn render_view(items: &[&Item], view: View, label: &str, opts: &RenderOptions) -> (Canvas, BackStats) {
+fn render_view(
+    items: &[&Item],
+    view: View,
+    label: &str,
+    opts: &RenderOptions,
+) -> (Canvas, BackStats) {
     let size = opts.size as usize;
     let mut cv = Canvas::new(size, size, BG).with_ids();
     // Per triangle id of this tile (items in order): is it back-facing?
@@ -694,7 +699,9 @@ pub(crate) struct BackStats {
 /// triangle needs in a tile of `size` pixels to count: 4 at the default
 /// 512, scaled with the tile's area, at least 1.
 fn back_face_min_pixels(size: usize) -> usize {
-    ((4 * size * size) as f64 / (512.0 * 512.0)).round().max(1.0) as usize
+    ((4 * size * size) as f64 / (512.0 * 512.0))
+        .round()
+        .max(1.0) as usize
 }
 
 /// Paints every pixel won by a back-facing triangle with the diagonal
@@ -1083,52 +1090,85 @@ mod tests {
 
     fn props() -> Vec<(&'static str, serde_json::Value)> {
         vec![
-            ("box", json!([{"op":"create_primitive","kind":"cube","name":"a"}])),
-            ("sphere", json!([{"op":"create_primitive","kind":"uv_sphere","name":"a"}])),
-            ("cylinder", json!([{"op":"create_primitive","kind":"cylinder","name":"a"}])),
-            ("torus", json!([{"op":"create_primitive","kind":"torus","name":"a"}])),
-            ("tree", json!([
-                {"op":"create_primitive","kind":"cylinder","name":"trunk","radius":0.15,"height":1,"segments":12,"center":[0,0.5,0]},
-                {"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":12,"center":[0,1.6,0]}
-            ])),
-            ("kart", json!([
-                {"op":"create_primitive","kind":"cube","name":"body","size":1,"center":[0,0.45,0]},
-                {"op":"transform","object":"body","target":"object","scale":[1.2,0.4,2]},
-                {"op":"create_primitive","kind":"cube","name":"seat","size":0.5,"center":[0,0.8,-0.2]},
-                {"op":"create_primitive","kind":"cylinder","name":"w1","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,0.7]},
-                {"op":"transform","object":"w1","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
-                {"op":"create_primitive","kind":"cylinder","name":"w2","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,0.7]},
-                {"op":"transform","object":"w2","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
-                {"op":"create_primitive","kind":"cylinder","name":"w3","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,-0.7]},
-                {"op":"transform","object":"w3","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
-                {"op":"create_primitive","kind":"cylinder","name":"w4","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,-0.7]},
-                {"op":"transform","object":"w4","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"}
-            ])),
-            ("bevelled box", json!([
-                {"op":"create_primitive","kind":"cube","name":"a"},
-                {"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.1,"segments":3,"angle_deg":30}}
-            ])),
-            ("radial fence", json!([
-                {"op":"create_primitive","kind":"cube","name":"post","size":0.2,"center":[2,0.5,0]},
-                {"op":"transform","object":"post","target":"object","scale":[1,5,1],"pivot":"centroid"},
-                {"op":"array","object":"post","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
-            ])),
-            ("solid bowl", json!([
-                {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
-                {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
-                {"op":"delete_faces","object":"bowl"},
-                {"op":"solidify","object":"bowl","thickness":0.08}
-            ])),
-            ("open bowl", json!([
-                {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
-                {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
-                {"op":"delete_faces","object":"bowl"}
-            ])),
-            ("bad kart", json!([
-                {"op":"create_primitive","kind":"cube","name":"kart"},
-                {"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},
-                {"op":"extrude","object":"kart","distance":-0.4}
-            ])),
+            (
+                "box",
+                json!([{"op":"create_primitive","kind":"cube","name":"a"}]),
+            ),
+            (
+                "sphere",
+                json!([{"op":"create_primitive","kind":"uv_sphere","name":"a"}]),
+            ),
+            (
+                "cylinder",
+                json!([{"op":"create_primitive","kind":"cylinder","name":"a"}]),
+            ),
+            (
+                "torus",
+                json!([{"op":"create_primitive","kind":"torus","name":"a"}]),
+            ),
+            (
+                "tree",
+                json!([
+                    {"op":"create_primitive","kind":"cylinder","name":"trunk","radius":0.15,"height":1,"segments":12,"center":[0,0.5,0]},
+                    {"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":12,"center":[0,1.6,0]}
+                ]),
+            ),
+            (
+                "kart",
+                json!([
+                    {"op":"create_primitive","kind":"cube","name":"body","size":1,"center":[0,0.45,0]},
+                    {"op":"transform","object":"body","target":"object","scale":[1.2,0.4,2]},
+                    {"op":"create_primitive","kind":"cube","name":"seat","size":0.5,"center":[0,0.8,-0.2]},
+                    {"op":"create_primitive","kind":"cylinder","name":"w1","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,0.7]},
+                    {"op":"transform","object":"w1","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                    {"op":"create_primitive","kind":"cylinder","name":"w2","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,0.7]},
+                    {"op":"transform","object":"w2","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                    {"op":"create_primitive","kind":"cylinder","name":"w3","radius":0.25,"height":0.2,"segments":16,"center":[0.7,0.25,-0.7]},
+                    {"op":"transform","object":"w3","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"},
+                    {"op":"create_primitive","kind":"cylinder","name":"w4","radius":0.25,"height":0.2,"segments":16,"center":[-0.7,0.25,-0.7]},
+                    {"op":"transform","object":"w4","target":"object","rotate_deg":[0,0,90],"pivot":"centroid"}
+                ]),
+            ),
+            (
+                "bevelled box",
+                json!([
+                    {"op":"create_primitive","kind":"cube","name":"a"},
+                    {"op":"add_modifier","object":"a","modifier":{"type":"bevel","width":0.1,"segments":3,"angle_deg":30}}
+                ]),
+            ),
+            (
+                "radial fence",
+                json!([
+                    {"op":"create_primitive","kind":"cube","name":"post","size":0.2,"center":[2,0.5,0]},
+                    {"op":"transform","object":"post","target":"object","scale":[1,5,1],"pivot":"centroid"},
+                    {"op":"array","object":"post","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
+                ]),
+            ),
+            (
+                "solid bowl",
+                json!([
+                    {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
+                    {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
+                    {"op":"delete_faces","object":"bowl"},
+                    {"op":"solidify","object":"bowl","thickness":0.08}
+                ]),
+            ),
+            (
+                "open bowl",
+                json!([
+                    {"op":"create_primitive","kind":"uv_sphere","name":"bowl","segments":24,"rings":12},
+                    {"op":"select","object":"bowl","select":{"in_box":{"min":[-2,0.01,-2],"max":[2,2,2]}}},
+                    {"op":"delete_faces","object":"bowl"}
+                ]),
+            ),
+            (
+                "bad kart",
+                json!([
+                    {"op":"create_primitive","kind":"cube","name":"kart"},
+                    {"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},
+                    {"op":"extrude","object":"kart","distance":-0.4}
+                ]),
+            ),
         ]
     }
 
@@ -1160,13 +1200,15 @@ mod tests {
                 match name {
                     // Its outward skin, seen from inside from above.
                     "open bowl" => assert!(
-                        png.back_faces_visible >= 50 && png.back_face_pixels > 5000 * (size as usize / 128).pow(2),
+                        png.back_faces_visible >= 50
+                            && png.back_face_pixels > 5000 * (size as usize / 128).pow(2),
                         "{size} {name}: {} / {}",
                         png.back_faces_visible,
                         png.back_face_pixels
                     ),
                     "bad kart" => assert!(
-                        png.back_faces_visible >= 8 && png.back_face_pixels > 10000 * (size as usize / 128).pow(2),
+                        png.back_faces_visible >= 8
+                            && png.back_face_pixels > 10000 * (size as usize / 128).pow(2),
                         "{size} {name}: {} / {}",
                         png.back_faces_visible,
                         png.back_face_pixels

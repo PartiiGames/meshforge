@@ -652,7 +652,10 @@ fn batch_is_one_undo_step_with_the_option() {
         batch_undo_step: true,
         ..Default::default()
     });
-    ok(&mut s, json!({"op":"create_primitive","kind":"torus","name":"t"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"torus","name":"t"}),
+    );
     ok(&mut s, drill.clone());
     assert_eq!(s.history().undo, 2, "the batch is one step");
     let u = ok(&mut s, json!({"op":"undo"}));
@@ -662,8 +665,14 @@ fn batch_is_one_undo_step_with_the_option() {
     assert_eq!(r["reapplied"], json!(["create_primitive block (+3 more)"]));
     assert_eq!(names(&s), vec!["t", "block"]);
     // Single commands are unchanged: one step each.
-    ok(&mut s, json!({"op":"transform","object":"block","target":"object","translate":[1,0,0]}));
-    ok(&mut s, json!({"op":"transform","object":"block","target":"object","translate":[1,0,0]}));
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"block","target":"object","translate":[1,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"block","target":"object","translate":[1,0,0]}),
+    );
     assert_eq!(s.history().undo, 4);
     // A failing batch keeps the commands before the failure, as one step.
     let mut s2 = Session::with_options(SessionOptions {
@@ -702,26 +711,58 @@ fn boolean_walls_take_the_target_material_when_the_cutter_has_none() {
     use crate::attr::MATERIAL;
     let mats = |s: &Session, o: &str| -> Vec<i32> {
         let m = &s.object(o).unwrap().mesh;
-        let l = m.attr(AttrDomain::Face, MATERIAL).unwrap().as_i32().unwrap();
+        let l = m
+            .attr(AttrDomain::Face, MATERIAL)
+            .unwrap()
+            .as_i32()
+            .unwrap();
         m.faces().map(|f| l[f.raw() as usize]).collect()
     };
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"block","size":1.5}));
-    ok(&mut s, json!({"op":"set_material","object":"block","name":"paint","color":[0.1,0.4,1.0]}));
-    ok(&mut s, json!({"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.3,"height":3,"segments":16}));
-    ok(&mut s, json!({"op":"boolean","object":"block","with":"drill","mode":"difference"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"block","size":1.5}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"block","name":"paint","color":[0.1,0.4,1.0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.3,"height":3,"segments":16}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"block","with":"drill","mode":"difference"}),
+    );
     let m = mats(&s, "block");
     assert!(m.len() > 6);
     assert!(m.iter().all(|&x| x == 0), "every face is paint: {m:?}");
     assert!(
-        s.object("drill").unwrap().mesh.attr(AttrDomain::Face, MATERIAL).is_none(),
+        s.object("drill")
+            .unwrap()
+            .mesh
+            .attr(AttrDomain::Face, MATERIAL)
+            .is_none(),
         "the cutter object is unchanged"
     );
     // A cutter with its own material keeps it on the walls.
-    ok(&mut s, json!({"op":"set_material","object":"drill","name":"metal","color":[0.6,0.6,0.6]}));
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"b2","size":1.5}));
-    ok(&mut s, json!({"op":"set_material","object":"b2","name":"paint","color":[0.1,0.4,1.0]}));
-    ok(&mut s, json!({"op":"boolean","object":"b2","with":"drill","mode":"difference"}));
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"drill","name":"metal","color":[0.6,0.6,0.6]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b2","size":1.5}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"b2","name":"paint","color":[0.1,0.4,1.0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"b2","with":"drill","mode":"difference"}),
+    );
     let m = mats(&s, "b2");
     assert!(m.contains(&0) && m.contains(&1), "{m:?}");
 }

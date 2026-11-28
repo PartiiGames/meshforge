@@ -115,8 +115,12 @@ pub(crate) fn render_data(mesh: &Mesh, mats: &[MaterialInfo], normals: Normals) 
     let face_of = |h| mesh.face(h).map_or(u32::MAX, |f| f.raw());
 
     // Normal per corner (half-edge slot).
-    let stored_corner = mesh.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3());
-    let stored_vertex = mesh.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3());
+    let stored_corner = mesh
+        .attr(AttrDomain::Corner, NORMAL)
+        .and_then(|a| a.as_vec3());
+    let stored_vertex = mesh
+        .attr(AttrDomain::Vertex, NORMAL)
+        .and_then(|a| a.as_vec3());
     let computed: Option<Vec<[f32; 3]>> = match normals {
         Normals::Mode(m) => Some(corner_normals(mesh, m)),
         Normals::Keep if stored_corner.is_some() || stored_vertex.is_some() => None,
@@ -146,7 +150,9 @@ pub(crate) fn render_data(mesh: &Mesh, mats: &[MaterialInfo], normals: Normals) 
     };
 
     // Material groups: session material index per face, -1 = none.
-    let mat_layer = mesh.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32());
+    let mat_layer = mesh
+        .attr(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32());
     let key_of = |f: u32| -> i32 {
         let k = mat_layer
             .and_then(|l| l.get(f as usize).copied())

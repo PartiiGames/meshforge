@@ -55,7 +55,7 @@ test('bad session options throw invalid_argument with a hint', () => {
   for (const bad of [{ maxFaces: 0 }, { maxFaces: -1 }, { maxFaces: 2.5 }, { maxFaces: '5000' }, { max_faces: 10 }, { maxTotalFaces: 1e12 }]) {
     assert.throws(
       () => meshforge.session(bad),
-      (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && typeof e.error.hint === 'string' && e.error.field,
+      (e) => !!(e instanceof MeshforgeError && e.code === 'invalid_argument' && typeof e.error.hint === 'string' && e.error.field),
       JSON.stringify(bad),
     );
   }
@@ -70,12 +70,12 @@ test('bad session options throw invalid_argument with a hint', () => {
 test('thrown errors are MeshforgeError with codes', () => {
   const s = meshforge.session();
   s.apply({ op: 'create_primitive', kind: 'cube', name: 'box' });
-  assert.throws(() => s.meshData('nope'), (e) => e instanceof MeshforgeError && e.code === 'unknown_object' && e.error.available[0] === 'box' && e.error.hint);
-  assert.throws(() => meshforge.toThree(mockThree(), null), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.hint);
+  assert.throws(() => s.meshData('nope'), (e) => !!(e instanceof MeshforgeError && e.code === 'unknown_object' && e.error.available[0] === 'box' && e.error.hint));
+  assert.throws(() => meshforge.toThree(mockThree(), null), (e) => !!(e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.hint));
   assert.throws(() => meshforge.toThree(null, s.meshData('box')), (e) => e.code === 'invalid_argument' && e.error.field === 'THREE');
   s.free();
   s.free(); // twice is fine
-  assert.throws(() => s.apply({ op: 'query' }), (e) => e instanceof MeshforgeError && e.code === 'freed' && e.error.hint);
+  assert.throws(() => s.apply({ op: 'query' }), (e) => !!(e instanceof MeshforgeError && e.code === 'freed' && e.error.hint));
   assert.throws(() => s.objects(), (e) => e.code === 'freed');
 });
 
@@ -232,7 +232,7 @@ test('weights-only build: same API, no sessions', async () => {
   const w = (await import(`${dist}meshforge-weights.js`)).default;
   assert.throws(() => w.session(), (e) => e.code === 'not_initialized');
   // A failed init is init_failed, and init() can be retried.
-  await assert.rejects(w.init(new URL('file:///nonexistent/meshforge.wasm')), (e) => e instanceof MeshforgeError && e.code === 'init_failed' && e.error.hint);
+  await assert.rejects(w.init(new URL('file:///nonexistent/meshforge.wasm')), (e) => !!(e instanceof MeshforgeError && e.code === 'init_failed' && e.error.hint));
   const info = await w.init();
   assert.equal(info.variant, 'weights');
   assert.ok(!info.features.includes('command'));

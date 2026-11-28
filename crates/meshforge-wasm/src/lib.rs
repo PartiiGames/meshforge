@@ -13,9 +13,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "command")]
-mod session;
-#[cfg(feature = "command")]
 mod render;
+#[cfg(feature = "command")]
+mod session;
 #[cfg(feature = "command")]
 pub use render::RenderData;
 #[cfg(feature = "command")]

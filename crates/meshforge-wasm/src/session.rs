@@ -69,7 +69,13 @@ impl Session {
     /// An empty session with face budgets (`0` = the default; values are
     /// clamped like `set_limits`). JS numbers, so no BigInt is needed.
     pub fn with_limits(max_faces: f64, max_total_faces: f64) -> Session {
-        let n = |x: f64| if x.is_finite() && x >= 1.0 { x as u64 } else { 0 };
+        let n = |x: f64| {
+            if x.is_finite() && x >= 1.0 {
+                x as u64
+            } else {
+                0
+            }
+        };
         Session {
             inner: command::Session::with_options(runtime_options(
                 n(max_faces),
@@ -105,7 +111,8 @@ impl Session {
         angle_deg: f32,
         cage: bool,
     ) -> Result<Option<crate::render::RenderData>, JsError> {
-        let mode = crate::render::parse_normals(normals, angle_deg).map_err(|e| JsError::new(&e))?;
+        let mode =
+            crate::render::parse_normals(normals, angle_deg).map_err(|e| JsError::new(&e))?;
         Ok(self.inner.object(object).map(|o| {
             let mats = self.inner.materials();
             if cage || o.modifiers.is_empty() {
@@ -279,12 +286,18 @@ mod tests {
         .unwrap();
         assert_eq!(r["error"]["code"], "parse");
         let h = r["error"]["hint"].as_str().unwrap();
-        assert!(h.starts_with("did you mean 'size'?") && h.contains("Example:"), "{h}");
+        assert!(
+            h.starts_with("did you mean 'size'?") && h.contains("Example:"),
+            "{h}"
+        );
         let r: serde_json::Value = serde_json::from_str(&s.apply_json(
             r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b"},{"op":"extrude","object":"zz","distance":1}]"#,
         ))
         .unwrap();
-        assert!(r["error"]["message"].as_str().unwrap().starts_with("command 2 (extrude) failed: "));
+        assert!(r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("command 2 (extrude) failed: "));
         assert_eq!(s.history(), vec![1, 0]);
         let mut small = Session::with_limits(2000.0, 0.0);
         let r: serde_json::Value = serde_json::from_str(&small.apply_json(
@@ -292,6 +305,9 @@ mod tests {
         ))
         .unwrap();
         let h = r["error"]["hint"].as_str().unwrap();
-        assert!(h.contains("meshforge.session({ maxFaces: N })") && h.contains("(2000)"), "{h}");
+        assert!(
+            h.contains("meshforge.session({ maxFaces: N })") && h.contains("(2000)"),
+            "{h}"
+        );
     }
 }

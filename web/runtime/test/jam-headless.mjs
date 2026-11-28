@@ -156,7 +156,8 @@ const __claim = (line, comment, actual) => {
   __claims.push(c);
   try {
     const want = __tokens(comment).map((t) => Function('return (' + t + ')')());
-    const norm = (v) => JSON.stringify(v, (k, x) => (ArrayBuffer.isView(x) ? Array.from(x) : x));
+    // Key order does not matter; typed arrays compare as arrays.
+    const norm = (v) => JSON.stringify(v, (k, x) => (ArrayBuffer.isView(x) ? Array.from(x) : x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
     if (norm(want) !== norm(actual)) c.error = 'logged ' + norm(actual) + ', comment says ' + norm(want);
   } catch (e) {
     c.error = 'cannot read the comment as values (' + e.message + '); start it with "e.g." if it is not a claim';

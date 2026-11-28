@@ -271,7 +271,11 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
 /// was applied (one command or an array); `failed_index` comes from the
 /// reply. An array gets `"command 2 (boolean) failed: "`, unless `lone` (an
 /// array the caller made from a single command).
-pub fn failed_command(cmds: &Value, failed_index: Option<u64>, lone: bool) -> (Option<&Value>, String) {
+pub fn failed_command(
+    cmds: &Value,
+    failed_index: Option<u64>,
+    lone: bool,
+) -> (Option<&Value>, String) {
     match (cmds, failed_index) {
         (Value::Array(arr), _) if lone => (arr.first(), String::new()),
         (Value::Array(arr), Some(i)) => {
@@ -342,7 +346,11 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 /// Up to `max` candidates closest to `name` (edit distance, with substring
 /// matches ranked first).
-pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(name: &str, cands: I, max: usize) -> Vec<String> {
+pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(
+    name: &str,
+    cands: I,
+    max: usize,
+) -> Vec<String> {
     let lname = name.to_ascii_lowercase();
     let mut scored: Vec<(usize, String)> = cands
         .into_iter()
@@ -398,34 +406,55 @@ mod tests {
 
     #[test]
     fn nearest_ops() {
-        assert_eq!(nearest("extrud", ALL_OPS.iter().copied(), 1), vec!["extrude"]);
-        assert_eq!(nearest("subdiv", ALL_OPS.iter().copied(), 1), vec!["subdivide"]);
+        assert_eq!(
+            nearest("extrud", ALL_OPS.iter().copied(), 1),
+            vec!["extrude"]
+        );
+        assert_eq!(
+            nearest("subdiv", ALL_OPS.iter().copied(), 1),
+            vec!["subdivide"]
+        );
     }
 
     #[test]
     fn hints_for_parse_budget_and_batches() {
         let mut s = Session::new();
-        let r = fail(&mut s, json!({"op":"create_primitive","kind":"cube","sise":1}));
+        let r = fail(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","sise":1}),
+        );
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(h.starts_with("did you mean 'size'?"), "{h}");
         assert!(h.contains("Example: {\"op\":\"create_primitive\""), "{h}");
         let r = fail(&mut s, json!({"op":"extrud","object":"a"}));
-        assert!(r["error"]["hint"].as_str().unwrap().contains("did you mean 'extrude'"));
+        assert!(r["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("did you mean 'extrude'"));
         let r = fail(
             &mut s,
             json!([{"op":"create_primitive","kind":"cube","name":"a"},{"op":"extrude","object":"b","distance":1}]),
         );
         let m = r["error"]["message"].as_str().unwrap();
         assert!(m.starts_with("command 1 (extrude) failed: "), "{m}");
-        assert!(r["error"]["hint"].as_str().unwrap().starts_with("did you mean 'a'?"));
+        assert!(r["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("did you mean 'a'?"));
         s.apply_json(r#"{"op":"set_limits","max_faces":2000}"#);
         let r = fail(
             &mut s,
             json!({"op":"create_primitive","kind":"uv_sphere","segments":256,"rings":128}),
         );
         let h = r["error"]["hint"].as_str().unwrap();
-        assert!(h.contains("segments") && h.ends_with("raise 2000 false"), "{h}");
-        let r = fail(&mut s, json!({"op":"create_primitive","kind":"cube","size":-1}));
+        assert!(
+            h.contains("segments") && h.ends_with("raise 2000 false"),
+            "{h}"
+        );
+        let r = fail(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","size":-1}),
+        );
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(h.contains("change 'size'") && h.contains("Example:"), "{h}");
     }
