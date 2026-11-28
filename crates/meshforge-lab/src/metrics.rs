@@ -25,7 +25,7 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 16] = [
+const HAND: [&str; 18] = [
     "fist_min",
     "leak",
     "leak_max",
@@ -42,6 +42,8 @@ const HAND: [&str; 16] = [
     "crum_root",
     "fold",
     "fold_max",
+    "round_min",
+    "flat_n",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -91,7 +93,7 @@ pub static ALL: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
 
 /// True when a larger value is better (ratios of kept size).
 pub fn higher_is_better(name: &str) -> bool {
-    name.ends_with("fist_min") || name.ends_with("section_min")
+    name.ends_with("fist_min") || name.ends_with("section_min") || name.ends_with("round_min")
 }
 
 /// |value| is what counts (signed volume change).
@@ -552,6 +554,8 @@ struct Hand {
     crum_root: usize,
     fold: usize,
     fold_max: f32,
+    round_min: f32,
+    flat_n: usize,
 }
 
 impl Hand {
@@ -568,6 +572,15 @@ impl Hand {
             crum_root: self.crum_root.max(o.crum_root),
             fold: self.fold.max(o.fold),
             fold_max: self.fold_max.max(o.fold_max),
+            // 0 = not measured (Hand::default()).
+            round_min: if self.round_min == 0.0 {
+                o.round_min
+            } else if o.round_min == 0.0 {
+                self.round_min
+            } else {
+                self.round_min.min(o.round_min)
+            },
+            flat_n: self.flat_n.max(o.flat_n),
         }
     }
 }
@@ -662,6 +675,11 @@ fn hand_metrics(
         out.fold = cnt;
         out.fold_max = mx;
     }
+    if want("round_min") || want("flat_n") {
+        let (r, n) = finger_roundness(b, h, q, &skm);
+        out.round_min = r;
+        out.flat_n = n;
+    }
     if want("estr") {
         for &(u, v) in &h.edges {
             let r = length(sub(wpos[u as usize], wpos[v as usize]));
@@ -675,6 +693,87 @@ fn hand_metrics(
         }
     }
     out
+}
+
+/// Cross-section aspect (sqrt of the 2D covariance eigenvalue ratio, 1 =
+/// round) of the skin around the middle of segment `a`-`b` (axis
+/// positions 0.3-0.7, within 2 radii), for the vertices `idx` at `p`.
+fn section_aspect(p: &[Point3], idx: &[usize], a: Point3, b: Point3) -> Option<f32> {
+    let d = sub(b, a);
+    let l = length(d);
+    if l <= 0.0 || idx.len() < 6 {
+        return None;
+    }
+    let d = scale(d, 1.0 / l);
+    let t = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = normalize(cross(d, t));
+    let v = cross(d, u);
+    let pts: Vec<(f32, f32)> = idx
+        .iter()
+        .map(|&i| {
+            let o = sub(p[i], a);
+            (dot(o, u), dot(o, v))
+        })
+        .collect();
+    let n = pts.len() as f32;
+    let (mx, my) = pts.iter().fold((0.0, 0.0), |s, q| (s.0 + q.0 / n, s.1 + q.1 / n));
+    let (mut sa, mut sb, mut sc) = (0f32, 0f32, 0f32);
+    for &(x, y) in &pts {
+        let (x, y) = (x - mx, y - my);
+        sa += x * x;
+        sb += x * y;
+        sc += y * y;
+    }
+    let h = 0.5 * (sa + sc);
+    let r = (0.25 * (sa - sc) * (sa - sc) + sb * sb).sqrt();
+    let (l1, l2) = (h + r, (h - r).max(0.0));
+    (l1 > 0.0).then(|| (l2 / l1).sqrt())
+}
+
+/// Finger roundness (grip: flat, crowded fingers): per phalanx of every
+/// finger, the posed cross-section aspect over the rest one (the posed
+/// axis rides with the phalanx's bone). (min ratio, phalanges below 0.85).
+fn finger_roundness(
+    b: &Body,
+    h: &HandCtx,
+    q: &[Point3],
+    skm: &dyn Fn(usize) -> Mat4,
+) -> (f32, usize) {
+    let (mut mn, mut flat) = (1f32, 0usize);
+    for (c, f) in h.fingers.iter().enumerate() {
+        for k in 0..f.pts.len() - 1 {
+            let (a, e) = (f.pts[k], f.pts[k + 1]);
+            let d = sub(e, a);
+            let l2 = dot(d, d);
+            if l2 <= 0.0 {
+                continue;
+            }
+            let idx: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| {
+                    if h.label[v] != c as u32 || !h.on_hand[v] {
+                        return false;
+                    }
+                    let o = sub(b.wpos[v], a);
+                    let t = dot(o, d) / l2;
+                    let r = length(sub(o, scale(d, t)));
+                    (0.3..=0.7).contains(&t) && r < 2.0 * f.radius
+                })
+                .collect();
+            let j = f.joints[k.min(f.joints.len() - 1)];
+            let m = skm(j);
+            let (pa, pe) = (mat4_transform_point(&m, a), mat4_transform_point(&m, e));
+            if let (Some(r0), Some(r1)) =
+                (section_aspect(&b.wpos, &idx, a, e), section_aspect(q, &idx, pa, pe))
+            {
+                if r0 > 0.05 {
+                    let ratio = r1 / r0;
+                    mn = mn.min(ratio);
+                    flat += (ratio < 0.85) as usize;
+                }
+            }
+        }
+    }
+    (mn, flat)
 }
 
 fn left_phalanx(b: &Body, o: usize) -> bool {
@@ -1023,6 +1122,8 @@ pub fn eval(
                 put("crum_root", hw.crum_root as f64);
                 put("fold", hw.fold as f64);
                 put("fold_max", hw.fold_max as f64);
+                put("round_min", hw.round_min as f64);
+                put("flat_n", hw.flat_n as f64);
                 put("palm_n", palm.0 as f64);
                 put("palm_mm", palm.1 as f64);
                 put("punch_n", punch.0 as f64);

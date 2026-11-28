@@ -692,8 +692,22 @@ fn w5_render_dump() {
     );
     std::fs::create_dir_all(&out).unwrap();
     for hero in ["hero-man", "hero-woman"] {
-        for tier in ["game", "phone"] {
-            let Ok(bytes) = std::fs::read(r.join(hero).join(tier).join("body.glb")) else {
+        // W5_TIERS: comma list of tiers (default game,phone); `full` is the
+        // hero tier (body_full.glb).
+        let tiers: Vec<String> = std::env::var("W5_TIERS")
+            .unwrap_or_else(|_| "game,phone".into())
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        for tier in tiers.iter().map(String::as_str) {
+            let file = if tier == "full" {
+                r.join(hero).join("body_full.glb")
+            } else {
+                r.join(hero).join(tier).join("body.glb")
+            };
+            let Ok(bytes) = std::fs::read(file) else {
+                eprintln!("w5_render_dump: {hero}/{tier}: no body file, skipped");
                 continue;
             };
             let g = gltf_anim::Glb::parse(&bytes).unwrap();
