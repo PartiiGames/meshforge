@@ -104,10 +104,10 @@ fn mouth_refinement_on_cc0_head() {
         .collect();
     let out = retarget_morphs(&p, &f, &r, &[SparseDeltas::from_dense(&d)], MorphTransfer::Frames);
     let dd = out[0].to_dense(r.positions.len());
-    for i in p.len()..r.positions.len() {
-        let want = rot(r.positions[i]);
+    for (q, d) in r.positions.iter().zip(&dd).skip(p.len()) {
+        let want = rot(*q);
         for k in 0..3 {
-            assert!((r.positions[i][k] + dd[i][k] - want[k]).abs() < 1e-4);
+            assert!((q[k] + d[k] - want[k]).abs() < 1e-4);
         }
     }
 }
