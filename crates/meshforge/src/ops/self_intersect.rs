@@ -1,7 +1,7 @@
 //! Self-intersection check: faces of one mesh that pass through each other.
 //!
-//! The mesh is triangulated, a BVH over the triangles gives candidate pairs
-//! (overlapping boxes), and each pair of triangles that share no vertex is
+//! The mesh is triangulated, a sweep along x over the triangles' boxes gives
+//! candidate pairs (overlapping boxes), and each pair of triangles that share no vertex is
 //! tested in f64: an edge of one must cross the other's plane and pierce its
 //! interior by a clear margin (`1e-5 × diagonal`), so touching and coplanar
 //! contact do not count. Pairs from the same face are skipped.
@@ -13,7 +13,6 @@
 
 use crate::math::Point3;
 use crate::mesh::Mesh;
-use crate::weights::bvh::Bvh;
 
 /// Result of [`self_intersections`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,7 +103,28 @@ pub fn self_intersections(m: &Mesh, max_triangles: usize) -> SelfIntersections {
         .bounding_box()
         .map_or(1.0, |b| crate::math::length(b.size()) as f64);
     let eps = diag * 1e-5;
-    let bvh = Bvh::new(pos, &tris);
+    // Boxes, and the triangles sorted by box min x (sweep and prune).
+    let boxes: Vec<([f32; 3], [f32; 3])> = tris
+        .iter()
+        .map(|t| {
+            let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for &v in t {
+                let q = pos[v as usize];
+                for k in 0..3 {
+                    mn[k] = mn[k].min(q[k]);
+                    mx[k] = mx[k].max(q[k]);
+                }
+            }
+            (mn, mx)
+        })
+        .collect();
+    let mut order: Vec<u32> = (0..tris.len() as u32).collect();
+    order.sort_unstable_by(|&a, &b| boxes[a as usize].0[0].total_cmp(&boxes[b as usize].0[0]));
+    let mut rank = vec![0usize; tris.len()];
+    for (r, &t) in order.iter().enumerate() {
+        rank[t as usize] = r;
+    }
+    let max_w = boxes.iter().map(|b| b.1[0] - b.0[0]).fold(0.0f32, f32::max);
     let step = tris.len().div_ceil(max_triangles.max(1)).max(1);
     out.complete = step == 1;
     let mut found: Vec<[u32; 2]> = Vec::new();
@@ -112,19 +132,14 @@ pub fn self_intersections(m: &Mesh, max_triangles: usize) -> SelfIntersections {
     for i in (0..tris.len()).step_by(step) {
         out.probed += 1;
         let t = tris[i];
-        let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for &v in &t {
-            let q = pos[v as usize];
-            for k in 0..3 {
-                mn[k] = mn[k].min(q[k]);
-                mx[k] = mx[k].max(q[k]);
-            }
-        }
+        let (mn, mx) = boxes[i];
         let a = tri(i);
-        bvh.for_each_box_overlap(mn, mx, |j| {
-            let j = j as usize;
-            // Probed both ways when complete: count each pair once.
-            if j == i || (out.complete && j < i) || face[j] == face[i] {
+        let mut check = |j: usize| {
+            if j == i || face[j] == face[i] {
+                return;
+            }
+            let (bn, bx) = boxes[j];
+            if (0..3).any(|k| bn[k] > mx[k] || bx[k] < mn[k]) {
                 return;
             }
             let u = tris[j];
@@ -133,10 +148,27 @@ pub fn self_intersections(m: &Mesh, max_triangles: usize) -> SelfIntersections {
             }
             let b = tri(j);
             if edge_pierces(a, b, eps) || edge_pierces(b, a, eps) {
-                let p = [face[i].min(face[j]), face[i].max(face[j])];
-                found.push(p);
+                found.push([face[i].min(face[j]), face[i].max(face[j])]);
             }
-        });
+        };
+        // Boxes overlapping i's in x that come after it in the order (min x
+        // up to i's max x). When every triangle is probed, each pair is met
+        // from its lower-ranked side; when sampling, also look back as far as
+        // the widest box can reach.
+        for &j in &order[rank[i] + 1..] {
+            if boxes[j as usize].0[0] > mx[0] {
+                break;
+            }
+            check(j as usize);
+        }
+        if !out.complete {
+            for &j in order[..rank[i]].iter().rev() {
+                if boxes[j as usize].0[0] < mn[0] - max_w {
+                    break;
+                }
+                check(j as usize);
+            }
+        }
     }
     found.sort_unstable();
     found.dedup();

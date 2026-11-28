@@ -14,8 +14,8 @@ mod sha256;
 use meshforge::io::gltf::export_glb;
 use meshforge::ops::{
     bevel_edges, boolean_with_report, decimate, edges_by_angle, extrude_faces, merge_by_distance,
-    mirror, subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp,
-    BooleanOptions, DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
+    mirror, subdivide_catmull_clark, vertex_normals, Axis, BevelOptions, BooleanOp, BooleanOptions,
+    DecimateOptions, DecimateTarget, MirrorOptions, NormalTopology,
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use serde_json::{json, Value};
@@ -563,7 +563,11 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         "decimate" => {
             // Collapse decimation to `ratio` of the triangles. The output is
             // all triangles (Blender side: use_collapse_triangulate = True).
-            if p.get("method").and_then(Value::as_str).unwrap_or("collapse") != "collapse" {
+            if p.get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("collapse")
+                != "collapse"
+            {
                 return Err("only method = collapse is supported".into());
             }
             let ratio = f(&p, "ratio", 0.5) as f32;

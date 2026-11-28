@@ -189,7 +189,10 @@ pub fn load_obj_groups(text: &str, scale: f32) -> (Vec<Point3>, Vec<(String, Tri
         let mut it = l.split_whitespace();
         match it.next() {
             Some("v") => {
-                let v: Vec<f32> = it.take(3).map(|x| x.parse::<f32>().unwrap() * scale).collect();
+                let v: Vec<f32> = it
+                    .take(3)
+                    .map(|x| x.parse::<f32>().unwrap() * scale)
+                    .collect();
                 p.push([v[0], v[1], v[2]]);
             }
             Some("g") => groups.push((it.next().unwrap_or("").to_string(), Vec::new())),
@@ -270,7 +273,10 @@ pub fn check_rows(rows: &[Influences4], joints: usize) {
     for (v, (j, w)) in rows.iter().enumerate() {
         let s: f32 = w.iter().sum();
         assert!((s - 1.0).abs() < 1e-5, "row {v} sums to {s}");
-        assert!(w.iter().all(|x| x.is_finite() && *x >= 0.0), "row {v}: {w:?}");
+        assert!(
+            w.iter().all(|x| x.is_finite() && *x >= 0.0),
+            "row {v}: {w:?}"
+        );
         assert!(w[0] > 0.0, "row {v} empty");
         for k in 1..4 {
             assert!(w[k] <= w[k - 1], "row {v} not descending: {w:?}");

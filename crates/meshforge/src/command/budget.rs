@@ -307,6 +307,10 @@ impl Session {
                         .hint("reduce the mesh before mirroring"),
                 )
             }
+            // Without the feature, `apply` rejects it before the budget check.
+            #[cfg(not(feature = "boolean"))]
+            Command::Boolean { .. } => None,
+            #[cfg(feature = "boolean")]
             Command::Boolean { object, with, .. } => {
                 let a = mesh(object)?;
                 let b = mesh(with)?;
@@ -318,6 +322,9 @@ impl Session {
                         .hint("use lower-resolution operands"),
                 )
             }
+            #[cfg(not(feature = "decimate"))]
+            Command::Decimate { .. } => None,
+            #[cfg(feature = "decimate")]
             Command::Decimate {
                 object,
                 ratio,

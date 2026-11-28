@@ -736,6 +736,7 @@ these codes with their fields, generated from the parser.
 | `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted, `hint` what to do |
 | `budget_exceeded` | the command would make more than `max_faces` faces; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
 | `not_implemented` | the op is part of the API but not in this build yet |
+| `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
 | `nothing_to_undo`, `nothing_to_redo` | the undo / redo history is empty |

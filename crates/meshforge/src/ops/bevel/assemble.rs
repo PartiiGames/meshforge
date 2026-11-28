@@ -141,6 +141,7 @@ impl<'m> Out<'m> {
 
     /// Appends a face whose corner `i` copies the corner layers of original
     /// half-edge `src[i]` exactly (no re-projection).
+    #[cfg(feature = "modifiers")]
     pub(crate) fn push_face_copy(&mut self, verts: &[u32], src: &[u32], src_face: u32) {
         debug_assert_eq!(verts.len(), src.len());
         for (&v, &h) in verts.iter().zip(src) {
