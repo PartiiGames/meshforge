@@ -1074,13 +1074,16 @@ fn join_path(prefix: &str, key: &str) -> String {
     }
 }
 
+/// Test for [`find_key`]: does `key` of this object (with these fields) match?
+type KeyTest<'a> = &'a dyn Fn(&[Field], &Map<String, Value>, &str) -> bool;
+
 /// First key (depth first) of `obj` or a nested object for which `hit`
 /// holds; `op` at the top level is skipped.
 fn find_key(
     fields: &'static [Field],
     obj: &Map<String, Value>,
     prefix: &str,
-    hit: &dyn Fn(&[Field], &Map<String, Value>, &str) -> bool,
+    hit: KeyTest<'_>,
 ) -> Option<String> {
     for key in obj.keys() {
         if prefix.is_empty() && key == "op" {

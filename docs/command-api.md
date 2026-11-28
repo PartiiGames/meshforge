@@ -53,7 +53,16 @@ through JSON commands. The same contract works natively
   `set_limits`) it fails with `budget_exceeded` and changes nothing:
   `{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}`.
   Commands that do not add faces (transform, delete, merge, ...) never hit
-  it. Imports are checked from the file header before decoding.
+  it. Imports are checked from the file header before decoding, and fail
+  with `budget_exceeded` (field `data`) too.
+* **Session face budget.** `max_total_faces` (default 1000000, at most
+  67108864) caps the faces of all objects together, counting each object's
+  evaluated modifier stack. A command that would push the total over it
+  fails with the same `budget_exceeded`, plus `"limit_kind":"total"`:
+  `{"code":"budget_exceeded","op":"duplicate","limit_kind":"total","estimated_faces":6400,"limit":5000,"field":"object","hint":"delete_object or decimate objects you no longer need, or make this one smaller","message":"..."}`.
+  An edit counts only the change to its object (subdividing one object
+  counts its growth), `join` without `keep_sources` replaces its sources,
+  and a command that leaves the total no higher than it was always runs.
 * **Warnings.** A command that does nothing, or leaves something you
   probably did not want, still succeeds but says so in `warnings`: a
   selection that matched nothing, extruding a whole closed surface, a zero
@@ -70,13 +79,14 @@ through JSON commands. The same contract works natively
 | `changed_objects` | objects whose geometry changed (a viewer redraws these) |
 | `new_faces`, `new_vertices` | ids created by this command |
 | `deleted_faces`, `deleted_vertices` | ids deleted by this command |
-| `ids_truncated` | an id list above was cut at 4096 entries (counts stay exact) |
+| `ids_truncated` | an id list above was cut at 50 entries; `id_counts` gives each cut list's full length (e.g. `{"new_faces":80}`) |
+| `id_counts` | with `ids_truncated`: the full length of each list that was cut |
 | `moved_vertices` | `transform`, `displace`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
-| `selection` | `{domain, count, ids}` of `object` afterwards |
+| `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards; for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
-| `limits` | `set_limits`: `{max_faces}` |
+| `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -308,7 +318,11 @@ edges meet get a patch of quads. Name the edges with exactly one of:
 from the old edge along each face), `width` (across the new strip), `depth`
 (from the old edge in to the strip) or `percent` (of the neighbouring edge
 lengths). `clamp` (default true) shrinks the width evenly where bevels would
-overlap, with a warning. `harden_normals` (default false) stores normals that
+overlap, with a warning. With `"clamp":false` a width past what fits is kept
+and the bevels overlap, so the mesh crosses itself; the result then warns
+`"clamp is false and the width is 162% of what fits: the bevels overlap, so
+the mesh crosses itself (query validate reports self_intersections); use
+clamp: true, or width <= 0.4950"`, and `query` `validate` reports the crossings. `harden_normals` (default false) stores normals that
 keep the big faces flat-shaded. Open boundary edges cannot be bevelled and
 are skipped with a warning. A zero width or a target that matches nothing is
 a no-op with a warning, not an error. Original faces keep their ids; the new
@@ -356,7 +370,8 @@ Gives a surface thickness: every face gets a reversed copy moved
 `thickness` against the normals, and open boundaries are closed with rim
 quads (`fill_rim`, default true). `offset` places the wall: -1 grows inwards
 (default), 1 outwards, 0 centred on the surface. `even_thickness` keeps the
-wall thickness at corners. The inner shell is selected.
+wall thickness at corners. The inner shell (the new reversed faces) is
+selected, whatever was selected before and also after earlier deletes.
 
 ```json
 [
@@ -407,8 +422,15 @@ Adds `modifier` at `index` (default: the end).
 
 ### set_modifier
 
-Replaces the definition at `index` (`modifier`) and/or switches it on or off
-(`enabled`).
+Changes the modifier at `index`: `set` changes only the keys you give
+(merged into the current definition and validated as a whole; `type`
+cannot change), `modifier` replaces the whole definition, and `enabled`
+switches it on or off. Give `set` or `modifier`, not both. A bad key names
+itself: `{"code":"parse","field":"set.cont",...}`.
+
+```json
+{"op":"set_modifier","object":"rounded","index":0,"set":{"segments":4}}
+```
 
 ```json
 {"op":"set_modifier","object":"rounded","index":0,"modifier":{"type":"bevel","width":0.1,"segments":4,"angle_deg":30}}
@@ -491,8 +513,11 @@ Reads information without changing anything. `include` lists any of:
 `counts` (live and slot counts, triangles, shells, boundary loops; 0 loops =
 closed), `bbox`, `selection`, `faces` (id, centroid, normal, area, vertex
 ids), `vertices` (id, position), `validate` (topology, plus
-`zero_area_faces` / `degenerate_edges` counts with example ids; `valid` is
-false if there are any), `objects` (every object and
+`zero_area_faces` / `degenerate_edges` counts with example ids, and
+`self_intersections`: the number of face pairs that pass through each other,
+with up to 16 `self_intersection_pairs`; `valid` is false if there are
+any. On meshes over 20000 triangles an even sample of 20000 is probed and
+`self_intersections_sampled` says so), `objects` (every object and
 skeleton), `modifiers` (the modifier stack, see above). Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -566,9 +591,13 @@ Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path
 ### set_limits
 
 Sets the face budget `max_faces` (1..=16777216, default 200000): the
-largest face count one object may reach through any command. Without
-fields it only reports the limits. Not recorded in undo history. The CLI's
-`--max-faces` sets the same value.
+largest face count one object may reach through any command, and
+`max_total_faces` (1..=67108864, default 1000000): the most faces all
+objects may have together (evaluated stacks included). Without fields it
+only reports the limits and the current `total_faces`. Lowering a limit
+below what the session already holds succeeds with a warning. Not recorded
+in undo history. The CLI's `--max-faces` and `--max-total-faces` set the
+same values.
 
 ```json
 {"op":"set_limits","max_faces":500000}
@@ -578,7 +607,11 @@ fields it only reports the limits. Not recorded in undo history. The CLI's
 {"op":"set_limits"}
 ```
 
-Result: `{"op":"set_limits","limits":{"max_faces":500000},...}`
+```json
+{"op":"set_limits","max_total_faces":2000000}
+```
+
+Result: `{"op":"set_limits","limits":{"max_faces":500000,"max_total_faces":2000000,"total_faces":1234},...}`
 
 ### inset
 
@@ -706,8 +739,17 @@ selection is cleared.
 Result: `renumbered: true`, `warnings` when the result is a no-op (e.g.
 `"boolean difference: the operands do not overlap; B misses A, so the result
 is A unchanged"`, or an intersection of disjoint objects, which is empty).
-Errors: `op_failed` if an operand is open or intersects itself;
-`invalid_argument` (field `with`) if the result could exceed the face limit.
+The exact result is rounded to 32-bit floats, which can leave slivers
+(zero-length edges, zero-area faces) where surfaces nearly touch; a
+clean-up pass collapses and flips them away, so the result passes
+`validate` (`stats` counts `slivers_collapsed`, `slivers_flipped`,
+`films_removed`).
+
+Errors: `invalid_argument` with `field` `object` or `with` if that operand
+is open (has boundary edges), with a hint: `merge_by_distance` welds
+cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
+primitives. `op_failed` if an operand intersects itself; `invalid_argument`
+(field `with`) if the result could exceed the face limit.
 
 ## Batches
 
@@ -727,14 +769,14 @@ these codes with their fields, generated from the parser.
 
 | code | meaning |
 |---|---|
-| `parse` | not JSON, unknown `op`, unknown or missing field, wrong type |
+| `parse` | not JSON, unknown `op`, unknown or missing field, wrong type; `field` is the full path of the bad key (`noise.seed`, `modifier.count`, `select.max_angle_deg`) and `expected` its type (`int`, `number[3]`, or for an unknown modifier type `one of subdivide, mirror, ...`): `{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}` |
 | `unknown_object` | no such object; `available` lists the names |
 | `object_exists` | the name is taken |
 | `face_not_found`, `vertex_not_found` | a bad id; the message gives the valid range |
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |
 | `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted, `hint` what to do |
-| `budget_exceeded` | the command would make more than `max_faces` faces; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
+| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object, or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated |
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |

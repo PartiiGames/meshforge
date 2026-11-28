@@ -75,7 +75,8 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ```
 meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
-                [--preview OUT.png] [--keep-base64]
+                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection]]
+                [--keep-base64]
 ```
 
 * Commands come from `FILE`, `-` (stdin) and/or `-e '<json>'` (repeatable,
@@ -103,11 +104,16 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
 * `--dry-run` applies everything in memory and adds
   `"dry_run":{"objects":[{"name","counts","bbox"}]}`; nothing is written
   (no `-o`, no export paths, no session save).
-* `--max-faces N` sets the session's face budget and stores it in the session
-  file. The check itself is done by the core before each op allocates
-  (`"code":"budget_exceeded"`); see "Notes".
-* `--preview OUT.png` also renders the default contact sheet (wireframe,
-  selection, export shading).
+* `--max-faces N` sets the session's per-object face budget and
+  `--max-total-faces N` the budget for all objects together; both are stored
+  in the session file. The check itself is done by the core before each op
+  allocates (`"code":"budget_exceeded"`, imports with `--in` included); see
+  "Notes".
+* `--preview OUT.png` also renders the contact sheet with `preview`'s
+  defaults: material colours, export shading, depth cue, no wireframe and no
+  selection highlight. Add `--wireframe` and/or `--highlight-selection` to
+  show them. The reply says what was drawn:
+  `"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true}`.
 
 ```sh
 meshforge apply crate.json -o out/crate.glb
@@ -140,10 +146,15 @@ few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a `Session` (objects, selections and the
 undo stack); the format's `version` field will mark the change.
 `meshforge info crate.mfs` reports the session's objects (counts, bbox,
-selection) and history.
+selection), limits (`max_faces`, `max_total_faces`, `total_faces`) and
+history. An object with modifiers also gets `modifiers`: the `stack`, per
+stage counts (`stages`) and the `evaluated` counts (vertices, edges, faces,
+triangles) next to the cage counts; `totals` adds `evaluated_faces` and
+`evaluated_triangles`. `--text` prints `modifiers: array -> evaluated
+(exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)
@@ -151,7 +162,7 @@ selection) and history.
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
-                  [--highlight-selection] [--cage]
+                  [--highlight-selection] [--cage] [--no-depth-cue] [--uv [LAYER]]
                   [--per-object] [--object NAME]... [--no-labels] [--commands JSON]
 ```
 
@@ -159,7 +170,13 @@ A CPU software renderer: orthographic views framed on the geometry, a rim
 light, labels, a world-axis gizmo (X red,
 Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 (camera on +Z), `back`, `side`/`right` (+X), `left`, `iso`/`three-quarter`,
-`top` (+Y), `bottom`. **Red faces are back faces**: flipped normals, or open
+`top` (+Y), `bottom`. Faces are drawn in their **material colour**
+(`set_material` base colour, times the lighting); faces without a material
+stay grey. A **depth cue** keeps stacked parts apart in the flat views
+(top, front, ...): faces farther from the camera fade toward the
+background, and a dark outline is drawn where the depth jumps (a lid seen
+from above on a larger crate). `--no-depth-cue` turns it off.
+**Red faces are back faces**: flipped normals, or open
 geometry seen from inside. `--highlight-selection` colours selected faces
 orange (selected vertices yellow); with a `.mfs` the session's selection is
 used, or set one with `--commands`. `--per-object` draws one row per object.
@@ -186,7 +203,17 @@ The reply says `"modifiers":"evaluated"` or `"cage"`.
 meshforge preview crate.mfs -o crate.png
 meshforge preview tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
 meshforge preview crate.mfs -o sel.png --highlight-selection --views iso
+meshforge preview crate.mfs -o uv.png --uv --object crate
 ```
+
+**UV layout.** `--uv` (layer `uv0`, or `--uv uv1`) draws the UV layout
+instead of 3D views, one tile per object: the unit square with a quarter
+grid, every face filled in its chart's colour, chart borders (seams) dark,
+inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
+(glTF convention: v down, so the image reads like the texture). The reply
+lists the charts per object: `"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]`.
+An object without the layer fails with `no_uv_layer` and a `uv_unwrap`
+hint.
 
 ### ops (alias: commands)
 
@@ -352,7 +379,14 @@ against the same session steps back.
   `{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"field":"segments","hint":"lower segments/rings"}`
   (exit code 1, nothing changed). The default limit is 200000; `--max-faces N`
   (or `{"op":"set_limits","max_faces":N}`) changes it, and the session file
-  stores it so later calls (and the replay) use the same limit.
+  stores it so later calls (and the replay) use the same limit. The session
+  as a whole has `max_total_faces` (default 1000000; `--max-total-faces N`);
+  going over it adds `"limit_kind":"total"`. A file imported with `--in`
+  that is too big fails the same way, with `fix:` naming the flag to raise.
+* **Error fields.** A malformed command names the bad key by its full path
+  and the type it takes: `{"code":"parse","field":"noise.seed","expected":"int",...}`,
+  and stderr says `fix: 'noise.seed' takes int. ...`. An unknown modifier
+  type lists the modifier types (`subdivide, mirror, bevel, ...`).
 * **Skinning** (`weights`, `transfer`) is not in the JSON command API yet, so
   those subcommands call `meshforge::weights` directly.
 * Units are metres, Y is up, the front of a model faces +Z.

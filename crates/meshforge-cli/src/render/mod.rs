@@ -629,9 +629,9 @@ fn depth_cue(cv: &mut Canvas, ext: f32) {
         }
         let far = 1.0 - (z - zmin) / range;
         let k = 0.45 * far;
-        for c in 0..3 {
-            let v = cv.rgb[i * 3 + c] as f32;
-            cv.rgb[i * 3 + c] = (v + (bg[c] * 0.6 - v) * k).round().clamp(0.0, 255.0) as u8;
+        for (px, b) in cv.rgb[i * 3..i * 3 + 3].iter_mut().zip(bg) {
+            let v = *px as f32;
+            *px = (v + (b * 0.6 - v) * k).round().clamp(0.0, 255.0) as u8;
         }
     }
     let jump = 0.015 * ext;
