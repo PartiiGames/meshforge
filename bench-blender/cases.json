@@ -94,6 +94,30 @@
       "expect": { "verts": 26934, "edges": 53868, "faces": 26936 }
     },
     {
+      "name": "bevel_s1",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 1, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 1 segment(s): corner patches for other segment counts"}
+    },
+    {
+      "name": "bevel_s2",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 2, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 2 segment(s): corner patches for other segment counts"}
+    },
+    {
+      "name": "bevel_s5",
+      "status": "active",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "bevel",
+      "op_params": { "target": "edges", "edge_set": { "rule": "sharper_than_deg", "deg": 30.0 }, "offset": 0.02, "segments": 5, "profile": 0.5, "clamp": true },
+      "quality": {"tol_hausdorff_pct": 0.06, "tol_normal_mean_deg": 0.5, "note": "as bevel, with 5 segment(s): corner patches for other segment counts"}
+    },
+    {
       "name": "boolean_union",
       "status": "active",
       "phase": "M3",
