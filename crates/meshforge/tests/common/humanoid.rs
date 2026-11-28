@@ -2,12 +2,13 @@
 //! posed world matrices, so a synthetic pose ([`fist_pose`] etc.) and a
 //! glTF clip's key frame plug in the same way. Numeric only: nothing here
 //! renders or writes a file.
-#![allow(dead_code, clippy::needless_range_loop)]
+#![allow(dead_code, clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use meshforge::math::{cross, dot, length, normalize, sub, Mat4, Vec3};
 use meshforge::weights::metrics::{
-    bone_lengths, cross_section_area, dominant_flip_vertices, dominant_islands, fk, local_rotation_for_world_axis,
-    polyline_distance, radial_excess, radius_ratio, skin_lbs, volume, weight_gradient,
+    bone_lengths, cross_section_area, dominant_flip_vertices, dominant_islands, fk,
+    local_rotation_for_world_axis, polyline_distance, radial_excess, radius_ratio, skin_lbs,
+    volume, weight_gradient,
 };
 use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
@@ -31,7 +32,11 @@ pub fn ppos(pose: &[Mat4], j: usize) -> Point3 {
 }
 
 fn lerp(a: Point3, b: Point3, t: f32) -> Point3 {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 /// Finger chain joints `Hand, F1, F2, F3, F4?` of `side` (`Left`/`Right`).
@@ -50,7 +55,10 @@ pub fn finger_chain(s: &Skeleton, side: &str, f: &str) -> Option<Vec<usize>> {
 pub fn palm_dir(s: &Skeleton, side: &str, chain: &[usize]) -> Option<Vec3> {
     let i1 = jpos(s, find(s, &format!("{side}HandIndex1"))?);
     let p1 = jpos(s, find(s, &format!("{side}HandPinky1"))?);
-    let thumb = jpos(s, find(s, &format!("{side}HandThumb3")).or(find(s, &format!("{side}HandThumb2")))?);
+    let thumb = jpos(
+        s,
+        find(s, &format!("{side}HandThumb3")).or(find(s, &format!("{side}HandThumb2")))?,
+    );
     let dir = normalize(sub(jpos(s, chain[chain.len() - 1]), jpos(s, chain[1])));
     let across = sub(i1, p1);
     let mut n = normalize(cross(across, dir));
@@ -68,8 +76,12 @@ pub fn palm_dir(s: &Skeleton, side: &str, chain: &[usize]) -> Option<Vec3> {
 pub fn fist_pose(s: &Skeleton, side: &str, deg: f32) -> Vec<Option<Mat4>> {
     let mut local = vec![None; s.len()];
     for f in FINGERS {
-        let Some(ch) = finger_chain(s, side, f) else { continue };
-        let Some(palm) = palm_dir(s, side, &ch) else { continue };
+        let Some(ch) = finger_chain(s, side, f) else {
+            continue;
+        };
+        let Some(palm) = palm_dir(s, side, &ch) else {
+            continue;
+        };
         let dir = normalize(sub(jpos(s, ch[ch.len() - 1]), jpos(s, ch[1])));
         let axis = cross(dir, palm);
         for &j in &ch[1..4] {
@@ -83,7 +95,10 @@ pub fn fist_pose(s: &Skeleton, side: &str, deg: f32) -> Vec<Option<Mat4>> {
 /// by `deg` (in the plane of the rest direction and +Y).
 pub fn arm_raise_pose(s: &Skeleton, side: &str, deg: f32) -> Vec<Option<Mat4>> {
     let mut local = vec![None; s.len()];
-    let (Some(a), Some(f)) = (find(s, &format!("{side}Arm")), find(s, &format!("{side}ForeArm"))) else {
+    let (Some(a), Some(f)) = (
+        find(s, &format!("{side}Arm")),
+        find(s, &format!("{side}ForeArm")),
+    ) else {
         return local;
     };
     let d = normalize(sub(jpos(s, f), jpos(s, a)));
@@ -96,7 +111,10 @@ pub fn arm_raise_pose(s: &Skeleton, side: &str, deg: f32) -> Vec<Option<Mat4>> {
 /// (hlab's test clip).
 pub fn forearm_twist_pose(s: &Skeleton, side: &str, deg: f32) -> Vec<Option<Mat4>> {
     let mut local = vec![None; s.len()];
-    let (Some(fa), Some(h)) = (find(s, &format!("{side}ForeArm")), find(s, &format!("{side}Hand"))) else {
+    let (Some(fa), Some(h)) = (
+        find(s, &format!("{side}ForeArm")),
+        find(s, &format!("{side}Hand")),
+    ) else {
         return local;
     };
     let axis = normalize(sub(jpos(s, h), jpos(s, fa)));
@@ -125,7 +143,20 @@ pub fn knuckle_ratio(
     side: &str,
     pose: &[Mat4],
 ) -> (f32, f32) {
-    let q = skin_lbs(pos, w, s, pose);
+    knuckle_ratio_src(pos, pos, w, s, side, pose)
+}
+
+/// [`knuckle_ratio`] skinning `src` (e.g. the rest plus corrective shapes)
+/// and measuring against the rest `pos`.
+pub fn knuckle_ratio_src(
+    pos: &[Point3],
+    src: &[Point3],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> (f32, f32) {
+    let q = skin_lbs(src, w, s, pose);
     let (mut mn, mut sum, mut n) = (f32::INFINITY, 0f32, 0usize);
     for (_, mask, rest, pc) in knuckle_masks(pos, s, side, pose) {
         let (a, m) = radius_ratio(pos, &q, &mask, &rest, &pc);
@@ -143,19 +174,18 @@ pub fn knuckle_ratio(
 pub type FingerMask = (&'static str, Vec<bool>, Vec<Point3>, Vec<Point3>);
 
 /// Per finger of `side`: the masks and polylines [`knuckle_ratio`] uses.
-pub fn knuckle_masks(
-    pos: &[Point3],
-    s: &Skeleton,
-    side: &str,
-    pose: &[Mat4],
-) -> Vec<FingerMask> {
+pub fn knuckle_masks(pos: &[Point3], s: &Skeleton, side: &str, pose: &[Mat4]) -> Vec<FingerMask> {
     let mut out = Vec::new();
     for f in FINGERS {
-        let Some(ch) = finger_chain(s, side, f) else { continue };
+        let Some(ch) = finger_chain(s, side, f) else {
+            continue;
+        };
         // The inner side of the bend this pose makes (the palm for a fist
         // that closes; the back of the hand if the pose bends the fingers
         // backwards), else the rig's palm side.
-        let Some(palm) = bend_side(s, &ch, pose).or_else(|| palm_dir(s, side, &ch)) else { continue };
+        let Some(palm) = bend_side(s, &ch, pose).or_else(|| palm_dir(s, side, &ch)) else {
+            continue;
+        };
         let rest: Vec<Point3> = ch[1..].iter().map(|&j| jpos(s, j)).collect();
         let pc: Vec<Point3> = ch[1..].iter().map(|&j| ppos(pose, j)).collect();
         // Finger radius: median distance of vertices near segment 2.
@@ -183,7 +213,11 @@ pub fn knuckle_masks(
                     along.abs() < r
                 });
                 // Dorsal half and sides: offset not towards the palm.
-                let (t, _) = meshforge::weights::skeleton_roles::seg_closest(rest[0], rest[rest.len() - 1], *p);
+                let (t, _) = meshforge::weights::skeleton_roles::seg_closest(
+                    rest[0],
+                    rest[rest.len() - 1],
+                    *p,
+                );
                 let c = lerp(rest[0], rest[rest.len() - 1], t);
                 near_knuckle && dot(sub(*p, c), palm) < 0.3 * r
             })
@@ -219,7 +253,22 @@ pub fn shoulder_balloon(
     side: &str,
     pose: &[Mat4],
 ) -> (f32, f32) {
-    let (Some(a), Some(f)) = (find(s, &format!("{side}Arm")), find(s, &format!("{side}ForeArm"))) else {
+    shoulder_balloon_src(pos, pos, w, s, side, pose)
+}
+
+/// [`shoulder_balloon`] skinning `src` against the rest `pos`.
+pub fn shoulder_balloon_src(
+    pos: &[Point3],
+    src: &[Point3],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> (f32, f32) {
+    let (Some(a), Some(f)) = (
+        find(s, &format!("{side}Arm")),
+        find(s, &format!("{side}ForeArm")),
+    ) else {
         return (0.0, 0.0);
     };
     let (a0, a1) = (jpos(s, a), jpos(s, f));
@@ -227,7 +276,11 @@ pub fn shoulder_balloon(
     let mut near: Vec<f32> = pos
         .iter()
         .filter(|p| length(sub(**p, mid)) < 0.25 * length(sub(a1, a0)))
-        .map(|p| meshforge::weights::skeleton_roles::seg_closest(a0, a1, *p).1.sqrt())
+        .map(|p| {
+            meshforge::weights::skeleton_roles::seg_closest(a0, a1, *p)
+                .1
+                .sqrt()
+        })
         .collect();
     if near.is_empty() {
         return (0.0, 0.0);
@@ -241,7 +294,7 @@ pub fn shoulder_balloon(
             t < 0.5 && d2.sqrt() < 1.5 * r
         })
         .collect();
-    let q = skin_lbs(pos, w, s, pose);
+    let q = skin_lbs(src, w, s, pose);
     radial_excess(pos, &q, &mask, (a0, a1), (ppos(pose, a), ppos(pose, f)))
 }
 
@@ -255,10 +308,26 @@ pub fn forearm_section_ratio(
     side: &str,
     pose: &[Mat4],
 ) -> f32 {
-    let (Some(fa), Some(h)) = (find(s, &format!("{side}ForeArm")), find(s, &format!("{side}Hand"))) else {
+    forearm_section_ratio_src(pos, pos, tris, w, s, side, pose)
+}
+
+/// [`forearm_section_ratio`] skinning `src` against the rest `pos`.
+pub fn forearm_section_ratio_src(
+    pos: &[Point3],
+    src: &[Point3],
+    tris: &[[u32; 3]],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> f32 {
+    let (Some(fa), Some(h)) = (
+        find(s, &format!("{side}ForeArm")),
+        find(s, &format!("{side}Hand")),
+    ) else {
         return 1.0;
     };
-    let q = skin_lbs(pos, w, s, pose);
+    let q = skin_lbs(src, w, s, pose);
     let (e0, h0) = (jpos(s, fa), jpos(s, h));
     let (e1, h1) = (ppos(pose, fa), ppos(pose, h));
     let len = length(sub(h0, e0));
@@ -275,8 +344,26 @@ pub fn forearm_section_ratio(
 }
 
 /// Volume change of a closed body under `pose`.
-pub fn volume_change(pos: &[Point3], tris: &[[u32; 3]], w: &[Influences4], s: &Skeleton, pose: &[Mat4]) -> f64 {
-    let q = skin_lbs(pos, w, s, pose);
+pub fn volume_change(
+    pos: &[Point3],
+    tris: &[[u32; 3]],
+    w: &[Influences4],
+    s: &Skeleton,
+    pose: &[Mat4],
+) -> f64 {
+    volume_change_src(pos, pos, tris, w, s, pose)
+}
+
+/// [`volume_change`] skinning `src` against the rest `pos`.
+pub fn volume_change_src(
+    pos: &[Point3],
+    src: &[Point3],
+    tris: &[[u32; 3]],
+    w: &[Influences4],
+    s: &Skeleton,
+    pose: &[Mat4],
+) -> f64 {
+    let q = skin_lbs(src, w, s, pose);
     volume(&q, tris) / volume(pos, tris) - 1.0
 }
 

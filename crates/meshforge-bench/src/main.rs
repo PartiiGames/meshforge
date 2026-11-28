@@ -322,6 +322,51 @@ fn gen_input_b(input: &Value) -> Result<Input, String> {
     }
 }
 
+/// Repository root (the parent of the cases file's directory): `obj_file`
+/// inputs are paths relative to it.
+static REPO_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// A mesh file from the repository: positions and polygons only, in OBJ
+/// corner order (the CC0 body; read as numbers, never rendered).
+fn gen_obj_file(path: &str) -> Result<Input, String> {
+    let root = REPO_ROOT.get().cloned().unwrap_or_default();
+    let full = root.join(path);
+    let text = std::fs::read_to_string(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+    let mut g = Input::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let c: Vec<f64> = it
+                    .take(3)
+                    .map(|x| x.parse::<f64>().map_err(|e| e.to_string()))
+                    .collect::<Result<_, _>>()?;
+                if c.len() != 3 {
+                    return Err(format!("{path}: short vertex line"));
+                }
+                g.p(c[0], c[1], c[2]);
+            }
+            Some("f") => {
+                let n = g.pos.len() as i64;
+                let idx: Vec<u32> = it
+                    .map(|w| {
+                        let i: i64 = w
+                            .split('/')
+                            .next()
+                            .unwrap_or("")
+                            .parse()
+                            .map_err(|e: std::num::ParseIntError| e.to_string())?;
+                        Ok((if i < 0 { n + i } else { i - 1 }) as u32)
+                    })
+                    .collect::<Result<_, String>>()?;
+                g.face(&idx);
+            }
+            _ => {}
+        }
+    }
+    Ok(g)
+}
+
 fn gen_input(input: &Value) -> Result<Input, String> {
     let gen = input
         .get("generator")
@@ -329,6 +374,11 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         .ok_or("input.generator missing")?;
     let p = input.get("params").cloned().unwrap_or(json!({}));
     match gen {
+        "obj_file" => gen_obj_file(
+            p.get("path")
+                .and_then(Value::as_str)
+                .ok_or("input param path missing")?,
+        ),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
@@ -596,7 +646,7 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                 ..Default::default()
             };
             Ok((
-                "meshforge::uv::unwrap (project charts: normal-direction groups, orthographic projection, skyline raster packing)".into(),
+                "meshforge::uv::unwrap (project charts: normal-direction groups, orthographic projection; skyline raster packing, or a bounding-rectangle skyline from 128 charts on)".into(),
                 Box::new(move |mut m| {
                     let (t, r) = timed(|| meshforge::uv::unwrap(&mut m, &opts));
                     let r = r.map_err(|e| e.to_string())?;
@@ -853,6 +903,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let cases_dir = std::path::Path::new(&args.cases)
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()));
+    let _ = REPO_ROOT.set(cases_dir.unwrap_or_default());
     let bytes = match std::fs::read(&args.cases) {
         Ok(b) => b,
         Err(e) => {

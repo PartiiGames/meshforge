@@ -27,10 +27,14 @@ mod select;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_followups;
+#[cfg(test)]
 mod tests_modifiers;
 mod types;
 
-pub use budget::{DEFAULT_MAX_FACES, MAX_FACES_CEILING};
+pub use budget::{
+    DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
+};
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use select::Selection;
 pub use types::*;
@@ -61,6 +65,10 @@ pub struct SessionOptions {
     /// [`DEFAULT_MAX_FACES`], at most [`MAX_FACES_CEILING`]). Checked from
     /// the arguments before anything is allocated.
     pub max_faces: u64,
+    /// Largest face count of all objects together (default
+    /// [`DEFAULT_MAX_TOTAL_FACES`], at most [`MAX_TOTAL_FACES_CEILING`]; 0 =
+    /// the default). Checked the same way.
+    pub max_total_faces: u64,
 }
 
 impl Default for SessionOptions {
@@ -69,6 +77,7 @@ impl Default for SessionOptions {
             undo_memory_cap: 256 << 20,
             undo_max_steps: 256,
             max_faces: DEFAULT_MAX_FACES,
+            max_total_faces: DEFAULT_MAX_TOTAL_FACES,
         }
     }
 }
@@ -87,6 +96,11 @@ pub struct SessionObject {
     /// Non-destructive modifiers evaluated on top of `mesh` for preview and
     /// export. Edit commands change `mesh` (the cage).
     pub modifiers: ModifierStack,
+    /// `uv0` holds the UVs a primitive was created with (kept through edits,
+    /// `duplicate`, and `join`/`boolean` of such objects), not an unwrap or an
+    /// imported layout, so `uv_unwrap` replaces it without a warning. Cleared
+    /// when `uv_unwrap` writes `uv0`; false for imported objects.
+    pub(crate) uv0_generated: bool,
 }
 
 impl SessionObject {
@@ -253,15 +267,62 @@ fn in_range(
     }
 }
 
+fn mesh_tris(m: &Mesh) -> usize {
+    m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum()
+}
+
 /// Triangles, vertices, faces and bounding box of a mesh.
 fn mesh_stats(m: &Mesh) -> Stats {
     Stats {
-        tris: m.faces().map(|f| m.face_degree(f) - 2).sum(),
+        tris: mesh_tris(m),
         vertices: m.num_vertices(),
         faces: Some(m.num_faces()),
         bbox: m.bounding_box().map(bbox_info),
-        glb_bytes: None,
+        ..Default::default()
     }
+}
+
+/// (`bbox`, `cage_bbox`) of an object: the evaluated mesh's box and the
+/// cage's when it has modifiers (the stack's stage cache makes this cheap
+/// after the first evaluation), else the mesh's box and `None`.
+fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
+    let cage = o.mesh.bounding_box().map(bbox_info);
+    if o.modifiers.is_empty() {
+        (cage, None)
+    } else {
+        (o.evaluated().bounding_box().map(bbox_info), cage)
+    }
+}
+
+/// Stats of what export writes for an object: its mesh, or with a
+/// modifier stack the evaluated mesh plus the cage's counts and box in the
+/// `cage_*` fields.
+fn object_stats(o: &SessionObject) -> Stats {
+    if o.modifiers.is_empty() {
+        return mesh_stats(&o.mesh);
+    }
+    let cage = mesh_stats(&o.mesh);
+    Stats {
+        cage_tris: Some(cage.tris),
+        cage_vertices: Some(cage.vertices),
+        cage_faces: cage.faces,
+        cage_bbox: cage.bbox,
+        ..mesh_stats(&o.evaluated())
+    }
+}
+
+/// Counts of an object's evaluated stack (`None` without modifiers).
+fn evaluated_counts(o: &SessionObject) -> Option<EvaluatedCounts> {
+    if o.modifiers.is_empty() {
+        return None;
+    }
+    let ev = o.evaluated();
+    Some(EvaluatedCounts {
+        vertices: ev.num_vertices(),
+        edges: ev.num_edges(),
+        faces: ev.num_faces(),
+        triangles: mesh_tris(&ev),
+    })
 }
 
 fn bbox_info(b: Aabb) -> BBox {
@@ -353,6 +414,11 @@ impl Session {
         } else {
             s.set_max_faces(opts.max_faces);
         }
+        if opts.max_total_faces == 0 {
+            s.opts.max_total_faces = DEFAULT_MAX_TOTAL_FACES;
+        } else {
+            s.set_max_total_faces(opts.max_total_faces);
+        }
         s
     }
 
@@ -370,6 +436,31 @@ impl Session {
     /// `{"op":"set_limits","max_faces":n}`.
     pub fn set_max_faces(&mut self, n: u64) {
         self.opts.max_faces = n.clamp(1, MAX_FACES_CEILING);
+    }
+
+    /// The session-wide face budget: the largest face count of all objects
+    /// together (see [`Session::total_faces`]).
+    pub fn max_total_faces(&self) -> u64 {
+        if self.opts.max_total_faces == 0 {
+            DEFAULT_MAX_TOTAL_FACES
+        } else {
+            self.opts.max_total_faces
+        }
+    }
+
+    /// Sets the session-wide face budget, clamped to
+    /// `1..=MAX_TOTAL_FACES_CEILING`. Same as
+    /// `{"op":"set_limits","max_total_faces":n}`.
+    pub fn set_max_total_faces(&mut self, n: u64) {
+        self.opts.max_total_faces = n.clamp(1, MAX_TOTAL_FACES_CEILING);
+    }
+
+    fn limits(&self) -> Limits {
+        Limits {
+            max_faces: self.max_faces(),
+            max_total_faces: self.max_total_faces(),
+            total_faces: self.total_faces(),
+        }
     }
 
     /// The session's materials; a face's `material` layer value indexes this.
@@ -429,7 +520,7 @@ impl Session {
     pub fn apply_json(&mut self, input: &str) -> String {
         let out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
-                json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string() })})
+                json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string(), field: None, expected: None })})
             }
             Ok(Value::Array(cmds)) => {
                 let mut results = Vec::with_capacity(cmds.len());
@@ -460,9 +551,18 @@ impl Session {
     }
 
     fn apply_value(&mut self, v: Value) -> Result<CommandResult, CommandError> {
-        let cmd = Command::deserialize(v).map_err(|e| CommandError::Parse {
-            detail: e.to_string(),
-        })?;
+        let cmd = match Command::deserialize(&v) {
+            Ok(c) => c,
+            Err(e) => {
+                let detail = e.to_string();
+                let (field, expected) = schema::locate_parse_error(&v, &detail);
+                return Err(CommandError::Parse {
+                    detail,
+                    field,
+                    expected,
+                });
+            }
+        };
         self.apply(cmd)
     }
 
@@ -738,7 +838,7 @@ impl Session {
             object: Some(o.name.clone()),
             counts: Some(counts(&o.mesh)),
             selection: Some(o.selection.info()),
-            stats: Some(mesh_stats(&o.mesh)),
+            stats: Some(object_stats(o)),
             ..Default::default()
         }
     }
@@ -783,6 +883,7 @@ impl Session {
             skeleton,
             selection: Selection::empty(),
             modifiers: ModifierStack::new(),
+            uv0_generated: false,
         });
     }
 
@@ -854,6 +955,16 @@ impl Session {
         }
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![name];
+        for (k, v) in [
+            ("new_faces", &new_faces),
+            ("new_vertices", &new_vertices),
+            ("deleted_faces", &deleted_faces),
+            ("deleted_vertices", &deleted_vertices),
+        ] {
+            if v.len() > MAX_LISTED_IDS {
+                res.id_counts.insert(k.into(), v.len());
+            }
+        }
         res.new_faces = capped(new_faces, &mut truncated);
         res.new_vertices = capped(new_vertices, &mut truncated);
         res.deleted_faces = capped(deleted_faces, &mut truncated);
@@ -1196,7 +1307,9 @@ impl Session {
                     None => self.unique_name(kind.as_str()),
                 };
                 self.insert_object(tx, name.clone(), mesh, None);
-                let mut res = self.base_result(op, self.objects.len() - 1);
+                let new = self.objects.len() - 1;
+                self.objects[new].uv0_generated = true;
+                let mut res = self.base_result(op, new);
                 res.created_objects = vec![name.clone()];
                 res.changed_objects = vec![name];
                 Ok(res)
@@ -1307,8 +1420,13 @@ impl Session {
                 let idx = self.require(&object)?;
                 let widx = self.require(&with)?;
                 let other = self.objects[widx].mesh.clone();
+                let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
-                self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))
+                let res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))?;
+                // The result carries the operand's UVs too.
+                self.objects[idx].uv0_generated &= other_generated;
+                Ok(res)
             }
             Command::DeleteFaces {
                 object,
@@ -1365,7 +1483,10 @@ impl Session {
                 };
                 if let Some(a) = feature_angle {
                     if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
-                        return Err(CommandError::invalid("feature_angle", "must be in [0, 180]"));
+                        return Err(CommandError::invalid(
+                            "feature_angle",
+                            "must be in [0, 180]",
+                        ));
                     }
                 }
                 let o = &self.objects[idx];
@@ -1552,18 +1673,50 @@ impl Session {
                 object,
                 index,
                 modifier,
+                set,
                 enabled,
             } => {
                 let idx = self.require(&object)?;
                 self.check_modifier_index("index", idx, index)?;
-                if modifier.is_none() && enabled.is_none() {
-                    return Err(CommandError::invalid(
-                        "modifier",
-                        "give modifier and/or enabled",
+                if modifier.is_none() && set.is_none() && enabled.is_none() {
+                    return Err(CommandError::invalid_with(
+                        "set",
+                        "give set (the keys to change), modifier (a whole new definition) and/or enabled",
+                        "set, modifier or enabled",
+                        "e.g. \"set\":{\"count\":5}",
                     ));
                 }
+                let partial = set.is_some();
+                let modifier = match (modifier, set) {
+                    (Some(_), Some(_)) => return Err(CommandError::invalid_with(
+                        "set",
+                        "give either set (some keys) or modifier (the whole definition), not both",
+                        "set or modifier",
+                        "",
+                    )),
+                    (Some(m), None) => Some(m),
+                    (None, Some(keys)) => Some(merge_modifier(
+                        &self.objects[idx].modifiers.entries()[index],
+                        &keys,
+                    )?),
+                    (None, None) => None,
+                };
                 if let Some(m) = &modifier {
-                    check_modifier(m)?;
+                    check_modifier(m).map_err(|e| match e {
+                        // A partial change names the key as given: set.count.
+                        CommandError::InvalidArgument {
+                            field,
+                            reason,
+                            valid_range,
+                            hint,
+                        } if partial => CommandError::InvalidArgument {
+                            field: field.replacen("modifier.", "set.", 1),
+                            reason,
+                            valid_range,
+                            hint,
+                        },
+                        e => e,
+                    })?;
                 }
                 self.save_modifiers(tx, idx);
                 let e = &mut self.objects[idx].modifiers.entries_mut()[index];
@@ -1721,7 +1874,10 @@ impl Session {
                 }
                 if let Some(l) = layer {
                     if l.is_empty() || l == NORMAL {
-                        return Err(CommandError::invalid("layer", "must be a UV layer name such as uv0 or uv1"));
+                        return Err(CommandError::invalid(
+                            "layer",
+                            "must be a UV layer name such as uv0 or uv1",
+                        ));
                     }
                     opts.layer = l;
                 }
@@ -1740,13 +1896,19 @@ impl Session {
                 }
                 if let Some(d) = max_deviation_deg {
                     if !d.is_finite() || !(d > 0.0 && d <= 90.0) {
-                        return Err(CommandError::invalid("max_deviation_deg", "must be in (0, 90]"));
+                        return Err(CommandError::invalid(
+                            "max_deviation_deg",
+                            "must be in (0, 90]",
+                        ));
                     }
                     opts.max_deviation_deg = d;
                 }
                 if let Some(a) = angle_limit_deg {
                     if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
-                        return Err(CommandError::invalid("angle_limit_deg", "must be in (0, 180]"));
+                        return Err(CommandError::invalid(
+                            "angle_limit_deg",
+                            "must be in (0, 180]",
+                        ));
                     }
                     opts.angle_limit_deg = a;
                 }
@@ -1758,10 +1920,20 @@ impl Session {
                 }
                 if let Some(a) = o.mesh.attr(AttrDomain::Corner, &opts.layer) {
                     if a.kind() != crate::attr::AttrKind::Vec2 {
-                        return Err(CommandError::invalid("layer", "exists and is not a Vec2 layer"));
+                        return Err(CommandError::invalid(
+                            "layer",
+                            "exists and is not a Vec2 layer",
+                        ));
                     }
                 }
-                self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts))
+                // Replacing a primitive's generated uv0 is expected: no warning.
+                let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
+                let res =
+                    self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
+                if opts.layer == crate::attr::UV0 {
+                    self.objects[idx].uv0_generated = false;
+                }
+                Ok(res)
             }
             Command::Select {
                 object,
@@ -1776,7 +1948,7 @@ impl Session {
                 let mut res = self.base_result(op, idx);
                 if empty {
                     res.warnings.push(format!(
-                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox"
+                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox (cage_bbox when the object has modifiers: selectors act on the cage)"
                     ));
                 }
                 Ok(res)
@@ -1918,7 +2090,10 @@ impl Session {
                 path,
                 apply_modifiers.unwrap_or(true),
             ),
-            Command::SetLimits { max_faces } => {
+            Command::SetLimits {
+                max_faces,
+                max_total_faces,
+            } => {
                 if let Some(n) = max_faces {
                     if !(1..=MAX_FACES_CEILING).contains(&n) {
                         return Err(CommandError::invalid_with(
@@ -1928,15 +2103,36 @@ impl Session {
                             "",
                         ));
                     }
+                }
+                if let Some(n) = max_total_faces {
+                    if !(1..=MAX_TOTAL_FACES_CEILING).contains(&n) {
+                        return Err(CommandError::invalid_with(
+                            "max_total_faces",
+                            format!("must be in 1..={MAX_TOTAL_FACES_CEILING}, got {n}"),
+                            format!("1..={MAX_TOTAL_FACES_CEILING}"),
+                            "",
+                        ));
+                    }
+                }
+                if let Some(n) = max_faces {
                     self.set_max_faces(n);
                 }
-                Ok(CommandResult {
+                if let Some(n) = max_total_faces {
+                    self.set_max_total_faces(n);
+                }
+                let mut res = CommandResult {
                     op: op.into(),
-                    limits: Some(Limits {
-                        max_faces: self.max_faces(),
-                    }),
+                    limits: Some(self.limits()),
                     ..Default::default()
-                })
+                };
+                let l = self.limits();
+                if l.total_faces > l.max_total_faces {
+                    res.warnings.push(format!(
+                        "the session already has {} faces, over max_total_faces {}: commands that add faces will fail until objects are removed or reduced",
+                        l.total_faces, l.max_total_faces
+                    ));
+                }
+                Ok(res)
             }
             Command::Inset {
                 object,
@@ -2147,21 +2343,15 @@ impl Session {
                         vertices: m.num_vertices(),
                         edges: m.num_edges(),
                         faces: m.num_faces(),
-                        triangles: m.faces().map(|f| m.face_degree(f) - 2).sum(),
+                        triangles: mesh_tris(m),
                         vertex_slots: m.vertex_slots(),
                         face_slots: m.face_slots(),
                         shells: m.shell_ids().1,
                         boundary_loops: m.boundary_loops().len(),
+                        evaluated: evaluated_counts(o),
                     })
                 }
-                QueryItem::Bbox => {
-                    q.bbox = m.bounding_box().map(|b| BBox {
-                        min: b.min,
-                        max: b.max,
-                        center: b.center(),
-                        size: b.size(),
-                    })
-                }
+                QueryItem::Bbox => (q.bbox, q.cage_bbox) = object_bboxes(o),
                 QueryItem::Selection => q.selection = Some(o.selection.info()),
                 QueryItem::Faces => {
                     let ids: Vec<u32> = match &faces {
@@ -2329,9 +2519,95 @@ fn check_supported(cmd: &Command) -> Result<(), CommandError> {
 }
 
 fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {
-    m.kind
-        .validate()
-        .map_err(|e| CommandError::invalid(&format!("modifier.{}", e.field), e.reason))
+    m.kind.validate().map_err(|e| {
+        // The accepted range comes from the field's own schema bound; the
+        // bound the value breaks when it is a number (count >= 1).
+        let value = serde_json::to_value(m)
+            .ok()
+            .and_then(|v| v.get(e.field).and_then(Value::as_f64));
+        let range = schema::modifier_field(crate::modifiers::Modifier::type_name(&m.kind), e.field)
+            .and_then(|f| f.range)
+            .map(|r| match value {
+                Some(x) => r.violated(e.field, x),
+                None => r.text(e.field),
+            });
+        CommandError::InvalidArgument {
+            field: format!("modifier.{}", e.field),
+            reason: e.reason,
+            valid_range: range,
+            hint: None,
+        }
+    })
+}
+
+/// `entry` with the keys of `set` changed (`set_modifier`'s `set`). Errors
+/// name the offending key as `set.<key>`.
+pub(crate) fn merge_modifier(
+    entry: &ModifierEntry,
+    set: &serde_json::Map<String, Value>,
+) -> Result<ModifierEntry, CommandError> {
+    let base = serde_json::to_value(entry).map_err(|e| {
+        CommandError::invalid_with(
+            "set",
+            format!("this modifier cannot be changed key by key ({e})"),
+            "a built-in modifier",
+            "pass the whole definition in modifier instead",
+        )
+    })?;
+    let ty = base.get("type").cloned().unwrap_or(Value::Null);
+    if let Some(t) = set.get("type") {
+        if *t != ty {
+            return Err(CommandError::invalid_with(
+                "set.type",
+                format!("set changes parameters of the existing {ty} modifier and cannot change its type to {t}"),
+                format!("{ty}"),
+                "pass the whole new definition in modifier instead, or add_modifier",
+            ));
+        }
+    }
+    let merged = |keys: &mut dyn Iterator<Item = (&String, &Value)>| {
+        let mut v = base.clone();
+        if let Some(o) = v.as_object_mut() {
+            for (k, x) in keys {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        ModifierEntry::deserialize(&v)
+    };
+    match merged(&mut set.iter()) {
+        Ok(e) => Ok(e),
+        Err(err) => {
+            // Name the first key that fails on its own.
+            let bad = set
+                .iter()
+                .find(|kv| merged(&mut std::iter::once(*kv)).is_err());
+            let key = bad.map_or("set".to_string(), |(k, _)| format!("set.{k}"));
+            // A known key with a bad value: say what that field accepts,
+            // from its own schema type and bound (`count >= 1`).
+            let field = bad.and_then(|(k, _)| schema::modifier_field(ty.as_str()?, k));
+            if let (Some((_, v)), Some(f)) = (bad, field) {
+                let (reason, range) = match (f.range, v.as_f64()) {
+                    (Some(r), Some(x)) => {
+                        let want = r.violated(f.name, x);
+                        let whole = if f.ty == "int" {
+                            "a whole number with "
+                        } else {
+                            ""
+                        };
+                        (format!("must be {whole}{want}, got {v}"), want)
+                    }
+                    _ => (format!("must be {}, got {v}", f.ty), f.ty.to_string()),
+                };
+                return Err(CommandError::invalid_with(&key, reason, range, ""));
+            }
+            Err(CommandError::invalid_with(
+                &key,
+                err.to_string(),
+                format!("the {ty} modifier's keys (meshforge ops set_modifier, or the schema's \"modifier\" types)"),
+                "",
+            ))
+        }
+    }
 }
 
 /// JSON form of an error: its fields, `code`, and a readable `message`.

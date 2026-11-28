@@ -308,8 +308,11 @@ pub struct AutoWeightsOptions {
     pub body_shells: Option<Vec<ShellSelector>>,
     /// Shells that get one weight set each.
     pub rigid_shells: Vec<ShellSelector>,
-    /// Finger knuckle blend half-width as a fraction of the phalanx length
-    /// (β, design §4.2). Default 0.15. 0 disables the finger pass.
+    /// Finger knuckle blend half-width as a fraction of the shorter phalanx
+    /// (β, design §4.2, §12), at most 0.5. Default 0.5: each phalanx's
+    /// weight is a hat peaking at its middle (W5's 0.15 left the phalanges
+    /// nearly rigid, which crumpled and interpenetrated the fist under
+    /// LBS). 0 disables the finger pass.
     pub finger_blend: f32,
     /// Dorsal knuckle shift, in units of the finger radius at that knuckle
     /// (or of 0.8 × the blend half-width, if larger: low-poly hands).
@@ -322,6 +325,20 @@ pub struct AutoWeightsOptions {
     /// ring count; with the shift the joint plane is not 50/50 on the back
     /// and the knuckle stays round. 0 gives the symmetric blend.
     pub finger_dorsal_shift: f32,
+    /// Jacobi smoothing steps (cotan, λ = 0.5) over the finger vertices
+    /// and their one-ring after the finger pass (design §12). Default 2.
+    pub finger_smoothing: u32,
+    /// Share of the distal phalanx's weight that stays on the middle
+    /// phalanx out to the fingertip (design §12), so a curled tip trails
+    /// its joint instead of driving into the palm. Default 0.3; 0 makes
+    /// the distal phalanx rigid. Clamped to [0, 0.5].
+    pub finger_tip_lag: f32,
+    /// Largest total hand + finger weight on transferred garment shells
+    /// around the wrist (sleeve cuffs, design §12): the cuff follows the
+    /// forearm twist instead of rolling with the hand. Default 1 (off): on
+    /// hlab's fused base layer it let the cuff separate from the wrist skin
+    /// (poke 0 → 2–7 at 0.35); a loose cuff may want 0.35–0.6.
+    pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
     /// Hair chain blend half-width as a fraction of the segment length.
@@ -351,8 +368,11 @@ impl Default for AutoWeightsOptions {
             joint_roles: None,
             body_shells: None,
             rigid_shells: Vec::new(),
-            finger_blend: 0.15,
+            finger_blend: 0.5,
             finger_dorsal_shift: 0.75,
+            finger_smoothing: 2,
+            finger_tip_lag: 0.3,
+            sleeve_hand_cap: 1.0,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),

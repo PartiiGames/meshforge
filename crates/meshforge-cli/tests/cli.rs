@@ -1056,3 +1056,373 @@ fn docs_worked_chair_example() {
         "a closed chair has no problems: {j}"
     );
 }
+
+#[test]
+fn lindii_followups_cli() {
+    let d = tmpdir("followups");
+    // Imports over the face budget: budget_exceeded (not io), with fields.
+    std::fs::write(
+        d.join("plate.obj"),
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n",
+    )
+    .unwrap();
+    let r = run_in(
+        &d,
+        &["apply", "--in", "plate.obj", "--max-faces", "1"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "budget_exceeded", "{j}");
+    assert_eq!(j["error"]["field"], "data");
+    assert!(r.stderr.contains("--max-faces"), "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--in",
+            "a=plate.obj",
+            "--in",
+            "b=plate.obj",
+            "--max-total-faces",
+            "3",
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["limit_kind"], "total", "{j}");
+    assert!(r.stderr.contains("--max-total-faces"), "{}", r.stderr);
+    // --max-total-faces is stored in the session.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "--max-total-faces",
+            "100",
+            "-e",
+            CUBE,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["info", "s.mfs"], None);
+    assert_eq!(r.json()["session"]["max_total_faces"], 100);
+    // Parse errors: field path and expected type, and the fix line says it.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"uv_sphere","name":"rock"},{"op":"displace","object":"rock","noise":{"seed":"x"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "noise.seed");
+    assert_eq!(j["error"]["expected"], "int");
+    assert_eq!(j["failed_index"], 1);
+    assert!(r.stderr.contains("'noise.seed' takes int"), "{}", r.stderr);
+    // Unknown modifier type: the hint lists modifier types, not ops.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"add_modifier","object":"post","modifier":{"type":"wave"}}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.contains("Modifier types:") && h.contains("subdivide") && !h.contains("create_primitive"),
+        "{h}"
+    );
+    // Open boolean operand.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"box"},{"op":"create_primitive","kind":"grid","name":"sheet"},{"op":"boolean","object":"box","with":"sheet","mode":"union"}]"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "invalid_argument");
+    assert_eq!(j["error"]["field"], "with");
+}
+
+#[test]
+fn apply_preview_uses_preview_defaults() {
+    let d = tmpdir("apply-preview");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"select","object":"post","select":{"all":true}}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--preview", "p.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], false, "{j}");
+    assert_eq!(j["preview"]["wireframe"], false);
+    assert_eq!(j["preview"]["shading"], "auto");
+    let (w, _, rgb) = decode_png(&std::fs::read(d.join("p.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert_eq!(
+        orange, 0,
+        "no selection colour without --highlight-selection"
+    );
+    assert!(w > 0);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            batch,
+            "--preview",
+            "q.png",
+            "--highlight-selection",
+            "--wireframe",
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["preview"]["highlight"], true, "{j}");
+    assert_eq!(j["preview"]["wireframe"], true);
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("q.png")).unwrap());
+    let orange = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 80)
+        .count();
+    assert!(orange > 100, "selection shown when asked ({orange})");
+}
+
+#[test]
+fn preview_uv_and_info_with_modifiers() {
+    let d = tmpdir("uv-info");
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"uv_unwrap","object":"crate"},{"op":"add_modifier","object":"crate","modifier":{"type":"array","count":5,"offset":[2,0,0]}}]"#;
+    assert_eq!(
+        run_in(&d, &["apply", "--session", "c.mfs", "-e", batch], None).code,
+        0
+    );
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv.png", "--uv", "--json"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["uv"], "uv0");
+    assert!(j["objects"][0]["charts"].as_u64().unwrap() >= 1, "{j}");
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("uv.png")).unwrap());
+    let coloured = rgb
+        .chunks_exact(3)
+        .filter(|p| p.iter().max().unwrap() - p.iter().min().unwrap() > 40)
+        .count();
+    assert!(coloured > 1000, "charts are filled ({coloured} px)");
+    let r = run_in(
+        &d,
+        &["preview", "c.mfs", "-o", "uv2.png", "--uv", "uv7", "--json"],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "no_uv_layer");
+    // info: the stack and evaluated counts next to the cage.
+    let r = run_in(&d, &["info", "c.mfs"], None);
+    let j = r.json();
+    let o = &j["object_details"][0];
+    assert_eq!(o["faces"], 6);
+    assert_eq!(o["modifiers"]["evaluated"]["faces"], 30, "{o}");
+    assert_eq!(o["modifiers"]["stack"][0]["type"], "array");
+    assert_eq!(j["totals"]["evaluated_faces"], 30);
+    let r = run_in(&d, &["info", "c.mfs", "--text"], None);
+    assert!(
+        r.stdout.contains("modifiers: array -> evaluated"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn preview_counts_and_hatches_back_faces() {
+    let d = tmpdir("backfaces");
+    // An inward extrusion of a red box: its new walls face in.
+    let bad = r#"[{"op":"create_primitive","kind":"cube","name":"kart"},{"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]},{"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},{"op":"extrude","object":"kart","distance":-0.4}]"#;
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            bad,
+            "--session",
+            "bad.mfs",
+            "--preview",
+            "bad.png",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let n = j["preview"]["back_faces_visible"].as_u64().unwrap();
+    assert!(n > 0, "{j}");
+    assert!(j["preview"]["back_face_pixels"].as_u64().unwrap() > 10_000, "{j}");
+    assert!(j["preview"]["back_faces_by_view"][0]["pixels"].as_u64().unwrap() > 0, "{j}");
+    assert_eq!(j["preview"]["back_faces_by_view"][0]["view"], "front");
+    assert_eq!(j["preview"]["materials"], true);
+    assert!(r.stderr.contains("visible back faces"), "{}", r.stderr);
+    let magenta = |file: &str| {
+        let (_, _, rgb) = decode_png(&std::fs::read(d.join(file)).unwrap());
+        rgb.chunks_exact(3)
+            .filter(|p| p[0] == 255 && p[1] == 0 && p[2] == 255)
+            .count()
+    };
+    assert!(magenta("bad.png") > 1000, "hatch drawn");
+    // `preview` reports the same count, with materials or without.
+    let r = run_in(&d, &["preview", "bad.mfs", "-o", "p.png", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["back_faces_visible"].as_u64(), Some(n));
+    let r = run_in(
+        &d,
+        &[
+            "preview",
+            "bad.mfs",
+            "-o",
+            "g.png",
+            "--no-materials",
+            "--json",
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["materials"], false);
+    assert_eq!(j["back_faces_visible"].as_u64(), Some(n));
+    assert!(magenta("g.png") > 1000);
+    let r = run_in(&d, &["preview", "bad.mfs", "-o", "t.png"], None);
+    assert!(r.stdout.contains("visible back faces"), "{}", r.stdout);
+    // A clean red box: none.
+    let clean = r#"[{"op":"create_primitive","kind":"cube","name":"kart"},{"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]}]"#;
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            clean,
+            "--preview",
+            "ok.png",
+            "--no-materials",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["back_faces_visible"], 0, "{j}");
+    assert_eq!(j["preview"]["back_face_pixels"], 0, "{j}");
+    assert_eq!(j["preview"]["materials"], false);
+    // A clean sphere and torus: silhouette specks (the default 512 tiles
+    // show a few back-face pixels at the rims) neither count nor warn.
+    let round = r#"[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},{"op":"create_primitive","kind":"torus","name":"ring","center":[2,0,0]}]"#;
+    let r = run_in(&d, &["apply", "-e", round, "--preview", "round.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["preview"]["back_faces_visible"], 0, "{j}");
+    assert_eq!(j["preview"]["back_face_pixels"], 0, "{j}");
+    assert!(!r.stderr.contains("back faces"), "{}", r.stderr);
+    assert_eq!(magenta("ok.png"), 0);
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("ok.png")).unwrap());
+    let red = rgb
+        .chunks_exact(3)
+        .filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 60)
+        .count();
+    assert_eq!(red, 0, "--no-materials draws grey");
+}
+
+#[test]
+fn bbox_is_evaluated_in_info_and_replies() {
+    let d = tmpdir("bbox-eval");
+    // A radial fence: one post at x=2, eight copies around the origin.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"fence","size":0.2,"center":[2,0,0]},{"op":"add_modifier","object":"fence","modifier":{"type":"array","count":8,"axis":"y"}}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--session", "f.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let st = &j["results"][1]["stats"];
+    let x = |v: &Value| v.as_f64().unwrap();
+    assert!((x(&st["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{st}");
+    assert!((x(&st["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{st}");
+    assert_eq!((&st["tris"], &st["cage_tris"]), (&serde_json::json!(96), &serde_json::json!(12)), "{st}");
+    assert_eq!((&st["vertices"], &st["cage_vertices"]), (&serde_json::json!(64), &serde_json::json!(8)), "{st}");
+    assert_eq!((&st["faces"], &st["cage_faces"]), (&serde_json::json!(48), &serde_json::json!(6)), "{st}");
+    // --dry-run: cage counts with the evaluated ones beside them.
+    let r = run_in(&d, &["apply", "-e", batch, "--dry-run"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let o = &r.json()["dry_run"]["objects"][0];
+    assert_eq!(o["counts"]["faces"], 6, "{o}");
+    assert_eq!(o["counts"]["evaluated"]["triangles"], 96, "{o}");
+    assert!((x(&o["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{o}");
+    let j = run_in(&d, &["info", "f.mfs"], None).json();
+    assert!((x(&j["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{j}");
+    assert!((x(&j["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{j}");
+    let o = &j["object_details"][0];
+    assert!((x(&o["bbox"]["min"][0]) + 2.1).abs() < 1e-4, "{o}");
+    assert!((x(&o["cage_bbox"]["min"][0]) - 1.9).abs() < 1e-4, "{o}");
+    // --out: GLB stats are the evaluated box; OBJ holds the cage.
+    let r = run_in(&d, &["apply", "--session", "f.mfs", "-o", "f.glb"], None);
+    assert!((x(&r.json()["bbox"]["min"][0]) + 2.1).abs() < 1e-4);
+    let r = run_in(&d, &["apply", "--session", "f.mfs", "-o", "f.obj"], None);
+    assert!((x(&r.json()["bbox"]["min"][0]) - 1.9).abs() < 1e-4);
+    assert!(
+        r.stderr.contains("modifier stacks are not written"),
+        "{}",
+        r.stderr
+    );
+    // No modifiers: no cage_bbox.
+    let j = run_in(&d, &["info", "f.glb"], None).json();
+    assert!(j["cage_bbox"].is_null(), "{j}");
+    assert!(j["object_details"][0]["cage_bbox"].is_null());
+}
+
+#[test]
+fn validate_reports_self_intersection_with_a_fix() {
+    let d = tmpdir("self-intersect");
+    // An unclamped bevel wider than the box folds it through itself.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"block"},{"op":"bevel","object":"block","select":{"all":true},"width":0.8,"clamp":false}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "block.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "block.glb", "--json"], None);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    let j = r.json();
+    let probs = j["problems"].as_array().unwrap();
+    let p = probs
+        .iter()
+        .find(|p| p["kind"] == "self_intersection")
+        .unwrap_or_else(|| panic!("{j}"));
+    let fix = p["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("clamp") && fix.contains("boolean") && fix.contains("solidify"),
+        "{fix}"
+    );
+    assert!(
+        !probs.iter().any(|p| p["kind"] == "invalid_topology"),
+        "{j}"
+    );
+    assert!(!j.to_string().contains("should not happen"), "{j}");
+    // Two overlapping boxes joined into one object: a warning, still valid.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"create_primitive","kind":"cube","name":"lid","size":0.6,"center":[0.2,0.5,0]},{"op":"join","objects":["crate","lid"],"name":"crate"}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "crate.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "crate.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let j = r.json();
+    assert_eq!(j["valid"], true, "{j}");
+    let probs = j["problems"].as_array().unwrap();
+    let p = probs
+        .iter()
+        .find(|p| p["kind"] == "overlapping_parts")
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(p["severity"], "warning");
+    assert!(p["fix"].as_str().unwrap().contains("boolean union"), "{p}");
+    assert!(
+        !probs.iter().any(|p| p["kind"] == "self_intersection"),
+        "{j}"
+    );
+}

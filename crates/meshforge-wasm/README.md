@@ -29,6 +29,21 @@ colours); `flat = false` gives one render vertex per mesh vertex with smooth
 normals and no UVs. Each `MeshBuffers` getter moves its array out, so read
 each once.
 
+Indexed render data with export-quality normals (vertices split at hard
+edges and UV seams, as `export_glb` writes them), grouped by material:
+
+```js
+const s = Session.with_limits(50000, 0);         // max_faces, max_total_faces (0 = default)
+const d = s.render_data('box', 'auto', 30, false); // normals auto|flat|smooth|keep, angle, cage
+d.positions(); d.normals(); d.uvs(); d.indices(); d.tri_faces();
+d.groups();                                      // Uint32Array: start, count, material per group
+JSON.parse(d.materials_json());                  // [{name, color, metallic, roughness}]
+ops_schema_json();                               // the command schema
+```
+
+Games should use the wrapper in `web/runtime/meshforge.js` instead
+(`docs/partii-runtime.md`).
+
 ## Weights (glb in, glb out)
 
 In the full build and the small `weights-only` build:

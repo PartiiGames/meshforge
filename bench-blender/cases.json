@@ -128,6 +128,15 @@
       "expect": { "verts": 32514, "edges": 65280, "faces": 32768 }
     },
     {
+      "name": "uv_project_body",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "obj_file", "params": { "path": "testdata/cc0/makehuman/body_game.obj" } },
+      "op": "uv_project_pack",
+      "op_params": { "method": "project", "angle_limit_deg": 66.0, "area_weight": 0.0, "margin": 0.001 },
+      "expect": { "verts": 7502, "edges": 22500, "faces": 15000 }
+    },
+    {
       "name": "decimate_50pct",
       "status": "active",
       "phase": "M4",

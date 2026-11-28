@@ -35,6 +35,7 @@ fn load(path: &str) -> CliResult<Loaded> {
             bytes: std::fs::metadata(path).map_or(0, |m| m.len() as usize),
             session_info: Some(
                 json!({"logged_commands": sf.log.len(), "max_faces": sf.max_faces,
+                "max_total_faces": sf.max_total_faces, "total_faces": session.total_faces(),
                 "history": {"undo": h.undo, "redo": h.redo}}),
             ),
             session,
@@ -162,11 +163,36 @@ fn fmt3(v: &Value) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// Grows the box (`lo`, `hi`) by a `{"min","max"}` JSON box.
+fn grow(b: &Value, lo: &mut [f64; 3], hi: &mut [f64; 3]) {
+    if let (Some(mn), Some(mx)) = (b["min"].as_array(), b["max"].as_array()) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(mn[k].as_f64().unwrap_or(0.0));
+            hi[k] = hi[k].max(mx[k].as_f64().unwrap_or(0.0));
+        }
+    }
+}
+
+fn bbox_json(lo: [f64; 3], hi: [f64; 3]) -> Value {
+    if lo[0].is_finite() {
+        let size: Vec<f64> = (0..3).map(|k| hi[k] - lo[k]).collect();
+        let center: Vec<f64> = (0..3).map(|k| (hi[k] + lo[k]) * 0.5).collect();
+        json!({"min": lo, "max": hi, "center": center, "size": size})
+    } else {
+        Value::Null
+    }
+}
+
 pub fn info(path: &str) -> CliResult<Out> {
     let mut l = load(path)?;
     let mut objects = Vec::new();
     let (mut tv, mut te, mut tf, mut tt) = (0u64, 0u64, 0u64, 0u64);
+    // Totals with modifier stacks evaluated (what export writes).
+    let (mut ev_faces, mut ev_tris) = (0u64, 0u64);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    // The cages' box, reported when some object has modifiers.
+    let (mut clo, mut chi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut any_modifiers = false;
     let mut mats_all: Vec<i32> = Vec::new();
     for (i, name) in l.names.clone().iter().enumerate() {
         let q = query(
@@ -179,21 +205,47 @@ pub fn info(path: &str) -> CliResult<Out> {
         te += c["edges"].as_u64().unwrap_or(0);
         tf += c["faces"].as_u64().unwrap_or(0);
         tt += c["triangles"].as_u64().unwrap_or(0);
-        if let (Some(mn), Some(mx)) = (q["bbox"]["min"].as_array(), q["bbox"]["max"].as_array()) {
-            for k in 0..3 {
-                lo[k] = lo[k].min(mn[k].as_f64().unwrap_or(0.0));
-                hi[k] = hi[k].max(mx[k].as_f64().unwrap_or(0.0));
-            }
+        grow(&q["bbox"], &mut lo, &mut hi);
+        if q["cage_bbox"].is_null() {
+            grow(&q["bbox"], &mut clo, &mut chi);
+        } else {
+            any_modifiers = true;
+            grow(&q["cage_bbox"], &mut clo, &mut chi);
         }
         let mats = materials_used(&o.mesh);
         mats_all.extend(&mats);
         let st = l.stats.get(i);
+        // A modifier stack: the stack and the evaluated (exported) counts
+        // next to the cage counts above.
+        let modifiers = if o.modifiers.is_empty() {
+            Value::Null
+        } else {
+            let info = o.modifiers_info();
+            let ev = o.evaluated();
+            let tris: usize = ev
+                .faces()
+                .map(|f| ev.face_degree(f).saturating_sub(2))
+                .sum();
+            ev_faces += ev.num_faces() as u64;
+            ev_tris += tris as u64;
+            json!({
+                "stack": info.stack, "stages": info.stages,
+                "evaluated": {"vertices": ev.num_vertices(), "edges": ev.num_edges(),
+                    "faces": ev.num_faces(), "triangles": tris},
+            })
+        };
+        if modifiers.is_null() {
+            ev_faces += c["faces"].as_u64().unwrap_or(0);
+            ev_tris += c["triangles"].as_u64().unwrap_or(0);
+        }
         objects.push(json!({
+            "modifiers": modifiers,
             "name": name,
             "vertices": c["vertices"], "edges": c["edges"], "faces": c["faces"], "triangles": c["triangles"],
             "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(&o.mesh),
             "closed": c["boundary_loops"] == json!(0),
             "bbox": q["bbox"],
+            "cage_bbox": q["cage_bbox"],
             "attributes": attr_layers(&o.mesh),
             "materials": mats.len(),
             "selection": {"domain": o.selection.domain, "count": o.selection.ids.len()},
@@ -217,10 +269,9 @@ pub fn info(path: &str) -> CliResult<Out> {
         mats_all.len()
     };
     let (morph_meshes, morph_total) = morph_targets(&l.doc);
-    let bbox = if lo[0].is_finite() {
-        let size: Vec<f64> = (0..3).map(|k| hi[k] - lo[k]).collect();
-        let center: Vec<f64> = (0..3).map(|k| (hi[k] + lo[k]) * 0.5).collect();
-        json!({"min": lo, "max": hi, "center": center, "size": size})
+    let bbox = bbox_json(lo, hi);
+    let cage_bbox = if any_modifiers {
+        bbox_json(clo, chi)
     } else {
         Value::Null
     };
@@ -235,8 +286,10 @@ pub fn info(path: &str) -> CliResult<Out> {
         "format": l.format,
         "bytes": l.bytes,
         "objects": objects.len(),
-        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt},
+        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt,
+            "evaluated_faces": ev_faces, "evaluated_triangles": ev_tris},
         "bbox": bbox,
+        "cage_bbox": cage_bbox,
         "materials": materials,
         "skins": if l.doc.is_some() { skins } else { 0 },
         "skeletons": skeletons,
@@ -264,6 +317,14 @@ pub fn info(path: &str) -> CliResult<Out> {
             fmt3(&bbox["max"]),
             fmt3(&bbox["size"])
         ));
+        if !cage_bbox.is_null() {
+            t.push_str(&format!(
+                "  (bbox is the evaluated modifier stacks, as exported; the cages: min {} max {} size {})\n",
+                fmt3(&cage_bbox["min"]),
+                fmt3(&cage_bbox["max"]),
+                fmt3(&cage_bbox["size"])
+            ));
+        }
     }
     if let Some(si) = &l.session_info {
         t.push_str(&format!(
@@ -294,6 +355,17 @@ pub fn info(path: &str) -> CliResult<Out> {
             o["triangles"],
             o["shells"]
         ));
+        if let Some(st) = o["modifiers"]["stack"].as_array() {
+            let types: Vec<&str> = st.iter().filter_map(|m| m["type"].as_str()).collect();
+            let ev = &o["modifiers"]["evaluated"];
+            t.push_str(&format!(
+                "      modifiers: {} -> evaluated (exported) {} verts, {} faces ({} tris); the counts above are the cage\n",
+                types.join(" > "),
+                ev["vertices"],
+                ev["faces"],
+                ev["triangles"]
+            ));
+        }
         let attrs: Vec<String> = o["attributes"]
             .as_object()
             .map(|m| {
@@ -444,12 +516,56 @@ pub fn validate(path: &str) -> CliResult<Out> {
                     fix: "remove zero-area faces in the source (merge by distance, then delete loose geometry)".into() });
             }
         }
-        if let Some(errs) = q["validate"]["errors"].as_array() {
-            for e in errs {
-                probs.push(Problem { severity: "error", kind: "invalid_topology", object: obj.clone(),
-                    message: format!("'{name}': {}", e.as_str().unwrap_or("")),
-                    fix: "this should not happen after import; please report the file. Re-exporting from the source tool may help".into() });
-            }
+        // Broken connectivity: the importer repairs files and every edit
+        // keeps the mesh valid, so this one really is a meshforge bug.
+        if let Err(errs) = m.validate() {
+            let (msg, fix) = if l.format == "mfs" {
+                ("a meshforge edit left broken connectivity", "this is a meshforge bug: please report the session file (its command log reproduces it); undo the last command to get a valid mesh back")
+            } else {
+                ("the importer left broken connectivity", "this is a meshforge bug (the importer repairs non-manifold input): please report the file; re-exporting it from the source tool may avoid it")
+            };
+            let shown: Vec<String> = errs.iter().take(4).map(|e| e.to_string()).collect();
+            probs.push(Problem {
+                severity: "error",
+                kind: "invalid_topology",
+                object: obj.clone(),
+                message: format!(
+                    "'{name}': {msg}: {} problem(s), e.g. {}",
+                    errs.len(),
+                    shown.join("; ")
+                ),
+                fix: fix.into(),
+            });
+        }
+        let v = &q["validate"];
+        let si = v["self_intersections"].as_u64().unwrap_or(0);
+        if si > 0 {
+            let lower = if v["self_intersections_sampled"].is_string() {
+                "at least "
+            } else {
+                ""
+            };
+            probs.push(Problem { severity: "error", kind: "self_intersection", object: obj.clone(),
+                message: format!("{lower}{si} face pairs of one connected surface of '{name}' pass through each other (e.g. faces {})", v["self_intersection_pairs"]),
+                fix: "an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Parts welded into one surface that overlap: boolean union them instead. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {\"include\":[\"faces\"],\"faces\":[ids]} shows where those faces are".into() });
+        }
+        // Separate parts overlapping (kitbashing): normal in game props.
+        let op = v["overlapping_parts"].as_u64().unwrap_or(0);
+        if op > 0 {
+            let lower = if v["self_intersections_sampled"].is_string() {
+                "at least "
+            } else {
+                ""
+            };
+            probs.push(Problem { severity: "warning", kind: "overlapping_parts", object: obj.clone(),
+                message: format!("{lower}{op} face pairs of separate parts of '{name}' overlap (e.g. faces {})", v["overlapping_part_pairs"]),
+                fix: "fine for games (overlapping kitbashed parts render correctly); boolean union them if they must be one watertight surface (3D printing, booleans, solidify)".into() });
+        }
+        let degenerate = v["degenerate_edges"].as_u64().unwrap_or(0);
+        if degenerate > 0 {
+            probs.push(Problem { severity: "warning", kind: "zero_length_edges", object: obj.clone(),
+                message: format!("{degenerate} edges of '{name}' have (almost) zero length (e.g. {})", v["degenerate_edge_ids"]),
+                fix: "merge_by_distance on the object welds them (or merge by distance in the source)".into() });
         }
         let nonfinite = m
             .vertices()
@@ -477,7 +593,13 @@ pub fn validate(path: &str) -> CliResult<Out> {
                 fix: "delete loose vertices in the source".into(),
             });
         }
-        let diag = q["bbox"]["size"].as_array().map_or(0.0, |s| {
+        // The checks below look at the object's own mesh (the cage).
+        let own_box = if q["cage_bbox"].is_null() {
+            &q["bbox"]
+        } else {
+            &q["cage_bbox"]
+        };
+        let diag = own_box["size"].as_array().map_or(0.0, |s| {
             s.iter()
                 .map(|x| x.as_f64().unwrap_or(0.0).powi(2))
                 .sum::<f64>()

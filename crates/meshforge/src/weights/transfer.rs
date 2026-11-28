@@ -733,9 +733,7 @@ pub fn transfer_weights_prepared(
             // other joints than that body (W5: sleeves poking 17–23 mm into
             // the shoulder with arms overhead). Matched vertices act as the
             // fixed boundary of the smoothing.
-            let mask: Vec<bool> = (0..n)
-                .map(|v| ring[v] != u8::MAX && unknown[v])
-                .collect();
+            let mask: Vec<bool> = (0..n).map(|v| ring[v] != u8::MAX && unknown[v]).collect();
             if mask.iter().any(|&m| m) {
                 smooth(
                     &mut weights,

@@ -10,7 +10,8 @@ use crate::io::{base64, gltf};
 use crate::math::{length, sub};
 use crate::{FaceId, Mesh, Scene, VertId};
 
-/// Topology validation plus zero-area faces and zero-length edges.
+/// Topology validation plus zero-area faces, zero-length edges, faces of one
+/// shell crossing (errors) and separate parts overlapping (a warning).
 pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     let mut info = ValidateInfo::default();
     if let Err(e) = m.validate() {
@@ -35,6 +36,17 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             }
         }
     }
+    let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
+    info.self_intersections = si.within_shell;
+    info.self_intersection_pairs = si.within_shell_pairs;
+    info.overlapping_parts = si.between_shells;
+    info.overlapping_part_pairs = si.between_shell_pairs;
+    if !si.complete {
+        info.self_intersections_sampled = Some(format!(
+            "probed {} of {} triangles (capped on big meshes), so the count is a lower bound",
+            si.probed, si.triangles
+        ));
+    }
     if info.zero_area_faces > 0 {
         info.errors.push(format!(
             "{} zero-area faces (e.g. {:?}); they shade badly and break booleans: delete_faces them or merge_by_distance",
@@ -47,9 +59,24 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             info.degenerate_edges, info.degenerate_edge_ids
         ));
     }
+    if info.self_intersections > 0 {
+        info.errors.push(format!(
+            "{} face pairs pass through each other (e.g. {:?}); an unclamped bevel or an inset that folds over does this: undo it and use clamp: true or a smaller width",
+            info.self_intersections, info.self_intersection_pairs
+        ));
+    }
+    if info.overlapping_parts > 0 {
+        info.warnings.push(format!(
+            "{} face pairs of separate parts overlap (e.g. {:?}); fine for games; boolean union them if they must be one watertight surface",
+            info.overlapping_parts, info.overlapping_part_pairs
+        ));
+    }
     info.valid = info.errors.is_empty();
     info
 }
+
+/// Triangles `validate` probes for self-intersections before it samples.
+const SELF_INTERSECTION_PROBES: usize = 20_000;
 
 fn unit(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> {
     let x = v.unwrap_or(default);
@@ -290,6 +317,7 @@ impl Session {
                 faces: None,
                 bbox: bbox.map(bbox_info),
                 glb_bytes: Some(glb.len()),
+                ..Default::default()
             }),
             ..Default::default()
         })
@@ -596,6 +624,7 @@ impl Session {
         self.insert_object(tx, name.clone(), src.mesh, src.skeleton);
         let new = self.objects.len() - 1;
         self.objects[new].selection = src.selection;
+        self.objects[new].uv0_generated = src.uv0_generated;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -676,6 +705,9 @@ impl Session {
             .iter()
             .map(|n| &self.object(n).expect("checked").mesh)
             .collect();
+        let generated = objects
+            .iter()
+            .all(|n| self.object(n).is_some_and(|o| o.uv0_generated));
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
         let mut res = CommandResult {
@@ -693,7 +725,9 @@ impl Session {
             }
         }
         self.insert_object(tx, name.clone(), mesh, skel);
-        let base = self.base_result(op, self.objects.len() - 1);
+        let new = self.objects.len() - 1;
+        self.objects[new].uv0_generated = generated;
+        let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;
         res.selection = base.selection;

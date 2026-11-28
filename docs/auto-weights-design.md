@@ -385,6 +385,132 @@ poses): jeans 0 everywhere vs 7–20 (A, up to 24 mm); tee/sweatshirt
 10–64 ms; wasm32-wasip1 (simd128, node) 42–177 ms, ≤ 17 MB linear memory;
 transfer 0.5–2.3 ms per garment.
 
+
+## 12. W6: what the W5 council saw and the metrics missed
+
+A blind council of 3 judges on 16 W5 renders voted hlab 33, ours 10, tie 5.
+We lost all 8 fist cases (crumpled knuckles, gaps between fingers, a hole at
+the thumb base, a straight index finger, fingers intersecting) and both
+woman forearm-twist cases (skin through the sleeve, a flared cuff). We won 3
+of 4 shoulder cases. The W5 metrics (knuckle radius ratio, cross-finger
+leakage) had all favoured us. Leakage was not the cause: ours was 0, hlab's
+88–90 vertices.
+
+**New metrics** (`tests/w6_council.rs`, ignored, numbers only), worst of the 9
+grip_fist frames and of a synthetic 90° palmward fist: dominant-bone flips
+on hand triangles, `crum` (hand triangles whose normal turns more than 90°
+against their rest neighbours), `pen` / `xpen` (hand-triangle
+self-intersections, all and between different fingers), `tipmm` (fingertip
+off its chain), `estr` (edges stretched over 1.5× or under 0.5×). For the
+forearm twist: base-layer poke-through on the fused body (count, depth), cuff
+flare, and arm skin through the sleeve. Every row is also given with hlab's
+correctives applied (`tests/support/correctives.rs`, an evaluator of hlab's
+CORRECTIVES.md spec in the test harness only: clip weight tracks, then the
+hinge / flex / shoulder_grid / knuckle_curl / fist_curl rules, as bind-space
+morphs before LBS).
+
+**Causes found** (hlab game bodies, W5 → our numbers):
+
+1. *Rigid phalanges.* With β = 0.15 most of each phalanx had a single bone at
+   1.00 and the blend jumped over 1–2 rings: crumpled knuckles (crum 72–88
+   vs hlab 18) and stretched edges (estr 184–206 vs 62–70).
+2. *Rigid thumb base.* The whole thenar side went to Thumb1 (1.00 at a
+   quarter of the metacarpal; hlab: hand 0.45–0.70), which opened the hole
+   at the thumb base.
+3. *Palm dragged by the fingers.* Heat gives palm skin 30 mm from Index1 up
+   to 0.6 Index1 weight (hlab: hand 0.8–0.95). In a fist that skin follows
+   the finger, up to 24 mm off hlab's pose, which opens the web between thumb
+   and index.
+4. *Fingertips on the wrong finger* (phone tier, diffusion-filled tips): the
+   woman's middle tip had Ring3 0.61 / Ring2 0.39 (tip off its chain 52 mm).
+
+**Fixes** (`finger_pass`):
+
+- Each phalanx is a broad hat over its neighbours' middles. β default 0.5
+  (clamped to ≤ 0.5): half-width `β·min(L_k, L_k+1)`, at least 0.6 ring
+  spacing. The hand is part of the profile: the finger base blends over half
+  the first phalanx, and the thumb's over the second half of its metacarpal.
+  Smoothstep blends as in §4.2 [BP07 heat, shaped per chain]; the dorsal
+  shift (§4.2) stays, never at the base knot.
+- The finger share is the weight of all finger joints of that hand plus the
+  hand, so heat weight on a neighbouring finger is reassigned to the
+  vertex's own chain. Vertices clearly nearer one chain (squared distance
+  under 0.36× the next) count as that chain's alone; this fixes cause 4.
+- Radial falloff on the palm side: finger weight fades to the hand from 2.0
+  to 2.8 finger radii off the chain axis, only near the finger base and
+  only towards the palm. The radius is 1.2 × the median over the middle of
+  the second phalanx.
+- Two Jacobi steps of cotan smoothing (λ = 0.5) over the finger vertices and
+  their one-ring [DMSB99 umbrella/cotan smoothing], then the leakage
+  check of §4.2.
+- A sleeve-cuff cap (`sleeve_hand_cap`: hand share on transferred shells at
+  the wrist, the excess to the forearm) was tried and left off by default:
+  on hlab's fused base layer it raised poke-through from 0 to 2–7 at 0.35,
+  and flare and skin-through did not change.
+
+**Results** (W5 sha 3c128dd → W6; hlab = A, on hlab's re-exported files):
+
+| game bodies, grip_fist worst frame | flips | crum | pen | estr | tip mm | kn grip |
+|---|---|---|---|---|---|---|
+| man: hlab / W5 / W6 | 90 / 132 / 70 | 18 / 86 / 54 | 358 / 574 / 542 | 70 / 206 / 148 | 2.9 / 0.4 / 0.8 | 0.82 / 0.93 / 0.90 |
+| woman: hlab / W5 / W6 | 68 / 127 / 41 | 18 / 72 / 48 | 388 / 600 / 710 | 62 / 184 / 134 | 2.6 / 0.3 / 0.4 | 0.82 / 0.93 / 0.88 |
+| woman phone: hlab / W5 / W6 | 8 / 9 / 4 | 0 / 2 / 0 | 118 / 263 / 79 | 2 / 5 / 2 | 2.3 / 52.1 / 0.5 | 0.86 / 0.98 / 0.90 |
+
+Open: on game bodies W6 still crumples more than hlab (crum 48–54 vs 18) and
+has more self-intersection (pen 542–710 vs 358–388; most are fingertips
+inside the palm, out of view). With hlab's correctives applied, hlab's own
+weights fit them much better (grip pen 0 vs 415–640, knuckle 0.66 vs 0.51
+on the man): the correctives are tuned to hlab's weights. Shoulders,
+volume and twist did not change (balloon, dV%, twist columns equal to W5).
+Native `auto_weights` 11–89 ms on the shared, loaded Mac.
+
+
+### 12.1 Council 2 follow-up
+
+Council 2 (plain hlab 32 / ours 12 / tie 4; with hlab's correctives
+34 / 11 / 3) cited "nail chips" on the fists, a shoulder bulge with hlab's
+correctives on, and the woman's cuff.
+
+- **Nail chips are fingertips through the hand, not nail shells.** The nails
+  are part of the connected skin (the only extra shells are base-layer
+  pieces). No vertex sits off its neighbours' blend by more than 0.7 of an
+  edge, for hlab or ours. Rendered by dominant bone, the chips are distal
+  phalanges that come out through the far side of the hand. New metric
+  `punch` (`w6_punch`): finger vertices whose segment from their own posed
+  bone axis crosses the hand skin an odd number of times. `test_fist_curl`
+  drives about 330 fingertip vertices up to 14 mm into the palm with *any*
+  of the weights (hlab's too, correctives on or off). Ours were rigid on the
+  distal bone (1.00) where hlab keeps 0.10–0.27 on the middle phalanx out to
+  the tip. *Fix:* `finger_tip_lag` (default 0.3) keeps that share. Game
+  grip_fist punch-through 14–16 → 4–7 (hlab 0–1), test_fist_curl 271–280 →
+  259–266 (hlab 220–223). Grip self-intersections 542/710 → 400/512, edge
+  stretch 148/134 → 126/118. The cost is the fingertip off its axis (tip mm
+  3–8).
+- **Shoulder with hlab's correctives.** Our upper arm does *not* reach
+  further onto the torso. It reaches less: on top of the shoulder hlab gives
+  the upper arm 0.14–0.45 plus Spine2/Neck 0.2–0.4, and keeps Spine2
+  0.2–0.3 and ArmTwist 0.2–0.4 out to 0.2 arm lengths. Ours: clavicle
+  0.7–1.0 on top, Arm 0.6–0.75 plus clavicle 0.25 down the arm. hlab's
+  shoulder-grid shapes move these vertices by up to 54 mm and are built for
+  their falloff. We tried two fixes and removed both. A clavicle cap changed
+  nothing (this clip does not move the clavicle against the spine). A
+  top-of-shoulder clavicle → arm blend did not change the balloon. Open:
+  correctives built against our weights, or a transfer of hlab's shoulder
+  falloff.
+- **Cuff.** `sleeve_hand_cap` stays off (see above). On hlab's fused base
+  layer ours has the least poke-through: woman 0–1 vertices vs hlab 3–17.
+  Ours has 3–4 skin vertices through the sleeve vs hlab's 0–1.
+
+**Blender (column C)**, Blender 5.0.1 "With Automatic Weights", headless on
+the same Mac (`bench-blender/run_auto_weights.sh`, black box). The input is
+the same fused body; only the glTF skin joints deform. hero-woman phone
+failed ("Bone Heat Weighting: failed to find solution for one or more
+bones", 3437 of 4000 vertices unweighted). The other bodies leave 32–100
+vertices unweighted, which stay at rest and show as spikes. Against Blender
+(game bodies, grip_fist): flips 41–44 vs 66–73, edge stretch 118–126 vs
+122–148, leakage 0 vs 47–56, twist section 0.82–0.85 vs 0.58–0.79,
+gradient p99 5–6 vs 22–32. Worse: crumple 48–52 vs 34–37, fingertip offset.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
@@ -408,3 +534,4 @@ transfer 0.5–2.3 ms per garment.
 - [BS07] A. Bobenko, B. Springborn. *A Discrete Laplace–Beltrami Operator for Simplicial Surfaces.* Discrete & Computational Geometry 38(4), 2007.
 - [PP93] U. Pinkall, K. Polthier. *Computing Discrete Minimal Surfaces and Their Conjugates.* Experimental Mathematics 2(1), 1993.
 - [JKS13] A. Jacobson, L. Kavan, O. Sorkine-Hornung. *Robust Inside-Outside Segmentation using Generalized Winding Numbers.* ACM Trans. Graph. 32(4), Article 33 (SIGGRAPH 2013).
+- [DMSB99] M. Desbrun, M. Meyer, P. Schröder, A. Barr. *Implicit Fairing of Irregular Meshes using Diffusion and Curvature Flow.* SIGGRAPH 1999.

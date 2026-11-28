@@ -26,7 +26,8 @@
 //!    normal of its own faces (or its cluster direction, whichever keeps the
 //!    most tilted face flatter). A chart whose projection folds (a triangle
 //!    turned away from the direction, or the boundary crossing itself, as on
-//!    a spiral ramp) is bisected and retried; a single face falls back to
+//!    a spiral ramp, or coplanar faces overlapping with touching boundaries)
+//!    is bisected and retried; a single face falls back to
 //!    its own plane, then to LSCM.
 
 use super::chart::{ChartMesh, Ctx};
@@ -394,19 +395,23 @@ pub(crate) fn project_charts(
 /// that improves it (a cheap minimax refinement).
 pub(crate) fn chart_direction(faces: &[FaceId], nm: &Normals, cluster: V3) -> V3 {
     let mut s = [0.0; 3];
+    // The chart's triangle normals, gathered once (the loop below scans them
+    // up to ten times).
+    let mut tn: Vec<V3> = Vec::with_capacity(faces.len() * 2);
     for f in faces {
         s = add3(s, scale3(nm.face[f.index()], nm.area[f.index()]));
+        for t in nm.tris_of(*f) {
+            if nm.tri_area[t] > 0.0 && dot3(nm.tri[t], nm.tri[t]) > 0.5 {
+                tn.push(nm.tri[t]);
+            }
+        }
     }
     let worst = |d: V3| -> (f64, V3) {
         let mut w = (f64::INFINITY, d);
-        for &f in faces {
-            for t in nm.tris_of(f) {
-                if nm.tri_area[t] > 0.0 && dot3(nm.tri[t], nm.tri[t]) > 0.5 {
-                    let c = dot3(nm.tri[t], d);
-                    if c < w.0 {
-                        w = (c, nm.tri[t]);
-                    }
-                }
+        for n in &tn {
+            let c = dot3(*n, d);
+            if c < w.0 {
+                w = (c, *n);
             }
         }
         w
@@ -525,10 +530,67 @@ pub(crate) fn project(cm: &ChartMesh, d: V3) -> Option<Vec<V2>> {
             return None;
         }
     }
-    if cm.faces.len() > 1 && param::boundary_self_intersects(cm, &uv) {
+    if cm.faces.len() > 1
+        && (wraps_around_a_wedge(cm, &uv) || param::boundary_self_intersects(cm, &uv))
+    {
         return None;
     }
     Some(uv)
+}
+
+/// True if the triangle corners around some wedge cover a direction twice
+/// (the layout overlaps itself at that wedge). Every triangle is assumed to
+/// be counter-clockwise. The probe direction is the wedge's outgoing
+/// boundary edge (where the fan of a boundary wedge starts) or, for an
+/// interior wedge, the first edge of any of its corners (an interior fan
+/// winds uniformly, so any direction will do). Corners are half-open
+/// sectors `[a, b)`, so the fan's own seams count once.
+///
+/// This catches what crossing tests miss: coplanar faces that overlap with
+/// collinear, touching boundaries (for example an extruded box flush with a
+/// larger face), whose boundaries meet without ever crossing.
+pub(crate) fn wraps_around_a_wedge(cm: &ChartMesh, uv: &[V2]) -> bool {
+    const NONE: V2 = [0.0, 0.0];
+    let mut probe = vec![NONE; cm.pos.len()];
+    for e in &cm.boundary {
+        probe[e[0] as usize] = sub2(uv[e[1] as usize], uv[e[0] as usize]);
+    }
+    let ok = |t: &[u32; 3]| {
+        let p = t.map(|i| cm.pos[i as usize]);
+        let e1 = sub3(p[1], p[0]);
+        let e2 = sub3(p[2], p[0]);
+        len3(cross3(e1, e2)) > 1e-12 * dot3(e1, e1).max(dot3(e2, e2))
+    };
+    for t in cm.tris.iter().filter(|t| ok(t)) {
+        for k in 0..3 {
+            let w = t[k] as usize;
+            if probe[w] == NONE {
+                probe[w] = sub2(uv[t[(k + 1) % 3] as usize], uv[w]);
+            }
+        }
+    }
+    let mut count = vec![0u8; cm.pos.len()];
+    for t in cm.tris.iter().filter(|t| ok(t)) {
+        for k in 0..3 {
+            let w = t[k] as usize;
+            let o = uv[w];
+            let a = sub2(uv[t[(k + 1) % 3] as usize], o);
+            let b = sub2(uv[t[(k + 2) % 3] as usize], o);
+            let r = probe[w];
+            let (la, lb, lr) = (dot2(a, a).sqrt(), dot2(b, b).sqrt(), dot2(r, r).sqrt());
+            let ca = cross2(a, r);
+            let tol_a = 1e-9 * la * lr;
+            // r at or just after a (never opposite it) and strictly before b.
+            let after_a = ca > tol_a || (ca >= -tol_a && dot2(a, r) > 0.0);
+            if after_a && cross2(r, b) > 1e-9 * lr * lb {
+                count[w] += 1;
+                if count[w] > 1 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Flattens a chart that cannot be bisected (one face): its own plane, then LSCM.

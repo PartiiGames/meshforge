@@ -14,7 +14,11 @@
 #![cfg(feature = "gltf")]
 #![allow(clippy::needless_range_loop)]
 
+#[path = "support/blender_weights.rs"]
+mod blender_weights;
 mod common;
+#[path = "support/correctives.rs"]
+mod correctives;
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
 
@@ -37,6 +41,9 @@ struct Body {
 }
 
 /// Every skinned object merged (positions, triangles, shipped weights).
+/// A per-frame metric on (skinned positions, pose): (max, p95)-style pair.
+type Metric<'a> = dyn Fn(&[Point3], &[Mat4]) -> (f32, f32) + 'a;
+
 fn load(bytes: &[u8]) -> Option<Body> {
     let (scene, _) = import_with(bytes, &ImportOptions::default(), None).ok()?;
     let mut b = Body {
@@ -46,7 +53,9 @@ fn load(bytes: &[u8]) -> Option<Body> {
         skel: Skeleton::new(),
     };
     for o in &scene.objects {
-        let Some(sw) = o.mesh.skin_weights() else { continue };
+        let Some(sw) = o.mesh.skin_weights() else {
+            continue;
+        };
         if b.skel.is_empty() {
             b.skel = scene.skeletons[o.skeleton?].clone();
         }
@@ -72,13 +81,22 @@ fn shell_summary(r: &meshforge::weights::WeightsReport) -> String {
         e.0 += 1;
         e.1 += s.vertices;
     }
-    m.iter().map(|(k, (n, v))| format!("{k}: {n} shells {v}v")).collect::<Vec<_>>().join(", ")
+    m.iter()
+        .map(|(k, (n, v))| format!("{k}: {n} shells {v}v"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn sample_paths(tiers: &[&str]) -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/hlab");
-    let Ok(rd) = std::fs::read_dir(&root) else { return Vec::new() };
-    let mut dirs: Vec<PathBuf> = rd.filter_map(|d| d.ok()).map(|d| d.path()).filter(|p| p.is_dir()).collect();
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = rd
+        .filter_map(|d| d.ok())
+        .map(|d| d.path())
+        .filter(|p| p.is_dir())
+        .collect();
     dirs.sort();
     let mut out = Vec::new();
     for d in dirs {
@@ -95,7 +113,10 @@ fn sample_paths(tiers: &[&str]) -> Vec<PathBuf> {
 fn label(p: &Path) -> String {
     format!(
         "{}/{}",
-        p.parent().and_then(|d| d.file_name()).unwrap().to_string_lossy(),
+        p.parent()
+            .and_then(|d| d.file_name())
+            .unwrap()
+            .to_string_lossy(),
         p.file_stem().unwrap().to_string_lossy()
     )
 }
@@ -112,7 +133,10 @@ fn cross_finger(w: &[Influences4], s: &Skeleton) -> usize {
     w.iter()
         .filter(|row| {
             chain_of(row.0[0]).is_some() && {
-                let f: Vec<usize> = (0..4).filter(|&k| row.1[k] > 0.0).filter_map(|k| chain_of(row.0[k])).collect();
+                let f: Vec<usize> = (0..4)
+                    .filter(|&k| row.1[k] > 0.0)
+                    .filter_map(|k| chain_of(row.0[k]))
+                    .collect();
                 f.windows(2).any(|p| p[0] != p[1])
             }
         })
@@ -121,7 +145,11 @@ fn cross_finger(w: &[Influences4], s: &Skeleton) -> usize {
 
 #[test]
 fn hlab_samples_auto_weights() {
-    let tiers: &[&str] = if cfg!(debug_assertions) { &["phone"] } else { &["phone", "game", "hero"] };
+    let tiers: &[&str] = if cfg!(debug_assertions) {
+        &["phone"]
+    } else {
+        &["phone", "game", "hero"]
+    };
     let paths = sample_paths(tiers);
     if paths.is_empty() {
         eprintln!("SKIP: testdata/hlab not found (run scripts/fetch-hlab-samples.sh)");
@@ -129,7 +157,17 @@ fn hlab_samples_auto_weights() {
     }
     eprintln!(
         "\n{:<26} {:>7} {:>7} {:>6} {:>8} | {:>9} {:>9} {:>9} {:>9} | {:>7} {:>7}",
-        "sample (cut body + garments)", "tris", "verts", "unatt%", "ms", "A fist mn", "A fist av", "B fist mn", "B fist av", "A xfing", "B xfing"
+        "sample (cut body + garments)",
+        "tris",
+        "verts",
+        "unatt%",
+        "ms",
+        "A fist mn",
+        "A fist av",
+        "B fist mn",
+        "B fist av",
+        "A xfing",
+        "B xfing"
     );
     for p in paths {
         let b = load(&std::fs::read(&p).unwrap()).unwrap();
@@ -165,7 +203,11 @@ fn hlab_samples_auto_weights() {
         eprintln!(
             "    shells: {}; timings {:?}",
             shell_summary(&out.report),
-            out.report.timings_ms.iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>()
+            out.report
+                .timings_ms
+                .iter()
+                .map(|(n, t)| format!("{n} {t:.1}"))
+                .collect::<Vec<_>>()
         );
         assert_eq!(cross_finger(&out.weights, &b.skel), 0, "{}", label(&p));
         // The dorsal knuckle shift keeps the fist above a 50/50 knuckle ring.
@@ -192,7 +234,9 @@ fn body_files(d: &Path, out: &mut Vec<PathBuf>) {
     let mut e: Vec<PathBuf> = rd.filter_map(|x| x.ok()).map(|x| x.path()).collect();
     e.sort();
     for p in &e {
-        if p.file_name().is_some_and(|n| n == "body.glb" || n == "body_full.glb") {
+        if p.file_name()
+            .is_some_and(|n| n == "body.glb" || n == "body_full.glb")
+        {
             out.push(p.clone());
         }
     }
@@ -206,7 +250,10 @@ fn body_files(d: &Path, out: &mut Vec<PathBuf>) {
 /// A clip GLB next to the body (or one level up).
 fn clip_glb(dir: &Path, root: &Path) -> Option<Glb> {
     let mut cands: Vec<PathBuf> = Vec::new();
-    for d in [Some(dir), dir.parent().filter(|p| p.starts_with(root))].into_iter().flatten() {
+    for d in [Some(dir), dir.parent().filter(|p| p.starts_with(root))]
+        .into_iter()
+        .flatten()
+    {
         if let Ok(rd) = std::fs::read_dir(d) {
             let mut v: Vec<PathBuf> = rd
                 .filter_map(|x| x.ok())
@@ -229,7 +276,9 @@ fn clip_glb(dir: &Path, root: &Path) -> Option<Glb> {
 /// Posed world matrices per skeleton joint at 9 frames of clip `name`.
 fn clip_frames(g: &Glb, name: &str, s: &Skeleton) -> Vec<Vec<Mat4>> {
     let names = g.animation_names();
-    let Some(ai) = names.iter().position(|n| n == name) else { return Vec::new() };
+    let Some(ai) = names.iter().position(|n| n == name) else {
+        return Vec::new();
+    };
     let dur = g.duration(ai).unwrap_or(0.0);
     let nodes = g.node_names();
     (0..9)
@@ -238,7 +287,13 @@ fn clip_frames(g: &Glb, name: &str, s: &Skeleton) -> Vec<Vec<Mat4>> {
             Some(
                 s.bones
                     .iter()
-                    .map(|b| nodes.iter().position(|n| *n == b.name).map(|i| world[i]).unwrap_or(b.bind))
+                    .map(|b| {
+                        nodes
+                            .iter()
+                            .position(|n| *n == b.name)
+                            .map(|i| world[i])
+                            .unwrap_or(b.bind)
+                    })
                     .collect(),
             )
         })
@@ -251,7 +306,10 @@ fn hlab_baseline_auto_weights() {
     let mut files = Vec::new();
     body_files(&root, &mut files);
     if files.is_empty() {
-        eprintln!("SKIP: hlab baseline not found at {} (set MESHFORGE_BASELINE)", root.display());
+        eprintln!(
+            "SKIP: hlab baseline not found at {} (set MESHFORGE_BASELINE)",
+            root.display()
+        );
         return;
     }
     // fist: hlab's test_fist_curl clip (it bends the fingers backwards, see
@@ -264,14 +322,24 @@ fn hlab_baseline_auto_weights() {
     );
     for file in files {
         let dir = file.parent().unwrap().to_path_buf();
-        let lab = file.strip_prefix(&root).unwrap_or(&file).with_extension("").display().to_string();
-        let Ok(bytes) = std::fs::read(&file) else { continue };
+        let lab = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .with_extension("")
+            .display()
+            .to_string();
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
         let Some(b) = load(&bytes) else { continue };
         let idx = flat(&b.tris);
         let t = Instant::now();
         // MESHFORGE_HEAT_C: explore the heat constant (default 1, [BP07]).
         let mut opts = AutoWeightsOptions::default();
-        if let Some(c) = std::env::var("MESHFORGE_HEAT_C").ok().and_then(|x| x.parse().ok()) {
+        if let Some(c) = std::env::var("MESHFORGE_HEAT_C")
+            .ok()
+            .and_then(|x| x.parse().ok())
+        {
             opts.heat_c = c;
         }
         let out = match auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &opts) {
@@ -287,7 +355,10 @@ fn hlab_baseline_auto_weights() {
             let wd = weld(&TriMeshRef::new(&b.pos, &idx), 1e-5);
             let sh = Shells::new(&wd.positions, &wd.tris);
             let s = sh.largest().unwrap();
-            sh.shell_tris(s).iter().map(|&t| b.tris[wd.tri_src[t as usize] as usize]).collect()
+            sh.shell_tris(s)
+                .iter()
+                .map(|&t| b.tris[wd.tri_src[t as usize] as usize])
+                .collect()
         };
         let body_verts: usize = out
             .report
@@ -296,13 +367,52 @@ fn hlab_baseline_auto_weights() {
             .filter(|s| s.role == meshforge::weights::ShellRole::Body)
             .map(|s| s.vertices)
             .sum();
-        for (col, w) in [("A", &b.w), ("B", &out.weights)] {
-            let worst = |clip: &str, f: &dyn Fn(&[Mat4]) -> (f32, f32), lower_is_worse: bool| -> (f32, f32) {
-                let frames = clips.as_ref().map(|g| clip_frames(g, clip, &b.skel)).unwrap_or_default();
-                let mut acc = if lower_is_worse { (f32::INFINITY, f32::INFINITY) } else { (0.0, 0.0) };
-                for pose in &frames {
-                    let v = f(pose);
-                    acc = if lower_is_worse { (acc.0.min(v.0), acc.1.min(v.1)) } else { (acc.0.max(v.0), acc.1.max(v.1)) };
+        // "+c": hlab's corrective shapes on (tests/support/correctives.rs,
+        // from hlab's CORRECTIVES.md), added in bind space before skinning.
+        let corr = Glb::parse(&bytes).and_then(|g| correctives::Correctives::load(&g, &b.pos));
+        // "C": Blender's automatic weights, when bench-blender/run_auto_weights.sh
+        // has written them (local only).
+        let comps: Vec<&str> = lab.split('/').collect();
+        let tier = if comps.len() > 2 { comps[1] } else { "full" };
+        let bl = blender_weights::load(comps[0], tier, &b.pos, &b.skel);
+        let mut cols: Vec<(&str, &Vec<Influences4>, bool)> =
+            vec![("A", &b.w, false), ("B", &out.weights, false)];
+        if let Some(c) = &bl {
+            cols.push(("C", &c.weights, false));
+        }
+        if corr.is_some() {
+            cols.push(("A+c", &b.w, true));
+            cols.push(("B+c", &out.weights, true));
+            if let Some(c) = &bl {
+                cols.push(("C+c", &c.weights, true));
+            }
+        }
+        for (col, w, with_c) in cols {
+            let src_at = |clip: &str, k: usize, pose: &[Mat4]| -> Vec<Point3> {
+                match (&corr, clips.as_ref()) {
+                    (Some(c), Some(g)) if with_c => c.morphed_at(g, clip, k, &b.skel, pose, &b.pos),
+                    (Some(c), None) if with_c => c.rules_only(&b.skel, pose, &b.pos),
+                    _ => b.pos.clone(),
+                }
+            };
+            let worst = |clip: &str, f: &Metric, lower_is_worse: bool| -> (f32, f32) {
+                let frames = clips
+                    .as_ref()
+                    .map(|g| clip_frames(g, clip, &b.skel))
+                    .unwrap_or_default();
+                let mut acc = if lower_is_worse {
+                    (f32::INFINITY, f32::INFINITY)
+                } else {
+                    (0.0, 0.0)
+                };
+                for (k, pose) in frames.iter().enumerate() {
+                    let src = src_at(clip, k, pose);
+                    let v = f(&src, pose);
+                    acc = if lower_is_worse {
+                        (acc.0.min(v.0), acc.1.min(v.1))
+                    } else {
+                        (acc.0.max(v.0), acc.1.max(v.1))
+                    };
                 }
                 if frames.is_empty() {
                     (f32::NAN, f32::NAN)
@@ -312,30 +422,38 @@ fn hlab_baseline_auto_weights() {
             };
             let bal = worst(
                 "test_arms_overhead",
-                &|p| {
-                    let l = shoulder_balloon(&b.pos, w, &b.skel, "Left", p);
-                    let r = shoulder_balloon(&b.pos, w, &b.skel, "Right", p);
+                &|src, p| {
+                    let l = shoulder_balloon_src(&b.pos, src, w, &b.skel, "Left", p);
+                    let r = shoulder_balloon_src(&b.pos, src, w, &b.skel, "Right", p);
                     (l.0.max(r.0), l.1.max(r.1))
                 },
                 false,
             );
-            let fist_of = |p: &[Mat4]| {
-                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", p);
-                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", p);
+            let fist_of = |src: &[Point3], p: &[Mat4]| {
+                let l = knuckle_ratio_src(&b.pos, src, w, &b.skel, "Left", p);
+                let r = knuckle_ratio_src(&b.pos, src, w, &b.skel, "Right", p);
                 (l.0.min(r.0), 0.5 * (l.1 + r.1))
             };
             let fist = worst("test_fist_curl", &fist_of, true);
             let grip = worst("grip_fist", &fist_of, true);
             let sfist = {
-                let l = knuckle_ratio(&b.pos, w, &b.skel, "Left", &posed(&b.skel, &fist_pose(&b.skel, "Left", 90.0)));
-                let r = knuckle_ratio(&b.pos, w, &b.skel, "Right", &posed(&b.skel, &fist_pose(&b.skel, "Right", 90.0)));
+                let (pl, pr) = (
+                    posed(&b.skel, &fist_pose(&b.skel, "Left", 90.0)),
+                    posed(&b.skel, &fist_pose(&b.skel, "Right", 90.0)),
+                );
+                let rules = |p: &[Mat4]| match &corr {
+                    Some(c) if with_c => c.rules_only(&b.skel, p, &b.pos),
+                    _ => b.pos.clone(),
+                };
+                let l = knuckle_ratio_src(&b.pos, &rules(&pl), w, &b.skel, "Left", &pl);
+                let r = knuckle_ratio_src(&b.pos, &rules(&pr), w, &b.skel, "Right", &pr);
                 (l.0.min(r.0), 0.5 * (l.1 + r.1))
             };
             let twist = worst(
                 "test_forearm_twist",
-                &|p| {
-                    let l = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Left", p);
-                    let r = forearm_section_ratio(&b.pos, &b.tris, w, &b.skel, "Right", p);
+                &|src, p| {
+                    let l = forearm_section_ratio_src(&b.pos, src, &b.tris, w, &b.skel, "Left", p);
+                    let r = forearm_section_ratio_src(&b.pos, src, &b.tris, w, &b.skel, "Right", p);
                     (l.min(r), 0.0)
                 },
                 true,
@@ -343,10 +461,15 @@ fn hlab_baseline_auto_weights() {
             // Volume change of the skin (the closed body shell; the fused
             // base layer is open). Signed: the frame with the largest |dV|.
             let dv = {
-                let frames = clips.as_ref().map(|g| clip_frames(g, "test_arms_overhead", &b.skel)).unwrap_or_default();
+                let frames = clips
+                    .as_ref()
+                    .map(|g| clip_frames(g, "test_arms_overhead", &b.skel))
+                    .unwrap_or_default();
                 let mut best = f32::NAN;
-                for pose in &frames {
-                    let v = (100.0 * volume_change(&b.pos, &skin_tris, w, &b.skel, pose)) as f32;
+                for (k, pose) in frames.iter().enumerate() {
+                    let src = src_at("test_arms_overhead", k, pose);
+                    let v = (100.0 * volume_change_src(&b.pos, &src, &skin_tris, w, &b.skel, pose))
+                        as f32;
                     if best.is_nan() || v.abs() > best.abs() {
                         best = v;
                     }
