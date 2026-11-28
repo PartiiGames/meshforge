@@ -176,6 +176,8 @@ pub struct Rig {
     /// finger, when the rig shows it (see [`finger_palm_dirs`]). `None` for
     /// thumbs and when it cannot be told.
     pub finger_palm: Vec<Option<Vec3>>,
+    /// Per finger chain: true for a thumb (its first bone is the metacarpal).
+    pub finger_thumb: Vec<bool>,
     /// Hair chains, with `base` = the parent of the first hair joint.
     pub hair: Vec<Chain>,
     /// Tongue chain(s), with `base` = their parent (normally `Jaw`).
@@ -386,6 +388,7 @@ impl Rig {
             .map(|c| name(c.joints[0] as usize).contains("thumb"))
             .collect();
         rig.finger_palm = finger_palm_dirs(&rig.fingers, &thumb);
+        rig.finger_thumb = thumb;
         rig
     }
 

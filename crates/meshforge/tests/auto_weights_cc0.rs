@@ -82,14 +82,20 @@ fn cc0_body_metrics() {
             rep.total_ms()
         );
         let m = metrics(&b, &ours);
-        // Gates: the twist ramp keeps the forearm open, the fist stays above
-        // the 0.71 of a 50/50 knuckle ring (dorsal shift; the full tier's
-        // minimum is a palm-side vertex of its curled rest fingers), no
-        // stray flips.
+        // Gates: the twist ramp keeps the forearm open, the knuckle radius
+        // (synthetic 90° fist) does not collapse, no stray flips. The W6
+        // broad finger blends (design §12) trade some knuckle radius for a
+        // fold that does not crumple: the W5 council preferred hlab's
+        // weights, which score 0.37-0.82 here on hlab's bodies, over W5's
+        // sharp blends at 0.73-0.93. The full tier's minimum is a palm-side
+        // vertex of its curled rest fingers.
         assert!(m[9] > 0.8, "{tier}: forearm twist section {}", m[9]);
-        let knuckle_gate = if tier == "full" { 0.6 } else { 0.8 };
+        let knuckle_gate = if tier == "full" { 0.55 } else { 0.62 };
         assert!(m[4] > knuckle_gate, "{tier}: knuckle radius {}", m[4]);
-        assert!(m[1] <= 10.0, "{tier}: {} small dominant islands", m[1]);
+        // Small dominant-bone islands: the W6 tip lag moves the distal
+        // crossover, which splits a few 2–3 vertex labels on the phone
+        // fingertips (weights stay smooth): 8 → 12 there.
+        assert!(m[1] <= 14.0, "{tier}: {} small dominant islands", m[1]);
     }
 }
 
