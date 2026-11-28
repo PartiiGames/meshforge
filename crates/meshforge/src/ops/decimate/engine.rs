@@ -1534,6 +1534,9 @@ impl Work {
         if self.combine(c.cost, worst) >= bound {
             return self.combine(c.cost, worst);
         }
+        // Two passes: every triangle's farthest point first (it usually
+        // decides the maximum), then the rest of each list.
+        for pass in 0..2 {
         for v in [g, k] {
             for &t in self.tris_of(v) {
                 if !self.alive_tri(t) {
@@ -1545,6 +1548,9 @@ impl Work {
                 let mut pt = self.thead[t as usize];
                 if pt == NONE {
                     continue;
+                }
+                if pass == 1 {
+                    pt = self.pnext[pt as usize];
                 }
                 let own = fan.iter().position(|f| f.0 == t);
                 while pt != NONE {
@@ -1559,9 +1565,13 @@ impl Work {
                             }
                         }
                     }
+                    if pass == 0 {
+                        break;
+                    }
                     pt = self.pnext[pt as usize];
                 }
             }
+        }
         }
         }
         if stage == Stage::Points {
@@ -1925,18 +1935,22 @@ impl Work {
             for (t, _) in &fan {
                 self.terr[*t as usize] = 0.0;
             }
-            let mut run = (NONE, 0usize);
-            for &(t, d, pt) in &tmp {
-                if run.0 != t {
-                    run = (t, 0);
-                    self.terr[t as usize] = d as f32;
+            // Lists run farthest first, so a measurement's running maximum
+            // rises early and the nearer points stop at their first test.
+            let mut i = 0;
+            while i < tmp.len() {
+                let t = tmp[i].0;
+                let mut j = i;
+                while j < tmp.len() && tmp[j].0 == t {
+                    j += 1;
                 }
-                run.1 += 1;
-                if run.1 > self.params.max_points {
-                    continue;
+                self.terr[t as usize] = tmp[i].1 as f32;
+                let kept = &tmp[i..j.min(i + self.params.max_points)];
+                for &(_, _, pt) in kept.iter().rev() {
+                    self.pnext[pt as usize] = self.thead[t as usize];
+                    self.thead[t as usize] = pt;
                 }
-                self.pnext[pt as usize] = self.thead[t as usize];
-                self.thead[t as usize] = pt;
+                i = j;
             }
             self.ptmp = tmp;
         }
