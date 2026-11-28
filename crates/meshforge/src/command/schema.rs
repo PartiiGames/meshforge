@@ -276,6 +276,22 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"delete_faces","object":"box","faces":[3]}"#,
     },
     OpSpec {
+        op: "decimate",
+        summary: "Simplifies the object by edge collapse (quadric error with UV/normal/seam/boundary terms and skin weights kept); the output is triangles. Give exactly one of ratio, triangles or error. Renumbers ids.",
+        fields: &[
+            OBJECT,
+            Field::opt("ratio", "number", "Keep this fraction of the triangles.").above_up_to(0.0, 1.0),
+            Field::opt("triangles", "int", "Keep at most this many triangles."),
+            Field::opt("error", "number", "Collapse while the error stays below this, relative to the bounding-box diagonal.").at_least(0.0),
+            Field::opt("lock_vertices", "int[]", "Vertices that must not move (their faces are kept)."),
+            Field::opt("lock_selection", "bool", "Also lock the vertices of the current selection.").def("false"),
+            Field::opt("feature_angle", "number", "Keep edges sharper than this many degrees like seams (default: none).").range(0.0, 180.0),
+            Field::opt("lock_boundary", "bool", "Never move boundary vertices.").def("false"),
+            Field::opt("keep_shells", "bool", "Never remove a small shell entirely.").def("false"),
+        ],
+        example: r#"{"op":"decimate","object":"rock","ratio":0.5}"#,
+    },
+    OpSpec {
         op: "transform",
         summary: "Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.",
         fields: &[
