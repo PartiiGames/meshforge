@@ -35,6 +35,7 @@
 pub mod attr;
 #[cfg(feature = "command")]
 pub mod command;
+pub mod face;
 mod handles;
 pub(crate) mod hash;
 pub mod io;

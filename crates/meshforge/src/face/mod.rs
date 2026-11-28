@@ -1,0 +1,20 @@
+//! Face mesh refinement for hlab-style heads: local refinement that keeps
+//! vertex order, morph retargeting, and mouth detection.
+//!
+//! - [`refine_region`]: red-green local 1:4 refinement with butterfly
+//!   placement; new vertices appended, every attribute carried by a
+//!   [`ParentMap`] (smooth and linear stencils over the original vertices).
+//! - [`retarget_morphs`]: morph target deltas for the new vertices.
+//! - [`detect_mouth`] / [`mouth_levels`]: find the lip line and corners and
+//!   choose levels around them.
+//!
+//! Pure Rust, single-threaded and deterministic; builds for wasm32.
+
+mod mouth;
+mod refine;
+
+pub use mouth::{detect_mouth, mouth_levels, refine_mouth, Mouth, MouthError, MouthHint, MouthOptions};
+pub use refine::{
+    refine_region, retarget_morphs, MorphTransfer, ParentMap, RefineError, RefineOptions,
+    Refined, Row, SparseDeltas, Stencil, MAX_LEVELS,
+};

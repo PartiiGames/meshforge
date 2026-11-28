@@ -1,0 +1,442 @@
+//! Finding the mouth on a head mesh, and the refinement levels around it.
+//!
+//! The lips of a closed-mouth head touch: points on the upper and the lower
+//! lip are a fraction of a millimetre apart in space but far apart on the
+//! surface (the shortest path between them runs around the mouth cavity or
+//! through the lip corner). [`detect_mouth`] finds those *contact* vertices
+//! inside a hint ball: vertex pairs closer than `contact_eps` whose shortest
+//! path along the edges is longer than `geodesic_ratio` times their distance
+//! plus `geodesic_slack` (on a smooth sheet the ratio stays near 1; across a
+//! fold it is large, also on decimated tiers where the cavity has few
+//! vertices). The contact set traces the lip
+//! line; its lateral ends are the lip corners. No vertex ids, landmark files
+//! or skeleton are needed, so it works on every tier of a character
+//! (different decimations, different vertex orders).
+//!
+//! [`mouth_levels`] turns that into per-vertex refinement levels for
+//! [`refine_region`](super::refine_region), concentrated where the mouth
+//! needs them: `corner_levels` within `corner_radius * width` of a corner
+//! (the commissure, where the smile and open-jaw creases form) and
+//! `roll_levels` on the inner lip roll (within `roll_radius * width` of the
+//! lip line, on or behind it). The lips' outer surfaces are left alone.
+//! [`refine_mouth`] scales both radii to fit a triangle budget.
+//!
+//! Decimated tiers keep too little of the slit to find it reliably; detect
+//! on the full mesh and carry the landmarks over with [`Mouth::snap_to`].
+
+use super::refine::weld;
+use std::fmt;
+
+/// Where to look for the mouth (bind pose).
+#[derive(Clone, Debug)]
+pub struct MouthHint {
+    /// A point near the middle of the lip line.
+    pub center: [f32; 3],
+    /// Search radius around `center` (model units).
+    pub radius: f32,
+    /// Head up axis (unit).
+    pub up: [f32; 3],
+    /// Face forward axis (unit). `up x forward` is the character's left.
+    pub forward: [f32; 3],
+}
+
+/// Detection and region settings.
+#[derive(Clone, Debug)]
+pub struct MouthOptions {
+    /// Lip contact: vertex pairs closer than this (model units, default 4 mm in metres).
+    pub contact_eps: f32,
+    /// ... whose edge-path distance exceeds this ratio of their distance (default 3) ...
+    pub geodesic_ratio: f32,
+    /// ... plus this slack (model units, default 2 mm).
+    pub geodesic_slack: f32,
+    /// Inner-roll region radius as a fraction of the mouth width (default 0.10).
+    pub roll_radius: f32,
+    /// Corner region radius as a fraction of the mouth width (default 0.12).
+    pub corner_radius: f32,
+    /// Levels for the inner-roll region (default 1).
+    pub roll_levels: u8,
+    /// Levels for the corner region (default 1).
+    pub corner_levels: u8,
+    /// How far in front of the lip line (along `forward`, model units) the
+    /// roll region may reach (default 0.5 mm).
+    pub roll_front: f32,
+}
+
+impl Default for MouthOptions {
+    fn default() -> Self {
+        MouthOptions {
+            contact_eps: 0.004,
+            geodesic_ratio: 3.0,
+            geodesic_slack: 0.002,
+            roll_radius: 0.10,
+            corner_radius: 0.12,
+            roll_levels: 1,
+            corner_levels: 1,
+            roll_front: 0.0005,
+        }
+    }
+}
+
+/// A detected mouth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mouth {
+    /// Lip contact vertices (every vertex at a contact position, seams included), sorted.
+    pub contact: Vec<u32>,
+    /// Lip corner vertices: `[left, right]` (character's left = `up x forward`).
+    pub corners: [u32; 2],
+    /// Corner positions.
+    pub corner_pos: [[f32; 3]; 2],
+    /// Distance between the corners.
+    pub width: f32,
+    /// Mean position of the contact vertices.
+    pub center: [f32; 3],
+    /// Positions of the contact vertices (carried by [`Mouth::snap_to`]).
+    pub contact_pos: Vec<[f32; 3]>,
+    /// Face forward axis (from the hint).
+    pub forward: [f32; 3],
+}
+
+impl Mouth {
+    /// The same landmarks on another mesh of the same head (a decimated
+    /// tier): corners snap to the nearest vertex, contact vertices are the
+    /// nearest vertex of each contact position. Positions, width, centre and
+    /// axes are kept, so levels on the tier follow the full mesh's lip line.
+    pub fn snap_to(&self, positions: &[[f32; 3]]) -> Mouth {
+        let nearest = |q: [f32; 3]| -> u32 {
+            let mut best = (f32::INFINITY, 0u32);
+            for (i, &p) in positions.iter().enumerate() {
+                let d = len(sub(p, q));
+                if d < best.0 {
+                    best = (d, i as u32);
+                }
+            }
+            best.1
+        };
+        let mut contact: Vec<u32> = self.contact_pos.iter().map(|&q| nearest(q)).collect();
+        contact.sort_unstable();
+        contact.dedup();
+        Mouth {
+            contact,
+            corners: [nearest(self.corner_pos[0]), nearest(self.corner_pos[1])],
+            ..self.clone()
+        }
+    }
+}
+
+/// Why no mouth was found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MouthError {
+    /// No vertex pair inside the hint ball looks like touching lips.
+    NoContact,
+    /// A triangle references a missing vertex.
+    BadIndex,
+}
+
+impl fmt::Display for MouthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MouthError::NoContact => write!(f, "no lip contact found inside the hint ball"),
+            MouthError::BadIndex => write!(f, "a triangle references a missing vertex"),
+        }
+    }
+}
+impl std::error::Error for MouthError {}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn len(a: [f32; 3]) -> f32 {
+    dot(a, a).sqrt()
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Welded adjacency (CSR, neighbours sorted).
+pub(crate) struct Adjacency {
+    pub(crate) gw: Vec<u32>,
+    pub(crate) wrep: Vec<u32>,
+    off: Vec<u32>,
+    nb: Vec<u32>,
+}
+
+impl Adjacency {
+    pub(crate) fn new(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Self {
+        let (gw, wrep) = weld(positions);
+        let nw = wrep.len();
+        let mut e: Vec<(u32, u32)> = Vec::with_capacity(triangles.len() * 6);
+        for t in triangles {
+            for j in 0..3 {
+                let (a, b) = (gw[t[j] as usize], gw[t[(j + 1) % 3] as usize]);
+                if a != b {
+                    e.push((a, b));
+                    e.push((b, a));
+                }
+            }
+        }
+        e.sort_unstable();
+        e.dedup();
+        let mut off = vec![0u32; nw + 1];
+        for &(a, _) in &e {
+            off[a as usize + 1] += 1;
+        }
+        for i in 0..nw {
+            off[i + 1] += off[i];
+        }
+        let nb = e.into_iter().map(|x| x.1).collect();
+        Adjacency { gw, wrep, off, nb }
+    }
+    pub(crate) fn neighbours(&self, w: u32) -> &[u32] {
+        &self.nb[self.off[w as usize] as usize..self.off[w as usize + 1] as usize]
+    }
+}
+
+/// Finds the lip contact line and the lip corners (see the module docs).
+pub fn detect_mouth(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    hint: &MouthHint,
+    opts: &MouthOptions,
+) -> Result<Mouth, MouthError> {
+    if triangles
+        .iter()
+        .any(|t| t.iter().any(|&i| i as usize >= positions.len()))
+    {
+        return Err(MouthError::BadIndex);
+    }
+    let adj = Adjacency::new(positions, triangles);
+    let wpos = |w: u32| positions[adj.wrep[w as usize] as usize];
+    let nw = adj.wrep.len();
+    let mut ball: Vec<u32> = (0..nw as u32)
+        .filter(|&w| len(sub(wpos(w), hint.center)) < hint.radius)
+        .collect();
+    ball.sort_by(|&a, &b| wpos(a)[0].total_cmp(&wpos(b)[0]).then(a.cmp(&b)));
+    let eps = opts.contact_eps;
+    let mut is_contact = vec![false; nw];
+    // Dijkstra scratch: distance per welded vertex (valid if stamp == a).
+    let mut dist = vec![f32::INFINITY; nw];
+    let mut stamp = vec![u32::MAX; nw];
+    let mut heap: std::collections::BinaryHeap<(std::cmp::Reverse<u32>, u32)> =
+        std::collections::BinaryHeap::new();
+    for (ia, &a) in ball.iter().enumerate() {
+        let pa = wpos(a);
+        let partners: Vec<(u32, f32)> = ball[ia + 1..]
+            .iter()
+            .take_while(|&&b| wpos(b)[0] - pa[0] < eps)
+            .map(|&b| (b, len(sub(wpos(b), pa))))
+            .filter(|&(_, d)| d < eps)
+            .collect();
+        if partners.is_empty() {
+            continue;
+        }
+        let cutoff = partners
+            .iter()
+            .map(|&(_, d)| opts.geodesic_ratio * d + opts.geodesic_slack)
+            .fold(0f32, f32::max);
+        // Dijkstra from a up to `cutoff` (keys are f32 bits: non-negative floats order as ints).
+        heap.clear();
+        dist[a as usize] = 0.0;
+        stamp[a as usize] = a;
+        heap.push((std::cmp::Reverse(0f32.to_bits()), a));
+        while let Some((std::cmp::Reverse(kb), v)) = heap.pop() {
+            let dv = f32::from_bits(kb);
+            if dv > dist[v as usize] || dv > cutoff {
+                continue;
+            }
+            let pv = wpos(v);
+            for &u in adj.neighbours(v) {
+                let du = dv + len(sub(wpos(u), pv));
+                if stamp[u as usize] != a || du < dist[u as usize] {
+                    stamp[u as usize] = a;
+                    dist[u as usize] = du;
+                    if du <= cutoff {
+                        heap.push((std::cmp::Reverse(du.to_bits()), u));
+                    }
+                }
+            }
+        }
+        for (b, d) in partners {
+            let g = if stamp[b as usize] == a {
+                dist[b as usize]
+            } else {
+                f32::INFINITY
+            };
+            if g > opts.geodesic_ratio * d + opts.geodesic_slack {
+                is_contact[a as usize] = true;
+                is_contact[b as usize] = true;
+            }
+        }
+    }
+    let cw: Vec<u32> = (0..nw as u32).filter(|&w| is_contact[w as usize]).collect();
+    if cw.is_empty() {
+        return Err(MouthError::NoContact);
+    }
+    let lat = cross(hint.up, hint.forward);
+    let mut center = [0f32; 3];
+    for &w in &cw {
+        let p = wpos(w);
+        for d in 0..3 {
+            center[d] += p[d] / cw.len() as f32;
+        }
+    }
+    let key = |w: u32| dot(sub(wpos(w), center), lat);
+    let left = *cw
+        .iter()
+        .max_by(|&&a, &&b| key(a).total_cmp(&key(b)).then(b.cmp(&a)))
+        .expect("non-empty");
+    let right = *cw
+        .iter()
+        .min_by(|&&a, &&b| key(a).total_cmp(&key(b)).then(a.cmp(&b)))
+        .expect("non-empty");
+    let contact: Vec<u32> = (0..positions.len() as u32)
+        .filter(|&g| is_contact[adj.gw[g as usize] as usize])
+        .collect();
+    let cl = wpos(left);
+    let cr = wpos(right);
+    Ok(Mouth {
+        contact,
+        corners: [adj.wrep[left as usize], adj.wrep[right as usize]],
+        corner_pos: [cl, cr],
+        width: len(sub(cl, cr)),
+        center,
+        contact_pos: cw.iter().map(|&w| wpos(w)).collect(),
+        forward: hint.forward,
+    })
+}
+
+/// Per-vertex refinement levels for a detected mouth (see the module
+/// docs); `scale` multiplies both region radii.
+pub fn mouth_levels(
+    positions: &[[f32; 3]],
+    mouth: &Mouth,
+    opts: &MouthOptions,
+    scale: f32,
+) -> Vec<u8> {
+    let rr = scale * opts.roll_radius * mouth.width;
+    let rc = scale * opts.corner_radius * mouth.width;
+    positions
+        .iter()
+        .map(|&p| {
+            if len(sub(p, mouth.center)) > mouth.width + rr.max(rc) {
+                return 0;
+            }
+            let mut l = 0;
+            if opts.corner_levels > 0 && mouth.corner_pos.iter().any(|&c| len(sub(p, c)) < rc) {
+                l = opts.corner_levels;
+            }
+            if l < opts.roll_levels {
+                let near = mouth
+                    .contact_pos
+                    .iter()
+                    .map(|&c| (len(sub(p, c)), c))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((d, c)) = near {
+                    if d < rr && dot(sub(p, c), mouth.forward) < opts.roll_front {
+                        l = opts.roll_levels;
+                    }
+                }
+            }
+            l
+        })
+        .collect()
+}
+
+/// Refines the mouth within a triangle budget: the largest region scale
+/// (0..=2, bisection, deterministic) whose refinement adds at most
+/// `max_added_triangles`. Returns the refinement, its levels and the scale.
+pub fn refine_mouth(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    mouth: &Mouth,
+    opts: &MouthOptions,
+    max_added_triangles: usize,
+    ropts: &super::RefineOptions,
+) -> Result<(super::Refined, Vec<u8>, f32), super::RefineError> {
+    let run = |s: f32| -> Result<(super::Refined, Vec<u8>), super::RefineError> {
+        let lv = mouth_levels(positions, mouth, opts, s);
+        Ok((super::refine_region(positions, triangles, &lv, ropts)?, lv))
+    };
+    let (mut lo, mut hi) = (0f32, 2f32);
+    let mut best = run(0.0)?;
+    let full = run(hi)?;
+    if full.0.added_triangles() <= max_added_triangles {
+        return Ok((full.0, full.1, hi));
+    }
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        let r = run(mid)?;
+        if r.0.added_triangles() <= max_added_triangles {
+            lo = mid;
+            best = r;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((best.0, best.1, lo))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flattened torus-like "mouth": two thin lips (upper and lower strips
+    /// of a closed tube) touching along y = 0.
+    fn lips() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        // A tube around the x axis, squashed flat so its top and bottom
+        // walls nearly touch (open at the ends).
+        let nu = 24usize; // around
+        let nx = 21usize; // along x
+        let mut p = Vec::new();
+        for i in 0..nx {
+            let x = -0.025 + 0.05 * i as f32 / (nx - 1) as f32;
+            for j in 0..nu {
+                let a = std::f32::consts::TAU * j as f32 / nu as f32;
+                // Squashed flat: the top and bottom walls are 1 mm apart.
+                let y = if j < nu / 2 { 0.0005 } else { -0.0005 };
+                p.push([x, y, 0.01 * a.cos()]);
+            }
+        }
+        let mut f = Vec::new();
+        for i in 0..nx - 1 {
+            for j in 0..nu {
+                let a = (i * nu + j) as u32;
+                let b = (i * nu + (j + 1) % nu) as u32;
+                let c = ((i + 1) * nu + j) as u32;
+                let d = ((i + 1) * nu + (j + 1) % nu) as u32;
+                f.push([a, c, b]);
+                f.push([b, c, d]);
+            }
+        }
+        (p, f)
+    }
+
+    #[test]
+    fn finds_contact_and_corners() {
+        let (p, f) = lips();
+        let hint = MouthHint {
+            center: [0.0, 0.0, 0.0],
+            radius: 0.05,
+            up: [0.0, 1.0, 0.0],
+            forward: [0.0, 0.0, 1.0],
+        };
+        let opts = MouthOptions {
+            contact_eps: 0.0015,
+            ..MouthOptions::default()
+        };
+        let m = detect_mouth(&p, &f, &hint, &opts).unwrap();
+        assert!(!m.contact.is_empty());
+        assert!(m.corner_pos[0][0] > 0.0 && m.corner_pos[1][0] < 0.0);
+        let lv = mouth_levels(&p, &m, &opts, 1.0);
+        assert!(lv.iter().any(|&l| l == 1));
+        let (r, _, _) =
+            refine_mouth(&p, &f, &m, &opts, 60, &super::super::RefineOptions::default()).unwrap();
+        assert!(r.added_triangles() <= 60);
+    }
+}

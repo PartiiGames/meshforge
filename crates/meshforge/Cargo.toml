@@ -88,6 +88,10 @@ name = "decimate_props"
 required-features = ["decimate"]
 
 [[test]]
+name = "face_hlab"
+required-features = ["gltf"]
+
+[[test]]
 name = "hlab"
 required-features = ["gltf"]
 
