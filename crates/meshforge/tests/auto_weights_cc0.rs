@@ -7,10 +7,7 @@ use common::humanoid::*;
 use common::*;
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
 
-fn weights(
-    b: &Cc0,
-    o: &AutoWeightsOptions,
-) -> (Vec<Influences4>, meshforge::weights::WeightsReport) {
+fn weights(b: &Cc0, o: &AutoWeightsOptions) -> (Vec<Influences4>, meshforge::weights::WeightsReport) {
     let idx = flat(&b.tris);
     let out = auto_weights_with(&TriMeshRef::new(&b.positions, &idx), &b.skel, o).unwrap();
     check_rows(&out.weights, b.skel.len());
@@ -50,18 +47,8 @@ fn metrics(b: &Cc0, w: &[Influences4]) -> Vec<f64> {
 #[test]
 fn cc0_body_metrics() {
     let cols = [
-        "flips",
-        "islands",
-        "grad max",
-        "grad p99",
-        "fist min",
-        "fist mean",
-        "bal90 mm",
-        "bal135 mm",
-        "b135p95",
-        "twist90",
-        "dV% up",
-        "dV% fist",
+        "flips", "islands", "grad max", "grad p99", "fist min", "fist mean", "bal90 mm", "bal135 mm",
+        "b135p95", "twist90", "dV% up", "dV% fist",
     ];
     eprint!("\n{:<28}", "CC0 MakeHuman body");
     for c in cols {
@@ -80,11 +67,7 @@ fn cc0_body_metrics() {
             },
         );
         let naive = nearest_bone_weights(&b.positions, &b.skel);
-        for (name, w) in [
-            ("ours", &ours),
-            ("heat, no passes", &heat),
-            ("naive", &naive),
-        ] {
+        for (name, w) in [("ours", &ours), ("heat, no passes", &heat), ("naive", &naive)] {
             eprint!("{:<28}", format!("{tier} ({}v) {name}", b.positions.len()));
             for v in metrics(&b, w) {
                 eprint!("{v:>10.3}");
@@ -170,53 +153,29 @@ fn cc0_helper_shells() {
         tris.extend_from_slice(g);
     }
     let idx = flat(&tris);
-    let out = auto_weights_with(
-        &TriMeshRef::new(&pos, &idx),
-        &s,
-        &AutoWeightsOptions::default(),
-    )
-    .unwrap();
+    let out = auto_weights_with(&TriMeshRef::new(&pos, &idx), &s, &AutoWeightsOptions::default()).unwrap();
     // Unused base.obj vertices (helpers left out) get a row too.
     assert_eq!(out.weights.len(), pos.len());
-    let roles: Vec<(ShellRole, ShellMethod)> = out
-        .report
-        .shells
-        .iter()
-        .map(|r| (r.role, r.method))
-        .collect();
+    let roles: Vec<(ShellRole, ShellMethod)> = out.report.shells.iter().map(|r| (r.role, r.method)).collect();
     eprintln!("helper shells: {roles:?}");
     let jid = |n: &str| s.find(n).unwrap();
     let first_vertex = |name: &str| {
         let r = &ranges.iter().find(|r| r.0 == name).unwrap().1;
         tris[r.start as usize][0] as usize
     };
-    assert_eq!(
-        out.weights[first_vertex("helper-l-eye")].0[0],
-        jid("LeftEye")
-    );
+    assert_eq!(out.weights[first_vertex("helper-l-eye")].0[0], jid("LeftEye"));
     assert_eq!(out.weights[first_vertex("helper-l-eye")].1[0], 1.0);
-    assert_eq!(
-        out.weights[first_vertex("helper-r-eye")].0[0],
-        jid("RightEye")
-    );
-    assert_eq!(
-        out.weights[first_vertex("helper-upper-teeth")].0[0],
-        jid("mixamorig:Head")
-    );
-    assert_eq!(
-        out.weights[first_vertex("helper-lower-teeth")].0[0],
-        jid("Jaw")
-    );
+    assert_eq!(out.weights[first_vertex("helper-r-eye")].0[0], jid("RightEye"));
+    assert_eq!(out.weights[first_vertex("helper-upper-teeth")].0[0], jid("mixamorig:Head"));
+    assert_eq!(out.weights[first_vertex("helper-lower-teeth")].0[0], jid("Jaw"));
     let tongue = out.weights[first_vertex("helper-tongue")];
-    assert!(
-        s.bones[tongue.0[0] as usize].name.starts_with("tongue")
-            || s.bones[tongue.0[0] as usize].name == "Jaw"
-    );
+    assert!(s.bones[tongue.0[0] as usize].name.starts_with("tongue") || s.bones[tongue.0[0] as usize].name == "Jaw");
     assert!(roles.contains(&(ShellRole::Body, ShellMethod::Heat)));
     assert!(roles.contains(&(ShellRole::Tongue, ShellMethod::Chain)));
     assert!(roles.contains(&(ShellRole::Teeth, ShellMethod::Rigid)));
     assert!(roles.contains(&(ShellRole::Other, ShellMethod::Transfer)));
 }
+
 
 /// Body and its base-layer garments merged in one mesh (as hlab fuses the
 /// base layer): the body gets heat, the garments transfer from it.
@@ -233,19 +192,9 @@ fn cc0_merged_body_and_garments() {
         t.extend(gt.iter().map(|tri| tri.map(|i| i + o)));
     }
     let idx = flat(&t);
-    let out = auto_weights_with(
-        &TriMeshRef::new(&p, &idx),
-        &b.skel,
-        &AutoWeightsOptions::default(),
-    )
-    .unwrap();
+    let out = auto_weights_with(&TriMeshRef::new(&p, &idx), &b.skel, &AutoWeightsOptions::default()).unwrap();
     check_rows(&out.weights, b.skel.len());
-    let body_shells: Vec<_> = out
-        .report
-        .shells
-        .iter()
-        .filter(|r| r.role == ShellRole::Body)
-        .collect();
+    let body_shells: Vec<_> = out.report.shells.iter().filter(|r| r.role == ShellRole::Body).collect();
     assert_eq!(body_shells.len(), 1, "{:?}", out.report.shells);
     assert_eq!(body_shells[0].vertices, b.positions.len());
     assert!(out
@@ -258,9 +207,5 @@ fn cc0_merged_body_and_garments() {
     // the body's visibility and not in its heat system).
     let alone = weights(&b, &AutoWeightsOptions::default()).0;
     assert_eq!(&out.weights[..b.positions.len()], &alone[..]);
-    eprintln!(
-        "merged: {:?} in {:.1} ms",
-        out.report.shells,
-        out.report.total_ms()
-    );
+    eprintln!("merged: {:?} in {:.1} ms", out.report.shells, out.report.total_ms());
 }

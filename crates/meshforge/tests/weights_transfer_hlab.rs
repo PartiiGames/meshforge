@@ -30,8 +30,8 @@ use meshforge::math::{mat4_inverse, Mat4, MAT4_IDENTITY};
 use meshforge::weights::bvh::Bvh;
 use meshforge::weights::weld::{weld, Shells};
 use meshforge::weights::{
-    auto_weights_with, transfer_weights_detailed, transfer_weights_prepared, AutoWeightsOptions,
-    Influences4, SkinnedMeshRef, TransferOptions, TransferSource, TriMeshRef,
+    auto_weights_with, transfer_weights_detailed, AutoWeightsOptions, transfer_weights_prepared, Influences4, SkinnedMeshRef,
+    TransferOptions, TransferSource, TriMeshRef,
 };
 use meshforge::{AttrDomain, Point3};
 use std::collections::HashMap;
@@ -87,11 +87,7 @@ fn largest_shell(p: &Part) -> Part {
 
 fn load_skeleton(bytes: &[u8]) -> meshforge::Skeleton {
     let (scene, _) = import_with(bytes, &ImportOptions::default(), None).unwrap();
-    let o = scene
-        .objects
-        .iter()
-        .find(|o| o.mesh.skin_weights().is_some())
-        .unwrap();
+    let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).unwrap();
     scene.skeletons[o.skeleton.unwrap()].clone()
 }
 
@@ -523,8 +519,7 @@ fn hlab_baseline_before_after() {
         )
         .unwrap();
         let t_auto = t.elapsed().as_secs_f64() * 1e3;
-        let skin_wb: Vec<Influences4> =
-            skin.src.iter().map(|&v| auto.weights[v as usize]).collect();
+        let skin_wb: Vec<Influences4> = skin.src.iter().map(|&v| auto.weights[v as usize]).collect();
         let skin_b = Part {
             p: skin.p.clone(),
             i: skin.i.clone(),
@@ -700,8 +695,7 @@ fn hlab_baseline_before_after() {
             for group in &poses {
                 // Per column: the frame with the most fresh poke-through
                 // (ties: deepest); report that frame's count and depth.
-                let mut worst: [(String, (usize, f32)); 3] =
-                    std::array::from_fn(|_| (String::new(), (0, 0.0)));
+                let mut worst: [(String, (usize, f32)); 3] = std::array::from_fn(|_| (String::new(), (0, 0.0)));
                 for pose in group {
                     let bm = skin_mats(&body.rig, &body.bind, &body_ibm, pose);
                     let skin_a = lbs_mats(&skin.p, &skin.w, &bm);
@@ -714,8 +708,7 @@ fn hlab_baseline_before_after() {
                     ];
                     for k in 0..3 {
                         let w = &worst[k].1;
-                        if worst[k].0.is_empty() || r[k].0 > w.0 || (r[k].0 == w.0 && r[k].1 > w.1)
-                        {
+                        if worst[k].0.is_empty() || r[k].0 > w.0 || (r[k].0 == w.0 && r[k].1 > w.1) {
                             worst[k] = (pose.name.clone(), r[k]);
                         }
                     }
@@ -746,10 +739,7 @@ fn hlab_baseline_before_after() {
                     cell(&worst[2].1),
                 );
                 if std::env::var_os("MESHFORGE_FRAMES").is_some() {
-                    eprintln!(
-                        "    worst frames: A {} / C {} / B {}",
-                        worst[0].0, worst[1].0, worst[2].0
-                    );
+                    eprintln!("    worst frames: A {} / C {} / B {}", worst[0].0, worst[1].0, worst[2].0);
                 }
             }
             eprintln!(
