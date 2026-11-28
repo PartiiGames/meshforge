@@ -8,5 +8,6 @@ fuzz/corpus/
 fuzz/artifacts/
 fuzz/Cargo.lock
 testdata/hlab
+__pycache__/
 web/pkg-weights/
 web/pkg-weights-lod/

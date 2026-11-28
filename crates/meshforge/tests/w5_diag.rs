@@ -7,6 +7,10 @@
 
 #[path = "support/gltf_anim.rs"]
 mod gltf_anim;
+#[path = "support/blender_weights.rs"]
+mod blender_weights;
+#[path = "support/correctives.rs"]
+mod correctives;
 
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::{length, sub};
@@ -446,13 +450,30 @@ fn w5_palm_side() {
 fn w5_render_dump() {
     use std::io::Write;
     let r = root();
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench-results/local/w5/dump");
+    // W5_DUMP_DIR: a sub-directory of the git-ignored bench-results/local/
+    // (default w5/dump). W5_CORRECTIVES=1 applies hlab's corrective shapes
+    // (tests/support/correctives.rs) to both columns before skinning.
+    let sub_dir = std::env::var("W5_DUMP_DIR").unwrap_or_else(|_| "w5/dump".into());
+    assert!(!sub_dir.contains(".."), "W5_DUMP_DIR must stay under bench-results/local/");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench-results/local").join(sub_dir);
+    let with_corr = std::env::var("W5_CORRECTIVES").is_ok_and(|v| v == "1");
+    // W5_COMPARE=blender: column A is Blender's automatic weights (local
+    // dumps from bench-blender/run_auto_weights.sh) instead of hlab's.
+    let vs_blender = std::env::var("W5_COMPARE").is_ok_and(|v| v == "blender");
+    assert!(!(vs_blender && with_corr), "hlab's correctives are not Blender's: plain skinning only");
     std::fs::create_dir_all(&out).unwrap();
     for hero in ["hero-man", "hero-woman"] {
         for tier in ["game", "phone"] {
             let Ok(bytes) = std::fs::read(r.join(hero).join(tier).join("body.glb")) else { continue };
             let g = gltf_anim::Glb::parse(&bytes).unwrap();
             let (pos, tris, wa, skel) = load_body(&bytes);
+            let wa = if vs_blender {
+                let c = blender_weights::load(hero, tier, &pos, &skel).unwrap_or_else(|| panic!("{hero}/{tier}: no Blender weights dump"));
+                assert_eq!(c.unmatched, 0, "{hero}/{tier}: Blender vertices unmatched");
+                c.weights
+            } else {
+                wa
+            };
             let idx: Vec<u32> = tris.iter().flatten().copied().collect();
             let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &AutoWeightsOptions::default()).unwrap().weights;
             // Part per triangle: 0 = skin (largest welded shell), 1 = base layer.
@@ -470,8 +491,14 @@ fn w5_render_dump() {
                 let j = common::humanoid::find(&skel, n).unwrap();
                 [pose[j][12], pose[j][13], pose[j][14]]
             };
+            let corr = if with_corr { correctives::Correctives::load(&g, &pos) } else { None };
+            assert!(!with_corr || corr.is_some(), "{hero}/{tier}: W5_CORRECTIVES=1 but no correctives");
             for clip in ["test_arms_overhead", "test_fist_curl", "grip_fist", "test_forearm_twist"] {
                 let Some(pose) = clip_frames(&g, clip, &skel).pop() else { continue };
+                let src = match &corr {
+                    Some(c) => c.morphed_at(&g, clip, 8, &skel, &pose, &pos),
+                    None => pos.clone(),
+                };
                 let (region, center, views, half): (&str, Point3, Vec<[f32; 3]>, f32) = match clip {
                     "test_arms_overhead" => ("left shoulder", jp(&pose, "LeftArm"), vec![[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]], 0.17),
                     "test_forearm_twist" => {
@@ -485,12 +512,14 @@ fn w5_render_dump() {
                         ("left fist", jp(&pose, "LeftHandMiddle1"), vec![n, [-n[0], -n[1], -n[2]], across], 0.065)
                     }
                 };
-                let qa = skin_lbs(&pos, &wa, &skel, &pose);
-                let qb = skin_lbs(&pos, &wb, &skel, &pose);
+                let qa = skin_lbs(&src, &wa, &skel, &pose);
+                let qb = skin_lbs(&src, &wb, &skel, &pose);
                 let meta = serde_json::json!({
+                    "correctives": with_corr,
                     "hero": hero, "tier": tier, "clip": clip, "region": region,
                     "center": center, "views": views, "half": half,
                     "vertices": pos.len(), "triangles": tris.len(), "columns": ["A", "B"],
+                    "labels": {"A": if vs_blender { "blender (C)" } else { "hlab (A)" }, "B": "meshforge (B)"},
                     "parts": "0 = skin, 1 = base layer (fused); always rendered together"
                 });
                 let mj = serde_json::to_vec(&meta).unwrap();
@@ -511,6 +540,17 @@ fn w5_render_dump() {
                     }
                 }
                 f.write_all(&part).unwrap();
+                // Diagnostics (W5_DUMP_CLS=1): dominant joint per vertex for
+                // A and B, u16 each, beside the dump.
+                if std::env::var("W5_DUMP_CLS").is_ok_and(|v| v == "1") {
+                    let mut c = std::io::BufWriter::new(std::fs::File::create(path.with_extension("cls")).unwrap());
+                    for w in [&wa, &wb] {
+                        for (j, x) in w.iter() {
+                            let k = (0..4).max_by(|&a, &b| x[a].total_cmp(&x[b])).unwrap();
+                            c.write_all(&j[k].to_le_bytes()).unwrap();
+                        }
+                    }
+                }
                 eprintln!("dumped {}", path.display());
             }
         }

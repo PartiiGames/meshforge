@@ -35,6 +35,15 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             }
         }
     }
+    let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
+    info.self_intersections = si.count;
+    info.self_intersection_pairs = si.pairs;
+    if !si.complete {
+        info.self_intersections_sampled = Some(format!(
+            "probed {} of {} triangles (capped on big meshes), so the count is a lower bound",
+            si.probed, si.triangles
+        ));
+    }
     if info.zero_area_faces > 0 {
         info.errors.push(format!(
             "{} zero-area faces (e.g. {:?}); they shade badly and break booleans: delete_faces them or merge_by_distance",
@@ -47,9 +56,18 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             info.degenerate_edges, info.degenerate_edge_ids
         ));
     }
+    if info.self_intersections > 0 {
+        info.errors.push(format!(
+            "{} face pairs pass through each other (e.g. {:?}); an unclamped bevel or an inset that folds over does this: undo it and use clamp: true or a smaller width",
+            info.self_intersections, info.self_intersection_pairs
+        ));
+    }
     info.valid = info.errors.is_empty();
     info
 }
+
+/// Triangles `validate` probes for self-intersections before it samples.
+const SELF_INTERSECTION_PROBES: usize = 20_000;
 
 fn unit(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> {
     let x = v.unwrap_or(default);

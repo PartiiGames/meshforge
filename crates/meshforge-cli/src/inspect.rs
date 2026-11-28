@@ -35,6 +35,7 @@ fn load(path: &str) -> CliResult<Loaded> {
             bytes: std::fs::metadata(path).map_or(0, |m| m.len() as usize),
             session_info: Some(
                 json!({"logged_commands": sf.log.len(), "max_faces": sf.max_faces,
+                "max_total_faces": sf.max_total_faces, "total_faces": session.total_faces(),
                 "history": {"undo": h.undo, "redo": h.redo}}),
             ),
             session,
@@ -166,6 +167,8 @@ pub fn info(path: &str) -> CliResult<Out> {
     let mut l = load(path)?;
     let mut objects = Vec::new();
     let (mut tv, mut te, mut tf, mut tt) = (0u64, 0u64, 0u64, 0u64);
+    // Totals with modifier stacks evaluated (what export writes).
+    let (mut ev_faces, mut ev_tris) = (0u64, 0u64);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut mats_all: Vec<i32> = Vec::new();
     for (i, name) in l.names.clone().iter().enumerate() {
@@ -188,7 +191,31 @@ pub fn info(path: &str) -> CliResult<Out> {
         let mats = materials_used(&o.mesh);
         mats_all.extend(&mats);
         let st = l.stats.get(i);
+        // A modifier stack: the stack and the evaluated (exported) counts
+        // next to the cage counts above.
+        let modifiers = if o.modifiers.is_empty() {
+            Value::Null
+        } else {
+            let info = o.modifiers_info();
+            let ev = o.evaluated();
+            let tris: usize = ev
+                .faces()
+                .map(|f| ev.face_degree(f).saturating_sub(2))
+                .sum();
+            ev_faces += ev.num_faces() as u64;
+            ev_tris += tris as u64;
+            json!({
+                "stack": info.stack, "stages": info.stages,
+                "evaluated": {"vertices": ev.num_vertices(), "edges": ev.num_edges(),
+                    "faces": ev.num_faces(), "triangles": tris},
+            })
+        };
+        if modifiers.is_null() {
+            ev_faces += c["faces"].as_u64().unwrap_or(0);
+            ev_tris += c["triangles"].as_u64().unwrap_or(0);
+        }
         objects.push(json!({
+            "modifiers": modifiers,
             "name": name,
             "vertices": c["vertices"], "edges": c["edges"], "faces": c["faces"], "triangles": c["triangles"],
             "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(&o.mesh),
@@ -235,7 +262,8 @@ pub fn info(path: &str) -> CliResult<Out> {
         "format": l.format,
         "bytes": l.bytes,
         "objects": objects.len(),
-        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt},
+        "totals": {"vertices": tv, "edges": te, "faces": tf, "triangles": tt,
+            "evaluated_faces": ev_faces, "evaluated_triangles": ev_tris},
         "bbox": bbox,
         "materials": materials,
         "skins": if l.doc.is_some() { skins } else { 0 },
@@ -294,6 +322,17 @@ pub fn info(path: &str) -> CliResult<Out> {
             o["triangles"],
             o["shells"]
         ));
+        if let Some(st) = o["modifiers"]["stack"].as_array() {
+            let types: Vec<&str> = st.iter().filter_map(|m| m["type"].as_str()).collect();
+            let ev = &o["modifiers"]["evaluated"];
+            t.push_str(&format!(
+                "      modifiers: {} -> evaluated (exported) {} verts, {} faces ({} tris); the counts above are the cage\n",
+                types.join(" > "),
+                ev["vertices"],
+                ev["faces"],
+                ev["triangles"]
+            ));
+        }
         let attrs: Vec<String> = o["attributes"]
             .as_object()
             .map(|m| {

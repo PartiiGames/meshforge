@@ -27,9 +27,9 @@
 //!
 //! and update the matching `docs/command-api.md` entry if the semantics differ.
 
-use super::types::{Axis, CommandError};
 #[cfg(feature = "boolean")]
 use super::types::BooleanMode;
+use super::types::{Axis, CommandError};
 use crate::mesh::{Mesh, Remap};
 use crate::{FaceId, HalfEdgeId, VertId};
 
@@ -178,14 +178,31 @@ pub(crate) fn bevel(
     profile: f32,
     opts: &crate::ops::BevelOptions,
 ) -> OpResult {
-    let r = match target {
-        BevelTarget::Edges(e) => crate::ops::bevel_edges(mesh, e, width, segments, profile, opts),
-        BevelTarget::Vertices(v) => {
-            crate::ops::bevel_vertices(mesh, v, width, segments, profile, opts)
-        }
-    }
-    .map_err(|e| failed("bevel", e))?;
+    let run = |m: &mut Mesh, o: &crate::ops::BevelOptions| match target {
+        BevelTarget::Edges(e) => crate::ops::bevel_edges(m, e, width, segments, profile, o),
+        BevelTarget::Vertices(v) => crate::ops::bevel_vertices(m, v, width, segments, profile, o),
+    };
+    // Unclamped: find (on a copy) the scale clamping would have used, to
+    // warn when the bevels overlap.
+    let fit = if opts.clamp_overlap {
+        1.0
+    } else {
+        let mut copy = mesh.clone();
+        let o = crate::ops::BevelOptions {
+            clamp_overlap: true,
+            ..*opts
+        };
+        run(&mut copy, &o).map_or(1.0, |r| r.clamp_factor)
+    };
+    let r = run(mesh, opts).map_err(|e| failed("bevel", e))?;
     let mut warnings = Vec::new();
+    if fit < 1.0 {
+        warnings.push(format!(
+            "clamp is false and the width is {:.0}% of what fits: the bevels overlap, so the mesh crosses itself (query validate reports self_intersections); use clamp: true, or width <= {:.4}",
+            100.0 / fit,
+            width * fit
+        ));
+    }
     if r.skipped_edges > 0 {
         warnings.push(format!(
             "{} open boundary edge(s) cannot be bevelled and were skipped",
@@ -240,11 +257,10 @@ pub(crate) fn array(mesh: &mut Mesh, opts: &crate::modifiers::ArrayOptions) -> O
 pub(crate) fn solidify(mesh: &mut Mesh, opts: &crate::modifiers::SolidifyOptions) -> OpResult {
     let r = crate::modifiers::solidify(mesh, opts).map_err(|e| failed("solidify", e))?;
     Ok(OpOutcome {
-        select_faces: if r.remap.is_none() {
-            Some(r.shell_faces)
-        } else {
-            None
-        },
+        // Shell ids index the result, also when the input had deleted faces
+        // and was compacted first (then the old selection is remapped and
+        // replaced by this one).
+        select_faces: Some(r.shell_faces),
         remap: r.remap,
         ..Default::default()
     })
@@ -319,8 +335,26 @@ pub(crate) fn boolean(
         max_faces: Some(max_faces),
         ..Default::default()
     };
-    let r = crate::ops::boolean_with_report(mesh, other, op, &opts)
-        .map_err(|e| failed("boolean", e))?;
+    let r = crate::ops::boolean_with_report(mesh, other, op, &opts).map_err(|e| match e {
+        crate::ops::BooleanError::NotClosed {
+            operand,
+            boundary_edges,
+        } => {
+            let field = match operand {
+                crate::ops::BooleanOperand::A => "object",
+                crate::ops::BooleanOperand::B => "with",
+            };
+            CommandError::invalid_with(
+                field,
+                format!(
+                    "the {field} mesh is open ({boundary_edges} boundary edges); booleans need closed (watertight) meshes"
+                ),
+                "a closed mesh (query validate: no boundary edges)",
+                "close it first: merge_by_distance welds cracks between coincident vertices; solidify gives a sheet thickness; or rebuild the part from closed primitives",
+            )
+        }
+        e => failed("boolean", e),
+    })?;
     let remap = Remap {
         vertices: vec![u32::MAX; mesh.vertex_slots()],
         halfedges: Vec::new(),
@@ -346,7 +380,11 @@ pub(crate) fn decimate(
     let r = crate::ops::decimate(mesh, target, opts).map_err(|e| failed("decimate", e))?;
     let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
     let remap = Remap {
-        vertices: r.vertex_map.iter().map(|v| id(v.map(|v| v.raw()))).collect(),
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
         halfedges: Vec::new(),
         faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
     };

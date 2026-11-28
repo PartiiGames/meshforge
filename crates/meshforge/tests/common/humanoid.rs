@@ -2,7 +2,7 @@
 //! posed world matrices, so a synthetic pose ([`fist_pose`] etc.) and a
 //! glTF clip's key frame plug in the same way. Numeric only: nothing here
 //! renders or writes a file.
-#![allow(dead_code, clippy::needless_range_loop)]
+#![allow(dead_code, clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use meshforge::math::{cross, dot, length, normalize, sub, Mat4, Vec3};
 use meshforge::weights::metrics::{
@@ -125,7 +125,20 @@ pub fn knuckle_ratio(
     side: &str,
     pose: &[Mat4],
 ) -> (f32, f32) {
-    let q = skin_lbs(pos, w, s, pose);
+    knuckle_ratio_src(pos, pos, w, s, side, pose)
+}
+
+/// [`knuckle_ratio`] skinning `src` (e.g. the rest plus corrective shapes)
+/// and measuring against the rest `pos`.
+pub fn knuckle_ratio_src(
+    pos: &[Point3],
+    src: &[Point3],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> (f32, f32) {
+    let q = skin_lbs(src, w, s, pose);
     let (mut mn, mut sum, mut n) = (f32::INFINITY, 0f32, 0usize);
     for (_, mask, rest, pc) in knuckle_masks(pos, s, side, pose) {
         let (a, m) = radius_ratio(pos, &q, &mask, &rest, &pc);
@@ -219,6 +232,18 @@ pub fn shoulder_balloon(
     side: &str,
     pose: &[Mat4],
 ) -> (f32, f32) {
+    shoulder_balloon_src(pos, pos, w, s, side, pose)
+}
+
+/// [`shoulder_balloon`] skinning `src` against the rest `pos`.
+pub fn shoulder_balloon_src(
+    pos: &[Point3],
+    src: &[Point3],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> (f32, f32) {
     let (Some(a), Some(f)) = (find(s, &format!("{side}Arm")), find(s, &format!("{side}ForeArm"))) else {
         return (0.0, 0.0);
     };
@@ -241,7 +266,7 @@ pub fn shoulder_balloon(
             t < 0.5 && d2.sqrt() < 1.5 * r
         })
         .collect();
-    let q = skin_lbs(pos, w, s, pose);
+    let q = skin_lbs(src, w, s, pose);
     radial_excess(pos, &q, &mask, (a0, a1), (ppos(pose, a), ppos(pose, f)))
 }
 
@@ -255,10 +280,23 @@ pub fn forearm_section_ratio(
     side: &str,
     pose: &[Mat4],
 ) -> f32 {
+    forearm_section_ratio_src(pos, pos, tris, w, s, side, pose)
+}
+
+/// [`forearm_section_ratio`] skinning `src` against the rest `pos`.
+pub fn forearm_section_ratio_src(
+    pos: &[Point3],
+    src: &[Point3],
+    tris: &[[u32; 3]],
+    w: &[Influences4],
+    s: &Skeleton,
+    side: &str,
+    pose: &[Mat4],
+) -> f32 {
     let (Some(fa), Some(h)) = (find(s, &format!("{side}ForeArm")), find(s, &format!("{side}Hand"))) else {
         return 1.0;
     };
-    let q = skin_lbs(pos, w, s, pose);
+    let q = skin_lbs(src, w, s, pose);
     let (e0, h0) = (jpos(s, fa), jpos(s, h));
     let (e1, h1) = (ppos(pose, fa), ppos(pose, h));
     let len = length(sub(h0, e0));
@@ -276,7 +314,12 @@ pub fn forearm_section_ratio(
 
 /// Volume change of a closed body under `pose`.
 pub fn volume_change(pos: &[Point3], tris: &[[u32; 3]], w: &[Influences4], s: &Skeleton, pose: &[Mat4]) -> f64 {
-    let q = skin_lbs(pos, w, s, pose);
+    volume_change_src(pos, pos, tris, w, s, pose)
+}
+
+/// [`volume_change`] skinning `src` against the rest `pos`.
+pub fn volume_change_src(pos: &[Point3], src: &[Point3], tris: &[[u32; 3]], w: &[Influences4], s: &Skeleton, pose: &[Mat4]) -> f64 {
+    let q = skin_lbs(src, w, s, pose);
     volume(&q, tris) / volume(pos, tris) - 1.0
 }
 
