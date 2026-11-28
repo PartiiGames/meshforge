@@ -1505,6 +1505,16 @@ pub enum CommandError {
         /// The op.
         op: String,
     },
+    /// The op exists in the API but this build of meshforge was compiled
+    /// without the cargo feature it needs. Nothing changed.
+    UnsupportedOp {
+        /// The op.
+        op: String,
+        /// The cargo feature that provides it.
+        feature: String,
+        /// What to do instead.
+        hint: String,
+    },
     /// An edit op refused the input.
     OpFailed {
         /// The op.
@@ -1535,7 +1545,43 @@ pub enum CommandError {
     },
 }
 
+/// Ops that exist in the API but need a cargo feature: `(op, feature)`.
+pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
+    ("boolean", "boolean"),
+    ("uv_unwrap", "uv"),
+    ("decimate", "decimate"),
+];
+
+/// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
+const FEATURE_GATED_ON: &[bool] = &[
+    cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "decimate"),
+];
+
+/// The cargo feature `op` needs if this build was compiled without it
+/// (`None` when the op is available). Such ops still parse; applying one
+/// answers `unsupported_op`, and `ops_schema` lists it under `unavailable_ops`.
+pub fn unavailable_feature(op: &str) -> Option<&'static str> {
+    FEATURE_GATED_OPS
+        .iter()
+        .zip(FEATURE_GATED_ON)
+        .find(|((o, _), _)| *o == op)
+        .and_then(|(&(_, f), &on)| (!on).then_some(f))
+}
+
 impl CommandError {
+    /// An `unsupported_op` for an op whose cargo feature is off.
+    pub(crate) fn unsupported(op: &str, feature: &str) -> Self {
+        CommandError::UnsupportedOp {
+            op: op.into(),
+            feature: feature.into(),
+            hint: format!(
+                "use a meshforge build with the '{feature}' feature (the default and full wasm builds have it)"
+            ),
+        }
+    }
+
     pub(crate) fn invalid(field: &str, reason: impl Into<String>) -> Self {
         CommandError::InvalidArgument {
             field: field.into(),
@@ -1669,6 +1715,10 @@ impl fmt::Display for CommandError {
             CommandError::NotImplemented { op } => write!(
                 f,
                 "op '{op}' is defined but not implemented in this build yet; nothing was changed"
+            ),
+            CommandError::UnsupportedOp { op, feature, hint } => write!(
+                f,
+                "op '{op}' is not in this build (meshforge was compiled without the '{feature}' feature); nothing was changed; {hint}"
             ),
             CommandError::OpFailed { op, reason } => write!(f, "{op} failed: {reason}"),
             CommandError::Import { format, reason } => {

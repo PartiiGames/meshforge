@@ -882,6 +882,8 @@ errors! {
         "the op would make more faces than the session's max_faces (checked before allocating; nothing changed); field names the driving argument, set_limits raises the limit";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
+    UnsupportedOp { op: String::new(), feature: String::new(), hint: String::new() } =>
+        "this meshforge build was compiled without the cargo feature the op needs (see unavailable_ops); nothing changed";
     OpFailed { op: String::new(), reason: String::new() } =>
         "the kernel refused the edit; reason says why";
     Import { format: String::new(), reason: String::new() } =>
@@ -1005,18 +1007,33 @@ pub fn error_codes() -> Value {
 }
 
 /// The whole schema: `{"ops":[...],"selector":{...},"error_codes":[...],"types":{...}}`.
+/// `ops` lists the ops this build can run; ops compiled out (their cargo
+/// feature is off) are listed as `unavailable_ops: [{"op","feature"}]`
+/// instead (the key is absent when every op is available).
 pub fn ops_schema() -> Value {
     let types: Map<String, Value> = TYPES
         .iter()
         .map(|(k, v)| ((*k).to_string(), json!(v)))
         .collect();
-    json!({
-        "ops": OPS.iter().map(op_json).collect::<Vec<_>>(),
+    let mut v = json!({
+        "ops": OPS
+            .iter()
+            .filter(|s| unavailable_feature(s.op).is_none())
+            .map(op_json)
+            .collect::<Vec<_>>(),
         "selector": selector_schema(),
         "modifier": modifier_schema(),
         "error_codes": error_codes(),
         "types": types,
-    })
+    });
+    let off: Vec<Value> = OPS
+        .iter()
+        .filter_map(|s| unavailable_feature(s.op).map(|f| json!({"op": s.op, "feature": f})))
+        .collect();
+    if !off.is_empty() {
+        v["unavailable_ops"] = Value::Array(off);
+    }
+    v
 }
 
 #[cfg(test)]
@@ -1352,7 +1369,16 @@ mod tests {
     #[test]
     fn ops_schema_is_complete_json() {
         let s = ops_schema();
-        assert_eq!(s["ops"].as_array().unwrap().len(), ALL_OPS.len());
+        let off = s["unavailable_ops"].as_array().map_or(0, Vec::len);
+        assert_eq!(s["ops"].as_array().unwrap().len() + off, ALL_OPS.len());
+        for o in s["unavailable_ops"].as_array().into_iter().flatten() {
+            let op = o["op"].as_str().unwrap();
+            assert_eq!(o["feature"].as_str(), unavailable_feature(op));
+        }
+        // Every feature-gated op is a real op.
+        for (op, _) in FEATURE_GATED_OPS {
+            assert!(ALL_OPS.contains(op), "{op}");
+        }
         let ex = s["ops"]
             .as_array()
             .unwrap()
