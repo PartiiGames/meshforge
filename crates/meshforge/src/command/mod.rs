@@ -1338,6 +1338,7 @@ impl Session {
                 feature_angle,
                 lock_boundary,
                 keep_shells,
+                preserve_seams,
             } => {
                 use crate::ops::{DecimateOptions, DecimateTarget};
                 let idx = self.require(&object)?;
@@ -1381,6 +1382,7 @@ impl Session {
                     feature_angle_deg: feature_angle,
                     lock_boundary,
                     keep_shells,
+                    preserve_seams: preserve_seams.unwrap_or(true),
                     ..Default::default()
                 };
                 self.run_edit(tx, op, idx, |m| edit_ops::decimate(m, target, &opts))

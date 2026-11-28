@@ -94,11 +94,11 @@ pub(super) struct Params {
     /// Track removed and moved input vertices and charge each collapse the
     /// distance from them to the new fan (one-sided Hausdorff guard).
     pub track: bool,
-    pub combine: u32,
 
     pub probes: bool,
     pub max_points: usize,
-    pub alpha: f64,
+    /// Weight of the quadric cost next to the squared Hausdorff estimate.
+    pub quadric_weight: f64,
 }
 
 /// Everything the engine needs, in compact indices and normalised positions.
@@ -1332,10 +1332,7 @@ impl Work {
     /// Combines the quadric cost with the squared tracked-point distance.
     #[inline]
     fn combine(&self, q: f64, h2: f64) -> f64 {
-        match self.params.combine {
-            0 => q.max(self.params.alpha * h2),
-            _ => q + self.params.alpha * h2,
-        }
+        h2 + self.params.quadric_weight * q
     }
 
     /// Fills `fan` with the triangles around the merged vertex if `pl` is
@@ -1973,7 +1970,13 @@ impl Work {
                     for i in 0..pl.ncand {
                         let c = pl.cands[i];
                         let bound = best.map_or(f64::INFINITY, |b| b.cost);
-                        if c.cost > max_cost || c.cost >= bound {
+                        // A lower bound of the candidate's full cost.
+                        let lb = if self.params.track {
+                            self.params.quadric_weight * c.cost
+                        } else {
+                            c.cost
+                        };
+                        if lb > max_cost || lb >= bound {
                             break;
                         }
                         if !self.valid(&pl, &c) {
@@ -2008,7 +2011,7 @@ impl Work {
                 }
                 self.collapse(&pl, &c);
                 if self.params.track {
-                    let h = (c.cost - best_q).max(0.0) / self.params.alpha;
+                    let h = (c.cost - self.params.quadric_weight * best_q).max(0.0);
                     self.verr[pl.keep as usize] = h as f32;
                     if best_q > 1e-300 && !pl.vanish {
                         self.ratio = 0.95 * self.ratio + 0.05 * (h / best_q).min(1e6);

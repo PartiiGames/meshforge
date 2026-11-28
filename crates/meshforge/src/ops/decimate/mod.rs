@@ -16,14 +16,29 @@
 //!   measures how far the attributes drift. Attribute terms are kept per
 //!   *wedge* (the distinct corner values of a vertex), so the two sides of a
 //!   UV seam keep their own UVs. See `quadric.rs`.
-//! * **Collapse.** Greedy edge collapse ordered by a binary heap with lazy
-//!   invalidation (per-vertex version stamps). Free vertices move to the
-//!   quadric-optimal position (fallback: the best point on the edge, then the
-//!   endpoints); merged attributes are the quadric-optimal values (Hoppe 1999).
-//!   Candidates are tried cheapest first and the first that passes the safety
-//!   checks is applied.
+//! * **Hausdorff guard.** The quadric alone is an average: it lets thin
+//!   features, garment edges and long new edges drift far from the input.
+//!   Following Klein, Liebich & Straßer 1996 ("Mesh reduction with error
+//!   control"), every input vertex that is removed or moved stays tracked on
+//!   the nearest live triangle (each triangle keeps its farthest few), and a
+//!   collapse is charged the largest squared distance from those points to
+//!   the new fan, and from the new vertex and its edge midpoints back to the
+//!   input surface (a walk over the input mesh, confirmed with a BVH). The
+//!   cost of a collapse is that squared distance plus a sixteenth of the
+//!   quadric cost. A shell that vanishes is charged the distance from its
+//!   points to the other shells still present.
+//! * **Collapse.** Greedy edge collapse ordered by a monotone radix heap
+//!   (Ahuja et al. 1990) with lazy invalidation (per-vertex version stamps).
+//!   Queue keys are estimates (the error already measured around the edge,
+//!   or its quadric cost times the running ratio of measured to quadric
+//!   error); the full cost is measured when an edge is popped and the edge is
+//!   requeued if it turned out costlier than the next one. Free vertices try
+//!   the quadric-optimal position, the best point on the edge and the
+//!   endpoints; the valid candidate with the lowest full cost wins, and
+//!   merged attributes are the quadric-optimal values (Hoppe 1999).
 //! * **What is preserved.** Open boundaries, UV seams (and hard-normal or other
-//!   corner-attribute seams) and optional feature edges (dihedral angle above
+//!   corner-attribute seams; unless [`DecimateOptions::preserve_seams`] is
+//!   off) and optional feature edges (dihedral angle above
 //!   [`DecimateOptions::feature_angle_deg`]) only collapse *along* themselves,
 //!   with Garland & Heckbert boundary planes keeping them in place; their
 //!   corners never move. Locked vertices (explicit, by face, or by bone
@@ -53,7 +68,7 @@
 //! legal collapses first; [`DecimateResult::reached_target`] says which.
 //!
 //! The implementation is our own (no code from Blender or meshoptimizer).
-//! With the `rayon` feature, quadric setup and the initial heap are built in
+//! With the `rayon` feature, quadric setup and the initial queue are built in
 //! parallel; the collapse loop itself is sequential and deterministic.
 
 mod engine;
@@ -70,6 +85,12 @@ use crate::{FaceId, Mesh, VertId};
 use engine::{Input, Params, Work, NONE};
 use std::fmt;
 
+/// Weight of the quadric cost next to the squared Hausdorff estimate in a
+/// collapse's cost (tuned on the hlab characters: 1 and 1/4 gave higher
+/// mean and max error, 1/64 and less about the same max with a slightly
+/// lower mean on some tiers and higher on others).
+const QUADRIC_WEIGHT: f64 = 1.0 / 16.0;
+
 /// How far to simplify.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DecimateTarget {
@@ -79,8 +100,9 @@ pub enum DecimateTarget {
     Triangles(usize),
     /// Collapse while the error stays below this distance, relative to the
     /// bounding-box diagonal (e.g. `0.001` = 0.1 % of the diagonal). The error
-    /// is the quadric (root-mean-square plane distance) estimate, not a
-    /// Hausdorff bound.
+    /// is the measured one-sided Hausdorff estimate of the Hausdorff guard
+    /// (see the module docs) with a small quadric term added: close to, but
+    /// not a strict bound of, the true Hausdorff distance.
     Error(f32),
 }
 
@@ -589,19 +611,9 @@ pub fn decimate(
         erode: !opts.keep_shells,
         seams: opts.preserve_seams,
         track: std::env::var_os("MF_NOTRACK").is_none(),
-        max_points: std::env::var("MF_K")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3),
+        quadric_weight: QUADRIC_WEIGHT,
+        max_points: std::env::var("MF_K").ok().and_then(|s| s.parse().ok()).unwrap_or(3),
         probes: std::env::var_os("MF_NOPROBE").is_none(),
-        combine: std::env::var("MF_COMBINE")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1),
-        alpha: std::env::var("MF_ALPHA")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(16.0),
     };
     let t_setup = t_all.elapsed();
     let mut work = Work::new(
