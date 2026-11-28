@@ -614,7 +614,8 @@ pub fn decimate(
         quadric_weight: QUADRIC_WEIGHT,
         max_points: std::env::var("MF_K").ok().and_then(|s| s.parse().ok()).unwrap_or(3),
         probes: std::env::var_os("MF_NOPROBE").is_none(),
-        switch_factor: std::env::var("MF_SWITCH").ok().and_then(|s| s.parse().ok()).unwrap_or(2),
+        switch_factor: std::env::var("MF_SWITCH").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0),
+        exact_est: std::env::var_os("MF_EST").is_some(),
         anomaly: std::env::var("MF_ANOM").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0),
     };
     let t_setup = t_all.elapsed();

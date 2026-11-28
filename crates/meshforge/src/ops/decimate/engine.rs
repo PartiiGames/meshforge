@@ -98,10 +98,11 @@ pub(super) struct Params {
     pub probes: bool,
     pub max_points: usize,
     /// Start the guard once at most `target * switch_factor` triangles are left.
-    pub switch_factor: usize,
+    pub switch_factor: f64,
     /// Try other placements when the measured error exceeds this many times
     /// the predicted one.
     pub anomaly: f64,
+    pub exact_est: bool,
     /// Weight of the quadric cost next to the squared Hausdorff estimate.
     pub quadric_weight: f64,
 }
@@ -1091,7 +1092,7 @@ impl Work {
             est: cands[0].cost,
         };
         if self.guard {
-            plan.est = if vanish {
+            plan.est = if vanish || self.params.exact_est {
                 self.effective(&plan, &plan.cands[0], f64::INFINITY, false)
             } else {
                 self.estimate(&plan)
@@ -2015,7 +2016,7 @@ impl Work {
         } else if max_cost.is_finite() || target == 0 {
             usize::MAX
         } else {
-            target.saturating_mul(self.params.switch_factor)
+            (target as f64 * self.params.switch_factor).min(usize::MAX as f64) as usize
         };
         'rounds: for _ in 0..MAX_ROUNDS + 1 {
             if self.live_tris <= target {
