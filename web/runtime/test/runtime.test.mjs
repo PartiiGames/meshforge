@@ -23,6 +23,78 @@ test('init is idempotent and reports the build', async () => {
   assert.ok(a.features.includes('command') && a.features.includes('boolean'));
   assert.ok(a.initMs > 0);
   assert.equal(meshforge.info, a);
+  // The release folder stamps its version; the crate version is separate.
+  const pin = JSON.parse(readFileSync(`${dist}PIN.json`, 'utf8'));
+  assert.equal(a.version, pin.version);
+  assert.equal(meshforge.version, pin.version);
+  assert.equal(a.crateVersion, pin.crate_version);
+  assert.ok(meshforge.memoryBytes() > 0);
+});
+
+test('a batch is one undo step; single commands are one step each', () => {
+  const s = meshforge.session();
+  s.apply({ op: 'create_primitive', kind: 'cube', name: 'block', size: 1.5 });
+  const r = s.apply([
+    { op: 'create_primitive', kind: 'cylinder', name: 'drill', radius: 0.3, height: 20, segments: 32 },
+    { op: 'boolean', object: 'block', with: 'drill', mode: 'difference' },
+    { op: 'delete_object', object: 'drill' },
+  ]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(s.history(), { undo: 2, redo: 0 });
+  const faces = s.apply({ op: 'query', object: 'block' }).result.counts.faces;
+  const u = s.undo();
+  assert.deepEqual(u.result.reverted, ['create_primitive drill (+2 more)']);
+  assert.equal(s.apply({ op: 'query', object: 'block' }).result.counts.faces, 6);
+  assert.deepEqual(s.objects(), ['block']);
+  s.redo();
+  assert.equal(s.apply({ op: 'query', object: 'block' }).result.counts.faces, faces);
+  s.free();
+});
+
+test('bad session options throw invalid_argument with a hint', () => {
+  for (const bad of [{ maxFaces: 0 }, { maxFaces: -1 }, { maxFaces: 2.5 }, { maxFaces: '5000' }, { max_faces: 10 }, { maxTotalFaces: 1e12 }]) {
+    assert.throws(
+      () => meshforge.session(bad),
+      (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && typeof e.error.hint === 'string' && e.error.field,
+      JSON.stringify(bad),
+    );
+  }
+  assert.throws(() => meshforge.session({ max_faces: 10 }), (e) => e.error.hint.startsWith("did you mean 'maxFaces'?"));
+  const s = meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 });
+  assert.deepEqual(s.limits(), { maxFaces: 5000, maxTotalFaces: 20000, totalFaces: 0 });
+  s.free();
+  meshforge.session(undefined).free();
+  meshforge.session({}).free();
+});
+
+test('thrown errors are MeshforgeError with codes', () => {
+  const s = meshforge.session();
+  s.apply({ op: 'create_primitive', kind: 'cube', name: 'box' });
+  assert.throws(() => s.meshData('nope'), (e) => e instanceof MeshforgeError && e.code === 'unknown_object' && e.error.available[0] === 'box' && e.error.hint);
+  assert.throws(() => meshforge.toThree(mockThree(), null), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.hint);
+  assert.throws(() => meshforge.toThree(null, s.meshData('box')), (e) => e.code === 'invalid_argument' && e.error.field === 'THREE');
+  s.free();
+  s.free(); // twice is fine
+  assert.throws(() => s.apply({ op: 'query' }), (e) => e instanceof MeshforgeError && e.code === 'freed' && e.error.hint);
+  assert.throws(() => s.objects(), (e) => e.code === 'freed');
+});
+
+test('failed replies carry the CLI-style hint and batch prefix', () => {
+  const s = meshforge.session({ maxFaces: 2000 });
+  let r = s.apply({ op: 'create_primitive', kind: 'cube', sise: 1 });
+  assert.equal(r.error.code, 'parse');
+  assert.match(r.error.hint, /^did you mean 'size'\? .*Example: \{"op":"create_primitive"/);
+  r = s.apply([{ op: 'create_primitive', kind: 'cube', name: 'a' }, { op: 'extrude', object: 'b', distance: 1 }]);
+  assert.match(r.error.message, /^command 1 \(extrude\) failed: /);
+  assert.match(r.error.hint, /^did you mean 'a'\?/);
+  r = s.apply({ op: 'create_primitive', kind: 'uv_sphere', segments: 256, rings: 128 });
+  assert.equal(r.error.limit_kind, 'object');
+  assert.equal(r.error.estimated_faces, 256 * 128);
+  assert.match(r.error.hint, /^lower segments\/rings; or raise the limit \(2000\) with meshforge\.session\(\{ maxFaces: N \}\)/);
+  r = s.apply({ op: 'create_primitive', kind: 'cube', size: -1 });
+  assert.ok(r.error.valid_range, JSON.stringify(r.error));
+  assert.match(r.error.hint, /change 'size'/);
+  s.free();
 });
 
 test('session: apply, batch, undo/redo, objects, history', () => {
@@ -85,7 +157,7 @@ test('meshData shapes, groups and materials', () => {
   assert.equal(d.triFaces.length, 12);
   assert.deepEqual(d.groups, [{ start: 0, count: 36, material: 0 }]);
   assert.equal(d.materials[0].name, 'default');
-  assert.equal(s.meshData('nope'), null);
+  assert.throws(() => s.meshData('nope'), (e) => e.code === 'unknown_object');
 
   s.apply({ op: 'select', object: 'box', select: { faces_facing: [0, 1, 0] } });
   s.apply({ op: 'set_material', object: 'box', name: 'lid', color: [1, 0.2, 0.1], target: 'selection' });
@@ -159,6 +231,8 @@ test('schema and d.ts are in sync', () => {
 test('weights-only build: same API, no sessions', async () => {
   const w = (await import(`${dist}meshforge-weights.js`)).default;
   assert.throws(() => w.session(), (e) => e.code === 'not_initialized');
+  // A failed init is init_failed, and init() can be retried.
+  await assert.rejects(w.init(new URL('file:///nonexistent/meshforge.wasm')), (e) => e instanceof MeshforgeError && e.code === 'init_failed' && e.error.hint);
   const info = await w.init();
   assert.equal(info.variant, 'weights');
   assert.ok(!info.features.includes('command'));

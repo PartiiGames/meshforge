@@ -84,7 +84,7 @@ const ERROR_FIELDS = {
   expected: ['string', 'The type the field takes, with its bound when a number breaks it ("int, count >= 1").'],
   valid_range: ['string', 'What is accepted ("count >= 1", "< about 0.0500").'],
   reason: ['string', 'Why the value or the edit was refused.'],
-  hint: ['string', 'What to do instead, often with an example command. Read it first.'],
+  hint: ['string', 'What to do instead, often with an example command. Read it first. The runtime adds one to every failed reply (the same text as the CLI), and MeshforgeError carries one.'],
   name: ['string', 'The object name given.'],
   available: ['string[]', 'The object names that exist.'],
   object: ['string', 'The object the command acted on.'],
@@ -124,7 +124,8 @@ function errorInfo(codes) {
   for (const [f, list] of [...on].sort(([a], [b]) => Object.keys(ERROR_FIELDS).indexOf(a) - Object.keys(ERROR_FIELDS).indexOf(b))) {
     const def = ERROR_FIELDS[f];
     if (!def) throw new Error(`gen-dts: error field ${lit(f)} (on ${list.join(', ')}) has no ERROR_FIELDS entry`);
-    t += `    /** ${def[1]} On: ${list.join(', ')}. */\n    ${ident(f)}?: ${def[0]};\n`;
+    const where = f === 'hint' ? '' : ` On: ${list.join(', ')}.`;
+    t += `    /** ${def[1]}${where} */\n    ${ident(f)}?: ${def[0]};\n`;
   }
   return t;
 }

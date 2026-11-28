@@ -98,7 +98,7 @@ export function createApi(glue, cfg) {
   let info = null;
 
   const needInit = () => {
-    if (!info) throw new MeshforgeError({ code: 'not_initialized', message: 'call `await meshforge.init()` first' });
+    if (!info) throw fail('not_initialized', 'call `await meshforge.init()` first', { hint: 'await meshforge.init() once at start-up, before any other meshforge call' });
   };
 
   /**

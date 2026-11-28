@@ -278,7 +278,9 @@ changes nothing.
 **On phones,** keep each prop under about 5k triangles and a session around
 20k in all: `meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 })`,
 as the examples above do. (`maxFaces` counts faces; a quad is one face and
-two triangles, so read `stats.tris` in a reply for the triangle count.)
+two triangles, so read `stats.tris` in a reply for the triangle count; with
+modifiers it counts what you see, the evaluated stack, and `stats.cage_tris`
+the mesh you edit.)
 Bad options throw `MeshforgeError` `invalid_argument` with a hint (`0`,
 `-1`, `2.5`, or an unknown key such as `max_faces`); they never fall back to
 the defaults silently.
