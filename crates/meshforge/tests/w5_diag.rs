@@ -744,6 +744,27 @@ fn w5_render_dump() {
             if let Some(x) = envf("W6_CUFF") {
                 bopts.sleeve_hand_cap = x;
             }
+            // Grip loop: W8_FINGER="finger_tip_lag=0.15,finger_axial_widen=1".
+            if let Ok(list) = std::env::var("W8_FINGER") {
+                for kv in list.split(',').filter(|s| !s.is_empty()) {
+                    let (k, v) = kv.split_once('=').expect("W8_FINGER: key=value");
+                    let x: f32 = v.parse().expect("W8_FINGER: number");
+                    match k {
+                        "finger_tip_lag" => bopts.finger_tip_lag = x,
+                        "finger_root_smoothing" => bopts.finger_root_smoothing = x as u32,
+                        "finger_root_cos" => bopts.finger_root_cos = x,
+                        "finger_palm_widen" => bopts.finger_palm_widen = x,
+                        "finger_axial_widen" => bopts.finger_axial_widen = x,
+                        "finger_palm_shift" => bopts.finger_palm_shift = x,
+                        "finger_sparse_tip_lag" => bopts.finger_sparse_tip_lag = x,
+                        "finger_sparse_base_shift" => bopts.finger_sparse_base_shift = x,
+                        "finger_sparse_root_smoothing" => {
+                            bopts.finger_sparse_root_smoothing = x as u32
+                        }
+                        _ => panic!("W8_FINGER: unknown option {k}"),
+                    }
+                }
+            }
             let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &bopts)
                 .unwrap()
                 .weights;
@@ -785,6 +806,10 @@ fn w5_render_dump() {
                 "grip_fist",
                 "test_forearm_twist",
             ] {
+                // W5_CLIPS=grip_fist,...: only these clips.
+                if std::env::var("W5_CLIPS").is_ok_and(|l| !l.split(',').any(|c| c == clip)) {
+                    continue;
+                }
                 let Some(pose) = clip_frames(&g, clip, &skel).pop() else {
                     continue;
                 };
