@@ -1,0 +1,428 @@
+//! Hair cards from guide strands (feature `hair`, off by default).
+//!
+//! [`cards_from_guides`] turns guide curves (per strand: root on a scalp
+//! triangle, points, width, clump id) into game-ready card strips: one
+//! tapered, twisted ribbon per clump or sub-clump, facing out from the scalp
+//! near the root and blending to the view-independent outward direction
+//! towards the tip, with atlas UVs (an alpha-strip layout inside a given
+//! rectangle), re-rooted on the scalp, reduced to a per-tier triangle
+//! budget (clump merging plus point cutting, deterministic), cleaned up
+//! (groom-shell clamp, head push-out, scalp-gap fill cards) and bound to a
+//! head bone plus optional `hair_{k}_{i}` chain bones.
+//!
+//! [`metrics`] judges any card mesh, ours or another tool's bake: scalp
+//! coverage gaps, stray cards, card-card and card-head intersections, alpha
+//! overdraw and physics stability (verlet chains with gravity and collision
+//! over a scripted head clip). [`synth`] builds synthetic test grooms.
+//!
+//! Units are metres (glTF), Y up, the face towards +Z. Lengths in the
+//! options are metres too; the reports state millimetres where they say so.
+
+mod build;
+mod cleanup;
+pub(crate) mod geom;
+pub mod json;
+mod lod;
+pub mod metrics;
+pub mod physics;
+pub(crate) mod raster;
+mod rig;
+pub mod synth;
+
+pub use build::cards_from_guides;
+pub use metrics::{measure, HairMetrics, MetricsInput, MetricsOptions};
+pub use raster::{clay_render, Frame, Layer, View};
+
+use crate::attr::{AttrDomain, AttrKind, NORMAL, UV0};
+use crate::math::Point3;
+use crate::mesh::Mesh;
+use crate::scene::Scene;
+use crate::skin::{Influence, Skeleton, SkinWeights};
+
+/// Where a strand starts: a scalp triangle and barycentric weights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrandRoot {
+    /// Triangle index into [`Scalp::triangles`].
+    pub tri: u32,
+    /// Barycentric weights of the triangle's corners (sum 1).
+    pub bary: [f32; 3],
+}
+
+/// One guide strand.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Strand {
+    /// Root on the scalp. `None`: the nearest scalp point to `points[0]`.
+    pub root: Option<StrandRoot>,
+    /// Points from root to tip (at least 2), metres.
+    pub points: Vec<Point3>,
+    /// Card width hint: one value for the whole strand or one per point.
+    pub width: Vec<f32>,
+    /// Clump id: strands of one clump share a card (or a few).
+    pub clump: u32,
+    /// Strand kind as the groom names it (`scalp`, `brow`, ...).
+    pub kind: String,
+}
+
+impl Strand {
+    /// Width at point `i` (the single value, or the per-point one).
+    pub fn width_at(&self, i: usize) -> f32 {
+        match self.width.len() {
+            0 => 0.008,
+            1 => self.width[0],
+            n => self.width[i.min(n - 1)],
+        }
+    }
+
+    /// Arc length.
+    pub fn length(&self) -> f32 {
+        self.points.windows(2).map(|w| geom::dist(w[0], w[1])).sum()
+    }
+}
+
+/// Guide curves of one groom.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Guides {
+    /// The strands.
+    pub strands: Vec<Strand>,
+}
+
+/// The scalp: head skin triangles with the coverage hair should give each
+/// vertex (1 = must be covered, 0 = bare skin such as the face).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scalp {
+    /// Vertex positions, metres.
+    pub positions: Vec<Point3>,
+    /// Triangles (counter-clockwise seen from outside).
+    pub triangles: Vec<[u32; 3]>,
+    /// Wanted coverage per vertex in [0, 1]; empty = all 1.
+    pub coverage: Vec<f32>,
+    /// Optional parting-band mask per vertex (1 = in the band), used by the
+    /// coverage metric to report the parting separately.
+    pub parting: Option<Vec<f32>>,
+}
+
+impl Scalp {
+    /// Coverage of vertex `v` (1 when no coverage was given).
+    pub fn coverage_at(&self, v: usize) -> f32 {
+        self.coverage.get(v).copied().unwrap_or(1.0)
+    }
+}
+
+/// A plain triangle surface (the head used for push-out and intersections).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriSurface {
+    /// Vertex positions.
+    pub positions: Vec<Point3>,
+    /// Triangles.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// Triangle budget tier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tier {
+    /// About 2,000 cards and 25,000 triangles.
+    Hero,
+    /// Scalp share 0.13 of the 20,500-triangle game tier (2,665 triangles).
+    Game,
+    /// Scalp share 0.13 of the 10,000-triangle phone tier (1,300 triangles).
+    Phone,
+    /// Any budget.
+    Custom {
+        /// Triangle budget.
+        triangles: u32,
+        /// Card cap.
+        max_cards: u32,
+    },
+}
+
+impl Tier {
+    /// Triangle budget of the tier.
+    pub fn triangle_budget(self) -> u32 {
+        match self {
+            Tier::Hero => 25_000,
+            Tier::Game => 2_665,
+            Tier::Phone => 1_300,
+            Tier::Custom { triangles, .. } => triangles,
+        }
+    }
+
+    /// Card cap of the tier.
+    pub fn max_cards(self) -> u32 {
+        match self {
+            Tier::Hero => 2_000,
+            Tier::Game | Tier::Phone => u32::MAX,
+            Tier::Custom { max_cards, .. } => max_cards,
+        }
+    }
+
+    /// Widest card allowed (metres): low tiers merge more, so cards widen.
+    pub fn max_card_width(self, base: f32) -> f32 {
+        match self {
+            Tier::Hero => base,
+            Tier::Game => base * 1.8,
+            Tier::Phone => base * 2.4,
+            Tier::Custom { .. } => base * 1.8,
+        }
+    }
+
+    /// Parses `hero`, `game`, `phone` or a number (custom triangle budget).
+    pub fn parse(s: &str) -> Option<Tier> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hero" => Some(Tier::Hero),
+            "game" => Some(Tier::Game),
+            "phone" => Some(Tier::Phone),
+            n => n.parse::<u32>().ok().map(|t| Tier::Custom {
+                triangles: t,
+                max_cards: u32::MAX,
+            }),
+        }
+    }
+
+    /// Name for reports.
+    pub fn name(self) -> String {
+        match self {
+            Tier::Hero => "hero".into(),
+            Tier::Game => "game".into(),
+            Tier::Phone => "phone".into(),
+            Tier::Custom { triangles, .. } => format!("custom-{triangles}"),
+        }
+    }
+}
+
+/// Rigging of the cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RigOptions {
+    /// Head bone name (created when `skeleton` lacks it).
+    pub head_bone: String,
+    /// Cards no longer than this (metres) stay rigid to the head.
+    pub rigid_length: f32,
+    /// Chain count for long cards; 0 picks one from the card count (4..=12).
+    pub chains: u32,
+    /// Bones per chain (`hair_{k}_0` .. `hair_{k}_{joints-1}`).
+    pub joints: u32,
+    /// An existing skeleton (for example hlab's head rig). Its head bone and
+    /// any `hair_{k}_{i}` chains are used as they are; otherwise a skeleton
+    /// with `Root`, the head bone and generated chains is made.
+    pub skeleton: Option<Skeleton>,
+}
+
+impl Default for RigOptions {
+    fn default() -> Self {
+        RigOptions {
+            head_bone: "mixamorig:Head".into(),
+            rigid_length: 0.12,
+            chains: 0,
+            joints: 4,
+            skeleton: None,
+        }
+    }
+}
+
+/// Options of [`cards_from_guides`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardOptions {
+    /// Budget tier.
+    pub tier: Tier,
+    /// Atlas rectangle for the hair texture, `[u0, v0, u1, v1]` (glTF UVs, v down).
+    pub atlas: [f32; 4],
+    /// Alpha strips across the atlas rectangle (cards pick one by width).
+    pub atlas_strips: u32,
+    /// Widest card at hero tier (metres); lower tiers allow wider.
+    pub max_card_width: f32,
+    /// Narrowest card (metres).
+    pub min_card_width: f32,
+    /// Tip width as a fraction of the root width.
+    pub tip_taper: f32,
+    /// Twist from root to tip, degrees (sign alternates between cards).
+    pub twist_deg: f32,
+    /// How far the facing blends from the scalp normal towards the outward
+    /// (view-independent) direction by the tip, 0..1.
+    pub facing_blend: f32,
+    /// Geometric tolerance for point cutting at full budget (metres).
+    pub point_tolerance: f32,
+    /// Groom shell: no card vertex more than this outside the guide
+    /// envelope (metres).
+    pub shell_offset: f32,
+    /// Clearance kept above the head surface by the push-out (metres).
+    pub head_clearance: f32,
+    /// Add fill cards where wanted coverage is not met.
+    pub fill_gaps: bool,
+    /// Spacing of fill cards (metres).
+    pub fill_spacing: f32,
+    /// Most of the budget fill cards may take, 0..1.
+    pub fill_budget: f32,
+    /// Head mesh for push-out (default: the scalp).
+    pub head: Option<TriSurface>,
+    /// Head centre for the outward facing (default: the head's box centre).
+    pub head_center: Option<Point3>,
+    /// Only strands of these kinds (empty: all).
+    pub kinds: Vec<String>,
+    /// Rigging.
+    pub rig: RigOptions,
+}
+
+impl Default for CardOptions {
+    fn default() -> Self {
+        CardOptions {
+            tier: Tier::Game,
+            atlas: [0.0, 0.0, 1.0, 1.0],
+            atlas_strips: 8,
+            max_card_width: 0.022,
+            min_card_width: 0.004,
+            tip_taper: 0.35,
+            twist_deg: 12.0,
+            facing_blend: 0.8,
+            point_tolerance: 0.0008,
+            shell_offset: 0.008,
+            head_clearance: 0.0015,
+            fill_gaps: true,
+            fill_spacing: 0.012,
+            fill_budget: 0.15,
+            head: None,
+            head_center: None,
+            kinds: Vec::new(),
+            rig: RigOptions::default(),
+        }
+    }
+}
+
+/// What a card was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    /// A clump or sub-clump (or a merge of several).
+    Guide,
+    /// A coverage fill card.
+    Fill,
+}
+
+/// One card strip: rows of two vertices from root to tip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// Guide card or fill card.
+    pub kind: CardKind,
+    /// Smallest clump id merged into it (fill cards: `u32::MAX`).
+    pub clump: u32,
+    /// Strands it stands for.
+    pub strands: u32,
+    /// Root on the scalp.
+    pub root: StrandRoot,
+    /// First vertex in [`HairCards::positions`].
+    pub first_vertex: u32,
+    /// Rows (segments + 1); vertices `first_vertex .. first_vertex + 2 * rows`.
+    pub rows: u32,
+    /// Atlas strip.
+    pub strip: u32,
+    /// Arc length, metres.
+    pub length: f32,
+    /// Chain it is bound to (`None`: rigid to the head).
+    pub chain: Option<u32>,
+}
+
+/// Timings and counts of one run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardsReport {
+    /// Tier name.
+    pub tier: String,
+    /// Triangle budget.
+    pub budget: u32,
+    /// Triangles made (<= budget).
+    pub triangles: u32,
+    /// Cards made (guide + fill).
+    pub cards: u32,
+    /// Fill cards among them.
+    pub fill_cards: u32,
+    /// Strands used.
+    pub strands: u32,
+    /// Clumps in the input.
+    pub clumps: u32,
+    /// Cards before budget merging (clumps after sub-clump splits).
+    pub units: u32,
+    /// Card vertices pulled back into the groom shell.
+    pub clamped_vertices: u32,
+    /// Card vertices pushed out of the head.
+    pub pushed_vertices: u32,
+    /// Strands whose root was re-found on the scalp (no root given, or a
+    /// root that pointed outside the scalp).
+    pub rerooted: u32,
+    /// Chains made or used.
+    pub chains: u32,
+    /// Stage timings in ms (empty on wasm32-unknown-unknown).
+    pub timings_ms: Vec<(&'static str, f32)>,
+}
+
+/// Result of [`cards_from_guides`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HairCards {
+    /// Vertex positions.
+    pub positions: Vec<Point3>,
+    /// Vertex normals (card facing).
+    pub normals: Vec<[f32; 3]>,
+    /// Atlas UVs per vertex (v = 0 at the root edge of the strip).
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangles.
+    pub triangles: Vec<[u32; 3]>,
+    /// Cards.
+    pub cards: Vec<Card>,
+    /// Skeleton the weights refer to.
+    pub skeleton: Skeleton,
+    /// Up to 4 influences per vertex (bone indices into `skeleton`).
+    pub weights: Vec<([u16; 4], [f32; 4])>,
+    /// Bind-pose polyline of each chain (joint positions then the tip), for
+    /// physics.
+    pub chains: Vec<Vec<Point3>>,
+    /// Counts and timings.
+    pub report: CardsReport,
+}
+
+impl HairCards {
+    /// The cards as one mesh with `uv0`, corner normals and skin weights.
+    pub fn to_mesh(&self) -> Mesh {
+        let idx: Vec<u32> = self.triangles.iter().flatten().copied().collect();
+        let mut m = Mesh::from_triangles(&self.positions, &idx).unwrap_or_default();
+        // Cards are separate strips with their own vertices, so the builder
+        // keeps the vertex order; corner layers come from the vertex values.
+        let order: Vec<(usize, usize)> = m
+            .faces()
+            .flat_map(|f| m.face_halfedges(f).map(|h| (h.index(), m.from_vertex(h).index())).collect::<Vec<_>>())
+            .collect();
+        {
+            let layer = m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2).as_vec2_mut().expect("vec2");
+            for &(h, v) in &order {
+                if let Some(uv) = self.uvs.get(v) {
+                    layer[h] = *uv;
+                }
+            }
+        }
+        {
+            let layer = m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3).as_vec3_mut().expect("vec3");
+            for &(h, v) in &order {
+                if let Some(n) = self.normals.get(v) {
+                    layer[h] = *n;
+                }
+            }
+        }
+        let mut w = SkinWeights::new(m.vertex_slots());
+        for v in 0..m.vertex_slots().min(self.weights.len()) {
+            let (j, wt) = self.weights[v];
+            let infl: Vec<Influence> = (0..4)
+                .filter(|&k| wt[k] > 0.0)
+                .map(|k| Influence {
+                    bone: j[k],
+                    weight: wt[k],
+                })
+                .collect();
+            let _ = w.set(v, &infl);
+        }
+        let _ = m.set_skin_weights(w);
+        m
+    }
+
+    /// A scene with the skeleton and one skinned object `name` (export it
+    /// with `io::gltf::export_glb`).
+    pub fn to_scene(&self, name: &str) -> Scene {
+        let mut s = Scene::new();
+        let sk = s.add_skeleton(self.skeleton.clone());
+        s.add_object(name, self.to_mesh(), Some(sk));
+        s
+    }
+}

@@ -1,0 +1,440 @@
+//! Card cleanup: the groom shell (guide envelope) clamp, head push-out and
+//! scalp coverage fill cards.
+
+use super::build::{push_strip_tris, Prepared};
+use super::geom::{bbox, closest_on_seg, dist, lerp3, ray_tri, Grid, Surface};
+use super::{Card, CardKind, CardOptions, HairCards, Scalp, StrandRoot};
+use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
+
+/// The guide envelope: every guide segment as a tube of its half width,
+/// offset by `offset`. The head band (within `offset` of the head) counts
+/// as inside too, so fill cards on the scalp are never stray.
+pub(crate) struct GuideShell {
+    segs: Vec<(Point3, Point3, f32, f32)>,
+    grid: Grid,
+    pub offset: f32,
+}
+
+impl GuideShell {
+    pub(crate) fn new(st: &[Prepared], offset: f32) -> GuideShell {
+        let mut segs = Vec::new();
+        for s in st {
+            for i in 1..s.points.len() {
+                segs.push((
+                    s.points[i - 1],
+                    s.points[i],
+                    0.5 * s.point_width[i - 1],
+                    0.5 * s.point_width[i],
+                ));
+            }
+        }
+        Self::from_segments(segs, offset)
+    }
+
+    pub(crate) fn from_segments(segs: Vec<(Point3, Point3, f32, f32)>, offset: f32) -> GuideShell {
+        let boxes: Vec<(Point3, Point3)> = segs.iter().map(|s| bbox([s.0, s.1])).collect();
+        let grid = Grid::build(&boxes, 0.0);
+        GuideShell { segs, grid, offset }
+    }
+
+    /// Nearest guide segment point and the distance beyond its tube.
+    pub(crate) fn nearest(&self, p: Point3, buf: &mut Vec<u32>) -> Option<(Point3, f32)> {
+        if self.segs.is_empty() {
+            return None;
+        }
+        let mut r = self.grid.cell();
+        let mut best: Option<(Point3, f32, f32)> = None; // point, beyond tube, raw distance
+        for _ in 0..24 {
+            self.grid.query(sub(p, [r; 3]), add(p, [r; 3]), buf);
+            for &i in buf.iter() {
+                let s = self.segs[i as usize];
+                let (q, t) = closest_on_seg(p, s.0, s.1);
+                let d = dist(p, q);
+                let beyond = d - (s.2 + (s.3 - s.2) * t);
+                if best.is_none_or(|b| beyond < b.1) {
+                    best = Some((q, beyond, d));
+                }
+            }
+            if let Some(b) = best {
+                if b.2 <= r {
+                    return Some((b.0, b.1));
+                }
+            }
+            r *= 2.0;
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
+    /// How far (metres) `p` sits outside the shell (0 inside).
+    pub(crate) fn excess(&self, p: Point3, head: Option<&Surface>, buf: &mut Vec<u32>) -> f32 {
+        let g = self.nearest(p, buf).map(|x| x.1).unwrap_or(f32::INFINITY);
+        if g <= self.offset {
+            return 0.0;
+        }
+        let h = head
+            .and_then(|h| h.signed(p, buf))
+            .map(|x| x.0.max(0.0))
+            .unwrap_or(f32::INFINITY);
+        (g.min(h) - self.offset).max(0.0)
+    }
+}
+
+/// Height of card roots above the scalp (metres).
+pub(crate) const ROOT_LIFT: f32 = 0.0003;
+
+/// Clearance wanted at fraction `t` along a root segment: from the root
+/// lift at the root up to `clearance` at the next row.
+pub(crate) fn root_clearance(clearance: f32, t: f32) -> f32 {
+    ROOT_LIFT + (clearance - ROOT_LIFT) * t
+}
+
+fn is_root_row(c: &Card, v: u32) -> bool {
+    v < c.first_vertex + 2
+}
+
+/// Pulls card vertices (not the root row) of the cards flagged in `todo`
+/// back inside the shell. Returns how many moved and which cards.
+pub(crate) fn clamp_to_shell(out: &mut HairCards, shell: &GuideShell, head: &Surface, todo: &[bool]) -> (u32, Vec<bool>) {
+    let mut buf = Vec::new();
+    let mut moved = 0;
+    let mut cards = vec![false; out.cards.len()];
+    for (ci, c) in out.cards.iter().enumerate() {
+        if c.kind != CardKind::Guide || !todo.get(ci).copied().unwrap_or(false) {
+            continue;
+        }
+        for v in c.first_vertex + 2..c.first_vertex + 2 * c.rows {
+            let p = out.positions[v as usize];
+            let Some((q, beyond)) = shell.nearest(p, &mut buf) else { continue };
+            if beyond <= shell.offset {
+                continue;
+            }
+            // In the head band counts as inside.
+            if head.near(p, shell.offset) && head.signed(p, &mut buf).is_some_and(|x| x.0 <= shell.offset) {
+                continue;
+            }
+            let d = dist(p, q);
+            let allowed = d - beyond + shell.offset; // tube radius + offset
+            if d > 0.0 && d > allowed {
+                out.positions[v as usize] = lerp3(q, p, allowed / d);
+                moved += 1;
+                cards[ci] = true;
+            }
+        }
+    }
+    (moved, cards)
+}
+
+/// Pushes card vertices of the cards flagged in `todo` to at least
+/// `clearance` outside the head (root rows to [`ROOT_LIFT`]), then lifts
+/// segments whose edges or faces still dip into it. Returns how many
+/// vertices or segments moved and which cards.
+pub(crate) fn push_out(out: &mut HairCards, head: &Surface, clearance: f32, todo: &[bool]) -> (u32, Vec<bool>) {
+    let mut buf = Vec::new();
+    let mut moved = 0;
+    let mut cards = vec![false; out.cards.len()];
+    for (ci, c) in out.cards.iter().enumerate() {
+        if !todo.get(ci).copied().unwrap_or(false) {
+            continue;
+        }
+        for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            // Root rows stay on the scalp, just clear of its facets.
+            let clear = if is_root_row(c, v) { ROOT_LIFT } else { clearance };
+            if !head.near(out.positions[v as usize], clear) {
+                continue;
+            }
+            let mut hit = false;
+            for _ in 0..2 {
+                let p = out.positions[v as usize];
+                let Some((sd, h)) = head.signed(p, &mut buf) else { break };
+                if sd >= clear {
+                    break;
+                }
+                let n = head.normal_at(h.tri, h.bary);
+                out.positions[v as usize] = add(h.point, scale(n, clear));
+                hit = true;
+            }
+            if hit {
+                moved += 1;
+                cards[ci] = true;
+            }
+        }
+        // Segments: over a curved head a long or wide segment can cut a
+        // chord through it with every vertex outside. Lift its far row (and
+        // the near one unless it is the root row) by the worst deficit at
+        // the side-edge midpoints, the centre and both face centroids.
+        let segs = c.rows.saturating_sub(1) as usize;
+        let mut check = vec![true; segs];
+        for _ in 0..3 {
+            let mut next = vec![false; segs];
+            let mut any = false;
+            for j in 0..segs {
+                if !check[j] {
+                    continue;
+                }
+                let a = (c.first_vertex + 2 * j as u32) as usize;
+                let b = a + 2;
+                let p = |k: usize| out.positions[k];
+                let third = |x: Point3, y: Point3, z: Point3| scale(add(add(x, y), z), 1.0 / 3.0);
+                // (point, weight of the far row b in it).
+                let mut samples: Vec<(Point3, f32)> = vec![
+                    (lerp3(p(a), p(b), 0.5), 0.5),
+                    (lerp3(p(a + 1), p(b + 1), 0.5), 0.5),
+                    (lerp3(lerp3(p(a), p(a + 1), 0.5), lerp3(p(b), p(b + 1), 0.5), 0.5), 0.5),
+                    (third(p(a), p(a + 1), p(b)), 1.0 / 3.0),
+                    (third(p(a + 1), p(b + 1), p(b)), 2.0 / 3.0),
+                ];
+                if j == 0 {
+                    // A shallow first segment sags just past the root.
+                    for t in [0.05f32, 0.12, 0.25] {
+                        samples.push((lerp3(p(a), p(b), t), t));
+                        samples.push((lerp3(p(a + 1), p(b + 1), t), t));
+                        samples.push((lerp3(lerp3(p(a), p(a + 1), 0.5), lerp3(p(b), p(b + 1), 0.5), t), t));
+                    }
+                }
+                // (lift, normal, rows to lift).
+                let mut worst: Option<(f32, Vec3, bool)> = None;
+                for (m, wb) in samples {
+                    if !head.near(m, clearance) {
+                        continue;
+                    }
+                    let Some((sd, h)) = head.signed(m, &mut buf) else { continue };
+                    // Root segment: near the root lift both rows (the root
+                    // row stays within 1.5 mm); further out only row b,
+                    // scaled by its weight in the sample.
+                    let (need, both) = if j == 0 && wb <= 0.12 {
+                        ((root_clearance(clearance, wb) - sd).min(0.0015), true)
+                    } else if j == 0 {
+                        ((root_clearance(clearance, wb) - sd) / wb.max(0.1), false)
+                    } else {
+                        (clearance - sd, true)
+                    };
+                    if need > 0.0 && worst.is_none_or(|w| need > w.0) {
+                        worst = Some((need, head.normal_at(h.tri, h.bary), both));
+                    }
+                }
+                if let Some((need, n, both)) = worst {
+                    let lift = scale(n, need);
+                    let rows: &[usize] = if both { &[a, b] } else { &[b] };
+                    for &r in rows {
+                        out.positions[r] = add(out.positions[r], lift);
+                        out.positions[r + 1] = add(out.positions[r + 1], lift);
+                    }
+                    moved += 1;
+                    cards[ci] = true;
+                    any = true;
+                    for k in j.saturating_sub(1)..(j + 2).min(segs) {
+                        next[k] = true;
+                    }
+                }
+            }
+            if !any {
+                break;
+            }
+            check = next;
+        }
+    }
+    (moved, cards)
+}
+
+/// Rows of a fill card: one segment on small budgets, two otherwise.
+pub(crate) fn fill_rows(opts: &CardOptions) -> u32 {
+    if opts.tier.triangle_budget() <= 1500 {
+        2
+    } else {
+        3
+    }
+}
+
+/// A scalp point whose wanted coverage is not met.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Gap {
+    pub p: Point3,
+    pub n: Vec3,
+    pub cov: f32,
+    pub tri: u32,
+    pub bary: [f32; 3],
+}
+
+/// Scalp samples (4 per triangle) with wanted coverage >= 0.5 where a ray
+/// along the scalp normal hits no card within 4 cm.
+pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface) -> Vec<Gap> {
+    let boxes: Vec<(Point3, Point3)> = out
+        .triangles
+        .iter()
+        .map(|t| bbox(t.map(|v| out.positions[v as usize])))
+        .collect();
+    let grid = Grid::build(&boxes, 0.0);
+    let mut buf = Vec::new();
+    let mut res = Vec::new();
+    let step = grid.cell().max(0.002);
+    let max_t = 0.04;
+    const SAMPLES: [[f32; 3]; 4] = [
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        [2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0],
+        [1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0],
+        [1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0],
+    ];
+    for (ti, t) in scalp.triangles.iter().enumerate() {
+        let cv = t.map(|v| scalp.coverage_at(v as usize));
+        if cv.iter().all(|&c| c < 0.5) {
+            continue;
+        }
+        for b in SAMPLES {
+            let cov = b[0] * cv[0] + b[1] * cv[1] + b[2] * cv[2];
+            if cov < 0.5 {
+                continue;
+            }
+            let n = ss.normal_at(ti as u32, b);
+            let p = ss.point_at(ti as u32, b);
+            let o = add(p, scale(n, 0.0005));
+            let mut covered = false;
+            let mut t0 = 0.0f32;
+            while t0 < max_t && !covered {
+                let a = add(o, scale(n, t0));
+                let e = add(o, scale(n, (t0 + step).min(max_t)));
+                let (lo, hi) = bbox([a, e]);
+                grid.query(lo, hi, &mut buf);
+                for &k in buf.iter() {
+                    let q = out.triangles[k as usize].map(|x| out.positions[x as usize]);
+                    if ray_tri(o, n, max_t, q[0], q[1], q[2]).is_some() {
+                        covered = true;
+                        break;
+                    }
+                }
+                t0 += step;
+            }
+            if !covered {
+                res.push(Gap { p, n, cov, tri: ti as u32, bary: b });
+            }
+        }
+    }
+    res
+}
+
+/// Adds fill cards (one or two segments, lying on the scalp) at uncovered
+/// scalp points, spaced `fill_spacing` apart, at most `max_cards`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_gaps(
+    out: &mut HairCards,
+    scalp: &Scalp,
+    ss: &Surface,
+    head: &Surface,
+    st: &[Prepared],
+    opts: &CardOptions,
+    max_w: f32,
+    max_cards: usize,
+) -> u32 {
+    let gaps = uncovered(out, scalp, ss);
+    if gaps.is_empty() || max_cards == 0 {
+        return 0;
+    }
+    // Priority: higher wanted coverage first, then sample order.
+    let mut order: Vec<usize> = (0..gaps.len()).collect();
+    order.sort_by(|&a, &b| {
+        gaps[b].cov.partial_cmp(&gaps[a].cov).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b))
+    });
+    let pboxes: Vec<(Point3, Point3)> = gaps.iter().map(|g| (g.p, g.p)).collect();
+    let pgrid = Grid::build(&pboxes, opts.fill_spacing);
+    let mut claimed = vec![false; gaps.len()];
+    // Guide roots for the local direction.
+    let rboxes: Vec<(Point3, Point3)> = st.iter().map(|s| (s.points[0], s.points[0])).collect();
+    let rgrid = Grid::build(&rboxes, 0.01);
+    let mut buf = Vec::new();
+    let mut made = 0u32;
+    for &gi in &order {
+        if made as usize >= max_cards {
+            break;
+        }
+        if claimed[gi] {
+            continue;
+        }
+        let gap = gaps[gi];
+        let p = gap.p;
+        let r = opts.fill_spacing;
+        pgrid.query(sub(p, [r; 3]), add(p, [r; 3]), &mut buf);
+        for &i in buf.iter() {
+            if dist(gaps[i as usize].p, p) <= r {
+                claimed[i as usize] = true;
+            }
+        }
+        claimed[gi] = true;
+        let n = gap.n;
+        // Nearest guide root's flow direction (else down the head).
+        let mut dir: Vec3 = [0.0, -1.0, 0.0];
+        let mut len = 0.03f32;
+        let mut rr = 0.02f32;
+        for _ in 0..8 {
+            rgrid.query(sub(p, [rr; 3]), add(p, [rr; 3]), &mut buf);
+            let best = buf
+                .iter()
+                .map(|&i| (dist(st[i as usize].points[0], p), i))
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            if let Some((_, i)) = best {
+                let s = &st[i as usize];
+                dir = sub(s.samples[2], s.samples[0]);
+                len = (0.5 * s.length).clamp(0.015, 0.04);
+                break;
+            }
+            rr *= 2.0;
+        }
+        let tangent = |d: Vec3, n: Vec3| -> Vec3 {
+            let t = normalize(sub(d, scale(n, dot(d, n))));
+            if t == [0.0; 3] {
+                normalize(cross(n, [1.0, 0.0, 0.0]))
+            } else {
+                t
+            }
+        };
+        let w = (2.0 * opts.fill_spacing).clamp(opts.min_card_width, max_w);
+        let first = out.positions.len() as u32;
+        // Start upstream so the card spans the gap instead of starting at it.
+        let mut d = tangent(dir, n);
+        let (mut q, mut nq, mut root) = (p, n, StrandRoot { tri: gap.tri, bary: gap.bary });
+        if let Some(h) = ss.closest(sub(p, scale(d, 0.35 * len)), &mut buf) {
+            q = h.point;
+            nq = ss.normal_at(h.tri, h.bary);
+            root = StrandRoot { tri: h.tri, bary: h.bary };
+            d = tangent(d, nq);
+        }
+        let rows = fill_rows(opts);
+        for j in 0..rows {
+            if j > 0 {
+                let step = add(q, scale(d, len / (rows - 1) as f32));
+                if let Some(h) = head.closest(step, &mut buf) {
+                    nq = head.normal_at(h.tri, h.bary);
+                    q = h.point;
+                    d = tangent(d, nq);
+                } else {
+                    q = step;
+                }
+            }
+            let lift = ROOT_LIFT + opts.head_clearance * j as f32;
+            let c = add(q, scale(nq, lift));
+            let side = normalize(cross(d, nq));
+            let taper = 1.0 + (opts.tip_taper - 1.0) * (j as f32 / (rows - 1) as f32);
+            let hw = 0.5 * w * taper;
+            out.positions.push(sub(c, scale(side, hw)));
+            out.positions.push(add(c, scale(side, hw)));
+            out.normals.push(nq);
+            out.normals.push(nq);
+            let v0 = opts.atlas[1] + (opts.atlas[3] - opts.atlas[1]) * j as f32 / (rows - 1) as f32;
+            let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) / opts.atlas_strips.max(1) as f32;
+            out.uvs.push([opts.atlas[0], v0]);
+            out.uvs.push([s1, v0]);
+        }
+        push_strip_tris(out, first, rows);
+        out.cards.push(Card {
+            kind: CardKind::Fill,
+            clump: u32::MAX,
+            strands: 0,
+            root,
+            first_vertex: first,
+            rows,
+            strip: 0,
+            length: len,
+            chain: None,
+        });
+        made += 1;
+    }
+    made
+}
