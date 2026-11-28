@@ -106,6 +106,8 @@ pub(super) struct Params {
     pub trust: bool,
     pub cap: bool,
     pub plain_safe: bool,
+    /// Edges measured together in parallel (1: one at a time).
+    pub batch: usize,
     /// Weight of the quadric cost next to the squared Hausdorff estimate.
     pub quadric_weight: f64,
 }
@@ -243,6 +245,9 @@ pub(super) struct Work {
     /// Per vertex: bumped whenever a triangle around it changes (guard
     /// costs measured at an older version are stale).
     gver: Vec<u32>,
+    batch: Vec<Entry>,
+    aside: Vec<Entry>,
+    batch_out: Vec<(u32, f64, bool)>,
     /// The vertex each collapsed vertex went into (track mode).
     parent: Vec<u32>,
     tshell: Vec<u32>,
@@ -507,6 +512,9 @@ impl Work {
             ratio: 1.0,
             guard: false,
             gver: vec![0; nv],
+            batch: Vec::new(),
+            aside: Vec::new(),
+            batch_out: Vec::new(),
             parent: Vec::new(),
             tshell: Vec::new(),
             shell_live: Vec::new(),
@@ -2002,6 +2010,79 @@ impl Work {
             & !(EXACT | (3 << 29))
     }
 
+    /// An entry carrying a cost measured at the current geometry.
+    #[inline]
+    fn trusted(&self, e: &Entry) -> bool {
+        e.tag & EXACT != 0 && e.ver == self.ver(e.a, e.b)
+    }
+
+    /// Pops up to `params.batch - 1` more valid unmeasured entries after
+    /// `first`, measures all of them in parallel (the cheapest candidate by
+    /// full cost, validity left to the pop) and pushes them back with their
+    /// measured costs; measured entries met on the way go back unchanged.
+    /// Deterministic: the batch depends only on the queue order.
+    fn measure_batch(&mut self, first: Entry, heap: &mut RadixHeap, st: &mut RunStats) {
+        let mut batch = std::mem::take(&mut self.batch);
+        let mut aside = std::mem::take(&mut self.aside);
+        batch.clear();
+        aside.clear();
+        batch.push(first);
+        while batch.len() < self.params.batch {
+            let Some(e) = heap.pop() else { break };
+            if self.stamp[e.a as usize] == NONE
+                || self.stamp[e.b as usize] == NONE
+                || self.tag(e.a, e.b) != e.tag & !(EXACT | (3 << 29))
+            {
+                continue;
+            }
+            if self.trusted(&e) {
+                aside.push(e);
+            } else {
+                batch.push(e);
+            }
+        }
+        let mut out = std::mem::take(&mut self.batch_out);
+        out.clear();
+        out.resize(batch.len(), (NONE, 0.0, false));
+        {
+            let me = &*self;
+            let b = &batch;
+            par_fill(&mut out, |i, o| {
+                let e = b[i];
+                let Some(pl) = me.plan(e.a, e.b) else { return };
+                let mut best = (NONE, f64::INFINITY);
+                for (j, c) in pl.cands[..pl.ncand].iter().enumerate() {
+                    if me.params.quadric_weight * c.cost >= best.1 {
+                        break;
+                    }
+                    let cost = me.effective(&pl, c, best.1, me.params.probes);
+                    if cost < best.1 {
+                        best = (j as u32, cost);
+                    }
+                }
+                *o = (best.0, best.1, pl.vanish);
+            });
+        }
+        st.evals += batch.len();
+        for (e, &(j, cost, vanish)) in batch.iter().zip(&out) {
+            if j == NONE {
+                continue;
+            }
+            let mut en = self.entry(e.a, e.b, cost);
+            if !vanish {
+                en.tag |= EXACT | (j << 29);
+                en.ver = self.ver(e.a, e.b);
+            }
+            heap.push(en);
+        }
+        for e in aside.drain(..) {
+            heap.push(e);
+        }
+        self.batch = batch;
+        self.aside = aside;
+        self.batch_out = out;
+    }
+
     #[inline]
     fn ver(&self, a: u32, b: u32) -> u32 {
         self.gver[a as usize].wrapping_mul(0x85eb_ca6b) ^ self.gver[b as usize].rotate_left(13)
@@ -2076,6 +2157,12 @@ impl Work {
                     break 'rounds;
                 }
                 st.pops += 1;
+                // Measure a batch of the cheapest unmeasured edges in
+                // parallel; they go back with their measured costs.
+                if self.guard && self.params.trust && self.params.batch > 1 && !self.trusted(&e) {
+                    self.measure_batch(e, &mut heap, &mut st);
+                    continue;
+                }
                 let Some(pl) = self.plan(e.a, e.b) else {
                     continue;
                 };
@@ -2190,6 +2277,11 @@ impl Work {
                     continue 'rounds;
                 }
                 self.push_ring(pl.keep, &mut heap);
+            }
+            if !self.guard && self.params.track {
+                // The early phase ran out of collapses: start the guard.
+                self.enable_guard();
+                continue;
             }
             if collapsed == 0 {
                 break;

@@ -619,6 +619,7 @@ pub fn decimate(
         trust: std::env::var_os("MF_TRUST").is_some(),
         cap: std::env::var_os("MF_CAP").is_some(),
         plain_safe: std::env::var_os("MF_PLAINSAFE").is_some(),
+        batch: std::env::var("MF_BATCH").ok().and_then(|s| s.parse().ok()).unwrap_or(1),
         anomaly: std::env::var("MF_ANOM").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0),
     };
     let t_setup = t_all.elapsed();
