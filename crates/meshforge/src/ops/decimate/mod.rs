@@ -635,6 +635,7 @@ pub fn decimate(
         track: opts.hausdorff_guard,
         face_check: std::env::var_os("MF_NOFACE").is_none(), // TEMP knob
         one_cand: std::env::var_os("MF_ONE").is_some(), // TEMP knob
+        gate: std::env::var("MF_GATE").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0), // TEMP
         quadric_weight: QUADRIC_WEIGHT,
         max_points: MAX_POINTS,
         batch: BATCH,

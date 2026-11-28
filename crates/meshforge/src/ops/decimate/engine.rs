@@ -90,7 +90,10 @@ const FLIPOK: u32 = 1 << 28;
 const META: u32 = EXACT | (3 << 29) | FLIPOK;
 /// Cost factor (squared distance: twice the distance) of a collapse that
 /// leaves a triangle facing away from the input triangle nearest it.
-const FLIP_PENALTY: f64 = 4.0;
+fn flip_penalty() -> f64 {
+    // TEMP knob
+    std::env::var("MF_FPEN").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0)
+}
 /// Most steps of a surface walk (see `Work::walk_dist2`).
 const WALK_STEPS: usize = 24;
 /// Smallest batch of guard measurements worth running in parallel (a
@@ -130,6 +133,8 @@ pub(super) struct Params {
     pub face_check: bool,
     /// TEMP knob: measure only the cheapest valid candidate by quadric.
     pub one_cand: bool,
+    /// TEMP knob: clearance gate factor.
+    pub gate: f64,
     /// Weight of the boundary/seam/feature constraint planes.
     pub boundary_weight: f64,
     /// Cosine of the feature angle (dihedral above it: feature edge).
@@ -1759,7 +1764,7 @@ impl Work {
         if self.clear.is_empty() {
             return false;
         }
-        let r = 4.0 * h2.max(0.0).sqrt();
+        let r = self.params.gate * h2.max(0.0).sqrt();
         let near = |v: u32| (self.clear[v as usize] as f64) <= r;
         for v in [pl.gone, pl.keep] {
             if near(v) {
@@ -2336,7 +2341,7 @@ impl Work {
                 // Queue keys of the guard are estimates: only a measured
                 // cost ends an error-bounded run.
                 let real = if trusted && e.tag & FLIPOK != 0 {
-                    e.cost() / FLIP_PENALTY
+                    e.cost() / flip_penalty()
                 } else {
                     e.cost()
                 };
@@ -2366,7 +2371,7 @@ impl Work {
                 if trusted && !pl.vanish {
                     let i = ((e.tag >> 29) & 3) as usize;
                     if i < pl.ncand && self.valid(&pl, &pl.cands[i]) {
-                        let cost = if flip_ok { e.cost() / FLIP_PENALTY } else { e.cost() };
+                        let cost = if flip_ok { e.cost() / flip_penalty() } else { e.cost() };
                         best = Some(Cand {
                             cost,
                             ..pl.cands[i]
@@ -2443,7 +2448,7 @@ impl Work {
                     // Deferred, not refused: refusing leaves only worse
                     // collapses at low triangle counts.
                     st.flip_refused += 1;
-                    let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
+                    let mut en = self.entry(e.a, e.b, c.cost * flip_penalty());
                     en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
                     en.ver = self.ver(e.a, e.b);
                     mheap.push(Measured(en));
