@@ -88,6 +88,10 @@ name = "w6_council"
 required-features = ["weights", "gltf"]
 
 [[test]]
+name = "garment_cap_hlab"
+required-features = ["weights", "gltf"]
+
+[[test]]
 name = "auto_weights_synth"
 required-features = ["weights"]
 
@@ -141,6 +145,10 @@ required-features = ["weights", "gltf"]
 
 [[test]]
 name = "weights_transfer"
+required-features = ["weights"]
+
+[[test]]
+name = "weights_cuff_cap"
 required-features = ["weights"]
 
 [[test]]

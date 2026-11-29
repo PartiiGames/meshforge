@@ -4,6 +4,7 @@
 
 use super::post::{Influences4, Influences8};
 use super::TriMeshRef;
+use crate::skin::Skeleton;
 use std::ops::Range;
 
 /// A mesh with weights: the source of `transfer_weights`.
@@ -218,7 +219,75 @@ pub struct TransferOptions {
     /// skin under it changes joint quickly. 0 = closest point only (the
     /// default here; [`AutoWeightsOptions`] uses 1.0 for garment shells).
     pub loose_blend: f32,
+    /// Sleeve cuffs on the transfer path (design §15): caps the hand and
+    /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
+    /// does for garment shells in the combined body + garment call. It
+    /// needs the skeleton the source weights index. `None` (the default)
+    /// leaves the transfer as it was. [`TransferOptions::for_garments`]
+    /// sets it. Ignored inside `auto_weights_with`, which caps its garment
+    /// shells with `sleeve_hand_cap` itself.
+    pub cuff_cap: Option<CuffCap>,
 }
+
+/// The sleeve-cuff cap of [`TransferOptions::cuff_cap`] (design §12, §15).
+///
+/// On every destination vertex up to 10 % of the forearm length past a
+/// wrist joint (fading out over the next 20 %, so a glove's hand still
+/// follows the hand), the total weight of the hand and its finger joints is
+/// capped at `max_hand_share`; the excess goes to the hand's parent joint
+/// (the forearm twist or the forearm). Vertices of rigid part rules are
+/// left alone. A skeleton without finger chains makes it a no-op.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CuffCap {
+    /// The skeleton the source weights index (the body's).
+    pub skeleton: Skeleton,
+    /// Role per joint; `None` = the built-in Mixamo/hlab name table (as for
+    /// [`AutoWeightsOptions::joint_roles`]).
+    pub joint_roles: Option<Vec<JointRole>>,
+    /// Largest total hand + finger share at the cuff, in [0, 1]; 1 turns
+    /// the cap off. [`TransferOptions::for_garments`] uses 0.45, the
+    /// default of [`AutoWeightsOptions::sleeve_hand_cap`].
+    pub max_hand_share: f32,
+}
+
+impl TransferOptions {
+    /// Options for transferring a body's weights onto a garment (a shirt,
+    /// a sweater, trousers, a dress), matching what `auto_weights_with`
+    /// does for garment shells weighted in the same call as the body: the
+    /// sleeve-cuff cap ([`CuffCap`], 0.45), loose-cloth blending
+    /// ([`Self::loose_blend`] 1.0), and hair, eye and tongue joints
+    /// excluded (by `skel`'s built-in roles). `skel` is the skeleton the
+    /// source weights index. Everything else is [`Self::default`].
+    ///
+    /// Use it when the body and the garment are weighted in separate
+    /// calls (one body, many library garments). On hlab's baseline
+    /// (design §15) the plain default gave the hero woman's sweater cuff up
+    /// to 0.89 hand weight, and its hem stretched 1.98× under a forearm
+    /// twist (1.01× with this preset, as in the combined call).
+    pub fn for_garments(skel: &Skeleton) -> Self {
+        let roles = super::skeleton_roles::default_roles(skel);
+        let exclude_joints = roles
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue))
+            .map(|(j, _)| j as u16)
+            .collect();
+        TransferOptions {
+            exclude_joints,
+            loose_blend: 1.0,
+            cuff_cap: Some(CuffCap {
+                skeleton: skel.clone(),
+                joint_roles: None,
+                max_hand_share: SLEEVE_HAND_CAP,
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+/// Default of [`AutoWeightsOptions::sleeve_hand_cap`] and of the cap in
+/// [`TransferOptions::for_garments`].
+const SLEEVE_HAND_CAP: f32 = 0.45;
 
 /// Vertices a [`PartRule`] applies to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +360,7 @@ impl Default for TransferOptions {
             weld_epsilon_rel: 1e-5,
             fallback_smoothing_iters: 10,
             loose_blend: 0.0,
+            cuff_cap: None,
         }
     }
 }
@@ -493,7 +563,7 @@ impl Default for AutoWeightsOptions {
             finger_sparse_root_smoothing: 0,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
-            sleeve_hand_cap: 0.45,
+            sleeve_hand_cap: SLEEVE_HAND_CAP,
             twist_ramp: (0.15, 0.85),
             hair_blend: 0.25,
             smoothing: Smoothing::default(),

@@ -48,8 +48,9 @@ use crate::trimesh::TriMesh;
 use std::fmt;
 
 pub use api::{
-    AutoWeightsOptions, InpaintEnergy, JointRole, Method, ShellMethod, ShellReport, ShellRole,
-    ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput, WeightsReport,
+    AutoWeightsOptions, CuffCap, InpaintEnergy, JointRole, Method, ShellMethod, ShellReport,
+    ShellRole, ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput,
+    WeightsReport,
 };
 pub use api::{PartMode, PartRule, PartSelector, ShoulderStyle};
 pub use heat::{auto_weights, auto_weights_with};

@@ -1046,7 +1046,7 @@ fn locality_cut(w: &mut SkinWeights, pos: &[Point3], rig: &Rig) {
 // ---------------------------------------------------------------- row helpers
 
 /// Writes up to 8 influences (largest kept), merging duplicate joints.
-fn set_row(w: &mut SkinWeights, v: usize, infl: &[Influence]) {
+pub(super) fn set_row(w: &mut SkinWeights, v: usize, infl: &[Influence]) {
     let mut buf: Vec<Influence> = Vec::with_capacity(infl.len());
     for i in infl {
         if !(i.weight > 0.0) || !i.weight.is_finite() {
@@ -2261,6 +2261,8 @@ fn transfer_from_body(
         .collect();
     let dst = extract(&wd.positions, &wd.tris, &tri_ids);
     let mut topts = opts.transfer.clone();
+    // The garment shells are capped by `sleeve_hand_cap` below, once.
+    topts.cuff_cap = None;
     for (j, r) in rig.roles.iter().enumerate() {
         if matches!(r, JointRole::Hair | JointRole::Eye | JointRole::Tongue)
             && !topts.exclude_joints.contains(&(j as u16))
@@ -2297,8 +2299,9 @@ fn transfer_from_body(
 /// would roll with the hand and shear under a forearm twist; cloth rests
 /// on the wrist instead. The cap applies up to 10 % of the forearm length
 /// past the wrist joint and fades out over the next 20 %, so a glove's
-/// hand still follows the hand. `cap >= 1` disables it.
-fn cuff_cap(
+/// hand still follows the hand. `cap >= 1` disables it. Shared with the
+/// transfer path ([`super::api::CuffCap`], design §15).
+pub(super) fn cuff_cap(
     rows: &mut [(u32, Vec<Influence>)],
     pos: &[Point3],
     rig: &Rig,
