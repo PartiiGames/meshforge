@@ -65,8 +65,7 @@ fn bands_cover_the_parting_and_hairline() {
             continue;
         }
         let s = (r[0] - pl.x).signum();
-        for v in a0..a0 + 4.min(2 * c.rows as usize) {
-            let p = band.positions[v];
+        for p in band.positions.iter().skip(a0).take(4.min(2 * c.rows as usize)) {
             if p[2] > pl.from_z {
                 assert!(s * (p[0] - pl.x) >= 0.0004, "card crosses the parting: {p:?}");
             }
