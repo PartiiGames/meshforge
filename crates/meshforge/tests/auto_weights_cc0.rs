@@ -299,6 +299,41 @@ fn cc0_shoulder_style() {
         );
         (jpos(s, ua), length(sub(jpos(s, fa), jpos(s, ua))))
     });
+    // Away from the shoulders only a small upper-arm share may differ
+    // (`Hlab` ramps the twist sooner, and the top 4 then keeps a different
+    // part of it): a waist row can carry a little heat weight from the arm
+    // hanging beside it, shown in its top 4 once the hip crease pass has
+    // taken the leg weight out (design §16). The rest of the row must match.
+    let arm_j: Vec<u16> = ["Left", "Right"]
+        .iter()
+        .flat_map(|side| [format!("{side}Arm"), format!("{side}ArmTwist")])
+        .filter_map(|n| find(s, &n).map(|j| j as u16))
+        .collect();
+    let small_arm_only = |a: &([u16; 4], [f32; 4]), b: &([u16; 4], [f32; 4])| {
+        let split = |r: &([u16; 4], [f32; 4])| {
+            let mut arm = 0.0;
+            let mut rest: Vec<(u16, f32)> = Vec::new();
+            for k in 0..4 {
+                if r.1[k] <= 0.0 {
+                    continue;
+                }
+                if arm_j.contains(&r.0[k]) {
+                    arm += r.1[k];
+                } else {
+                    rest.push((r.0[k], r.1[k]));
+                }
+            }
+            let t: f32 = rest.iter().map(|e| e.1).sum();
+            rest.iter_mut().for_each(|e| e.1 /= t.max(1e-9));
+            rest.sort_by_key(|e| e.0);
+            (arm, rest)
+        };
+        let ((aa, ra), (ab, rb)) = (split(a), split(b));
+        aa < 0.05
+            && ab < 0.05
+            && ra.len() == rb.len()
+            && ra.iter().zip(&rb).all(|(p, q)| p.0 == q.0 && (p.1 - q.1).abs() < 1e-3)
+    };
     let mut changed = 0;
     for v in 0..b.positions.len() {
         if heat[v] == hlab[v] {
@@ -309,7 +344,7 @@ fn cc0_shoulder_style() {
             .iter()
             .any(|&(a, l)| length(sub(b.positions[v], a)) < 1.3 * l);
         assert!(
-            near,
+            near || small_arm_only(&heat[v], &hlab[v]),
             "vertex {v} changed {:?} -> {:?} away from the shoulders",
             heat[v], hlab[v]
         );

@@ -204,17 +204,17 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native aarch64 (bench-weights --det-hash under node).
-    ("cc0/phone", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
-    ("cc0/phone/correctives", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
-    ("cc0/game", 0xfe86e4d3757914ed, 0xfe86e4d3757914ed),
-    ("cc0/game/correctives", 0x977f414cd08e9594, 0x977f414cd08e9594),
-    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd, 0x9514bc9f223804bd),
-    ("cc0/full", 0xbf42b5d4177add3b, 0xbf42b5d4177add3b),
-    ("cc0/full/correctives", 0xdf58c940f6daea13, 0xdf58c940f6daea13),
-    ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
-    ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
-    ("cc0/transfer/shorts/garments", 0x5e0ab0d5455cac1f, 0),
-    ("cc0/transfer/top/garments", 0xd3d877331aac604a, 0),
+    ("cc0/phone", 0x7dae319907ad0031, 0x7dae319907ad0031),
+    ("cc0/phone/correctives", 0x7dae319907ad0031, 0x7dae319907ad0031),
+    ("cc0/game", 0xb06d30d4d25c3808, 0xb06d30d4d25c3808),
+    ("cc0/game/correctives", 0x972617d7d20124e1, 0x972617d7d20124e1),
+    ("cc0/game/hlab-shoulder", 0xb7ddfa8ea7bcf0b1, 0xb7ddfa8ea7bcf0b1),
+    ("cc0/full", 0x186b8dde195adbf3, 0x186b8dde195adbf3),
+    ("cc0/full/correctives", 0x95320814c6281d73, 0x95320814c6281d73),
+    ("cc0/transfer/shorts", 0x6733ab904e8c527e, 0x6733ab904e8c527e),
+    ("cc0/transfer/top", 0xecae9fc27aadc104, 0xecae9fc27aadc104),
+    ("cc0/transfer/shorts/garments", 0xf906e9e573ed83f2, 0),
+    ("cc0/transfer/top/garments", 0xee3da8f4f26a8581, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -256,16 +256,17 @@ fn weights_bit_identical_across_runs_and_threads() {
     );
 }
 
-/// The default profile's CC0 hashes on main before the grip work (abcdc1c):
+/// The default profile's CC0 hashes on main: before the grip work (abcdc1c)
+/// and since the hip crease pass (design §16), the one deliberate change.
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xd288e158ca0b377b),
-    ("cc0/game", 0xfe86e4d3757914ed),
-    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd),
-    ("cc0/full", 0xbf42b5d4177add3b),
-    ("cc0/transfer/shorts", 0x9cbc00d6458f4b84),
-    ("cc0/transfer/top", 0xa0d7fe373c1c2814),
+    ("cc0/phone", 0x7dae319907ad0031),
+    ("cc0/game", 0xb06d30d4d25c3808),
+    ("cc0/game/hlab-shoulder", 0xb7ddfa8ea7bcf0b1),
+    ("cc0/full", 0x186b8dde195adbf3),
+    ("cc0/transfer/shorts", 0x6733ab904e8c527e),
+    ("cc0/transfer/top", 0xecae9fc27aadc104),
 ];
 
 #[test]
