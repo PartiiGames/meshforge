@@ -1038,7 +1038,9 @@ Palm gap is the mean over the four fingers of the closest fingertip vertex
 to the palm skin, and it grows by 0.11-0.14 mm, because the thenar part of the
 palm now follows the metacarpal a little. The thumb across the fingers
 does not change. Thenar stretch is about the same on the man and lower on
-the woman. HOLES_NOTE
+the woman. Silhouette holes in the council close-ups (`scripts/grip_holes.py`,
+game and full): plain 1108 before and after (hlab 1290); with rebuilt
+correctives 74 before and after (hlab 1630). Farm job adb5fcdf (luzz).
 
 Body shape away from the hand (test `hand_shape`): each body weighted as
 given and after an edit that leaves every hand vertex where it is. Largest
