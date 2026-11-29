@@ -478,7 +478,7 @@ pub struct AutoWeightsOptions {
     /// vertices, MakeHuman 3-5). [`Self::for_correctives_runtime`] uses
     /// 0.25: the blend starts a quarter metacarpal behind the joint, and
     /// the thumb's base carries 0.12-0.30 metacarpal there, as MakeHuman's
-    /// weights do (design §15).
+    /// weights do (design §17).
     pub finger_thumb_base: f32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
@@ -532,7 +532,7 @@ impl AutoWeightsOptions {
     /// The finger profile for runtimes that apply hlab's corrective shapes
     /// (three.js / Partii, Godot, Blender): the default plus
     /// [`Self::finger_root_smoothing`] 32, [`Self::finger_axial_widen`] 1 and
-    /// [`Self::finger_thumb_base`] 0.25 (design §15: hlab's thumb band gate).
+    /// [`Self::finger_thumb_base`] 0.25 (design §17: hlab's thumb band gate).
     /// All three act on dense finger chains only (3+ rings per phalanx: game,
     /// hero and full hands), so phone hands come out identical to the
     /// default when the weights are solved on the phone mesh itself. A

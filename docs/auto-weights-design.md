@@ -992,6 +992,52 @@ That is garment fitting's job (phase 3), not the weights'.
 synthetic rigs have no named hips and are unchanged). Set
 `hip_crease: false` for the old weights.
 
+## 17. Thumb metacarpal band and far-shape independence (hlab, 2026-11-29)
+
+hlab's game-tier hand gate (`tools/web/hand_sweep.mjs`, m40
+`web_hands_node`) counts, per digit joint, the bind-pose skin vertices
+within 6 mm of the joint along the digit and 20 mm of it that carry at
+least 0.1 on both the joint and its parent; it needs 3. Only the thumb
+metacarpal (`Thumb1`, parent `Hand`) failed: test `thumb_band` on hlab's
+baseline heroes (game and full, both hands alike):
+
+| | hero-man (3 in region) | hero-woman (5 in region) |
+|---|---|---|
+| hlab (MakeHuman) weights | 3 | 5 |
+| default | 2 | 2 |
+| preset before | 2 | 2 |
+| preset (`finger_thumb_base` 0.25) | 3 | 5 |
+
+Cause: the thumb's hand → metacarpal blend (§4.2) is centred on the middle
+of the metacarpal with half-width half its length, so the profile gives the
+metacarpal nothing at or behind its root joint; only the finger smoothing
+brings 0.05-0.17 there. The default fails too. The preset's axial widen
+(§14) also widens the thumb's first knuckle (metacarpal → proximal) to the
+whole metacarpal, which moves about 0.03 of that share on to `Thumb2`; the
+root smoothing does not touch the thumb. The `ForeArmTwist` share (up to
+0.13 at the wrist edge of the region) is the twist ramp's and is unchanged.
+
+Fix, preset only: `finger_thumb_base` (default 0.5, unchanged) centres the
+blend at that fraction of the metacarpal, dense thumbs only, so phone hands
+stay identical under both profiles. The preset uses 0.25: the region's
+vertices get `Thumb1` 0.12-0.30 (MakeHuman 0.15-0.29); 0 gives 0.23-0.56,
+more than MakeHuman. Grip fist (test `thumb_base_grip_numbers`, hlab's
+grip_fist last frame, preset before → after): GRIP_TABLE
+
+Body shape away from the hand (test `hand_shape`): each body weighted as
+given and after an edit that leaves every hand vertex where it is. Largest
+weight change on a hand vertex, default and preset alike: waist and hips
+6 % and 25 % wider (up to 4 cm): ≤ 6e-8 on CC0 game/full and hlab's game
+heroes (float rounding); the lowest vertex 4 mm lower (a taller bounding box,
+diagonal +0.15 %): 0; the whole body and skeleton shifted 14 mm: ≤ 5e-6 on
+hlab's heroes, 2.3e-4 on CC0 full. The solve is local: the heat system's
+screening (`H = c/d²`) confines a far edit, and nothing scaled by the body's
+extent (weld tolerance, ray inset, distance floor) moves a hand row. So
+when the hand's vertices and joints are the same, the hand's weights are
+the same to ~1e-7; a 2° change in hlab's fitted fist means the solve saw a
+different hand (positions, joints or triangles near it), not a far change
+reaching it. SHAPE_NOTE
+
 ## Method sources and patent status
 
 | Method | Source | Status |
