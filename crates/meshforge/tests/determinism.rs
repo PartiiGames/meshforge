@@ -213,8 +213,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cc0/full/correctives", 0xdf58c940f6daea13, 0xdf58c940f6daea13),
     ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
     ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
-    ("cc0/transfer/shorts/garments", 0, 0),
-    ("cc0/transfer/top/garments", 0, 0),
+    ("cc0/transfer/shorts/garments", 0x5e0ab0d5455cac1f, 0),
+    ("cc0/transfer/top/garments", 0xd3d877331aac604a, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
