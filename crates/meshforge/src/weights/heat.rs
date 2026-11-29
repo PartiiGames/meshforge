@@ -1996,7 +1996,7 @@ fn finger_pass(
     // A closed grip folds the skin there into rows of creases.
     let mut root_smoothed = false;
     for (iters, want_dense) in [(root_smooth, true), (sparse_root_smooth, false)] {
-        if iters == 0 || stiffness.n() != n || !dense.iter().any(|&d| d == want_dense) {
+        if iters == 0 || stiffness.n() != n || !dense.contains(&want_dense) {
             continue;
         }
         let mut mask = vec![false; n];
