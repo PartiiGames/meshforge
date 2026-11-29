@@ -137,6 +137,38 @@ impl Correctives {
         })
     }
 
+    /// [`Self::load`] over every primitive of the mesh (the shipped files
+    /// carry the same targets on the skin, clothes and hair primitives).
+    pub fn load_all_prims(g: &Glb, imported: &[Point3]) -> Option<Correctives> {
+        let mut c = Self::load(g, imported)?;
+        let mesh = &g.json["meshes"][0];
+        let key = |p: Point3| p.map(f32::to_bits);
+        let mut of: HashMap<[u32; 3], u32> = HashMap::new();
+        for (i, p) in imported.iter().enumerate() {
+            of.entry(key(*p)).or_insert(i as u32);
+        }
+        for prim in mesh["primitives"].as_array()?.iter().skip(1) {
+            let (_, gpos) = g.accessor(prim["attributes"]["POSITION"].as_u64()? as usize)?;
+            let gmap: Vec<Option<u32>> = gpos
+                .chunks(3)
+                .map(|q| of.get(&key([q[0], q[1], q[2]])).copied())
+                .collect();
+            for (k, t) in prim["targets"].as_array()?.iter().enumerate() {
+                let Some(out) = c.deltas.get_mut(k) else { break };
+                let a = t["POSITION"].as_u64()? as usize;
+                let mut seen: std::collections::HashSet<u32> = out.iter().map(|x| x.0).collect();
+                for (gv, dv) in sparse_vec3(g, a)? {
+                    if let Some(Some(iv)) = gmap.get(gv as usize) {
+                        if seen.insert(*iv) {
+                            out.push((*iv, dv));
+                        }
+                    }
+                }
+            }
+        }
+        Some(c)
+    }
+
     /// Clip `weights` track of the mesh node at time `t` (zeros if none).
     pub fn clip_weights(&self, g: &Glb, ai: usize, t: f32) -> Vec<f32> {
         let mut w = vec![0f32; self.names.len()];
