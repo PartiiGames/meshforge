@@ -152,3 +152,16 @@ fn rehang_lifts_strands_out_of_the_body_and_keeps_lengths() {
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
+
+#[test]
+fn tuck_pulls_stray_rows_into_the_mass() {
+    let g = small(Style::Long);
+    let base = CardOptions { tier: Tier::Hero, head: Some(g.head.clone()), ..Default::default() };
+    let a = cards_from_guides(&g.guides, &g.scalp, &base);
+    let b = cards_from_guides(&g.guides, &g.scalp, &CardOptions { tuck: 0.0075, ..base.clone() });
+    let sa = meshforge::hair::alpha::mass_strays(&a.positions, &a.triangles, 0.008);
+    let sb = meshforge::hair::alpha::mass_strays(&b.positions, &b.triangles, 0.008);
+    assert!(sb.stray_cards <= sa.stray_cards, "{sa:?} -> {sb:?}");
+    assert!(sb.max_off_mm <= sa.max_off_mm + 0.5, "{sa:?} -> {sb:?}");
+    assert_eq!(a.triangles.len(), b.triangles.len());
+}

@@ -455,6 +455,14 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     if opts.band.parting_guard {
         band::guard_parting(&mut out, scalp);
     }
+    if opts.tuck > 0.0 {
+        let eligible: Vec<bool> = out
+            .cards
+            .iter()
+            .map(|c| c.kind == CardKind::Guide && opts.tiles.get(c.strip as usize).is_none_or(|t| t.kind != TileKind::Fly))
+            .collect();
+        cleanup::tuck_strays(&mut out, opts.tuck, &eligible);
+    }
     clock.lap("fill", &mut timings);
 
     let (skeleton, weights, chains) = rig::rig(&mut out, &st, &opts.rig, center, pivot);

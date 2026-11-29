@@ -600,6 +600,7 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         fly_share: if tier == Tier::Hero { 0.06 } else { 0.0 },
         // The bands cover the hairline and parting, so fill needs little.
         fill_budget: if h2 { 0.04 } else { 0.15 },
+        tuck: if h2 { 0.0075 } else { 0.0 },
         band: BandOptions {
             hairline: h2,
             parting: h2,

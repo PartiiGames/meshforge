@@ -452,3 +452,82 @@ pub(crate) fn fill_gaps(
     }
     made
 }
+
+/// Tucks stray rows back towards the hair's mass: a row of an eligible card
+/// whose vertex lies more than `bound` from every other card is moved
+/// (both vertices by one offset, so the card keeps its width) towards the
+/// nearest other card until it is `0.8 * bound` away. Root rows stay. Two
+/// passes, each over a fresh grid. Returns the rows moved.
+pub(crate) fn tuck_strays(out: &mut HairCards, bound: f32, eligible: &[bool]) -> u32 {
+    let cap = 0.06f32;
+    let mut moved = 0;
+    for _ in 0..2 {
+        let mut tcard = vec![0u32; out.triangles.len()];
+        let mut vcard = vec![u32::MAX; out.positions.len()];
+        for (ci, c) in out.cards.iter().enumerate() {
+            for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+                vcard[v as usize] = ci as u32;
+            }
+        }
+        for (t, tri) in out.triangles.iter().enumerate() {
+            tcard[t] = vcard[tri[0] as usize];
+        }
+        let boxes: Vec<(Point3, Point3)> = out.triangles.iter().map(|t| bbox(t.map(|v| out.positions[v as usize]))).collect();
+        let grid = Grid::build(&boxes, 0.006);
+        let mut buf = Vec::new();
+        let near_other = |pos: &[Point3], p: Point3, ci: u32, buf: &mut Vec<u32>| -> Option<(f32, Point3)> {
+            let mut r = 0.004f32;
+            let mut best: Option<(f32, Point3)> = None;
+            while r <= cap * 2.0 {
+                grid.query(sub(p, [r; 3]), add(p, [r; 3]), buf);
+                for &ti in buf.iter() {
+                    if tcard[ti as usize] == ci {
+                        continue;
+                    }
+                    let q = out.triangles[ti as usize].map(|x| pos[x as usize]);
+                    let (c, _) = super::geom::closest_on_tri(p, q[0], q[1], q[2]);
+                    let d = dist(c, p);
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, c));
+                    }
+                }
+                if best.is_some_and(|b| b.0 <= r) {
+                    break;
+                }
+                r *= 2.0;
+            }
+            best
+        };
+        let mut pass = 0;
+        for ci in 0..out.cards.len() {
+            if !eligible.get(ci).copied().unwrap_or(false) {
+                continue;
+            }
+            let c = &out.cards[ci];
+            let (fv, rows) = (c.first_vertex as usize, c.rows as usize);
+            for r in 1..rows {
+                let (a, b) = (fv + 2 * r, fv + 2 * r + 1);
+                let mut worst: Option<(f32, Point3, Point3)> = None;
+                for v in [a, b] {
+                    let p = out.positions[v];
+                    if let Some((d, q)) = near_other(&out.positions, p, ci as u32, &mut buf) {
+                        if d > bound && worst.is_none_or(|w| d > w.0) {
+                            worst = Some((d, p, q));
+                        }
+                    }
+                }
+                if let Some((d, p, q)) = worst {
+                    let off = scale(sub(q, p), 1.0 - 0.8 * bound / d);
+                    out.positions[a] = add(out.positions[a], off);
+                    out.positions[b] = add(out.positions[b], off);
+                    pass += 1;
+                }
+            }
+        }
+        moved += pass;
+        if pass == 0 {
+            break;
+        }
+    }
+    moved
+}

@@ -352,6 +352,9 @@ pub struct CardOptions {
     pub triangles: Option<u32>,
     /// Overrides the tier's card cap.
     pub cards: Option<u32>,
+    /// Tucks guide-card rows lying farther than this (metres) from every
+    /// other card back towards the mass (0 = off; flyaway cards stay).
+    pub tuck: f32,
     /// Head mesh for push-out (default: the scalp).
     pub head: Option<TriSurface>,
     /// Head centre for the outward facing (default: the head's box centre).
@@ -389,6 +392,7 @@ impl Default for CardOptions {
             fill_budget: 0.15,
             triangles: None,
             cards: None,
+            tuck: 0.0,
             head: None,
             head_center: None,
             kinds: Vec::new(),
