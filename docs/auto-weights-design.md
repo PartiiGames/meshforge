@@ -753,7 +753,10 @@ correctives run, as a named preset, and the default stays main's.
 `AutoWeightsOptions::for_correctives_runtime()` = the default plus root
 smoothing 32 and axial widen 1 (dense chains: game, hero and full hands).
 C's phone tip lag 0.2 is left out, so phone hands are identical under both
-profiles (test `phone_identical_under_both_profiles`).
+profiles when weights are solved on the phone mesh (test
+`phone_identical_under_both_profiles`). A phone tier reduced from a
+full-density body weighted with the preset (hlab's pipeline) does change;
+hlab keeps phone, crowd and plain on its own weights.
 `AutoWeightsOptions::default()` is byte-identical to main before the grip
 work (test `default_profile_equals_main`), so the plain glTF export for
 Unity, Unreal and raw glTF does not change. hlab solves weights once per

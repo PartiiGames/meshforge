@@ -445,7 +445,9 @@ impl AutoWeightsOptions {
     /// [`Self::finger_root_smoothing`] 32 and [`Self::finger_axial_widen`] 1.
     /// Both act on dense finger chains only (3+ rings per phalanx: game,
     /// hero and full hands), so phone hands come out identical to the
-    /// default. Build the plain glTF export for engines without the
+    /// default when the weights are solved on the phone mesh itself. A
+    /// phone tier reduced from a full-density body weighted with this
+    /// preset inherits its changes (hlab's pipeline). Build the plain glTF export for engines without the
     /// correctives (Unity, Unreal, raw glTF) with [`Self::default`]: hlab
     /// solves weights once per generate run, so each correctives tier uses
     /// this preset and the plain export (and `hlab new --lods`, all levels
