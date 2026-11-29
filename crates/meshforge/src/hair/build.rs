@@ -350,7 +350,10 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
     let total_nat: usize = nat.iter().sum();
     let card_cap = opts.cards.unwrap_or(tier.max_cards()) as usize;
-    let max_cards = card_cap.saturating_sub(bands.cards.len()).max(1);
+    // Card slots for the fill cards come off the cap too, or a capped
+    // groom gets no fill at all.
+    let fill_slots = if opts.fill_gaps { reserve / (cleanup::fill_rows(opts) - 1).max(1) as usize } else { 0 };
+    let max_cards = card_cap.saturating_sub(bands.cards.len() + fill_slots).max(1);
     if total_nat < guide_segments && us.len() < max_cards {
         // Room to spare: more, narrower sub-clumps (hero).
         let target = (us.len() * guide_segments / total_nat.max(1)).min(max_cards);

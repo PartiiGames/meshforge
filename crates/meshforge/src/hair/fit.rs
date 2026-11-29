@@ -291,10 +291,21 @@ pub fn rehang(g: &mut Guides, body: &TriSurface, clearance: f32) -> Rehang {
         let h = (si as u32).wrapping_mul(2654435761) >> 8;
         let clear = clearance * (1.0 + (h & 0xffff) as f32 / 65535.0);
         let mut off = [0.0f32; 3];
+        // A strand rooted inside the body (the nape over the neck's top) is
+        // left alone until it comes out: pushing it out there would throw
+        // it through to the far side.
+        let mut out = bs.signed(fine[0], &mut buf).is_none_or(|x| x.0 >= 0.0);
         for i in 1..fine.len() {
             let len = dist(orig[i], orig[i - 1]);
             let parent = fine[i - 1];
             let mut p = add(orig[i], off);
+            if !out {
+                out = bs.signed(p, &mut buf).is_none_or(|x| x.0 >= 0.0);
+                if !out {
+                    fine[i] = p;
+                    continue;
+                }
+            }
             for pass in 0..3 {
                 let mut hit = false;
                 if bs.near(p, clear) {

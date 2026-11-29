@@ -624,9 +624,10 @@ fn no_parting_band(o: &mut CardOptions, fringe: bool) {
     }
 }
 
-/// Cards in a bake (connected pieces), the like-for-like card cap.
-fn hlab_cards(set: &CardSet) -> u32 {
-    hair::metrics::card_ids(set.pos.len(), &set.tris).1
+/// Card cap for a hero triangle budget: the triangles are the budget, so
+/// the cap only stops cards shorter than four segments on average.
+fn hero_cards(triangles: u32) -> u32 {
+    (triangles / 8).max(Tier::Hero.max_cards())
 }
 
 /// The hero triangle budget for `--hero-budget` (None: the tier's own).
@@ -723,7 +724,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         no_parting_band(&mut o, fringe);
         if tier == Tier::Hero {
             o.triangles = hero_triangles(&a.hero_budget, inp.hero_hair.tris.len());
-            o.cards = o.triangles.map(|_| hlab_cards(&inp.hero_hair).max(Tier::Hero.max_cards()));
+            o.cards = o.triangles.map(hero_cards);
         }
         let mut times = Vec::new();
         let mut c = HairCards::default();
@@ -768,7 +769,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let mut o = tier_opts(Tier::Hero, h2, t_region.clone(), None, "Head", tiles(&inp.asset, false));
         no_parting_band(&mut o, fringe);
         o.triangles = hero_triangles(&a.hero_budget, inp.t_bake.tris.len());
-        o.cards = o.triangles.map(|_| hlab_cards(&inp.t_bake).max(Tier::Hero.max_cards()));
+        o.cards = o.triangles.map(hero_cards);
         let t = Instant::now();
         let c = cards_from_guides(&inp.guides, &inp.scalp, &o);
         let gen_ms = t.elapsed().as_secs_f64() * 1e3;
