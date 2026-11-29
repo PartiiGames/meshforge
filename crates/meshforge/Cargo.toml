@@ -47,6 +47,10 @@ modifiers = ["bevel"]
 ## with `gltf`, the raw primitive round trip (`io::gltf::read_primitive` /
 ## `write_primitive`). Off by default: the shipped wasm builds leave it out.
 face = []
+## Hair cards from guide strands (`hair`: card builder, tier budgets,
+## shell clamp, head push-out, coverage fill, chain rig, metrics, verlet
+## physics check, synthetic grooms, guide/scalp JSON). Off by default.
+hair = ["dep:serde_json"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -106,6 +110,10 @@ required-features = ["gltf", "face"]
 [[test]]
 name = "face_cc0"
 required-features = ["face"]
+
+[[test]]
+name = "hair_synth"
+required-features = ["hair"]
 
 [[test]]
 name = "hlab"

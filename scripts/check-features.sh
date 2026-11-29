@@ -28,11 +28,14 @@ COMBOS=(
   "bevel|bevel"
   "modifiers|modifiers"
   "rayon|rayon"
+  "hair|hair"
+  "hair-gltf|gltf,hair"
   "weights-set|gltf,weights"
   "command-lite|command,weights"
   "weights-lod|gltf,weights,decimate"
   "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate"
   "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,rayon"
+  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,face,hair,rayon"
 )
 
 PASSED=()
