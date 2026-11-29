@@ -63,9 +63,10 @@ use crate::weights::sparse::SymCsc;
 /// weight in front at `M0`, no cap from the midline at `M1`. Fitted on
 /// hlab's game bodies against MakeHuman's weights along the clavicle line
 /// (girdle 0.20 / 0.47 / 0.67 / 0.93 at 2 / 6 / 10 / 18 cm from the
-/// midline on the hero man; this ramp gives 0.04 / 0.28 / 0.62 / 1).
-const M0: f32 = -0.15;
-const M1: f32 = 0.9;
+/// midline on the hero man, 0.60 at 6 cm on the hero woman; this ramp
+/// gives 0.15 / 0.49 / 0.83 / 1 and 0.60).
+const M0: f32 = -0.25;
+const M1: f32 = 0.7;
 /// Depth below the clavicle (clavicle lengths): the cap starts at `D0` and
 /// the chest keeps no girdle weight from `D1` (MakeHuman's: 0.84 / 0.30 /
 /// 0.13 / 0.05 of the clavicle line's share at 4 / 8 / 10 / 12 cm below).

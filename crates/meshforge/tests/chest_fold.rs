@@ -40,8 +40,9 @@
 //! folder: `hero-man-game-makehuman.glb` with MakeHuman's weights,
 //! `hero-man-game-ee07642.glb` with the preset's at ee07642), hlab's rc
 //! samples (`MESHFORGE_HLAB`, default `testdata/hlab`; `CHEST_TIERS`, default
-//! all) and hlab's baseline (`MESHFORGE_BASELINE`, with its tee garment
-//! files). All of it is hlab data (never committed). Without any of it the
+//! all) and hlab's baseline (`MESHFORGE_BASELINE`, with its crew top garment
+//! files: the man's tee, the woman's sweatshirt; `CHEST_ONLY` picks the
+//! sources). All of it is hlab data (never committed). Without any of it the
 //! tests print a note and pass; with one of the variables set but no body
 //! there, they fail. Run with
 //! `cargo test --release --features gltf --test chest_fold -- --nocapture`.
@@ -701,8 +702,8 @@ fn bodies() -> Vec<(Body, Option<Vec<Influences4>>)> {
     let mut n_bl = 0;
     for who in ["hero-man", "hero-woman"] {
         for (t, f, g) in [
-            ("phone", "phone/body.glb", Some("phone/garment_mh_tee-crew-crowd.glb")),
-            ("game", "game/body.glb", Some("game/garment_mh_tee-crew-crowd.glb")),
+            ("phone", "phone/body.glb", Some("phone")),
+            ("game", "game/body.glb", Some("game")),
             ("full", "body_full.glb", None),
         ] {
             let tier_ok = tiers.iter().any(|x| x == t) || (t == "full" && tiers.iter().any(|x| x == "hero"));
@@ -711,7 +712,14 @@ fn bodies() -> Vec<(Body, Option<Vec<Influences4>>)> {
             }
             if let Some(bytes) = read(&bl.join(who).join(f)).filter(|_| want("baseline")) {
                 let mut b = load(&format!("baseline {who} {t}"), &bytes);
-                if let Some(gb) = g.and_then(|g| read(&bl.join(who).join(g))) {
+                // The crew top over the uncut skin: the man's tee, the
+                // woman's sweatshirt.
+                let top = g.and_then(|g| {
+                    ["tee-crew", "sweatshirt-crew"]
+                        .iter()
+                        .find_map(|n| read(&bl.join(who).join(g).join(format!("garment_mh_{n}-crowd.glb"))))
+                });
+                if let Some(gb) = top {
                     append_garment(&mut b, &gb);
                 }
                 out.push((b, None));
