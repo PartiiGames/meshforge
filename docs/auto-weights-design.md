@@ -763,6 +763,44 @@ preset; the plain third-party export is its own run with the default, and
 extra cost. The plain-grip loop continues on the default profile; the
 default adopts a change only when it beats main on plain grip.
 
+Plain-grip track (default profile), paused 2026-11-28 after three flat
+loops; the preset is unaffected. What was tried and measured (farm, hlab
+rc7.1 game and phone bodies, contact-stopped `grip_fist`):
+
+- Options on the default: axial widen on the first knuckle past the base
+  only (`finger_axial_widen` with `finger_axial_widen_distal` 0; 0.25, 0.5,
+  1), on the distal knuckles only, root smoothing 16/32 alone and with
+  first-knuckle widen. pip1 had the best lab numbers (plain crumple 75 → 23,
+  two-finger 371 → 329, roundness 0.68 vs C's 0.49), but no visual win.
+- Quick blind checks (one judge, six columns, council views, with main
+  entered twice as a noise control): the two copies of main landed up to 2
+  places apart on game sheets and 3 on phone sheets, so differences of 1-2
+  places are noise. Plain game, last loop: main first on both bodies, C
+  fifth on both, pip1 and pip0.5 between. hlab placed last on every sheet
+  in these six-column checks, the opposite of the pairwise council, so
+  quick checks only rank our candidates against each other.
+- Metrics that do not track the judges: finger roundness (hlab's hands
+  score flatter than ours), neighbour gaps and underside crowding
+  (`ucrowd_n` 62-70 for every candidate and hlab; fingers touch in any fist).
+- The one measurement that tracks the plain direction: enclosed silhouette
+  holes in the council close-ups (`scripts/grip_holes.py`, the judges'
+  "hole under the curled fingers"). Plain, man / woman game: main 111 / 38,
+  pip0.5 188 / 56, pip1 336 / 172, C 367 / 187, hlab 388 / 257; with rebuilt
+  correctives every candidate closes them (0-36). So any axial widening
+  opens the underside of a plain fist, which is why C loses plain grip and
+  wins with correctives. hlab has as many holes and still won plain grip
+  pairwise, so holes are not the whole story.
+- Phone hands: no grip option touches them. Our phone fists have more holes
+  than hlab's (woman phone 342 vs 171 plain, 515 vs 242 with correctives),
+  and the man's phone spike under the fist also grows with hlab's weights
+  (15.6 mm vs our 17-18): the remaining phone gap is in the base weights of
+  sparse chains, not in the grip pass.
+
+To resume: steer on silhouette holes (lower than main) plus the lab grip
+metrics, and look for a widening that keeps the palm-side fold closed (for
+example, widen the dorsal side only), then a quick check with a twin
+control, then a council on the default profile.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
