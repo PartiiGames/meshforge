@@ -164,15 +164,15 @@ impl HeadClip {
         }
     }
 
-    /// A run clip (6 s at `fps`), the head and body moving together: settle
+    /// A run clip (7 s at `fps`), the head and body moving together: settle
     /// 1 s, accelerate to 3 m/s forward (+Z) over 0.6 s while leaning 10
     /// degrees in, run 3 s (a 2.8 Hz bounce of 3 cm, 1.4 Hz torso yaw of 6
     /// degrees and 1.5 cm side shift, the head counter-turning half of the
-    /// yaw), stop over 0.6 s, hold 0.8 s. `run_window` gives the steady
+    /// yaw), stop over 0.6 s, hold 1.8 s. `run_window` gives the steady
     /// running frames.
     pub fn run(pivot: Point3, fps: f32) -> HeadClip {
         let dt = 1.0 / fps;
-        let n = (6.0 * fps) as usize;
+        let n = (7.0 * fps) as usize;
         let ease = |x: f32| {
             let x = x.clamp(0.0, 1.0);
             x * x * (3.0 - 2.0 * x)

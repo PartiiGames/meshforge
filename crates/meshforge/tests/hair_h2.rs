@@ -1,0 +1,114 @@
+//! H2 hair features on synthetic grooms: atlas tiles, the hairline and
+//! parting bands, the parting guard, blended chain weights under the run
+//! clip, and the head fit.
+
+use meshforge::hair::alpha::{alpha_coverage, TexturedCards};
+use meshforge::hair::fit::{fit_heads, map_guides, map_scalp, Affine};
+use meshforge::hair::motion::{run_cards, ChainRig};
+use meshforge::hair::physics::{HeadClip, PhysicsOptions};
+use meshforge::hair::synth::{groom, Style, SynthGroom, SynthOptions};
+use meshforge::hair::{cards_from_guides, AtlasTile, BandOptions, CardKind, CardOptions, PartingPlane, Tier, TileKind};
+
+fn small(style: Style) -> SynthGroom {
+    groom(style, &SynthOptions { strands: 1200, per_clump: 6, head_segments: 48 })
+}
+
+fn tiles() -> Vec<AtlasTile> {
+    let mut t = Vec::new();
+    for (i, k) in [TileKind::Dense, TileKind::Clump, TileKind::Clump, TileKind::Fly].into_iter().enumerate() {
+        let u = i as f32 * 0.1;
+        t.push(AtlasTile { kind: k, rect: [u, 0.0, u + 0.1, 0.5], width: 0.01 + 0.01 * (i == 0) as u32 as f32, length: 0.3 });
+    }
+    t
+}
+
+#[test]
+fn tiles_bound_every_uv() {
+    let g = small(Style::Long);
+    let o = CardOptions { tier: Tier::Game, head: Some(g.head.clone()), tiles: tiles(), ..Default::default() };
+    let c = cards_from_guides(&g.guides, &g.scalp, &o);
+    assert!(c.report.triangles <= c.report.budget);
+    for card in &c.cards {
+        let t = &o.tiles[card.strip as usize];
+        for v in card.first_vertex..card.first_vertex + 2 * card.rows {
+            let uv = c.uvs[v as usize];
+            assert!(uv[0] >= t.rect[0] - 1e-6 && uv[0] <= t.rect[2] + 1e-6 && uv[1] >= t.rect[1] - 1e-6 && uv[1] <= t.rect[3] + 1e-6, "{uv:?} {t:?}");
+        }
+    }
+}
+
+#[test]
+fn bands_cover_the_parting_and_hairline() {
+    let mut g = small(Style::CentrePart);
+    g.scalp.plane = Some(PartingPlane { x: g.center[0], from_z: g.center[2] - 0.03 });
+    let mut o = CardOptions { tier: Tier::Game, head: Some(g.head.clone()), fill_gaps: false, ..Default::default() };
+    let bare = cards_from_guides(&g.guides, &g.scalp, &o);
+    o.band = BandOptions { hairline: true, parting: true, parting_guard: true, ..Default::default() };
+    let band = cards_from_guides(&g.guides, &g.scalp, &o);
+    assert!(band.report.band_cards > 10, "{:?}", band.report);
+    assert!(band.cards.iter().any(|c| c.kind == CardKind::Band));
+    assert!(band.report.triangles <= band.report.budget, "{:?}", band.report);
+    let cov = |c: &meshforge::hair::HairCards| {
+        let tc = TexturedCards { positions: &c.positions, triangles: &c.triangles, uvs: &c.uvs, texture: None, cutoff: 0.5 };
+        alpha_coverage(&g.scalp, Some(&g.head), &tc, 192, 0.012)
+    };
+    let (a, b) = (cov(&bare), cov(&band));
+    assert!(b.parting.bare_px < a.parting.bare_px, "{:?} -> {:?}", a.parting, b.parting);
+    assert!(b.hairline.bare_px <= a.hairline.bare_px, "{:?} -> {:?}", a.hairline, b.hairline);
+    // The guard: no guide card rooted near the parting crosses it near
+    // its root.
+    let pl = g.scalp.plane.unwrap();
+    for c in band.cards.iter().filter(|c| c.kind == CardKind::Guide) {
+        let a0 = c.first_vertex as usize;
+        let r = [(band.positions[a0][0] + band.positions[a0 + 1][0]) * 0.5, 0.0, band.positions[a0][2]];
+        if r[2] <= pl.from_z || (r[0] - pl.x).abs() > 0.02 || (r[0] - pl.x).abs() < 1e-4 {
+            continue;
+        }
+        let s = (r[0] - pl.x).signum();
+        for v in a0..a0 + 4.min(2 * c.rows as usize) {
+            let p = band.positions[v];
+            if p[2] > pl.from_z {
+                assert!(s * (p[0] - pl.x) >= 0.0004, "card crosses the parting: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn blended_chains_flare_less_on_the_run() {
+    let g = small(Style::Long);
+    let mut o = CardOptions { tier: Tier::Game, head: Some(g.head.clone()), ..Default::default() };
+    let run = |o: &CardOptions| {
+        let c = cards_from_guides(&g.guides, &g.scalp, o);
+        let rig = ChainRig::from_skeleton(&c.skeleton, &o.rig.head_bone);
+        assert!(!rig.bones.is_empty());
+        let pivot = [g.center[0], g.center[1] - 0.1, g.center[2]];
+        let clip = HeadClip::run(pivot, 60.0);
+        let popts = PhysicsOptions { root_frame_damping: true, ..Default::default() };
+        run_cards(&rig, c.skeleton.bones.len(), &c.positions, &c.triangles, &c.weights, &g.colliders, &clip, &popts, clip.run_window(), 3, &[])
+    };
+    let hard = run(&o);
+    o.rig.blend_chains = true;
+    let soft = run(&o);
+    assert!(hard.physics.stable && soft.physics.stable, "{:?} {:?}", hard.physics, soft.physics);
+    assert!(soft.flare.p95_mm < hard.flare.p95_mm, "{:?} vs {:?}", soft.flare, hard.flare);
+}
+
+#[test]
+fn head_fit_moves_the_groom_with_the_head() {
+    let g = small(Style::Bob);
+    let a = Affine { m: [[0.9, 0.0, 0.0], [0.0, 0.88, 0.0], [0.0, 0.0, 0.92]], t: [0.0, -0.2, 0.01] };
+    let moved = meshforge::hair::TriSurface {
+        positions: g.head.positions.iter().map(|&p| a.apply(p)).collect(),
+        triangles: g.head.triangles.clone(),
+    };
+    let f = fit_heads(&g.head, &moved, 20);
+    assert!(f.rms_mm < 1.0, "{f:?}");
+    let gm = map_guides(&g.guides, &f.map);
+    let sm = map_scalp(&g.scalp, &f.map, Some(&moved));
+    let c = cards_from_guides(&gm, &sm, &CardOptions { tier: Tier::Phone, head: Some(moved.clone()), ..Default::default() });
+    assert!(c.report.triangles <= c.report.budget && c.report.cards > 10);
+    let d = gm.strands[0].points[0];
+    let e = a.apply(g.guides.strands[0].points[0]);
+    assert!(((d[0] - e[0]).powi(2) + (d[1] - e[1]).powi(2) + (d[2] - e[2]).powi(2)).sqrt() < 0.002);
+}

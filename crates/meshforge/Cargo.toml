@@ -120,6 +120,10 @@ name = "hair_synth"
 required-features = ["hair"]
 
 [[test]]
+name = "hair_h2"
+required-features = ["hair"]
+
+[[test]]
 name = "hlab"
 required-features = ["gltf"]
 
