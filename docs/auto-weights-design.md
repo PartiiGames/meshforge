@@ -275,6 +275,11 @@ pub struct TransferOptions {
     pub rigid_shells: Vec<ShellSelector>,
     pub exclude_joints: Vec<u16>,               // e.g. hair when transferring to a shirt
     pub max_influences: u8, pub min_weight: f32,
+    pub loose_blend: f32,                       // 0 (§13.3)
+    pub cuff_cap: Option<CuffCap>,              // None (§15)
+}
+impl TransferOptions {
+    pub fn for_garments(skel: &Skeleton) -> Self; // cuff cap 0.45 + loose blend 1 (§15)
 }
 ```
 
@@ -800,6 +805,79 @@ To resume: steer on silhouette holes (lower than main) plus the lab grip
 metrics, and look for a widening that keeps the palm-side fold closed (for
 example, widen the dorsal side only), then a quick check with a twin
 control, then a council on the default profile.
+
+## 15. Garment transfer: the sleeve-cuff cap on the transfer path
+
+hlab weighted its bodies with `auto_weights` (ea4a5ea), then its library
+garments with a separate plain `transfer_weights` call. Two sleeve-end
+defects showed up: the hero woman's sweater cuff and the hero man's tee
+hem. The combined call (body and garment in one `auto_weights_with`) caps
+the cuff's hand weight (`sleeve_hand_cap`, §12, §13.3) and blends loose
+cloth (`loose_blend` 1.0). The plain call did neither, and
+`TransferOptions` had no way to ask for the cap.
+
+**API (additive).** `TransferOptions::cuff_cap: Option<CuffCap>`, default
+`None`. `CuffCap` holds the skeleton the source weights index, optional
+joint roles (`None` = the built-in name table) and `max_hand_share`. The
+transfer runs the same `cuff_cap` function as the combined call, on the
+welded rows after the part rules. Rigid part vertices are skipped, and only
+the rows the cap changes are written back. The preset
+`TransferOptions::for_garments(&skel)` reproduces the combined call's
+garment settings: cap 0.45, `loose_blend` 1.0, and the hair, eye and
+tongue joints excluded. `auto_weights_with` ignores `transfer.cuff_cap`,
+because it caps its garment shells with `sleeve_hand_cap` once already.
+
+An option field was chosen over a new entry point. The cap needs only the
+skeleton and the roles, and an `Option` keeps `TransferSource`, the
+prepared-source path and every existing call unchanged. A skeleton without
+finger chains, or a cap of 1, leaves the output identical to the plain
+transfer.
+
+**Defaults unchanged.** `TransferOptions::default()` and every
+`auto_weights` output are byte-identical to main. The determinism
+constants pass, including `cc0/transfer/{shorts,top}`,
+`default_profile_equals_main` and `phone_identical_under_both_profiles`.
+New recorded cases cover the preset: `cc0/transfer/{shorts,top}/garments`.
+
+**Measured** (`tests/garment_cap_hlab.rs`, hlab baseline, game and phone
+tiers, 12 garment files). Columns: P is plain, G is `for_garments`, K is
+the combined call. Synthetic far-bend poses follow hlab's
+`tools/council/sheets.py`: `twist±90` (far_twist_in/out), `elbow135`,
+`squat`, plus hlab's `test_forearm_twist` clip.
+
+- **G equals K** on every garment and pose, to within 0.1 mm of poke depth
+  and 0.03 of stretch, with equal counts. The transfer path now gives what the combined call
+  gives.
+- **Sweater, cuff weights.** Plain transfer copies the wrist skin's hand
+  weight onto the cuff: max hand share 0.89 (game) and 0.81 (phone), with
+  62 and 32 rows above 0.45. G caps it at 0.45–0.46 (hlab's own weights:
+  0.47). On the rc7.1 samples' clothes, P reaches 0.69–0.91 and G 0.45–0.46.
+- **Sweater, cuff tear.** The largest edge stretch within one ring of the
+  hems goes from 1.98 to 1.01 (game, twist clip), 1.61 to 1.17
+  (game, twist+90), and 1.45 to 1.06 (phone, twist clip). The cap alone
+  does not do it (C: 1.98); the cap with the loose blend does.
+- **Sweater, skin through the cuff** at elbow135 (game): the deepest skin
+  vertex 15.1 mm out drops to 7.3 mm (12 to 11 vertices). Phone is
+  unchanged.
+- **Cost.** In the twist clip, 6 cuff vertices of the game sweater poke
+  into the wrist (2 deeper than 1 mm, 2.4 mm max), against 0 with plain
+  transfer. On phone, 1 vertex goes deeper than 1 mm (3.5 mm vs 0.4 mm).
+  hlab's own weights poke 9 vertices deeper than 1 mm (7.3 mm) on game.
+  A cap of 0.55 gives 1 vertex (1.2 mm) and hem 1.31; a cap of 0.65 gives
+  0 vertices and hem 1.45. `max_hand_share` is the dial.
+- **Tee.** It has no hand weight under any path, so the cap changes
+  nothing (C = P). Our synthetic far_twist_in did not reproduce a hem
+  tear: hem stretch 1.05 (game) and 1.15 (phone), against 1.22 for hlab's
+  own weights.
+- **Trousers and shoes** never take hand weight, so the cap is a no-op on
+  them. The loose blend costs a little on the jeans in the squat: man game
+  pokes deeper than 1 mm go from 36 to 38 (10.5 to 12.7 mm), and the woman
+  game hem stretch from 3.97 to 4.29. The combined call has the same cost.
+
+The poke counts use hlab's 1 mm graze rule (docs/PROGRESS.md, M16 talk
+test: no poke deeper than 1 mm). hlab's sleeve gate (`sleeve_gap_node`,
+docs/TESTING.md) is a bind-pose see-through test, so weights cannot change
+it.
 
 ## Method sources and patent status
 

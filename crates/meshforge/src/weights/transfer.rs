@@ -32,19 +32,24 @@
 //!    through the shoulder in the W5 evaluation).
 //! 7. **Part rules** ([`PartRule`]): rigid shells, rigid to a joint, capped
 //!    joint shares (mantles), blending into a joint (helmets).
-//! 8. Top-4 (or 8), min-weight cut, normalise ([`super::post`]), scatter back
+//! 8. **Sleeve cuffs**, opt-in ([`TransferOptions::cuff_cap`], set by
+//!    [`TransferOptions::for_garments`]): the hand + finger share around each
+//!    wrist is capped, the excess going to the hand's parent, with the same
+//!    function `auto_weights_with` runs on its garment shells (design §15).
+//! 9. Top-4 (or 8), min-weight cut, normalise ([`super::post`]), scatter back
 //!    to the input vertices.
 
 mod inpaint;
 mod parts;
 
 use super::api::{
-    PartMode, PartRule, PartSelector, ShellMethod, ShellReport, ShellRole, ShellSelector,
+    CuffCap, PartMode, PartRule, PartSelector, ShellMethod, ShellReport, ShellRole, ShellSelector,
     SkinnedMeshRef, TransferOptions, WeightsOutput, WeightsReport,
 };
 use super::bvh::Bvh;
 use super::laplacian::{robust_laplacian, Laplacian, LaplacianOptions};
 use super::post::{finalize4, finalize8, smooth, FinalizeOptions, Influences4};
+use super::skeleton_roles::{default_roles, Rig};
 use super::weld::{weld, Shells, Weld, UNMAPPED};
 use super::{TriMeshRef, WeightsError};
 use crate::math::{add, cross, dot, length, scale, sub, Aabb, Point3, Vec3};
@@ -500,6 +505,48 @@ fn loose_blend(
     }
 }
 
+/// Validates a [`CuffCap`] and builds its rig.
+fn cuff_rig(c: &CuffCap) -> Result<Rig, WeightsError> {
+    c.skeleton.validate()?;
+    let roles = match &c.joint_roles {
+        Some(r) if r.len() != c.skeleton.len() => {
+            return Err(WeightsError::JointRoleCount {
+                roles: r.len(),
+                joints: c.skeleton.len(),
+            })
+        }
+        Some(r) => r.clone(),
+        None => default_roles(&c.skeleton),
+    };
+    Ok(Rig::new(&c.skeleton, &roles))
+}
+
+/// [`super::heat::cuff_cap`] over the welded rows, rigid part vertices
+/// excluded; only the rows it changed are written back.
+fn cap_cuffs(c: &CuffCap, rig: &Rig, pos: &[Point3], rigid: &[bool], weights: &mut SkinWeights) {
+    // The cap reads shares of a row summing to 1 (inpainted and smoothed
+    // rows are only normalised at the end).
+    let mut rows: Vec<(u32, Vec<Influence>)> = (0..weights.len())
+        .filter(|&v| !rigid[v])
+        .map(|v| {
+            let mut r = weights.get(v).to_vec();
+            let s: f32 = r.iter().map(|i| i.weight).sum();
+            if s > 0.0 {
+                r.iter_mut().for_each(|i| i.weight /= s);
+            }
+            (v as u32, r)
+        })
+        .collect();
+    let before: Vec<usize> = rows.iter().map(|r| r.1.len()).collect();
+    super::heat::cuff_cap(&mut rows, pos, rig, &c.skeleton, c.max_hand_share);
+    for ((v, row), n0) in rows.iter().zip(before) {
+        // The cap moves weight to the parent by pushing one entry per hand.
+        if row.len() != n0 {
+            super::heat::set_row(weights, *v as usize, row);
+        }
+    }
+}
+
 /// Welded vertices of the shells chosen by `sel`.
 fn select_shells(sel: &ShellSelector, w: &Weld, shells: &Shells, keep: &mut [bool]) {
     let mut chosen = vec![false; shells.count()];
@@ -627,6 +674,7 @@ pub fn transfer_weights_prepared(
     opts: &TransferOptions,
 ) -> Result<(WeightsOutput, TransferStats), WeightsError> {
     dst.validate()?;
+    let cuff_rig = opts.cuff_cap.as_ref().map(cuff_rig).transpose()?;
     let mut report = WeightsReport::default();
     let mut stats = TransferStats::default();
     if src.positions.is_empty() {
@@ -709,7 +757,14 @@ pub fn transfer_weights_prepared(
     };
     drop(normals);
     if opts.loose_blend > 0.0 && source.bvh.num_triangles() > 0 {
-        loose_blend(&source, &w.positions, &status, &mut rows, exact, opts.loose_blend);
+        loose_blend(
+            &source,
+            &w.positions,
+            &status,
+            &mut rows,
+            exact,
+            opts.loose_blend,
+        );
     }
     clock.lap("match", &mut report.timings_ms);
 
@@ -873,6 +928,12 @@ pub fn transfer_weights_prepared(
         }
     }
     clock.lap("parts", &mut report.timings_ms);
+
+    // --- Sleeve cuffs (design §15): the combined call's cap, opt-in here.
+    if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
+        cap_cuffs(cc, rig, &w.positions, &rigid_vertex, &mut weights);
+        clock.lap("cuff cap", &mut report.timings_ms);
+    }
 
     // --- Report per shell.
     let mut inpainted = vec![0usize; ns];

@@ -174,6 +174,22 @@ fn cases() -> Vec<Case> {
                 hash_out(&out)
             }),
         });
+        // The garment preset (cuff cap + loose blend, design §15).
+        let (gp, gt) = load_obj(&std::fs::read_to_string(cc0_dir().join(format!("{g}.obj"))).unwrap());
+        let (bp, bi, bw, sk) = (b.positions.clone(), idx.clone(), body_w.clone(), b.skel.clone());
+        v.push(Case {
+            name: format!("cc0/transfer/{g}/garments"),
+            run: Box::new(move || {
+                let gi = flat(&gt);
+                let src = SkinnedMeshRef {
+                    mesh: TriMeshRef::new(&bp, &bi),
+                    weights: &bw,
+                };
+                let opts = TransferOptions::for_garments(&sk);
+                let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &opts).unwrap();
+                hash_out(&out)
+            }),
+        });
     }
     v
 }
@@ -197,6 +213,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cc0/full/correctives", 0xdf58c940f6daea13, 0xdf58c940f6daea13),
     ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
     ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
+    ("cc0/transfer/shorts/garments", 0, 0),
+    ("cc0/transfer/top/garments", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
