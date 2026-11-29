@@ -434,6 +434,30 @@ guard's maximum error is below Blender's and the fast mode's is not. Same job,
 The default stays guard-on until the fast mode is shown no worse than
 Blender on the hlab rows (flips, H max, mean, judged LOD renders).
 
+#### Guard speedups (farm job d921e4e4, node k2-pool-08, 4 threads, 2026-11-28)
+
+Branch `decimate-lb` (846db6b) against `main` (4ca64da), both built and run in
+the same job. The guard's vanish cost is computed once per plan and cached per
+edge, whole tracked triangles are skipped when they cannot raise the maximum
+(both exact), and a collapse that would flip a triangle tries the other
+candidates before it is deferred.
+
+| case | main ms | branch ms | Blender ms | branch speed-up | H % vs input (ours / Blender) | flips |
+|---|---:|---:|---:|---:|---|---|
+| decimate_50pct (fast) | 1369 | 1400 | 5912 | 4.22x | 6.2e-4 / 3.2e-4 | 0 / 0 |
+| decimate_10pct (fast) | 2481 | 2312 | 10155 | 4.39x | 0.003 / 0.002 | 0 / 0 |
+| decimate_50pct_guard | 6291 | 6437 | 5830 | 0.91x | 4.4e-4 / 3.2e-4 | 0 / 0 |
+| decimate_10pct_guard | 12846 | 12778 | 10341 | 0.81x | 0.002 / 0.002 | 0 / 0 |
+
+The sphere has no small shells or layers, so its guard time does not change;
+the savings are on characters with many small shells (hair, lashes, cards)
+at strong reductions. **Guard-on runs at roughly Blender's speed (0.8-0.9x
+here) and is meant for offline LOD builds; the fast mode
+(`hausdorff_guard: false`, 4.2-4.4x Blender) is the speed path.** Same job,
+`decimate-quality --guard both --samples 50000`: every row equals main's
+except noisy sphere at 10 % (guard H 0.403 vs 0.467, mean 0.0939 vs 0.0936,
+UV stretch 1.385 vs 1.193, 11 flips both).
+
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 
 Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.

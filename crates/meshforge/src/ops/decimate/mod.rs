@@ -26,7 +26,10 @@
 //!   input surface (a walk over the input mesh, confirmed with a BVH). The
 //!   cost of a collapse is that squared distance plus a sixteenth of the
 //!   quadric cost. A shell that vanishes is charged the distance from its
-//!   points to the other shells still present.
+//!   points to the other shells still present (kept per edge until its
+//!   shell changes or another shell disappears). A tracked triangle's
+//!   points are skipped as a whole when its farthest point plus the move of
+//!   its moving corner cannot raise the maximum.
 //! * **Collapse.** Greedy edge collapse ordered by a monotone radix heap
 //!   (Ahuja et al. 1990) with lazy invalidation (per-vertex version stamps).
 //!   Queue keys are estimates (the error already measured around the edge,
@@ -52,7 +55,10 @@
 //! * **Topology safety.** Each collapse must satisfy the link condition (no
 //!   non-manifold edges, no fins), may not leave a vertex with a degenerate
 //!   fan, may not turn any face normal by more than 90° (nor make a face
-//!   degenerate) and may not flip a triangle in UV space.
+//!   degenerate) and may not flip a triangle in UV space. With the guard, a
+//!   collapse near another layer whose new triangles would face away from
+//!   the nearest input triangle tries the other candidates first, then is
+//!   deferred at four times its cost.
 //! * **Skin weights** are interpolated along the collapsed edge, pruned to the
 //!   top [`DecimateOptions::max_influences`] (default 8) and renormalised.
 //!   Vertex-domain float layers are interpolated the same way, integer layers
@@ -163,8 +169,9 @@ pub struct DecimateOptions {
     /// the module docs). Default `true`. `false` uses the quadric cost alone:
     /// several times faster, but thin parts, garment edges and small shells
     /// can drift far from the input (worse maximum error than Blender on the
-    /// hlab characters). The guard is not 2x Blender's speed on the bench
-    /// sphere (about 1.1-1.5x); quadric-only is 4.6-5.8x (see
+    /// hlab characters). The guard runs at roughly Blender's speed (0.8-1.5x
+    /// on the bench sphere, by node) and is meant for offline LOD builds;
+    /// quadric-only (4-6x Blender) is the speed path (see
     /// `bench-blender/README.md`).
     pub hausdorff_guard: bool,
     /// Never move boundary vertices. Default `false` (they slide along the

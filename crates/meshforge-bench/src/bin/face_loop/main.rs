@@ -1404,9 +1404,9 @@ fn snarl_gum(h: &HlabHead, b: &Built, mouth: &Mouth, path: &str) -> Option<Value
     };
     let before = run(&b.before, &snarl);
     let mut da = ad.clone();
-    for i in 0..da.len() {
-        for a in 0..3 {
-            da[i][a] += kj * (b.frames.morphs[0][i][a] - b.smooth.morphs[0][i][a]);
+    for (i, d) in da.iter_mut().enumerate() {
+        for (a, x) in d.iter_mut().enumerate().take(3) {
+            *x += kj * (b.frames.morphs[0][i][a] - b.smooth.morphs[0][i][a]);
         }
     }
     let frames_only = run(&b.frames, &ad);
