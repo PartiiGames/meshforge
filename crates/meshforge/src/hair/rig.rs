@@ -130,7 +130,7 @@ pub(crate) fn rig(
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
         blend(out, &lines, head, opts.rigid_length, &mut w);
-        smooth_across(out, &mut w, 0.015, 2);
+        smooth_across(out, &mut w, 0.02, 3);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
     }

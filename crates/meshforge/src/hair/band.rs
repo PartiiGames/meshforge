@@ -23,10 +23,10 @@ fn tier_params(opts: &CardOptions) -> (f32, f32, u32) {
     let budget = opts.tier.triangle_budget();
     let (sp, len, rows) = match opts.tier {
         Tier::Hero => (0.006, 0.024, 3),
-        Tier::Game => (0.012, 0.030, 2),
+        Tier::Game => (0.010, 0.030, 2),
         Tier::Phone => (0.016, 0.034, 2),
         Tier::Custom { .. } if budget >= 10_000 => (0.006, 0.024, 3),
-        Tier::Custom { .. } if budget >= 2_000 => (0.012, 0.030, 2),
+        Tier::Custom { .. } if budget >= 2_000 => (0.010, 0.030, 2),
         Tier::Custom { .. } => (0.016, 0.034, 2),
     };
     let sp = if opts.band.spacing > 0.0 { opts.band.spacing } else { sp };
