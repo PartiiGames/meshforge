@@ -256,29 +256,44 @@ pub struct Rehang {
 /// every point is moved by the offset its parent picked up (so the strand
 /// keeps its shape), pushed out of `body` to a per-strand clearance in
 /// `[clearance, 2 * clearance]`, and put back at its segment length from its
-/// parent (follow the leader). Walking from the root means a point is only
-/// ever a little inside the body (its parent was outside), so the closest
-/// surface is the one the hair met, not the far side of the torso. The
-/// root stays where it is.
+/// parent (follow the leader), on a polyline resampled to steps of
+/// `1.5 * clearance` (the original points are read back from it). Walking
+/// from the root in small steps means a point is only ever a little inside
+/// the body (its parent was outside), so the closest surface is the one the
+/// hair met, not the far side of the torso. The root stays where it is.
 pub fn rehang(g: &mut Guides, body: &TriSurface, clearance: f32) -> Rehang {
     let bs = Surface::new(&body.positions, &body.triangles);
     let mut buf = Vec::new();
     let mut rep = Rehang::default();
+    // Walk in steps of at most this, so a contact is never deeper than a
+    // step (a long segment could otherwise cross the shoulder and come out
+    // nearer the far side).
+    let step = (clearance * 1.5).max(0.002);
     for (si, st) in g.strands.iter_mut().enumerate() {
         let n = st.points.len();
         if n < 2 {
             continue;
         }
-        let orig = st.points.clone();
+        // Fine polyline with the original points at `at[i]`.
+        let mut fine = vec![st.points[0]];
+        let mut at = vec![0usize];
+        for i in 1..n {
+            let (a, b) = (st.points[i - 1], st.points[i]);
+            let k = ((dist(a, b) / step).ceil() as usize).max(1);
+            for j in 1..=k {
+                fine.push(add(a, scale(sub(b, a), j as f32 / k as f32)));
+            }
+            at.push(fine.len() - 1);
+        }
+        let orig = fine.clone();
         // Layers: a strand-hashed clearance so strands that land on the body
         // do not all stack in one sheet.
         let h = (si as u32).wrapping_mul(2654435761) >> 8;
         let clear = clearance * (1.0 + (h & 0xffff) as f32 / 65535.0);
         let mut off = [0.0f32; 3];
-        let mut moved = false;
-        for i in 1..n {
+        for i in 1..fine.len() {
             let len = dist(orig[i], orig[i - 1]);
-            let parent = st.points[i - 1];
+            let parent = fine[i - 1];
             let mut p = add(orig[i], off);
             for pass in 0..3 {
                 let mut hit = false;
@@ -303,12 +318,18 @@ pub fn rehang(g: &mut Guides, body: &TriSurface, clearance: f32) -> Rehang {
                     break;
                 }
             }
-            if dist(p, orig[i]) > 1e-6 {
+            off = sub(p, orig[i]);
+            fine[i] = p;
+        }
+        let mut moved = false;
+        for i in 1..n {
+            let p = fine[at[i]];
+            let m = dist(p, st.points[i]);
+            if m > 1e-6 {
                 moved = true;
                 rep.points += 1;
-                rep.max_move_mm = rep.max_move_mm.max(dist(p, orig[i]) * 1e3);
+                rep.max_move_mm = rep.max_move_mm.max(m * 1e3);
             }
-            off = sub(p, orig[i]);
             st.points[i] = p;
         }
         if moved {

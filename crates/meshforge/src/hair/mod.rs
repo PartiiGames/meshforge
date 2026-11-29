@@ -225,7 +225,8 @@ pub struct RigOptions {
     pub skeleton: Option<Skeleton>,
     /// Blend each vertex over its two nearest chains (by distance to the
     /// chain polylines) and linearly between joints, instead of one chain
-    /// per card: neighbouring cards then move together.
+    /// per card, then smoothed over nearby vertices of other cards:
+    /// neighbouring cards then move together.
     pub blend_chains: bool,
 }
 

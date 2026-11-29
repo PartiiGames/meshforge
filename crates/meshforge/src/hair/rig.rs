@@ -4,7 +4,7 @@
 //! tier of one groom gets the same skeleton.
 
 use super::build::Prepared;
-use super::geom::{dist, lerp3};
+use super::geom::{dist, lerp3, Grid};
 use super::lod::NS;
 use super::{CardKind, HairCards, RigOptions};
 use crate::math::{mat4_from_trs, Point3};
@@ -130,6 +130,7 @@ pub(crate) fn rig(
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
         blend(out, &lines, head, opts.rigid_length, &mut w);
+        smooth_across(out, &mut w, head, 0.015, 2);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
     }
@@ -296,6 +297,77 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
             w[v] = (j, wt);
         }
         c.chain = primary.map(|x| x.1);
+    }
+}
+
+/// Averages each moving vertex's weights with those of up to 12 vertices
+/// of other cards within `radius` (`iters` Jacobi passes, four influences
+/// kept): cards lying together get nearly the same skinning, so a clump
+/// cannot swing out of the mass on a run.
+fn smooth_across(out: &HairCards, w: &mut Weights, head: u16, radius: f32, iters: u32) {
+    let nv = out.positions.len();
+    let mut vcard = vec![u32::MAX; nv];
+    let mut moving = vec![false; nv];
+    for (ci, c) in out.cards.iter().enumerate() {
+        for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            vcard[v as usize] = ci as u32;
+            let x = w[v as usize];
+            moving[v as usize] = !(x.0[0] == head && x.1[0] >= 0.999);
+        }
+    }
+    let boxes: Vec<(Point3, Point3)> = out.positions.iter().map(|p| (*p, *p)).collect();
+    let grid = Grid::build(&boxes, radius);
+    let mut buf = Vec::new();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    for v in 0..nv {
+        if !moving[v] || vcard[v] == u32::MAX {
+            continue;
+        }
+        let p = out.positions[v];
+        grid.query([p[0] - radius, p[1] - radius, p[2] - radius], [p[0] + radius, p[1] + radius, p[2] + radius], &mut buf);
+        let mut c: Vec<(f32, u32)> = buf
+            .iter()
+            .filter(|&&u| vcard[u as usize] != vcard[v] && vcard[u as usize] != u32::MAX)
+            .map(|&u| (dist(p, out.positions[u as usize]), u))
+            .filter(|x| x.0 <= radius)
+            .collect();
+        c.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        c.truncate(12);
+        nb[v] = c.into_iter().map(|x| x.1).collect();
+    }
+    for _ in 0..iters {
+        let prev = w.clone();
+        for v in 0..nv {
+            if nb[v].is_empty() {
+                continue;
+            }
+            let mut acc: Vec<(u16, f32)> = Vec::new();
+            let mut add_w = |x: &([u16; 4], [f32; 4]), k: f32| {
+                for i in 0..4 {
+                    if x.1[i] <= 0.0 {
+                        continue;
+                    }
+                    match acc.iter_mut().find(|a| a.0 == x.0[i]) {
+                        Some(a) => a.1 += x.1[i] * k,
+                        None => acc.push((x.0[i], x.1[i] * k)),
+                    }
+                }
+            };
+            add_w(&prev[v], nb[v].len() as f32);
+            for &u in &nb[v] {
+                add_w(&prev[u as usize], 1.0);
+            }
+            acc.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+            acc.truncate(4);
+            let sum: f32 = acc.iter().map(|x| x.1).sum::<f32>().max(1e-9);
+            let mut j = [prev[v].0[0], 0, 0, 0];
+            let mut wt = [0.0f32; 4];
+            for (k, &(b, x)) in acc.iter().enumerate() {
+                j[k] = b;
+                wt[k] = x / sum;
+            }
+            w[v] = (j, wt);
+        }
     }
 }
 

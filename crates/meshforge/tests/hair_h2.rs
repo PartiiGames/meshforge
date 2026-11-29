@@ -142,11 +142,14 @@ fn rehang_lifts_strands_out_of_the_body_and_keeps_lengths() {
     for (si, s) in g.strands.iter().enumerate() {
         assert_eq!(s.points[0], roots[si]);
         for (j, w) in s.points.windows(2).enumerate() {
-            assert!((dist3(w[0], w[1]) - lens[si][j]).abs() < 1e-4);
+            // Chords of the walked polyline: never longer, a little shorter
+            // where the strand bends over the body.
+            let d = dist3(w[0], w[1]);
+            assert!(d <= lens[si][j] + 1e-4 && d >= 0.9 * lens[si][j], "{d} vs {}", lens[si][j]);
         }
     }
     // Walking from the root, contacts stay shallow.
-    assert!(r.max_step_mm < 40.0, "{r:?}");
+    assert!(r.max_step_mm < 10.0, "{r:?}");
 }
 
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
