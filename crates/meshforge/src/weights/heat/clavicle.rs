@@ -34,8 +34,8 @@
 //! with `f` (the trapezius, the top of the shoulder and the back keep the
 //! heat result), out towards the shoulder joint at the clavicle's level
 //! (the shoulder cap), out at the shoulder joint's side at any height, out
-//! near the upper arm (`a`: the arm keeps its weights) and out below the
-//! chest (the waist beside the elbows). The girdle's joints keep their
+//! near the upper arm (`a`: the arm keeps its weights), out below the chest
+//! (the waist beside the elbows) and out above the neck's base. The girdle's joints keep their
 //! proportions; the excess goes to the clavicle's parent, the spine's top
 //! joint, and the neck keeps its weight. The far clavicle (across the
 //! midline, `m = 0`) is removed from the whole front of the chest: in a
@@ -49,8 +49,9 @@
 //! those rows keeps the output's top-`k` cut from making the girdle share
 //! jump between neighbouring rows.
 //!
-//! Rows outside the region are never written, so the arms, the hands, the
-//! fingers, the head, the back and the legs keep their weights bit for bit.
+//! Rows outside the region, and rows with any hand or finger weight and
+//! the two rings around them (see `protected_rows`), are never written, so the arms, the hands, the fingers, the head, the back
+//! and the legs keep their weights bit for bit.
 
 use super::{set_row, smoothstep};
 use crate::math::{dot, length, scale, sub, Point3};
@@ -97,6 +98,13 @@ const N1: f32 = 0.9;
 /// from `B1` (the waist beside the elbows).
 const B0: f32 = 1.5;
 const B1: f32 = 2.0;
+/// Height limit (clavicle lengths above the clavicle): the cap fades out
+/// from `U0` and is off from `U1`, well above the base of the neck (a limit
+/// lower down makes an edge that folds when the head bends: 169° on hlab's
+/// report body); the smoothing region ends at `U0`. Only a coarse tier has
+/// girdle weight up there (hlab's crowd: on the chin).
+const U0: f32 = 0.8;
+const U1: f32 = 1.2;
 /// Fade near the upper arm (upper-arm lengths from its segment): off within
 /// `A0`, full from `A1` (the arm's skin lies within about 0.2).
 const A0: f32 = 0.2;
@@ -147,7 +155,8 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
         return None;
     }
     let drop = (-r[1]).max(0.0) / gd.l;
-    if drop >= B1 {
+    let rise = r[1].max(0.0) / gd.l;
+    if drop >= B1 || rise >= U1 {
         return None;
     }
     let shoulder = smoothstep((sh - S0) / (S1 - S0)) * (1.0 - smoothstep((drop - L0) / (L1 - L0)));
@@ -155,13 +164,14 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
         * (1.0 - shoulder)
         * smoothstep((da - A0) / (A1 - A0))
         * (1.0 - smoothstep((drop - B0) / (B1 - B0)))
-        * (1.0 - smoothstep((sh - X0) / (X1 - X0)));
+        * (1.0 - smoothstep((sh - X0) / (X1 - X0)))
+        * (1.0 - smoothstep((rise - U0) / (U1 - U0)));
     if g <= 0.0 {
         return None;
     }
     let m = smoothstep((s - M0) / (M1 - M0));
     let dd = 1.0 - smoothstep((drop - D0) / (D1 - D0));
-    Some((1.0 - g * (1.0 - m * dd), sh > -N1))
+    Some((1.0 - g * (1.0 - m * dd), sh > -N1 && rise < U0))
 }
 
 fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
@@ -206,13 +216,86 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
         .collect()
 }
 
-/// Caps the girdles' weight (see the module docs). Returns which rows it
-/// changed and which rows lie in the smoothing region.
-fn cap_rows(w: &mut SkinWeights, pos: &[Point3], gs: &[Girdle]) -> (Vec<bool>, Vec<bool>) {
+/// The hands and fingers: every finger chain's joints and base, and the
+/// joints below the bases.
+fn hand_joints(rig: &Rig, skel: &Skeleton) -> Vec<bool> {
+    let n = skel.len();
+    let roots: Vec<usize> = rig
+        .fingers
+        .iter()
+        .flat_map(|c| c.base.into_iter().chain(c.joints.iter().copied()))
+        .map(|j| j as usize)
+        .collect();
+    (0..n)
+        .map(|j| {
+            let mut x = Some(j);
+            while let Some(y) = x {
+                if roots.contains(&y) {
+                    return true;
+                }
+                x = skel.bones[y].parent.map(|p| p as usize).filter(|&p| p < n);
+            }
+            false
+        })
+        .collect()
+}
+
+/// Rows the pass must not write: every row with hand or finger weight
+/// and three rings around them, over the mesh's triangles and the
+/// stiffness matrix's edges (the intrinsic Delaunay edges of the robust
+/// Laplacian are not all triangle edges). The finger pass that runs next
+/// picks its vertices from rows with finger weight and smooths them, their
+/// triangle ring and the ring's stiffness neighbours, so any change there
+/// would move the hand; on a coarse tier (hlab's crowd: 1.7k vertices) heat
+/// leaves finger weight on the arm skin, whose neighbours reach the chest.
+fn protected_rows(
+    w: &SkinWeights,
+    tris: &[[u32; 3]],
+    stiffness: &SymCsc,
+    hand: &[bool],
+) -> Vec<bool> {
+    let n = w.len();
+    let mut p: Vec<bool> = (0..n)
+        .map(|v| w.get(v).iter().any(|x| hand[x.bone as usize]))
+        .collect();
+    for _ in 0..3 {
+        let seed = p.clone();
+        for t in tris {
+            if t.iter().any(|&v| seed[v as usize]) {
+                for &v in t {
+                    p[v as usize] = true;
+                }
+            }
+        }
+        if stiffness.n() == n {
+            for v in 0..n {
+                if seed[v] {
+                    for (j, _) in stiffness.col(v) {
+                        p[j] = true;
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+/// Caps the girdles' weight (see the module docs), never on `keep_out`
+/// rows. Returns which rows it changed and which rows lie in the smoothing
+/// region.
+fn cap_rows(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    gs: &[Girdle],
+    keep_out: &[bool],
+) -> (Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
     let mut region = vec![false; w.len()];
     let mut buf: Vec<Influence> = Vec::with_capacity(9);
     for v in 0..w.len().min(pos.len()) {
+        if keep_out[v] {
+            continue;
+        }
         let row = w.get(v);
         let mut keep = [1.0f32; 2];
         let mut moved = [0.0f32; 2];
@@ -305,7 +388,9 @@ pub(super) fn clavicle_sternum_pass(
     if gs.is_empty() {
         return 0;
     }
-    let (mut mask, region) = cap_rows(w, pos, &gs);
+    let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
+    // Never in the region, so the smoothing and the top-k leave them too.
+    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out);
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }
