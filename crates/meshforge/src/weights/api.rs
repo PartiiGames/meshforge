@@ -366,10 +366,8 @@ pub struct AutoWeightsOptions {
     /// each finger root: the first 0.6 of the proximal phalanx and the palm
     /// skin up to 0.6 phalanx behind the knuckle (not the thumb), where a
     /// closed grip folds rows of creases. Dense finger chains only (3+
-    /// rings per phalanx: game and full hands). Default 32 (grip loop 4,
-    /// alone: hlab grip_fist folds 326 → 279, flips 73 → 49, penetration
-    /// 781 → 710 over the four game/phone bodies, plain skinning; 0 turns
-    /// it off).
+    /// rings per phalanx: game and full hands). Default 0 (as before the
+    /// grip work); [`Self::for_correctives_runtime`] uses 32.
     pub finger_root_smoothing: u32,
     /// Which side of the finger roots [`Self::finger_root_smoothing`]
     /// covers: vertices whose cosine to the palm direction is above this.
@@ -385,7 +383,7 @@ pub struct AutoWeightsOptions {
     /// Knuckle blend widening along the finger axis only (grip work):
     /// past the base, each knuckle blend is (1 + this) as wide on every side
     /// of the finger, at most the shorter phalanx. Dense chains only.
-    /// Default 0.
+    /// Default 0; [`Self::for_correctives_runtime`] uses 1.
     pub finger_axial_widen: f32,
     /// [`Self::finger_tip_lag`] for sparse finger chains (1-2 rings per
     /// phalanx: phone hands); below 0 uses `finger_tip_lag`. Default −1.
@@ -437,6 +435,31 @@ pub struct AutoWeightsOptions {
     pub visibility_candidates: u8,
 }
 
+impl AutoWeightsOptions {
+    /// The finger profile for runtimes that apply hlab's corrective shapes
+    /// (three.js / Partii, Godot, Blender): the default plus
+    /// [`Self::finger_root_smoothing`] 32 and [`Self::finger_axial_widen`] 1.
+    /// Both act on dense finger chains only (3+ rings per phalanx: game,
+    /// hero and full hands), so phone hands come out identical to the
+    /// default. Build the plain glTF export for engines without the
+    /// correctives (Unity, Unreal, raw glTF) with [`Self::default`]: hlab
+    /// solves weights once per generate run, so each correctives tier uses
+    /// this preset and the plain export (and `hlab new --lods`, all levels
+    /// from one run) uses the default, at no extra cost.
+    ///
+    /// Council 8 (blind, hlab grip_fist and the bend tests, rebuilt
+    /// correctives): game ours 23, hlab 1; hero tier ours 20, hlab 3, tie 1.
+    /// In plain skinning it loses the grip fist (0-9-3), hence not the
+    /// default (design §14).
+    pub fn for_correctives_runtime() -> Self {
+        AutoWeightsOptions {
+            finger_root_smoothing: 32,
+            finger_axial_widen: 1.0,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for AutoWeightsOptions {
     fn default() -> Self {
         AutoWeightsOptions {
@@ -454,7 +477,7 @@ impl Default for AutoWeightsOptions {
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
             finger_palm_shift: 0.0,
-            finger_root_smoothing: 32,
+            finger_root_smoothing: 0,
             finger_root_cos: -0.4,
             finger_palm_widen: 0.0,
             finger_axial_widen: 0.0,

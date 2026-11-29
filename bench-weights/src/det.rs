@@ -110,6 +110,8 @@ pub fn run() {
         let mesh = TriMeshRef::new(&p, &i);
         let out = auto_weights_with(&mesh, &skel, &AutoWeightsOptions::default()).unwrap();
         println!("    (\"cc0/{tier}\", 0x{:016x}),", hash_out(&out));
+        let c = auto_weights_with(&mesh, &skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
+        println!("    (\"cc0/{tier}/correctives\", 0x{:016x}),", hash_out(&c));
         if tier == "game" {
             let o = AutoWeightsOptions {
                 shoulder_style: ShoulderStyle::Hlab,

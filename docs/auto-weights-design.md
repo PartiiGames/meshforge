@@ -748,6 +748,21 @@ lost: judges saw our fingers crowded and creased in the underside view, a
 more jagged knuckle silhouette, and on the man's phone hand a long spike
 under the fist. Not merged as defaults.
 
+Decision (partii-backend with hlab, 2026-11-28): C ships where the
+correctives run, as a named preset, and the default stays main's.
+`AutoWeightsOptions::for_correctives_runtime()` = the default plus root
+smoothing 32 and axial widen 1 (dense chains: game, hero and full hands).
+C's phone tip lag 0.2 is left out, so phone hands are identical under both
+profiles (test `phone_identical_under_both_profiles`).
+`AutoWeightsOptions::default()` is byte-identical to main before the grip
+work (test `default_profile_equals_main`), so the plain glTF export for
+Unity, Unreal and raw glTF does not change. hlab solves weights once per
+generate run: each Partii (three.js) and Godot correctives tier uses the
+preset; the plain third-party export is its own run with the default, and
+`hlab new --lods` builds all its levels from one run on the default. No
+extra cost. The plain-grip loop continues on the default profile; the
+default adopts a change only when it beats main on plain grip.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
