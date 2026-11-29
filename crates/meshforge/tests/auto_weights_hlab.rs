@@ -151,10 +151,15 @@ fn hlab_samples_auto_weights() {
         &["phone", "game", "hero"]
     };
     let paths = sample_paths(tiers);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/hlab");
     if paths.is_empty() {
+        // A present but empty samples folder is a broken setup, not a skip.
+        let present = std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some());
+        assert!(!present, "{} exists but holds no hlab samples", dir.display());
         eprintln!("SKIP: testdata/hlab not found (run scripts/fetch-hlab-samples.sh)");
         return;
     }
+    eprintln!("hlab: {} samples ({})", paths.len(), tiers.join(", "));
     eprintln!(
         "\n{:<26} {:>7} {:>7} {:>6} {:>8} | {:>9} {:>9} {:>9} {:>9} | {:>7} {:>7}",
         "sample (cut body + garments)",
@@ -329,12 +334,19 @@ fn hlab_baseline_auto_weights() {
     let mut files = Vec::new();
     body_files(&root, &mut files);
     if files.is_empty() {
+        // MESHFORGE_BASELINE set but no bodies under it is a broken setup.
+        assert!(
+            std::env::var_os("MESHFORGE_BASELINE").is_none(),
+            "MESHFORGE_BASELINE={} holds no hlab baseline bodies",
+            root.display()
+        );
         eprintln!(
             "SKIP: hlab baseline not found at {} (set MESHFORGE_BASELINE)",
             root.display()
         );
         return;
     }
+    eprintln!("hlab baseline: {} bodies", files.len());
     // fist: hlab's test_fist_curl clip (it bends the fingers backwards, see
     // design doc §11); grip: the shipped grip_fist; sfist: a synthetic
     // 90° fist towards the palm. The knuckle metric masks the outer side of
