@@ -14,7 +14,7 @@
 //! input gives the same bytes.
 
 mod font;
-mod png;
+pub mod png;
 mod raster;
 pub mod uv;
 

@@ -40,7 +40,7 @@ assert_eq!(weights.len(), tris.positions.len());
 
 ## Cargo features
 
-Everything except `rayon` is on by default, so `meshforge = "0.1"` gets the
+Everything except `face`, `hair` and `rayon` is on by default, so `meshforge = "0.1"` gets the
 whole kernel. For a smaller build (wasm especially), turn defaults off and
 pick what you need:
 
@@ -59,6 +59,8 @@ meshforge = { version = "0.1", default-features = false, features = ["gltf", "we
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
+| `face` | off | face refinement for hlab-style heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
+| `hair` | off | hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
 
 Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,

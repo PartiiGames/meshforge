@@ -363,6 +363,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("feature_angle", "number", "Keep edges sharper than this many degrees like seams (default: none).").range(0.0, 180.0),
             Field::opt("lock_boundary", "bool", "Never move boundary vertices.").def("false"),
             Field::opt("keep_shells", "bool", "Never remove a small shell entirely.").def("false"),
+            Field::opt("preserve_seams", "bool", "Keep UV seams in place; false lets them move like any edge (lower shape error, UVs near seams may stretch).").def("true"),
         ],
         example: r#"{"op":"decimate","object":"rock","ratio":0.5}"#,
     },

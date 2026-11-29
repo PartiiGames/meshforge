@@ -11,6 +11,8 @@ mod apidoc;
 mod b64;
 mod commands;
 mod error;
+mod face;
+mod hair;
 mod hints;
 mod inspect;
 mod limits;
@@ -132,6 +134,138 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
+    },
+    /// Open-mouth corner roundness of a head GLB (docs/face-corner-target.md).
+    #[command(after_help = "\
+Examples:
+  meshforge face-corner-metrics hero.glb
+  meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
+
+Poses: jawOpen at 0.5 and 0.8, the --preset expression and smile (from
+/meshes/0/extras/hlab_expressions, when present). Per pose: corner opening angle
+(pinched V small, round U towards 180), RMS deviation from the target quarter
+ellipse, and the corner patch's min angle and flipped triangles. Compare a build
+with its own unrounded build: no flips or min-angle loss, smile corner within 0.2 mm.")]
+    FaceCornerMetrics {
+        /// Head .glb with a jawOpen morph target.
+        file: String,
+        /// Head primitive of mesh 0 (default: the highest 'skin' primitive, else 0).
+        #[arg(long)]
+        prim: Option<usize>,
+        /// Expression preset to measure besides jaw 0.5/0.8 and smile.
+        #[arg(long, default_value = "scream")]
+        preset: String,
+        /// Find the mouth on this full-detail head and carry the corners
+        /// over (decimated tiers keep too little of the lip slit).
+        #[arg(long, value_name = "FULL.glb")]
+        landmarks_from: Option<String>,
+    },
+    /// Hair cards from guide strands: one card per clump, tier budget, shell clamp,
+    /// head push-out, coverage fill, head + hair_{k}_{i} chain weights (JSON report).
+    #[command(after_help = "\
+Examples:
+  meshforge hair-cards bob.guides.json bob.scalp.json --tier game --head bob.head.glb -o bob_game.glb
+  meshforge hair-cards g.json scalp.json --tier phone --render out/phone.png --metrics
+  meshforge hair-cards g.json scalp.json --tier 3000 --atlas 0.5,0,1,0.5 --strips 4
+
+Tiers: hero (2,000 cards / 25,000 tris), game (0.13 x 20,500 = 2,665 tris), phone (0.13 x 10,000 =
+1,300 tris), or a number. Guides: meshforge-hair-guides/1 JSON (root tri + bary, points, width, clump,
+kind). Scalp: JSON with positions, triangles, coverage (and optional parting), or a GLB (coverage 1).
+--render writes front | back | top clay views (head skin, shoulders clothed, cards).")]
+    HairCards {
+        /// Guide strands (.json).
+        guides: String,
+        /// Scalp (.json with coverage, or .glb).
+        scalp: String,
+        /// Tier: hero, game, phone or a triangle budget.
+        #[arg(long, default_value = "game")]
+        tier: String,
+        /// Head mesh for push-out and renders (.glb; objects named shoulders/body are drawn clothed).
+        #[arg(long, value_name = "FILE")]
+        head: Option<String>,
+        /// Write the skinned cards here.
+        #[arg(long, short = 'o', value_name = "OUT.glb")]
+        out: Option<String>,
+        /// Clay render sheet (front | back | top).
+        #[arg(long, value_name = "OUT.png")]
+        render: Option<String>,
+        /// Atlas rectangle u0,v0,u1,v1 (default the whole texture).
+        #[arg(long, value_name = "U0,V0,U1,V1")]
+        atlas: Option<String>,
+        /// Alpha strips across the atlas rectangle.
+        #[arg(long, default_value_t = 8)]
+        strips: u32,
+        /// No coverage fill cards.
+        #[arg(long)]
+        no_fill: bool,
+        /// Use this file's skeleton (its head bone and hair_{k}_{i} chains).
+        #[arg(long, value_name = "FILE")]
+        skeleton_from: Option<String>,
+        /// Also run every metric on the result.
+        #[arg(long)]
+        metrics: bool,
+    },
+    /// Hair card metrics of any card GLB (ours or another tool's bake).
+    #[command(after_help = "\
+Examples:
+  meshforge hair-metrics bob_game.glb --guides bob.guides.json --scalp bob.scalp.json --head bob.head.glb
+  meshforge hair-metrics bake.glb --scalp scalp.json --object hair
+
+Scalp coverage gaps (bare scalp pixels front/top/back and the parting band), stray cards (mm outside
+the guide shell; needs --guides), card-card and card-head crossings, alpha overdraw, and physics
+stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder collision, scripted clip).")]
+    HairMetrics {
+        /// Card mesh (.glb).
+        cards: String,
+        /// Guide strands (.json) for the stray-card shell.
+        #[arg(long, value_name = "FILE")]
+        guides: Option<String>,
+        /// Scalp (.json with coverage, or .glb).
+        #[arg(long, value_name = "FILE")]
+        scalp: String,
+        /// Head mesh (.glb; default the scalp).
+        #[arg(long, value_name = "FILE")]
+        head: Option<String>,
+        /// Only these objects of the card file (repeatable; default all).
+        #[arg(long, value_name = "NAME")]
+        object: Vec<String>,
+        /// Raster resolution for coverage and overdraw.
+        #[arg(long, default_value_t = 256)]
+        res: usize,
+    },
+    /// Write a synthetic groom (guides, scalp, head GLB) for tests.
+    #[command(after_help = "Examples:\n  meshforge hair-synth bob --out-dir testdata/hair --strands 150 --head-segments 24\n\nStyles: short, bob, centre-part, long.")]
+    HairSynth {
+        /// Style.
+        style: String,
+        /// Output directory.
+        #[arg(long, default_value = ".")]
+        out_dir: String,
+        /// Strands.
+        #[arg(long, default_value_t = 3000)]
+        strands: u32,
+        /// Strands per clump.
+        #[arg(long, default_value_t = 6)]
+        per_clump: u32,
+        /// Head sphere segments.
+        #[arg(long, default_value_t = 64)]
+        head_segments: u32,
+    },
+    /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
+    #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
+    HairBench {
+        /// Output directory (hair_bench.json, hair_bench.md, one PNG per style and tier).
+        #[arg(long, default_value = "bench-results/hair")]
+        out_dir: String,
+        /// Timed runs per case (median reported).
+        #[arg(long, default_value_t = 5)]
+        repeat: usize,
+        /// Strands per synthetic groom.
+        #[arg(long, default_value_t = 3000)]
+        strands: u32,
+        /// Metric raster resolution.
+        #[arg(long, default_value_t = 256)]
+        res: usize,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
@@ -434,7 +568,27 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
+        Cmd::FaceCornerMetrics { file, prim, preset, landmarks_from } => {
+            face::face_corner_metrics(&file, prim, &preset, landmarks_from.as_deref())
+        }
         Cmd::Validate { file } => inspect::validate(&file),
+        Cmd::HairCards { guides, scalp, tier, head, out, render, atlas, strips, no_fill, skeleton_from, metrics } => hair::cards(
+            &guides,
+            &scalp,
+            head.as_deref(),
+            &hair::CardArgs { tier, atlas, strips, no_fill },
+            out.as_deref(),
+            render.as_deref(),
+            skeleton_from.as_deref(),
+            metrics,
+        ),
+        Cmd::HairMetrics { cards, guides, scalp, head, object, res } => {
+            hair::metrics(&cards, guides.as_deref(), &scalp, head.as_deref(), &object, res)
+        }
+        Cmd::HairSynth { style, out_dir, strands, per_clump, head_segments } => {
+            hair::synth(&style, &out_dir, strands, per_clump, head_segments)
+        }
+        Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
         Cmd::Weights {
             body,
             skeleton_from,

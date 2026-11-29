@@ -38,6 +38,7 @@ mod pack;
 mod param;
 mod project;
 mod segment;
+mod solve;
 #[cfg(test)]
 mod tests;
 
@@ -193,8 +194,10 @@ pub fn seams_from_layer(mesh: &Mesh, layer: &str) -> Vec<EdgeId> {
         .filter(|&e| {
             let h = e.halfedge(0);
             let t = h.twin();
-            !mesh.is_boundary_edge(e)
-                && !(same(h.index(), mesh.next(t).index()) && same(mesh.next(h).index(), t.index()))
+            #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags this
+            let keep = !mesh.is_boundary_edge(e)
+                && !(same(h.index(), mesh.next(t).index()) && same(mesh.next(h).index(), t.index()));
+            keep
         })
         .collect()
 }

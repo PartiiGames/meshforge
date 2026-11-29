@@ -9,7 +9,9 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `run_farm.sh` | Runs inside a `k2 compute run` job on Linux x86_64: fetches and verifies Blender, runs every case, then runs meshforge-bench. |
 | `run_mac.sh` | The same on the shared Mac with the installed `Blender.app`, submitted through `macq`. |
 | `bench_lib.sh` | Shell helpers shared by both runners. |
-| `compare.py` | Reads `blender.json` + `meshforge.json` and prints a Markdown score-card. |
+| `compare.py` | Reads `blender.json` + `meshforge.json` + `quality.json` and prints a Markdown score-card: every speed row with its quality result. |
+| `crates/meshforge-bench/src/bin/bench-quality.rs` | The quality half of every case: compares both sides' result meshes of the same run into `quality.json` (see "Quality check"). |
+| `render_clay.py` | Clay render of one cube corner of each `bevel*` case, Blender's result and ours side by side (`bevel.png`, `bevel_s1.png`, ...). |
 | `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note
@@ -46,7 +48,8 @@ On the shared Mac, wrap even a one-off in `macq` (see below).
 3. downloads `https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz`, falling back to the official mirrors (clarkson.edu, nluug.nl), and keeps it only if its sha256 matches;
 4. extracts it once into `<cache>/blender-5.0.1-linux-x64/` and writes a `.meshforge-verified` marker, so later jobs on the same cache skip steps 2-4;
 5. writes `machine.json`, measures Blender's start-up 3 times, runs each active case in its own Blender process, and writes `blender.json`;
-6. runs `target/release/meshforge-bench` with the same cases and threads into `meshforge.json` if the binary exists (or `$MESHFORGE_BENCH`), then prints the score-card into `scorecard.md`.
+6. runs `target/release/meshforge-bench` with the same cases and threads into `meshforge.json` if the binary exists (or `$MESHFORGE_BENCH`);
+7. both sides also write each case's result mesh, untimed, into `meshes/`; `bench-quality` (next to the meshforge-bench binary, or `$BENCH_QUALITY`) compares them into `quality.json`, `render_clay.py` renders the bevel corner into `bevel.png`, and the score-card goes into `scorecard.md`. `meshes/` is deleted afterwards unless `KEEP_MESHES=1`.
 
 Results go to `bench-results/<node>/<YYYY-MM-DD>/` (node = short hostname), with one log per case in `logs/`. One run is one thread count; use `--out-dir` to keep several.
 
@@ -87,7 +90,7 @@ python3 bench-blender/compare.py bench-results/<node>/<date>        # uses media
 python3 bench-blender/compare.py --blender a.json --meshforge b.json --stat min
 ```
 
-The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x or more), output counts match, node, threads. A case whose meshforge result carries `extra.repeated_edits` (`vertex_normals`) gets a second row, `vertex_normals (repeated edits)`: the cached-index time against the same Blender time; it is shown for information and not counted in the mean or the 2x tally. Below it: the geometric-mean speed-up, how many cases reach 2x, and Blender's start-up time (which is not included in any op time). A case whose output counts differ has its speed-up shown in brackets and left out of the mean. It warns if the two files come from different nodes, thread counts or `cases.json` versions.
+The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x or more), output counts match, what the quality check measured, its numbers, its verdict (with notes), node, threads. **No speed number without its quality number:** a case with no `ok` entry in `quality.json` (from the same run) has its times and speed-up printed as "withheld", is left out of the mean, and `compare.py` exits 1. A case whose meshforge result carries `extra.repeated_edits` (`vertex_normals`) gets a second row, `vertex_normals (repeated edits)`: the cached-index time against the same Blender time; it is shown for information and not counted in the mean or the 2x tally. Below it: the geometric-mean speed-up, how many cases reach 2x, and Blender's start-up time (which is not included in any op time). A case whose output counts differ has its speed-up shown in brackets and left out of the mean. It warns if the two files come from different nodes, thread counts or `cases.json` versions.
 
 ## The cases
 
@@ -153,6 +156,74 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 ### Expected output counts
 
 Each active case has `expect` in `cases.json`. Both sides record `output_counts` and the Blender side sets `expect_match`. All M1 cases match on Blender 5.0.1. Edges are unique undirected edges; faces are polygons (not triangles). For `gltf_export` the counts are the scene mesh's (the export does not change it); file-level counts are in `extra`.
+
+## Quality check (`bench-quality`, every case)
+
+Every timed case is also a quality comparison on the same input in the same job:
+
+1. After the last timed repeat, each side writes its result mesh, untimed: `blender_bench.py --mesh-out DIR` (from the Blender mesh or BMesh the op produced, through `foreach_get`) and `meshforge-bench --mesh-out DIR`. The format is `.mfbq` (`crates/meshforge-bench/src/meshfile.rs`: positions, polygons, optional vertex normals and corner UVs). meshforge-bench also writes the input (`<case>.input.mfbq`); `obj_file` inputs are read from the repository instead. `vertex_normals` adds each tool's own vertex normals; `gltf_export` keeps both .glb files; the UV cases write only topology and UVs (their geometry is the input's), so the CC0 body of `uv_project_body` is never written to a file.
+2. `bench-quality --cases cases.json --dir <results dir>` compares the pairs and writes `quality.json` (`meshforge-bench-quality/1`): per case `checked`, `summary`, `verdict`, `notes` and all `metrics`.
+3. `compare.py` prints those columns next to the speed and refuses a speed number without them.
+
+What is measured, by op:
+
+| op | measured | verdict |
+|---|---|---|
+| extrude, subdivide, mirror, merge, bevel, boolean (every geometric op) | two-sided sampled Hausdorff and mean distance between the two results, in % of the bounding-box diagonal of Blender's result (`ops::decimate::quality::compare`: every vertex plus 100,000 area samples per side); face-normal deviation (mean / p95 / max) at our area samples against Blender's face at the closest point; our faces facing away from Blender's; boundary, non-manifold and mis-wound edges of both, from the raw polygons; signed volume of both when both are closed; whether the two have the same faces and vertex order, and then the largest vertex difference | **match**: Hausdorff <= `match_hausdorff_pct` (1e-4 %) and normal mean <= `match_normal_mean_deg` (0.05°), same closed/boundary status, volumes within `volume_rel_tol` (1e-3), no flipped faces. **within tolerance**: the same with the case's `tol_hausdorff_pct` / `tol_normal_mean_deg`. Else **differs**, with the reason |
+| decimate | the above between the two results, plus each result against the input (Hausdorff, mean, normals, flipped faces) | different simplifiers never "match"; **within tolerance** when our Hausdorff and mean error against the input are at most `tol_vs_blender_ratio` (1.25) times Blender's and we flip no more faces |
+| uv_unwrap_pack, uv_project_pack | topology checked against the input; `uv::measure` on both (L2 / max / p99 stretch, flips, degenerate, overlap, pack efficiency, charts, seam length) | **within tolerance** when our L2 and max stretch are no worse (0.1 %), flips no more, overlap no more, no UVs outside [0,1]²; pack efficiency and chart count are reported, not judged (the charting differs by design, see above) |
+| vertex_normals | per-vertex angle of ours and of Blender's against an f64 angle-weighted reference (Newell face normals, atan2 corner angles, as in `normals_accuracy.py`) and against each other: mean, p99, max | **match** when ours and Blender's are within `match_vertex_normal_max_deg` (0.01°) everywhere |
+| gltf_export | both .glb files read back with our own reader (positions, normals, indices of every primitive): position and normal error against the input after undoing the file's axis convention, Hausdorff against the input, triangles shared by the two files (same winding), import by `meshforge::io::gltf::import`, file sizes | **match** when both files reproduce the input (Hausdorff <= 1e-4 %, normal error <= 0.05°, no flipped triangles, importable) with the same vertex and triangle counts |
+
+The thresholds are in each case's `quality` block in `cases.json` (defaults above). They were set before the first comparison run: "match" is the floating-point floor of comparing a mesh with itself (measured: Hausdorff <= 4e-6 %, normal mean <= 0.01°); bevel's tolerance is 10 % of the bevel offset.
+
+Three fixes came out of building this. The Blender side's Decimate modifier setup never returned the modifier, so as committed since 6b6baba `blender_bench.py` raised an AttributeError on `decimate_50pct` / `decimate_10pct` (`decimate-quality` drives Blender separately and was not affected). `weights::bvh` computed the closest point on a triangle in f32, and on thin triangles (booleans make many) the Voronoi-region arithmetic lost enough digits to miss by up to 1e-3 of the triangle's size: a boolean result compared with itself showed a Hausdorff of 0.056 %. It now computes in f64 (this also makes weight transfer and `decimate-quality` slightly more exact). And `quality::compare` measured the normal deviation at vertex samples too, where the "closest face" is an arbitrary one of the faces around the vertex (up to 90° on a box edge); it now uses area samples only and also reports the max.
+
+### Results: speed and quality from one run (2026-11-28, farm job 48c2ebf1, node z13flow, 4 threads)
+
+Branch `bench-quality` at 22322c7. AMD Ryzen AI Max+ 395 (32 logical CPUs), Blender 5.0.1, `-t 4` / `--threads 4`, warm-up 1 + 5 repeats, medians. Every row's speed and quality come from the same job: the timed op's own output, written untimed. Synthetic and CC0 inputs only. The full score-card (`scorecard.md`) also has the exact numbers per case; an earlier run of the same harness (job e063d909, same node, c695101) gave the same verdicts and quality numbers, and speed-ups within 10 % except the sub-millisecond cube subdivisions (noise).
+
+| op (cases) | speed-up vs Blender | what is checked | numbers (ours vs Blender) | verdict |
+|---|---:|---|---|---|
+| extrude_faces | **53.2x** | Hausdorff, normals, boundary | H 0, normal dev 0 | **match** |
+| subdivide_cc (cube L2, L3; sphere L2, L3) | **93.7x, 37.7x, 20.7x, 34.9x** | Hausdorff, normals, closed, volume | H <= 5.2e-5 %, normal mean <= 0.01° (max 0.14°), volume Δ <= 1.8e-7 | **match**: same plain Catmull-Clark on both inputs (closed, no creases, triangles at the sphere poles); no boundary or crease rules are exercised by these cases |
+| mirror_x | **7.4x** | Hausdorff, normals, boundary | H 0 | **match** |
+| merge_by_distance | **16.1x** | Hausdorff, normals, boundary | identical faces and vertex order, max vertex difference 0 | **match** |
+| vertex_normals | 1.80x (cached index 2.98x) | per-vertex angle vs f64 reference and vs Blender | vs f64: ours mean 1.4e-6°, p99 4.5e-6°, max 7.8e-6°; Blender mean 4.0e-4°, p99 4.8e-3°, max 0.064° | **within tolerance**: ours is closer to the f64 reference than Blender's (max 8000x smaller); they differ by up to 0.064° because of Blender's error |
+| gltf_export | **11.0x** | both .glb read back: positions, normals, indices vs input; import; size | position and normal error 0 for both, 1,002,001 vertices and 2,000,000 triangles each, 48.0 MB each, both import | **match**; the files differ only in axis convention: Blender converts its Z-up frame to Y-up, meshforge writes its (Y-up) coordinates unchanged |
+| bevel | **3.98x** | Hausdorff, normals, closed, volume; clay render | H 0.042 % (7 % of the bevel width), mean 8.3e-6 %, normal mean 0.002°, p95 0°, max 32.9°; same counts; volume Δ 7.8e-8 | **within tolerance**, with one systematic difference: the 8 corner patches (flat centre triangle 7 % of the bevel width off Blender's rounded patch, crease 32.9°). **Fixed on `bevel-corners`** (see "Bevel corner patches" below): H 0.001 % (0.17 % of the bevel width), normal max 0.45° |
+| boolean_union | **17.9x** | Hausdorff, normals, closed, volume | H 4.5e-6 %, normal mean 0.01°, closed both, volume Δ 2.4e-9 | **match** (triangulations differ; the surface is the same) |
+| boolean_difference | **27.6x** | Hausdorff, normals, closed, volume | H 2.6e-6 %, normal mean 0.01°, closed both, volume Δ 5.0e-9 | **match** |
+| uv_unwrap_pack | 0.30x | stretch, flips, overlap, packing | L2 1.0008 vs 1.0224, max 1.04 vs 1.59, 0 flips, 0 overlap, pack 61.4 % vs 56.6 % | **within tolerance** (better UVs, but LSCM + ARAP against Smart UV Project's projection is not the same work and 3.4x slower) |
+| uv_project_pack | **3.74x** | the same | L2 1.0011 vs 1.0224, max 1.12 vs 1.59, 0 flips, 0 overlap, pack 67.9 % vs 56.6 % | **within tolerance** (no worse anywhere) |
+| uv_project_body (CC0 body, numbers only) | **2.60x** | the same | L2 1.0013 vs 1.0185, max 1.34 vs 1.68, 0 flips, overlap 0 vs 0.02 %, pack 39.1 % vs 27.9 % | **within tolerance** (no worse anywhere) |
+| decimate_50pct | **4.78x** | each result vs input; ours vs Blender | vs input: H 6.2e-4 % vs 3.2e-4 %, mean 1.4e-4 % vs 9.1e-5 %, normal mean 0.12° both, 0 flips | **differs**: on this smooth uniform sphere our error is 1.9x Blender's (both under 0.001 % of the diagonal) |
+| decimate_10pct | **2.81x** | the same | vs input: H 0.0030 % vs 0.0025 % (1.22x), mean 7.6e-4 % vs 5.3e-4 % (1.43x), normal mean 0.34° vs 0.32°, 0 flips | **differs** (mean error 1.43x, over the 1.25x limit) |
+
+Geometric-mean speed-up 9.20x over 17 cases, 15 at 2x or better; verdicts: 10 match, 5 within tolerance, 2 differ. Blender start-up (not in any time): 224 ms.
+
+On the decimate rows: `decimate-quality` (above) measures more inputs; there meshforge's Hausdorff is within about 1.35x of Blender's, better on the body and on the noisy sphere at 50 %, and it keeps UV seams where Blender does not. On the timed case's dense, perfectly regular sphere, Blender's collapse is about 1.5-2x more accurate. That is a real gap for meshforge to close, not a measurement artefact.
+
+![bevel corner, Blender left, meshforge right](results/bevel-corner-48c2ebf1.png)
+
+### Bevel corner patches (branch `bevel-corners`, farm jobs a4dc11f6 on z13flow and 40ef1780 on ohanarestore)
+
+Corner patch interiors were placed in a flat n-gon domain (mean value coordinates), which put the inner ring near the corners. Now they start from a gnomonic grid through the profile points and are relaxed to a discrete harmonic patch in the superellipsoid's weight space (on a sphere octant: umbrella relaxation with radial projection). Topology and counts are unchanged. Before (main ae63d36) and after, same job, same Blender, 4 threads; the quality numbers are identical in both jobs (deterministic):
+
+| case (segments) | Hausdorff before -> after (% diag) | normal max before -> after | speed-up after (a4dc11f6, z13flow, quiet) |
+|---|---|---|---:|
+| bevel (3) | 0.042 % -> **0.001 %** (7 % -> 0.17 % of the bevel width) | 32.86° -> **0.45°** | 3.25x (ours 4.70 ms, before 4.69 ms) |
+| bevel_s1 (1) | 0 -> 0 (match) | 0° -> 0° | 3.20x |
+| bevel_s2 (2) | 1.7e-6 % -> 1.7e-6 % (match) | 0.03° -> 0.03° | 3.49x |
+| bevel_s5 (5) | 0.018 % -> **0.002 %** | 16.81° -> **0.90°** | 3.70x |
+
+Our bevel time is unchanged (the relaxation costs nothing measurable on the 8 corners); the speed-up moves with Blender's own run-to-run noise (15.3-16.2 ms in a4dc11f6).
+
+![bevel corner after the fix, Blender left, meshforge right](results/bevel-corner-40ef1780.png)
+
+![bevel corner, 5 segments, Blender left, meshforge right](results/bevel-corner-s5-40ef1780.png)
+
+`bevel`, one cube corner (offset 0.02, 3 segments, profile 0.5), Cycles clay render with edges drawn: Blender 5.0.1 on the left, meshforge on the right, from the meshes of job 48c2ebf1. The edge bands are the same; the corner patch is where the two differ.
 
 ## Decimation quality (`decimate-quality`)
 
@@ -234,7 +305,7 @@ The runners call it as:
 
 ```sh
 target/release/meshforge-bench --cases bench-blender/cases.json --threads T \
-  [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json
+  [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]
 ```
 
 It must:
@@ -245,6 +316,7 @@ It must:
 - **Timing**: for each case run `warmup + repeat` iterations; each starts from a fresh copy of the input (copy untimed); time only the op with a monotonic clock (`std::time::Instant`); keep the `repeat` timed values in `times_ms`, in milliseconds as f64, and report `min_ms`, `median_ms` (mean of the middle two for an even count), `mean_ms`, `stdev_ms` (sample standard deviation, 0 for one value).
 - **Ops**: do what `op` + `op_params` say, with the same meaning as the Blender setup above (e.g. `extrude_faces` removes the original faces of the region; `subdivide_cc` with `limit_surface: false` gives level-L Catmull-Clark positions; `mirror` welds the seam within `merge_distance`; `gltf_export` writes a real .glb with positions, normals and indices, no UVs or materials, to a temp file that is deleted afterwards).
 - **Output**: write the schema above with `tool: "meshforge"`, `node` = short hostname, `startup_ms: null`, `cases_sha256` of the cases file bytes, and per case `name`, `op`, `status`, `impl` (e.g. `"meshforge::ops::extrude_faces"`), `threads`, `warmup`, `repeat`, `input_counts`, `output_counts`, `times_ms` and the stats. `setup_ms`, `expect_match` and `extra` are optional. A failing case gets `"status": "error"` and an `"error"` string; the process still writes the file and exits 1.
+- **Result meshes**: with `--mesh-out DIR`, write the last repeat's result (untimed) as described in "Quality check".
 - **Counts**: `output_counts` counts vertices, unique undirected edges and polygons after the op, so `compare.py` can check them against Blender's.
 
 ## Local check (2026-11-27)
@@ -304,6 +376,87 @@ Blender does not keep UV seams (seam deviation 1-4.5 % of the diagonal,
 UV stretch up), meshforge keeps them (seam deviation <= 0.2 %); much of the
 gap on UV meshes is that constraint. Per-tier hlab results are in the
 decimate report, not here (hlab data stays out of git).
+
+### Decimation with the Hausdorff guard (farm job 7fba55c6, node z13flow, 4 threads)
+
+Branch `decimate-quality` (ca1d267), quiet host. Default options now bound
+every collapse by a tracked-point Hausdorff guard (see the module docs);
+`hausdorff_guard: false` is the quadric-only mode.
+
+| case | guard ms | quadric-only ms | Blender ms | guard speed-up | quadric-only speed-up |
+|---|---:|---:|---:|---:|---:|
+| decimate_50pct | 3047 | 769 | 4456 | 1.46x | 5.8x |
+| decimate_10pct | 7573 | 1755 | 8044 | 1.06x | 4.6x |
+
+Quality (`decimate-quality --samples 50000`, Mac via macq job 1818), two-sided
+Hausdorff % of the bbox diagonal, meshforge seams on / seams off / Blender:
+
+| input | 50 % | 10 % |
+|---|---|---|
+| UV sphere | 0.018 / 0.017 / 0.020 | 0.091 / 0.089 / 0.116 |
+| noisy sphere | 0.215 / 0.228 / 0.358 | 0.413 / 0.427 / 0.532 |
+| seam grid | 0.003 / 0.003 / 0.004 | 0.018 / 0.017 / 0.026 |
+
+The guard costs speed (well under the 2x goal on the bench sphere) and buys
+a maximum error below Blender's on every input and hlab tier measured.
+
+#### Two modes side by side (farm job 0b91ff6f, node luzz, 4 threads, 2026-11-28)
+
+Branch `decimate-quality` (4012c95). Cases `decimate_*pct` run
+`hausdorff_guard: false` (fast, quadric only); `decimate_*pct_guard` run the
+default guard. Quality is bench-quality's error vs the input (ours / Blender).
+
+| case | ours ms | Blender ms | speed-up | H % vs input | mean % vs input | flips |
+|---|---:|---:|---:|---|---|---|
+| decimate_50pct (fast) | 1379 | 5732 | 4.16x | 6.2e-4 / 3.2e-4 (1.94x) | 1.4e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct (fast) | 2432 | 9971 | 4.10x | 0.003 / 0.002 (1.20x) | 7.6e-4 / 5.3e-4 | 0 / 0 |
+| decimate_50pct_guard | 5882 | 5855 | 1.00x | 4.4e-4 / 3.2e-4 (1.37x) | 1.3e-4 / 9.1e-5 | 0 / 0 |
+| decimate_10pct_guard | 11866 | 9896 | 0.83x | 0.002 / 0.002 (0.70x) | 7.0e-4 / 5.3e-4 | 0 / 0 |
+
+**The guarded default is not 2x Blender on the bench sphere: it is about
+Blender's speed (1.00x at 50 %, 0.83x at 10 % on luzz; 1.46x / 1.06x on
+z13flow).** Only the fast mode meets the speed goal (4.1-5.8x). On this
+1M-triangle sphere both modes' errors are tiny (below 0.003 % of the
+diagonal) and bench-quality's verdict is "differs" for all four (mean above
+the 1.25x limit). On the noisy and seam inputs and on the hlab characters the
+guard's maximum error is below Blender's and the fast mode's is not. Same job,
+`decimate-quality --guard both --samples 50000` (H % / mean % / flips / ms):
+
+| input | target | Blender | guard | fast |
+|---|---|---|---|---|
+| sphere | 50 % | 0.020 / 0.0046 / 0 / 40 | 0.018 / 0.0052 / 0 / 81 | 0.027 / 0.0056 / 0 / 19 |
+| sphere | 10 % | 0.118 / 0.0310 / 0 / 85 | 0.092 / 0.0313 / 0 / 197 | 0.145 / 0.0342 / 0 / 34 |
+| noisy sphere | 50 % | 0.358 / 0.0298 / 15 / 54 | 0.215 / 0.0283 / 23 / 125 | 0.295 / 0.0286 / 18 / 28 |
+| noisy sphere | 10 % | 0.532 / 0.0975 / 6 / 66 | 0.467 / 0.0936 / 11 / 236 | 0.562 / 0.1005 / 3 / 37 |
+| seam grid | 50 % | 0.004 / 0.0008 / 0 / 54 | 0.003 / 0.0007 / 0 / 96 | 0.004 / 0.0008 / 0 / 21 |
+| seam grid | 10 % | 0.026 / 0.0052 / 0 / 73 | 0.019 / 0.0050 / 0 / 272 | 0.028 / 0.0056 / 0 / 37 |
+
+The default stays guard-on until the fast mode is shown no worse than
+Blender on the hlab rows (flips, H max, mean, judged LOD renders).
+
+#### Guard speedups (farm job d921e4e4, node k2-pool-08, 4 threads, 2026-11-28)
+
+Branch `decimate-lb` (846db6b) against `main` (4ca64da), both built and run in
+the same job. The guard's vanish cost is computed once per plan and cached per
+edge, whole tracked triangles are skipped when they cannot raise the maximum
+(both exact), and a collapse that would flip a triangle tries the other
+candidates before it is deferred.
+
+| case | main ms | branch ms | Blender ms | branch speed-up | H % vs input (ours / Blender) | flips |
+|---|---:|---:|---:|---:|---|---|
+| decimate_50pct (fast) | 1369 | 1400 | 5912 | 4.22x | 6.2e-4 / 3.2e-4 | 0 / 0 |
+| decimate_10pct (fast) | 2481 | 2312 | 10155 | 4.39x | 0.003 / 0.002 | 0 / 0 |
+| decimate_50pct_guard | 6291 | 6437 | 5830 | 0.91x | 4.4e-4 / 3.2e-4 | 0 / 0 |
+| decimate_10pct_guard | 12846 | 12778 | 10341 | 0.81x | 0.002 / 0.002 | 0 / 0 |
+
+The sphere has no small shells or layers, so its guard time does not change;
+the savings are on characters with many small shells (hair, lashes, cards)
+at strong reductions. **Guard-on runs at roughly Blender's speed (0.8-0.9x
+here) and is meant for offline LOD builds; the fast mode
+(`hausdorff_guard: false`, 4.2-4.4x Blender) is the speed path.** Same job,
+`decimate-quality --guard both --samples 50000`: every row equals main's
+except noisy sphere at 10 % (guard H 0.403 vs 0.467, mean 0.0939 vs 0.0936,
+UV stretch 1.385 vs 1.193, 11 flips both).
 
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 

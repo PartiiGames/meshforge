@@ -59,3 +59,5 @@ impl Hasher for FxHasher {
 
 pub(crate) type FxBuild = BuildHasherDefault<FxHasher>;
 pub(crate) type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+#[cfg(feature = "face")]
+pub(crate) type FxHashSet<K> = std::collections::HashSet<K, FxBuild>;

@@ -429,3 +429,116 @@ fn invalid_arguments() {
         Err(DecimateError::DeadElement(_))
     ));
 }
+
+/// A wavy grid with a UV seam at x = 0 (like `seam_grid`, not flat).
+fn wavy_seam_grid(n: u32) -> Mesh {
+    let mut m = seam_grid(n);
+    for p in m.positions_mut() {
+        p[2] = 0.08 * (6.0 * p[0]).sin() * (4.0 * p[1]).cos();
+    }
+    m
+}
+
+#[test]
+fn seams_off_lets_seams_move() {
+    let src = wavy_seam_grid(40);
+    let mut on = src.clone();
+    let mut off = src.clone();
+    let o = DecimateOptions {
+        preserve_seams: false,
+        ..Default::default()
+    };
+    decimate(&mut on, DecimateTarget::Ratio(0.05), &Default::default()).unwrap();
+    let r = decimate(&mut off, DecimateTarget::Ratio(0.05), &o).unwrap();
+    check_consistent(&off);
+    assert!(r.reached_target, "{r:?}");
+    let (a, b) = (compare(&src, &on, &q()), compare(&src, &off, &q()));
+    // Kept exactly with seams on, free to move with seams off...
+    assert!(a.seam_max_dev < 1e-6, "{a:?}");
+    assert!(b.seam_max_dev > 1e-4, "{b:?}");
+    // ...at a similar shape error (the seam here is a straight line, so
+    // keeping it costs little), with UVs finite and not stretched.
+    assert!(b.hausdorff <= a.hausdorff * 1.5, "on {a:?}\noff {b:?}");
+    assert!(b.mean <= a.mean * 1.2, "on {a:?}\noff {b:?}");
+    let s = b.uv_stretch_simplified.unwrap();
+    assert!(s.is_finite() && s < 2.0, "{b:?}");
+    let uv = off.attr(AttrDomain::Corner, "uv0").unwrap().as_vec2().unwrap();
+    for f in off.faces() {
+        for h in off.face_halfedges(f) {
+            assert!(uv[h.index()].iter().all(|x| x.is_finite()));
+        }
+    }
+}
+
+/// A sphere plus two small open cards (2 triangles each): one lying on the
+/// sphere, one far from it.
+fn sphere_with_cards() -> (Mesh, usize) {
+    let mut s = Mesh::uv_sphere(1.0, 32, 16);
+    s.remove_attr(AttrDomain::Corner, "uv0");
+    let mut pos: Vec<Point3> = s.positions().to_vec();
+    let mut idx: Vec<u32> = s
+        .triangulate()
+        .iter()
+        .flat_map(|t| t.map(|h| s.from_vertex(h).raw()))
+        .collect();
+    let sphere_tris = idx.len() / 3;
+    for (z, w) in [(1.002f32, 0.05f32), (1.8, 0.05)] {
+        let b = pos.len() as u32;
+        pos.extend([[-w, -w, z], [w, -w, z], [w, w, z], [-w, w, z]]);
+        idx.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    (Mesh::from_triangles(&pos, &idx).unwrap(), sphere_tris)
+}
+
+#[test]
+fn far_small_shells_stay() {
+    let (src, sphere_tris) = sphere_with_cards();
+    let mut m = src.clone();
+    let r = decimate(
+        &mut m,
+        DecimateTarget::Triangles(sphere_tris / 8),
+        &DecimateOptions::default(),
+    )
+    .unwrap();
+    check_consistent(&m);
+    assert!(r.reached_target, "{r:?}");
+    let has_card = |z: f32| {
+        m.faces().any(|f| {
+            m.face_vertices(f)
+                .all(|v| (m.position(v)[2] - z).abs() < 0.01 && m.position(v)[0].abs() < 0.06)
+        })
+    };
+    // Removing the far card would leave a 0.8-unit hole: it stays (the
+    // card lying on the surface may go or stay; either costs little).
+    assert!(has_card(1.8));
+    let rep = compare(&src, &m, &q());
+    assert!(rep.hausdorff < 0.02, "{rep:?}");
+}
+
+#[test]
+fn hausdorff_guard_bounds_the_error() {
+    // A noisy sphere at a tenth: the tracked-point guard keeps the
+    // two-sided Hausdorff distance close to the reported error.
+    let src = noisy_sphere(64, 32, 0.01);
+    let mut m = src.clone();
+    let r = decimate(&mut m, DecimateTarget::Ratio(0.1), &Default::default()).unwrap();
+    check_consistent(&m);
+    let rep = compare(&src, &m, &q());
+    assert!(rep.hausdorff < 0.006, "{rep:?}");
+    assert!(r.max_error > 0.0 && r.max_error < 0.01, "{r:?}");
+}
+
+#[test]
+fn quadric_only_mode_still_works() {
+    let src = noisy_sphere(64, 32, 0.01);
+    let mut m = src.clone();
+    let o = DecimateOptions {
+        hausdorff_guard: false,
+        ..Default::default()
+    };
+    let r = decimate(&mut m, DecimateTarget::Ratio(0.1), &o).unwrap();
+    check_consistent(&m);
+    assert!(r.reached_target, "{r:?}");
+    let rep = compare(&src, &m, &q());
+    assert!(rep.hausdorff < 0.02, "{rep:?}");
+}

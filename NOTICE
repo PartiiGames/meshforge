@@ -114,6 +114,16 @@ Algorithms implemented from published papers and references (no code copied):
   memory-efficient attribute quadric, kept per wedge (crates/meshforge/src/ops/decimate/quadric.rs).
 - T. Dey, H. Edelsbrunner, S. Guha, D. Nekhayev, "Topology Preserving Edge Contraction", 1999:
   the link condition checked before each collapse.
+- R. Klein, G. Liebich, W. Strasser, "Mesh Reduction with Error Control", IEEE Visualization
+  1996: tracking the removed input vertices on the simplified triangles and bounding each collapse
+  by their one-sided Hausdorff distance (the Hausdorff guard in crates/meshforge/src/ops/decimate/
+  engine.rs; our variant keeps the farthest points per triangle, adds probes from the new vertex
+  and edge midpoints back to the input surface, and combines the result with the quadric cost).
+- R. Ahuja, K. Mehlhorn, J. Orlin, R. Tarjan, "Faster Algorithms for the Shortest Path Problem",
+  J. ACM 37(2), 1990: the monotone radix heap of the decimation queue
+  (crates/meshforge/src/ops/decimate/heap.rs).
+- C. Ericson, "Real-Time Collision Detection", 2004, section 5.1.5: closest point on a triangle by
+  Voronoi regions (point_tri_dist2 in crates/meshforge/src/ops/decimate/engine.rs).
 - P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
   the L2 texture stretch metric in crates/meshforge/src/ops/decimate/quality.rs.
 - meshoptimizer (MIT, Arseny Kapoulkine), https://github.com/zeux/meshoptimizer: the idea of

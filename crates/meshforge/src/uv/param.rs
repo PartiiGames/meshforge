@@ -4,14 +4,17 @@
 //!    J. Maillot, "Least Squares Conformal Maps for Automatic Texture Atlas
 //!    Generation", SIGGRAPH 2002. Per triangle with local coordinates and
 //!    complex edge vectors `ε_k` (the edge opposite corner `k`), the conformal
-//!    energy is `|Σ ε_k U_k|² / (4A)` with `U = u + i v`; two boundary
-//!    vertices are pinned and the sparse normal equations are solved by
-//!    Cholesky.
+//!    energy is `|Σ ε_k U_k|² / (4A)` with `U = u + i v`. The energy is a
+//!    complex Hermitian form in one unknown per wedge, so it is solved as an
+//!    `n × n` complex system (rather than the equivalent real `2n × 2n` one)
+//!    with two boundary wedges pinned.
 //! 2. **ARAP** (optional, default): the local/global as-rigid-as-possible
 //!    parameterisation of L. Liu, L. Zhang, Y. Xu, C. Gotsman, S. Gortler,
 //!    "A Local/Global Approach to Mesh Parameterization", SGP 2008, started
 //!    from the LSCM result. The global matrix is the cotangent Laplacian,
-//!    factored once. Every global step is followed by a line search that
+//!    factored once. It has the LSCM system's sparsity pattern, so the
+//!    fill-reducing ordering and symbolic factor are computed once per chart
+//!    and shared by both factorizations (`solve.rs`). Every global step is followed by a line search that
 //!    stops short of the first triangle inversion (the maximal step from
 //!    J. Smith, S. Schaefer, "Bijective Parameterization with Free
 //!    Boundaries", SIGGRAPH 2015), so a flip-free start stays flip-free.
@@ -22,8 +25,8 @@
 
 use super::chart::ChartMesh;
 use super::geom::*;
-use crate::weights::solver::{FaerLlt, SpdSolver};
-use crate::weights::sparse::SymCsc;
+use super::solve::Chol;
+use faer::c64;
 
 /// Why a chart could not be flattened as is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,12 +65,25 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         }
         return Ok(uv);
     }
-    let mut uv = lscm(cm, &frames)?;
+    // One pattern for both solves: the wedge adjacency, wedge `pa` removed
+    // (it is pinned at the origin in both), analysed once.
+    let (pa, pb) = pick_pins(cm);
+    let vars = Vars { pin: pa as usize };
+    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(3 * cm.tris.len());
+    for t in &cm.tris {
+        for k in 0..3 {
+            if let (Some(a), Some(b)) = (vars.of(t[k] as usize), vars.of(t[(k + 1) % 3] as usize)) {
+                pairs.push((a as u32, b as u32));
+            }
+        }
+    }
+    let chol = Chol::analyse(n - 1, &pairs).ok_or(ParamFail::Solver)?;
+    let mut uv = lscm(cm, &frames, &chol, vars, pb)?;
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }
     if o.arap_iterations > 0 {
-        arap(cm, &frames, &mut uv, o.arap_iterations)?;
+        arap(cm, &frames, &chol, vars, &mut uv, o.arap_iterations)?;
     }
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
@@ -126,16 +142,6 @@ pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2])
 /// See [`count_flips`].
 const COLLAPSE: f64 = 1e-3;
 
-fn solve(a: &SymCsc, rhs: &mut [f64], ncols: usize) -> Result<(), ParamFail> {
-    let f = FaerLlt::factor(a).map_err(|_| ParamFail::Solver)?;
-    f.solve_in_place(rhs, ncols);
-    if rhs.iter().all(|x| x.is_finite()) {
-        Ok(())
-    } else {
-        Err(ParamFail::Solver)
-    }
-}
-
 /// Two boundary wedges far apart (two farthest-point sweeps over the loop).
 fn pick_pins(cm: &ChartMesh) -> (u32, u32) {
     let lp: &[u32] = cm.loops.first().map(|l| l.as_slice()).unwrap_or(&[]);
@@ -168,98 +174,6 @@ fn pick_pins(cm: &ChartMesh) -> (u32, u32) {
                 .unwrap_or((a + 1) % cm.pos.len() as u32),
         )
     }
-}
-
-fn lscm(cm: &ChartMesh, frames: &[Option<[V2; 3]>]) -> Result<Vec<V2>, ParamFail> {
-    let n = cm.pos.len();
-    let (pa, pb) = pick_pins(cm);
-    let dist = len3(sub3(cm.pos[pa as usize], cm.pos[pb as usize])).max(1e-12);
-    // Unknown 2i = u_i, 2i+1 = v_i. Pinned unknowns map to u32::MAX.
-    let mut var = vec![0u32; 2 * n];
-    let mut nf = 0u32;
-    for i in 0..n {
-        for c in 0..2 {
-            if i as u32 == pa || i as u32 == pb {
-                var[2 * i + c] = u32::MAX;
-            } else {
-                var[2 * i + c] = nf;
-                nf += 1;
-            }
-        }
-    }
-    let mut pinned = vec![0.0f64; 2 * n];
-    pinned[2 * pb as usize] = dist;
-    let nf = nf as usize;
-    let mut diag = vec![0.0f64; nf];
-    let mut off: Vec<(u32, u32, f64)> = Vec::with_capacity(cm.tris.len() * 15);
-    let mut rhs = vec![0.0f64; nf];
-    for (t, fr) in cm.tris.iter().zip(frames) {
-        let Some(x) = fr else { continue };
-        let a2 = orient2(x[0], x[1], x[2]);
-        let w = 1.0 / (2.0 * a2); // 1 / (4A)
-        let mut r1 = [0.0f64; 6];
-        let mut r2 = [0.0f64; 6];
-        let mut idx = [0usize; 6];
-        for k in 0..3 {
-            let e = sub2(x[(k + 2) % 3], x[(k + 1) % 3]);
-            let i = t[k] as usize;
-            idx[2 * k] = 2 * i;
-            idx[2 * k + 1] = 2 * i + 1;
-            r1[2 * k] = e[0];
-            r1[2 * k + 1] = -e[1];
-            r2[2 * k] = e[1];
-            r2[2 * k + 1] = e[0];
-        }
-        for p in 0..6 {
-            let vp = var[idx[p]];
-            for q in p..6 {
-                let h = w * (r1[p] * r1[q] + r2[p] * r2[q]);
-                let vq = var[idx[q]];
-                match (vp != u32::MAX, vq != u32::MAX) {
-                    (true, true) => {
-                        if vp == vq {
-                            diag[vp as usize] += if p == q { h } else { 2.0 * h };
-                        } else {
-                            off.push((vp, vq, h));
-                        }
-                    }
-                    (true, false) => rhs[vp as usize] -= h * pinned[idx[q]],
-                    (false, true) => rhs[vq as usize] -= h * pinned[idx[p]],
-                    (false, false) => {}
-                }
-            }
-        }
-    }
-    let mean = diag.iter().sum::<f64>() / nf.max(1) as f64;
-    for d in &mut diag {
-        *d += 1e-9 * mean.max(1e-300);
-    }
-    let a = SymCsc::from_entries(nf, &diag, &off);
-    solve(&a, &mut rhs, 1)?;
-    let mut uv = vec![[0.0; 2]; n];
-    for i in 0..n {
-        for c in 0..2 {
-            let v = var[2 * i + c];
-            uv[i][c] = if v == u32::MAX {
-                pinned[2 * i + c]
-            } else {
-                rhs[v as usize]
-            };
-        }
-    }
-    // The energy above is the orientation-preserving one, so the area should
-    // be positive; mirror defensively if not.
-    let area: f64 = cm
-        .tris
-        .iter()
-        .map(|t| orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]))
-        .sum();
-    if area < 0.0 {
-        for p in &mut uv {
-            p[1] = -p[1];
-        }
-    }
-    Ok(uv)
 }
 
 /// Largest `t` in `(0, 1]`-scaled terms before some triangle's area hits zero
@@ -312,140 +226,6 @@ fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
         }
     }
     best
-}
-
-fn arap(
-    cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
-    uv: &mut [V2],
-    iters: u32,
-) -> Result<(), ParamFail> {
-    let n = cm.pos.len();
-    // Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
-    let mut wts: Vec<[f64; 3]> = vec![[0.0; 3]; cm.tris.len()];
-    for (w, f) in wts.iter_mut().zip(frames) {
-        let Some(x) = f else { continue };
-        for k in 0..3 {
-            let e1 = sub2(x[(k + 1) % 3], x[k]);
-            let e2 = sub2(x[(k + 2) % 3], x[k]);
-            let cot = dot2(e1, e2) / cross2(e1, e2).abs().max(1e-300);
-            w[k] = 0.5 * cot.clamp(-1e4, 1e4);
-        }
-    }
-    // Laplacian with wedge 0 pinned (translation); var[i] = i - 1 for i > 0.
-    let pin = 0usize;
-    let var = |i: usize| -> Option<usize> { (i != pin).then(|| if i > pin { i - 1 } else { i }) };
-    let nf = n - 1;
-    if nf == 0 {
-        return Ok(());
-    }
-    let mut diag = vec![0.0f64; nf];
-    let mut off = Vec::with_capacity(cm.tris.len() * 3);
-    for (t, w) in cm.tris.iter().zip(&wts) {
-        for k in 0..3 {
-            let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
-            let wk = w[k];
-            if let Some(a) = var(i) {
-                diag[a] += wk;
-            }
-            if let Some(b) = var(j) {
-                diag[b] += wk;
-            }
-            if let (Some(a), Some(b)) = (var(i), var(j)) {
-                off.push((a as u32, b as u32, -wk));
-            }
-        }
-    }
-    let mean = diag.iter().map(|d| d.abs()).sum::<f64>() / nf as f64;
-    for d in &mut diag {
-        *d += 1e-9 * mean.max(1e-300);
-    }
-    let a = SymCsc::from_entries(nf, &diag, &off);
-    let fac = FaerLlt::factor(&a).map_err(|_| ParamFail::Solver)?;
-    let diam = {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for p in uv.iter() {
-            for k in 0..2 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-300)
-    };
-    let mut rhs = vec![0.0f64; 2 * nf];
-    let mut d = vec![[0.0f64; 2]; n];
-    for _ in 0..iters {
-        // Local step: best rotation per triangle (closed form in 2D).
-        rhs.iter_mut().for_each(|x| *x = 0.0);
-        for ((t, fr), w) in cm.tris.iter().zip(frames).zip(&wts) {
-            let Some(x) = fr else { continue };
-            let mut s = [[0.0f64; 2]; 2];
-            for k in 0..3 {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                let du = sub2(uv[t[i] as usize], uv[t[j] as usize]);
-                let dx = sub2(x[i], x[j]);
-                for r in 0..2 {
-                    for c in 0..2 {
-                        s[r][c] += w[k] * du[r] * dx[c];
-                    }
-                }
-            }
-            let ang = (s[1][0] - s[0][1]).atan2(s[0][0] + s[1][1]);
-            let (sn, cs) = ang.sin_cos();
-            for k in 0..3 {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                let dx = sub2(x[i], x[j]);
-                let r = [cs * dx[0] - sn * dx[1], sn * dx[0] + cs * dx[1]];
-                let (vi, vj) = (t[i] as usize, t[j] as usize);
-                if let Some(a) = var(vi) {
-                    rhs[a] += w[k] * r[0];
-                    rhs[nf + a] += w[k] * r[1];
-                }
-                if let Some(b) = var(vj) {
-                    rhs[b] -= w[k] * r[0];
-                    rhs[nf + b] -= w[k] * r[1];
-                }
-            }
-        }
-        // Pinned wedge keeps its position: move its contribution to the rhs.
-        let p0 = uv[pin];
-        for (t, w) in cm.tris.iter().zip(&wts) {
-            for k in 0..3 {
-                let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
-                for (a, b) in [(i, j), (j, i)] {
-                    if b == pin {
-                        if let Some(va) = var(a) {
-                            rhs[va] += w[k] * p0[0];
-                            rhs[nf + va] += w[k] * p0[1];
-                        }
-                    }
-                }
-            }
-        }
-        fac.solve_in_place(&mut rhs, 2);
-        if !rhs.iter().all(|x| x.is_finite()) {
-            return Err(ParamFail::Solver);
-        }
-        let mut dmax = 0.0f64;
-        for i in 0..n {
-            d[i] = match var(i) {
-                Some(a) => [rhs[a] - uv[i][0], rhs[nf + a] - uv[i][1]],
-                None => [0.0, 0.0],
-            };
-            dmax = dmax.max(d[i][0].abs()).max(d[i][1].abs());
-        }
-        let tmax = max_step(cm, frames, uv, &d);
-        let step = if tmax > 1.0 / 0.9 { 1.0 } else { 0.9 * tmax };
-        for i in 0..n {
-            uv[i][0] += step * d[i][0];
-            uv[i][1] += step * d[i][1];
-        }
-        if step * dmax < 1e-5 * diam {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// True if two non-adjacent boundary edges of the chart cross in UV.
@@ -513,4 +293,273 @@ pub(crate) fn boundary_self_intersects(cm: &ChartMesh, uv: &[V2]) -> bool {
         }
     }
     false
+}
+
+/// Unknown numbering with one wedge removed (pinned).
+#[derive(Clone, Copy)]
+struct Vars {
+    pin: usize,
+}
+
+impl Vars {
+    #[inline]
+    fn of(self, i: usize) -> Option<usize> {
+        use std::cmp::Ordering::*;
+        match i.cmp(&self.pin) {
+            Less => Some(i),
+            Equal => None,
+            Greater => Some(i - 1),
+        }
+    }
+}
+
+/// LSCM as a complex Hermitian system: with `U = u + i v` per wedge and the
+/// complex edge vectors `ε_k`, a triangle's conformal energy is
+/// `|Σ ε_k U_k|² / (4A)`, i.e. `Uᴴ H U` with `H_pq = conj(ε_p) ε_q / (4A)`.
+/// Same minimiser as the real `2n` form, on the `n`-unknown pattern of the
+/// cotangent Laplacian. Wedge `vars.pin` is pinned at 0; wedge `pb` is held
+/// at `(dist, 0)` by a stiff diagonal penalty (which keeps the pattern).
+fn lscm(
+    cm: &ChartMesh,
+    frames: &[Option<[V2; 3]>],
+    chol: &Chol,
+    vars: Vars,
+    pb: u32,
+) -> Result<Vec<V2>, ParamFail> {
+    let n = cm.pos.len();
+    let dist = len3(sub3(cm.pos[vars.pin], cm.pos[pb as usize])).max(1e-12);
+    let zero = c64::new(0.0, 0.0);
+    let mut vals = vec![zero; chol.nnz()];
+    let mut dsum = 0.0;
+    for (t, fr) in cm.tris.iter().zip(frames) {
+        let Some(x) = fr else { continue };
+        let w = 1.0 / (2.0 * orient2(x[0], x[1], x[2])); // 1 / (4A)
+        let eps: [c64; 3] = std::array::from_fn(|k| {
+            let e = sub2(x[(k + 2) % 3], x[(k + 1) % 3]);
+            c64::new(e[0], e[1])
+        });
+        for p in 0..3 {
+            let Some(vp) = vars.of(t[p] as usize) else {
+                continue;
+            };
+            for q in 0..3 {
+                let Some(vq) = vars.of(t[q] as usize) else {
+                    continue;
+                };
+                if vp < vq {
+                    continue;
+                }
+                let h = eps[p].conj() * eps[q] * w;
+                vals[chol.at(vp as u32, vq as u32)] += h;
+                if p == q {
+                    dsum += h.re;
+                }
+            }
+        }
+    }
+    let nf = chol.n();
+    let mean = (dsum / nf.max(1) as f64).max(1e-300);
+    for i in 0..nf {
+        vals[chol.at(i as u32, i as u32)].re += 1e-9 * mean;
+    }
+    let mut rhs = vec![zero; nf];
+    if let Some(b) = vars.of(pb as usize) {
+        let lambda = 1e8 * mean;
+        vals[chol.at(b as u32, b as u32)].re += lambda;
+        rhs[b] = c64::new(lambda * dist, 0.0);
+    }
+    let f = chol.factor(&vals).ok_or(ParamFail::Solver)?;
+    f.solve(&mut rhs, 1);
+    if !rhs.iter().all(|z| z.re.is_finite() && z.im.is_finite()) {
+        return Err(ParamFail::Solver);
+    }
+    let mut uv: Vec<V2> = (0..n)
+        .map(|i| match vars.of(i) {
+            Some(v) => [rhs[v].re, rhs[v].im],
+            None => [0.0, 0.0],
+        })
+        .collect();
+    let area: f64 = cm
+        .tris
+        .iter()
+        .map(|t| orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]))
+        .sum();
+    if area < 0.0 {
+        for p in &mut uv {
+            p[1] = -p[1];
+        }
+    }
+    Ok(uv)
+}
+
+/// ARAP refinement of `uv` in place on the shared pattern (wedge
+/// `vars.pin` keeps its position), `iters` local/global steps with the
+/// inversion-free line search.
+fn arap(
+    cm: &ChartMesh,
+    frames: &[Option<[V2; 3]>],
+    chol: &Chol,
+    vars: Vars,
+    uv: &mut [V2],
+    iters: u32,
+) -> Result<(), ParamFail> {
+    let n = cm.pos.len();
+    let nf = chol.n();
+    if nf == 0 {
+        return Ok(());
+    }
+    let wts = cot_weights(frames);
+    let mut vals = vec![0.0f64; chol.nnz()];
+    let mut dsum = 0.0;
+    for (t, w) in cm.tris.iter().zip(&wts) {
+        for k in 0..3 {
+            let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
+            let wk = w[k];
+            let (a, b) = (vars.of(i), vars.of(j));
+            for v in [a, b].into_iter().flatten() {
+                vals[chol.at(v as u32, v as u32)] += wk;
+                dsum += wk.abs();
+            }
+            if let (Some(a), Some(b)) = (a, b) {
+                let (r, c) = (a.max(b), a.min(b));
+                vals[chol.at(r as u32, c as u32)] -= wk;
+            }
+        }
+    }
+    let mean = (dsum / nf as f64).max(1e-300);
+    for i in 0..nf {
+        vals[chol.at(i as u32, i as u32)] += 1e-9 * mean;
+    }
+    let fac = chol.factor(&vals).ok_or(ParamFail::Solver)?;
+    let pin = vars.pin;
+    // The pinned wedge keeps its position: its couplings `(unknown, weight)`
+    // move to the right-hand side.
+    let mut pin_cpl: Vec<(usize, f64)> = Vec::new();
+    for (t, w) in cm.tris.iter().zip(&wts) {
+        for k in 0..3 {
+            let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
+            for (a, b) in [(i, j), (j, i)] {
+                if b == pin {
+                    if let Some(va) = vars.of(a) {
+                        pin_cpl.push((va, w[k]));
+                    }
+                }
+            }
+        }
+    }
+    let diam = uv_diameter(uv);
+    let mut rhs = vec![0.0f64; 2 * nf];
+    let mut d = vec![[0.0f64; 2]; n];
+    let mut mem = fac.scratch(2);
+    for _ in 0..iters {
+        rhs.iter_mut().for_each(|x| *x = 0.0);
+        local_step(cm, frames, &wts, uv, |i, r| {
+            if let Some(a) = vars.of(i) {
+                rhs[a] += r[0];
+                rhs[nf + a] += r[1];
+            }
+        });
+        let p0 = uv[pin];
+        for &(va, w) in &pin_cpl {
+            rhs[va] += w * p0[0];
+            rhs[nf + va] += w * p0[1];
+        }
+        fac.solve_with(&mut rhs, 2, &mut mem);
+        if !rhs.iter().all(|x| x.is_finite()) {
+            return Err(ParamFail::Solver);
+        }
+        let mut dmax = 0.0f64;
+        for i in 0..n {
+            d[i] = match vars.of(i) {
+                Some(a) => [rhs[a] - uv[i][0], rhs[nf + a] - uv[i][1]],
+                None => [0.0, 0.0],
+            };
+            dmax = dmax.max(d[i][0].abs()).max(d[i][1].abs());
+        }
+        let tmax = max_step(cm, frames, uv, &d);
+        let step = if tmax > 1.0 / 0.9 { 1.0 } else { 0.9 * tmax };
+        for i in 0..n {
+            uv[i][0] += step * d[i][0];
+            uv[i][1] += step * d[i][1];
+        }
+        if step * dmax < 1e-5 * diam {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
+fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
+    frames
+        .iter()
+        .map(|f| {
+            let mut w = [0.0; 3];
+            if let Some(x) = f {
+                for k in 0..3 {
+                    let e1 = sub2(x[(k + 1) % 3], x[k]);
+                    let e2 = sub2(x[(k + 2) % 3], x[k]);
+                    let cot = dot2(e1, e2) / cross2(e1, e2).abs().max(1e-300);
+                    w[k] = 0.5 * cot.clamp(-1e4, 1e4);
+                }
+            }
+            w
+        })
+        .collect()
+}
+
+fn uv_diameter(uv: &[V2]) -> f64 {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in uv {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-300)
+}
+
+/// ARAP local step: the best rotation per triangle (closed form in 2D:
+/// the rotation part of `S = Σ w du dxᵀ` is `[a -b; b a] / |(a, b)|` with
+/// `a = S00 + S11`, `b = S10 - S01`); calls `add(wedge, w·R·dx)` /
+/// `add(wedge, -w·R·dx)` for both ends of every side.
+fn local_step(
+    cm: &ChartMesh,
+    frames: &[Option<[V2; 3]>],
+    wts: &[[f64; 3]],
+    uv: &[V2],
+    mut add: impl FnMut(usize, V2),
+) {
+    for ((t, fr), w) in cm.tris.iter().zip(frames).zip(wts) {
+        let Some(x) = fr else { continue };
+        let mut s = [[0.0f64; 2]; 2];
+        let mut du = [[0.0f64; 2]; 3];
+        let mut dx = [[0.0f64; 2]; 3];
+        for k in 0..3 {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            du[k] = sub2(uv[t[i] as usize], uv[t[j] as usize]);
+            dx[k] = sub2(x[i], x[j]);
+            for r in 0..2 {
+                for c in 0..2 {
+                    s[r][c] += w[k] * du[k][r] * dx[k][c];
+                }
+            }
+        }
+        let a = s[0][0] + s[1][1];
+        let b = s[1][0] - s[0][1];
+        let len = a.hypot(b);
+        let (cs, sn) = if len > 0.0 {
+            (a / len, b / len)
+        } else {
+            (1.0, 0.0)
+        };
+        for k in 0..3 {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            let rx = [cs * dx[k][0] - sn * dx[k][1], sn * dx[k][0] + cs * dx[k][1]];
+            let r = [w[k] * rx[0], w[k] * rx[1]];
+            add(t[i] as usize, r);
+            add(t[j] as usize, [-r[0], -r[1]]);
+        }
+    }
 }

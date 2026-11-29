@@ -1,0 +1,2121 @@
+{
+  "format": "meshforge-hair-bench/1",
+  "repeat": 5,
+  "strands": 3000,
+  "res": 256,
+  "threads": 1,
+  "rows": [
+    {
+      "style": "short",
+      "tier": "hero",
+      "strands": 3097,
+      "synth_ms": 10.3,
+      "gen_ms_median": 214.2,
+      "gen_ms_all": [
+        213.9,
+        213.92,
+        214.2,
+        215.16,
+        215.46
+      ],
+      "metrics_ms": 290.33,
+      "report": {
+        "tier": "hero",
+        "budget": 25000,
+        "triangles": 14372,
+        "cards": 2000,
+        "fill_cards": 0,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 736,
+        "clamped_vertices": 0,
+        "pushed_vertices": 317,
+        "rerooted": 0,
+        "chains": 0,
+        "bones": 2,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.14
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.36
+          },
+          {
+            "stage": "budget",
+            "ms": 26.05
+          },
+          {
+            "stage": "ribbons",
+            "ms": 5.11
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 180.99
+          },
+          {
+            "stage": "fill",
+            "ms": 0.0
+          },
+          {
+            "stage": "rig",
+            "ms": 0.01
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 14372,
+        "cards": 2000,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 9804,
+              "bare_px": 36,
+              "bare_mm2": 27.38,
+              "bare_pct": 0.37
+            },
+            {
+              "view": "top",
+              "wanted_px": 34662,
+              "bare_px": 46,
+              "bare_mm2": 34.98,
+              "bare_pct": 0.13
+            },
+            {
+              "view": "back",
+              "wanted_px": 28177,
+              "bare_px": 24,
+              "bare_mm2": 18.25,
+              "bare_pct": 0.09
+            }
+          ],
+          "total_bare_px": 106,
+          "parting_bare_px": 43,
+          "parting_wanted_px": 3724,
+          "parting_bare_mm2": 32.7
+        },
+        "stray": {
+          "cards": 2000,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 21950,
+          "card_card_pairs": 5254,
+          "cards_crossing": 1993,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 11.31,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 37047,
+              "mean": 10.65,
+              "p95": 19,
+              "max": 34
+            },
+            {
+              "view": "side",
+              "covered_px": 25972,
+              "mean": 14.42,
+              "p95": 30,
+              "max": 61
+            },
+            {
+              "view": "back",
+              "covered_px": 37047,
+              "mean": 10.65,
+              "p95": 19,
+              "max": 34
+            },
+            {
+              "view": "top",
+              "covered_px": 45089,
+              "mean": 9.5,
+              "p95": 20,
+              "max": 48
+            }
+          ]
+        },
+        "physics": {
+          "rigid": true,
+          "chains": 0,
+          "particles": 0,
+          "frames": 420,
+          "max_stretch_pct": 0.0,
+          "mean_stretch_pct": 0.0,
+          "jitter_mm": 0.0,
+          "end_speed_mm_s": 0.0,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 0.0
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 40.52
+          },
+          {
+            "stage": "stray",
+            "ms": 89.17
+          },
+          {
+            "stage": "intersections",
+            "ms": 125.19
+          },
+          {
+            "stage": "overdraw",
+            "ms": 35.44
+          },
+          {
+            "stage": "physics",
+            "ms": 0.01
+          }
+        ]
+      },
+      "render": "../out/short_hero.png"
+    },
+    {
+      "style": "short",
+      "tier": "game",
+      "strands": 3097,
+      "synth_ms": 10.3,
+      "gen_ms_median": 64.22,
+      "gen_ms_all": [
+        64.19,
+        64.19,
+        64.22,
+        64.27,
+        64.43
+      ],
+      "metrics_ms": 58.47,
+      "report": {
+        "tier": "game",
+        "budget": 2665,
+        "triangles": 2322,
+        "cards": 391,
+        "fill_cards": 14,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 736,
+        "clamped_vertices": 0,
+        "pushed_vertices": 38,
+        "rerooted": 0,
+        "chains": 0,
+        "bones": 2,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.14
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.36
+          },
+          {
+            "stage": "budget",
+            "ms": 15.26
+          },
+          {
+            "stage": "ribbons",
+            "ms": 1.02
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 29.75
+          },
+          {
+            "stage": "fill",
+            "ms": 16.51
+          },
+          {
+            "stage": "rig",
+            "ms": 0.0
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 2322,
+        "cards": 391,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 9791,
+              "bare_px": 23,
+              "bare_mm2": 17.42,
+              "bare_pct": 0.23
+            },
+            {
+              "view": "top",
+              "wanted_px": 34800,
+              "bare_px": 3,
+              "bare_mm2": 2.27,
+              "bare_pct": 0.01
+            },
+            {
+              "view": "back",
+              "wanted_px": 28330,
+              "bare_px": 162,
+              "bare_mm2": 122.7,
+              "bare_pct": 0.57
+            }
+          ],
+          "total_bare_px": 188,
+          "parting_bare_px": 2,
+          "parting_wanted_px": 3729,
+          "parting_bare_mm2": 1.51
+        },
+        "stray": {
+          "cards": 391,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 1389,
+          "card_card_pairs": 463,
+          "cards_crossing": 370,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 4.26,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 36204,
+              "mean": 3.95,
+              "p95": 7,
+              "max": 15
+            },
+            {
+              "view": "side",
+              "covered_px": 25467,
+              "mean": 5.36,
+              "p95": 10,
+              "max": 16
+            },
+            {
+              "view": "back",
+              "covered_px": 36204,
+              "mean": 3.95,
+              "p95": 7,
+              "max": 15
+            },
+            {
+              "view": "top",
+              "covered_px": 44276,
+              "mean": 3.77,
+              "p95": 7,
+              "max": 17
+            }
+          ]
+        },
+        "physics": {
+          "rigid": true,
+          "chains": 0,
+          "particles": 0,
+          "frames": 420,
+          "max_stretch_pct": 0.0,
+          "mean_stretch_pct": 0.0,
+          "jitter_mm": 0.0,
+          "end_speed_mm_s": 0.0,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 0.0
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 18.99
+          },
+          {
+            "stage": "stray",
+            "ms": 17.49
+          },
+          {
+            "stage": "intersections",
+            "ms": 12.27
+          },
+          {
+            "stage": "overdraw",
+            "ms": 9.71
+          },
+          {
+            "stage": "physics",
+            "ms": 0.01
+          }
+        ]
+      },
+      "render": "../out/short_game.png"
+    },
+    {
+      "style": "short",
+      "tier": "phone",
+      "strands": 3097,
+      "synth_ms": 10.3,
+      "gen_ms_median": 45.86,
+      "gen_ms_all": [
+        45.75,
+        45.76,
+        45.86,
+        45.87,
+        45.94
+      ],
+      "metrics_ms": 39.83,
+      "report": {
+        "tier": "phone",
+        "budget": 1300,
+        "triangles": 1174,
+        "cards": 218,
+        "fill_cards": 34,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 736,
+        "clamped_vertices": 0,
+        "pushed_vertices": 95,
+        "rerooted": 0,
+        "chains": 0,
+        "bones": 2,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.15
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.35
+          },
+          {
+            "stage": "budget",
+            "ms": 15.23
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.53
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 15.49
+          },
+          {
+            "stage": "fill",
+            "ms": 12.82
+          },
+          {
+            "stage": "rig",
+            "ms": 0.0
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 1174,
+        "cards": 218,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 9783,
+              "bare_px": 1,
+              "bare_mm2": 0.76,
+              "bare_pct": 0.01
+            },
+            {
+              "view": "top",
+              "wanted_px": 34738,
+              "bare_px": 1,
+              "bare_mm2": 0.76,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 28285,
+              "bare_px": 406,
+              "bare_mm2": 308.08,
+              "bare_pct": 1.44
+            }
+          ],
+          "total_bare_px": 408,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 3726,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 218,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 689,
+          "card_card_pairs": 251,
+          "cards_crossing": 206,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 3.18,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 35555,
+              "mean": 2.97,
+              "p95": 6,
+              "max": 11
+            },
+            {
+              "view": "side",
+              "covered_px": 24545,
+              "mean": 3.99,
+              "p95": 7,
+              "max": 11
+            },
+            {
+              "view": "back",
+              "covered_px": 35555,
+              "mean": 2.97,
+              "p95": 6,
+              "max": 11
+            },
+            {
+              "view": "top",
+              "covered_px": 43825,
+              "mean": 2.8,
+              "p95": 5,
+              "max": 11
+            }
+          ]
+        },
+        "physics": {
+          "rigid": true,
+          "chains": 0,
+          "particles": 0,
+          "frames": 420,
+          "max_stretch_pct": 0.0,
+          "mean_stretch_pct": 0.0,
+          "jitter_mm": 0.0,
+          "end_speed_mm_s": 0.0,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 0.0
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 16.27
+          },
+          {
+            "stage": "stray",
+            "ms": 10.46
+          },
+          {
+            "stage": "intersections",
+            "ms": 6.74
+          },
+          {
+            "stage": "overdraw",
+            "ms": 6.34
+          },
+          {
+            "stage": "physics",
+            "ms": 0.01
+          }
+        ]
+      },
+      "render": "../out/short_phone.png"
+    },
+    {
+      "style": "bob",
+      "tier": "hero",
+      "strands": 3097,
+      "synth_ms": 13.14,
+      "gen_ms_median": 596.68,
+      "gen_ms_all": [
+        595.99,
+        596.09,
+        596.68,
+        596.78,
+        596.95
+      ],
+      "metrics_ms": 511.03,
+      "report": {
+        "tier": "hero",
+        "budget": 25000,
+        "triangles": 20310,
+        "cards": 1220,
+        "fill_cards": 2,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 745,
+        "clamped_vertices": 0,
+        "pushed_vertices": 94,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.3
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.35
+          },
+          {
+            "stage": "budget",
+            "ms": 51.62
+          },
+          {
+            "stage": "ribbons",
+            "ms": 4.22
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 480.46
+          },
+          {
+            "stage": "fill",
+            "ms": 58.38
+          },
+          {
+            "stage": "rig",
+            "ms": 0.31
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 20310,
+        "cards": 1220,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 7760,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "top",
+              "wanted_px": 27445,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 22335,
+              "bare_px": 4,
+              "bare_mm2": 3.84,
+              "bare_pct": 0.02
+            }
+          ],
+          "total_bare_px": 4,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 2950,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 1220,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 36225,
+          "card_card_pairs": 7204,
+          "cards_crossing": 1217,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 18.9,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 40138,
+              "mean": 20.46,
+              "p95": 51,
+              "max": 133
+            },
+            {
+              "view": "side",
+              "covered_px": 40230,
+              "mean": 21.68,
+              "p95": 42,
+              "max": 60
+            },
+            {
+              "view": "back",
+              "covered_px": 40138,
+              "mean": 20.46,
+              "p95": 51,
+              "max": 133
+            },
+            {
+              "view": "top",
+              "covered_px": 45984,
+              "mean": 13.01,
+              "p95": 27,
+              "max": 42
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.83,
+          "mean_stretch_pct": 0.2,
+          "jitter_mm": 0.08,
+          "end_speed_mm_s": 1.65,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.23
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 50.59
+          },
+          {
+            "stage": "stray",
+            "ms": 212.05
+          },
+          {
+            "stage": "intersections",
+            "ms": 194.09
+          },
+          {
+            "stage": "overdraw",
+            "ms": 50.04
+          },
+          {
+            "stage": "physics",
+            "ms": 4.26
+          }
+        ]
+      },
+      "render": "../out/bob_hero.png"
+    },
+    {
+      "style": "bob",
+      "tier": "game",
+      "strands": 3097,
+      "synth_ms": 13.14,
+      "gen_ms_median": 98.59,
+      "gen_ms_all": [
+        98.45,
+        98.48,
+        98.59,
+        98.61,
+        98.61
+      ],
+      "metrics_ms": 82.05,
+      "report": {
+        "tier": "game",
+        "budget": 2665,
+        "triangles": 2302,
+        "cards": 235,
+        "fill_cards": 9,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 745,
+        "clamped_vertices": 0,
+        "pushed_vertices": 46,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.3
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.35
+          },
+          {
+            "stage": "budget",
+            "ms": 21.8
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.74
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 61.02
+          },
+          {
+            "stage": "fill",
+            "ms": 12.89
+          },
+          {
+            "stage": "rig",
+            "ms": 0.13
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 2302,
+        "cards": 235,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 7719,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "top",
+              "wanted_px": 27569,
+              "bare_px": 1,
+              "bare_mm2": 0.96,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 22413,
+              "bare_px": 10,
+              "bare_mm2": 9.56,
+              "bare_pct": 0.04
+            }
+          ],
+          "total_bare_px": 11,
+          "parting_bare_px": 1,
+          "parting_wanted_px": 2945,
+          "parting_bare_mm2": 0.96
+        },
+        "stray": {
+          "cards": 235,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 2587,
+          "card_card_pairs": 645,
+          "cards_crossing": 233,
+          "card_head_tris": 1,
+          "card_head_cards": 1
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 7.52,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 39319,
+              "mean": 7.99,
+              "p95": 18,
+              "max": 33
+            },
+            {
+              "view": "side",
+              "covered_px": 39321,
+              "mean": 8.52,
+              "p95": 16,
+              "max": 23
+            },
+            {
+              "view": "back",
+              "covered_px": 39319,
+              "mean": 7.99,
+              "p95": 18,
+              "max": 33
+            },
+            {
+              "view": "top",
+              "covered_px": 45496,
+              "mean": 5.56,
+              "p95": 11,
+              "max": 16
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.83,
+          "mean_stretch_pct": 0.2,
+          "jitter_mm": 0.08,
+          "end_speed_mm_s": 1.65,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.2
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 20.69
+          },
+          {
+            "stage": "stray",
+            "ms": 29.53
+          },
+          {
+            "stage": "intersections",
+            "ms": 13.85
+          },
+          {
+            "stage": "overdraw",
+            "ms": 13.75
+          },
+          {
+            "stage": "physics",
+            "ms": 4.22
+          }
+        ]
+      },
+      "render": "../out/bob_game.png"
+    },
+    {
+      "style": "bob",
+      "tier": "phone",
+      "strands": 3097,
+      "synth_ms": 13.14,
+      "gen_ms_median": 82.66,
+      "gen_ms_all": [
+        82.47,
+        82.59,
+        82.66,
+        82.68,
+        83.23
+      ],
+      "metrics_ms": 49.28,
+      "report": {
+        "tier": "phone",
+        "budget": 1300,
+        "triangles": 1246,
+        "cards": 90,
+        "fill_cards": 46,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 745,
+        "clamped_vertices": 5,
+        "pushed_vertices": 141,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.3
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.35
+          },
+          {
+            "stage": "budget",
+            "ms": 34.73
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.3
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 32.2
+          },
+          {
+            "stage": "fill",
+            "ms": 13.43
+          },
+          {
+            "stage": "rig",
+            "ms": 0.13
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 1246,
+        "cards": 90,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 8143,
+              "bare_px": 56,
+              "bare_mm2": 50.76,
+              "bare_pct": 0.69
+            },
+            {
+              "view": "top",
+              "wanted_px": 29091,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 23674,
+              "bare_px": 38,
+              "bare_mm2": 34.45,
+              "bare_pct": 0.16
+            }
+          ],
+          "total_bare_px": 94,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 3226,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 90,
+          "stray_cards": 2,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 623,
+          "card_card_pairs": 157,
+          "cards_crossing": 84,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 3.22,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 39206,
+              "mean": 3.45,
+              "p95": 7,
+              "max": 10
+            },
+            {
+              "view": "side",
+              "covered_px": 39519,
+              "mean": 3.46,
+              "p95": 6,
+              "max": 8
+            },
+            {
+              "view": "back",
+              "covered_px": 39206,
+              "mean": 3.45,
+              "p95": 7,
+              "max": 10
+            },
+            {
+              "view": "top",
+              "covered_px": 46135,
+              "mean": 2.52,
+              "p95": 4,
+              "max": 10
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.83,
+          "mean_stretch_pct": 0.2,
+          "jitter_mm": 0.08,
+          "end_speed_mm_s": 1.65,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.2
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 15.06
+          },
+          {
+            "stage": "stray",
+            "ms": 17.88
+          },
+          {
+            "stage": "intersections",
+            "ms": 5.64
+          },
+          {
+            "stage": "overdraw",
+            "ms": 6.48
+          },
+          {
+            "stage": "physics",
+            "ms": 4.22
+          }
+        ]
+      },
+      "render": "../out/bob_phone.png"
+    },
+    {
+      "style": "centre-part",
+      "tier": "hero",
+      "strands": 2959,
+      "synth_ms": 17.12,
+      "gen_ms_median": 622.26,
+      "gen_ms_all": [
+        621.1,
+        622.19,
+        622.26,
+        622.74,
+        625.13
+      ],
+      "metrics_ms": 846.79,
+      "report": {
+        "tier": "hero",
+        "budget": 25000,
+        "triangles": 20830,
+        "cards": 1564,
+        "fill_cards": 34,
+        "strands": 2959,
+        "clumps": 492,
+        "units": 839,
+        "clamped_vertices": 0,
+        "pushed_vertices": 240,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.52
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.41
+          },
+          {
+            "stage": "budget",
+            "ms": 47.67
+          },
+          {
+            "stage": "ribbons",
+            "ms": 4.7
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 455.61
+          },
+          {
+            "stage": "fill",
+            "ms": 111.37
+          },
+          {
+            "stage": "rig",
+            "ms": 0.47
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 20830,
+        "cards": 1564,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 4660,
+              "bare_px": 16,
+              "bare_mm2": 25.5,
+              "bare_pct": 0.34
+            },
+            {
+              "view": "top",
+              "wanted_px": 16536,
+              "bare_px": 3,
+              "bare_mm2": 4.78,
+              "bare_pct": 0.02
+            },
+            {
+              "view": "back",
+              "wanted_px": 13473,
+              "bare_px": 6,
+              "bare_mm2": 9.56,
+              "bare_pct": 0.04
+            }
+          ],
+          "total_bare_px": 25,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 1026,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 1564,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 82269,
+          "card_card_pairs": 15121,
+          "cards_crossing": 1562,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 23.06,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 42210,
+              "mean": 18.54,
+              "p95": 47,
+              "max": 84
+            },
+            {
+              "view": "side",
+              "covered_px": 32680,
+              "mean": 39.83,
+              "p95": 93,
+              "max": 145
+            },
+            {
+              "view": "back",
+              "covered_px": 42210,
+              "mean": 18.54,
+              "p95": 47,
+              "max": 84
+            },
+            {
+              "view": "top",
+              "covered_px": 24377,
+              "mean": 15.34,
+              "p95": 39,
+              "max": 78
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.51,
+          "mean_stretch_pct": 0.11,
+          "jitter_mm": 0.09,
+          "end_speed_mm_s": 3.39,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.13
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 44.78
+          },
+          {
+            "stage": "stray",
+            "ms": 318.35
+          },
+          {
+            "stage": "intersections",
+            "ms": 431.33
+          },
+          {
+            "stage": "overdraw",
+            "ms": 48.16
+          },
+          {
+            "stage": "physics",
+            "ms": 4.16
+          }
+        ]
+      },
+      "render": "../out/centre_part_hero.png"
+    },
+    {
+      "style": "centre-part",
+      "tier": "game",
+      "strands": 2959,
+      "synth_ms": 17.12,
+      "gen_ms_median": 106.68,
+      "gen_ms_all": [
+        106.64,
+        106.67,
+        106.68,
+        106.71,
+        106.81
+      ],
+      "metrics_ms": 95.11,
+      "report": {
+        "tier": "game",
+        "budget": 2665,
+        "triangles": 2426,
+        "cards": 266,
+        "fill_cards": 40,
+        "strands": 2959,
+        "clumps": 492,
+        "units": 839,
+        "clamped_vertices": 0,
+        "pushed_vertices": 123,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.45
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.4
+          },
+          {
+            "stage": "budget",
+            "ms": 23.18
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.72
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 55.83
+          },
+          {
+            "stage": "fill",
+            "ms": 24.68
+          },
+          {
+            "stage": "rig",
+            "ms": 0.19
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 2426,
+        "cards": 266,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 4786,
+              "bare_px": 10,
+              "bare_mm2": 15.54,
+              "bare_pct": 0.21
+            },
+            {
+              "view": "top",
+              "wanted_px": 16952,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 13812,
+              "bare_px": 2,
+              "bare_mm2": 3.11,
+              "bare_pct": 0.01
+            }
+          ],
+          "total_bare_px": 12,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 1066,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 266,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 5613,
+          "card_card_pairs": 1139,
+          "cards_crossing": 266,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 7.61,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 42449,
+              "mean": 6.1,
+              "p95": 15,
+              "max": 25
+            },
+            {
+              "view": "side",
+              "covered_px": 32790,
+              "mean": 12.34,
+              "p95": 27,
+              "max": 37
+            },
+            {
+              "view": "back",
+              "covered_px": 42449,
+              "mean": 6.1,
+              "p95": 15,
+              "max": 25
+            },
+            {
+              "view": "top",
+              "covered_px": 24431,
+              "mean": 5.92,
+              "p95": 14,
+              "max": 23
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.51,
+          "mean_stretch_pct": 0.11,
+          "jitter_mm": 0.09,
+          "end_speed_mm_s": 3.39,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.12
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 16.21
+          },
+          {
+            "stage": "stray",
+            "ms": 44.92
+          },
+          {
+            "stage": "intersections",
+            "ms": 17.84
+          },
+          {
+            "stage": "overdraw",
+            "ms": 12.0
+          },
+          {
+            "stage": "physics",
+            "ms": 4.14
+          }
+        ]
+      },
+      "render": "../out/centre_part_game.png"
+    },
+    {
+      "style": "centre-part",
+      "tier": "phone",
+      "strands": 2959,
+      "synth_ms": 17.12,
+      "gen_ms_median": 76.56,
+      "gen_ms_all": [
+        76.44,
+        76.52,
+        76.56,
+        76.59,
+        77.17
+      ],
+      "metrics_ms": 51.91,
+      "report": {
+        "tier": "phone",
+        "budget": 1300,
+        "triangles": 1254,
+        "cards": 121,
+        "fill_cards": 74,
+        "strands": 2959,
+        "clumps": 492,
+        "units": 839,
+        "clamped_vertices": 2,
+        "pushed_vertices": 216,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.47
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.4
+          },
+          {
+            "stage": "budget",
+            "ms": 30.74
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.27
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 29.97
+          },
+          {
+            "stage": "fill",
+            "ms": 13.53
+          },
+          {
+            "stage": "rig",
+            "ms": 0.18
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 1254,
+        "cards": 121,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 4853,
+              "bare_px": 10,
+              "bare_mm2": 15.26,
+              "bare_pct": 0.21
+            },
+            {
+              "view": "top",
+              "wanted_px": 17280,
+              "bare_px": 2,
+              "bare_mm2": 3.05,
+              "bare_pct": 0.01
+            },
+            {
+              "view": "back",
+              "wanted_px": 14020,
+              "bare_px": 29,
+              "bare_mm2": 44.25,
+              "bare_pct": 0.21
+            }
+          ],
+          "total_bare_px": 41,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 1084,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 121,
+          "stray_cards": 1,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 870,
+          "card_card_pairs": 319,
+          "cards_crossing": 119,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 3.34,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 41868,
+              "mean": 2.82,
+              "p95": 6,
+              "max": 11
+            },
+            {
+              "view": "side",
+              "covered_px": 31748,
+              "mean": 4.81,
+              "p95": 9,
+              "max": 13
+            },
+            {
+              "view": "back",
+              "covered_px": 41868,
+              "mean": 2.82,
+              "p95": 6,
+              "max": 11
+            },
+            {
+              "view": "top",
+              "covered_px": 24463,
+              "mean": 2.9,
+              "p95": 5,
+              "max": 16
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.51,
+          "mean_stretch_pct": 0.11,
+          "jitter_mm": 0.09,
+          "end_speed_mm_s": 3.39,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.12
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 11.37
+          },
+          {
+            "stage": "stray",
+            "ms": 25.75
+          },
+          {
+            "stage": "intersections",
+            "ms": 5.36
+          },
+          {
+            "stage": "overdraw",
+            "ms": 5.28
+          },
+          {
+            "stage": "physics",
+            "ms": 4.15
+          }
+        ]
+      },
+      "render": "../out/centre_part_phone.png"
+    },
+    {
+      "style": "long",
+      "tier": "hero",
+      "strands": 3097,
+      "synth_ms": 23.83,
+      "gen_ms_median": 622.61,
+      "gen_ms_all": [
+        622.19,
+        622.57,
+        622.61,
+        622.62,
+        624.84
+      ],
+      "metrics_ms": 809.73,
+      "report": {
+        "tier": "hero",
+        "budget": 25000,
+        "triangles": 20860,
+        "cards": 1628,
+        "fill_cards": 2,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 1223,
+        "clamped_vertices": 0,
+        "pushed_vertices": 146,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.85
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.57
+          },
+          {
+            "stage": "budget",
+            "ms": 75.05
+          },
+          {
+            "stage": "ribbons",
+            "ms": 4.95
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 431.46
+          },
+          {
+            "stage": "fill",
+            "ms": 109.4
+          },
+          {
+            "stage": "rig",
+            "ms": 0.74
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 20860,
+        "cards": 1628,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 1909,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "top",
+              "wanted_px": 6738,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 5475,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            }
+          ],
+          "total_bare_px": 0,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 728,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 1628,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 117293,
+          "card_card_pairs": 21649,
+          "cards_crossing": 1627,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 26.09,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 27106,
+              "mean": 27.22,
+              "p95": 75,
+              "max": 155
+            },
+            {
+              "view": "side",
+              "covered_px": 24182,
+              "mean": 33.55,
+              "p95": 63,
+              "max": 360
+            },
+            {
+              "view": "back",
+              "covered_px": 27106,
+              "mean": 27.22,
+              "p95": 75,
+              "max": 155
+            },
+            {
+              "view": "top",
+              "covered_px": 12120,
+              "mean": 16.39,
+              "p95": 35,
+              "max": 53
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.33,
+          "mean_stretch_pct": 0.07,
+          "jitter_mm": 0.06,
+          "end_speed_mm_s": 3.17,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.19
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 34.06
+          },
+          {
+            "stage": "stray",
+            "ms": 273.7
+          },
+          {
+            "stage": "intersections",
+            "ms": 459.56
+          },
+          {
+            "stage": "overdraw",
+            "ms": 38.19
+          },
+          {
+            "stage": "physics",
+            "ms": 4.21
+          }
+        ]
+      },
+      "render": "../out/long_hero.png"
+    },
+    {
+      "style": "long",
+      "tier": "game",
+      "strands": 3097,
+      "synth_ms": 23.83,
+      "gen_ms_median": 133.91,
+      "gen_ms_all": [
+        133.75,
+        133.82,
+        133.91,
+        133.95,
+        134.1
+      ],
+      "metrics_ms": 86.0,
+      "report": {
+        "tier": "game",
+        "budget": 2665,
+        "triangles": 2298,
+        "cards": 291,
+        "fill_cards": 8,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 1223,
+        "clamped_vertices": 0,
+        "pushed_vertices": 43,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.76
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.56
+          },
+          {
+            "stage": "budget",
+            "ms": 45.82
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.85
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 54.82
+          },
+          {
+            "stage": "fill",
+            "ms": 29.63
+          },
+          {
+            "stage": "rig",
+            "ms": 0.26
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 2298,
+        "cards": 291,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 1927,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "top",
+              "wanted_px": 6844,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 5567,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            }
+          ],
+          "total_bare_px": 0,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 736,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 291,
+          "stray_cards": 0,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 6764,
+          "card_card_pairs": 1636,
+          "cards_crossing": 291,
+          "card_head_tris": 2,
+          "card_head_cards": 2
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 9.78,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 26988,
+              "mean": 10.18,
+              "p95": 26,
+              "max": 42
+            },
+            {
+              "view": "side",
+              "covered_px": 24693,
+              "mean": 11.82,
+              "p95": 25,
+              "max": 60
+            },
+            {
+              "view": "back",
+              "covered_px": 26988,
+              "mean": 10.18,
+              "p95": 26,
+              "max": 42
+            },
+            {
+              "view": "top",
+              "covered_px": 12230,
+              "mean": 6.92,
+              "p95": 14,
+              "max": 20
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.33,
+          "mean_stretch_pct": 0.07,
+          "jitter_mm": 0.06,
+          "end_speed_mm_s": 3.17,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.17
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 12.22
+          },
+          {
+            "stage": "stray",
+            "ms": 39.3
+          },
+          {
+            "stage": "intersections",
+            "ms": 19.92
+          },
+          {
+            "stage": "overdraw",
+            "ms": 10.37
+          },
+          {
+            "stage": "physics",
+            "ms": 4.19
+          }
+        ]
+      },
+      "render": "../out/long_game.png"
+    },
+    {
+      "style": "long",
+      "tier": "phone",
+      "strands": 3097,
+      "synth_ms": 23.83,
+      "gen_ms_median": 102.37,
+      "gen_ms_all": [
+        102.34,
+        102.34,
+        102.37,
+        102.61,
+        103.26
+      ],
+      "metrics_ms": 48.34,
+      "report": {
+        "tier": "phone",
+        "budget": 1300,
+        "triangles": 1174,
+        "cards": 81,
+        "fill_cards": 34,
+        "strands": 3097,
+        "clumps": 517,
+        "units": 1223,
+        "clamped_vertices": 12,
+        "pushed_vertices": 96,
+        "rerooted": 0,
+        "chains": 8,
+        "bones": 34,
+        "timings_ms": [
+          {
+            "stage": "prepare",
+            "ms": 1.76
+          },
+          {
+            "stage": "clumps",
+            "ms": 0.56
+          },
+          {
+            "stage": "budget",
+            "ms": 57.18
+          },
+          {
+            "stage": "ribbons",
+            "ms": 0.29
+          },
+          {
+            "stage": "clamp+push",
+            "ms": 31.17
+          },
+          {
+            "stage": "fill",
+            "ms": 11.03
+          },
+          {
+            "stage": "rig",
+            "ms": 0.19
+          }
+        ]
+      },
+      "metrics": {
+        "triangles": 1174,
+        "cards": 81,
+        "coverage": {
+          "views": [
+            {
+              "view": "front",
+              "wanted_px": 2062,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "top",
+              "wanted_px": 7256,
+              "bare_px": 0,
+              "bare_mm2": 0.0,
+              "bare_pct": 0.0
+            },
+            {
+              "view": "back",
+              "wanted_px": 5907,
+              "bare_px": 2,
+              "bare_mm2": 7.26,
+              "bare_pct": 0.03
+            }
+          ],
+          "total_bare_px": 2,
+          "parting_bare_px": 0,
+          "parting_wanted_px": 849,
+          "parting_bare_mm2": 0.0
+        },
+        "stray": {
+          "cards": 81,
+          "stray_cards": 5,
+          "max_off_mm": 0.0,
+          "shell_mm": 8.0
+        },
+        "intersections": {
+          "card_card_tri_pairs": 740,
+          "card_card_pairs": 163,
+          "cards_crossing": 81,
+          "card_head_tris": 0,
+          "card_head_cards": 0
+        },
+        "overdraw": {
+          "res": 256,
+          "mean": 3.52,
+          "views": [
+            {
+              "view": "front",
+              "covered_px": 27733,
+              "mean": 3.58,
+              "p95": 8,
+              "max": 12
+            },
+            {
+              "view": "side",
+              "covered_px": 24597,
+              "mean": 4.3,
+              "p95": 8,
+              "max": 14
+            },
+            {
+              "view": "back",
+              "covered_px": 27733,
+              "mean": 3.58,
+              "p95": 8,
+              "max": 12
+            },
+            {
+              "view": "top",
+              "covered_px": 12723,
+              "mean": 2.63,
+              "p95": 5,
+              "max": 13
+            }
+          ]
+        },
+        "physics": {
+          "rigid": false,
+          "chains": 8,
+          "particles": 40,
+          "frames": 420,
+          "max_stretch_pct": 0.33,
+          "mean_stretch_pct": 0.07,
+          "jitter_mm": 0.06,
+          "end_speed_mm_s": 3.17,
+          "max_penetration_mm": 0.0,
+          "stable": true,
+          "ms": 4.18
+        },
+        "timings_ms": [
+          {
+            "stage": "coverage",
+            "ms": 7.65
+          },
+          {
+            "stage": "stray",
+            "ms": 27.8
+          },
+          {
+            "stage": "intersections",
+            "ms": 4.73
+          },
+          {
+            "stage": "overdraw",
+            "ms": 3.95
+          },
+          {
+            "stage": "physics",
+            "ms": 4.2
+          }
+        ]
+      },
+      "render": "../out/long_phone.png"
+    }
+  ]
+}
