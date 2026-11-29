@@ -882,6 +882,116 @@ test: no poke deeper than 1 mm). hlab's sleeve gate (`sleeve_gap_node`,
 docs/TESTING.md) is a bind-pose see-through test, so weights cannot change
 it.
 
+## 16. Hip crease: the thigh's weight stops at the groin
+
+hlab's squat report (2026-11-29, `far_squat_side`: both upper legs 90°
+about −x, knees 120°): the lower belly followed the thighs. On the hero
+man (game tier, ea4a5ea file) skin vertex 6633, on the lower belly near
+the centre line, moved 129.4 mm under our weights and 5.5 mm under
+MakeHuman's, and the tee's front hem moved 95 mm against 12 mm. The file's
+four influences on v6633: LeftUpperLeg 0.38, RightUpperLeg 0.27, Spine
+0.18, Hips 0.17. Main's recomputed rows move it 145 mm.
+
+**Where.** Every hlab body and tier, under both profiles (the default
+and `for_correctives_runtime` give the same weights in this region): the
+leg share of the lower-belly band is 0.22–0.78, 0.6–0.78 on most bodies. MakeHuman's is 0.02–0.06.
+
+**Cause.** The torso's segments (Hips→Spine, Spine→Chest) run up the
+back half of the body, so the lower belly is 12–14 cm from its nearest
+torso bone while the front of the thigh is 6–8 cm from the thigh bone.
+[BP07]'s `H = 1/d²` therefore pins the belly about four times more weakly
+than the thigh, and the legs' heat diffuses up to the navel.
+
+**Rejected.** An attachment change: pelvis segments from `Hips` to each
+hip joint, owned by `Hips`, with the pelvis side of the hip joint
+(closest point at t = 0) given to the pelvis alone. It brought the belly's
+leg share only to 0.45–0.5. A larger `c` or a bone-relative `d` would
+change every other joint (grip, shoulder, fingers).
+
+**Fix: `hip_crease_pass`** (`weights/heat/hip.rs`, after the twist pass,
+`AutoWeightOptions::hip_crease`, default on). Per upper leg (hip joint
+`J`, unit axis `u`, length `L`): `s = (p − J)·u / L`, `m` = medial offset
+from the axis in lengths `L`, `f` = cosine of that offset to the front
+(+Z). The crease coordinate is `c = s − K·m·f`: on the front it runs down
+to the pubis like the inguinal fold, behind it stays level so the buttock
+follows the thigh. The leg's total weight (upper leg and everything below
+it) is capped at `smoothstep((c − S0)/(S1 − S0))` and the excess goes to
+the hips joint. Constants: S0 = −0.2, S1 = 0.3, K = 1.0; rows more than
+0.8 L off the thigh axis, or with `c ≥ S1`, are never read, so knees,
+shins, arms, hands and fingers are bit-identical (checked: 0 rows change
+outside the pelvis on every body).
+
+Two variants were measured and dropped. Spreading the excess over the
+row's torso joints in proportion puts spine weight on the front of the
+pelvis, which pinches into the crease when the spine flexes (hlab's
+`jump` clip: groin ratio 0.58, MakeHuman 0.74). Smoothing the capped rows
+pulls leg weight back up the belly and folds more triangles. K = 0.8
+leaves 0.38 leg weight on the pubic band (MakeHuman 0.19–0.20); K = 1.5
+folds more triangles in the crease.
+
+**Measured** (`tests/hip_crease.rs`, `squat_belly_stays_on_torso`, LBS,
+correctives off; MH = MakeHuman's weights as hlab ships them; "off" =
+`hip_crease: false`, i.e. main). Lower-belly band mean displacement, mm,
+with its leg share in brackets:
+
+| body | crowd | phone | game | mobile |
+|---|---|---|---|---|
+| hero man, off | 145.5 (0.72) | 133.3 (0.65) | 129.2 (0.65) | 124.2 (0.63) |
+| hero man, on | 9.6 (0.05) | 2.4 (0.01) | 3.6 (0.02) | 1.6 (0.01) |
+| hero man, MH | 7.8 (0.04) | 5.1 (0.03) | 7.8 (0.04) | 7.1 (0.04) |
+| hero woman, off | 92.7 (0.59) | 94.9 (0.60) | 124.6 (0.77) | 59.7 (0.37) |
+| hero woman, on | 15.9 (0.11) | 3.9 (0.03) | 2.7 (0.02) | 0.5 (0.00) |
+| hero woman, MH | 8.9 (0.06) | 8.9 (0.06) | 7.0 (0.05) | 6.5 (0.04) |
+| person-1113-00, off | 134.3 (0.77) | 88.5 (0.49) | 130.7 (0.75) | 135.7 (0.78) |
+| person-1113-00, on | 10.7 (0.07) | 0.0 (0.00) | 5.1 (0.03) | 2.6 (0.02) |
+| person-1113-00, MH | 2.5 (0.02) | 3.3 (0.02) | 7.5 (0.05) | 7.0 (0.04) |
+| person-1113-01, off | 110.8 (0.52) | 44.1 (0.22) | 145.4 (0.69) | 129.3 (0.62) |
+| person-1113-01, on | 10.7 (0.06) | 3.2 (0.02) | 2.0 (0.01) | 1.3 (0.01) |
+| person-1113-01, MH | 11.6 (0.06) | 11.6 (0.06) | 9.1 (0.04) | 7.0 (0.04) |
+
+Hero man v6633: off 145–163 mm, on 0.0 mm (crowd 7.8), MH 5.4–5.5. The
+ea4a5ea file hlab measured (4 influences per vertex) gives 129.4. The
+tee's front hem (y 0.93–0.96, |x| < 0.04, front; garment rows from the
+nearest skin vertex): game off 166.6, on 11.4, MH 18.9; mobile off 160.0,
+on 2.6, MH 17.6; phone off 183.2, on 26.1, MH 17.7. On the uncut
+baseline (phone, game, full) the belly band is 0.0–1.3 mm on (MH 6–7), and
+the pubic band just above the crotch keeps 0.19–0.37 leg weight (MH
+0.11–0.27), 15–46 mm (MH 20–34). Before (game tier), it kept 0.69–0.70
+leg weight and moved 92–124 mm. Gate: within 8 mm of MH (12 mm on the crowd tier, where the
+band is 2–9 vertices on hand-wide triangles). Squat volume change on the
+game baseline man: −13.9% → −6.8% (MH −6.0%).
+
+**Bend tests** (`hip_crease_bend_tests`, 16 rc samples and 7 baseline or
+report bodies; sums over bodies of ridge folds / stretched edges /
+crumpled triangles, and the lowest buttock and groin ratios):
+
+- On the samples every pose improves on before and lands at or under
+  MakeHuman: hip flex 90 ridge 235 → 38 (MH 62), squat 378 → 87 (MH 127),
+  side kick 123 → 3 (MH 0). Knee 120 is unchanged.
+- On the baseline the crease now folds where MakeHuman's does, so the
+  fold counts rise towards MH's: squat ridge 399 → 536 (MH 566), crumpled
+  38 → 64 (MH 31); jump clip crumpled 57 → 108 (MH 65); run clip
+  stretched 97 → 193 (MH 209). Side kick volume change is +2.1% (MH +1.0%,
+  before −0.6%).
+- Buttock and groin ratios stay at or above the lower of before and MH.
+  The jump clip's groin goes from 0.597 to 0.728 (MH 0.736): before, the
+  thigh dragged the crotch flat.
+- The gate: folds ≤ 2·max(before, MH) + 10, ratios ≥ min − 0.02, |dV| ≤
+  max + 1.5 points. No row outside the pelvis changes on any body.
+
+**Cost: garment pokes in the squat** (`garment_cap_hlab`, baseline phone
+and game). Before, the belly and the clothes moved with the thigh, so the
+thigh never met them. Now the thigh rises into the hanging hem as it does
+under MakeHuman's weights. Skin vertices deeper than 1 mm through the
+cloth: man game tee 3 → 28 (4.0 → 27.9 mm; MH 48, 41.5 mm), jeans 38 →
+196 (MH 240), woman game sweatshirt 3 → 30 (6.3 → 38.6 mm; MH 69, 46.7
+mm). Every other pose is unchanged (40 of 360 rows differ, all squat).
+That is garment fitting's job (phase 3), not the weights'.
+
+**Hashes.** `default()` changed: every cc0 determinism hash moved (the
+synthetic rigs have no named hips and are unchanged). Set
+`hip_crease: false` for the old weights.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
