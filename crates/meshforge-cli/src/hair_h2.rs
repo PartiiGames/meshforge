@@ -614,6 +614,9 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             head_bone: head_bone.to_string(),
             skeleton: sk,
             blend_chains: h2,
+            // Short cards lying among long ones follow the chains too, so
+            // neighbours move as one (the smoothing blends the rest).
+            rigid_length: if h2 { 0.05 } else { 0.12 },
             ..Default::default()
         },
         ..Default::default()
