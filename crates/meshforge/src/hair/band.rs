@@ -229,35 +229,12 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
     if opts.band.parting {
         seeds.extend(space_out(&parting_points(scalp, 0.001), 0.8 * sp));
     }
-    // At hero, with hairline tiles, the hairline gets two layers: the dense
-    // card set half a spacing back (covers the skin) and a wispy hairline-
-    // tile card on the edge itself in front of it (a soft edge, not a
-    // wig line).
-    let soft = rows >= 3 && opts.tiles.iter().any(|t| t.kind == TileKind::Hairline);
-    // (seed, wisp layer)
-    let mut jobs: Vec<(usize, bool)> = Vec::with_capacity(seeds.len() * 2);
-    for si in 0..seeds.len() {
-        jobs.push((si, false));
-        if soft && si < hair_n {
-            jobs.push((si, true));
-        }
-    }
-    for &(si, wisp) in &jobs {
-        let seed = &seeds[si];
+    for (si, seed) in seeds.iter().enumerate() {
         let parting = si >= hair_n;
-        let (l, w) = if parting {
-            (1.3 * len, 1.6 * sp)
-        } else if wisp {
-            (0.9 * len, 2.0 * sp)
-        } else {
-            (len, 2.0 * sp)
-        };
-        // Root: just inside the band edge (the dense layer of a soft
-        // hairline half a spacing further in).
+        let (l, w) = if parting { (1.3 * len, 1.6 * sp) } else { (len, 2.0 * sp) };
+        // Root: just inside the band edge.
         let start = if parting {
             add(seed.p, scale(seed.out, 0.0008))
-        } else if soft && !wisp {
-            add(seed.p, scale(seed.out, 0.001 + 0.5 * sp))
         } else {
             add(seed.p, scale(seed.out, 0.001))
         };
@@ -283,7 +260,7 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
             f
         };
         let first = out.positions.len() as u32;
-        let tile = pick_tile(&opts.tiles, if wisp { TileKind::Hairline } else { TileKind::Dense }, w, si as u32);
+        let tile = pick_tile(&opts.tiles, TileKind::Dense, w, si as u32);
         let (mut q, mut nq) = (h.point, n0);
         let root = StrandRoot { tri: h.tri, bary: h.bary };
         let mut ok = true;
@@ -303,8 +280,7 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
                 }
             }
             let fr = j as f32 / (rows - 1) as f32;
-            let top = if wisp { 2.0 * BAND_LIFT } else { BAND_LIFT };
-            let lift = ROOT_LIFT + (top - ROOT_LIFT) * fr;
+            let lift = ROOT_LIFT + (BAND_LIFT - ROOT_LIFT) * fr;
             let c = add(q, scale(nq, lift));
             let side = normalize(cross(d, nq));
             let hw = 0.5 * w * (1.0 - 0.2 * fr);
