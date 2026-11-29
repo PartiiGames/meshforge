@@ -1022,7 +1022,23 @@ blend at that fraction of the metacarpal, dense thumbs only, so phone hands
 stay identical under both profiles. The preset uses 0.25: the region's
 vertices get `Thumb1` 0.12-0.30 (MakeHuman 0.15-0.29); 0 gives 0.23-0.56,
 more than MakeHuman. Grip fist (test `thumb_base_grip_numbers`, hlab's
-grip_fist last frame, preset before → after): GRIP_TABLE
+grip_fist last frame, preset before → after, left hand; right alike; game
+and full equal to 0.01 mm):
+
+| | palm gap mm | thumb across mm | thenar edge stretch max / min |
+|---|---|---|---|
+| hero-man, hlab weights | 9.26 | 0.04 | 1.173 / 0.974 |
+| hero-man, preset before | 9.73 | 0.76 | 1.187 / 0.954 |
+| hero-man, preset | 9.87 | 0.76 | 1.191 / 0.957 |
+| hero-woman, hlab weights | 6.65 | 1.35 | 1.363 / 0.581 |
+| hero-woman, preset before | 7.01 | 3.08 | 1.260 / 0.501 |
+| hero-woman, preset | 7.12 | 3.08 | 1.210 / 0.496 |
+
+Palm gap is the mean over the four fingers of the closest fingertip vertex
+to the palm skin, and it grows by 0.11-0.14 mm, because the thenar part of the
+palm now follows the metacarpal a little. The thumb across the fingers
+does not change. Thenar stretch is about the same on the man and lower on
+the woman. HOLES_NOTE
 
 Body shape away from the hand (test `hand_shape`): each body weighted as
 given and after an edit that leaves every hand vertex where it is. Largest
@@ -1036,7 +1052,17 @@ extent (weld tolerance, ray inset, distance floor) moves a hand row. So
 when the hand's vertices and joints are the same, the hand's weights are
 the same to ~1e-7; a 2° change in hlab's fitted fist means the solve saw a
 different hand (positions, joints or triangles near it), not a far change
-reaching it. SHAPE_NOTE
+reaching it.
+
+Proposal to hlab: hash the `auto_weights` inputs near the hands (positions
+and triangles within the hands' bone segments, and the hand joints' bind
+matrices) for both heavy builds. If they differ, the cause is upstream, in
+the body build (a target or a re-centring that moves the hand by an ulp
+or more, an LOD reduction with a global budget). A rigid shift alone moves
+hand rows by ≤ 5e-6, so a 2° fist change would then be the grip fit
+amplifying a tiny difference. A 1/255 quantisation step can do that. If the
+inputs are byte-identical and the rows still differ, send them to us. No
+meshforge change was made for this.
 
 ## Method sources and patent status
 
