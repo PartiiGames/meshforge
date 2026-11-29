@@ -190,6 +190,7 @@ pub fn auto_weights_with(
                 root_cos: opts.finger_root_cos,
                 palm_widen: opts.finger_palm_widen,
                 axial_widen: opts.finger_axial_widen,
+                axial_widen_distal: opts.finger_axial_widen_distal,
                 sparse_tip_lag: opts.finger_sparse_tip_lag,
                 sparse_base_shift: opts.finger_sparse_base_shift,
                 sparse_root_smooth: opts.finger_sparse_root_smoothing,
@@ -1080,6 +1081,7 @@ struct GripOpts {
     root_cos: f32,
     palm_widen: f32,
     axial_widen: f32,
+    axial_widen_distal: f32,
     sparse_tip_lag: f32,
     sparse_base_shift: f32,
     sparse_root_smooth: u32,
@@ -1474,6 +1476,7 @@ fn finger_pass(
         root_cos,
         palm_widen,
         axial_widen,
+        axial_widen_distal,
         sparse_tip_lag,
         sparse_base_shift,
         sparse_root_smooth,
@@ -1637,10 +1640,15 @@ fn finger_pass(
     // base blend moves `sparse_base_shift` × the first phalanx towards the
     // tip, so the palm ring behind the knuckle stays with the hand.
     for (c, ch) in rig.fingers.iter().enumerate() {
-        if dense[c] && axial_widen > 0.0 {
+        let distal = if axial_widen_distal >= 0.0 { axial_widen_distal } else { axial_widen };
+        if dense[c] && (axial_widen > 0.0 || distal > 0.0) {
             for k in 1..knots[c].len() {
+                let wk = if k == 1 { axial_widen } else { distal };
+                if wk <= 0.0 {
+                    continue;
+                }
                 let lim = ch.seg_len(k - 1).min(ch.seg_len(k));
-                halfw[c][k] = (halfw[c][k] * (1.0 + axial_widen)).min(lim).max(1e-6);
+                halfw[c][k] = (halfw[c][k] * (1.0 + wk)).min(lim).max(1e-6);
             }
         }
         if !dense[c] && !thumb[c] && sparse_base_shift > 0.0 {

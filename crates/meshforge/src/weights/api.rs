@@ -385,6 +385,10 @@ pub struct AutoWeightsOptions {
     /// of the finger, at most the shorter phalanx. Dense chains only.
     /// Default 0; [`Self::for_correctives_runtime`] uses 1.
     pub finger_axial_widen: f32,
+    /// [`Self::finger_axial_widen`] for the knuckles past the first one
+    /// past the base (the distal ones); below 0 uses `finger_axial_widen`.
+    /// Default −1.
+    pub finger_axial_widen_distal: f32,
     /// [`Self::finger_tip_lag`] for sparse finger chains (1-2 rings per
     /// phalanx: phone hands); below 0 uses `finger_tip_lag`. Default −1.
     pub finger_sparse_tip_lag: f32,
@@ -481,6 +485,7 @@ impl Default for AutoWeightsOptions {
             finger_root_cos: -0.4,
             finger_palm_widen: 0.0,
             finger_axial_widen: 0.0,
+            finger_axial_widen_distal: -1.0,
             finger_sparse_tip_lag: -1.0,
             finger_sparse_base_shift: 0.0,
             finger_sparse_root_smoothing: 0,

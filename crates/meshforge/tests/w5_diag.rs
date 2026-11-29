@@ -755,6 +755,7 @@ fn w5_render_dump() {
                         "finger_root_cos" => bopts.finger_root_cos = x,
                         "finger_palm_widen" => bopts.finger_palm_widen = x,
                         "finger_axial_widen" => bopts.finger_axial_widen = x,
+                        "finger_axial_widen_distal" => bopts.finger_axial_widen_distal = x,
                         "finger_palm_shift" => bopts.finger_palm_shift = x,
                         "finger_sparse_tip_lag" => bopts.finger_sparse_tip_lag = x,
                         "finger_sparse_base_shift" => bopts.finger_sparse_base_shift = x,

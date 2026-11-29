@@ -227,6 +227,7 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
             finger_root_cos: f32,
             finger_palm_widen: f32,
             finger_axial_widen: f32,
+            finger_axial_widen_distal: f32,
             finger_sparse_tip_lag: f32,
             finger_sparse_base_shift: f32,
             finger_sparse_root_smoothing: u32,
