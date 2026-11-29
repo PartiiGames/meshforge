@@ -631,9 +631,16 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
     let fit_ms = tf.elapsed().as_secs_f64() * 1e3;
     let am: Affine = hf.map;
     let tm = Instant::now();
-    let guides_c = fit::map_guides(&inp.guides, &am);
+    let mut guides_c = fit::map_guides(&inp.guides, &am);
     let scalp_c = fit::map_scalp(&inp.scalp, &am, Some(&inp.head));
+    // Re-hang on the cast body (skin and clothes; the head is left alone so
+    // roots and the scalp layer keep their fit).
+    let rh = if h2 { fit::rehang(&mut guides_c, &inp.body, 0.003 * am.mean_scale()) } else { fit::Rehang::default() };
     let map_ms = tm.elapsed().as_secs_f64() * 1e3;
+    eprintln!(
+        "[{}] rehang: {} strands, {} points moved (deepest step {:.1} mm, max move {:.1} mm)",
+        inp.style, rh.strands, rh.points, rh.max_step_mm, rh.max_move_mm
+    );
     // How closely the fit matches hlab's own: the template bake moved by
     // our map against the cast bake.
     let tb_mapped: Vec<Point3> = inp.t_bake.pos.iter().map(|&p| am.apply(p)).collect();
@@ -739,7 +746,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         "format": "meshforge-hair-h2/1",
         "style": inp.style, "variant": a.variant,
         "strands": inp.guides.strands.len(),
-        "fit": {"rms_mm": r2(hf.rms_mm), "iterations": hf.iterations, "mean_scale": r2(am.mean_scale()), "fit_ms": r2(fit_ms as f32), "map_ms": r2(map_ms as f32),
+        "fit": {"rms_mm": r2(hf.rms_mm), "iterations": hf.iterations, "mean_scale": r2(am.mean_scale()), "fit_ms": r2(fit_ms as f32), "map_ms": r2(map_ms as f32), "rehang": {"strands": rh.strands, "points": rh.points, "max_step_mm": r2(rh.max_step_mm), "max_move_mm": r2(rh.max_move_mm)},
             "template_bake_to_cast_bake_mm": {"mean": r2(d_ab), "p95": r2(d_ab95)}, "cast_bake_to_template_bake_mm": {"mean": r2(d_ba), "p95": r2(d_ba95)}},
         "hlab_forge_s": {"hero_cards_and_atlas": hlab_cards_s, "groom_total": hlab_total_s},
         "load_ms": load_ms,

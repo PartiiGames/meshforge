@@ -238,6 +238,86 @@ pub fn map_scalp(sc: &Scalp, a: &Affine, head: Option<&TriSurface>) -> Scalp {
     o
 }
 
+/// What [`rehang`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rehang {
+    /// Strands with at least one point moved.
+    pub strands: u32,
+    /// Points moved.
+    pub points: u32,
+    /// Deepest penetration met while walking a strand (mm): small when the
+    /// walk only ever meets shallow contacts.
+    pub max_step_mm: f32,
+    /// Largest point displacement (mm).
+    pub max_move_mm: f32,
+}
+
+/// Hangs mapped guides on a body: each strand is walked from its root and
+/// every point is moved by the offset its parent picked up (so the strand
+/// keeps its shape), pushed out of `body` to a per-strand clearance in
+/// `[clearance, 2 * clearance]`, and put back at its segment length from its
+/// parent (follow the leader). Walking from the root means a point is only
+/// ever a little inside the body (its parent was outside), so the closest
+/// surface is the one the hair met, not the far side of the torso. The
+/// root stays where it is.
+pub fn rehang(g: &mut Guides, body: &TriSurface, clearance: f32) -> Rehang {
+    let bs = Surface::new(&body.positions, &body.triangles);
+    let mut buf = Vec::new();
+    let mut rep = Rehang::default();
+    for (si, st) in g.strands.iter_mut().enumerate() {
+        let n = st.points.len();
+        if n < 2 {
+            continue;
+        }
+        let orig = st.points.clone();
+        // Layers: a strand-hashed clearance so strands that land on the body
+        // do not all stack in one sheet.
+        let h = (si as u32).wrapping_mul(2654435761) >> 8;
+        let clear = clearance * (1.0 + (h & 0xffff) as f32 / 65535.0);
+        let mut off = [0.0f32; 3];
+        let mut moved = false;
+        for i in 1..n {
+            let len = dist(orig[i], orig[i - 1]);
+            let parent = st.points[i - 1];
+            let mut p = add(orig[i], off);
+            for pass in 0..3 {
+                let mut hit = false;
+                if bs.near(p, clear) {
+                    if let Some((sd, hh)) = bs.signed(p, &mut buf) {
+                        if sd < clear {
+                            if pass == 0 {
+                                rep.max_step_mm = rep.max_step_mm.max((clear - sd) * 1e3);
+                            }
+                            p = add(hh.point, scale(bs.normal_at(hh.tri, hh.bary), clear));
+                            hit = true;
+                        }
+                    }
+                }
+                // Back to the segment length from the parent.
+                let d = sub(p, parent);
+                let l = dist(p, parent);
+                if l > 1e-9 {
+                    p = add(parent, scale(d, len / l));
+                }
+                if !hit {
+                    break;
+                }
+            }
+            if dist(p, orig[i]) > 1e-6 {
+                moved = true;
+                rep.points += 1;
+                rep.max_move_mm = rep.max_move_mm.max(dist(p, orig[i]) * 1e3);
+            }
+            off = sub(p, orig[i]);
+            st.points[i] = p;
+        }
+        if moved {
+            rep.strands += 1;
+        }
+    }
+    rep
+}
+
 /// Vertices of `s` above `y` (and the triangles wholly among them).
 pub fn above(s: &TriSurface, y: f32) -> TriSurface {
     let mut map = vec![u32::MAX; s.positions.len()];

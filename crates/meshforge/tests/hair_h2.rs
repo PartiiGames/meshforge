@@ -112,3 +112,43 @@ fn head_fit_moves_the_groom_with_the_head() {
     let e = a.apply(g.guides.strands[0].points[0]);
     assert!(((d[0] - e[0]).powi(2) + (d[1] - e[1]).powi(2) + (d[2] - e[2]).powi(2)).sqrt() < 0.002);
 }
+
+#[test]
+fn rehang_lifts_strands_out_of_the_body_and_keeps_lengths() {
+    let mut g = small(Style::Long).guides;
+    let head = small(Style::Long).head;
+    // A "torso": the head surface scaled up and dropped under the head,
+    // so the long strands run through it.
+    let (lo, hi) = head.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])])
+    });
+    let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let drop = (hi[1] - lo[1]) * 1.1;
+    let body = meshforge::hair::TriSurface {
+        positions: head.positions.iter().map(|p| [c[0] + 1.3 * (p[0] - c[0]), c[1] - drop + 1.3 * (p[1] - c[1]), c[2] + 1.3 * (p[2] - c[2])]).collect(),
+        triangles: head.triangles.clone(),
+    };
+    let inside = |q: [f32; 3]| {
+        let d = [(q[0] - c[0]) / 1.3, (q[1] - (c[1] - drop)) / 1.3, (q[2] - c[2]) / 1.3];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < 0.97 * (hi[1] - lo[1]) / 2.0
+    };
+    let before: usize = g.strands.iter().flat_map(|s| s.points.iter()).filter(|&&q| inside(q)).count();
+    let lens: Vec<Vec<f32>> = g.strands.iter().map(|s| s.points.windows(2).map(|w| dist3(w[0], w[1])).collect()).collect();
+    let roots: Vec<[f32; 3]> = g.strands.iter().map(|s| s.points[0]).collect();
+    let r = meshforge::hair::fit::rehang(&mut g, &body, 0.003);
+    let after: usize = g.strands.iter().flat_map(|s| s.points.iter()).filter(|&&q| inside(q)).count();
+    assert!(before > 50, "test setup: {before} points inside");
+    assert!(after * 20 <= before, "{after} of {before} still inside ({r:?})");
+    for (si, s) in g.strands.iter().enumerate() {
+        assert_eq!(s.points[0], roots[si]);
+        for (j, w) in s.points.windows(2).enumerate() {
+            assert!((dist3(w[0], w[1]) - lens[si][j]).abs() < 1e-4);
+        }
+    }
+    // Walking from the root, contacts stay shallow.
+    assert!(r.max_step_mm < 40.0, "{r:?}");
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}

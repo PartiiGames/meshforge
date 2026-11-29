@@ -6,7 +6,7 @@ use super::cleanup::{self, GuideShell};
 use super::geom::{bbox, dist, lerp3, smoothstep, Surface};
 use super::lod::{self, Unit, NS};
 use super::rig;
-use super::{AtlasTile, Card, CardKind, CardOptions, CardsReport, Guides, HairCards, Scalp, StrandRoot, TileKind};
+use super::{AtlasTile, Card, CardKind, CardOptions, CardsReport, Guides, HairCards, Scalp, StrandRoot, Tier, TileKind};
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
 use std::collections::BTreeMap;
 
@@ -319,12 +319,13 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     let tier = opts.tier;
     let max_w = tier.max_card_width(opts.max_card_width);
     // Which strands get cards: baby hairs go to the hairline band when it
-    // is on; only a share of the flyaways.
+    // is on (at hero they also keep their own wispy cards on top of the band,
+    // which softens its edge); only a share of the flyaways.
     let mut fly_i = 0usize;
     let use_strand: Vec<bool> = st
         .iter()
         .map(|s| match s.kind {
-            SKind::Baby => !opts.band.hairline,
+            SKind::Baby => !opts.band.hairline || tier == Tier::Hero,
             SKind::Fly => {
                 fly_i += 1;
                 keep_share(fly_i, opts.fly_share)
