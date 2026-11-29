@@ -8,7 +8,8 @@
 //! any other bone follows the body pose. Vertices are skinned linearly.
 //!
 //! **Flare**: during steady running, every moving vertex's displacement
-//! (from the pose just before the run) is compared with the mean
+//! in the head's frame (from the pose just before the run) is compared
+//! with the mean
 //! displacement of the nearby vertices of *other* cards. Cards that move
 //! as one mass score low; a clump that swings off on its own (a stiff
 //! card bound to a different chain than its neighbours) scores high.
@@ -320,8 +321,15 @@ pub fn run_cards(
         .collect();
     let mut flare_r = FlareReport::default();
     if !clip.frames.is_empty() && !traced.is_empty() && window.start > 0 && window.start < window.end {
-        let rest = at(window.start - 1);
-        let frames: Vec<Vec<Point3>> = window.clone().step_by(step.max(1)).filter(|&f| f < clip.frames.len()).map(at).collect();
+        // In the head's frame: the head's own turn and lean would otherwise
+        // count as flare wherever a vertex's neighbours lie to one side.
+        let local = |f: usize| -> Vec<Point3> {
+            let h = BoneXf::of_pose(&clip.frames[f]);
+            let q = [-h.rot[0], -h.rot[1], -h.rot[2], h.rot[3]];
+            at(f).into_iter().map(|p| rotate(q, sub(p, h.t))).collect()
+        };
+        let rest = local(window.start - 1);
+        let frames: Vec<Vec<Point3>> = window.clone().step_by(step.max(1)).filter(|&f| f < clip.frames.len()).map(local).collect();
         flare_r = flare(&rest, tris, &moving, &frames, 0.015, 0.02);
     }
     let kept = keep_frames

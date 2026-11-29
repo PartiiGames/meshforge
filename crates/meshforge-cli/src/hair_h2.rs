@@ -601,6 +601,9 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         // The bands cover the hairline and parting, so fill needs little.
         fill_budget: if h2 { 0.04 } else { 0.15 },
         tuck: if h2 { 0.0075 } else { 0.0 },
+        // Game and phone: looser point cuts leave segments for more,
+        // shorter cards (coverage), as hlab's game LOD does.
+        point_tolerance: if h2 && tier != Tier::Hero { 0.003 } else { 0.0008 },
         band: BandOptions {
             hairline: h2,
             parting: h2,
