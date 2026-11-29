@@ -25,7 +25,7 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 24] = [
+const HAND: [&str; 27] = [
     "fist_min",
     "leak",
     "leak_max",
@@ -50,6 +50,9 @@ const HAND: [&str; 24] = [
     "spike_mm",
     "ucrowd_n",
     "ugap_min",
+    "spike_v",
+    "spike_rest",
+    "spike_val",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -571,6 +574,11 @@ struct Hand {
     gap_n: usize,
     spike_n: usize,
     spike_mm: f32,
+    /// The worst spike: welded vertex, rest umbrella / mean rest edge
+    /// (pointy at rest = mesh shape), valence.
+    spike_v: usize,
+    spike_rest: f32,
+    spike_val: usize,
     ucrowd_n: usize,
     /// mm; 0 = not measured, a measured 0 is stored as 1e-4.
     ugap_min: f32,
@@ -609,6 +617,9 @@ impl Hand {
             gap_n: self.gap_n.max(o.gap_n),
             spike_n: self.spike_n.max(o.spike_n),
             spike_mm: self.spike_mm.max(o.spike_mm),
+            spike_v: if o.spike_mm > self.spike_mm { o.spike_v } else { self.spike_v },
+            spike_rest: if o.spike_mm > self.spike_mm { o.spike_rest } else { self.spike_rest },
+            spike_val: if o.spike_mm > self.spike_mm { o.spike_val } else { self.spike_val },
             ucrowd_n: self.ucrowd_n.max(o.ucrowd_n),
             ugap_min: if self.ugap_min == 0.0 {
                 o.ugap_min
@@ -716,7 +727,7 @@ fn hand_metrics(
         out.round_min = r;
         out.flat_n = n;
     }
-    if want("spike_n") || want("spike_mm") {
+    if want("spike_n") || want("spike_mm") || want("spike_v") {
         // Spikes and jagged rows: growth of the umbrella vector (vertex minus
         // its hand-neighbour mean), rigid-invariant; counted past 0.2 of
         // the vertex's mean rest edge.
@@ -746,7 +757,12 @@ fn hand_metrics(
             if grow > 0.2 * el[v] / c {
                 out.spike_n += 1;
             }
-            out.spike_mm = out.spike_mm.max(1e3 * grow);
+            if 1e3 * grow > out.spike_mm {
+                out.spike_mm = 1e3 * grow;
+                out.spike_v = v;
+                out.spike_rest = l0 / (el[v] / c);
+                out.spike_val = cnt[v] as usize;
+            }
         }
     }
     if want("ucrowd_n") || want("ugap_min") {
@@ -1357,6 +1373,9 @@ pub fn eval(
                 put("gap_n", hw.gap_n as f64);
                 put("spike_n", hw.spike_n as f64);
                 put("spike_mm", hw.spike_mm as f64);
+                put("spike_v", hw.spike_v as f64);
+                put("spike_rest", hw.spike_rest as f64);
+                put("spike_val", hw.spike_val as f64);
                 put("ucrowd_n", hw.ucrowd_n as f64);
                 put("ugap_min", hw.ugap_min as f64);
                 put("palm_n", palm.0 as f64);
