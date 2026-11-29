@@ -692,8 +692,22 @@ fn w5_render_dump() {
     );
     std::fs::create_dir_all(&out).unwrap();
     for hero in ["hero-man", "hero-woman"] {
-        for tier in ["game", "phone"] {
-            let Ok(bytes) = std::fs::read(r.join(hero).join(tier).join("body.glb")) else {
+        // W5_TIERS: comma list of tiers (default game,phone); `full` is the
+        // hero tier (body_full.glb).
+        let tiers: Vec<String> = std::env::var("W5_TIERS")
+            .unwrap_or_else(|_| "game,phone".into())
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        for tier in tiers.iter().map(String::as_str) {
+            let file = if tier == "full" {
+                r.join(hero).join("body_full.glb")
+            } else {
+                r.join(hero).join(tier).join("body.glb")
+            };
+            let Ok(bytes) = std::fs::read(file) else {
+                eprintln!("w5_render_dump: {hero}/{tier}: no body file, skipped");
                 continue;
             };
             let g = gltf_anim::Glb::parse(&bytes).unwrap();
@@ -729,6 +743,28 @@ fn w5_render_dump() {
             }
             if let Some(x) = envf("W6_CUFF") {
                 bopts.sleeve_hand_cap = x;
+            }
+            // Grip loop: W8_FINGER="finger_tip_lag=0.15,finger_axial_widen=1".
+            if let Ok(list) = std::env::var("W8_FINGER") {
+                for kv in list.split(',').filter(|s| !s.is_empty()) {
+                    let (k, v) = kv.split_once('=').expect("W8_FINGER: key=value");
+                    let x: f32 = v.parse().expect("W8_FINGER: number");
+                    match k {
+                        "finger_tip_lag" => bopts.finger_tip_lag = x,
+                        "finger_root_smoothing" => bopts.finger_root_smoothing = x as u32,
+                        "finger_root_cos" => bopts.finger_root_cos = x,
+                        "finger_palm_widen" => bopts.finger_palm_widen = x,
+                        "finger_axial_widen" => bopts.finger_axial_widen = x,
+                        "finger_axial_widen_distal" => bopts.finger_axial_widen_distal = x,
+                        "finger_palm_shift" => bopts.finger_palm_shift = x,
+                        "finger_sparse_tip_lag" => bopts.finger_sparse_tip_lag = x,
+                        "finger_sparse_base_shift" => bopts.finger_sparse_base_shift = x,
+                        "finger_sparse_root_smoothing" => {
+                            bopts.finger_sparse_root_smoothing = x as u32
+                        }
+                        _ => panic!("W8_FINGER: unknown option {k}"),
+                    }
+                }
             }
             let wb = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &bopts)
                 .unwrap()
@@ -771,6 +807,10 @@ fn w5_render_dump() {
                 "grip_fist",
                 "test_forearm_twist",
             ] {
+                // W5_CLIPS=grip_fist,...: only these clips.
+                if std::env::var("W5_CLIPS").is_ok_and(|l| !l.split(',').any(|c| c == clip)) {
+                    continue;
+                }
                 let Some(pose) = clip_frames(&g, clip, &skel).pop() else {
                     continue;
                 };

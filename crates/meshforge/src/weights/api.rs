@@ -358,6 +358,47 @@ pub struct AutoWeightsOptions {
     /// its joint instead of driving into the palm. Default 0.3; 0 makes
     /// the distal phalanx rigid. Clamped to [0, 0.5].
     pub finger_tip_lag: f32,
+    /// Palm-side knuckle shift, in finger radii towards the base (grip
+    /// work): the mirror of [`Self::finger_dorsal_shift`] on the palm side
+    /// of the knuckles past the base (not the thumb). Default 0.
+    pub finger_palm_shift: f32,
+    /// Extra masked smoothing steps (cotan, λ = 0.5) on the palm side of
+    /// each finger root: the first 0.6 of the proximal phalanx and the palm
+    /// skin up to 0.6 phalanx behind the knuckle (not the thumb), where a
+    /// closed grip folds rows of creases. Dense finger chains only (3+
+    /// rings per phalanx: game and full hands). Default 0 (as before the
+    /// grip work); [`Self::for_correctives_runtime`] uses 32.
+    pub finger_root_smoothing: u32,
+    /// Which side of the finger roots [`Self::finger_root_smoothing`]
+    /// covers: vertices whose cosine to the palm direction is above this.
+    /// Default −0.4 (all but the back of the finger); below −1 covers the
+    /// dorsal knuckle row too.
+    pub finger_root_cos: f32,
+    /// Palm-side knuckle blend widening (grip work): past the base, each
+    /// knuckle blend is up to (1 + this) as wide on the palm side, at most
+    /// the shorter phalanx (not the thumb). Dense finger chains only.
+    /// Default 0: council 7 judged the side-dependent widening flattening
+    /// and crowding the fingers in plain skinning.
+    pub finger_palm_widen: f32,
+    /// Knuckle blend widening along the finger axis only (grip work):
+    /// past the base, each knuckle blend is (1 + this) as wide on every side
+    /// of the finger, at most the shorter phalanx. Dense chains only.
+    /// Default 0; [`Self::for_correctives_runtime`] uses 1.
+    pub finger_axial_widen: f32,
+    /// [`Self::finger_axial_widen`] for the knuckles past the first one
+    /// past the base (the distal ones); below 0 uses `finger_axial_widen`.
+    /// Default −1.
+    pub finger_axial_widen_distal: f32,
+    /// [`Self::finger_tip_lag`] for sparse finger chains (1-2 rings per
+    /// phalanx: phone hands); below 0 uses `finger_tip_lag`. Default −1.
+    pub finger_sparse_tip_lag: f32,
+    /// Sparse chains (not the thumb): the hand → finger blend moves this
+    /// share of the first phalanx towards the tip (at most 0.5), so the
+    /// palm ring behind the knuckle stays with the hand instead of being
+    /// dragged into spikes by a curled finger. Default 0.
+    pub finger_sparse_base_shift: f32,
+    /// [`Self::finger_root_smoothing`] steps for sparse chains. Default 0.
+    pub finger_sparse_root_smoothing: u32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
@@ -398,6 +439,31 @@ pub struct AutoWeightsOptions {
     pub visibility_candidates: u8,
 }
 
+impl AutoWeightsOptions {
+    /// The finger profile for runtimes that apply hlab's corrective shapes
+    /// (three.js / Partii, Godot, Blender): the default plus
+    /// [`Self::finger_root_smoothing`] 32 and [`Self::finger_axial_widen`] 1.
+    /// Both act on dense finger chains only (3+ rings per phalanx: game,
+    /// hero and full hands), so phone hands come out identical to the
+    /// default. Build the plain glTF export for engines without the
+    /// correctives (Unity, Unreal, raw glTF) with [`Self::default`]: hlab
+    /// solves weights once per generate run, so each correctives tier uses
+    /// this preset and the plain export (and `hlab new --lods`, all levels
+    /// from one run) uses the default, at no extra cost.
+    ///
+    /// Council 8 (blind, hlab grip_fist and the bend tests, rebuilt
+    /// correctives): game ours 23, hlab 1; hero tier ours 20, hlab 3, tie 1.
+    /// In plain skinning it loses the grip fist (0-9-3), hence not the
+    /// default (design §14).
+    pub fn for_correctives_runtime() -> Self {
+        AutoWeightsOptions {
+            finger_root_smoothing: 32,
+            finger_axial_widen: 1.0,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for AutoWeightsOptions {
     fn default() -> Self {
         AutoWeightsOptions {
@@ -414,6 +480,15 @@ impl Default for AutoWeightsOptions {
             finger_dorsal_shift: 0.75,
             finger_smoothing: 4,
             finger_tip_lag: 0.3,
+            finger_palm_shift: 0.0,
+            finger_root_smoothing: 0,
+            finger_root_cos: -0.4,
+            finger_palm_widen: 0.0,
+            finger_axial_widen: 0.0,
+            finger_axial_widen_distal: -1.0,
+            finger_sparse_tip_lag: -1.0,
+            finger_sparse_base_shift: 0.0,
+            finger_sparse_root_smoothing: 0,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: 0.45,

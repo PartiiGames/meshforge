@@ -3,7 +3,8 @@
 //!
 //! `auto_weights_with` and `transfer_weights_with` are hashed (FNV-1a 64 over
 //! every joint index and every weight's f32 bits, plus the 8-wide rows when
-//! present) on the CC0 MakeHuman body (phone, game, full), the CC0 base-layer
+//! present) on the CC0 MakeHuman body (phone, game, full; the default and
+//! `AutoWeightsOptions::for_correctives_runtime()`), the CC0 base-layer
 //! garments (shorts, top) transferred from it, and synthetic meshes. The hash
 //! is compared
 //!
@@ -126,6 +127,13 @@ fn cases() -> Vec<Case> {
             b.skel.clone(),
             AutoWeightsOptions::default(),
         ));
+        v.push(auto_case(
+            &format!("cc0/{tier}/correctives"),
+            b.positions.clone(),
+            b.tris.clone(),
+            b.skel.clone(),
+            AutoWeightsOptions::for_correctives_runtime(),
+        ));
         if tier == "game" {
             v.push(auto_case(
                 "cc0/game/hlab-shoulder",
@@ -181,9 +189,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native aarch64 (bench-weights --det-hash under node).
     ("cc0/phone", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
+    ("cc0/phone/correctives", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
     ("cc0/game", 0xfe86e4d3757914ed, 0xfe86e4d3757914ed),
+    ("cc0/game/correctives", 0x977f414cd08e9594, 0x977f414cd08e9594),
     ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd, 0x9514bc9f223804bd),
     ("cc0/full", 0xbf42b5d4177add3b, 0xbf42b5d4177add3b),
+    ("cc0/full/correctives", 0xdf58c940f6daea13, 0xdf58c940f6daea13),
     ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
     ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
 ];
@@ -225,4 +236,41 @@ fn weights_bit_identical_across_runs_and_threads() {
         "weights changed (if deliberate, update EXPECTED):\n{}",
         mismatched.join("\n")
     );
+}
+
+/// The default profile's CC0 hashes on main before the grip work (abcdc1c):
+/// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
+/// plain export does not change.
+const MAIN_DEFAULT: &[(&str, u64)] = &[
+    ("cc0/phone", 0xd288e158ca0b377b),
+    ("cc0/game", 0xfe86e4d3757914ed),
+    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd),
+    ("cc0/full", 0xbf42b5d4177add3b),
+    ("cc0/transfer/shorts", 0x9cbc00d6458f4b84),
+    ("cc0/transfer/top", 0xa0d7fe373c1c2814),
+];
+
+#[test]
+fn default_profile_equals_main() {
+    if !cc0_present() {
+        return;
+    }
+    for c in cases() {
+        if let Some(&(_, m)) = MAIN_DEFAULT.iter().find(|e| e.0 == c.name) {
+            assert_eq!((c.run)(), m, "{}: default profile differs from main", c.name);
+        }
+    }
+}
+
+#[test]
+fn phone_identical_under_both_profiles() {
+    if !cc0_present() {
+        return;
+    }
+    let b = cc0_body("phone");
+    let idx = flat(&b.tris);
+    let mesh = TriMeshRef::new(&b.positions, &idx);
+    let d = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default()).unwrap();
+    let c = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
+    assert_eq!(hash_out(&d), hash_out(&c), "phone hands must not change under the correctives profile");
 }

@@ -150,7 +150,10 @@ pub fn parse(v: &Value) -> Result<Params, String> {
             return Err(format!("render {}: frame {} > 8", r.body, r.frame));
         }
         if !["none", "shipped", "rebuilt"].contains(&r.correctives.as_str()) {
-            return Err(format!("render {}: correctives none | shipped | rebuilt", r.body));
+            return Err(format!(
+                "render {}: correctives none | shipped | rebuilt",
+                r.body
+            ));
         }
         if r.columns.is_empty() || r.columns.iter().any(|c| c != "A" && c != "B") {
             return Err(format!("render {}: columns are \"A\" and/or \"B\"", r.body));
@@ -219,6 +222,15 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
             finger_dorsal_shift: f32,
             finger_smoothing: u32,
             finger_tip_lag: f32,
+            finger_palm_shift: f32,
+            finger_root_smoothing: u32,
+            finger_root_cos: f32,
+            finger_palm_widen: f32,
+            finger_axial_widen: f32,
+            finger_axial_widen_distal: f32,
+            finger_sparse_tip_lag: f32,
+            finger_sparse_base_shift: f32,
+            finger_sparse_root_smoothing: u32,
             sleeve_hand_cap: f32,
             shoulder_smoothing: u32,
             twist_ramp: (f32, f32),

@@ -668,6 +668,101 @@ Open: balloon under a raised arm is higher than hlab's (1.4–2.3 mm vs 0.6);
 the woman's cuff still folds more than hlab's (10 vs 7 edges) and 2–4
 forearm skin vertices show through the sleeve (hlab 1).
 
+## 14. Grip loop: hlab's contact-stopped grip_fist (after council 6)
+
+Council 6 lost only `grip_fist` (plain 3-7-2, rebuilt correctives 4-7-1):
+judges saw crumpled knuckle rows and torn undersides. The clip is hlab's
+shipped fist: the `FIST`/`FIST_THUMB` hand poses of hlab's `hands.rs`,
+closed by its grip fit until fingers touch the palm and each other, so
+the curls differ per finger (on hero-man game, knuckles 68-80°, middle
+joints 63-81°, against the preset's 80/95). The lab reads it straight
+from the body GLBs' `grip_fist` animation.
+
+Two finger options, on dense chains only (at least 3 rings per phalanx:
+game and full hands; phone hands have 1-2 and gained nothing):
+
+- `finger_palm_widen` (default 1.5): past the base, each knuckle blend is
+  up to 2.5× as wide on the palm side (at most the shorter phalanx), so
+  the inner fold of a closed grip spreads over more rows instead of
+  collapsing into one.
+- `finger_root_smoothing` (default 32): masked cotan smoothing on the palm
+  side of each finger root (the first 0.6 of the proximal phalanx and the
+  palm up to 0.6 phalanx behind the knuckle), where the grip folds the
+  skin into rows of creases. Afterwards every finger-chain vertex drops
+  other fingers' weight (the smoothing crosses the webs).
+
+Also tried: a palm-side knuckle shift towards the base (`finger_palm_shift`,
+cuts crumple but drops CC0 fist min 0.64 → 0.53, off), smoothing the dorsal
+knuckle row too (`finger_root_cos` −1.1, no gain), more `finger_smoothing`
+(8: crumple 75 → 47 alone, but tip drift 8.6 → 9.1 mm), tip lag 0.2-0.4
+(trades tip drift against punch-through).
+
+hlab grip_fist, sum over hero-man/woman game/phone (worst frame; final
+lab run in macq job 1990, main settings vs the new defaults):
+
+| | plain main | plain grip | hlab | rebuilt main | rebuilt grip | hlab +c |
+|---|---|---|---|---|---|---|
+| crumple | 75 | 17 | 39 | 118 | 95 | 82 |
+| folds > 60° | 326 | 168 | 314 | 504 | 380 | 304 |
+| flips | 73 | 36 | 177 | 164 | 80 | 88 |
+| self-intersections | 781 | 525 | 958 | 800 | 479 | 142 |
+| on two fingers | 371 | 397 | 418 | 227 | 227 | 55 |
+| edges over/under-stretched | 232 | 100 | 136 | 270 | 219 | 274 |
+| punch-through | 7 | 1 | 2 | 16 | 7 | 1 |
+
+Overhead, twist and the cuff are unchanged; fist curl crumple 236 → 192,
+self-intersections 2708 → 1702; synthetic fist min unchanged (0.713);
+finger leak 1 → 9 vertices (hlab 188). Phone hands are unchanged.
+
+Council 7 (3 blind judges, macq job 1990, same protocol as council 6):
+plain ours 30, hlab 16, tie 2 (grip 0-11-1, overhead 9-3, curl 12-0,
+twist 9-2-1); rebuilt correctives ours 33, hlab 15 (grip 6-6: both game
+bodies 3-0 ours, both phone bodies 3-0 hlab; overhead 6-6, curl 12-0,
+twist 9-3). The metric gains did not carry to plain grip: judges saw our
+game fingers flatter and crowding each other (two-finger intersections
+371 → 397), and the phone fists, unchanged from main, crumpled. Open.
+With correctives the knuckle and fist targets stay hlab's deltas, made
+for hlab's weights, which is most of the remaining self-intersection gap.
+
+Loop 5 (farm, hlab data allowed there from 2026-11-28). Palm widen is off
+(default 0); axial widen keeps the blend the same all round the finger.
+Candidate C: root smoothing 32 + `finger_axial_widen` 1 (dense chains),
+`finger_sparse_tip_lag` 0.2 (phone). Lab, six bodies (game, phone, full),
+C vs main, plain: grip crumple 149 → 37, folds 596 → 262, flips 131 → 61,
+self-intersections 1439 → 885, punch-through 14 → 2, spikes 246 → 200;
+with rebuilt correctives: crumple 235 → 182, flips 310 → 132,
+self-intersections 1494 → 733, two-finger 395 → 267, punch-through 32 → 14.
+Worse: neighbour-pair crowding count 19 → 27 plain (smallest gap 3.2 → 4.0
+mm, hlab 3.9), finger leak 1 → 17 (hlab 366). Lower tip lag on game hands
+trades punch-through for tip error (tip lag 0 → 54 punch-throughs) and was
+dropped; on phone hands tip lag 0.2 costs none. A one-judge quick check
+per render batch steered the loop; its rankings within our candidates were
+low-confidence.
+
+Council 8 (3 blind judges, farm job 1546d6ba, same protocol): plain ours
+20, hlab 22, tie 6 (grip 0-9-3, overhead 6-6, curl 8-2-2, twist 6-5-1;
+game 14-9-1, phone 6-13-5); rebuilt correctives ours 32, hlab 16 (game
+23-1 with grip 6-0, phone 9-15 with grip 0-6 and overhead 0-6); hero tier
+(full) with correctives ours 20, hlab 3, tie 1 (grip 5-0-1). Plain grip
+lost: judges saw our fingers crowded and creased in the underside view, a
+more jagged knuckle silhouette, and on the man's phone hand a long spike
+under the fist. Not merged as defaults.
+
+Decision (partii-backend with hlab, 2026-11-28): C ships where the
+correctives run, as a named preset, and the default stays main's.
+`AutoWeightsOptions::for_correctives_runtime()` = the default plus root
+smoothing 32 and axial widen 1 (dense chains: game, hero and full hands).
+C's phone tip lag 0.2 is left out, so phone hands are identical under both
+profiles (test `phone_identical_under_both_profiles`).
+`AutoWeightsOptions::default()` is byte-identical to main before the grip
+work (test `default_profile_equals_main`), so the plain glTF export for
+Unity, Unreal and raw glTF does not change. hlab solves weights once per
+generate run: each Partii (three.js) and Godot correctives tier uses the
+preset; the plain third-party export is its own run with the default, and
+`hlab new --lods` builds all its levels from one run on the default. No
+extra cost. The plain-grip loop continues on the default profile; the
+default adopts a change only when it beats main on plain grip.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

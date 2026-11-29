@@ -132,7 +132,8 @@ the next save retries. Unknown keys are errors, never silently ignored.
 - `options`: `AutoWeightsOptions` fields by name: `method` (`auto`/`heat`),
   `max_influences`, `min_weight`, `heat_c`, `unattached_fallback_ratio`,
   `weld_epsilon_rel`, `finger_blend`, `finger_dorsal_shift`,
-  `finger_smoothing`, `finger_tip_lag`, `sleeve_hand_cap`, `twist_ramp`
+  `finger_smoothing`, `finger_tip_lag`, `finger_palm_widen`,
+  `finger_root_smoothing`, `finger_root_cos`, `finger_palm_shift`, `sleeve_hand_cap`, `twist_ramp`
   (`[t0, t1]`), `hair_blend`, `smoothing` (`{iterations, lambda}`),
   `max_factor_bytes`, `visibility_candidates`, and `transfer` (the
   `TransferOptions` used for the fused base layer *and* the separate
@@ -183,6 +184,12 @@ Group = pose: `grip` (grip_fist), `sfist`, `curl` (test_fist_curl),
 | `*.pen`, `*.xpen` | intersecting hand triangle pairs; pairs on two different fingers |
 | `*.tip_mm` | distal phalanx not following its bone (mean mm, worst finger) |
 | `*.estr` | hand edges stretched > 2× or squashed < 0.4× |
+| `*.crum_root` | crumpled hand triangles owned by the hand bone (palm and finger roots) |
+| `*.fold`, `*.fold_max` | hand skin edges whose dihedral grows > 60° (knuckle-row creases); largest growth (°) |
+| `*.round_min`, `*.flat_n` | finger cross-section aspect posed/rest per phalanx (min; count < 0.85). It does not track the judges: hlab's hands score flatter than ours |
+| `*.gap_min`, `*.gap_n` | crowding: smallest posed gap (mm) from a finger's middle phalanx to the next finger (min); finger pairs closed to under half their rest gap |
+| `*.spike_n`, `*.spike_mm` | spikes and jagged rows: hand vertices whose umbrella vector (vertex − neighbour mean) grows past 0.2 of their mean rest edge; largest growth (mm) |
+| `*.ucrowd_n`, `*.ugap_min` | underside crowding (left hand): proximal/middle phalanx vertices facing the palm that closed to under half their rest distance to a neighbouring finger (rest under 3 finger radii); smallest posed distance (mm) |
 | `*.palm_n`, `*.palm_mm` | fingertip through the hand: left finger vertices behind the posed palm, max depth |
 | `*.punch_n`, `*.punch_mm` | left finger vertices whose ray from their bone axis exits through the palm |
 | `overhead.ridge`, `ridge_max` | shoulder skin edges whose dihedral grows > 40°; largest growth (°) |

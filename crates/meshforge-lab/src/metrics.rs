@@ -25,9 +25,34 @@ use meshforge::weights::Influences4;
 use meshforge::{Point3, Skeleton};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const HAND: [&str; 13] = [
-    "fist_min", "leak", "leak_max", "flip", "crumple", "pen", "xpen", "tip_mm", "estr", "palm_n",
-    "palm_mm", "punch_n", "punch_mm",
+const HAND: [&str; 27] = [
+    "fist_min",
+    "leak",
+    "leak_max",
+    "flip",
+    "crumple",
+    "pen",
+    "xpen",
+    "tip_mm",
+    "estr",
+    "palm_n",
+    "palm_mm",
+    "punch_n",
+    "punch_mm",
+    "crum_root",
+    "fold",
+    "fold_max",
+    "round_min",
+    "flat_n",
+    "gap_min",
+    "gap_n",
+    "spike_n",
+    "spike_mm",
+    "ucrowd_n",
+    "ugap_min",
+    "spike_v",
+    "spike_rest",
+    "spike_val",
 ];
 const OVERHEAD: [&str; 8] = [
     "ridge",
@@ -77,7 +102,11 @@ pub static ALL: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
 
 /// True when a larger value is better (ratios of kept size).
 pub fn higher_is_better(name: &str) -> bool {
-    name.ends_with("fist_min") || name.ends_with("section_min")
+    name.ends_with("fist_min")
+        || name.ends_with("section_min")
+        || name.ends_with("round_min")
+        || name.ends_with("gap_min")
+        || name.ends_with("ugap_min")
 }
 
 /// |value| is what counts (signed volume change).
@@ -535,6 +564,24 @@ struct Hand {
     xpen: usize,
     tip: f32,
     estr: usize,
+    crum_root: usize,
+    fold: usize,
+    fold_max: f32,
+    round_min: f32,
+    flat_n: usize,
+    /// mm; 0 = not measured, a measured 0 is stored as 1e-4.
+    gap_min: f32,
+    gap_n: usize,
+    spike_n: usize,
+    spike_mm: f32,
+    /// The worst spike: welded vertex, rest umbrella / mean rest edge
+    /// (pointy at rest = mesh shape), valence.
+    spike_v: usize,
+    spike_rest: f32,
+    spike_val: usize,
+    ucrowd_n: usize,
+    /// mm; 0 = not measured, a measured 0 is stored as 1e-4.
+    ugap_min: f32,
 }
 
 impl Hand {
@@ -548,6 +595,39 @@ impl Hand {
             xpen: self.xpen.max(o.xpen),
             tip: self.tip.max(o.tip),
             estr: self.estr.max(o.estr),
+            crum_root: self.crum_root.max(o.crum_root),
+            fold: self.fold.max(o.fold),
+            fold_max: self.fold_max.max(o.fold_max),
+            // 0 = not measured (Hand::default()).
+            round_min: if self.round_min == 0.0 {
+                o.round_min
+            } else if o.round_min == 0.0 {
+                self.round_min
+            } else {
+                self.round_min.min(o.round_min)
+            },
+            flat_n: self.flat_n.max(o.flat_n),
+            gap_min: if self.gap_min == 0.0 {
+                o.gap_min
+            } else if o.gap_min == 0.0 {
+                self.gap_min
+            } else {
+                self.gap_min.min(o.gap_min)
+            },
+            gap_n: self.gap_n.max(o.gap_n),
+            spike_n: self.spike_n.max(o.spike_n),
+            spike_mm: self.spike_mm.max(o.spike_mm),
+            spike_v: if o.spike_mm > self.spike_mm { o.spike_v } else { self.spike_v },
+            spike_rest: if o.spike_mm > self.spike_mm { o.spike_rest } else { self.spike_rest },
+            spike_val: if o.spike_mm > self.spike_mm { o.spike_val } else { self.spike_val },
+            ucrowd_n: self.ucrowd_n.max(o.ucrowd_n),
+            ugap_min: if self.ugap_min == 0.0 {
+                o.ugap_min
+            } else if o.ugap_min == 0.0 {
+                self.ugap_min
+            } else {
+                self.ugap_min.min(o.ugap_min)
+            },
         }
     }
 }
@@ -597,6 +677,9 @@ fn hand_metrics(
             }
             if a1 < 0.15 * a0 {
                 out.crum += 1;
+                if base_name(&b.skel, o).ends_with("Hand") {
+                    out.crum_root += 1;
+                }
             }
         }
     }
@@ -632,6 +715,66 @@ fn hand_metrics(
             }
         }
     }
+    if want("fold") || want("fold_max") {
+        // Hand skin edges whose dihedral grows > 60° (grip: knuckle-row
+        // creases).
+        let (mx, cnt) = crease(&b.skin, &b.skin_pairs, wpos, q, &h.on_hand, 60.0);
+        out.fold = cnt;
+        out.fold_max = mx;
+    }
+    if want("round_min") || want("flat_n") {
+        let (r, n) = finger_roundness(b, h, q, &skm);
+        out.round_min = r;
+        out.flat_n = n;
+    }
+    if want("spike_n") || want("spike_mm") || want("spike_v") {
+        // Spikes and jagged rows: growth of the umbrella vector (vertex minus
+        // its hand-neighbour mean), rigid-invariant; counted past 0.2 of
+        // the vertex's mean rest edge.
+        let n = wpos.len();
+        let (mut s0, mut s1) = (vec![[0f32; 3]; n], vec![[0f32; 3]; n]);
+        let (mut cnt, mut el) = (vec![0u32; n], vec![0f32; n]);
+        for &(u, v) in &h.edges {
+            let (u, v) = (u as usize, v as usize);
+            let l = length(sub(wpos[u], wpos[v]));
+            for (a, b) in [(u, v), (v, u)] {
+                for k in 0..3 {
+                    s0[a][k] += wpos[b][k];
+                    s1[a][k] += q[b][k];
+                }
+                cnt[a] += 1;
+                el[a] += l;
+            }
+        }
+        for v in 0..n {
+            if cnt[v] < 3 || !h.on_hand[v] {
+                continue;
+            }
+            let c = cnt[v] as f32;
+            let l0 = length(sub(wpos[v], scale(s0[v], 1.0 / c)));
+            let l1 = length(sub(q[v], scale(s1[v], 1.0 / c)));
+            let grow = l1 - l0;
+            if grow > 0.2 * el[v] / c {
+                out.spike_n += 1;
+            }
+            if 1e3 * grow > out.spike_mm {
+                out.spike_mm = 1e3 * grow;
+                out.spike_v = v;
+                out.spike_rest = l0 / (el[v] / c);
+                out.spike_val = cnt[v] as usize;
+            }
+        }
+    }
+    if want("ucrowd_n") || want("ugap_min") {
+        let (n, g) = underside_crowding(b, h, q);
+        out.ucrowd_n = n;
+        out.ugap_min = g.max(1e-4);
+    }
+    if want("gap_min") || want("gap_n") {
+        let (g, n) = finger_gaps(b, h, q);
+        out.gap_min = g.max(1e-4);
+        out.gap_n = n;
+    }
     if want("estr") {
         for &(u, v) in &h.edges {
             let r = length(sub(wpos[u as usize], wpos[v as usize]));
@@ -645,6 +788,237 @@ fn hand_metrics(
         }
     }
     out
+}
+
+/// Cross-section aspect (sqrt of the 2D covariance eigenvalue ratio, 1 =
+/// round) of the skin around the middle of segment `a`-`b` (axis
+/// positions 0.3-0.7, within 2 radii), for the vertices `idx` at `p`.
+fn section_aspect(p: &[Point3], idx: &[usize], a: Point3, b: Point3) -> Option<f32> {
+    let d = sub(b, a);
+    let l = length(d);
+    if l <= 0.0 || idx.len() < 6 {
+        return None;
+    }
+    let d = scale(d, 1.0 / l);
+    let t = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = normalize(cross(d, t));
+    let v = cross(d, u);
+    let pts: Vec<(f32, f32)> = idx
+        .iter()
+        .map(|&i| {
+            let o = sub(p[i], a);
+            (dot(o, u), dot(o, v))
+        })
+        .collect();
+    let n = pts.len() as f32;
+    let (mx, my) = pts.iter().fold((0.0, 0.0), |s, q| (s.0 + q.0 / n, s.1 + q.1 / n));
+    let (mut sa, mut sb, mut sc) = (0f32, 0f32, 0f32);
+    for &(x, y) in &pts {
+        let (x, y) = (x - mx, y - my);
+        sa += x * x;
+        sb += x * y;
+        sc += y * y;
+    }
+    let h = 0.5 * (sa + sc);
+    let r = (0.25 * (sa - sc) * (sa - sc) + sb * sb).sqrt();
+    let (l1, l2) = (h + r, (h - r).max(0.0));
+    (l1 > 0.0).then(|| (l2 / l1).sqrt())
+}
+
+/// Finger roundness (grip: flat, crowded fingers): per phalanx of every
+/// finger, the posed cross-section aspect over the rest one (the posed
+/// axis rides with the phalanx's bone). (min ratio, phalanges below 0.85).
+fn finger_roundness(
+    b: &Body,
+    h: &HandCtx,
+    q: &[Point3],
+    skm: &dyn Fn(usize) -> Mat4,
+) -> (f32, usize) {
+    let (mut mn, mut flat) = (1f32, 0usize);
+    for (c, f) in h.fingers.iter().enumerate() {
+        for k in 0..f.pts.len() - 1 {
+            let (a, e) = (f.pts[k], f.pts[k + 1]);
+            let d = sub(e, a);
+            let l2 = dot(d, d);
+            if l2 <= 0.0 {
+                continue;
+            }
+            let idx: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| {
+                    if h.label[v] != c as u32 || !h.on_hand[v] {
+                        return false;
+                    }
+                    let o = sub(b.wpos[v], a);
+                    let t = dot(o, d) / l2;
+                    let r = length(sub(o, scale(d, t)));
+                    (0.3..=0.7).contains(&t) && r < 2.0 * f.radius
+                })
+                .collect();
+            let j = f.joints[k.min(f.joints.len() - 1)];
+            let m = skm(j);
+            let (pa, pe) = (mat4_transform_point(&m, a), mat4_transform_point(&m, e));
+            if let (Some(r0), Some(r1)) =
+                (section_aspect(&b.wpos, &idx, a, e), section_aspect(q, &idx, pa, pe))
+            {
+                if r0 > 0.05 {
+                    let ratio = r1 / r0;
+                    mn = mn.min(ratio);
+                    flat += (ratio < 0.85) as usize;
+                }
+            }
+        }
+    }
+    (mn, flat)
+}
+
+/// Underside crowding (council 8: "fingers crowded and creased in the
+/// underside view"): left non-thumb finger vertices on the proximal and
+/// middle phalanges whose posed offset from their bone axis faces the posed
+/// palm (hand-owned skin centroid), and the distance from each to the
+/// nearest vertex of a neighbouring finger. (vertices closer than half
+/// their rest distance, rest under 3 finger radii; smallest posed distance
+/// mm.)
+fn underside_crowding(b: &Body, h: &HandCtx, q: &[Point3]) -> (usize, f32) {
+    if h.palm.is_empty() {
+        return (0, 0.0);
+    }
+    let mut pc = [0f32; 3];
+    for &v in &h.palm {
+        pc = add(pc, q[v as usize]);
+    }
+    let pc = scale(pc, 1.0 / h.palm.len() as f32);
+    let name = |c: usize| base_name(&b.skel, h.fingers[c].joints[0]).to_string();
+    let order = ["Index", "Middle", "Ring", "Pinky"];
+    let find = |f: &str| (0..h.fingers.len()).find(|&c| name(c).starts_with(&format!("LeftHand{f}")));
+    let chains: Vec<Option<usize>> = order.iter().map(|f| find(f)).collect();
+    let verts = |c: usize| -> Vec<usize> {
+        (0..b.wpos.len()).filter(|&v| h.label[v] == c as u32 && h.on_hand[v]).collect()
+    };
+    let (mut n, mut mn) = (0usize, f32::INFINITY);
+    for (i, ci) in chains.iter().enumerate() {
+        let Some(c) = *ci else { continue };
+        let f = &h.fingers[c];
+        if f.pts.len() < 3 {
+            continue;
+        }
+        let mine = verts(c);
+        let mut others = Vec::new();
+        for j in [i.wrapping_sub(1), i + 1] {
+            if let Some(Some(o)) = chains.get(j) {
+                others.extend(verts(*o));
+            }
+        }
+        if others.is_empty() {
+            continue;
+        }
+        for &v in &mine {
+            // Proximal or middle phalanx (axis position before the last joint).
+            let (p0, p2) = (f.pts[0], f.pts[2]);
+            let d = sub(p2, p0);
+            let t = dot(sub(b.wpos[v], p0), d) / dot(d, d).max(1e-12);
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            // Its rest axis point on the phalanx it sits on.
+            let seg = if t < 0.5 * (length(sub(f.pts[1], p0)) / length(d).max(1e-9)) { 0 } else { 1 };
+            let (a, e) = (f.pts[seg], f.pts[seg + 1]);
+            let de = sub(e, a);
+            let ts = (dot(sub(b.wpos[v], a), de) / dot(de, de).max(1e-12)).clamp(0.0, 1.0);
+            let axis_rest = add(a, scale(de, ts));
+            // Facing, posed: the offset from the posed centroid of the
+            // finger skin around that axis point, towards the palm.
+            let off_rest = sub(b.wpos[v], axis_rest);
+            let r = length(off_rest);
+            if r <= 1e-6 {
+                continue;
+            }
+            let mut cen = [0f32; 3];
+            let mut k = 0usize;
+            for &u in &mine {
+                if length(sub(b.wpos[u], axis_rest)) < 1.5 * r {
+                    cen = add(cen, q[u]);
+                    k += 1;
+                }
+            }
+            if k < 3 {
+                continue;
+            }
+            let cen = scale(cen, 1.0 / k as f32);
+            let off = sub(q[v], cen);
+            let to_palm = sub(pc, cen);
+            let (lo, lp) = (length(off), length(to_palm));
+            if lo <= 1e-6 || lp <= 1e-6 || dot(off, to_palm) < 0.3 * lo * lp {
+                continue;
+            }
+            let (mut d0, mut d1) = (f32::INFINITY, f32::INFINITY);
+            for &u in &others {
+                d0 = d0.min(length(sub(b.wpos[v], b.wpos[u])));
+                d1 = d1.min(length(sub(q[v], q[u])));
+            }
+            if d0 < 3.0 * f.radius {
+                mn = mn.min(1e3 * d1);
+                n += (d1 < 0.5 * d0) as usize;
+            }
+        }
+    }
+    (n, if mn.is_finite() { mn } else { 0.0 })
+}
+
+/// Neighbour-finger gaps (crowding): for each pair of adjacent non-thumb
+/// fingers, the smallest posed distance (mm) from the middle phalanx skin
+/// (axis 0.2-0.8) of one to any skin of the other. (min over pairs, number
+/// of pairs below half their rest gap.)
+fn finger_gaps(b: &Body, h: &HandCtx, q: &[Point3]) -> (f32, usize) {
+    let name = |c: usize| base_name(&b.skel, h.fingers[c].joints[0]).to_string();
+    let order = ["Index", "Middle", "Ring", "Pinky"];
+    let (mut mn, mut crowded) = (f32::INFINITY, 0usize);
+    for side in ["Left", "Right"] {
+        let find = |f: &str| {
+            (0..h.fingers.len()).find(|&c| {
+                let n = name(c);
+                n.starts_with(&format!("{side}Hand{f}"))
+            })
+        };
+        for w in order.windows(2) {
+            let (Some(a), Some(c)) = (find(w[0]), find(w[1])) else {
+                continue;
+            };
+            let f = &h.fingers[a];
+            if f.pts.len() < 3 {
+                continue;
+            }
+            let (p0, p1) = (f.pts[1], f.pts[2]);
+            let d = sub(p1, p0);
+            let l2 = dot(d, d).max(1e-12);
+            let mid: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| {
+                    h.label[v] == a as u32 && h.on_hand[v] && {
+                        let t = dot(sub(b.wpos[v], p0), d) / l2;
+                        (0.2..=0.8).contains(&t)
+                    }
+                })
+                .collect();
+            let other: Vec<usize> = (0..b.wpos.len())
+                .filter(|&v| h.label[v] == c as u32 && h.on_hand[v])
+                .collect();
+            if mid.is_empty() || other.is_empty() {
+                continue;
+            }
+            let gap = |p: &[Point3]| {
+                let mut g = f32::INFINITY;
+                for &u in &mid {
+                    for &v in &other {
+                        g = g.min(length(sub(p[u], p[v])));
+                    }
+                }
+                g
+            };
+            let (g0, g1) = (gap(&b.wpos), gap(q));
+            mn = mn.min(1e3 * g1);
+            crowded += (g1 < 0.5 * g0) as usize;
+        }
+    }
+    (if mn.is_finite() { mn } else { 0.0 }, crowded)
 }
 
 fn left_phalanx(b: &Body, o: usize) -> bool {
@@ -990,6 +1364,20 @@ pub fn eval(
                 put("xpen", hw.xpen as f64);
                 put("tip_mm", hw.tip as f64);
                 put("estr", hw.estr as f64);
+                put("crum_root", hw.crum_root as f64);
+                put("fold", hw.fold as f64);
+                put("fold_max", hw.fold_max as f64);
+                put("round_min", hw.round_min as f64);
+                put("flat_n", hw.flat_n as f64);
+                put("gap_min", hw.gap_min as f64);
+                put("gap_n", hw.gap_n as f64);
+                put("spike_n", hw.spike_n as f64);
+                put("spike_mm", hw.spike_mm as f64);
+                put("spike_v", hw.spike_v as f64);
+                put("spike_rest", hw.spike_rest as f64);
+                put("spike_val", hw.spike_val as f64);
+                put("ucrowd_n", hw.ucrowd_n as f64);
+                put("ugap_min", hw.ugap_min as f64);
                 put("palm_n", palm.0 as f64);
                 put("palm_mm", palm.1 as f64);
                 put("punch_n", punch.0 as f64);
