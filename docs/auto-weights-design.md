@@ -723,6 +723,30 @@ game fingers flatter and crowding each other (two-finger intersections
 With correctives the knuckle and fist targets stay hlab's deltas, made
 for hlab's weights, which is most of the remaining self-intersection gap.
 
+Loop 5 (farm, hlab data allowed there from 2026-11-28). Palm widen is off
+(default 0); axial widen keeps the blend the same all round the finger.
+Candidate C: root smoothing 32 + `finger_axial_widen` 1 (dense chains),
+`finger_sparse_tip_lag` 0.2 (phone). Lab, six bodies (game, phone, full),
+C vs main, plain: grip crumple 149 → 37, folds 596 → 262, flips 131 → 61,
+self-intersections 1439 → 885, punch-through 14 → 2, spikes 246 → 200;
+with rebuilt correctives: crumple 235 → 182, flips 310 → 132,
+self-intersections 1494 → 733, two-finger 395 → 267, punch-through 32 → 14.
+Worse: neighbour-pair crowding count 19 → 27 plain (smallest gap 3.2 → 4.0
+mm, hlab 3.9), finger leak 1 → 17 (hlab 366). Lower tip lag on game hands
+trades punch-through for tip error (tip lag 0 → 54 punch-throughs) and was
+dropped; on phone hands tip lag 0.2 costs none. A one-judge quick check
+per render batch steered the loop; its rankings within our candidates were
+low-confidence.
+
+Council 8 (3 blind judges, farm job 1546d6ba, same protocol): plain ours
+20, hlab 22, tie 6 (grip 0-9-3, overhead 6-6, curl 8-2-2, twist 6-5-1;
+game 14-9-1, phone 6-13-5); rebuilt correctives ours 32, hlab 16 (game
+23-1 with grip 6-0, phone 9-15 with grip 0-6 and overhead 0-6); hero tier
+(full) with correctives ours 20, hlab 3, tie 1 (grip 5-0-1). Plain grip
+lost: judges saw our fingers crowded and creased in the underside view, a
+more jagged knuckle silhouette, and on the man's phone hand a long spike
+under the fist. Not merged as defaults.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
