@@ -38,6 +38,7 @@ mod pack;
 mod param;
 mod project;
 mod segment;
+mod solve;
 #[cfg(test)]
 mod tests;
 
