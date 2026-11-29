@@ -314,7 +314,7 @@ mod tests {
         let c = (16 * 32 + 16) * 3;
         assert!(img[c] > 100 && img[c + 1] < 20, "{:?}", &img[c..c + 3]);
         // A fully transparent texture: nothing drawn.
-        let tex = Texture { width: 2, height: 2, rgba: vec![255, 255, 255, 0].repeat(4) };
+        let tex = Texture { width: 2, height: 2, rgba: [255, 255, 255, 0].repeat(4) };
         let hair = Item { pos: &pos, tris: &tris, uvs: Some(&uvs), colors: None, color: [1.0; 3], shade: Shade::Hair { tex: &tex, tint: [1.0; 3], cutoff: 0.33 } };
         let img = render(&cam, &[hair], [0.0; 3], [0.0; 3]);
         assert_eq!(&img[c..c + 3], &[0, 0, 0]);
