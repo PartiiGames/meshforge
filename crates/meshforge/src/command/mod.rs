@@ -2001,6 +2001,7 @@ impl Session {
                     };
                 }
                 if let Some(d) = max_deviation_deg {
+                    #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
                     if !d.is_finite() || !(d > 0.0 && d <= 90.0) {
                         return Err(CommandError::invalid(
                             "max_deviation_deg",
@@ -2010,6 +2011,7 @@ impl Session {
                     opts.max_deviation_deg = d;
                 }
                 if let Some(a) = angle_limit_deg {
+                    #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
                     if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
                         return Err(CommandError::invalid(
                             "angle_limit_deg",
