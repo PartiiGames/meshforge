@@ -762,6 +762,7 @@ fn w5_render_dump() {
                         "finger_sparse_root_smoothing" => {
                             bopts.finger_sparse_root_smoothing = x as u32
                         }
+                        "finger_thumb_base" => bopts.finger_thumb_base = x,
                         _ => panic!("W8_FINGER: unknown option {k}"),
                     }
                 }
