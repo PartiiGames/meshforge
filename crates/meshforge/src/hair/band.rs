@@ -120,7 +120,9 @@ fn parting_points(scalp: &Scalp, step: f32) -> Vec<Seed> {
         let mut cut: Vec<(Point3, f32)> = Vec::new();
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             let (da, db) = (p[a][0] - pl.x, p[b][0] - pl.x);
-            if da * db < 0.0 {
+            // A vertex on the plane counts as the + side (centre partings
+            // often run along a row of vertices at x = 0).
+            if (da >= 0.0) != (db >= 0.0) {
                 let f = da / (da - db);
                 cut.push((add(p[a], scale(sub(p[b], p[a]), f)), c[a] + (c[b] - c[a]) * f));
             }
