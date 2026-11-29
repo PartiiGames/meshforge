@@ -992,6 +992,80 @@ That is garment fitting's job (phase 3), not the weights'.
 synthetic rigs have no named hips and are unchanged). Set
 `hip_crease: false` for the old weights.
 
+## 17. Thumb metacarpal band and far-shape independence (hlab, 2026-11-29)
+
+hlab's game-tier hand gate (`tools/web/hand_sweep.mjs`, m40
+`web_hands_node`) counts, per digit joint, the bind-pose skin vertices
+within 6 mm of the joint along the digit and 20 mm of it that carry at
+least 0.1 on both the joint and its parent; it needs 3. Only the thumb
+metacarpal (`Thumb1`, parent `Hand`) failed: test `thumb_band` on hlab's
+baseline heroes (game and full, both hands alike):
+
+| | hero-man (3 in region) | hero-woman (5 in region) |
+|---|---|---|
+| hlab (MakeHuman) weights | 3 | 5 |
+| default | 2 | 2 |
+| preset before | 2 | 2 |
+| preset (`finger_thumb_base` 0.25) | 3 | 5 |
+
+Cause: the thumb's hand → metacarpal blend (§4.2) is centred on the middle
+of the metacarpal with half-width half its length, so the profile gives the
+metacarpal nothing at or behind its root joint; only the finger smoothing
+brings 0.05-0.17 there. The default fails too. The preset's axial widen
+(§14) also widens the thumb's first knuckle (metacarpal → proximal) to the
+whole metacarpal, which moves about 0.03 of that share on to `Thumb2`; the
+root smoothing does not touch the thumb. The `ForeArmTwist` share (up to
+0.13 at the wrist edge of the region) is the twist ramp's and is unchanged.
+
+Fix, preset only: `finger_thumb_base` (default 0.5, unchanged) centres the
+blend at that fraction of the metacarpal, dense thumbs only, so phone hands
+stay identical under both profiles. The preset uses 0.25: the region's
+vertices get `Thumb1` 0.12-0.30 (MakeHuman 0.15-0.29); 0 gives 0.23-0.56,
+more than MakeHuman. Grip fist (test `thumb_base_grip_numbers`, hlab's
+grip_fist last frame, preset before → after, left hand; right alike; game
+and full equal to 0.01 mm):
+
+| | palm gap mm | thumb across mm | thenar edge stretch max / min |
+|---|---|---|---|
+| hero-man, hlab weights | 9.26 | 0.04 | 1.173 / 0.974 |
+| hero-man, preset before | 9.73 | 0.76 | 1.187 / 0.954 |
+| hero-man, preset | 9.87 | 0.76 | 1.191 / 0.957 |
+| hero-woman, hlab weights | 6.65 | 1.35 | 1.363 / 0.581 |
+| hero-woman, preset before | 7.01 | 3.08 | 1.260 / 0.501 |
+| hero-woman, preset | 7.12 | 3.08 | 1.210 / 0.496 |
+
+Palm gap is the mean over the four fingers of the closest fingertip vertex
+to the palm skin, and it grows by 0.11-0.14 mm, because the thenar part of the
+palm now follows the metacarpal a little. The thumb across the fingers
+does not change. Thenar stretch is about the same on the man and lower on
+the woman. Silhouette holes in the council close-ups (`scripts/grip_holes.py`,
+game and full): plain 1108 before and after (hlab 1290); with rebuilt
+correctives 74 before and after (hlab 1630). Farm job adb5fcdf (luzz).
+
+Body shape away from the hand (test `hand_shape`): each body weighted as
+given and after an edit that leaves every hand vertex where it is. Largest
+weight change on a hand vertex, default and preset alike: waist and hips
+6 % and 25 % wider (up to 4 cm): ≤ 6e-8 on CC0 game/full and hlab's game
+heroes (float rounding); the lowest vertex 4 mm lower (a taller bounding box,
+diagonal +0.15 %): 0; the whole body and skeleton shifted 14 mm: ≤ 5e-6 on
+hlab's heroes, 2.3e-4 on CC0 full. The solve is local: the heat system's
+screening (`H = c/d²`) confines a far edit, and nothing scaled by the body's
+extent (weld tolerance, ray inset, distance floor) moves a hand row. So
+when the hand's vertices and joints are the same, the hand's weights are
+the same to ~1e-7; a 2° change in hlab's fitted fist means the solve saw a
+different hand (positions, joints or triangles near it), not a far change
+reaching it.
+
+Proposal to hlab: hash the `auto_weights` inputs near the hands (positions
+and triangles within the hands' bone segments, and the hand joints' bind
+matrices) for both heavy builds. If they differ, the cause is upstream, in
+the body build (a target or a re-centring that moves the hand by an ulp
+or more, an LOD reduction with a global budget). A rigid shift alone moves
+hand rows by ≤ 5e-6, so a 2° fist change would then be the grip fit
+amplifying a tiny difference. A 1/255 quantisation step can do that. If the
+inputs are byte-identical and the rows still differ, send them to us. No
+meshforge change was made for this.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

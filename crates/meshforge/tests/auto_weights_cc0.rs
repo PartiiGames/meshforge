@@ -355,3 +355,44 @@ fn cc0_shoulder_style() {
     );
     assert!(changed > 50, "Hlab changed only {changed} rows");
 }
+
+/// hlab's humanoid finger names (`LeftLittleProximal`, as in its hair
+/// template heads; its body GLBs use Mixamo's `LeftHandPinky1`) give the
+/// same weights as Mixamo's: every finger joint gets the Finger role,
+/// the little finger too.
+#[test]
+fn cc0_humanoid_finger_names() {
+    if !cc0_dir().join("body_game.obj").exists() {
+        return;
+    }
+    let b = cc0_body("game");
+    let mut h = cc0_body("game");
+    let mut renamed = 0;
+    for bone in h.skel.bones.iter_mut() {
+        let base = bone.name.rsplit(':').next().unwrap().to_string();
+        for side in ["Left", "Right"] {
+            for (mx, hu) in [
+                ("Thumb", "Thumb"),
+                ("Index", "Index"),
+                ("Middle", "Middle"),
+                ("Ring", "Ring"),
+                ("Pinky", "Little"),
+            ] {
+                for (k, seg) in ["Proximal", "Intermediate", "Distal"].iter().enumerate() {
+                    if base == format!("{side}Hand{mx}{}", k + 1) {
+                        bone.name = format!("{side}{hu}{seg}");
+                        renamed += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(renamed, 30, "CC0 skeleton: 15 finger joints a hand");
+    for o in [AutoWeightsOptions::default(), AutoWeightsOptions::for_correctives_runtime()] {
+        let (wm, _) = weights(&b, &o);
+        let (wh, _) = weights(&h, &o);
+        let diff = wm.iter().zip(&wh).filter(|(a, c)| a != c).count();
+        eprintln!("humanoid finger names: {diff} of {} rows differ", wm.len());
+        assert_eq!(diff, 0, "humanoid finger names change the weights");
+    }
+}

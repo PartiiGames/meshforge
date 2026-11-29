@@ -231,6 +231,7 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
             finger_sparse_tip_lag: f32,
             finger_sparse_base_shift: f32,
             finger_sparse_root_smoothing: u32,
+            finger_thumb_base: f32,
             sleeve_hand_cap: f32,
             shoulder_smoothing: u32,
             twist_ramp: (f32, f32),

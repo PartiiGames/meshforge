@@ -14,7 +14,9 @@ pub fn base_name(name: &str) -> &str {
     name.rsplit([':', '|']).next().unwrap_or(name)
 }
 
-const FINGERS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
+/// Finger names: Mixamo's (`LeftHandPinky1`) and the humanoid / VRM style
+/// hlab also uses (`LeftLittleProximal`).
+const FINGERS: [&str; 6] = ["thumb", "index", "middle", "ring", "pinky", "little"];
 
 /// True for joints that only mark a tip (`HeadTop_End`, `LeftToe_End`,
 /// Mixamo's `LeftHandIndex4`). They never get weight but end their parent's
@@ -33,7 +35,7 @@ pub fn is_tip_name(name: &str) -> bool {
 ///   markers ([`is_tip_name`]).
 /// - `Hair`: `hair_*`. `Eye`: `LeftEye`/`RightEye` (and `eye_l`-style names).
 ///   `Tongue`: `tongue*`. `Twist`: names containing `twist`.
-/// - `Finger`: `thumb`/`index`/`middle`/`ring`/`pinky` joints.
+/// - `Finger`: `thumb`/`index`/`middle`/`ring`/`pinky` (or `little`) joints.
 /// - Everything else: `Deform` (includes `Jaw`).
 pub fn role_from_name(name: &str) -> JointRole {
     let b = base_name(name).to_ascii_lowercase();

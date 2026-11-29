@@ -469,6 +469,17 @@ pub struct AutoWeightsOptions {
     pub finger_sparse_base_shift: f32,
     /// [`Self::finger_root_smoothing`] steps for sparse chains. Default 0.
     pub finger_sparse_root_smoothing: u32,
+    /// Centre of the thumb's hand → metacarpal blend, as a fraction of the
+    /// metacarpal from its root joint (the CMC); the half-width stays half
+    /// the metacarpal. Dense thumb chains only (game, hero and full hands).
+    /// Clamped to [0, 0.5]. Default 0.5: the blend starts
+    /// at the root joint, so the skin across the thumb's base keeps the
+    /// hand (hlab's band gate: Thumb1 ≥ 0.1 within 6 mm of the joint on 1-2
+    /// vertices, MakeHuman 3-5). [`Self::for_correctives_runtime`] uses
+    /// 0.25: the blend starts a quarter metacarpal behind the joint, and
+    /// the thumb's base carries 0.12-0.30 metacarpal there, as MakeHuman's
+    /// weights do (design §17).
+    pub finger_thumb_base: f32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
@@ -520,8 +531,9 @@ pub struct AutoWeightsOptions {
 impl AutoWeightsOptions {
     /// The finger profile for runtimes that apply hlab's corrective shapes
     /// (three.js / Partii, Godot, Blender): the default plus
-    /// [`Self::finger_root_smoothing`] 32 and [`Self::finger_axial_widen`] 1.
-    /// Both act on dense finger chains only (3+ rings per phalanx: game,
+    /// [`Self::finger_root_smoothing`] 32, [`Self::finger_axial_widen`] 1 and
+    /// [`Self::finger_thumb_base`] 0.25 (design §17: hlab's thumb band gate).
+    /// All three act on dense finger chains only (3+ rings per phalanx: game,
     /// hero and full hands), so phone hands come out identical to the
     /// default when the weights are solved on the phone mesh itself. A
     /// phone tier reduced from a full-density body weighted with this
@@ -539,6 +551,7 @@ impl AutoWeightsOptions {
         AutoWeightsOptions {
             finger_root_smoothing: 32,
             finger_axial_widen: 1.0,
+            finger_thumb_base: 0.25,
             ..Self::default()
         }
     }
@@ -569,6 +582,7 @@ impl Default for AutoWeightsOptions {
             finger_sparse_tip_lag: -1.0,
             finger_sparse_base_shift: 0.0,
             finger_sparse_root_smoothing: 0,
+            finger_thumb_base: 0.5,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: SLEEVE_HAND_CAP,
