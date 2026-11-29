@@ -117,6 +117,8 @@ pub struct HeadClip {
     pub dt: f32,
     /// First frame of the final hold (jitter is measured from 0.5 s after it).
     pub hold_from: usize,
+    /// Body poses per frame for the `body` colliders (empty: they stay put).
+    pub body: Vec<Pose>,
 }
 
 impl HeadClip {
@@ -158,7 +160,74 @@ impl HeadClip {
             frames,
             dt,
             hold_from: (5.0 * fps) as usize,
+            body: Vec::new(),
         }
+    }
+
+    /// A run clip (6 s at `fps`), the head and body moving together: settle
+    /// 1 s, accelerate to 3 m/s forward (+Z) over 0.6 s while leaning 10
+    /// degrees in, run 3 s (a 2.8 Hz bounce of 3 cm, 1.4 Hz torso yaw of 6
+    /// degrees and 1.5 cm side shift, the head counter-turning half of the
+    /// yaw), stop over 0.6 s, hold 0.8 s. `run_window` gives the steady
+    /// running frames.
+    pub fn run(pivot: Point3, fps: f32) -> HeadClip {
+        let dt = 1.0 / fps;
+        let n = (6.0 * fps) as usize;
+        let ease = |x: f32| {
+            let x = x.clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        let tau = 2.0 * std::f32::consts::PI;
+        let (t0, t1, t2, t3) = (1.0f32, 1.6f32, 4.6f32, 5.2f32);
+        let vmax = 3.0f32;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(n);
+        let mut body = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 * dt;
+            let speed = if t < t0 {
+                0.0
+            } else if t < t1 {
+                vmax * ease((t - t0) / (t1 - t0))
+            } else if t < t2 {
+                vmax
+            } else if t < t3 {
+                vmax * (1.0 - ease((t - t2) / (t3 - t2)))
+            } else {
+                0.0
+            };
+            if i > 0 {
+                z += speed * dt;
+            }
+            // Gait amplitude ramps in and out with the speed.
+            let g = speed / vmax;
+            let bounce = 0.015 * g * (1.0 - (tau * 2.8 * t).cos());
+            let yaw = 6.0 * g * (tau * 1.4 * t).sin();
+            let shift = 0.015 * g * (tau * 1.4 * t + 0.5 * std::f32::consts::PI).sin();
+            let lean = 10.0 * g + 2.0 * g * (tau * 2.8 * t).sin();
+            let qb = qmul(qaxis([0.0, 1.0, 0.0], yaw), qaxis([1.0, 0.0, 0.0], lean));
+            let tb = [shift, bounce, z];
+            let qh = qmul(qaxis([0.0, 1.0, 0.0], -0.5 * yaw), qaxis([1.0, 0.0, 0.0], -0.6 * lean));
+            body.push(Pose { rot: qb, translation: tb, pivot });
+            // Head = body then the neck's turn about the same pivot.
+            frames.push(Pose {
+                rot: qmul(qb, qh),
+                translation: tb,
+                pivot,
+            });
+        }
+        HeadClip {
+            frames,
+            dt,
+            hold_from: (t3 * fps) as usize,
+            body,
+        }
+    }
+
+    /// Frames of steady running in [`HeadClip::run`] (2.2 s to 4.4 s).
+    pub fn run_window(&self) -> std::ops::Range<usize> {
+        let f = |t: f32| ((t / self.dt) as usize).min(self.frames.len());
+        f(2.2)..f(4.4)
     }
 }
 
@@ -173,6 +242,11 @@ pub struct PhysicsOptions {
     pub iterations: u32,
     /// Substeps per clip frame.
     pub substeps: u32,
+    /// Damp each particle's velocity relative to its chain root's (the air
+    /// moves with the body) instead of its world velocity. For clips that
+    /// travel, such as [`HeadClip::run`]: world damping would act as a
+    /// head wind.
+    pub root_frame_damping: bool,
 }
 
 impl Default for PhysicsOptions {
@@ -182,6 +256,7 @@ impl Default for PhysicsOptions {
             damping: 0.04,
             iterations: 8,
             substeps: 2,
+            root_frame_damping: false,
         }
     }
 }
@@ -218,7 +293,21 @@ pub struct PhysicsReport {
 /// Simulates `chains` (bind-pose polylines, root first; the root follows
 /// the head) over `clip`.
 pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, opts: &PhysicsOptions) -> PhysicsReport {
+    simulate_traced(chains, colliders, clip, opts, false).0
+}
+
+/// As [`simulate`], also returning every chain's particles at every clip
+/// frame (`frames[f][chain][particle]`) when `trace` is set. Chains with
+/// fewer than 2 points are left out of both.
+pub fn simulate_traced(
+    chains: &[Vec<Point3>],
+    colliders: &Colliders,
+    clip: &HeadClip,
+    opts: &PhysicsOptions,
+    trace: bool,
+) -> (PhysicsReport, Vec<Vec<Vec<Point3>>>) {
     let mut clock = super::build::Clock::start();
+    let mut traced: Vec<Vec<Vec<Point3>>> = Vec::new();
     let chains: Vec<&Vec<Point3>> = chains.iter().filter(|c| c.len() >= 2).collect();
     let mut rep = PhysicsReport {
         chains: chains.len() as u32,
@@ -229,7 +318,7 @@ pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, 
         ..Default::default()
     };
     if chains.is_empty() || clip.frames.is_empty() {
-        return rep;
+        return (rep, traced);
     }
     let mut x: Vec<Vec<Point3>> = chains.iter().map(|c| c.to_vec()).collect();
     let mut xp = x.clone();
@@ -245,7 +334,9 @@ pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, 
     let mut hist: Vec<Vec<Vec<Point3>>> = Vec::new(); // hold frames
     let hold_start = (clip.hold_from + (0.5 / clip.dt) as usize).min(clip.frames.len());
     let mut prev_pose = clip.frames[0];
+    let mut prev_body = clip.body.first().copied();
     for (fi, pose) in clip.frames.iter().enumerate() {
+        let body_pose = clip.body.get(fi).copied();
         for s in 0..sub_n {
             // Interpolate the pose within the frame (rotation by nlerp).
             let a = (s + 1) as f32 / sub_n as f32;
@@ -261,20 +352,30 @@ pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, 
                 translation: add(scale(prev_pose.translation, 1.0 - a), scale(pose.translation, a)),
                 pivot: pose.pivot,
             };
+            let bp = match (prev_body, body_pose) {
+                (Some(a0), Some(b0)) => Some(lerp_pose(&a0, &b0, a)),
+                _ => None,
+            };
             let cols: Vec<Collider> = colliders
                 .head
                 .iter()
                 .map(|c| c.transformed(&p))
-                .chain(colliders.body.iter().copied())
+                .chain(colliders.body.iter().map(|c| match &bp {
+                    Some(b) => c.transformed(b),
+                    None => *c,
+                }))
                 .collect();
             for (ci, c) in chains.iter().enumerate() {
                 let xs = &mut x[ci];
                 let ps = &mut xp[ci];
                 // Root (and its bind direction) follows the head.
+                let root_prev = xs[0];
                 xs[0] = p.apply(c[0]);
                 ps[0] = xs[0];
+                let vr = if opts.root_frame_damping { sub(xs[0], root_prev) } else { [0.0; 3] };
                 for i in 1..xs.len() {
-                    let v = scale(sub(xs[i], ps[i]), 1.0 - opts.damping);
+                    let rel = sub(sub(xs[i], ps[i]), vr);
+                    let v = add(vr, scale(rel, 1.0 - opts.damping));
                     ps[i] = xs[i];
                     xs[i] = add(add(xs[i], v), g);
                 }
@@ -308,6 +409,10 @@ pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, 
             }
         }
         prev_pose = *pose;
+        prev_body = body_pose;
+        if trace {
+            traced.push(x.clone());
+        }
         for (ci, xs) in x.iter().enumerate() {
             for i in 1..xs.len() {
                 let l = length(sub(xs[i], xs[i - 1]));
@@ -352,7 +457,27 @@ pub fn simulate(chains: &[Vec<Point3>], colliders: &Colliders, clip: &HeadClip, 
     let mut t = Vec::new();
     clock.lap("physics", &mut t);
     rep.ms = t.first().map(|x| x.1).unwrap_or(0.0);
-    rep
+    (rep, traced)
+}
+
+/// Pose between `a` and `b` (rotation by nlerp, translation linear).
+pub(crate) fn lerp_pose(a: &Pose, b: &Pose, t: f32) -> Pose {
+    let sign = if dot4(a.rot, b.rot) < 0.0 { -1.0 } else { 1.0 };
+    let mut q = [0.0f32; 4];
+    for k in 0..4 {
+        q[k] = a.rot[k] * (1.0 - t) + b.rot[k] * t * sign;
+    }
+    let ql = (q.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-9);
+    Pose {
+        rot: q.map(|v| v / ql),
+        translation: add(scale(a.translation, 1.0 - t), scale(b.translation, t)),
+        pivot: b.pivot,
+    }
+}
+
+/// Rotates `v` by the unit quaternion `q` (xyzw).
+pub fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    qrot(q, v)
 }
 
 fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {

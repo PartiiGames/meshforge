@@ -20,6 +20,10 @@ pub(crate) struct Unit {
     pub clump: u32,
     /// Most points of any member strand (caps the segment count).
     pub npts: u32,
+    /// Strand kind (of the larger part after merges).
+    pub kind: super::build::SKind,
+    /// Parting side (-1, 0, +1): units on opposite sides never merge.
+    pub side: i8,
 }
 
 /// Greedy refinement of a polyline: keeps the end points, then inserts the
@@ -73,6 +77,9 @@ pub(crate) fn natural_segments(u: &Unit, tol: f32) -> usize {
 }
 
 fn merge_cost(a: &Unit, b: &Unit) -> f32 {
+    if a.side != 0 && b.side != 0 && a.side != b.side {
+        return f32::INFINITY;
+    }
     const S: [usize; 5] = [0, 4, 8, 12, NS - 1];
     let d: f32 = S.iter().map(|&i| dist(a.center[i], b.center[i])).sum::<f32>() / S.len() as f32;
     let (na, nb) = (a.members.len() as f32, b.members.len() as f32);
@@ -97,6 +104,8 @@ fn merge(a: &Unit, b: &Unit) -> Unit {
         center,
         clump: a.clump.min(b.clump),
         npts: a.npts.max(b.npts),
+        kind: if na >= nb { a.kind } else { b.kind },
+        side: if a.side != 0 { a.side } else { b.side },
     }
 }
 
@@ -268,6 +277,8 @@ mod tests {
                 center: (0..NS).map(|s| [(i % 5) as f32 * 0.01, -(s as f32) * 0.01, (i / 5) as f32 * 0.013]).collect(),
                 clump: i,
                 npts: 10,
+                kind: super::super::build::SKind::Other,
+                side: 0,
             })
             .collect();
         let a = merge_to(units.clone(), 6);

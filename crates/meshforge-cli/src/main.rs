@@ -13,6 +13,8 @@ mod commands;
 mod error;
 mod face;
 mod hair;
+mod hair_h2;
+mod hair_render;
 mod hints;
 mod inspect;
 mod limits;
@@ -250,6 +252,36 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Head sphere segments.
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
+    },
+    /// Hair cards on a real groom export (guides, scalp, template and cast GLBs) against its bake.
+    #[command(after_help = "Examples:\n  meshforge hair-h2 styles/woman-long-straight --out res --tiers hero,game,phone --render\n\nThe folder holds guides.json, scalp.json, forge_asset.json, forge.log, cast.spec.json,\ntemplate_head.glb, template_bake.glb, hero.glb and game.glb. Writes <out>/<style>.h2.json;\n--render adds blind A/B council sheets in <out>/sheets and their key in <out>/key.")]
+    HairH2 {
+        /// Style folder.
+        dir: String,
+        /// Output directory.
+        #[arg(long, default_value = ".")]
+        out: String,
+        /// Tiers (comma separated).
+        #[arg(long, default_value = "hero,game,phone")]
+        tiers: String,
+        /// Timed runs per tier (median reported).
+        #[arg(long, default_value_t = 3)]
+        repeat: usize,
+        /// Coverage raster resolution.
+        #[arg(long, default_value_t = 768)]
+        res: usize,
+        /// Write council sheets.
+        #[arg(long)]
+        render: bool,
+        /// `h2` (bands, parting guard, blended chain weights) or `h1`.
+        #[arg(long, default_value = "h2")]
+        variant: String,
+        /// Also compare hero in the template frame.
+        #[arg(long)]
+        template: bool,
+        /// Seed for the left/right draws (default: the clock).
+        #[arg(long)]
+        seed: Option<u64>,
     },
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
     #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
@@ -589,6 +621,17 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed } => hair_h2::run(&hair_h2::H2Args {
+            dir,
+            out,
+            tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            repeat,
+            res,
+            render,
+            variant,
+            template,
+            seed,
+        }),
         Cmd::Weights {
             body,
             skeleton_from,

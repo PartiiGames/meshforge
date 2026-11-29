@@ -517,6 +517,8 @@ mod tests {
             triangles: s.triangles.clone(),
             coverage: s.positions.iter().map(|p| if p[1] > 0.0 { 1.0 } else { 0.0 }).collect(),
             parting: None,
+            side: None,
+            plane: None,
         };
         // No cards: the whole top is bare.
         let none = coverage_gaps(&scalp, None, &[], &[], 128);

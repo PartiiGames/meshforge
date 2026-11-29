@@ -82,6 +82,10 @@ impl GuideShell {
 /// Height of card roots above the scalp (metres).
 pub(crate) const ROOT_LIFT: f32 = 0.0003;
 
+/// Clearance of hairline and parting band cards above the scalp (metres):
+/// under the guide cards' `head_clearance`, so they form the base layer.
+pub(crate) const BAND_LIFT: f32 = 0.0007;
+
 /// Clearance wanted at fraction `t` along a root segment: from the root
 /// lift at the root up to `clearance` at the next row.
 pub(crate) fn root_clearance(clearance: f32, t: f32) -> f32 {
@@ -397,6 +401,7 @@ pub(crate) fn fill_gaps(
             d = tangent(d, nq);
         }
         let rows = fill_rows(opts);
+        let fill_tile = super::build::pick_tile(&opts.tiles, super::TileKind::Dense, w, made);
         for j in 0..rows {
             if j > 0 {
                 let step = add(q, scale(d, len / (rows - 1) as f32));
@@ -417,10 +422,19 @@ pub(crate) fn fill_gaps(
             out.positions.push(add(c, scale(side, hw)));
             out.normals.push(nq);
             out.normals.push(nq);
-            let v0 = opts.atlas[1] + (opts.atlas[3] - opts.atlas[1]) * j as f32 / (rows - 1) as f32;
-            let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) / opts.atlas_strips.max(1) as f32;
-            out.uvs.push([opts.atlas[0], v0]);
-            out.uvs.push([s1, v0]);
+            match fill_tile {
+                Some(ti) => {
+                    let s = len * j as f32 / (rows - 1) as f32;
+                    out.uvs.push(super::build::tile_uv(&opts.tiles[ti], 0, s));
+                    out.uvs.push(super::build::tile_uv(&opts.tiles[ti], 1, s));
+                }
+                None => {
+                    let v0 = opts.atlas[1] + (opts.atlas[3] - opts.atlas[1]) * j as f32 / (rows - 1) as f32;
+                    let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) / opts.atlas_strips.max(1) as f32;
+                    out.uvs.push([opts.atlas[0], v0]);
+                    out.uvs.push([s1, v0]);
+                }
+            }
         }
         push_strip_tris(out, first, rows);
         out.cards.push(Card {
@@ -430,7 +444,7 @@ pub(crate) fn fill_gaps(
             root,
             first_vertex: first,
             rows,
-            strip: 0,
+            strip: fill_tile.map_or(0, |t| t as u32),
             length: len,
             chain: None,
         });

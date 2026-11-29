@@ -15,9 +15,11 @@
 //!
 //! Scalp: `{"positions": [[x, y, z], ...] | [x, y, z, ...],
 //! "triangles" | "indices": [[a, b, c], ...] | [a, b, c, ...],
-//! "coverage": [...], "parting": [...]}`.
+//! "coverage": [...], "parting": [...]}`. hlab's scalp fields are read too:
+//! `hairline_coverage` (as the coverage), `parting_mask`, `parting_side` and
+//! `parting: {"kind", "x", "from_z"}` (the parting plane).
 
-use super::{Guides, Scalp, Strand, StrandRoot};
+use super::{Guides, PartingPlane, Scalp, Strand, StrandRoot};
 use crate::math::Point3;
 use serde_json::{json, Value};
 
@@ -162,13 +164,28 @@ pub fn read_scalp(bytes: &[u8]) -> Result<Scalp, JsonError> {
     if tr.iter().flatten().any(|&v| v as usize >= pos.len()) {
         return err("scalp JSON: triangle index out of range");
     }
-    let coverage = get(&doc, &["coverage", "density"]).and_then(f32s).unwrap_or_default();
-    let parting = get(&doc, &["parting", "part"]).and_then(f32s);
+    let coverage = get(&doc, &["coverage", "density", "hairline_coverage"]).and_then(f32s).unwrap_or_default();
+    let parting = get(&doc, &["parting_mask", "parting", "part"]).and_then(f32s);
+    let side = get(&doc, &["parting_side", "side"]).and_then(f32s);
+    let n = pos.len();
+    let per_vertex = |v: Option<Vec<f32>>| v.filter(|v| v.len() == n);
+    // `parting` as an object: {"kind": "centre"|"side"|"none", "x", "from_z"}.
+    let plane = doc.get("parting").filter(|p| p.is_object()).and_then(|p| {
+        if p.get("kind").and_then(Value::as_str) == Some("none") {
+            return None;
+        }
+        Some(PartingPlane {
+            x: p.get("x")?.as_f64()? as f32 * s,
+            from_z: p.get("from_z").and_then(Value::as_f64).unwrap_or(f64::NEG_INFINITY) as f32 * s,
+        })
+    });
     Ok(Scalp {
         positions: pos.iter().map(|p| p.map(|c| c * s)).collect(),
         triangles: tr,
         coverage,
-        parting,
+        parting: per_vertex(parting),
+        side: per_vertex(side),
+        plane,
     })
 }
 
@@ -208,7 +225,13 @@ pub fn write_scalp(s: &Scalp) -> Vec<u8> {
         "coverage": s.coverage.iter().map(|&c| r5(c)).collect::<Vec<_>>(),
     });
     if let Some(p) = &s.parting {
-        o["parting"] = Value::Array(p.iter().map(|&c| r5(c)).collect());
+        o["parting_mask"] = Value::Array(p.iter().map(|&c| r5(c)).collect());
+    }
+    if let Some(p) = &s.side {
+        o["parting_side"] = Value::Array(p.iter().map(|&c| r5(c)).collect());
+    }
+    if let Some(p) = &s.plane {
+        o["parting"] = json!({"kind": "plane", "x": r5(p.x), "from_z": r5(p.from_z)});
     }
     serde_json::to_vec(&o).unwrap_or_default()
 }
@@ -254,8 +277,26 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             coverage: vec![1.0, 0.5, 0.0],
             parting: Some(vec![0.0, 1.0, 0.0]),
+            side: Some(vec![1.0, -1.0, 1.0]),
+            plane: Some(PartingPlane { x: 0.25, from_z: -0.5 }),
         };
         assert_eq!(read_scalp(&write_scalp(&s)).unwrap(), s);
         assert!(read_scalp(br#"{"positions":[0,0,0],"triangles":[0,1,2]}"#).is_err());
+    }
+
+    #[test]
+    fn reads_hlab_scalp_fields() {
+        let j = br#"{"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
+            "hairline_coverage":[1,0.5,0],"root_coverage":[1,1,1],
+            "parting":{"kind":"side","x":0.012,"from_z":-0.03,"crown":0.0},
+            "parting_side":[1,-1,1],"parting_mask":[0,1,0.5]}"#;
+        let s = read_scalp(j).unwrap();
+        assert_eq!(s.coverage, vec![1.0, 0.5, 0.0]);
+        assert_eq!(s.parting, Some(vec![0.0, 1.0, 0.5]));
+        assert_eq!(s.side, Some(vec![1.0, -1.0, 1.0]));
+        let p = s.plane.unwrap();
+        assert!((p.x - 0.012).abs() < 1e-6 && (p.from_z + 0.03).abs() < 1e-6);
+        let none = br#"{"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],"parting":{"kind":"none","x":0}}"#;
+        assert_eq!(read_scalp(none).unwrap().plane, None);
     }
 }

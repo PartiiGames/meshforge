@@ -19,3 +19,5 @@ meshforge = { path = "../meshforge", features = ["command", "rayon", "face", "ha
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
+# WebP decoding for hair atlases in `hair-h2` (pure Rust, MIT OR Apache-2.0).
+image-webp = "0.2"

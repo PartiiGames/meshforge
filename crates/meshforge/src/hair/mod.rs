@@ -18,12 +18,16 @@
 //! Units are metres (glTF), Y up, the face towards +Z. Lengths in the
 //! options are metres too; the reports state millimetres where they say so.
 
+pub mod alpha;
+mod band;
 mod build;
 mod cleanup;
+pub mod fit;
 pub(crate) mod geom;
 pub mod json;
 mod lod;
 pub mod metrics;
+pub mod motion;
 pub mod physics;
 pub(crate) mod raster;
 mod rig;
@@ -99,6 +103,21 @@ pub struct Scalp {
     /// Optional parting-band mask per vertex (1 = in the band), used by the
     /// coverage metric to report the parting separately.
     pub parting: Option<Vec<f32>>,
+    /// Optional parting side per vertex (+1 or -1): strands and cards keep
+    /// to their own side of the parting.
+    pub side: Option<Vec<f32>>,
+    /// Optional parting plane (the groom combs each side away from it).
+    pub plane: Option<PartingPlane>,
+}
+
+/// A parting as a plane `x = x` (metres), applying in front of `from_z`
+/// (towards the face, +Z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartingPlane {
+    /// The plane's x.
+    pub x: f32,
+    /// The plane applies where z > `from_z`.
+    pub from_z: f32,
 }
 
 impl Scalp {
@@ -204,6 +223,10 @@ pub struct RigOptions {
     /// any `hair_{k}_{i}` chains are used as they are; otherwise a skeleton
     /// with `Root`, the head bone and generated chains is made.
     pub skeleton: Option<Skeleton>,
+    /// Blend each vertex over its two nearest chains (by distance to the
+    /// chain polylines) and linearly between joints, instead of one chain
+    /// per card: neighbouring cards then move together.
+    pub blend_chains: bool,
 }
 
 impl Default for RigOptions {
@@ -214,6 +237,79 @@ impl Default for RigOptions {
             chains: 0,
             joints: 4,
             skeleton: None,
+            blend_chains: false,
+        }
+    }
+}
+
+/// What an atlas tile is drawn for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileKind {
+    /// Wide inner-layer cards.
+    Dense,
+    /// One clump.
+    Clump,
+    /// Thin clumps at the hairline.
+    Edge,
+    /// Flyaways.
+    Fly,
+    /// Short hairline cards.
+    Hairline,
+}
+
+impl TileKind {
+    /// Parses `dense`, `clump`, `edge`, `fly`, `baby`/`hairline`.
+    pub fn parse(s: &str) -> Option<TileKind> {
+        match s {
+            "dense" => Some(TileKind::Dense),
+            "clump" => Some(TileKind::Clump),
+            "edge" => Some(TileKind::Edge),
+            "fly" => Some(TileKind::Fly),
+            "baby" | "hairline" => Some(TileKind::Hairline),
+            _ => None,
+        }
+    }
+}
+
+/// One alpha tile of the hair atlas: cards of its kind map their width
+/// across `rect` (u) and their length down it (v from the root edge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtlasTile {
+    /// What the tile is drawn for.
+    pub kind: TileKind,
+    /// `[u0, v0, u1, v1]`, glTF UVs (v down); v0 is the root edge.
+    pub rect: [f32; 4],
+    /// Card width the tile is drawn for (metres).
+    pub width: f32,
+    /// Card length the tile's full height stands for (metres).
+    pub length: f32,
+}
+
+/// Re-authored scalp bands: the hairline and the parting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandOptions {
+    /// Overlapping short cards along the hairline (the scalp coverage's 0.5
+    /// contour), combed with the local hair flow.
+    pub hairline: bool,
+    /// Overlapping short cards on both sides of the parting line, combed
+    /// away from it (needs [`Scalp::plane`]).
+    pub parting: bool,
+    /// Keep every guide card on its own side of the parting.
+    pub parting_guard: bool,
+    /// Card spacing along the band (metres); 0 picks one from the tier.
+    pub spacing: f32,
+    /// Card length (metres); 0 picks one from the tier.
+    pub length: f32,
+}
+
+impl Default for BandOptions {
+    fn default() -> Self {
+        BandOptions {
+            hairline: false,
+            parting: false,
+            parting_guard: false,
+            spacing: 0.0,
+            length: 0.0,
         }
     }
 }
@@ -259,6 +355,14 @@ pub struct CardOptions {
     pub kinds: Vec<String>,
     /// Rigging.
     pub rig: RigOptions,
+    /// Atlas tiles by kind (empty: `atlas_strips` equal strips of `atlas`).
+    pub tiles: Vec<AtlasTile>,
+    /// Widest `dense` (inner layer) card at hero tier (metres).
+    pub dense_max_width: f32,
+    /// Share of `fly` strands that get a card (0..1).
+    pub fly_share: f32,
+    /// Hairline and parting bands.
+    pub band: BandOptions,
 }
 
 impl Default for CardOptions {
@@ -282,6 +386,10 @@ impl Default for CardOptions {
             head_center: None,
             kinds: Vec::new(),
             rig: RigOptions::default(),
+            tiles: Vec::new(),
+            dense_max_width: 0.03,
+            fly_share: 1.0,
+            band: BandOptions::default(),
         }
     }
 }
@@ -293,6 +401,8 @@ pub enum CardKind {
     Guide,
     /// A coverage fill card.
     Fill,
+    /// A hairline or parting band card.
+    Band,
 }
 
 /// One card strip: rows of two vertices from root to tip.
@@ -310,7 +420,7 @@ pub struct Card {
     pub first_vertex: u32,
     /// Rows (segments + 1); vertices `first_vertex .. first_vertex + 2 * rows`.
     pub rows: u32,
-    /// Atlas strip.
+    /// Atlas strip (the tile index when [`CardOptions::tiles`] is given).
     pub strip: u32,
     /// Arc length, metres.
     pub length: f32,
@@ -331,6 +441,8 @@ pub struct CardsReport {
     pub cards: u32,
     /// Fill cards among them.
     pub fill_cards: u32,
+    /// Hairline and parting band cards among them.
+    pub band_cards: u32,
     /// Strands used.
     pub strands: u32,
     /// Clumps in the input.

@@ -279,6 +279,8 @@ pub fn groom(style: Style, opts: &SynthOptions) -> SynthGroom {
         triangles: head.triangles.clone(),
         coverage,
         parting,
+        side: None,
+        plane: None,
     };
     // Shoulders: a horizontal capsule below the head (clothed in renders).
     let sy = c[1] - 0.26;

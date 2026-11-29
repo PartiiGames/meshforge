@@ -128,6 +128,11 @@ pub(crate) fn rig(
     let nv = out.positions.len();
     let mut w: Weights = vec![([head, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); nv];
     let nchains = lines.len() as u32;
+    if opts.blend_chains && nchains > 0 {
+        blend(out, &lines, head, opts.rigid_length, &mut w);
+        let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
+        return (sk, w, polylines);
+    }
     for c in out.cards.iter_mut() {
         if c.kind != CardKind::Guide || c.length <= opts.rigid_length || nchains == 0 {
             continue;
@@ -182,6 +187,110 @@ pub(crate) fn rig(
     (sk, w, polylines)
 }
 
+/// Closest point of a polyline: (distance, segment, fraction along it).
+fn closest_on_line(p: Point3, l: &[(u16, Point3)]) -> (f32, usize, f32) {
+    let mut best = (f32::INFINITY, 0usize, 0.0f32);
+    for i in 0..l.len().saturating_sub(1) {
+        let (q, t) = super::geom::closest_on_seg(p, l[i].1, l[i + 1].1);
+        let d = dist(p, q);
+        if d < best.0 {
+            best = (d, i, t);
+        }
+    }
+    best
+}
+
+/// Chain weights of one point on one chain: hat functions centred on each
+/// bone's segment midpoint (linear between joints), the head taking the
+/// part above the chain root. Returns (bone, weight) pairs.
+fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)> {
+    let bones: Vec<u16> = line.iter().map(|x| x.0).filter(|&b| b != u16::MAX).collect();
+    let nb = bones.len();
+    if nb == 0 || line.len() < 2 {
+        return vec![(head, 1.0)];
+    }
+    let (_, i, f) = closest_on_line(p, line);
+    // Position along the chain in segment units; above the root (eye level)
+    // it goes negative with the height over it.
+    let mut s = i as f32 + f;
+    let root = line[0].1;
+    let seg0 = dist(line[0].1, line[1].1).max(1e-4);
+    if i == 0 && f <= 0.0 && p[1] > root[1] {
+        s = -(p[1] - root[1]) / seg0;
+    }
+    let mut out: Vec<(u16, f32)> = Vec::new();
+    let hw = (1.0 - (s + 0.5).abs()).max(0.0);
+    if s < -0.5 {
+        return vec![(head, 1.0)];
+    }
+    if hw > 0.0 {
+        out.push((head, hw));
+    }
+    for (b, &bone) in bones.iter().enumerate() {
+        let c = b as f32 + 0.5;
+        let mut x = (1.0 - (s - c).abs()).max(0.0);
+        if b + 1 == nb && s > c {
+            x = 1.0;
+        }
+        if x > 0.0 {
+            out.push((bone, x));
+        }
+    }
+    let sum: f32 = out.iter().map(|x| x.1).sum();
+    if sum <= 0.0 {
+        return vec![(head, 1.0)];
+    }
+    out.iter().map(|&(b, x)| (b, x / sum)).collect()
+}
+
+/// Blended binding: every vertex of a long card mixes its two nearest
+/// chains (inverse square distance to the chain polylines) and blends
+/// linearly between joints, so neighbouring cards move together.
+fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, w: &mut Weights) {
+    for c in out.cards.iter_mut() {
+        if c.kind != CardKind::Guide || c.length <= rigid {
+            continue;
+        }
+        let mut primary: Option<(f32, u32)> = None;
+        for v in c.first_vertex as usize..(c.first_vertex + 2 * c.rows) as usize {
+            let p = out.positions[v];
+            let mut d: Vec<(f32, usize)> = lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (closest_on_line(p, &l.1).0, i))
+                .collect();
+            d.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            if primary.is_none_or(|x| d[0].0 < x.0) {
+                primary = Some((d[0].0, lines[d[0].1].0));
+            }
+            let take = d.len().min(2);
+            let inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + 0.01).powi(2)).collect();
+            let tot: f32 = inv.iter().sum();
+            let mut acc: Vec<(u16, f32)> = Vec::new();
+            for k in 0..take {
+                for (b, x) in chain_weights(p, &lines[d[k].1].1, head) {
+                    let x = x * inv[k] / tot;
+                    match acc.iter_mut().find(|a| a.0 == b) {
+                        Some(a) => a.1 += x,
+                        None => acc.push((b, x)),
+                    }
+                }
+            }
+            acc.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+            acc.truncate(4);
+            let sum: f32 = acc.iter().map(|x| x.1).sum::<f32>().max(1e-9);
+            let mut j = [head, 0, 0, 0];
+            let mut wt = [0.0f32; 4];
+            for (k, &(b, x)) in acc.iter().enumerate() {
+                j[k] = b;
+                wt[k] = x / sum;
+            }
+            w[v] = (j, wt);
+        }
+        c.chain = primary.map(|x| x.1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +301,22 @@ mod tests {
         assert_eq!(chain_bone("rig:hair_0_12"), Some((0, 12)));
         assert_eq!(chain_bone("hair_x_1"), None);
         assert_eq!(chain_bone("Head"), None);
+    }
+
+    #[test]
+    fn chain_weights_are_linear_between_joints() {
+        let line = vec![(1u16, [0.0, 1.0, 0.0]), (2, [0.0, 0.9, 0.0]), (u16::MAX, [0.0, 0.8, 0.0])];
+        // Mid first segment: all bone 1.
+        let w = chain_weights([0.0, 0.95, 0.0], &line, 0);
+        assert_eq!(w, vec![(1, 1.0)]);
+        // On joint 2 (between the midpoints): half and half.
+        let w = chain_weights([0.0, 0.9, 0.0], &line, 0);
+        assert!(w.iter().all(|x| (x.1 - 0.5).abs() < 1e-5) && w.len() == 2, "{w:?}");
+        // Well above the root: head only. At the root: half head.
+        assert_eq!(chain_weights([0.0, 1.2, 0.0], &line, 0), vec![(0, 1.0)]);
+        let w = chain_weights([0.0, 1.0, 0.0], &line, 0);
+        assert!((w[0].1 - 0.5).abs() < 1e-5 && w[0].0 == 0, "{w:?}");
+        // Past the tip: the last bone.
+        assert_eq!(chain_weights([0.0, 0.7, 0.0], &line, 0), vec![(2, 1.0)]);
     }
 }

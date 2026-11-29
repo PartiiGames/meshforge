@@ -13,7 +13,7 @@
 //! tiled into one PNG. Single-threaded and free of randomness, so the same
 //! input gives the same bytes.
 
-mod font;
+pub mod font;
 pub mod png;
 mod raster;
 pub mod uv;
