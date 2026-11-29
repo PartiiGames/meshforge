@@ -446,6 +446,12 @@ fn squat_belly_stays_on_torso() {
         if let Some(mf) = mf {
             eprintln!("  ea4a5ea (file)  {}", fmt(&measure(b, &l, mf, true)));
         }
+        let off = AutoWeightsOptions {
+            hip_crease: false,
+            ..AutoWeightsOptions::default()
+        };
+        let w = auto_weights_with(&mesh, &b.skel, &off).unwrap().weights;
+        eprintln!("  crease off      {}", fmt(&measure(b, &l, &w, true)));
         for (label, o) in [
             ("default", AutoWeightsOptions::default()),
             ("preset ", AutoWeightsOptions::for_correctives_runtime()),
