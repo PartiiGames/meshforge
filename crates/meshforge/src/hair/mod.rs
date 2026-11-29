@@ -347,6 +347,11 @@ pub struct CardOptions {
     pub fill_spacing: f32,
     /// Most of the budget fill cards may take, 0..1.
     pub fill_budget: f32,
+    /// Overrides the tier's triangle budget (keeping the tier's other
+    /// choices, such as card widths and band spacing).
+    pub triangles: Option<u32>,
+    /// Overrides the tier's card cap.
+    pub cards: Option<u32>,
     /// Head mesh for push-out (default: the scalp).
     pub head: Option<TriSurface>,
     /// Head centre for the outward facing (default: the head's box centre).
@@ -382,6 +387,8 @@ impl Default for CardOptions {
             fill_gaps: true,
             fill_spacing: 0.012,
             fill_budget: 0.15,
+            triangles: None,
+            cards: None,
             head: None,
             head_center: None,
             kinds: Vec::new(),

@@ -47,6 +47,7 @@ pub struct H2Args {
     pub variant: String,
     pub template: bool,
     pub seed: Option<u64>,
+    pub hero_budget: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -597,6 +598,8 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         head: Some(head),
         tiles,
         fly_share: if tier == Tier::Hero { 0.06 } else { 0.0 },
+        // The bands cover the hairline and parting, so fill needs little.
+        fill_budget: if h2 { 0.04 } else { 0.15 },
         band: BandOptions {
             hairline: h2,
             parting: h2,
@@ -610,6 +613,22 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+fn no_parting_band(o: &mut CardOptions, fringe: bool) {
+    if fringe {
+        o.band.parting = false;
+        o.band.parting_guard = false;
+    }
+}
+
+/// The hero triangle budget for `--hero-budget` (None: the tier's own).
+fn hero_triangles(arg: &str, hlab_tris: usize) -> Option<u32> {
+    match arg {
+        "plan" => None,
+        "hlab" => Some(hlab_tris as u32),
+        n => n.parse().ok(),
     }
 }
 
@@ -681,6 +700,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
     };
     eprintln!("[{}] chains {} colliders head {} body {}", inp.style, run_ctx.rig.bones.len(), run_ctx.cols.head.len(), run_ctx.cols.body.len());
     let band_w = 0.012 * s;
+    // A fringe combs forward over the front of the parting: no parting band
+    // or guard there (they would open a line through the fringe).
+    let fringe = inp.asset["parameters"]["fringe"].as_bool().unwrap_or(false);
     let (hlab_cards_s, hlab_total_s) = forge_times(&inp.forge_log);
 
     let mut rows = Vec::new();
@@ -691,7 +713,12 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let tier = Tier::parse(tn).ok_or_else(|| CliError::usage(format!("tier '{tn}'")))?;
         let game_like = tier != Tier::Hero;
         let tl = tiles(&inp.asset, game_like);
-        let o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
+        let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
+        no_parting_band(&mut o, fringe);
+        if tier == Tier::Hero {
+            o.triangles = hero_triangles(&a.hero_budget, inp.hero_hair.tris.len());
+            o.cards = o.triangles.map(|t| (t / 8).max(Tier::Hero.max_cards()));
+        }
         let mut times = Vec::new();
         let mut c = HairCards::default();
         for _ in 0..a.repeat.max(1) {
@@ -702,7 +729,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         times.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
         let gen_ms = times[times.len() / 2];
         let tex = if game_like { inp.game_tex.as_ref() } else { inp.hero_tex.as_ref() };
-        let budget = Some((tier.triangle_budget(), tier.max_cards()));
+        let budget = Some((o.triangles.unwrap_or(tier.triangle_budget()), o.cards.unwrap_or(tier.max_cards())));
         let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&run_ctx), a.res, band_w, budget);
         let report = crate::hair::report_json(&c);
         eprintln!("[{}] ours {} {} tris {} cards ({} band, {} fill) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.fill_cards, gen_ms);
@@ -732,12 +759,15 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
     // Template frame, hero: ours on the template head against the
     // template bake (same guides, same skin).
     if a.template {
-        let o = tier_opts(Tier::Hero, h2, t_region.clone(), None, "Head", tiles(&inp.asset, false));
+        let mut o = tier_opts(Tier::Hero, h2, t_region.clone(), None, "Head", tiles(&inp.asset, false));
+        no_parting_band(&mut o, fringe);
+        o.triangles = hero_triangles(&a.hero_budget, inp.t_bake.tris.len());
+        o.cards = o.triangles.map(|t| (t / 8).max(Tier::Hero.max_cards()));
         let t = Instant::now();
         let c = cards_from_guides(&inp.guides, &inp.scalp, &o);
         let gen_ms = t.elapsed().as_secs_f64() * 1e3;
         let bw = 0.012;
-        let (mo, _) = measure(&of_cards(&c), inp.t_tex.as_ref(), &inp.guides, &inp.scalp, &t_region, None, a.res, bw, Some((25_000, 2_000)));
+        let (mo, _) = measure(&of_cards(&c), inp.t_tex.as_ref(), &inp.guides, &inp.scalp, &t_region, None, a.res, bw, Some((o.triangles.unwrap_or(25_000), o.cards.unwrap_or(2_000))));
         let (mh, _) = measure(&inp.t_bake, inp.t_tex.as_ref(), &inp.guides, &inp.scalp, &t_region, None, a.res, bw, None);
         rows.push(json!({"tier": "hero", "frame": "template", "ours": {"gen_ms_median": r2(gen_ms as f32), "metrics": mo}, "hlab": mh}));
     }

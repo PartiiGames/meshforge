@@ -343,13 +343,14 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     clock.lap("bands", &mut timings);
 
     // Budget in strip segments (two triangles each), with the fill reserve.
-    let budget = tier.triangle_budget();
+    let budget = opts.triangles.unwrap_or(tier.triangle_budget());
     let segments = ((budget / 2) as usize).saturating_sub(band_segments);
     let reserve = if opts.fill_gaps { ((segments as f32) * opts.fill_budget.clamp(0.0, 0.9)) as usize } else { 0 };
     let guide_segments = segments - reserve;
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
     let total_nat: usize = nat.iter().sum();
-    let max_cards = (tier.max_cards() as usize).saturating_sub(bands.cards.len()).max(1);
+    let card_cap = opts.cards.unwrap_or(tier.max_cards()) as usize;
+    let max_cards = card_cap.saturating_sub(bands.cards.len()).max(1);
     if total_nat < guide_segments && us.len() < max_cards {
         // Room to spare: more, narrower sub-clumps (hero).
         let target = (us.len() * guide_segments / total_nat.max(1)).min(max_cards);
@@ -437,7 +438,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         for _ in 0..3 {
             let left = (reserve / per)
                 .saturating_sub(fill_cards as usize)
-                .min((tier.max_cards() as usize).saturating_sub(out.cards.len()));
+                .min(card_cap.saturating_sub(out.cards.len()));
             if left == 0 {
                 break;
             }

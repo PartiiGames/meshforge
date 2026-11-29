@@ -263,8 +263,16 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
             if primary.is_none_or(|x| d[0].0 < x.0) {
                 primary = Some((d[0].0, lines[d[0].1].0));
             }
+            // The two nearest chains, inverse-square, less the third's
+            // weight: a chain's share falls to zero just as it stops being
+            // one of the two nearest, so weights stay continuous across the
+            // groom (neighbouring cards move together, no clump flares out).
             let take = d.len().min(2);
-            let inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + 0.01).powi(2)).collect();
+            let floor = d.get(2).map_or(0.0, |x| 1.0 / (x.0 + 0.01).powi(2));
+            let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + 0.01).powi(2) - floor).collect();
+            if inv.iter().sum::<f32>() <= 1e-9 {
+                inv = vec![1.0; take];
+            }
             let tot: f32 = inv.iter().sum();
             let mut acc: Vec<(u16, f32)> = Vec::new();
             for k in 0..take {
