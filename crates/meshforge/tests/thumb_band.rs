@@ -360,7 +360,7 @@ fn grip_numbers(b: &Body, w: &[Influences4], pose: &[meshforge::math::Mat4], sid
     let tris_of = |f: &dyn Fn(usize) -> bool| -> Vec<u32> {
         b.tris
             .iter()
-            .filter(|t| t.iter().all(|&v| own[v as usize].is_some_and(|o| f(o))))
+            .filter(|t| t.iter().all(|&v| own[v as usize].is_some_and(f)))
             .flatten()
             .copied()
             .collect()
