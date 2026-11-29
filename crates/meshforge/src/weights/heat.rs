@@ -144,6 +144,9 @@ pub fn auto_weights_with(
         opts.twist_ramp,
         arm_ramp,
     );
+    if opts.hip_crease {
+        hip::hip_crease_pass(&mut body_w, &body.positions, &rig, skel);
+    }
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it
     // set and their neighbours: smooth the region it touched plus one ring.
     if let Some(mut mask) = shoulder_mask {
@@ -2502,6 +2505,8 @@ fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
         })
         .collect()
 }
+
+mod hip;
 
 #[cfg(test)]
 mod tests;

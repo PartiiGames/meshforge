@@ -234,6 +234,7 @@ pub fn apply_options(o: &mut AutoWeightsOptions, v: &Value) -> Result<(), String
             sleeve_hand_cap: f32,
             shoulder_smoothing: u32,
             twist_ramp: (f32, f32),
+            hip_crease: bool,
             hair_blend: f32,
             max_factor_bytes: usize,
             visibility_candidates: u8,

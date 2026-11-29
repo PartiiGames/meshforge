@@ -494,6 +494,14 @@ pub struct AutoWeightsOptions {
     pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
+    /// Hip crease pass (design §16): caps the upper legs' weight above the
+    /// groin crease so the lower belly stays with the torso when the thigh
+    /// flexes. Default on: heat alone leaves 0.65–0.75 leg weight on the
+    /// lower belly of hlab's bodies (MakeHuman's: 0.02–0.06), which then
+    /// follows the thighs in a squat (hlab's hero-man game, belly skin
+    /// 129 mm vs 5.5 mm). Rigs without a `Hips`/`Pelvis` joint with two
+    /// downward deforming children are left as they are.
+    pub hip_crease: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -565,6 +573,7 @@ impl Default for AutoWeightsOptions {
             shoulder_smoothing: 0,
             sleeve_hand_cap: SLEEVE_HAND_CAP,
             twist_ramp: (0.15, 0.85),
+            hip_crease: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights
