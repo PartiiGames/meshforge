@@ -69,6 +69,8 @@ pub struct H2Args {
     /// Cross-card smoothing for game and phone (sparser cards), as
     /// `--rig-smooth` (empty: the same as hero).
     pub rig_smooth_lod: String,
+    /// Chain blend override: `<k>,<soft mm>` (empty: the variant's own).
+    pub chain_blend: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -780,6 +782,14 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         rig_smooth(&mut o, &a.rig_smooth)?;
         if game_like {
             rig_smooth(&mut o, &a.rig_smooth_lod)?;
+        }
+        if !a.chain_blend.is_empty() {
+            let v: Vec<f32> = a.chain_blend.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 2 {
+                return Err(CliError::usage(format!("--chain-blend '{}': want <k>,<soft mm>", a.chain_blend)));
+            }
+            o.rig.chain_k = v[0] as u32;
+            o.rig.chain_soft = v[1] * 1e-3;
         }
         if let Some(r) = a.rigid_length {
             o.rig.rigid_length = r * 1e-3;

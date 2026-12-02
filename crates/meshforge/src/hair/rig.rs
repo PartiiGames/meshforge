@@ -129,7 +129,9 @@ pub(crate) fn rig(
     let mut w: Weights = vec![([head, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); nv];
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
-        blend(out, &lines, head, opts.rigid_length, opts.root_pin, &mut w);
+        let k = if opts.chain_k == 0 { 2 } else { opts.chain_k as usize };
+        let soft = if opts.chain_soft > 0.0 { opts.chain_soft } else { 0.01 };
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -248,7 +250,8 @@ fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)
 /// chains (inverse square distance to the chain polylines) and blends
 /// linearly between joints, so neighbouring cards move together. Within
 /// `pin` of the root (arc length along the card) the head takes over.
-fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, pin: f32, w: &mut Weights) {
+#[allow(clippy::too_many_arguments)]
+fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, pin: f32, k_near: usize, soft: f32, w: &mut Weights) {
     for c in out.cards.iter_mut() {
         if c.kind != CardKind::Guide || c.length <= rigid {
             continue;
@@ -282,9 +285,9 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
             // weight: a chain's share falls to zero just as it stops being
             // one of the two nearest, so weights stay continuous across the
             // groom (neighbouring cards move together, no clump flares out).
-            let take = d.len().min(2);
-            let floor = d.get(2).map_or(0.0, |x| 1.0 / (x.0 + 0.01).powi(2));
-            let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + 0.01).powi(2) - floor).collect();
+            let take = d.len().min(k_near.max(1));
+            let floor = d.get(take).map_or(0.0, |x| 1.0 / (x.0 + soft).powi(2));
+            let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + soft).powi(2) - floor).collect();
             if inv.iter().sum::<f32>() <= 1e-9 {
                 inv = vec![1.0; take];
             }

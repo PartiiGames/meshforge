@@ -244,6 +244,12 @@ pub struct RigOptions {
     /// which a vertex fades from the head to its chains (smoothstep), so
     /// roots stay on the scalp. 0: the chains take the root as well.
     pub root_pin: f32,
+    /// Blended binding: chains mixed per vertex (the nearest k, less the
+    /// next one's share, so weights stay continuous). 0 means 2.
+    pub chain_k: u32,
+    /// Blended binding: softening distance of the inverse-square chain
+    /// weights (metres); larger is smoother across the groom. 0 means 0.01.
+    pub chain_soft: f32,
 }
 
 impl Default for RigOptions {
@@ -260,6 +266,8 @@ impl Default for RigOptions {
             smooth_all_cards: false,
             smooth_movers_only: false,
             root_pin: 0.0,
+            chain_k: 0,
+            chain_soft: 0.0,
         }
     }
 }
