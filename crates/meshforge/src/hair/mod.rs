@@ -236,6 +236,10 @@ pub struct RigOptions {
     /// guide cards: cards lying on the scalp among moving ones then move
     /// with them instead of holding still under them.
     pub smooth_all_cards: bool,
+    /// Average only over neighbours that are smoothed themselves (not over
+    /// root rows and head-bound cards): hair lying over another lock's
+    /// pinned roots then keeps moving with the hair around it.
+    pub smooth_movers_only: bool,
     /// Blended binding: the arc length from the card root (metres) over
     /// which a vertex fades from the head to its chains (smoothstep), so
     /// roots stay on the scalp. 0: the chains take the root as well.
@@ -254,6 +258,7 @@ impl Default for RigOptions {
             smooth_radius: 0.02,
             smooth_passes: 3,
             smooth_all_cards: false,
+            smooth_movers_only: false,
             root_pin: 0.0,
         }
     }

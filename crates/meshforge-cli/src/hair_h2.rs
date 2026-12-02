@@ -647,16 +647,18 @@ fn rig_smooth(o: &mut CardOptions, arg: &str) -> CliResult<()> {
     if arg.is_empty() {
         return Ok(());
     }
-    let bad = || CliError::usage(format!("--rig-smooth '{arg}': want <radius mm>,<passes>,<all|guide>"));
+    let bad = || CliError::usage(format!("--rig-smooth '{arg}': want <radius mm>,<passes>,<all|guide|movers|all-movers>"));
     let p: Vec<&str> = arg.split(',').map(str::trim).collect();
     if p.len() != 3 {
         return Err(bad());
     }
     o.rig.smooth_radius = p[0].parse::<f32>().map_err(|_| bad())? * 1e-3;
     o.rig.smooth_passes = p[1].parse().map_err(|_| bad())?;
-    o.rig.smooth_all_cards = match p[2] {
-        "all" => true,
-        "guide" => false,
+    (o.rig.smooth_all_cards, o.rig.smooth_movers_only) = match p[2] {
+        "all" => (true, false),
+        "guide" => (false, false),
+        "movers" => (false, true),
+        "all-movers" => (true, true),
         _ => return Err(bad()),
     };
     Ok(())

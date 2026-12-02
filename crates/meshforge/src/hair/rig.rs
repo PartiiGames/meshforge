@@ -130,7 +130,7 @@ pub(crate) fn rig(
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
         blend(out, &lines, head, opts.rigid_length, opts.root_pin, &mut w);
-        smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards);
+        smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
     }
@@ -321,7 +321,8 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
 /// with those of up to 12 vertices of other cards within `radius` (`iters`
 /// Jacobi passes, four influences kept): cards lying together get nearly
 /// the same skinning, so a clump cannot swing out of the mass on a run.
-fn smooth_across(out: &HairCards, w: &mut Weights, radius: f32, iters: u32, all: bool) {
+/// With `movers`, only smoothed vertices count as neighbours.
+fn smooth_across(out: &HairCards, w: &mut Weights, radius: f32, iters: u32, all: bool, movers: bool) {
     if iters == 0 || radius <= 0.0 {
         return;
     }
@@ -349,7 +350,7 @@ fn smooth_across(out: &HairCards, w: &mut Weights, radius: f32, iters: u32, all:
         grid.query([p[0] - radius, p[1] - radius, p[2] - radius], [p[0] + radius, p[1] + radius, p[2] + radius], &mut buf);
         let mut c: Vec<(f32, u32)> = buf
             .iter()
-            .filter(|&&u| vcard[u as usize] != vcard[v] && vcard[u as usize] != u32::MAX)
+            .filter(|&&u| vcard[u as usize] != vcard[v] && vcard[u as usize] != u32::MAX && (!movers || moving[u as usize]))
             .map(|&u| (dist(p, out.positions[u as usize]), u))
             .filter(|x| x.0 <= radius)
             .collect();
