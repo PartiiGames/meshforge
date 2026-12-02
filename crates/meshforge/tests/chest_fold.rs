@@ -2152,7 +2152,20 @@ fn face_jaw_probes() {
             }
             let (follow, still, jfold, jat) = jaw_open_metrics(b, &f, &bands, w);
             let q = skin_lbs(&b.pos, w, &b.skel, &hd_pose);
-            let (hd, at, _) = fold_edge(&b.pos, &q, &skin_p);
+            let (hd, at, edge) = fold_edge(&b.pos, &q, &skin_p);
+            if std::env::var("FACE_WHERE").is_ok() {
+                if let Some((ta, tc)) = edge {
+                    let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+                    vs.sort_unstable();
+                    vs.dedup();
+                    for v in vs {
+                        let v = v as usize;
+                        let r = &w[v];
+                        let nm = (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", b.skel.bones[r.0[k] as usize].name.rsplit(':').next().unwrap_or(""), r.1[k])).collect::<Vec<_>>().join(" ");
+                        eprintln!("    hd {label} v{v} [{:.2},{:.2},{:.2}] {nm}", b.pos[v][0] * 100.0, b.pos[v][1] * 100.0, b.pos[v][2] * 100.0);
+                    }
+                }
+            }
             line += &format!(
                 " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm (mean), face fold {jfold:.1} @[{:.1},{:.1},{:.1}] || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}]",
                 jat[0] * 100.0, jat[1] * 100.0, jat[2] * 100.0, at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
