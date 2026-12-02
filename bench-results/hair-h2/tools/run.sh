@@ -21,8 +21,8 @@ if [ "${MODE:-eval}" = eval ]; then
   tail -40 $J/res/err.log
   echo "eval $(( $(date +%s)-tb ))s"
 else
-  echo "== workspace tests"; cargo test -q --workspace 2>&1 | tee $J/res/tests.txt | grep -E 'test result|FAILED|panicked|^error' | sort | uniq -c | sort -rn | head -20; echo "tests rc ${PIPESTATUS[0]}"
-  echo "== hair tests"; cargo test -q -p meshforge --features hair,gltf --test hair_synth --test hair_h2 2>&1 | grep -E 'test result|FAILED|panicked|^error'
+  echo "== workspace tests (release, no-fail-fast)"; cargo test --workspace --release --no-fail-fast 2>&1 | tee $J/res/tests.txt | grep -E '^test result|FAILED|panicked|^error'; echo "tests rc ${PIPESTATUS[0]}"
+  echo "== hair tests (release)"; cargo test --release -p meshforge --features hair,gltf --test hair_synth --test hair_h2 2>&1 | grep -E '^test result|FAILED|panicked|^error'
   echo "== clippy"; cargo clippy -q --workspace --all-targets --all-features -- -D warnings 2>&1 | tail -30; echo "clippy rc ${PIPESTATUS[0]}"
   echo "== check-features"; bash scripts/check-features.sh 2>&1 | tail -12; echo "check-features rc ${PIPESTATUS[0]}"
 fi
