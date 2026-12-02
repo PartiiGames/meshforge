@@ -129,7 +129,7 @@ pub(crate) fn rig(
     let mut w: Weights = vec![([head, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); nv];
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
-        blend(out, &lines, head, opts.rigid_length, &mut w);
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -246,15 +246,29 @@ fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)
 
 /// Blended binding: every vertex of a long card mixes its two nearest
 /// chains (inverse square distance to the chain polylines) and blends
-/// linearly between joints, so neighbouring cards move together.
-fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, w: &mut Weights) {
+/// linearly between joints, so neighbouring cards move together. Within
+/// `pin` of the root (arc length along the card) the head takes over.
+fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, pin: f32, w: &mut Weights) {
     for c in out.cards.iter_mut() {
         if c.kind != CardKind::Guide || c.length <= rigid {
             continue;
         }
         let mut primary: Option<(f32, u32)> = None;
+        let f0 = c.first_vertex as usize;
+        let mid = |r: usize| lerp3(out.positions[f0 + 2 * r], out.positions[f0 + 2 * r + 1], 0.5);
+        let mut arc = vec![0.0f32; c.rows as usize];
+        for r in 1..c.rows as usize {
+            arc[r] = arc[r - 1] + dist(mid(r - 1), mid(r));
+        }
         for v in c.first_vertex as usize..(c.first_vertex + 2 * c.rows) as usize {
             let p = out.positions[v];
+            // Share of the chains: 0 at the root, 1 past `pin`.
+            let chain_share = if pin > 0.0 {
+                let t = (arc[(v - f0) / 2] / pin).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            } else {
+                1.0
+            };
             let mut d: Vec<(f32, usize)> = lines
                 .iter()
                 .enumerate()
@@ -274,8 +288,11 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
             if inv.iter().sum::<f32>() <= 1e-9 {
                 inv = vec![1.0; take];
             }
-            let tot: f32 = inv.iter().sum();
+            let tot: f32 = inv.iter().sum::<f32>() / chain_share.max(1e-6);
             let mut acc: Vec<(u16, f32)> = Vec::new();
+            if chain_share < 1.0 {
+                acc.push((head, 1.0 - chain_share));
+            }
             for k in 0..take {
                 for (b, x) in chain_weights(p, &lines[d[k].1].1, head) {
                     let x = x * inv[k] / tot;
