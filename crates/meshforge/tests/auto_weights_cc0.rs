@@ -88,6 +88,19 @@ fn cc0_body_metrics() {
                     eprintln!("island {tier} {lab}: v{v} [{:.3}, {:.3}, {:.3}] {}", p[0], p[1], p[2], b.skel.bones[j as usize].name);
                 }
             }
+            if let Ok(list) = std::env::var("CC0_ROWS") {
+                let nm = |r: &Influences4| -> String {
+                    (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.3}", b.skel.bones[r.0[k] as usize].name.rsplit(':').next().unwrap_or(""), r.1[k])).collect::<Vec<_>>().join(", ")
+                };
+                for v in list.split('/').filter_map(|x| x.parse::<usize>().ok()) {
+                    let mut ring: Vec<usize> = b.tris.iter().filter(|t| t.contains(&(v as u32))).flat_map(|t| t.iter().map(|&u| u as usize)).collect();
+                    ring.sort_unstable();
+                    ring.dedup();
+                    for u in ring {
+                        eprintln!("row {tier} v{v} ~v{u}: ours {} | off {}", nm(&ours[u]), nm(&off[u]));
+                    }
+                }
+            }
         }
         let naive = nearest_bone_weights(&b.positions, &b.skel);
         for (name, w) in [
