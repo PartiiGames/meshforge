@@ -903,9 +903,10 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if game_like && !a.lod_band.is_empty() {
             let v: Vec<f32> = a.lod_band.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if v.len() != 2 && v.len() != 3 {
-                return Err(CliError::usage(format!("--lod-band '{}': want <spacing mm>,<length mm>[,<rows>]", a.lod_band)));
+            if !(2..=4).contains(&v.len()) {
+                return Err(CliError::usage(format!("--lod-band '{}': want <spacing mm>,<length mm>[,<rows>[,<width factor>]]", a.lod_band)));
             }
+            o.band.width_factor = v.get(3).copied().unwrap_or(0.0);
             o.band.spacing = v[0] * 1e-3;
             o.band.length = v[1] * 1e-3;
             o.band.rows = v.get(2).map_or(0, |&r| r as u32);

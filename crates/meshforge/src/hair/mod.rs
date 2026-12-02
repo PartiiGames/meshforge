@@ -341,6 +341,8 @@ pub struct BandOptions {
     /// tile's length: a tile's root end is sparse (alpha), so short band
     /// cards drawn from it leave scalp showing through.
     pub uv_start: f32,
+    /// Hairline card width as a multiple of the spacing; 0 means 2.
+    pub width_factor: f32,
 }
 
 impl Default for BandOptions {
@@ -353,6 +355,7 @@ impl Default for BandOptions {
             length: 0.0,
             rows: 0,
             uv_start: 0.0,
+            width_factor: 0.0,
         }
     }
 }

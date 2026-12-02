@@ -232,7 +232,8 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
     }
     for (si, seed) in seeds.iter().enumerate() {
         let parting = si >= hair_n;
-        let (l, w) = if parting { (1.3 * len, 1.6 * sp) } else { (len, 2.0 * sp) };
+        let wf = if opts.band.width_factor > 0.0 { opts.band.width_factor } else { 2.0 };
+        let (l, w) = if parting { (1.3 * len, 1.6 * sp) } else { (len, wf * sp) };
         // Root: just inside the band edge.
         let start = if parting {
             add(seed.p, scale(seed.out, 0.0008))
