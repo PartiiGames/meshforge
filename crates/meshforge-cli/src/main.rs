@@ -300,7 +300,7 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Fill reserve for game and phone (share of the segments).
         #[arg(long)]
         lod_fill: Option<f32>,
-        /// Hairline/parting band for game and phone: `<spacing mm>,<length mm>`.
+        /// Hairline/parting band for game and phone: `<spacing mm>,<length mm>[,<rows>]`.
         #[arg(long, default_value = "")]
         lod_band: String,
         /// Write each tier's cards as json (diagnostics).

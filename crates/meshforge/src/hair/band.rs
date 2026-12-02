@@ -31,6 +31,7 @@ fn tier_params(opts: &CardOptions) -> (f32, f32, u32) {
     };
     let sp = if opts.band.spacing > 0.0 { opts.band.spacing } else { sp };
     let len = if opts.band.length > 0.0 { opts.band.length } else { len };
+    let rows = if opts.band.rows >= 2 { opts.band.rows } else { rows };
     (sp, len, rows)
 }
 

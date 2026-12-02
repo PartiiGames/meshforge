@@ -317,6 +317,8 @@ pub struct BandOptions {
     pub spacing: f32,
     /// Card length (metres); 0 picks one from the tier.
     pub length: f32,
+    /// Rows per band card (at least 2); 0 picks them from the tier.
+    pub rows: u32,
 }
 
 impl Default for BandOptions {
@@ -327,6 +329,7 @@ impl Default for BandOptions {
             parting_guard: false,
             spacing: 0.0,
             length: 0.0,
+            rows: 0,
         }
     }
 }

@@ -57,7 +57,7 @@ pub struct H2Args {
     pub root_pin: Option<f32>,
     /// Game/phone fill reserve override (share of the segments).
     pub lod_fill: Option<f32>,
-    /// Game/phone hairline band override: `<spacing mm>,<length mm>`.
+    /// Game/phone hairline band override: `<spacing mm>,<length mm>[,<rows>]`.
     pub lod_band: String,
     /// Write each tier's cards (positions, triangles, card kinds) as json
     /// next to the report (diagnostics; derived from the inputs, keep off-repo).
@@ -773,11 +773,12 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if game_like && !a.lod_band.is_empty() {
             let v: Vec<f32> = a.lod_band.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if v.len() != 2 {
-                return Err(CliError::usage(format!("--lod-band '{}': want <spacing mm>,<length mm>", a.lod_band)));
+            if v.len() != 2 && v.len() != 3 {
+                return Err(CliError::usage(format!("--lod-band '{}': want <spacing mm>,<length mm>[,<rows>]", a.lod_band)));
             }
             o.band.spacing = v[0] * 1e-3;
             o.band.length = v[1] * 1e-3;
+            o.band.rows = v.get(2).map_or(0, |&r| r as u32);
         }
         if let Some(p) = a.root_pin {
             o.rig.root_pin = p * 1e-3;
