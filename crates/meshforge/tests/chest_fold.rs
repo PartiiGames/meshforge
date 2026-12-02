@@ -2015,7 +2015,20 @@ fn jaw_open_metrics(b: &Body, f: &FaceRef, bands: &[(&str, Vec<usize>); 4], w: &
     let lo = f.seam_y - 1.5 * f.e;
     let mask: Vec<bool> = (0..b.pos.len()).map(|v| b.skin[v] && b.pos[v][1] > lo && (b.pos[v][0] - f.cx).abs() < 1.5 * f.e).collect();
     let panel = hlab_panel(b, &mask);
-    let (fd, at, _) = fold_edge(&b.pos, &q, &panel);
+    let (fd, at, edge) = fold_edge(&b.pos, &q, &panel);
+    if std::env::var("FACE_WHERE").is_ok() {
+        if let Some((ta, tc)) = edge {
+            let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+            vs.sort_unstable();
+            vs.dedup();
+            for v in vs {
+                let v = v as usize;
+                let r = &w[v];
+                let nm = (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", s.bones[r.0[k] as usize].name.rsplit(':').next().unwrap_or(""), r.1[k])).collect::<Vec<_>>().join(" ");
+                eprintln!("    jo {} v{v} [{:.2},{:.2},{:.2}] back {:.1} {nm}", b.name, b.pos[v][0] * 100.0, b.pos[v][1] * 100.0, b.pos[v][2] * 100.0, (f.seam_z - b.pos[v][2]) * 100.0);
+            }
+        }
+    }
     (follow, still, fd, at)
 }
 
