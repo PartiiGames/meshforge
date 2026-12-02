@@ -80,6 +80,15 @@ fn cc0_body_metrics() {
                 ..Default::default()
             },
         );
+        if std::env::var("CC0_ISLANDS").is_ok() {
+            let (off, _) = weights(&b, &AutoWeightsOptions { clavicle_sternum: false, ..Default::default() });
+            for (lab, w) in [("ours", &ours), ("pass off", &off)] {
+                for (v, j) in island_vertices(&b.tris, w) {
+                    let p = b.positions[v];
+                    eprintln!("island {tier} {lab}: v{v} [{:.3}, {:.3}, {:.3}] {}", p[0], p[1], p[2], b.skel.bones[j as usize].name);
+                }
+            }
+        }
         let naive = nearest_bone_weights(&b.positions, &b.skel);
         for (name, w) in [
             ("ours", &ours),
@@ -438,4 +447,49 @@ fn cc0_humanoid_finger_names() {
         eprintln!("humanoid finger names: {diff} of {} rows differ", wm.len());
         assert_eq!(diff, 0, "humanoid finger names change the weights");
     }
+}
+
+/// Vertices of dominant-joint islands under 3 vertices (as `dominant_islands`
+/// counts them), with the island's joint: a diagnostic for CC0_ISLANDS.
+fn island_vertices(tris: &[[u32; 3]], w: &[Influences4]) -> Vec<(usize, u16)> {
+    let n = w.len();
+    let dom: Vec<u16> = w
+        .iter()
+        .map(|(j, x)| j[(0..4).max_by(|&a, &b| x[a].total_cmp(&x[b])).unwrap_or(0)])
+        .collect();
+    let mut adj = vec![Vec::new(); n];
+    let mut used = vec![false; n];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+            used[a] = true;
+            if dom[a] == dom[b] {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    for v in 0..n {
+        if !used[v] || seen[v] {
+            continue;
+        }
+        let mut comp = vec![v];
+        seen[v] = true;
+        let mut i = 0;
+        while i < comp.len() {
+            for &u in &adj[comp[i]] {
+                if !seen[u] {
+                    seen[u] = true;
+                    comp.push(u);
+                }
+            }
+            i += 1;
+        }
+        if comp.len() < 3 {
+            out.extend(comp.into_iter().map(|u| (u, dom[u])));
+        }
+    }
+    out
 }
