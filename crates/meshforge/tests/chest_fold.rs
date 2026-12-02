@@ -1188,6 +1188,14 @@ fn chest_bend_tests() {
         ] {
             let off = solve(b, &off_opts(base.clone()));
             let on = solve(b, &base);
+            // Locality of the clavicle pass alone: the face pass runs after
+            // it and reads the neck rows it leaves, so with the face pass on
+            // the head's rows differ too (the face pass's own locality is
+            // checked in `face_jaw_probes`).
+            let no_face = AutoWeightsOptions { face_jaw: false, ..base.clone() };
+            let (loff, lon) = (solve(b, &off_opts(no_face.clone())), solve(b, &no_face));
+            let (off_all, on_all) = (off, on);
+            let (off, on) = (&loff, &lon);
             let (mut changed, mut outside, mut hand, mut leg, mut derived) = (0, 0, 0, 0, 0);
             let (mut beyond, mut beyond_max) = (0, 0.0f32);
             let show = std::env::var("CHEST_WHERE").is_ok();
@@ -1248,8 +1256,8 @@ fn chest_bend_tests() {
             for (pose, frames) in bend_poses(b, &u) {
                 let (m, o, x) = (
                     bend(b, &u, &r, &p, &b.weights, &frames),
-                    bend(b, &u, &r, &p, &off, &frames),
-                    bend(b, &u, &r, &p, &on, &frames),
+                    bend(b, &u, &r, &p, &off_all, &frames),
+                    bend(b, &u, &r, &p, &on_all, &frames),
                 );
                 eprintln!("{} {pose}", b.name);
                 eprintln!("  MakeHuman/hlab {}", fmt_bend(&m));
