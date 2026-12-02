@@ -33,23 +33,31 @@
 //! The rule, for a body row at `p` (glTF +Y up, +Z front, as the other
 //! passes): `T` is its share of the head's joints (`Head` and every
 //! deforming joint under it), `N` the rest (the neck, the spine, the
-//! shoulders).
-//! - Neck: `N` is scaled by `1 − smoothstep((T − T0) / (T1 − T0))·q(p)`, so
-//!   where the head already holds most of the row (the face, the cranium)
-//!   the neck goes, and under the jaw and on the neck, where the head holds
-//!   less, the heat blend stays. `q` fades the cap out behind the jaw (see
-//!   `Z0`/`Z1`), so the back of the head and the nape keep their heat rows.
-//!   What the neck loses goes to the head's share.
+//! shoulders), `back = M_z − p_z` its depth behind the seam, and
+//! `q = 1 − smoothstep((back − Z0·E) / ((Z1 − Z0)·E))` fades the pass out
+//! towards the ears, so the back of the head and the nape keep their heat
+//! rows (rows with `q = 0` are not written).
+//! - Neck: `N` is scaled by `1 − q·max(g, h)`, where
+//!   `g = smoothstep((p_y − M_y + GD·E) / (GW·E))` takes it off the lips and
+//!   everything above them (the mouth's inside too), and
+//!   `h = smoothstep((T − T0) / (T1 − T0))` wherever the head already holds
+//!   most of the row (the chin's front, the cheeks, the jaw line). Under the
+//!   jaw, where the head holds less, the heat blend stays. What the neck
+//!   loses goes to the head's share.
 //! - Jaw: of the (new) head share, the jaw (with its children) gets
-//!   `R·smoothstep(b / L)·q(p)` and the rest of the head the remainder, each
-//!   group keeping its own proportions. `b = (M_y − p_y) − S·e` is how far
-//!   below the mouth line `p` lies, where `e = max(0, |p_x − M_x| − H·E)`
-//!   is the lateral offset beyond the mouth corners: the line runs level
-//!   between the corners and rises at slope `S` beyond them, along the
-//!   cheek. `L = L0·E + KL·e` is the ramp's length: a few millimetres at
-//!   the lips (the seam is a slit, so the step falls inside the mouth) and
-//!   several centimetres down the cheek. `q = smoothstep((p_z − M_z + Z1·E)
-//!   / ((Z1 − Z0)·E))` fades the jaw out towards the ear.
+//!   `R·q·(a·smoothstep(b / (L0·E)) + (1 − a)·smoothstep(b / L))` and the rest
+//!   of the head the remainder, each group keeping its own proportions.
+//!   `b = (M_y − p_y) − S·e` is how far below the mouth line `p` lies, where
+//!   `e = max(0, |p_x − M_x| − H·E)` is the lateral offset beyond the mouth
+//!   corners: the line runs level between the corners and rises at slope
+//!   `S` beyond them, along the cheek. The first term is a step of a few
+//!   millimetres at the lips (the seam is a slit, so the step falls inside
+//!   the mouth); `a` keeps it to the middle of the mouth (full up to `A0` of
+//!   the half-width, none at the corners) and to the lips' front (gone from
+//!   `AB0` to `AB0 + AB1` behind the seam). The second is a ramp of length
+//!   `L = L1·E + KL·e`: a centimetre or two at the corners and several
+//!   centimetres down the cheek (MakeHuman: the jaw rises from 0 at the
+//!   corners' height to 0.8 at the jaw line, 4 cm beyond the corners).
 //!
 //! Then the changed rows, grown by `RING_R·E` within the head's rows, are
 //! smoothed with the cotan Laplacian (`2·(SMOOTH_R·E/ē)²` Jacobi steps, the
@@ -113,13 +121,6 @@ const AB1: f32 = 0.4;
 const RING_R: f32 = 0.2;
 const SMOOTH_R: f32 = 0.2;
 
-fn tune(name: &str, d: f32) -> f32 {
-    std::env::var(format!("MF_FACE_{name}"))
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(d)
-}
-
 struct Face {
     /// Joints at or under `Head` (deforming), and those at or under `Jaw`.
     head_set: Vec<bool>,
@@ -153,7 +154,7 @@ fn subtree(skel: &Skeleton, root: usize) -> Vec<bool> {
 }
 
 /// The lip seam (see the module docs), or the hint when no contact is found.
-fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> (Point3, bool) {
+fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> Point3 {
     let (hx, hy) = hint_xy;
     // Front of the face at the hint's height.
     let near = 0.15 * e;
@@ -163,10 +164,10 @@ fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> (Poin
         .map(|p| p[2])
         .fold(f32::NEG_INFINITY, f32::max);
     if !zf.is_finite() {
-        return ([hx, hy, 0.0], false);
+        return [hx, hy, 0.0];
     }
     let c = [hx, hy, zf - 0.08 * e];
-    let rad = tune("SEAM_R", SEAM_R) * e;
+    let rad = SEAM_R * e;
     let n = pos.len();
     let ball: Vec<u32> = {
         let mut b: Vec<u32> = (0..n as u32)
@@ -176,7 +177,7 @@ fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> (Poin
         b
     };
     if ball.is_empty() {
-        return (c, false);
+        return c;
     }
     // Adjacency over the triangles touching the ball's neighbourhood.
     let reach = rad + (GEO_RATIO * EPS + GEO_SLACK) * e * 2.0;
@@ -262,16 +263,9 @@ fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> (Poin
         }
     }
     if k == 0 {
-        return (c, false);
+        return c;
     }
-    (
-        [
-            hx,
-            (s[1] / k as f64) as f32,
-            (s[2] / k as f64) as f32,
-        ],
-        true,
-    )
+    [hx, (s[1] / k as f64) as f32, (s[2] / k as f64) as f32]
 }
 
 fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option<Face> {
@@ -297,11 +291,8 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
     let jaw_all = subtree(skel, jaw);
     let jaw_set: Vec<bool> = (0..skel.len()).map(|j| jaw_all[j] && deform(j)).collect();
     let mx = 0.5 * (a[0] + b[0]);
-    let my = 0.5 * (a[1] + b[1]) - tune("SEAM_Y", SEAM_Y) * e;
-    let (m, _found) = seam(pos, tris, (mx, my), e);
-    if std::env::var("MF_FACE_DEBUG").is_ok() {
-        eprintln!("face pass: E {:.1} cm, seam [{:.1},{:.1},{:.1}] (contact {_found})", e * 100.0, m[0] * 100.0, m[1] * 100.0, m[2] * 100.0);
-    }
+    let my = 0.5 * (a[1] + b[1]) - SEAM_Y * e;
+    let m = seam(pos, tris, (mx, my), e);
     Some(Face {
         head_set,
         jaw_set,
@@ -323,7 +314,7 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
         return false;
     }
     let e = f.e;
-    let (z0, z1) = (tune("Z0", Z0), tune("Z1", Z1));
+    let (z0, z1) = (Z0, Z1);
     let back = f.m[2] - p[2];
     let q = 1.0 - smoothstep((back - z0 * e) / ((z1 - z0) * e));
     if q <= 0.0 {
@@ -336,8 +327,8 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     // Neck: off on the lips and above them, and wherever the head holds
     // most of the row (the chin, the cheeks, the jaw line); under the jaw
     // the heat blend stays.
-    let geo = smoothstep((p[1] - f.m[1] + tune("GD", GD) * e) / (tune("GW", GW) * e));
-    let (t0, t1) = (tune("T0", T0), tune("T1", T1));
+    let geo = smoothstep((p[1] - f.m[1] + GD * e) / (GW * e));
+    let (t0, t1) = (T0, T1);
     let by_t = smoothstep((t / total - t0) / (t1 - t0));
     let keep_n = 1.0 - q * geo.max(by_t);
     let n_new = nk * keep_n;
@@ -345,16 +336,16 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     // Jaw fraction: a step at the lips (the seam is a slit there), fading
     // out towards the corners, and a long ramp down the cheek.
     let dx = (p[0] - f.m[0]).abs();
-    let hw = tune("H", H) * e;
+    let hw = H * e;
     let lat = (dx - hw).max(0.0);
-    let a0 = tune("A0", A0);
+    let a0 = A0;
     let a = (1.0 - smoothstep((dx / hw - a0) / (1.0 - a0)))
-        * (1.0 - smoothstep((back - tune("AB0", AB0) * e) / (tune("AB1", AB1) * e)));
-    let b = (f.m[1] - p[1]) - tune("S", S) * lat;
-    let l0 = tune("L0", L0) * e;
-    let l1 = tune("L1", L1) * e + tune("KL", KL) * lat;
+        * (1.0 - smoothstep((back - AB0 * e) / (AB1 * e)));
+    let b = (f.m[1] - p[1]) - S * lat;
+    let l0 = L0 * e;
+    let l1 = L1 * e + KL * lat;
     let r = if b > 0.0 {
-        tune("R", R) * q * (a * smoothstep(b / l0) + (1.0 - a) * smoothstep(b / l1))
+        R * q * (a * smoothstep(b / l0) + (1.0 - a) * smoothstep(b / l1))
     } else {
         0.0
     };
@@ -441,8 +432,8 @@ pub(super) fn face_jaw_pass(
     }
     let ebar = if ne > 0 { (el / ne as f64) as f32 } else { f.e };
     let rel = if ebar > 0.0 { f.e / ebar } else { 1.0 };
-    let rings = (tune("RING_R", RING_R) * rel).ceil().clamp(0.0, 32.0) as usize;
-    let iters = (2.0 * (tune("SMOOTH_R", SMOOTH_R) * rel).powi(2)).ceil().clamp(0.0, 256.0) as usize;
+    let rings = (RING_R * rel).ceil().clamp(0.0, 32.0) as usize;
+    let iters = (2.0 * (SMOOTH_R * rel).powi(2)).ceil().clamp(0.0, 256.0) as usize;
     for _ in 0..rings {
         let seed = mask.clone();
         for t in tris {

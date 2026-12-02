@@ -1685,8 +1685,9 @@ fn hlab_panel(b: &Body, mask: &[bool]) -> Vec<([u32; 3], [u32; 3])> {
 /// hlab's regression cells (CHEST2_DIR: `{athlete,heavy}-tee-game-{main,92c5c72}.glb`,
 /// hlab data, never committed): skin and tee fold under hlab's own "head
 /// down forward" and "reach to camera" poses and panel, for MakeHuman's
-/// rows (main), the rows shipped at 92c5c72, and re-solved rows (pass off,
-/// default); plus the upper arm share at the front of the armpit.
+/// rows (main), the rows shipped at 92c5c72, and re-solved rows (clavicle
+/// pass off, face pass off, default); plus the upper arm share at the front
+/// of the armpit.
 #[test]
 fn hlab_probe_cells() {
     let Some(dir) = std::env::var_os("CHEST2_DIR").map(PathBuf::from) else {
@@ -1709,6 +1710,7 @@ fn hlab_probe_cells() {
         let b = load(&format!("{who} 92c5c72"), &read("92c5c72"));
         let off = solve(&b, &off_opts(AutoWeightsOptions::default()));
         let on = solve(&b, &AutoWeightsOptions::default());
+        let face_off = solve(&b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
         let eq = (0..b.pos.len()).filter(|&v| on[v] == b.weights[v]).count();
         let close = (0..b.pos.len()).filter(|&v| (0..4).all(|k| (on[v].1[k] - b.weights[v].1[k]).abs() < 0.02 && on[v].0[k] == b.weights[v].0[k])).count();
         eprintln!(
@@ -1719,7 +1721,7 @@ fn hlab_probe_cells() {
             bm.pos.len()
         );
         let mut cells: HashMap<String, f32> = HashMap::new();
-        for (label, bb, w) in [("main (MH)", &bm, &bm.weights), ("92c5c72 file", &b, &b.weights), ("solve off", &b, &off), ("solve default", &b, &on)] {
+        for (label, bb, w) in [("main (MH)", &bm, &bm.weights), ("92c5c72 file", &b, &b.weights), ("solve off", &b, &off), ("solve face off", &b, &face_off), ("solve default", &b, &on)] {
             let skin_p = hlab_panel(bb, &bb.skin);
             let cloth_p = hlab_panel(bb, &bb.cloth);
             let sk = &bb.skel;
@@ -1811,7 +1813,6 @@ fn face_jaw_diag() {
                     _ => ([0; 4], [0.0; 4]),
                 })
                 .collect();
-            face_fold_experiments(&b, &mh, &[("92c5c72 file", &w), ("re-solved (cut)", &on)]);
             sets.push((format!("chest2 {who}"), b, vec![("MH".into(), mh), ("92c5c72 file".into(), w), ("re-solved (cut)".into(), on)]));
         }
     }
@@ -1869,80 +1870,6 @@ fn face_jaw_diag() {
                 }
                 y -= 0.004;
             }
-        }
-    }
-}
-
-/// Head-down fold on hlab's panel for row variants: which rows the face
-/// fold hangs on (FACE_DIAG).
-fn face_fold_experiments(b: &Body, mh: &[Influences4], sets: &[(&str, &Vec<Influences4>)]) {
-    let s = &b.skel;
-    let (head, jaw) = (joint(s, &["Head"]).unwrap(), joint(s, &["Jaw"]).unwrap());
-    let hp = jp(s, head);
-    let jy = jp(s, jaw)[1];
-    let neckish: Vec<bool> = {
-        let neck = joint(s, &["Neck"]).unwrap();
-        (0..s.len()).map(|j| j != head && j != jaw && (j == neck || ancestors(s, j).contains(&neck)) && !ancestors(s, j).contains(&head)).collect()
-    };
-    let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
-    let pose = hlab_pose(s, Some((15.0, 30.0)), &turns);
-    let panel = hlab_panel(b, &b.skin);
-    let nm = |j: usize| s.bones[j].name.rsplit(':').next().unwrap_or("").to_string();
-    let top = |r: &Influences4| (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", nm(r.0[k] as usize), r.1[k])).collect::<Vec<_>>().join(" ");
-    let run = |label: &str, w: &[Influences4]| {
-        let q = skin_lbs(&b.pos, w, s, &pose);
-        let (f, at, e) = fold_edge(&b.pos, &q, &panel);
-        let mut line = format!("  head_down {label:<44} skin {f:5.1} @[{:.1},{:.1},{:.1}]", at[0] * 100.0, at[1] * 100.0, at[2] * 100.0);
-        if let Some((ta, tc)) = e {
-            let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
-            vs.sort_unstable();
-            vs.dedup();
-            for v in vs {
-                let p = b.pos[v as usize];
-                line += &format!("\n      v{v} [{:.1},{:.1},{:.1}] {}", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, top(&w[v as usize]));
-            }
-        }
-        eprintln!("{line}");
-    };
-    let merge = |w: &[Influences4], f: &dyn Fn(usize, usize) -> Option<usize>| -> Vec<Influences4> {
-        w.iter()
-            .enumerate()
-            .map(|(v, r)| {
-                let mut acc: Vec<(u16, f32)> = Vec::new();
-                for k in 0..4 {
-                    if r.1[k] <= 0.0 {
-                        continue;
-                    }
-                    let j = f(v, r.0[k] as usize).unwrap_or(r.0[k] as usize) as u16;
-                    match acc.iter_mut().find(|a| a.0 == j) {
-                        Some(a) => a.1 += r.1[k],
-                        None => acc.push((j, r.1[k])),
-                    }
-                }
-                acc.sort_by(|a, c| c.1.total_cmp(&a.1));
-                let mut o: Influences4 = ([0; 4], [0.0; 4]);
-                for (k, a) in acc.iter().take(4).enumerate() {
-                    o.0[k] = a.0;
-                    o.1[k] = a.1;
-                }
-                o
-            })
-            .collect()
-    };
-    let in_face = |v: usize, depth: f32| b.skin[v] && b.pos[v][1] > jy - depth && b.pos[v][2] > hp[2] - 0.02;
-    run("MH (main rows)", mh);
-    for (l, w) in sets {
-        run(l, w);
-        run(&format!("{l} jaw->head"), &merge(w, &|_, j| (j == jaw).then_some(head)));
-        for (d, dl) in [(0.035f32, "mouth"), (0.06, "chin"), (0.09, "under chin")] {
-            run(&format!("{l} neck->head above {dl}"), &merge(w, &|v, j| (neckish[j] && in_face(v, d)).then_some(head)));
-            let mut sw = (*w).clone();
-            for v in 0..b.solve_n.min(mh.len()) {
-                if in_face(v, d) && mh[v].1[0] > 0.0 {
-                    sw[v] = mh[v];
-                }
-            }
-            run(&format!("{l} MH rows above {dl}"), &sw);
         }
     }
 }
