@@ -722,21 +722,38 @@ fn forge_eyes(log: &str) -> Option<Point3> {
 }
 
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
+    let game = tier == Tier::Game;
+    let lod = tier != Tier::Hero;
     CardOptions {
         tier,
         head: Some(head),
         tiles,
         fly_share: if tier == Tier::Hero { 0.06 } else { 0.0 },
-        // The bands cover the hairline and parting, so fill needs little.
-        fill_budget: if h2 { 0.04 } else { 0.15 },
+        // The bands cover the hairline and parting, so fill needs little;
+        // it plugs the holes the views still see (L33-L38).
+        fill_budget: match (h2, tier) {
+            (false, _) => 0.15,
+            (true, Tier::Hero) => 0.08,
+            (true, Tier::Game) => 0.10,
+            _ => 0.04,
+        },
+        fill_views: h2,
         tuck: if h2 { 0.0075 } else { 0.0 },
         // Game and phone: looser point cuts leave segments for more,
         // shorter cards (coverage), as hlab's game LOD does.
-        point_tolerance: if h2 && tier != Tier::Hero { 0.003 } else { 0.0008 },
+        point_tolerance: if h2 && lod { 0.003 } else { 0.0008 },
+        // A tile's root end is sparse: game cards start past it (L27).
+        uv_root_skip: if h2 && game { 0.08 } else { 0.0 },
         band: BandOptions {
             hairline: h2,
             parting: h2,
             parting_guard: h2,
+            // Band cards draw the tile's dense middle (L23); game bands
+            // are denser and wider (L33).
+            uv_start: if h2 { 0.3 } else { 0.0 },
+            spacing: if h2 && game { 0.007 } else { 0.0 },
+            length: if h2 && game { 0.030 } else { 0.0 },
+            width_factor: if h2 && game { 3.0 } else { 0.0 },
             ..Default::default()
         },
         rig: RigOptions {
@@ -745,7 +762,16 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             blend_chains: h2,
             // Short cards lying among long ones follow the chains too, so
             // neighbours move as one (the smoothing blends the rest).
-            rigid_length: if h2 { 0.05 } else { 0.12 },
+            rigid_length: if h2 { 0.02 } else { 0.12 },
+            // Roots stay on the scalp (L16); the smoothing averages over
+            // moving vertices only, so pinned roots don't hold the hair
+            // lying over them (L22); sparser game cards smooth wider.
+            root_pin: if h2 { 0.015 } else { 0.0 },
+            smooth_radius: if lod { 0.036 } else { 0.02 },
+            smooth_passes: 3,
+            smooth_movers_only: h2,
+            chain_k: if h2 { 3 } else { 0 },
+            chain_soft: if h2 { 0.03 } else { 0.0 },
             ..Default::default()
         },
         ..Default::default()
