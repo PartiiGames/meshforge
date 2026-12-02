@@ -28,7 +28,8 @@
 //! - `a` is the distance from `p` to the upper arm's segment, in `La`.
 //!
 //! The girdle's total weight is capped at `1 − g·(1 − m(s)·d(drop))`, where
-//! `m = smoothstep((s − M0) / (M1 − M0))` is the ramp along the clavicle and
+//! `m = MX·smoothstep((s − M0) / (M1 − M0))` is the ramp along the clavicle
+//! (with a ceiling `MX` < 1: the gate is full only well inside the shoulder) and
 //! `d = 1 − smoothstep((drop − D0) / (D1 − D0))` empties the chest below
 //! it. The gate `g` confines the pass to the front of the chest: it fades in
 //! with `f` (the trapezius, the top of the shoulder and the back keep the
@@ -46,12 +47,14 @@
 //! smoothed with the cotan Laplacian: the mask grown by a fixed radius and
 //! held to the pass's region, with a step count that gives every tier the
 //! same smoothing radius. Last, a continuous top-`k` ([`soft_top_k`]) on
-//! those rows keeps the output's top-`k` cut from making the girdle share
-//! jump between neighbouring rows.
+//! those rows and on the trunk band below the chest ([`trunk_band`]) keeps
+//! the output's top-`k` cut from making the girdle's or a spine joint's
+//! share jump between neighbouring rows.
 //!
-//! Rows outside the region, and rows with any hand or finger weight and
-//! the two rings around them (see `protected_rows`), are never written, so the arms, the hands, the fingers, the head, the back
-//! and the legs keep their weights bit for bit.
+//! Rows outside the region and the band, and rows with any hand or finger
+//! weight and the rings around them (see `protected_rows`), are never
+//! written, so the arms, the hands, the fingers, the head and the legs keep
+//! their weights bit for bit.
 
 use super::{set_row, smoothstep};
 use crate::math::{dot, length, scale, sub, Point3};
@@ -108,7 +111,17 @@ const U1: f32 = 1.2;
 /// Fade near the upper arm (upper-arm lengths from its segment): off within
 /// `A0`, full from `A1` (the arm's skin lies within about 0.2).
 const A0: f32 = 0.2;
-const A1: f32 = 0.55;
+const A1: f32 = 0.35;
+/// Ceiling of the ramp `m` (design §18.4): where the gate is full, the
+/// girdle keeps at most `MX` of a row even at the ramp's top. The hero
+/// woman's upper chest 6 cm from the midline at the clavicle's level held
+/// 0.74 without it (MakeHuman: 0.60), and her top's collar, which copies
+/// that row, folded 65° in the reach pose.
+const MX: f32 = 0.7;
+/// The trunk band's edges (clavicle lengths over the clavicles, and a
+/// share of the shoulders' half span): see [`trunk_band`].
+const TT: f32 = 0.3;
+const TX1: f32 = 0.9;
 /// Smoothing radii in clavicle lengths: the mask grows by `RING_R` (held to
 /// the pass's region) and `n = 2·(SMOOTH_R·L/ē)²` Jacobi steps of λ = 0.5
 /// spread over about `SMOOTH_R` for a mean edge `ē`, so every tier gets the
@@ -169,7 +182,7 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
     if g <= 0.0 {
         return None;
     }
-    let m = smoothstep((s - M0) / (M1 - M0));
+    let m = MX * smoothstep((s - M0) / (M1 - M0));
     let dd = 1.0 - smoothstep((drop - D0) / (D1 - D0));
     Some((1.0 - g * (1.0 - m * dd), sh > -N1 && rise < U0))
 }
@@ -372,6 +385,46 @@ fn soft_top_k(w: &mut SkinWeights, rows: &[bool], k: usize) {
     }
 }
 
+/// The trunk band (design §18.4): rows above the waist (the second joint
+/// above the hips on the clavicles' parent chain), below `TT` clavicle
+/// lengths over the clavicles and inside `TX1` of the shoulders' half span,
+/// never `keep_out` rows. Below the chest the heat rows of a long spine
+/// chain hold 5–6 spine joints with small, near-equal weights, so the
+/// output's top-4 cut swaps two of them between neighbouring rows (hlab's
+/// full tier hero man: `Spine` 0.11 against `hl_spine02` 0.10 on the
+/// abdomen, a 3.9 mm step over a 7 mm edge and a 52° fold in the hunch);
+/// [`soft_top_k`] on the band keeps those rows continuous.
+fn trunk_band(pos: &[Point3], gs: &[Girdle], skel: &Skeleton, rig: &Rig, keep_out: &[bool]) -> Vec<bool> {
+    let n = skel.len();
+    let mut chain = vec![gs[0].spine as usize];
+    while let Some(p) = chain.last().and_then(|&j| skel.bones[j].parent).map(|p| p as usize).filter(|&p| p < n) {
+        if chain.contains(&p) {
+            break;
+        }
+        chain.push(p);
+        let nm = skel.bones[p].name.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+        if nm == "hips" || nm == "pelvis" {
+            break;
+        }
+    }
+    // chain: spine top .. hips; the waist is the second joint above the hips.
+    if chain.len() < 3 {
+        return vec![false; pos.len()];
+    }
+    let waist = rig.pos[chain[chain.len() - 3]][1];
+    let k = gs.len() as f32;
+    let lc = gs.iter().map(|g| g.l).sum::<f32>() / k;
+    let cy = gs.iter().map(|g| g.c[1]).sum::<f32>() / k;
+    let cx = gs.iter().map(|g| g.c[0]).sum::<f32>() / k;
+    let hx = gs.iter().map(|g| (g.arm.0[0] - cx).abs()).sum::<f32>() / k;
+    (0..pos.len())
+        .map(|v| {
+            let p = pos[v];
+            !keep_out[v] && p[1] > waist && p[1] < cy + TT * lc && (p[0] - cx).abs() < TX1 * hx
+        })
+        .collect()
+}
+
 /// The pass (see the module docs) on the body's rows: cap, masked
 /// smoothing with `stiffness`, continuous top-`k_out`. Returns the number
 /// of rows it wrote.
@@ -421,6 +474,8 @@ pub(super) fn clavicle_sternum_pass(
         }
     }
     smooth(w, stiffness, iters, 0.5, Some(&mask));
-    soft_top_k(w, &mask, k_out);
+    let band = trunk_band(pos, &gs, skel, rig, &keep_out);
+    let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
+    soft_top_k(w, &rows, k_out);
     mask.iter().filter(|&&m| m).count()
 }
