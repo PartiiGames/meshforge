@@ -469,6 +469,17 @@ pub struct AutoWeightsOptions {
     pub finger_sparse_base_shift: f32,
     /// [`Self::finger_root_smoothing`] steps for sparse chains. Default 0.
     pub finger_sparse_root_smoothing: u32,
+    /// Centre of the thumb's hand → metacarpal blend, as a fraction of the
+    /// metacarpal from its root joint (the CMC); the half-width stays half
+    /// the metacarpal. Dense thumb chains only (game, hero and full hands).
+    /// Clamped to [0, 0.5]. Default 0.5: the blend starts
+    /// at the root joint, so the skin across the thumb's base keeps the
+    /// hand (hlab's band gate: Thumb1 ≥ 0.1 within 6 mm of the joint on 1-2
+    /// vertices, MakeHuman 3-5). [`Self::for_correctives_runtime`] uses
+    /// 0.25: the blend starts a quarter metacarpal behind the joint, and
+    /// the thumb's base carries 0.12-0.30 metacarpal there, as MakeHuman's
+    /// weights do (design §17).
+    pub finger_thumb_base: f32,
     /// How the shoulder is weighted (design §12.2). Default
     /// [`ShoulderStyle::Heat`].
     pub shoulder_style: ShoulderStyle,
@@ -494,6 +505,27 @@ pub struct AutoWeightsOptions {
     pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
+    /// Hip crease pass (design §16): caps the upper legs' weight above the
+    /// groin crease so the lower belly stays with the torso when the thigh
+    /// flexes. Default on: heat alone leaves 0.65–0.75 leg weight on the
+    /// lower belly of hlab's bodies (MakeHuman's: 0.02–0.06), which then
+    /// follows the thighs in a squat (hlab's hero-man game, belly skin
+    /// 129 mm vs 5.5 mm). Rigs without a `Hips`/`Pelvis` joint with two
+    /// downward deforming children are left as they are.
+    pub hip_crease: bool,
+    /// Clavicle sternum pass (design §18): caps the shoulder girdle's
+    /// weight (the clavicle and every joint below it) on the front of the
+    /// chest and moves the excess to the clavicles' parent (`Spine2` /
+    /// `UpperChest`), so the sternum and the pectorals stay with the spine
+    /// when the shoulders move. Faded out towards the shoulder cap, the arm
+    /// and the back, which keep their weights; the neck keeps its own.
+    /// Default on: heat alone gives the clavicles 0.8–1.0 of the sternum
+    /// and 0.4–0.6 of the pectorals on hlab's bodies (MakeHuman's: 0.1–0.2
+    /// and 0), and the chest folds over when the shoulders roll forward
+    /// (hlab's baseline hero man: 104° against MakeHuman's 23°). Rigs
+    /// without the shoulder joints (see
+    /// [`super::skeleton_roles::Shoulder`]) are left as they are.
+    pub clavicle_sternum: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -512,8 +544,9 @@ pub struct AutoWeightsOptions {
 impl AutoWeightsOptions {
     /// The finger profile for runtimes that apply hlab's corrective shapes
     /// (three.js / Partii, Godot, Blender): the default plus
-    /// [`Self::finger_root_smoothing`] 32 and [`Self::finger_axial_widen`] 1.
-    /// Both act on dense finger chains only (3+ rings per phalanx: game,
+    /// [`Self::finger_root_smoothing`] 32, [`Self::finger_axial_widen`] 1 and
+    /// [`Self::finger_thumb_base`] 0.25 (design §17: hlab's thumb band gate).
+    /// All three act on dense finger chains only (3+ rings per phalanx: game,
     /// hero and full hands), so phone hands come out identical to the
     /// default when the weights are solved on the phone mesh itself. A
     /// phone tier reduced from a full-density body weighted with this
@@ -531,6 +564,7 @@ impl AutoWeightsOptions {
         AutoWeightsOptions {
             finger_root_smoothing: 32,
             finger_axial_widen: 1.0,
+            finger_thumb_base: 0.25,
             ..Self::default()
         }
     }
@@ -561,10 +595,13 @@ impl Default for AutoWeightsOptions {
             finger_sparse_tip_lag: -1.0,
             finger_sparse_base_shift: 0.0,
             finger_sparse_root_smoothing: 0,
+            finger_thumb_base: 0.5,
             shoulder_style: ShoulderStyle::Heat,
             shoulder_smoothing: 0,
             sleeve_hand_cap: SLEEVE_HAND_CAP,
             twist_ramp: (0.15, 0.85),
+            hip_crease: true,
+            clavicle_sternum: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights

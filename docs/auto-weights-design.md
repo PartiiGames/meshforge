@@ -882,6 +882,323 @@ test: no poke deeper than 1 mm). hlab's sleeve gate (`sleeve_gap_node`,
 docs/TESTING.md) is a bind-pose see-through test, so weights cannot change
 it.
 
+## 16. Hip crease: the thigh's weight stops at the groin
+
+hlab's squat report (2026-11-29, `far_squat_side`: both upper legs 90°
+about −x, knees 120°): the lower belly followed the thighs. On the hero
+man (game tier, ea4a5ea file) skin vertex 6633, on the lower belly near
+the centre line, moved 129.4 mm under our weights and 5.5 mm under
+MakeHuman's, and the tee's front hem moved 95 mm against 12 mm. The file's
+four influences on v6633: LeftUpperLeg 0.38, RightUpperLeg 0.27, Spine
+0.18, Hips 0.17. Main's recomputed rows move it 145 mm.
+
+**Where.** Every hlab body and tier, under both profiles (the default
+and `for_correctives_runtime` give the same weights in this region): the
+leg share of the lower-belly band is 0.22–0.78, 0.6–0.78 on most bodies. MakeHuman's is 0.02–0.06.
+
+**Cause.** The torso's segments (Hips→Spine, Spine→Chest) run up the
+back half of the body, so the lower belly is 12–14 cm from its nearest
+torso bone while the front of the thigh is 6–8 cm from the thigh bone.
+[BP07]'s `H = 1/d²` therefore pins the belly about four times more weakly
+than the thigh, and the legs' heat diffuses up to the navel.
+
+**Rejected.** An attachment change: pelvis segments from `Hips` to each
+hip joint, owned by `Hips`, with the pelvis side of the hip joint
+(closest point at t = 0) given to the pelvis alone. It brought the belly's
+leg share only to 0.45–0.5. A larger `c` or a bone-relative `d` would
+change every other joint (grip, shoulder, fingers).
+
+**Fix: `hip_crease_pass`** (`weights/heat/hip.rs`, after the twist pass,
+`AutoWeightOptions::hip_crease`, default on). Per upper leg (hip joint
+`J`, unit axis `u`, length `L`): `s = (p − J)·u / L`, `m` = medial offset
+from the axis in lengths `L`, `f` = cosine of that offset to the front
+(+Z). The crease coordinate is `c = s − K·m·f`: on the front it runs down
+to the pubis like the inguinal fold, behind it stays level so the buttock
+follows the thigh. The leg's total weight (upper leg and everything below
+it) is capped at `smoothstep((c − S0)/(S1 − S0))` and the excess goes to
+the hips joint. Constants: S0 = −0.2, S1 = 0.3, K = 1.0; rows more than
+0.8 L off the thigh axis, or with `c ≥ S1`, are never read, so knees,
+shins, arms, hands and fingers are bit-identical (checked: 0 rows change
+outside the pelvis on every body).
+
+Two variants were measured and dropped. Spreading the excess over the
+row's torso joints in proportion puts spine weight on the front of the
+pelvis, which pinches into the crease when the spine flexes (hlab's
+`jump` clip: groin ratio 0.58, MakeHuman 0.74). Smoothing the capped rows
+pulls leg weight back up the belly and folds more triangles. K = 0.8
+leaves 0.38 leg weight on the pubic band (MakeHuman 0.19–0.20); K = 1.5
+folds more triangles in the crease.
+
+**Measured** (`tests/hip_crease.rs`, `squat_belly_stays_on_torso`, LBS,
+correctives off; MH = MakeHuman's weights as hlab ships them; "off" =
+`hip_crease: false`, i.e. main). Lower-belly band mean displacement, mm,
+with its leg share in brackets:
+
+| body | crowd | phone | game | mobile |
+|---|---|---|---|---|
+| hero man, off | 145.5 (0.72) | 133.3 (0.65) | 129.2 (0.65) | 124.2 (0.63) |
+| hero man, on | 9.6 (0.05) | 2.4 (0.01) | 3.6 (0.02) | 1.6 (0.01) |
+| hero man, MH | 7.8 (0.04) | 5.1 (0.03) | 7.8 (0.04) | 7.1 (0.04) |
+| hero woman, off | 92.7 (0.59) | 94.9 (0.60) | 124.6 (0.77) | 59.7 (0.37) |
+| hero woman, on | 15.9 (0.11) | 3.9 (0.03) | 2.7 (0.02) | 0.5 (0.00) |
+| hero woman, MH | 8.9 (0.06) | 8.9 (0.06) | 7.0 (0.05) | 6.5 (0.04) |
+| person-1113-00, off | 134.3 (0.77) | 88.5 (0.49) | 130.7 (0.75) | 135.7 (0.78) |
+| person-1113-00, on | 10.7 (0.07) | 0.0 (0.00) | 5.1 (0.03) | 2.6 (0.02) |
+| person-1113-00, MH | 2.5 (0.02) | 3.3 (0.02) | 7.5 (0.05) | 7.0 (0.04) |
+| person-1113-01, off | 110.8 (0.52) | 44.1 (0.22) | 145.4 (0.69) | 129.3 (0.62) |
+| person-1113-01, on | 10.7 (0.06) | 3.2 (0.02) | 2.0 (0.01) | 1.3 (0.01) |
+| person-1113-01, MH | 11.6 (0.06) | 11.6 (0.06) | 9.1 (0.04) | 7.0 (0.04) |
+
+Hero man v6633: off 145–163 mm, on 0.0 mm (crowd 7.8), MH 5.4–5.5. The
+ea4a5ea file hlab measured (4 influences per vertex) gives 129.4. The
+tee's front hem (y 0.93–0.96, |x| < 0.04, front; garment rows from the
+nearest skin vertex): game off 166.6, on 11.4, MH 18.9; mobile off 160.0,
+on 2.6, MH 17.6; phone off 183.2, on 26.1, MH 17.7. On the uncut
+baseline (phone, game, full) the belly band is 0.0–1.3 mm on (MH 6–7), and
+the pubic band just above the crotch keeps 0.19–0.37 leg weight (MH
+0.11–0.27), 15–46 mm (MH 20–34). Before (game tier), it kept 0.69–0.70
+leg weight and moved 92–124 mm. Gate: within 8 mm of MH (12 mm on the crowd tier, where the
+band is 2–9 vertices on hand-wide triangles). Squat volume change on the
+game baseline man: −13.9% → −6.8% (MH −6.0%).
+
+**Bend tests** (`hip_crease_bend_tests`, 16 rc samples and 7 baseline or
+report bodies; sums over bodies of ridge folds / stretched edges /
+crumpled triangles, and the lowest buttock and groin ratios):
+
+- On the samples every pose improves on before and lands at or under
+  MakeHuman: hip flex 90 ridge 235 → 38 (MH 62), squat 378 → 87 (MH 127),
+  side kick 123 → 3 (MH 0). Knee 120 is unchanged.
+- On the baseline the crease now folds where MakeHuman's does, so the
+  fold counts rise towards MH's: squat ridge 399 → 536 (MH 566), crumpled
+  38 → 64 (MH 31); jump clip crumpled 57 → 108 (MH 65); run clip
+  stretched 97 → 193 (MH 209). Side kick volume change is +2.1% (MH +1.0%,
+  before −0.6%).
+- Buttock and groin ratios stay at or above the lower of before and MH.
+  The jump clip's groin goes from 0.597 to 0.728 (MH 0.736): before, the
+  thigh dragged the crotch flat.
+- The gate: folds ≤ 2·max(before, MH) + 10, ratios ≥ min − 0.02, |dV| ≤
+  max + 1.5 points. No row outside the pelvis changes on any body.
+
+**Cost: garment pokes in the squat** (`garment_cap_hlab`, baseline phone
+and game). Before, the belly and the clothes moved with the thigh, so the
+thigh never met them. Now the thigh rises into the hanging hem as it does
+under MakeHuman's weights. Skin vertices deeper than 1 mm through the
+cloth: man game tee 3 → 28 (4.0 → 27.9 mm; MH 48, 41.5 mm), jeans 38 →
+196 (MH 240), woman game sweatshirt 3 → 30 (6.3 → 38.6 mm; MH 69, 46.7
+mm). Every other pose is unchanged (40 of 360 rows differ, all squat).
+That is garment fitting's job (phase 3), not the weights'.
+
+**Hashes.** `default()` changed: every cc0 determinism hash moved (the
+synthetic rigs have no named hips and are unchanged). Set
+`hip_crease: false` for the old weights.
+
+## 17. Thumb metacarpal band and far-shape independence (hlab, 2026-11-29)
+
+hlab's game-tier hand gate (`tools/web/hand_sweep.mjs`, m40
+`web_hands_node`) counts, per digit joint, the bind-pose skin vertices
+within 6 mm of the joint along the digit and 20 mm of it that carry at
+least 0.1 on both the joint and its parent; it needs 3. Only the thumb
+metacarpal (`Thumb1`, parent `Hand`) failed: test `thumb_band` on hlab's
+baseline heroes (game and full, both hands alike):
+
+| | hero-man (3 in region) | hero-woman (5 in region) |
+|---|---|---|
+| hlab (MakeHuman) weights | 3 | 5 |
+| default | 2 | 2 |
+| preset before | 2 | 2 |
+| preset (`finger_thumb_base` 0.25) | 3 | 5 |
+
+Cause: the thumb's hand → metacarpal blend (§4.2) is centred on the middle
+of the metacarpal with half-width half its length, so the profile gives the
+metacarpal nothing at or behind its root joint; only the finger smoothing
+brings 0.05-0.17 there. The default fails too. The preset's axial widen
+(§14) also widens the thumb's first knuckle (metacarpal → proximal) to the
+whole metacarpal, which moves about 0.03 of that share on to `Thumb2`; the
+root smoothing does not touch the thumb. The `ForeArmTwist` share (up to
+0.13 at the wrist edge of the region) is the twist ramp's and is unchanged.
+
+Fix, preset only: `finger_thumb_base` (default 0.5, unchanged) centres the
+blend at that fraction of the metacarpal, dense thumbs only, so phone hands
+stay identical under both profiles. The preset uses 0.25: the region's
+vertices get `Thumb1` 0.12-0.30 (MakeHuman 0.15-0.29); 0 gives 0.23-0.56,
+more than MakeHuman. Grip fist (test `thumb_base_grip_numbers`, hlab's
+grip_fist last frame, preset before → after, left hand; right alike; game
+and full equal to 0.01 mm):
+
+| | palm gap mm | thumb across mm | thenar edge stretch max / min |
+|---|---|---|---|
+| hero-man, hlab weights | 9.26 | 0.04 | 1.173 / 0.974 |
+| hero-man, preset before | 9.73 | 0.76 | 1.187 / 0.954 |
+| hero-man, preset | 9.87 | 0.76 | 1.191 / 0.957 |
+| hero-woman, hlab weights | 6.65 | 1.35 | 1.363 / 0.581 |
+| hero-woman, preset before | 7.01 | 3.08 | 1.260 / 0.501 |
+| hero-woman, preset | 7.12 | 3.08 | 1.210 / 0.496 |
+
+Palm gap is the mean over the four fingers of the closest fingertip vertex
+to the palm skin, and it grows by 0.11-0.14 mm, because the thenar part of the
+palm now follows the metacarpal a little. The thumb across the fingers
+does not change. Thenar stretch is about the same on the man and lower on
+the woman. Silhouette holes in the council close-ups (`scripts/grip_holes.py`,
+game and full): plain 1108 before and after (hlab 1290); with rebuilt
+correctives 74 before and after (hlab 1630). Farm job adb5fcdf (luzz).
+
+Body shape away from the hand (test `hand_shape`): each body weighted as
+given and after an edit that leaves every hand vertex where it is. Largest
+weight change on a hand vertex, default and preset alike: waist and hips
+6 % and 25 % wider (up to 4 cm): ≤ 6e-8 on CC0 game/full and hlab's game
+heroes (float rounding); the lowest vertex 4 mm lower (a taller bounding box,
+diagonal +0.15 %): 0; the whole body and skeleton shifted 14 mm: ≤ 5e-6 on
+hlab's heroes, 2.3e-4 on CC0 full. The solve is local: the heat system's
+screening (`H = c/d²`) confines a far edit, and nothing scaled by the body's
+extent (weld tolerance, ray inset, distance floor) moves a hand row. So
+when the hand's vertices and joints are the same, the hand's weights are
+the same to ~1e-7; a 2° change in hlab's fitted fist means the solve saw a
+different hand (positions, joints or triangles near it), not a far change
+reaching it.
+
+Proposal to hlab: hash the `auto_weights` inputs near the hands (positions
+and triangles within the hands' bone segments, and the hand joints' bind
+matrices) for both heavy builds. If they differ, the cause is upstream, in
+the body build (a target or a re-centring that moves the hand by an ulp
+or more, an LOD reduction with a global budget). A rigid shift alone moves
+hand rows by ≤ 5e-6, so a 2° fist change would then be the grip fit
+amplifying a tiny difference. A 1/255 quantisation step can do that. If the
+inputs are byte-identical and the rows still differ, send them to us. No
+meshforge change was made for this.
+
+## 18. Clavicle sternum: the chest stays on the spine (hlab, 2026-11-29)
+
+hlab's report (m40 at ee07642, `hero_tee::a_heros_top_does_not_fold_over_on_the_chest`):
+with the correctives preset the hero man's tee folds over on the chest when
+the clavicles move. The gate: on the chest panel (inside 0.85 of the
+shoulder joints' span, above the waist) no welded edge's dihedral angle may
+grow more than 80° beyond its rest angle. hlab measured 163° (shoulders
+forward and down), 146° (reach to camera), 131° (head down forward) and 88°
+(hunch) against 26° / 46° / 28° / 21° with MakeHuman's weights. Their
+probes: the sternum [0, 1.48, 0.11] had LeftShoulder 0.42 / RightShoulder
+0.42 / Neck1 0.10 (MakeHuman's: UpperChest 0.67 / Neck1 0.27).
+
+**Where.** Every hlab body and tier, both profiles (the default and the
+preset give the same rows here), uncut skin (hlab's baseline): the girdle
+(clavicle, upper arm and everything below) takes 0.8–1.0 of the sternum and
+the upper chest and still 0.4–0.6 of the pectorals 16–20 cm below the
+notch; the spine's top joint gets none. MakeHuman's: 0.1–0.2 at the notch,
+0.4–0.9 along the clavicle line, 0 from about 10–14 cm below it.
+
+**Cause.** The clavicle joints sit at the sternal notch (heads at x ±0.023,
+y 1.494, z 0.028 on the hero man), and the clavicles' parent (`Spine2`,
+hlab's `UpperChest`) has its segment up to the neck in the back half of the
+body. The sternum probe is 8.6 cm from both clavicle heads and 12.5 cm from
+`Spine2`'s segment (the upper-chest probe 7.6 vs 13.2 cm), so [BP07]'s
+`H = 1/d²` hands the clavicles the front of the chest and heat diffuses it
+down the pectorals. Both clavicles split the midline, and in a pose that
+moves them in mirror (shoulders forward) rows that mix the two tear.
+
+**Fix: `clavicle_sternum_pass`** (`weights/heat/clavicle.rs`, after the hip
+crease pass, `AutoWeightsOptions::clavicle_sternum`, default on). The rule
+and constants are in the module docs; in short, per shoulder the girdle's
+total weight is capped at `1 − g·(1 − m(s)·d(drop))` with a ramp `m` along
+the clavicle (−0.25 → 0.7 clavicle lengths, fitted to MakeHuman's girdle
+along the clavicle line on both heroes), a depth ramp `d` (0.1 → 0.7
+lengths below the clavicle) and a gate `g` that keeps the pass on the front
+of the chest: off behind and above the clavicle (trapezius, back), off
+towards the shoulder cap at the clavicle's level, off at the shoulder
+joint's side, off within 0.2 upper-arm lengths of the arm and below 1.5–2
+clavicle lengths. The excess goes to the clavicles' parent; the neck keeps
+its weight. Then the rows it changed are smoothed (mask grown by 0.24
+clavicle lengths within the region, `2·(0.27·L/ē)²` Jacobi steps: the same
+radius on every tier) and get a continuous top-4 (§18.1).
+
+Variants measured and dropped, in order (game tier unless said):
+- Capping the clavicle alone: the upper arm is the clavicle's child, so its
+  heat share on the chest (0.1–0.2) still moves with the shoulders, and the
+  chest folded at the edge where the clavicle was emptied (hero woman reach
+  57° → 124°).
+- A side fade along the 3D clavicle axis: the axis tilts down, so the cap
+  reached the forearm and hand (1684 hand rows changed on the report body).
+  Now the side limits are measured in the floor plane.
+- No smoothing (the plain minimum of cap and heat): 104° → 75–170° folds at
+  the kink; smoothing by a fixed step count: 8 steps were right on game and
+  too few on the full tier (44 vs 167°), and more steps folded the
+  transferred garments of the cut-skin samples (146°).
+- The excess spread over the row's own spine joints in proportion: worse on
+  every sweep (0.3: 9–10 of 32 baseline poses over 80°).
+- The far clavicle's cap faded out across the midline: its 0.1 share on
+  the other pectoral then tore under mirrored poses (full tier 167°).
+- No height limit: on the crowd tier the chin carries clavicle weight and
+  the cap reached it. A limit at the neck's base (0.25–0.6 clavicle lengths
+  above the clavicle) made an edge that folded when the head bent (report
+  body 75° → 169°); the cap now fades out from 0.8 to 1.2 lengths, which
+  leaves the normal tiers' folds unchanged.
+- Rows near the hands: on the crowd tier heat leaves thumb weight on the
+  arm skin, whose triangles and intrinsic-Delaunay edges reach the chest;
+  the finger pass smooths those rows with their neighbours, so a change on
+  the chest moved 15 hand rows by up to 0.12. The pass now never writes a
+  row with hand or finger weight or within three rings of one (triangles
+  and stiffness edges).
+
+### 18.1 The output's top-4 cut
+
+On the dense tier the pass's rows carry 5–7 joints (the girdle, `Spine2`
+and heat's chest joints), and `finalize4` keeps the largest four: which one
+drops flips between neighbouring vertices, so the girdle share jumped 0.06 →
+0.18 between rows 6 mm apart on the pectoral (row 2043: internal girdle
+0.095, RightArm 0.038 fifth and dropped) and folded the skin 100°. The pass
+ends with a continuous top-`k` on its rows: the `(k+1)`-th weight is taken
+off the `k` largest, so a swap of ranks is continuous. Only the pass's rows
+see it.
+
+### 18.2 Measured
+
+hlab's chest fold gate (`tests/chest_fold.rs`, uncut baseline skin, tee
+where the tier has one): the largest dihedral growth on the chest panel, in
+degrees, per pose. Farm job d414d240 (luzz, x86_64) on 7a94dd1; default
+and preset give the same rows. Skin / tee:
+
+| Body | Weights | fwd_down | reach | head_down | hunch |
+|---|---|---|---|---|---|
+| hero man phone | MakeHuman | 7.6 / 9.0 | 13.9 / 11.6 | 27.7 / 9.4 | 10.7 / 6.7 |
+| | before | 37.8 / 18.5 | 41.8 / 26.7 | 20.0 / 24.6 | 29.8 / 14.5 |
+| | after | 32.2 / 18.9 | 33.1 / 25.5 | 6.3 / 24.6 | 31.6 / 14.3 |
+| hero man game | MakeHuman | 22.5 / 7.6 | 28.7 / 11.5 | 26.4 / 15.8 | 19.4 / 20.2 |
+| | before | 104.2 / 51.2 | 78.5 / 75.2 | 42.4 / 46.8 | 65.4 / 39.0 |
+| | after | 18.5 / 18.5 | 19.1 / 24.1 | 9.9 / 19.0 | 33.6 / 26.9 |
+| hero man full | MakeHuman | 19.9 | 21.8 | 36.0 | 25.8 |
+| | before | 178.8 | 159.7 | 43.0 | 176.8 |
+| | after | 52.6 | 36.7 | 12.7 | 52.0 |
+| hero woman phone | MakeHuman | 10.7 / 7.9 | 18.3 / 17.9 | 7.4 / 2.4 | 16.1 / 9.7 |
+| | before | 32.9 / 23.3 | 40.8 / 55.9 | 6.6 / 30.6 | 30.6 / 20.4 |
+| | after | 20.1 / 27.7 | 26.8 / 64.8 | 21.0 / 33.6 | 14.1 / 11.4 |
+| hero woman game | MakeHuman | 13.3 / 11.0 | 23.9 / 33.2 | 8.4 / 17.7 | 16.0 / 17.6 |
+| | before | 91.8 / 55.8 | 57.3 / 65.0 | 28.3 / 29.3 | 43.1 / 32.9 |
+| | after | 33.6 / 10.2 | 34.4 / 19.9 | 14.9 / 29.1 | 28.5 / 15.5 |
+| hero woman full | MakeHuman | 23.7 | 32.5 | 29.5 | 19.3 |
+| | before | 118.0 | 162.9 | 49.0 | 57.5 |
+| | after | 27.1 | 40.2 | 19.8 | 19.5 |
+
+Every row is under hlab's 80° bound (before: 7 of 24 skin cells over it).
+Still above MakeHuman: the full-tier man (fwd_down 52.6 vs 19.9, hunch 52.0
+vs 25.8) and the phone woman's tee in reach (64.8 vs 17.9; it was 55.9
+before the pass). Those are the next pass's targets.
+
+Weights at hlab's probes (girdle share, mean over the band): sternum
+0.84 → 0.12, upper chest 0.87 → 0.38, pectorals 0.58 → 0.02 on the full
+man (MakeHuman 0.09 / 0.26 / 0.01).
+
+Locality: the pass changes no row with hand or finger weight on any tier
+and no leg or hip row; the thumb band, hand shape and hip crease gates
+still pass on the same job. Determinism: native x86_64 and wasm32-wasip1
+(simd128 on and off) give the same hashes (job d1cea388); every CC0 hash
+moved, because the pass is on by default.
+
+### 18.3 What we could not reproduce
+
+hlab measured 163° on the tee of the hero man's game tier with their
+garment pipeline (the .mhclo blend on our body weights). Our tee here is
+weighted by our transfer, and the worst before the pass was 75.2°; the skin
+under it reached 104°. hlab's gate (`hero_tee`) is the judge: they rerun it
+on their bodies with this commit.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

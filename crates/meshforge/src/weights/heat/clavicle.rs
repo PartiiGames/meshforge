@@ -1,0 +1,426 @@
+//! Clavicle sternum pass (design §18): the shoulder girdle's weight stays
+//! off the sternum, the upper chest's midline and the pectorals, so the
+//! chest follows the spine when the shoulders move (hlab's chest fold-over
+//! report, 2026-11-29).
+//!
+//! Why a pass and not the heat solve: the clavicle joints sit at the
+//! sternal notch, while the spine's top segment (the clavicles' parent,
+//! `Spine2` / `UpperChest`, up to the neck) runs down the back half of the
+//! body. The sternum is 8–9 cm from the clavicle heads and 12–13 cm from
+//! the spine, so under [BP07]'s `H = 1/d²` the clavicles take the whole
+//! upper chest: 0.8–1.0 girdle weight on the sternum and the upper chest,
+//! still 0.4–0.6 on the pectorals 16–20 cm below the notch, and none on the
+//! spine's top joint, on every hlab body. MakeHuman's artist weights give
+//! the girdle (the clavicle, the upper arm and everything below it) about
+//! 0.1–0.2 at the notch, rising to 0.9 at the shoulder along the clavicle
+//! line, and nothing from about 10 cm below it.
+//!
+//! The rule, per shoulder (clavicle head `C` at the notch, unit axis `u` to
+//! the upper arm joint, length `L`; upper arm segment to the elbow, length
+//! `La`):
+//! - `s = (p − C)·u / L` is the position along the clavicle (0 at the
+//!   notch, 1 at the shoulder joint, negative across the midline), `sh` the
+//!   same measured in the floor plane (so the limits below sit at the
+//!   shoulder joint's side at every height);
+//! - `r` is the offset of `p` from the clavicle's axis, `drop = max(0, −r_y)
+//!   / L` how far below the clavicle `p` lies and `f` the cosine between `r`
+//!   and the front (+Z, the glTF facing used by the shoulder pass too);
+//! - `a` is the distance from `p` to the upper arm's segment, in `La`.
+//!
+//! The girdle's total weight is capped at `1 − g·(1 − m(s)·d(drop))`, where
+//! `m = smoothstep((s − M0) / (M1 − M0))` is the ramp along the clavicle and
+//! `d = 1 − smoothstep((drop − D0) / (D1 − D0))` empties the chest below
+//! it. The gate `g` confines the pass to the front of the chest: it fades in
+//! with `f` (the trapezius, the top of the shoulder and the back keep the
+//! heat result), out towards the shoulder joint at the clavicle's level
+//! (the shoulder cap), out at the shoulder joint's side at any height, out
+//! near the upper arm (`a`: the arm keeps its weights), out below the chest
+//! (the waist beside the elbows) and out above the neck's base. The girdle's joints keep their
+//! proportions; the excess goes to the clavicle's parent, the spine's top
+//! joint, and the neck keeps its weight. The far clavicle (across the
+//! midline, `m = 0`) is removed from the whole front of the chest: in a
+//! pose that moves both shoulders, rows that mix the two tear.
+//!
+//! The cap meets the heat weights in a kink (their minimum), steep enough
+//! under linear blending to fold the skin, so the rows it changed are
+//! smoothed with the cotan Laplacian: the mask grown by a fixed radius and
+//! held to the pass's region, with a step count that gives every tier the
+//! same smoothing radius. Last, a continuous top-`k` ([`soft_top_k`]) on
+//! those rows keeps the output's top-`k` cut from making the girdle share
+//! jump between neighbouring rows.
+//!
+//! Rows outside the region, and rows with any hand or finger weight and
+//! the two rings around them (see `protected_rows`), are never written, so the arms, the hands, the fingers, the head, the back
+//! and the legs keep their weights bit for bit.
+
+use super::{set_row, smoothstep};
+use crate::math::{dot, length, scale, sub, Point3};
+use crate::skin::{Influence, Skeleton, SkinWeights};
+use crate::weights::post::smooth;
+use crate::weights::skeleton_roles::{seg_closest, Rig};
+use crate::weights::sparse::SymCsc;
+
+/// Ramp along the clavicle (clavicle lengths from the notch): no girdle
+/// weight in front at `M0`, no cap from the midline at `M1`. Fitted on
+/// hlab's game bodies against MakeHuman's weights along the clavicle line
+/// (girdle 0.20 / 0.47 / 0.67 / 0.93 at 2 / 6 / 10 / 18 cm from the
+/// midline on the hero man, 0.60 at 6 cm on the hero woman; this ramp
+/// gives 0.15 / 0.49 / 0.83 / 1 and 0.60).
+const M0: f32 = -0.25;
+const M1: f32 = 0.7;
+/// Depth below the clavicle (clavicle lengths): the cap starts at `D0` and
+/// the chest keeps no girdle weight from `D1` (MakeHuman's: 0.84 / 0.30 /
+/// 0.13 / 0.05 of the clavicle line's share at 4 / 8 / 10 / 12 cm below).
+const D0: f32 = 0.1;
+const D1: f32 = 0.7;
+/// Front gate: the cosine of the offset to the front over which the pass
+/// fades in (behind and above the clavicle it is off).
+const F0: f32 = -0.1;
+const F1: f32 = 0.4;
+/// Fade towards the shoulder cap (clavicle lengths, floor plane): full up
+/// to `S0`, off from `S1`, at the clavicle's level; this fade itself fades
+/// out with depth from `L0` to `L1` clavicle lengths below the clavicle,
+/// where the chest wall under the armpit is no longer shoulder.
+const S0: f32 = 0.6;
+const S1: f32 = 1.1;
+const L0: f32 = 0.3;
+const L1: f32 = 0.9;
+/// Side limit (clavicle lengths, floor plane) at every height: the pass
+/// fades out from `X0` and never reads a row from `X1`, the shoulder joint's
+/// side (the deltoid, the arm and the hand lie beyond).
+const X0: f32 = 0.8;
+const X1: f32 = 1.0;
+/// Across the midline (clavicle lengths, floor plane): the far clavicle is
+/// removed from the whole front, but the smoothing stops at `-N1` (the
+/// other shoulder).
+const N1: f32 = 0.9;
+/// Depth fade (clavicle lengths below the clavicle): full down to `B0`, off
+/// from `B1` (the waist beside the elbows).
+const B0: f32 = 1.5;
+const B1: f32 = 2.0;
+/// Height limit (clavicle lengths above the clavicle): the cap fades out
+/// from `U0` and is off from `U1`, well above the base of the neck (a limit
+/// lower down makes an edge that folds when the head bends: 169° on hlab's
+/// report body); the smoothing region ends at `U0`. Only a coarse tier has
+/// girdle weight up there (hlab's crowd: on the chin).
+const U0: f32 = 0.8;
+const U1: f32 = 1.2;
+/// Fade near the upper arm (upper-arm lengths from its segment): off within
+/// `A0`, full from `A1` (the arm's skin lies within about 0.2).
+const A0: f32 = 0.2;
+const A1: f32 = 0.55;
+/// Smoothing radii in clavicle lengths: the mask grows by `RING_R` (held to
+/// the pass's region) and `n = 2·(SMOOTH_R·L/ē)²` Jacobi steps of λ = 0.5
+/// spread over about `SMOOTH_R` for a mean edge `ē`, so every tier gets the
+/// same physical smoothing (hlab's game tier: 2 rings and 5–9 steps; the
+/// full tier: 3–4 rings and 14–24 steps).
+const RING_R: f32 = 0.24;
+const SMOOTH_R: f32 = 0.27;
+
+struct Girdle {
+    spine: u16,
+    c: Point3,
+    u: [f32; 3],
+    l: f32,
+    /// The clavicle's direction and length in the floor plane (x, z).
+    uh: [f32; 2],
+    lh: f32,
+    arm: (Point3, Point3),
+    la: f32,
+    /// The clavicle and every joint below it.
+    member: Vec<bool>,
+}
+
+/// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
+/// `None` where the pass is off.
+fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
+    let d = sub(p, gd.c);
+    let a = dot(d, gd.u);
+    let s = a / gd.l;
+    let sh = (d[0] * gd.uh[0] + d[2] * gd.uh[1]) / gd.lh;
+    if sh >= X1 {
+        return None;
+    }
+    let r = sub(d, scale(gd.u, a));
+    let rl = length(r);
+    if rl <= 0.0 {
+        return None;
+    }
+    let f = r[2] / rl;
+    if f <= F0 {
+        return None;
+    }
+    let da = seg_closest(gd.arm.0, gd.arm.1, p).1.sqrt() / gd.la;
+    if da <= A0 {
+        return None;
+    }
+    let drop = (-r[1]).max(0.0) / gd.l;
+    let rise = r[1].max(0.0) / gd.l;
+    if drop >= B1 || rise >= U1 {
+        return None;
+    }
+    let shoulder = smoothstep((sh - S0) / (S1 - S0)) * (1.0 - smoothstep((drop - L0) / (L1 - L0)));
+    let g = smoothstep((f - F0) / (F1 - F0))
+        * (1.0 - shoulder)
+        * smoothstep((da - A0) / (A1 - A0))
+        * (1.0 - smoothstep((drop - B0) / (B1 - B0)))
+        * (1.0 - smoothstep((sh - X0) / (X1 - X0)))
+        * (1.0 - smoothstep((rise - U0) / (U1 - U0)));
+    if g <= 0.0 {
+        return None;
+    }
+    let m = smoothstep((s - M0) / (M1 - M0));
+    let dd = 1.0 - smoothstep((drop - D0) / (D1 - D0));
+    Some((1.0 - g * (1.0 - m * dd), sh > -N1 && rise < U0))
+}
+
+fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
+    let n = skel.len();
+    rig.shoulders
+        .iter()
+        .take(2)
+        .filter_map(|sh| {
+            let c = rig.pos[sh.clavicle as usize];
+            let d = sub(rig.pos[sh.arm as usize], c);
+            let l = length(d);
+            let lh = (d[0] * d[0] + d[2] * d[2]).sqrt();
+            let arm = (rig.pos[sh.arm as usize], rig.pos[sh.elbow as usize]);
+            let la = length(sub(arm.1, arm.0));
+            if l <= 0.0 || lh <= 0.0 || la <= 0.0 {
+                return None;
+            }
+            let member = (0..n)
+                .map(|j| {
+                    let mut x = Some(j);
+                    while let Some(y) = x {
+                        if y == sh.clavicle as usize {
+                            return true;
+                        }
+                        x = skel.bones[y].parent.map(|p| p as usize).filter(|&p| p < n);
+                    }
+                    false
+                })
+                .collect();
+            Some(Girdle {
+                spine: sh.spine,
+                c,
+                u: scale(d, 1.0 / l),
+                l,
+                uh: [d[0] / lh, d[2] / lh],
+                lh,
+                arm,
+                la,
+                member,
+            })
+        })
+        .collect()
+}
+
+/// The hands and fingers: every finger chain's joints and base, and the
+/// joints below the bases.
+fn hand_joints(rig: &Rig, skel: &Skeleton) -> Vec<bool> {
+    let n = skel.len();
+    let roots: Vec<usize> = rig
+        .fingers
+        .iter()
+        .flat_map(|c| c.base.into_iter().chain(c.joints.iter().copied()))
+        .map(|j| j as usize)
+        .collect();
+    (0..n)
+        .map(|j| {
+            let mut x = Some(j);
+            while let Some(y) = x {
+                if roots.contains(&y) {
+                    return true;
+                }
+                x = skel.bones[y].parent.map(|p| p as usize).filter(|&p| p < n);
+            }
+            false
+        })
+        .collect()
+}
+
+/// Rows the pass must not write: every row with hand or finger weight
+/// and three rings around them, over the mesh's triangles and the
+/// stiffness matrix's edges (the intrinsic Delaunay edges of the robust
+/// Laplacian are not all triangle edges). The finger pass that runs next
+/// picks its vertices from rows with finger weight and smooths them, their
+/// triangle ring and the ring's stiffness neighbours, so any change there
+/// would move the hand; on a coarse tier (hlab's crowd: 1.7k vertices) heat
+/// leaves finger weight on the arm skin, whose neighbours reach the chest.
+fn protected_rows(
+    w: &SkinWeights,
+    tris: &[[u32; 3]],
+    stiffness: &SymCsc,
+    hand: &[bool],
+) -> Vec<bool> {
+    let n = w.len();
+    let mut p: Vec<bool> = (0..n)
+        .map(|v| w.get(v).iter().any(|x| hand[x.bone as usize]))
+        .collect();
+    for _ in 0..3 {
+        let seed = p.clone();
+        for t in tris {
+            if t.iter().any(|&v| seed[v as usize]) {
+                for &v in t {
+                    p[v as usize] = true;
+                }
+            }
+        }
+        if stiffness.n() == n {
+            for v in 0..n {
+                if seed[v] {
+                    for (j, _) in stiffness.col(v) {
+                        p[j] = true;
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+/// Caps the girdles' weight (see the module docs), never on `keep_out`
+/// rows. Returns which rows it changed and which rows lie in the smoothing
+/// region.
+fn cap_rows(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    gs: &[Girdle],
+    keep_out: &[bool],
+) -> (Vec<bool>, Vec<bool>) {
+    let mut changed = vec![false; w.len()];
+    let mut region = vec![false; w.len()];
+    let mut buf: Vec<Influence> = Vec::with_capacity(9);
+    for v in 0..w.len().min(pos.len()) {
+        if keep_out[v] {
+            continue;
+        }
+        let row = w.get(v);
+        let mut keep = [1.0f32; 2];
+        let mut moved = [0.0f32; 2];
+        for (i, gd) in gs.iter().enumerate() {
+            let Some((k, in_region)) = cap(pos[v], gd) else {
+                continue;
+            };
+            region[v] |= in_region;
+            let g: f32 = row
+                .iter()
+                .filter(|x| gd.member[x.bone as usize])
+                .map(|x| x.weight)
+                .sum();
+            if g > k {
+                keep[i] = k / g;
+                moved[i] = g - k;
+            }
+        }
+        if moved.iter().all(|&m| m <= 0.0) {
+            continue;
+        }
+        buf.clear();
+        for x in row {
+            let mut y = *x;
+            if let Some(i) = gs.iter().position(|g| g.member[y.bone as usize]) {
+                y.weight *= keep[i];
+            }
+            buf.push(y);
+        }
+        for (gd, &m) in gs.iter().zip(&moved) {
+            if m > 0.0 {
+                buf.push(Influence {
+                    bone: gd.spine,
+                    weight: m,
+                });
+            }
+        }
+        set_row(w, v, &buf);
+        changed[v] = true;
+    }
+    (changed, region)
+}
+
+/// Continuous top-`k` on `rows`: where a row has more than `k` influences,
+/// the `(k+1)`-th largest weight is taken off each of the `k` largest and
+/// the rest dropped. Two joints that swap ranks between neighbouring rows
+/// have equal weights there, so the result is continuous across the mesh,
+/// where the plain top-`k` cut at the output is not: on hlab's full tier it
+/// made the girdle share jump 0.06 → 0.18 between rows 6 mm apart on the
+/// pectoral and folded the skin 100° when the shoulders moved.
+fn soft_top_k(w: &mut SkinWeights, rows: &[bool], k: usize) {
+    let mut buf: Vec<Influence> = Vec::with_capacity(8);
+    for v in 0..w.len().min(rows.len()) {
+        if !rows[v] || w.get(v).len() <= k {
+            continue;
+        }
+        buf.clear();
+        buf.extend_from_slice(w.get(v));
+        buf.sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+        let cut = buf[k].weight;
+        buf.truncate(k);
+        for x in buf.iter_mut() {
+            x.weight -= cut;
+        }
+        let total: f32 = buf.iter().map(|x| x.weight).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        for x in buf.iter_mut() {
+            x.weight /= total;
+        }
+        let b = buf.clone();
+        set_row(w, v, &b);
+    }
+}
+
+/// The pass (see the module docs) on the body's rows: cap, masked
+/// smoothing with `stiffness`, continuous top-`k_out`. Returns the number
+/// of rows it wrote.
+pub(super) fn clavicle_sternum_pass(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    tris: &[[u32; 3]],
+    rig: &Rig,
+    skel: &Skeleton,
+    stiffness: &SymCsc,
+    k_out: usize,
+) -> usize {
+    let gs = girdles(rig, skel);
+    if gs.is_empty() {
+        return 0;
+    }
+    let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
+    // Never in the region, so the smoothing and the top-k leave them too.
+    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out);
+    if !mask.contains(&true) || stiffness.n() != mask.len() {
+        return mask.iter().filter(|&&m| m).count();
+    }
+    // Mean edge over the triangles the cap touched, in clavicle lengths.
+    let (mut el, mut ne) = (0f64, 0usize);
+    for t in tris {
+        if t.iter().any(|&v| mask[v as usize]) {
+            for k in 0..3 {
+                let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+                el += length(sub(pos[a], pos[b])) as f64;
+                ne += 1;
+            }
+        }
+    }
+    let lc = gs.iter().map(|g| g.l).sum::<f32>() / gs.len() as f32;
+    let e = if ne > 0 { (el / ne as f64) as f32 } else { lc };
+    let rel = if e > 0.0 { lc / e } else { 1.0 };
+    let rings = (RING_R * rel).ceil().clamp(1.0, 32.0) as usize;
+    let iters = (2.0 * (SMOOTH_R * rel).powi(2)).ceil().clamp(1.0, 256.0) as usize;
+    for _ in 0..rings {
+        let seed = mask.clone();
+        for t in tris {
+            if t.iter().any(|&v| seed[v as usize]) {
+                for &v in t {
+                    mask[v as usize] |= region[v as usize];
+                }
+            }
+        }
+    }
+    smooth(w, stiffness, iters, 0.5, Some(&mask));
+    soft_top_k(w, &mask, k_out);
+    mask.iter().filter(|&&m| m).count()
+}

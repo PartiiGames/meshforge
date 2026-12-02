@@ -203,18 +203,19 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/twist8", 0x3bfb1147039261c1, 0),
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
-    // native aarch64 (bench-weights --det-hash under node).
-    ("cc0/phone", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
-    ("cc0/phone/correctives", 0xd288e158ca0b377b, 0xd288e158ca0b377b),
-    ("cc0/game", 0xfe86e4d3757914ed, 0xfe86e4d3757914ed),
-    ("cc0/game/correctives", 0x977f414cd08e9594, 0x977f414cd08e9594),
-    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd, 0x9514bc9f223804bd),
-    ("cc0/full", 0xbf42b5d4177add3b, 0xbf42b5d4177add3b),
-    ("cc0/full/correctives", 0xdf58c940f6daea13, 0xdf58c940f6daea13),
-    ("cc0/transfer/shorts", 0x9cbc00d6458f4b84, 0x9cbc00d6458f4b84),
-    ("cc0/transfer/top", 0xa0d7fe373c1c2814, 0xa0d7fe373c1c2814),
-    ("cc0/transfer/shorts/garments", 0x5e0ab0d5455cac1f, 0),
-    ("cc0/transfer/top/garments", 0xd3d877331aac604a, 0),
+    // native (bench-weights --det-hash under node; clavicle pass: farm job
+    // d1cea388, x86_64, simd128 on and off).
+    ("cc0/phone", 0x65a8b40178ad2695, 0x65a8b40178ad2695),
+    ("cc0/phone/correctives", 0x65a8b40178ad2695, 0x65a8b40178ad2695),
+    ("cc0/game", 0x41136a7682905282, 0x41136a7682905282),
+    ("cc0/game/correctives", 0xb8caa5adb34d4f9b, 0xb8caa5adb34d4f9b),
+    ("cc0/game/hlab-shoulder", 0x59c54b03f767b888, 0x59c54b03f767b888),
+    ("cc0/full", 0x5d0274a818a1f461, 0x5d0274a818a1f461),
+    ("cc0/full/correctives", 0x00b3f81b3ce64632, 0x00b3f81b3ce64632),
+    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592, 0x1dc5e7a21fbd0592),
+    ("cc0/transfer/top", 0x33281de11feaca92, 0x33281de11feaca92),
+    ("cc0/transfer/shorts/garments", 0xf906e9e573ed83f2, 0),
+    ("cc0/transfer/top/garments", 0x5f56bea2109cd133, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -256,16 +257,18 @@ fn weights_bit_identical_across_runs_and_threads() {
     );
 }
 
-/// The default profile's CC0 hashes on main before the grip work (abcdc1c):
+/// The default profile's CC0 hashes on main: before the grip work (abcdc1c)
+/// and since the hip crease pass (design §16) and the clavicle sternum pass
+/// (design §18), the deliberate changes.
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xd288e158ca0b377b),
-    ("cc0/game", 0xfe86e4d3757914ed),
-    ("cc0/game/hlab-shoulder", 0x9514bc9f223804bd),
-    ("cc0/full", 0xbf42b5d4177add3b),
-    ("cc0/transfer/shorts", 0x9cbc00d6458f4b84),
-    ("cc0/transfer/top", 0xa0d7fe373c1c2814),
+    ("cc0/phone", 0x65a8b40178ad2695),
+    ("cc0/game", 0x41136a7682905282),
+    ("cc0/game/hlab-shoulder", 0x59c54b03f767b888),
+    ("cc0/full", 0x5d0274a818a1f461),
+    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592),
+    ("cc0/transfer/top", 0x33281de11feaca92),
 ];
 
 #[test]

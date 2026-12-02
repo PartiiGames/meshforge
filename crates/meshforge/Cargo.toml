@@ -92,6 +92,22 @@ name = "garment_cap_hlab"
 required-features = ["weights", "gltf"]
 
 [[test]]
+name = "hip_crease"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "chest_fold"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "thumb_band"
+required-features = ["weights", "gltf"]
+
+[[test]]
+name = "hand_shape"
+required-features = ["weights", "gltf"]
+
+[[test]]
 name = "auto_weights_synth"
 required-features = ["weights"]
 

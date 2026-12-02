@@ -144,6 +144,20 @@ pub fn auto_weights_with(
         opts.twist_ramp,
         arm_ramp,
     );
+    if opts.hip_crease {
+        hip::hip_crease_pass(&mut body_w, &body.positions, &rig, skel);
+    }
+    if opts.clavicle_sternum {
+        clavicle::clavicle_sternum_pass(
+            &mut body_w,
+            &body.positions,
+            &body.tris,
+            &rig,
+            skel,
+            &heat.stiffness,
+            k_out,
+        );
+    }
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it
     // set and their neighbours: smooth the region it touched plus one ring.
     if let Some(mut mask) = shoulder_mask {
@@ -194,6 +208,7 @@ pub fn auto_weights_with(
                 sparse_tip_lag: opts.finger_sparse_tip_lag,
                 sparse_base_shift: opts.finger_sparse_base_shift,
                 sparse_root_smooth: opts.finger_sparse_root_smoothing,
+                thumb_base: opts.finger_thumb_base,
             },
         );
     }
@@ -1085,6 +1100,7 @@ struct GripOpts {
     sparse_tip_lag: f32,
     sparse_base_shift: f32,
     sparse_root_smooth: u32,
+    thumb_base: f32,
 }
 
 /// Rings per phalanx from which a finger chain counts as dense for the
@@ -1480,6 +1496,7 @@ fn finger_pass(
         sparse_tip_lag,
         sparse_base_shift,
         sparse_root_smooth,
+        thumb_base,
     } = *g;
     let n = w.len();
     let nj = rig.pos.len();
@@ -1653,6 +1670,11 @@ fn finger_pass(
         }
         if !dense[c] && !thumb[c] && sparse_base_shift > 0.0 {
             knots[c][0] += sparse_base_shift.min(0.5) * ch.seg_len(0);
+        }
+        // Thumb base (dense chains): the hand → metacarpal blend is centred
+        // `thumb_base` × the metacarpal from the root joint (default 0.5).
+        if dense[c] && thumb[c] && thumb_base < 0.5 {
+            knots[c][0] = thumb_base.max(0.0) * ch.seg_len(0);
         }
     }
     // Dorsal shift per knuckle: `dorsal` × the finger radius there (median
@@ -2502,6 +2524,9 @@ fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
         })
         .collect()
 }
+
+mod clavicle;
+mod hip;
 
 #[cfg(test)]
 mod tests;
