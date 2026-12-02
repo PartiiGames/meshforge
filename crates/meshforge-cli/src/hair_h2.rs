@@ -85,6 +85,8 @@ pub struct H2Args {
     pub fill_views: bool,
     /// Root binding `<a0 mm>,<a1 mm>` (empty: the variant's own).
     pub root_bind: String,
+    /// Crown hold `<full mm>,<free mm>` below the top root (empty: the variant's own).
+    pub crown_hold: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -930,6 +932,13 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if a.fill_views {
             o.fill_views = true;
+        }
+        if !a.crown_hold.is_empty() {
+            let v: Vec<f32> = a.crown_hold.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 2 {
+                return Err(CliError::usage(format!("--crown-hold '{}': want <full mm>,<free mm>", a.crown_hold)));
+            }
+            o.rig.crown_hold = [v[0] * 1e-3, v[1] * 1e-3];
         }
         if !a.root_bind.is_empty() {
             let v: Vec<f32> = a.root_bind.split(',').filter_map(|x| x.trim().parse().ok()).collect();

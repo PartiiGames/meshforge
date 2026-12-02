@@ -145,6 +145,10 @@ pub(crate) fn rig(
         };
         blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, opts.root_bind, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
+        if opts.crown_hold[1] > opts.crown_hold[0] {
+            let top = st.iter().filter_map(|g| g.samples.first()).map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            crown_hold(out, &mut w, head, top - opts.crown_hold[0], top - opts.crown_hold[1]);
+        }
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
     }
@@ -390,6 +394,35 @@ fn blend(
             w[v] = (j, wt);
         }
         c.chain = primary.map(|x| x.1);
+    }
+}
+
+/// Holds the crown still: a vertex at or above `y_full` takes the head's
+/// weight alone; below it the head's share eases out (smoothstep, so no
+/// seam where the fade starts) to nothing at `y_free`. Applied after the
+/// smoothing, so neighbours cannot mix chain weights back in.
+fn crown_hold(out: &HairCards, w: &mut Weights, head: u16, y_full: f32, y_free: f32) {
+    for (v, p) in out.positions.iter().enumerate() {
+        let t = ((p[1] - y_free) / (y_full - y_free)).clamp(0.0, 1.0);
+        let h = t * t * (3.0 - 2.0 * t);
+        if h <= 0.0 {
+            continue;
+        }
+        let (j, x) = &mut w[v];
+        let mut acc: Vec<(u16, f32)> = (0..4).filter(|&k| x[k] > 0.0).map(|k| (j[k], x[k] * (1.0 - h))).collect();
+        match acc.iter_mut().find(|a| a.0 == head) {
+            Some(a) => a.1 += h,
+            None => acc.push((head, h)),
+        }
+        acc.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        acc.truncate(4);
+        let sum: f32 = acc.iter().map(|a| a.1).sum::<f32>().max(1e-9);
+        *j = [head, 0, 0, 0];
+        *x = [0.0; 4];
+        for (k, &(b, y)) in acc.iter().enumerate() {
+            j[k] = b;
+            x[k] = y / sum;
+        }
     }
 }
 
