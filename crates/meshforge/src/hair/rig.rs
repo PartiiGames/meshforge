@@ -143,7 +143,7 @@ pub(crate) fn rig(
                 _ => 1.0,
             }
         };
-        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, &mut w);
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -218,7 +218,14 @@ fn closest_on_line(p: Point3, l: &[(u16, Point3)]) -> (f32, usize, f32) {
 /// Chain weights of one point on one chain: hat functions centred on each
 /// bone's segment midpoint (linear between joints), the head taking the
 /// part above the chain root. Returns (bone, weight) pairs.
+#[cfg(test)]
 fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)> {
+    chain_weights_shifted(p, line, head, 0.0)
+}
+
+/// [`chain_weights`] with the head's hat moved `shift` segments up the
+/// chain: the head lets go of the hair sooner below the chain root.
+fn chain_weights_shifted(p: Point3, line: &[(u16, Point3)], head: u16, shift: f32) -> Vec<(u16, f32)> {
     let bones: Vec<u16> = line.iter().map(|x| x.0).filter(|&b| b != u16::MAX).collect();
     let nb = bones.len();
     if nb == 0 || line.len() < 2 {
@@ -234,7 +241,7 @@ fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)
         s = -(p[1] - root[1]) / seg0;
     }
     let mut out: Vec<(u16, f32)> = Vec::new();
-    let hw = (1.0 - (s + 0.5).abs()).max(0.0);
+    let hw = (1.0 - (s + 0.5 + shift).abs()).max(0.0);
     if s < -0.5 {
         return vec![(head, 1.0)];
     }
@@ -272,6 +279,7 @@ fn blend(
     k_near: usize,
     soft: f32,
     hold: &dyn Fn(Point3, &mut Vec<u32>) -> f32,
+    head_shift: f32,
     w: &mut Weights,
 ) {
     let mut buf = Vec::new();
@@ -320,7 +328,7 @@ fn blend(
                 acc.push((head, 1.0 - chain_share));
             }
             for k in 0..take {
-                for (b, x) in chain_weights(p, &lines[d[k].1].1, head) {
+                for (b, x) in chain_weights_shifted(p, &lines[d[k].1].1, head, head_shift) {
                     let x = x * inv[k] / tot;
                     match acc.iter_mut().find(|a| a.0 == b) {
                         Some(a) => a.1 += x,

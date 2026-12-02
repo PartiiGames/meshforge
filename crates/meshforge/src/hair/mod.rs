@@ -254,6 +254,9 @@ pub struct RigOptions {
     /// strength]`: within d0 (metres) of the head surface the chains' share
     /// is cut by `strength`, easing back to full by d1. Zero strength: off.
     pub skull_hold: [f32; 3],
+    /// Blended binding: the head's share below each chain root is moved
+    /// this many segments up the chain (0: the head holds half at the root).
+    pub head_shift: f32,
 }
 
 impl Default for RigOptions {
@@ -273,6 +276,7 @@ impl Default for RigOptions {
             chain_k: 0,
             chain_soft: 0.0,
             skull_hold: [0.0; 3],
+            head_shift: 0.0,
         }
     }
 }

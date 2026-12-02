@@ -79,6 +79,8 @@ pub struct H2Args {
     pub skull_hold: String,
     /// Hero fill reserve override (share of the segments).
     pub hero_fill: Option<f32>,
+    /// Head share shift (segments; None: the variant's own).
+    pub head_shift: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -881,6 +883,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if let Some(u) = if game_like { a.lod_uv_skip } else { a.hero_uv_skip } {
             o.uv_root_skip = u;
+        }
+        if let Some(h) = a.head_shift {
+            o.rig.head_shift = h;
         }
         if !a.skull_hold.is_empty() {
             let v: Vec<f32> = a.skull_hold.split(',').filter_map(|x| x.trim().parse().ok()).collect();
