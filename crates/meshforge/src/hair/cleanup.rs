@@ -424,7 +424,7 @@ pub(crate) fn fill_gaps(
             out.normals.push(nq);
             match fill_tile {
                 Some(ti) => {
-                    let s = len * j as f32 / (rows - 1) as f32;
+                    let s = len * j as f32 / (rows - 1) as f32 + opts.uv_root_skip.clamp(0.0, 0.5) * opts.tiles[ti].length;
                     out.uvs.push(super::build::tile_uv(&opts.tiles[ti], 0, s));
                     out.uvs.push(super::build::tile_uv(&opts.tiles[ti], 1, s));
                 }

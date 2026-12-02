@@ -71,6 +71,10 @@ pub struct H2Args {
     pub rig_smooth_lod: String,
     /// Chain blend override: `<k>,<soft mm>` (empty: the variant's own).
     pub chain_blend: String,
+    /// Guide/fill UV root skip for game and phone (share of the tile; None: the variant's own).
+    pub lod_uv_skip: Option<f32>,
+    /// Guide/fill UV root skip for hero.
+    pub hero_uv_skip: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -782,6 +786,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         rig_smooth(&mut o, &a.rig_smooth)?;
         if game_like {
             rig_smooth(&mut o, &a.rig_smooth_lod)?;
+        }
+        if let Some(u) = if game_like { a.lod_uv_skip } else { a.hero_uv_skip } {
+            o.uv_root_skip = u;
         }
         if !a.chain_blend.is_empty() {
             let v: Vec<f32> = a.chain_blend.split(',').filter_map(|x| x.trim().parse().ok()).collect();

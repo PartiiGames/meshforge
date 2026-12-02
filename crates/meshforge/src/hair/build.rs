@@ -672,8 +672,9 @@ fn ribbon(
         out.normals.push(facing);
         out.normals.push(facing);
         if let Some(ti) = tile {
-            out.uvs.push(tile_uv(&opts.tiles[ti], 0, cum[j]));
-            out.uvs.push(tile_uv(&opts.tiles[ti], 1, cum[j]));
+            let s0 = cum[j] + opts.uv_root_skip.clamp(0.0, 0.5) * opts.tiles[ti].length;
+            out.uvs.push(tile_uv(&opts.tiles[ti], 0, s0));
+            out.uvs.push(tile_uv(&opts.tiles[ti], 1, s0));
         } else {
             let s0 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) * strip as f32 / opts.atlas_strips.max(1) as f32;
             let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) * (strip + 1) as f32 / opts.atlas_strips.max(1) as f32;
