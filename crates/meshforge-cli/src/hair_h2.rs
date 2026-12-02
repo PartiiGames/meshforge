@@ -64,6 +64,11 @@ pub struct H2Args {
     pub dump_cards: bool,
     /// Band card UV start on the tile (share of its length; None: the variant's own).
     pub band_uv: Option<f32>,
+    /// Rigid card length override, mm (None: the variant's own).
+    pub rigid_length: Option<f32>,
+    /// Cross-card smoothing for game and phone (sparser cards), as
+    /// `--rig-smooth` (empty: the same as hero).
+    pub rig_smooth_lod: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -772,6 +777,12 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
         no_parting_band(&mut o, fringe);
         rig_smooth(&mut o, &a.rig_smooth)?;
+        if game_like {
+            rig_smooth(&mut o, &a.rig_smooth_lod)?;
+        }
+        if let Some(r) = a.rigid_length {
+            o.rig.rigid_length = r * 1e-3;
+        }
         if let (Some(f), true) = (a.lod_fill, game_like) {
             o.fill_budget = f;
         }
