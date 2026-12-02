@@ -292,6 +292,10 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
             let s = l * fr;
             match tile {
                 Some(ti) => {
+                    // Start down the tile (its dense part), keeping the
+                    // whole card on it.
+                    let tl = opts.tiles[ti].length;
+                    let s = s + (opts.band.uv_start.clamp(0.0, 0.9) * tl).min((tl - l).max(0.0));
                     out.uvs.push(tile_uv(&opts.tiles[ti], 0, s));
                     out.uvs.push(tile_uv(&opts.tiles[ti], 1, s));
                 }

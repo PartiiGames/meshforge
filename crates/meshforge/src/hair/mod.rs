@@ -324,6 +324,10 @@ pub struct BandOptions {
     pub length: f32,
     /// Rows per band card (at least 2); 0 picks them from the tier.
     pub rows: u32,
+    /// Where band cards start on their atlas tile, as a share of the
+    /// tile's length: a tile's root end is sparse (alpha), so short band
+    /// cards drawn from it leave scalp showing through.
+    pub uv_start: f32,
 }
 
 impl Default for BandOptions {
@@ -335,6 +339,7 @@ impl Default for BandOptions {
             spacing: 0.0,
             length: 0.0,
             rows: 0,
+            uv_start: 0.0,
         }
     }
 }

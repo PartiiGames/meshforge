@@ -62,6 +62,8 @@ pub struct H2Args {
     /// Write each tier's cards (positions, triangles, card kinds) as json
     /// next to the report (diagnostics; derived from the inputs, keep off-repo).
     pub dump_cards: bool,
+    /// Band card UV start on the tile (share of its length; None: the variant's own).
+    pub band_uv: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -781,6 +783,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
             o.band.spacing = v[0] * 1e-3;
             o.band.length = v[1] * 1e-3;
             o.band.rows = v.get(2).map_or(0, |&r| r as u32);
+        }
+        if let Some(u) = a.band_uv {
+            o.band.uv_start = u;
         }
         if let Some(p) = a.root_pin {
             o.rig.root_pin = p * 1e-3;
