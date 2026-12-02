@@ -1786,3 +1786,84 @@ fn hlab_probe_cells() {
     }
     assert!(fails.is_empty(), "hlab probe cells: {fails:#?}");
 }
+
+/// Face diag (FACE_DIAG=1; hlab data): the jaw's share on the face's
+/// midline and cheek profiles, for MakeHuman's rows, the shipped file's and
+/// re-solved ones, with the head and jaw bones as the heat solve sees them.
+#[test]
+#[ignore]
+fn face_jaw_diag() {
+    use meshforge::weights::bvh::Bvh;
+    use meshforge::weights::skeleton_roles::{default_roles, Rig};
+    let mut sets: Vec<(String, Body, Vec<(String, Vec<Influences4>)>)> = Vec::new();
+    if let Some(dir) = std::env::var_os("CHEST2_DIR").map(PathBuf::from) {
+        for who in ["athlete", "heavy"] {
+            let read = |t: &str| std::fs::read(dir.join(format!("{who}-tee-game-{t}.glb"))).unwrap();
+            let bm = load(&format!("{who} main"), &read("main"));
+            let b = load(&format!("{who} 92c5c72"), &read("92c5c72"));
+            let on = solve(&b, &AutoWeightsOptions::default());
+            let w = b.weights.clone();
+            // MakeHuman's rows onto this mesh by nearest vertex.
+            let all = vec![true; bm.pos.len()];
+            let mh: Vec<Influences4> = (0..b.pos.len())
+                .map(|v| match nearest(&bm.pos, &all, b.pos[v]) {
+                    Some((u, d)) if d < 1e-3 => bm.weights[u],
+                    _ => ([0; 4], [0.0; 4]),
+                })
+                .collect();
+            sets.push((format!("chest2 {who}"), b, vec![("MH".into(), mh), ("92c5c72 file".into(), w), ("re-solved (cut)".into(), on)]));
+        }
+    }
+    std::env::set_var("CHEST_ONLY", std::env::var("FACE_ONLY").unwrap_or_else(|_| "baseline".into()));
+    for (b, _) in bodies() {
+        let on = solve(&b, &AutoWeightsOptions::default());
+        let w = b.weights.clone();
+        sets.push((b.name.clone(), b, vec![("hlab file".into(), w), ("default".into(), on)]));
+    }
+    for (name, b, ws) in &sets {
+        let s = &b.skel;
+        let roles = default_roles(s);
+        let mut rig = Rig::new(s, &roles);
+        let skin_tris: Vec<[u32; 3]> = b.tris[..b.solve_tris].iter().copied().filter(|t| t.iter().all(|&v| b.skin[v as usize])).collect();
+        let bvh = Bvh::new(&b.pos, &skin_tris);
+        rig.fit_leaf_bones(&bvh, 0.75);
+        let nm = |j: usize| s.bones[j].name.rsplit(':').next().unwrap_or("").to_string();
+        let (Some(head), Some(jaw)) = (joint(s, &["Head"]), joint(s, &["Jaw"])) else { eprintln!("{name}: no head/jaw"); continue };
+        let eyes: Vec<usize> = ["LeftEye", "RightEye"].iter().filter_map(|n| joint(s, &[n])).collect();
+        let f3 = |p: Point3| format!("[{:.1},{:.1},{:.1}]", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0);
+        eprintln!("== {name}");
+        for (j, _) in s.bones.iter().enumerate() {
+            let n = nm(j);
+            if ["Neck", "hl_neck02", "hl_neck03", "Head", "Jaw", "tongue00", "LeftEye"].contains(&n.as_str()) {
+                let seg = rig.bones.iter().find(|x| x.joint as usize == j).map(|x| format!(" bone {} -> {}", f3(x.a), f3(x.b))).unwrap_or_default();
+                eprintln!("  joint {n} {}{seg}", f3(jp(s, j)));
+            }
+        }
+        let cx = jp(s, head)[0];
+        let ey = eyes.iter().map(|&e| jp(s, e)[1]).sum::<f32>() / eyes.len().max(1) as f32;
+        let jy = jp(s, jaw)[1];
+        let jw = |r: &Influences4, j: usize| (0..4).filter(|&k| r.0[k] as usize == j && r.1[k] > 0.0).map(|k| r.1[k]).sum::<f32>();
+        let top = |r: &Influences4| (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", nm(r.0[k] as usize), r.1[k])).collect::<Vec<_>>().join(" ");
+        // Distances from the nose tip to the bones.
+        for (lab, x0, x1) in [("mid", 0.0f32, 0.006f32), ("x2.5", 0.02, 0.03), ("x4", 0.035, 0.045), ("x5.5", 0.05, 0.06)] {
+            eprintln!("  -- profile {lab} (|x| {:.1}-{:.1} cm), front-most skin vertex per 4 mm of height; eye y {:.1}, jaw y {:.1}", x0 * 100.0, x1 * 100.0, ey * 100.0, jy * 100.0);
+            let mut y = ey + 0.03;
+            while y > jy - 0.11 {
+                let pick = (0..b.solve_n)
+                    .filter(|&v| b.skin[v] && (b.pos[v][0] - cx).abs() >= x0 && (b.pos[v][0] - cx).abs() < x1 && b.pos[v][1] <= y && b.pos[v][1] > y - 0.004)
+                    .max_by(|&u, &v| b.pos[u][2].total_cmp(&b.pos[v][2]));
+                if let Some(v) = pick {
+                    let p = b.pos[v];
+                    let dj = rig.bones.iter().find(|x| x.joint as usize == jaw).map(|x| x.closest(p).1.sqrt()).unwrap_or(0.0);
+                    let dh = rig.bones.iter().find(|x| x.joint as usize == head).map(|x| x.closest(p).1.sqrt()).unwrap_or(0.0);
+                    let mut line = format!("  v{v} {} dJ {:.1} dH {:.1} |", f3(p), dj * 100.0, dh * 100.0);
+                    for (l, w) in ws {
+                        line += &format!(" {l}: J {:.2} ({})", jw(&w[v], jaw), top(&w[v]));
+                    }
+                    eprintln!("{line}");
+                }
+                y -= 0.004;
+            }
+        }
+    }
+}
