@@ -574,7 +574,7 @@ fn folds_c(
             .filter(|&k| r.1[k] > 0.0)
             .map(|k| {
                 let n = &b.skel.bones[r.0[k] as usize].name;
-                format!("{} {:.2}", n.rsplit(':').next().unwrap_or(n), r.1[k])
+                format!("{} {:.3}", n.rsplit(':').next().unwrap_or(n), r.1[k])
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -594,19 +594,34 @@ fn folds_c(
                 fold(&b.pos, &q, &p.cloth)
             };
             if show {
-                if let (_, _, Some((ta, tc))) = fold_edge(&b.pos, &q, &p.skin) {
-                    let gird = below(&b.skel, &u.clav);
-                    let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
-                    vs.sort_unstable();
-                    vs.dedup();
-                    for v in vs {
-                        let v = v as usize;
-                        eprintln!(
-                            "        v{v} {:?} girdle {:.2} moved {:.1} mm",
-                            b.pos[v].map(|x| (x * 1000.0).round() / 1000.0),
-                            wsum(&w[v], |j| gird[j]),
-                            1e3 * length(sub(q[v], b.pos[v]))
-                        );
+                // The worst edges per layer (CHEST_TOP, default 1): growth,
+                // rest angle and the four vertices' rows.
+                let top: usize = std::env::var("CHEST_TOP").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+                let gird = below(&b.skel, &u.clav);
+                for (layer, edges) in [("skin", &p.skin), ("tee", &p.cloth)] {
+                    let mut grown: Vec<(f32, f32, [u32; 3], [u32; 3])> = edges
+                        .iter()
+                        .map(|&(a, c)| {
+                            let r = dihedral(&b.pos, a, c);
+                            (dihedral(&q, a, c) - r, r, a, c)
+                        })
+                        .collect();
+                    grown.sort_unstable_by(|x, y| y.0.total_cmp(&x.0));
+                    for (g, r, ta, tc) in grown.into_iter().take(top) {
+                        eprintln!("        {pose_name} {layer} edge +{g:.1} (rest {r:.1})");
+                        let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+                        vs.sort_unstable();
+                        vs.dedup();
+                        for v in vs {
+                            let v = v as usize;
+                            eprintln!(
+                                "          v{v} {:?} girdle {:.3} moved {:.1} mm: {}",
+                                b.pos[v].map(|x| (x * 1000.0).round() / 1000.0),
+                                wsum(&w[v], |j| gird[j]),
+                                1e3 * length(sub(q[v], b.pos[v])),
+                                name(&w[v])
+                            );
+                        }
                     }
                 }
                 for (layer, (deg, at)) in [("skin", s), ("tee", c)] {
