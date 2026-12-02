@@ -723,9 +723,9 @@ fn forge_eyes(log: &str) -> Option<Point3> {
     (v.len() == 3).then(|| [v[0], v[1], v[2]])
 }
 
-/// Gap sample spacing, mm (env MF_FILL_SAMPLE for experiments; default 3).
+/// Gap sample spacing, mm (env MF_FILL_SAMPLE for experiments; default 7: 3 adds fill that crosses on man, L44).
 fn fill_sample_mm() -> f32 {
-    std::env::var("MF_FILL_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0)
+    std::env::var("MF_FILL_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0)
 }
 
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
