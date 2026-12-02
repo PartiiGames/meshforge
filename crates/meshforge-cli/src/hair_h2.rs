@@ -77,6 +77,8 @@ pub struct H2Args {
     pub hero_uv_skip: Option<f32>,
     /// Skull hold `<d0 mm>,<d1 mm>,<strength>` (empty: the variant's own).
     pub skull_hold: String,
+    /// Hero fill reserve override (share of the segments).
+    pub hero_fill: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -899,6 +901,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
             o.rig.rigid_length = r * 1e-3;
         }
         if let (Some(f), true) = (a.lod_fill, game_like) {
+            o.fill_budget = f;
+        }
+        if let (Some(f), false) = (a.hero_fill, game_like) {
             o.fill_budget = f;
         }
         if game_like && !a.lod_band.is_empty() {
