@@ -272,9 +272,22 @@ fn cc0_merged_body_and_garments() {
     );
 }
 
+/// Largest per-joint weight change between two rows.
+fn max_delta(a: &([u16; 4], [f32; 4]), b: &([u16; 4], [f32; 4])) -> f32 {
+    let w = |r: &([u16; 4], [f32; 4]), j: u16| {
+        (0..4).filter(|&k| r.0[k] == j).map(|k| r.1[k]).sum::<f32>()
+    };
+    a.0.iter()
+        .chain(&b.0)
+        .map(|&j| (w(a, j) - w(b, j)).abs())
+        .fold(0.0, f32::max)
+}
+
 /// `ShoulderStyle` (design §12.2): the default is `Heat`, and `Hlab` only
 /// changes rows around the shoulders (valid rows, the hands, legs and head
-/// untouched), lowering the clavicle share there.
+/// untouched), lowering the clavicle share there. With the clavicle pass
+/// on, a few rows of its chest region beyond the shoulders may also
+/// differ, by under 0.02, and only rows that pass wrote.
 #[test]
 fn cc0_shoulder_style() {
     use meshforge::weights::ShoulderStyle;
@@ -284,13 +297,24 @@ fn cc0_shoulder_style() {
     );
     let b = cc0_body("game");
     let s = &b.skel;
-    let (heat, _) = weights(&b, &AutoWeightsOptions::default());
-    let (hlab, _) = weights(
-        &b,
-        &AutoWeightsOptions {
-            shoulder_style: ShoulderStyle::Hlab,
-            ..Default::default()
-        },
+    let style = |shoulder_style, clavicle_sternum| {
+        weights(
+            &b,
+            &AutoWeightsOptions {
+                shoulder_style,
+                clavicle_sternum,
+                ..Default::default()
+            },
+        )
+        .0
+    };
+    let (heat, hlab) = (
+        style(ShoulderStyle::Heat, true),
+        style(ShoulderStyle::Hlab, true),
+    );
+    let (heat_nc, hlab_nc) = (
+        style(ShoulderStyle::Heat, false),
+        style(ShoulderStyle::Hlab, false),
     );
     let arm = ["Left", "Right"].map(|side| {
         let (fa, ua) = (
@@ -334,26 +358,45 @@ fn cc0_shoulder_style() {
             && ra.len() == rb.len()
             && ra.iter().zip(&rb).all(|(p, q)| p.0 == q.0 && (p.1 - q.1).abs() < 1e-3)
     };
-    let mut changed = 0;
-    for v in 0..b.positions.len() {
-        if heat[v] == hlab[v] {
-            continue;
+    let near = |v: usize| {
+        arm.iter()
+            .any(|&(a, l)| length(sub(b.positions[v], a)) < 1.3 * l)
+    };
+    // Without the clavicle pass the styles differ only near the shoulders.
+    // The pass (design §18) smooths its whole chest region after the style
+    // has set the girdle rows, so the style's shoulder rows diffuse a little
+    // into the region's far rows (lower chest, beyond 1.3 upper arms). There
+    // a row may differ only if the pass wrote it in one of the styles, and
+    // only by a small girdle share: the spine chain carries the rest.
+    let mut far_dmax = 0.0f32;
+    let mut far = 0;
+    for (heat, hlab, pass) in [(&heat_nc, &hlab_nc, false), (&heat, &hlab, true)] {
+        let mut changed = 0;
+        for v in 0..b.positions.len() {
+            if heat[v] == hlab[v] {
+                continue;
+            }
+            changed += 1;
+            if near(v) || small_arm_only(&heat[v], &hlab[v]) {
+                continue;
+            }
+            let by_pass = pass && (heat[v] != heat_nc[v] || hlab[v] != hlab_nc[v]);
+            let d = max_delta(&heat[v], &hlab[v]);
+            assert!(
+                by_pass && d < 0.02,
+                "vertex {v} changed {:?} -> {:?} away from the shoulders (clavicle pass {pass}, max change {d})",
+                heat[v], hlab[v]
+            );
+            far += 1;
+            far_dmax = far_dmax.max(d);
         }
-        changed += 1;
-        let near = arm
-            .iter()
-            .any(|&(a, l)| length(sub(b.positions[v], a)) < 1.3 * l);
-        assert!(
-            near || small_arm_only(&heat[v], &hlab[v]),
-            "vertex {v} changed {:?} -> {:?} away from the shoulders",
-            heat[v], hlab[v]
+        eprintln!(
+            "ShoulderStyle::Hlab changed {changed} of {} rows (clavicle pass {pass})",
+            b.positions.len()
         );
+        assert!(changed > 50, "Hlab changed only {changed} rows");
     }
-    eprintln!(
-        "ShoulderStyle::Hlab changed {changed} of {} rows",
-        b.positions.len()
-    );
-    assert!(changed > 50, "Hlab changed only {changed} rows");
+    eprintln!("clavicle pass region beyond 1.3 upper arms: {far} rows differ, largest change {far_dmax}");
 }
 
 /// hlab's humanoid finger names (`LeftLittleProximal`, as in its hair

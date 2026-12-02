@@ -513,6 +513,19 @@ pub struct AutoWeightsOptions {
     /// 129 mm vs 5.5 mm). Rigs without a `Hips`/`Pelvis` joint with two
     /// downward deforming children are left as they are.
     pub hip_crease: bool,
+    /// Clavicle sternum pass (design §18): caps the shoulder girdle's
+    /// weight (the clavicle and every joint below it) on the front of the
+    /// chest and moves the excess to the clavicles' parent (`Spine2` /
+    /// `UpperChest`), so the sternum and the pectorals stay with the spine
+    /// when the shoulders move. Faded out towards the shoulder cap, the arm
+    /// and the back, which keep their weights; the neck keeps its own.
+    /// Default on: heat alone gives the clavicles 0.8–1.0 of the sternum
+    /// and 0.4–0.6 of the pectorals on hlab's bodies (MakeHuman's: 0.1–0.2
+    /// and 0), and the chest folds over when the shoulders roll forward
+    /// (hlab's baseline hero man: 104° against MakeHuman's 23°). Rigs
+    /// without the shoulder joints (see
+    /// [`super::skeleton_roles::Shoulder`]) are left as they are.
+    pub clavicle_sternum: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -588,6 +601,7 @@ impl Default for AutoWeightsOptions {
             sleeve_hand_cap: SLEEVE_HAND_CAP,
             twist_ramp: (0.15, 0.85),
             hip_crease: true,
+            clavicle_sternum: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights
