@@ -286,6 +286,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// for like), `plan` (the tier's 25k) or a number.
         #[arg(long, default_value = "hlab")]
         hero_budget: String,
+        /// Cross-card weight smoothing: `<radius mm>,<passes>,<all|guide>`
+        /// (default: the variant's own).
+        #[arg(long, default_value = "")]
+        rig_smooth: String,
     },
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
     #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
@@ -625,7 +629,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
-        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget } => hair_h2::run(&hair_h2::H2Args {
+        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth } => hair_h2::run(&hair_h2::H2Args {
             dir,
             out,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
@@ -636,6 +640,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             template,
             seed,
             hero_budget,
+            rig_smooth,
         }),
         Cmd::Weights {
             body,

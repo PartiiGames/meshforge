@@ -48,6 +48,9 @@ pub struct H2Args {
     pub template: bool,
     pub seed: Option<u64>,
     pub hero_budget: String,
+    /// Cross-card weight smoothing override: `<radius mm>,<passes>,<all|guide>`
+    /// (empty: the variant's own).
+    pub rig_smooth: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -628,6 +631,26 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
     }
 }
 
+/// Applies `--rig-smooth <radius mm>,<passes>,<all|guide>`.
+fn rig_smooth(o: &mut CardOptions, arg: &str) -> CliResult<()> {
+    if arg.is_empty() {
+        return Ok(());
+    }
+    let bad = || CliError::usage(format!("--rig-smooth '{arg}': want <radius mm>,<passes>,<all|guide>"));
+    let p: Vec<&str> = arg.split(',').map(str::trim).collect();
+    if p.len() != 3 {
+        return Err(bad());
+    }
+    o.rig.smooth_radius = p[0].parse::<f32>().map_err(|_| bad())? * 1e-3;
+    o.rig.smooth_passes = p[1].parse().map_err(|_| bad())?;
+    o.rig.smooth_all_cards = match p[2] {
+        "all" => true,
+        "guide" => false,
+        _ => return Err(bad()),
+    };
+    Ok(())
+}
+
 fn no_parting_band(o: &mut CardOptions, fringe: bool) {
     if fringe {
         o.band.parting = false;
@@ -733,6 +756,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let tl = tiles(&inp.asset, game_like);
         let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
         no_parting_band(&mut o, fringe);
+        rig_smooth(&mut o, &a.rig_smooth)?;
         if tier == Tier::Hero {
             o.triangles = hero_triangles(&a.hero_budget, inp.hero_hair.tris.len());
             o.cards = o.triangles.map(hero_cards);

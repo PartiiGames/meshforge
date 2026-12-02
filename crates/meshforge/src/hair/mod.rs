@@ -228,6 +228,14 @@ pub struct RigOptions {
     /// per card, then smoothed over nearby vertices of other cards:
     /// neighbouring cards then move together.
     pub blend_chains: bool,
+    /// Radius (metres) of that smoothing over other cards' vertices.
+    pub smooth_radius: f32,
+    /// Smoothing passes (0: none).
+    pub smooth_passes: u32,
+    /// Smooth band and fill cards too (every row but the root), not only
+    /// guide cards: cards lying on the scalp among moving ones then move
+    /// with them instead of holding still under them.
+    pub smooth_all_cards: bool,
 }
 
 impl Default for RigOptions {
@@ -239,6 +247,9 @@ impl Default for RigOptions {
             joints: 4,
             skeleton: None,
             blend_chains: false,
+            smooth_radius: 0.02,
+            smooth_passes: 3,
+            smooth_all_cards: false,
         }
     }
 }

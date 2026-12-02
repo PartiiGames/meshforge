@@ -130,7 +130,7 @@ pub(crate) fn rig(
     let nchains = lines.len() as u32;
     if opts.blend_chains && nchains > 0 {
         blend(out, &lines, head, opts.rigid_length, &mut w);
-        smooth_across(out, &mut w, 0.02, 3);
+        smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
     }
@@ -300,21 +300,24 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
     }
 }
 
-/// Averages each guide-card vertex's weights with those of up to 12 vertices
-/// of other cards within `radius` (`iters` Jacobi passes, four influences
-/// kept): cards lying together get nearly the same skinning, so a clump
-/// cannot swing out of the mass on a run.
-fn smooth_across(out: &HairCards, w: &mut Weights, radius: f32, iters: u32) {
+/// Averages each guide-card vertex's weights (every card's with `all`)
+/// with those of up to 12 vertices of other cards within `radius` (`iters`
+/// Jacobi passes, four influences kept): cards lying together get nearly
+/// the same skinning, so a clump cannot swing out of the mass on a run.
+fn smooth_across(out: &HairCards, w: &mut Weights, radius: f32, iters: u32, all: bool) {
+    if iters == 0 || radius <= 0.0 {
+        return;
+    }
     let nv = out.positions.len();
     let mut vcard = vec![u32::MAX; nv];
     let mut moving = vec![false; nv];
     // Smoothed: every guide-card vertex but the root row, so short cards
     // lying on long ones (baby hairs, short layers) move with them; band
-    // and fill cards stay on the head.
+    // and fill cards too with `all` (else they stay on the head).
     for (ci, c) in out.cards.iter().enumerate() {
         for v in c.first_vertex..c.first_vertex + 2 * c.rows {
             vcard[v as usize] = ci as u32;
-            moving[v as usize] = c.kind == CardKind::Guide && v >= c.first_vertex + 2;
+            moving[v as usize] = (all || c.kind == CardKind::Guide) && v >= c.first_vertex + 2;
         }
     }
     let boxes: Vec<(Point3, Point3)> = out.positions.iter().map(|p| (*p, *p)).collect();
