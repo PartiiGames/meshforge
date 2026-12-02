@@ -116,6 +116,10 @@ const T1: f32 = 0.6;
 const A0: f32 = 0.6;
 const AB0: f32 = 0.3;
 const AB1: f32 = 0.4;
+/// Floor (in `E` below the seam): the pass fades out from `YF − YW` to
+/// `YF` (MakeHuman's chin bottom: 0.8–1.0 below the seam).
+const YF: f32 = 1.5;
+const YW: f32 = 0.3;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
@@ -316,7 +320,10 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     let e = f.e;
     let (z0, z1) = (Z0, Z1);
     let back = f.m[2] - p[2];
-    let q = 1.0 - smoothstep((back - z0 * e) / ((z1 - z0) * e));
+    // Floor: nothing from `YF·E` below the seam down (the neck under the
+    // chin and the chest keep their heat rows), full from `(YF − YW)·E`.
+    let fl = smoothstep((p[1] - f.m[1] + YF * e) / (YW * e));
+    let q = (1.0 - smoothstep((back - z0 * e) / ((z1 - z0) * e))) * fl;
     if q <= 0.0 {
         // Behind the jaw: the heat rows stay, jaw weight included (the
         // jaw's heat share there is small).
