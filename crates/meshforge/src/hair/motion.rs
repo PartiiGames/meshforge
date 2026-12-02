@@ -200,7 +200,36 @@ pub struct FlareReport {
     pub flared_cards: u32,
     /// The bound, mm.
     pub bound_mm: f32,
+    /// The worst vertices (largest relative displacement over the frames,
+    /// one entry per vertex, largest first): where the max comes from.
+    pub worst: Vec<FlareOutlier>,
 }
+
+/// One vertex behind the flare max.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlareOutlier {
+    /// Vertex index.
+    pub vertex: u32,
+    /// Its card (connected component) id.
+    pub card: u32,
+    /// Index into the measured frames.
+    pub frame: u32,
+    /// Relative displacement, mm.
+    pub mm: f32,
+    /// Its own displacement, mm.
+    pub own_mm: f32,
+    /// Its neighbours' mean displacement, mm.
+    pub nb_mm: f32,
+    /// Neighbours used, and how many of them move (bound to chains).
+    pub neighbours: u32,
+    /// Moving neighbours.
+    pub moving_neighbours: u32,
+    /// Rest position (head frame), m.
+    pub rest: Point3,
+}
+
+/// How many outliers a [`FlareReport`] keeps.
+pub const FLARE_WORST: usize = 12;
 
 /// Flare of the cards over `frames` (skinned positions per frame) against
 /// `rest` (the positions just before the run): see the module docs.
@@ -235,12 +264,14 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
         })
         .collect();
     let mut all: Vec<f32> = Vec::new();
+    // Per measured vertex: its worst (mm, frame, own, nb mean).
+    let mut vworst: Vec<(f32, u32, f32, f32)> = vec![(0.0, 0, 0.0, 0.0); verts.len()];
     let mut card_worst = vec![0.0f32; ncards as usize];
     let mut card_moving = vec![false; ncards as usize];
     for &v in &verts {
         card_moving[vcard[v] as usize] = true;
     }
-    for f in frames {
+    for (fi, f) in frames.iter().enumerate() {
         let mut sum = vec![0.0f64; ncards as usize];
         let mut cnt = vec![0u32; ncards as usize];
         for (k, &v) in verts.iter().enumerate() {
@@ -255,6 +286,9 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
             m = scale(m, 1.0 / nb[k].len() as f32);
             let r = length(sub(d, m));
             all.push(r);
+            if r > vworst[k].0 {
+                vworst[k] = (r, fi as u32, length(d), length(m));
+            }
             let c = vcard[v] as usize;
             sum[c] += r as f64;
             cnt[c] += 1;
@@ -265,6 +299,28 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
             }
         }
     }
+    let mut order: Vec<usize> = (0..verts.len()).filter(|&k| vworst[k].0 > 0.0).collect();
+    order.sort_by(|&a, &b| vworst[b].0.partial_cmp(&vworst[a].0).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    order.truncate(FLARE_WORST);
+    let is_moving = |u: u32| moving.get(u as usize).copied().unwrap_or(false);
+    let worst = order
+        .into_iter()
+        .map(|k| {
+            let v = verts[k];
+            let (mm, frame, own, nbm) = vworst[k];
+            FlareOutlier {
+                vertex: v as u32,
+                card: vcard[v],
+                frame,
+                mm: mm * 1e3,
+                own_mm: own * 1e3,
+                nb_mm: nbm * 1e3,
+                neighbours: nb[k].len() as u32,
+                moving_neighbours: nb[k].iter().filter(|&&u| is_moving(u)).count() as u32,
+                rest: rest[v],
+            }
+        })
+        .collect();
     let mean = if all.is_empty() { 0.0 } else { all.iter().map(|&x| x as f64).sum::<f64>() / all.len() as f64 };
     all.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     FlareReport {
@@ -276,6 +332,7 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
         max_mm: all.last().copied().unwrap_or(0.0) * 1e3,
         flared_cards: card_worst.iter().filter(|&&w| w > bound).count() as u32,
         bound_mm: bound * 1e3,
+        worst,
     }
 }
 
