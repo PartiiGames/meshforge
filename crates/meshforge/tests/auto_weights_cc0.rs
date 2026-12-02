@@ -134,8 +134,14 @@ fn cc0_body_metrics() {
         assert!(m[4] > knuckle_gate, "{tier}: knuckle radius {}", m[4]);
         // Small dominant-bone islands: the W6 tip lag moves the distal
         // crossover, which splits a few 2–3 vertex labels on the phone
-        // fingertips (weights stay smooth): 8 → 12 there.
-        assert!(m[1] <= 14.0, "{tier}: {} small dominant islands", m[1]);
+        // fingertips (weights stay smooth): 8 → 12 there. The clavicle
+        // pass's second pass (design §18.4) adds three single-label spots
+        // on the phone torso where two or three joints tie (two vertices
+        // at each armpit's front, `Shoulder` 0.33 against `Spine1` and
+        // `Arm` 0.29; one on the navel, `Spine` 0.375 against `Hips` 0.367): 13
+        // → 15, with the weight gradient unchanged (max 11.56, p99 3.49 →
+        // 3.51).
+        assert!(m[1] <= 16.0, "{tier}: {} small dominant islands", m[1]);
     }
 }
 
