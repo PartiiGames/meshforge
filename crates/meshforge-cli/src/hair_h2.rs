@@ -839,6 +839,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
             let cj = json!({
                 "positions": c.positions.iter().map(|p| [r2(p[0] * 1e3), r2(p[1] * 1e3), r2(p[2] * 1e3)]).collect::<Vec<_>>(),
                 "triangles": c.triangles,
+                "uvs": c.uvs.iter().map(|u| [(u[0] as f64 * 1e5).round() / 1e5, (u[1] as f64 * 1e5).round() / 1e5]).collect::<Vec<_>>(),
                 "cards": c.cards.iter().map(|k| json!([format!("{:?}", k.kind), k.first_vertex, k.rows])).collect::<Vec<_>>(),
             });
             write_file(&format!("{}/{}.{}.cards.json", a.out, inp.style, tn), cj.to_string().as_bytes())?;
