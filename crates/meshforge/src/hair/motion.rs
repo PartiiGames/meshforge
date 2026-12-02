@@ -302,6 +302,9 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
             for g in &gkeys[k] {
                 grp.entry(g.clone()).or_default().push(r);
             }
+            // Own motion by height ("dy<mm>"): how far the hair moves at
+            // all, to compare against the bake's per-band motion.
+            grp.entry(format!("d{}", gkeys[k][0])).or_default().push(length(d));
             if r > vworst[k].0 {
                 vworst[k] = (r, fi as u32, length(d), length(m));
             }
