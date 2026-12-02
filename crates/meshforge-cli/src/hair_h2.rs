@@ -51,6 +51,8 @@ pub struct H2Args {
     /// Cross-card weight smoothing override: `<radius mm>,<passes>,<all|guide>`
     /// (empty: the variant's own).
     pub rig_smooth: String,
+    /// Point tolerance override for game and phone, mm (None: the variant's own).
+    pub lod_tolerance: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -757,6 +759,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
         no_parting_band(&mut o, fringe);
         rig_smooth(&mut o, &a.rig_smooth)?;
+        if let (Some(t), true) = (a.lod_tolerance, game_like) {
+            o.point_tolerance = t * 1e-3;
+        }
         if tier == Tier::Hero {
             o.triangles = hero_triangles(&a.hero_budget, inp.hero_hair.tris.len());
             o.cards = o.triangles.map(hero_cards);

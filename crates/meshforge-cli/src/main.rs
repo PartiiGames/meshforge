@@ -290,6 +290,9 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// (default: the variant's own).
         #[arg(long, default_value = "")]
         rig_smooth: String,
+        /// Point tolerance for game and phone cards, mm (default: the variant's own).
+        #[arg(long)]
+        lod_tolerance: Option<f32>,
     },
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
     #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
@@ -629,7 +632,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
-        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth } => hair_h2::run(&hair_h2::H2Args {
+        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance } => hair_h2::run(&hair_h2::H2Args {
             dir,
             out,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
@@ -641,6 +644,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             seed,
             hero_budget,
             rig_smooth,
+            lod_tolerance,
         }),
         Cmd::Weights {
             body,
