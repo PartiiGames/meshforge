@@ -778,8 +778,14 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             // lying over them (L22); sparser game cards smooth wider.
             root_pin: if h2 { 0.015 } else { 0.0 },
             smooth_radius: if lod { 0.036 } else { 0.02 },
-            smooth_passes: 3,
+            // Sparse game cards: more passes close the odd pair of
+            // neighbouring cards that skin apart (wavy game, L41).
+            smooth_passes: if h2 && lod { 8 } else { 3 },
             smooth_movers_only: h2,
+            // The first 6 cm of a card follow its root's chains, easing to
+            // the nearest chains by 16 cm: a card no longer hops from one
+            // chain to the next halfway down (bob nape, L42).
+            root_bind: if h2 { [0.06, 0.16] } else { [0.0; 2] },
             chain_k: if h2 { 3 } else { 0 },
             chain_soft: if h2 { 0.03 } else { 0.0 },
             ..Default::default()
