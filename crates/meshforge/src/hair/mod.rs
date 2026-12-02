@@ -425,6 +425,9 @@ pub struct CardOptions {
     /// it: a tile's root end is sparse (alpha), so card roots drawn from it
     /// leave scalp showing through. 0: from the tile's root.
     pub uv_root_skip: f32,
+    /// Fill gaps seen along the view axes (front, back, sides, top) too,
+    /// not only along the scalp normal.
+    pub fill_views: bool,
 }
 
 impl Default for CardOptions {
@@ -439,6 +442,7 @@ impl Default for CardOptions {
             twist_deg: 12.0,
             facing_blend: 0.8,
             uv_root_skip: 0.0,
+            fill_views: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

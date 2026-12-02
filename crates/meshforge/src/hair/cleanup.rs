@@ -261,7 +261,8 @@ pub(crate) struct Gap {
 
 /// Scalp samples (4 per triangle) with wanted coverage >= 0.5 where a ray
 /// along the scalp normal hits no card within 4 cm.
-pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface) -> Vec<Gap> {
+/// With `views`, also along each view axis the scalp faces.
+pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface, views: bool) -> Vec<Gap> {
     let boxes: Vec<(Point3, Point3)> = out
         .triangles
         .iter()
@@ -291,21 +292,34 @@ pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface) -> Vec<Gap
             let n = ss.normal_at(ti as u32, b);
             let p = ss.point_at(ti as u32, b);
             let o = add(p, scale(n, 0.0005));
-            let mut covered = false;
-            let mut t0 = 0.0f32;
-            while t0 < max_t && !covered {
-                let a = add(o, scale(n, t0));
-                let e = add(o, scale(n, (t0 + step).min(max_t)));
-                let (lo, hi) = bbox([a, e]);
-                grid.query(lo, hi, &mut buf);
-                for &k in buf.iter() {
-                    let q = out.triangles[k as usize].map(|x| out.positions[x as usize]);
-                    if ray_tri(o, n, max_t, q[0], q[1], q[2]).is_some() {
-                        covered = true;
+            let hit = |d: Vec3, buf: &mut Vec<u32>| -> bool {
+                let mut t0 = 0.0f32;
+                while t0 < max_t {
+                    let a = add(o, scale(d, t0));
+                    let e = add(o, scale(d, (t0 + step).min(max_t)));
+                    let (lo, hi) = bbox([a, e]);
+                    grid.query(lo, hi, buf);
+                    for &k in buf.iter() {
+                        let q = out.triangles[k as usize].map(|x| out.positions[x as usize]);
+                        if ray_tri(o, d, max_t, q[0], q[1], q[2]).is_some() {
+                            return true;
+                        }
+                    }
+                    t0 += step;
+                }
+                false
+            };
+            let mut covered = hit(n, &mut buf);
+            if covered && views {
+                // The view axes the scalp faces (front, back, sides, top):
+                // a hole seen from a view is a hole even when the normal
+                // ray finds a card.
+                for d in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                    if dot(d, n) > 0.35 && !hit(d, &mut buf) {
+                        covered = false;
                         break;
                     }
                 }
-                t0 += step;
             }
             if !covered {
                 res.push(Gap { p, n, cov, tri: ti as u32, bary: b });
@@ -328,7 +342,7 @@ pub(crate) fn fill_gaps(
     max_w: f32,
     max_cards: usize,
 ) -> u32 {
-    let gaps = uncovered(out, scalp, ss);
+    let gaps = uncovered(out, scalp, ss, opts.fill_views);
     if gaps.is_empty() || max_cards == 0 {
         return 0;
     }

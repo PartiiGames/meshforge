@@ -81,6 +81,8 @@ pub struct H2Args {
     pub hero_fill: Option<f32>,
     /// Head share shift (segments; None: the variant's own).
     pub head_shift: Option<f32>,
+    /// Fill gaps seen along the view axes too.
+    pub fill_views: bool,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -883,6 +885,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if let Some(u) = if game_like { a.lod_uv_skip } else { a.hero_uv_skip } {
             o.uv_root_skip = u;
+        }
+        if a.fill_views {
+            o.fill_views = true;
         }
         if let Some(h) = a.head_shift {
             o.rig.head_shift = h;
