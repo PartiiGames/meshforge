@@ -574,7 +574,7 @@ fn folds_c(
             .filter(|&k| r.1[k] > 0.0)
             .map(|k| {
                 let n = &b.skel.bones[r.0[k] as usize].name;
-                format!("{} {:.2}", n.rsplit(':').next().unwrap_or(n), r.1[k])
+                format!("{} {:.3}", n.rsplit(':').next().unwrap_or(n), r.1[k])
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -594,19 +594,45 @@ fn folds_c(
                 fold(&b.pos, &q, &p.cloth)
             };
             if show {
-                if let (_, _, Some((ta, tc))) = fold_edge(&b.pos, &q, &p.skin) {
-                    let gird = below(&b.skel, &u.clav);
-                    let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
-                    vs.sort_unstable();
-                    vs.dedup();
-                    for v in vs {
-                        let v = v as usize;
-                        eprintln!(
-                            "        v{v} {:?} girdle {:.2} moved {:.1} mm",
-                            b.pos[v].map(|x| (x * 1000.0).round() / 1000.0),
-                            wsum(&w[v], |j| gird[j]),
-                            1e3 * length(sub(q[v], b.pos[v]))
-                        );
+                // The worst edges per layer (CHEST_TOP, default 1): growth,
+                // rest angle and the four vertices' rows.
+                let top: usize = std::env::var("CHEST_TOP").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+                let gird = below(&b.skel, &u.clav);
+                for (layer, edges) in [("skin", &p.skin), ("tee", &p.cloth)] {
+                    let mut grown: Vec<(f32, f32, [u32; 3], [u32; 3])> = edges
+                        .iter()
+                        .map(|&(a, c)| {
+                            let r = dihedral(&b.pos, a, c);
+                            (dihedral(&q, a, c) - r, r, a, c)
+                        })
+                        .collect();
+                    grown.sort_unstable_by(|x, y| y.0.total_cmp(&x.0));
+                    for (g, r, ta, tc) in grown.into_iter().take(top) {
+                        eprintln!("        {pose_name} {layer} edge +{g:.1} (rest {r:.1})");
+                        let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+                        vs.sort_unstable();
+                        vs.dedup();
+                        for v in vs {
+                            let v = v as usize;
+                            eprintln!(
+                                "          v{v} {:?} girdle {:.3} moved {:.1} mm: {}",
+                                b.pos[v].map(|x| (x * 1000.0).round() / 1000.0),
+                                wsum(&w[v], |j| gird[j]),
+                                1e3 * length(sub(q[v], b.pos[v])),
+                                name(&w[v])
+                            );
+                            if layer == "tee" && v >= b.solve_n {
+                                let sk: Vec<bool> = (0..b.pos.len()).map(|x| x < b.solve_n && b.skin[x]).collect();
+                                if let Some((k, d)) = nearest(&b.pos, &sk, b.pos[v]) {
+                                    eprintln!(
+                                        "            <- skin v{k} {:?} ({:.1} mm) {}",
+                                        b.pos[k].map(|x| (x * 1000.0).round() / 1000.0),
+                                        1e3 * d,
+                                        clav_geo(&b.skel, b.pos[k])
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 for (layer, (deg, at)) in [("skin", s), ("tee", c)] {
@@ -782,6 +808,12 @@ fn weight_sets(
     mf: &Option<Vec<Influences4>>,
 ) -> Vec<(String, Vec<Influences4>, bool)> {
     let mut v = vec![("MakeHuman/hlab".to_string(), b.weights.clone(), false)];
+    // An appended garment: MakeHuman's skin rows through hlab's helper rule
+    // too (the garment file's own rows are MakeHuman's garment weights, not
+    // the helper rule's), so the tee column compares like with like.
+    if b.solve_n < b.pos.len() {
+        v.push(("MH skin+helper".to_string(), b.weights.clone(), true));
+    }
     if let Some(mf) = mf {
         v.push(("ee07642 (file)".into(), mf.clone(), false));
     }
@@ -800,6 +832,17 @@ fn weight_sets(
         ));
     }
     v.push(("default".into(), solve(b, &AutoWeightsOptions::default()), true));
+    // CHEST_SWAP=v1,v2,..: the default's rows with MakeHuman's at those skin
+    // vertices (which rows a fold hangs on).
+    if let Ok(list) = std::env::var("CHEST_SWAP") {
+        let mut w = v.last().unwrap().1.clone();
+        for x in list.split(['/', ',']).filter_map(|x| x.trim_start_matches('v').parse::<usize>().ok()) {
+            if x < b.solve_n {
+                w[x] = b.weights[x];
+            }
+        }
+        v.push(("default+swap".into(), w, true));
+    }
     if !fast {
         v.push((
             "preset".into(),
@@ -1238,6 +1281,43 @@ fn chest_bend_tests() {
     assert!(fails.is_empty(), "chest bend tests: {fails:#?}");
 }
 
+/// The clavicle pass's coordinates at `p` (see `weights/heat/clavicle.rs`)
+/// for each shoulder: `s` / `sh` along the clavicle (3D / floor plane),
+/// the front cosine `f`, `drop` / `rise` below / above the clavicle (in
+/// clavicle lengths) and `da`, the distance to the upper arm (in its
+/// lengths).
+fn clav_geo(s: &Skeleton, p: Point3) -> String {
+    use meshforge::weights::skeleton_roles::{default_roles, seg_closest, Rig};
+    let rig = Rig::new(s, &default_roles(s));
+    rig.shoulders
+        .iter()
+        .take(2)
+        .map(|sh| {
+            let c = rig.pos[sh.clavicle as usize];
+            let d = sub(rig.pos[sh.arm as usize], c);
+            let l = length(d);
+            let lh = (d[0] * d[0] + d[2] * d[2]).sqrt();
+            let u = d.map(|x| x / l);
+            let q = sub(p, c);
+            let a = dot(q, u);
+            let r = sub(q, u.map(|x| x * a));
+            let la = length(sub(rig.pos[sh.elbow as usize], rig.pos[sh.arm as usize]));
+            let da = seg_closest(rig.pos[sh.arm as usize], rig.pos[sh.elbow as usize], p).1.sqrt() / la;
+            format!(
+                "[{}: s {:.2} sh {:.2} f {:.2} drop {:.2} rise {:.2} da {:.2}]",
+                s.bones[sh.clavicle as usize].name.rsplit(':').next().unwrap_or(""),
+                a / l,
+                (q[0] * d[0] + q[2] * d[2]) / lh / lh,
+                r[2] / length(r),
+                (-r[1]).max(0.0) / l,
+                r[1].max(0.0) / l,
+                da
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Clavicle, spine and arm shares on a front grid (2 cm cells, x from the
 /// midline, y down from the clavicle heads) for MakeHuman's weights and
 /// ours, before and after (`CHEST_GLB=<body.glb>`; default the report's
@@ -1282,7 +1362,70 @@ fn chest_diag_map() {
             let t8: Vec<String> = (0..8).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.3}", nm(r.0[k]), r.1[k])).collect();
             let r4 = &on[v];
             let t4: Vec<String> = (0..4).filter(|&k| r4.1[k] > 0.0).map(|k| format!("{} {:.3}", nm(r4.0[k]), r4.1[k])).collect();
-            eprintln!("v{v} {:?}\n  8: {}\n  4: {}", b.pos[v], t8.join(", "), t4.join(", "));
+            let r0 = &off[v];
+            let t0: Vec<String> = (0..4).filter(|&k| r0.1[k] > 0.0).map(|k| format!("{} {:.3}", nm(r0.0[k]), r0.1[k])).collect();
+            eprintln!("v{v} {:?}\n  8: {}\n  4: {}\n  off: {}", b.pos[v], t8.join(", "), t4.join(", "), t0.join(", "));
+            eprintln!("  {}", clav_geo(s, b.pos[v]));
+        }
+    }
+    // CHEST_ARMPIT: the front of each armpit (|x| 0.75-1.15 of the upper arm
+    // joint's, 0-10 cm under it, in front of it by 3 cm or more): mean and
+    // max upper arm (arm joint and below) and girdle share, MakeHuman / off / on.
+    if std::env::var("CHEST_ARMPIT").is_ok() {
+        let gird = below(s, &u.clav);
+        for (k, side) in ["L", "R"].iter().enumerate() {
+            let Some(aj) = joint(s, if k == 0 { &["LeftArm", "LeftUpperArm"] } else { &["RightArm", "RightUpperArm"] }) else { continue };
+            let a = jp(s, aj);
+            let upper = below(s, &[aj]);
+            let ids: Vec<usize> = (0..b.solve_n)
+                .filter(|&v| {
+                    let p = b.pos[v];
+                    let r = p[0] / a[0];
+                    b.skin[v] && (0.75..1.15).contains(&r) && (a[1] - 0.10..a[1]).contains(&p[1]) && p[2] > a[2] + 0.03
+                })
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let st = |w: &[Influences4], f: &dyn Fn(usize) -> bool| {
+                let xs: Vec<f32> = ids.iter().map(|&v| wsum(&w[v], f)).collect();
+                (xs.iter().sum::<f32>() / xs.len() as f32, xs.iter().copied().fold(0f32, f32::max))
+            };
+            let ua = |j: usize| upper[j];
+            let gd = |j: usize| gird[j];
+            let (m, o, n) = (st(&b.weights, &ua), st(&off, &ua), st(&on, &ua));
+            let (gm, go, gn) = (st(&b.weights, &gd), st(&off, &gd), st(&on, &gd));
+            eprintln!(
+                "armpit {side} {} ({} skin v): upper arm MH {:.2}/{:.2} off {:.2}/{:.2} on {:.2}/{:.2} (mean/max); girdle MH {:.2} off {:.2} on {:.2}",
+                b.name, ids.len(), m.0, m.1, o.0, o.1, n.0, n.1, gm.0, go.0, gn.0
+            );
+        }
+    }
+    // CHEST_BOX=x0,x1,y0,y1,z0: skin rows in the box (MakeHuman / off / on
+    // girdle and the pass's coordinates).
+    if let Ok(bx) = std::env::var("CHEST_BOX") {
+        let c: Vec<f32> = bx.split(['/', ',']).filter_map(|x| x.parse().ok()).collect();
+        let gird = below(s, &u.clav);
+        let nm = |r: &Influences4| -> String {
+            (0..4)
+                .filter(|&k| r.1[k] > 0.0)
+                .map(|k| format!("{} {:.2}", s.bones[r.0[k] as usize].name.rsplit(':').next().unwrap_or(""), r.1[k]))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for v in 0..b.solve_n {
+            let p = b.pos[v];
+            if b.skin[v] && c.len() == 5 && (c[0]..c[1]).contains(&p[0]) && (c[2]..c[3]).contains(&p[1]) && p[2] > c[4] {
+                eprintln!(
+                    "box v{v} {:?} girdle MH {:.2} off {:.2} on {:.2} | on: {} | {}",
+                    p.map(|x| (x * 1000.0).round() / 1000.0),
+                    wsum(&b.weights[v], |j| gird[j]),
+                    wsum(&off[v], |j| gird[j]),
+                    wsum(&on[v], |j| gird[j]),
+                    nm(&on[v]),
+                    clav_geo(s, p)
+                );
+            }
         }
     }
     let n = normals(&b.pos, &b.tris, &b.skin);
@@ -1295,7 +1438,7 @@ fn chest_diag_map() {
         }
         let dx = ((u.cx - p[0]) * 50.0).floor() as i32; // the body's right side
         let dy = ((u.cy - p[1]) * 50.0).floor() as i32;
-        if dx > 10 || !(-2..14).contains(&dy) {
+        if dx > 12 || !(-3..16).contains(&dy) {
             continue;
         }
         if std::env::var("CHEST_CELL").ok() == Some(format!("{dy},{dx}")) {
@@ -1395,4 +1538,251 @@ fn chest_diag_map() {
                 .join(", ")
         );
     }
+}
+
+// ------------------------------------------------- hlab's probe (2026-12-02)
+
+type M3 = [[f32; 3]; 3];
+
+fn m3_axis(axis: [f32; 3], deg: f32) -> M3 {
+    let a = normalize(axis);
+    let (s, c) = deg.to_radians().sin_cos();
+    let t = 1.0 - c;
+    let [x, y, z] = a;
+    [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
+}
+
+fn m3_mul(a: &M3, b: &M3) -> M3 {
+    let mut r = [[0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    r
+}
+
+fn m3_apply(a: &M3, v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
+}
+
+/// The shortest-arc rotation taking unit `f` to unit `t`.
+fn m3_arc(f: [f32; 3], t: [f32; 3]) -> M3 {
+    let c = dot(f, t).clamp(-1.0, 1.0);
+    let ax = cross(f, t);
+    if length(ax) < 1e-7 {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    m3_axis(ax, c.acos().to_degrees())
+}
+
+/// hlab's probe pose (hero_tee.rs `animation`): world-frame turns per joint
+/// (own = R · own, in list order), world = parent's world · own, and the
+/// upper arms set to `arm_direction(lift, heading)` in the parent's frame by
+/// the shortest arc from the bind bone direction. Returns posed world
+/// matrices for [`skin_lbs`].
+fn hlab_pose(s: &Skeleton, arms: Option<(f32, f32)>, turns: &[(&str, [f32; 3], f32)]) -> Vec<Mat4> {
+    let n = s.len();
+    let id: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut own = vec![id; n];
+    for &(name, axis, deg) in turns {
+        if let Some(j) = common::humanoid::find(s, name) {
+            own[j] = m3_mul(&m3_axis(axis, deg), &own[j]);
+        }
+    }
+    let arm = [joint(s, &["LeftArm", "LeftUpperArm"]), joint(s, &["RightArm", "RightUpperArm"])];
+    let fore = [joint(s, &["LeftForeArm", "LeftLowerArm"]), joint(s, &["RightForeArm", "RightLowerArm"])];
+    let mut world = vec![id; n];
+    let mut ph = vec![[0f32; 3]; n];
+    for j in 0..n {
+        let p = s.bones[j].parent.map(|p| p as usize).filter(|&p| p < j);
+        let up = p.map_or(id, |p| world[p]);
+        world[j] = m3_mul(&up, &own[j]);
+        let h = jp(s, j);
+        ph[j] = match p {
+            Some(p) => {
+                let d = m3_apply(&world[p], sub(h, jp(s, p)));
+                [ph[p][0] + d[0], ph[p][1] + d[1], ph[p][2] + d[2]]
+            }
+            None => h,
+        };
+        if let Some((lift, heading)) = arms {
+            for k in 0..2 {
+                if arm[k] == Some(j) {
+                    let sign = if k == 0 { 1.0 } else { -1.0 };
+                    let from = m3_apply(&up, normalize(sub(jp(s, fore[k].unwrap()), h)));
+                    let (l, hd) = (lift.to_radians(), heading.to_radians());
+                    let dir = normalize([sign * hd.cos() * l.sin(), -l.cos(), hd.sin() * l.sin()]);
+                    let to = m3_apply(&up, dir);
+                    world[j] = m3_mul(&m3_arc(normalize(from), normalize(to)), &up);
+                }
+            }
+        }
+    }
+    (0..n)
+        .map(|j| {
+            // S(p) = world · (p − head) + posed head, then · bind.
+            let r = world[j];
+            let h = jp(s, j);
+            let rh = m3_apply(&r, h);
+            let t = [ph[j][0] - rh[0], ph[j][1] - rh[1], ph[j][2] - rh[2]];
+            let mut sm = [0f32; 16];
+            for c in 0..3 {
+                for rr in 0..3 {
+                    sm[c * 4 + rr] = r[rr][c];
+                }
+            }
+            sm[12] = t[0];
+            sm[13] = t[1];
+            sm[14] = t[2];
+            sm[15] = 1.0;
+            mat4_mul(&sm, &s.bones[j].bind)
+        })
+        .collect()
+}
+
+/// hlab's fold measure: welded edges with every vertex of both faces at
+/// |x| < 0.85 of the upper arm joint's |x| and y above the hips + 0.14 m
+/// (1.75 m body), no upper limit; over the vertices in `mask`.
+fn hlab_panel(b: &Body, mask: &[bool]) -> Vec<([u32; 3], [u32; 3])> {
+    let s = &b.skel;
+    let (lo, hi) = b.pos.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+    let k = (hi - lo) / 1.75;
+    let hips = jp(s, joint(s, &["Hips"]).unwrap())[1] + 0.14 * k;
+    let ax = jp(s, joint(s, &["LeftArm", "LeftUpperArm"]).unwrap())[0].abs();
+    let inp = |v: u32| {
+        let p = b.pos[v as usize];
+        mask[v as usize] && p[0].abs() < 0.85 * ax && p[1] > hips
+    };
+    let idx = common::flat(&b.tris);
+    let wd = weld(&TriMeshRef::new(&b.pos, &idx), 1e-5);
+    let mut map: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (t, wt) in wd.tris.iter().enumerate() {
+        let src = b.tris[wd.tri_src[t] as usize];
+        if !src.iter().all(|&v| inp(v)) {
+            continue;
+        }
+        for q in 0..3 {
+            let (a, c) = (wt[q], wt[(q + 1) % 3]);
+            if a != c {
+                map.entry((a.min(c), a.max(c))).or_default().push(t);
+            }
+        }
+    }
+    let mut e: Vec<_> = map
+        .into_iter()
+        .filter(|(_, f)| f.len() == 2)
+        .map(|(k, f)| (k, b.tris[wd.tri_src[f[0]] as usize], b.tris[wd.tri_src[f[1]] as usize]))
+        .collect();
+    e.sort_unstable_by_key(|x| x.0);
+    e.into_iter().map(|(_, a, c)| (a, c)).collect()
+}
+
+/// hlab's regression cells (CHEST2_DIR: `{athlete,heavy}-tee-game-{main,92c5c72}.glb`,
+/// hlab data, never committed): skin and tee fold under hlab's own "head
+/// down forward" and "reach to camera" poses and panel, for MakeHuman's
+/// rows (main), the rows shipped at 92c5c72, and re-solved rows (pass off,
+/// default); plus the upper arm share at the front of the armpit.
+#[test]
+fn hlab_probe_cells() {
+    let Some(dir) = std::env::var_os("CHEST2_DIR").map(PathBuf::from) else {
+        eprintln!("hlab_probe_cells: CHEST2_DIR unset; skipped");
+        return;
+    };
+    let poses: [(&str, (f32, f32), Vec<(&str, [f32; 3], f32)>); 2] = [
+        (
+            "head_down_fwd",
+            (15.0, 30.0),
+            vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)],
+        ),
+        ("reach_cam", (80.0, 85.0), vec![("LeftShoulder", Y, -25.0), ("RightShoulder", Y, 25.0), ("Spine1", X, 6.0)]),
+    ];
+    let mut fails = Vec::new();
+    let show = std::env::var("CHEST_WHERE").is_ok();
+    for who in ["athlete", "heavy"] {
+        let read = |t: &str| std::fs::read(dir.join(format!("{who}-tee-game-{t}.glb"))).unwrap();
+        let bm = load(&format!("{who} main"), &read("main"));
+        let b = load(&format!("{who} 92c5c72"), &read("92c5c72"));
+        let off = solve(&b, &off_opts(AutoWeightsOptions::default()));
+        let on = solve(&b, &AutoWeightsOptions::default());
+        let eq = (0..b.pos.len()).filter(|&v| on[v] == b.weights[v]).count();
+        let close = (0..b.pos.len()).filter(|&v| (0..4).all(|k| (on[v].1[k] - b.weights[v].1[k]).abs() < 0.02 && on[v].0[k] == b.weights[v].0[k])).count();
+        eprintln!(
+            "{who}: {} verts ({} skin, {} cloth; main file {}); re-solved default = 92c5c72 file rows on {eq} (same joints within 0.02 on {close})",
+            b.pos.len(),
+            b.skin.iter().filter(|&&x| x).count(),
+            b.cloth.iter().filter(|&&x| x).count(),
+            bm.pos.len()
+        );
+        let mut cells: HashMap<String, f32> = HashMap::new();
+        for (label, bb, w) in [("main (MH)", &bm, &bm.weights), ("92c5c72 file", &b, &b.weights), ("solve off", &b, &off), ("solve default", &b, &on)] {
+            let skin_p = hlab_panel(bb, &bb.skin);
+            let cloth_p = hlab_panel(bb, &bb.cloth);
+            let sk = &bb.skel;
+            let upper = below(sk, &[joint(sk, &["LeftArm"]).unwrap(), joint(sk, &["RightArm"]).unwrap()]);
+            let gird = below(sk, &[joint(sk, &["LeftShoulder"]).unwrap(), joint(sk, &["RightShoulder"]).unwrap()]);
+            let nm = |r: &Influences4| -> String {
+                (0..4)
+                    .filter(|&k| r.1[k] > 0.0)
+                    .map(|k| format!("{} {:.2}", sk.bones[r.0[k] as usize].name.rsplit(':').next().unwrap_or(""), r.1[k]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut line = format!("  {label:<14}");
+            for (pname, arms, turns) in &poses {
+                let pose = hlab_pose(sk, Some(*arms), turns);
+                let q = skin_lbs(&bb.pos, w, sk, &pose);
+                let (fs, ats, es) = fold_edge(&bb.pos, &q, &skin_p);
+                let (fc, atc, _) = fold_edge(&bb.pos, &q, &cloth_p);
+                line += &format!(
+                    "  {pname} skin {fs:5.1} @[{:.0},{:.0},{:.0}] tee {fc:5.1} @[{:.0},{:.0},{:.0}]",
+                    ats[0] * 100.0, ats[1] * 100.0, ats[2] * 100.0, atc[0] * 100.0, atc[1] * 100.0, atc[2] * 100.0
+                );
+                if show {
+                    if let Some((ta, tc)) = es {
+                        let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+                        vs.sort_unstable();
+                        vs.dedup();
+                        for v in vs {
+                            let v = v as usize;
+                            line += &format!("\n      {pname} v{v} {:?} moved {:.1} mm: {}", bb.pos[v].map(|x| (x * 1000.0).round() / 1000.0), 1e3 * length(sub(q[v], bb.pos[v])), nm(&w[v]));
+                        }
+                    }
+                }
+                cells.insert(format!("{label} {pname}"), fs);
+            }
+            // Upper arm (arm joints and below) and girdle share within 3 cm
+            // of the front of each armpit (hlab: 16, 143, 13 cm on the athlete).
+            for side in [1.0f32, -1.0] {
+                let c = [0.16 * side, 1.43, 0.13];
+                for (lay, m) in [("skin", &bb.skin), ("cloth", &bb.cloth)] {
+                    let ids: Vec<usize> = (0..bb.pos.len()).filter(|&v| m[v] && length(sub(bb.pos[v], c)) < 0.04).collect();
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    let ua = ids.iter().map(|&v| wsum(&w[v], |j| upper[j])).sum::<f32>() / ids.len() as f32;
+                    let ua_max = ids.iter().map(|&v| wsum(&w[v], |j| upper[j])).fold(0f32, f32::max);
+                    let g = ids.iter().map(|&v| wsum(&w[v], |j| gird[j])).sum::<f32>() / ids.len() as f32;
+                    line += &format!("\n      armpit {} {lay} ({} v): upper arm {ua:.2} (max {ua_max:.2}), girdle {g:.2}", if side > 0.0 { "L" } else { "R" }, ids.len());
+                }
+            }
+            eprintln!("{line}");
+        }
+        // Gate: re-solved default no worse than MakeHuman's + 2°, or the
+        // pass off where that is lower than 80°.
+        if std::env::var("CHEST2_GATE").is_ok() {
+            for (pname, _, _) in &poses {
+                let (m, x) = (cells[&format!("main (MH) {pname}")], cells[&format!("solve default {pname}")]);
+                let o = cells[&format!("solve off {pname}")];
+                if x > m.max(o.min(80.0)) + 2.0 {
+                    fails.push(format!("{who} {pname}: skin {x:.1} (MakeHuman {m:.1}, off {o:.1})"));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "hlab probe cells: {fails:#?}");
 }
