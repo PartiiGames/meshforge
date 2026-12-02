@@ -1843,6 +1843,10 @@ fn face_jaw_diag() {
         let cx = jp(s, head)[0];
         let ey = eyes.iter().map(|&e| jp(s, e)[1]).sum::<f32>() / eyes.len().max(1) as f32;
         let jy = jp(s, jaw)[1];
+        mouth_probe(name, b, cx, ey, jy, ws);
+        if std::env::var("FACE_MOUTH_ONLY").is_ok() {
+            continue;
+        }
         let jw = |r: &Influences4, j: usize| (0..4).filter(|&k| r.0[k] as usize == j && r.1[k] > 0.0).map(|k| r.1[k]).sum::<f32>();
         let top = |r: &Influences4| (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", nm(r.0[k] as usize), r.1[k])).collect::<Vec<_>>().join(" ");
         // Distances from the nose tip to the bones.
@@ -1939,6 +1943,66 @@ fn face_fold_experiments(b: &Body, mh: &[Influences4], sets: &[(&str, &Vec<Influ
                 }
             }
             run(&format!("{l} MH rows above {dl}"), &sw);
+        }
+    }
+}
+
+/// Lip seam by `face::detect_mouth` from a skeleton hint, against the
+/// first weight set's jaw transition on the midline (FACE_DIAG).
+#[cfg(feature = "face")]
+fn mouth_probe(name: &str, b: &Body, cx: f32, ey: f32, jy: f32, ws: &[(String, Vec<Influences4>)]) {
+    use meshforge::face::{detect_mouth, MouthHint, MouthOptions};
+    let s = &b.skel;
+    let jaw = joint(s, &["Jaw"]).unwrap();
+    let span = ey - jy;
+    let y0 = jy - 0.85 * span;
+    let zf = (0..b.solve_n)
+        .filter(|&v| b.skin[v] && (b.pos[v][0] - cx).abs() < 0.01 && (b.pos[v][1] - y0).abs() < 0.01)
+        .map(|v| b.pos[v][2])
+        .fold(f32::MIN, f32::max);
+    let skin_tris: Vec<[u32; 3]> = b.tris[..b.solve_tris].iter().copied().filter(|t| t.iter().all(|&v| b.skin[v as usize])).collect();
+    let hint = MouthHint { center: [cx, y0, zf - 0.005], radius: 0.8 * span, up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, 1.0] };
+    let m = detect_mouth(&b.pos, &skin_tris, &hint, &MouthOptions::default());
+    let f3 = |p: Point3| format!("[{:.1},{:.1},{:.1}]", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0);
+    let jw = |r: &Influences4| (0..4).filter(|&k| r.0[k] as usize == jaw && r.1[k] > 0.0).map(|k| r.1[k]).sum::<f32>();
+    // The reference seam: on the midline front, the highest vertex whose
+    // first set gives Jaw > 0.5, and the lowest above it with Jaw < 0.1.
+    let seam = ws.first().map(|(_, w)| {
+        let front: Vec<usize> = (0..b.solve_n).filter(|&v| b.skin[v] && (b.pos[v][0] - cx).abs() < 0.004 && b.pos[v][2] > zf - 0.03 && b.pos[v][1] < jy && b.pos[v][1] > jy - 1.5 * span && w[v].1[0] > 0.0).collect();
+        let hi_j = front.iter().filter(|&&v| jw(&w[v]) > 0.5).map(|&v| b.pos[v][1]).fold(f32::MIN, f32::max);
+        let lo_h = front.iter().filter(|&&v| jw(&w[v]) < 0.1 && b.pos[v][1] > hi_j).map(|&v| b.pos[v][1]).fold(f32::MAX, f32::min);
+        (hi_j, lo_h)
+    });
+    match m {
+        Ok(m) => eprintln!(
+            "  mouth {name}: hint y {:.1} z {:.1} r {:.1}; centre {} corners {} {} width {:.1} cm, {} contact verts; ref seam (first set) jaw>0.5 up to {:.1}, jaw<0.1 from {:.1}",
+            y0 * 100.0, zf * 100.0, 80.0 * span, f3(m.center), f3(m.corner_pos[0]), f3(m.corner_pos[1]), m.width * 100.0, m.contact.len(),
+            seam.map_or(0.0, |x| x.0 * 100.0), seam.map_or(0.0, |x| x.1 * 100.0)
+        ),
+        Err(e) => eprintln!("  mouth {name}: hint y {:.1}: {e}", y0 * 100.0),
+    }
+}
+#[cfg(not(feature = "face"))]
+fn mouth_probe(_: &str, _: &Body, _: f32, _: f32, _: f32, _: &[(String, Vec<Influences4>)]) {}
+
+/// CC0 heads: the mouth from the skeleton hint (FACE_DIAG).
+#[test]
+#[ignore]
+#[cfg(feature = "face")]
+fn face_mouth_cc0() {
+    use meshforge::face::{detect_mouth, MouthHint, MouthOptions};
+    for tier in ["full", "game", "phone"] {
+        let b = common::cc0_body(tier);
+        let s = &b.skel;
+        let jy = common::joint_pos(s, "Jaw")[1];
+        let ey = common::joint_pos(s, "LeftEye")[1];
+        let span = ey - jy;
+        let y0 = jy - 0.85 * span;
+        let zf = b.positions.iter().filter(|p| p[0].abs() < 0.01 && (p[1] - y0).abs() < 0.01).map(|p| p[2]).fold(f32::MIN, f32::max);
+        let hint = MouthHint { center: [0.0, y0, zf - 0.005], radius: 0.8 * span, up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, 1.0] };
+        match detect_mouth(&b.positions, &b.tris, &hint, &MouthOptions::default()) {
+            Ok(m) => eprintln!("cc0 {tier}: jaw y {:.2} eye y {:.2} hint y {:.2}: centre {:?} corners {:?} width {:.2} cm, {} contacts", jy * 100.0, ey * 100.0, y0 * 100.0, m.center, m.corner_pos, m.width * 100.0, m.contact.len()),
+            Err(e) => eprintln!("cc0 {tier}: {e}"),
         }
     }
 }
