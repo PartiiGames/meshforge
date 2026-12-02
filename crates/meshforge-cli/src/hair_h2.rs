@@ -537,6 +537,7 @@ fn measure(
         json!({"res": c.res, "mm_per_px": r2(c.mm_per_px), "total": band(&c.total), "parting": band(&c.parting), "hairline": band(&c.hairline),
             "views": c.views.iter().map(|(n, b)| json!({"view": n, "c": band(b)})).collect::<Vec<_>>(),
             "hairline_views": c.hairline_views.iter().map(|(n, b)| json!({"view": n, "c": band(b)})).collect::<Vec<_>>(),
+            "bare_points": c.bare.iter().map(|(n, q)| json!([n, r2(q[0]*1e3), r2(q[1]*1e3), r2(q[2]*1e3)])).collect::<Vec<_>>(),
             "hairline_bare": c.hairline_bare.iter().map(|(n, q)| json!([n, r2(q[0]*1e3), r2(q[1]*1e3), r2(q[2]*1e3)])).collect::<Vec<_>>()})
     };
     let st8 = hair::metrics::stray_cards(guides, scalp, Some(head), &set.pos, &set.tris, 0.008);

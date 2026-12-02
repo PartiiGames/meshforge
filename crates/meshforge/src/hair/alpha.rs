@@ -99,6 +99,9 @@ pub struct AlphaCoverage {
     /// Where the hairline band is bare: (view, scalp point), at most
     /// [`HAIRLINE_BARE_KEEP`] (diagnostics).
     pub hairline_bare: Vec<(&'static str, Point3)>,
+    /// Where any view is bare: (view, scalp point), at most
+    /// [`HAIRLINE_BARE_KEEP`] per view (diagnostics).
+    pub bare: Vec<(&'static str, Point3)>,
     /// Per view: hairline band coverage (front, side, top).
     pub hairline_views: Vec<(&'static str, BandCoverage)>,
 }
@@ -288,6 +291,10 @@ pub fn alpha_coverage(scalp: &Scalp, head: Option<&TriSurface>, cards: &Textured
             if bare {
                 v_acc.bare += 1;
                 bare_all[k] = true;
+                if (v_acc.bare as usize) <= HAIRLINE_BARE_KEEP {
+                    let q = [0, 1, 2].map(|c| interp(k, &|v| scalp.positions[v][c]));
+                    rep.bare.push((view.name(), q));
+                }
             }
             let in_part = view == View::Top
                 && scalp
