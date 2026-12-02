@@ -147,7 +147,7 @@ pub(crate) fn rig(
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         if opts.crown_hold[1] > opts.crown_hold[0] {
             let top = st.iter().filter_map(|g| g.samples.first()).map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
-            crown_hold(out, &mut w, head, top - opts.crown_hold[0], top - opts.crown_hold[1]);
+            crown_hold(out, &mut w, head, top - opts.crown_hold[0], top - opts.crown_hold[1], opts.crown_hold[2]);
         }
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -398,13 +398,13 @@ fn blend(
 }
 
 /// Holds the crown still: a vertex at or above `y_full` takes the head's
-/// weight alone; below it the head's share eases out (smoothstep, so no
+/// weight (`strength` of it; 1: alone); below it the head's share eases out (smoothstep, so no
 /// seam where the fade starts) to nothing at `y_free`. Applied after the
 /// smoothing, so neighbours cannot mix chain weights back in.
-fn crown_hold(out: &HairCards, w: &mut Weights, head: u16, y_full: f32, y_free: f32) {
+fn crown_hold(out: &HairCards, w: &mut Weights, head: u16, y_full: f32, y_free: f32, strength: f32) {
     for (v, p) in out.positions.iter().enumerate() {
         let t = ((p[1] - y_free) / (y_full - y_free)).clamp(0.0, 1.0);
-        let h = t * t * (3.0 - 2.0 * t);
+        let h = strength.clamp(0.0, 1.0) * t * t * (3.0 - 2.0 * t);
         if h <= 0.0 {
             continue;
         }

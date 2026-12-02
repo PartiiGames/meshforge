@@ -339,7 +339,7 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Near the root, cards take their chains from their root: `<a0 mm>,<a1 mm>`.
         #[arg(long, default_value = "")]
         root_bind: String,
-        /// Crown hold `<full mm>,<free mm>` below the top root: still above full, free below free.
+        /// Crown hold `<full mm>,<free mm>[,<strength>]` below the top root: held above full, free below free.
         #[arg(long, default_value = "")]
         crown_hold: String,
     },

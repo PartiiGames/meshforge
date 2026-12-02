@@ -261,10 +261,11 @@ pub struct RigOptions {
     /// takes its chains from its root (one mixture for the whole card),
     /// easing to each vertex's nearest chains by `[a1]`. `a1 = 0`: off.
     pub root_bind: [f32; 2],
-    /// Crown hold `[full, free]`, metres below the highest guide root:
-    /// above `full` the hair follows the head only, easing to free motion
-    /// by `free`. `free <= full`: off.
-    pub crown_hold: [f32; 2],
+    /// Crown hold `[full, free, strength]`, metres below the highest guide
+    /// root: above `full` the head takes `strength` of the weight (1: the
+    /// hair follows the head only), easing to free motion by `free`.
+    /// `free <= full`: off.
+    pub crown_hold: [f32; 3],
 }
 
 impl Default for RigOptions {
@@ -286,7 +287,7 @@ impl Default for RigOptions {
             skull_hold: [0.0; 3],
             head_shift: 0.0,
             root_bind: [0.0; 2],
-            crown_hold: [0.0; 2],
+            crown_hold: [0.0; 3],
         }
     }
 }
