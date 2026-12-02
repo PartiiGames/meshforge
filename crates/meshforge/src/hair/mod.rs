@@ -433,6 +433,8 @@ pub struct CardOptions {
     /// Fill gaps seen along the view axes (front, back, sides, top) too,
     /// not only along the scalp normal.
     pub fill_views: bool,
+    /// Gap sample spacing on the scalp (metres); 0: 4 samples per triangle.
+    pub fill_sample: f32,
 }
 
 impl Default for CardOptions {
@@ -448,6 +450,7 @@ impl Default for CardOptions {
             facing_blend: 0.8,
             uv_root_skip: 0.0,
             fill_views: false,
+            fill_sample: 0.0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

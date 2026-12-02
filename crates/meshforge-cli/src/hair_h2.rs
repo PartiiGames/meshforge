@@ -723,6 +723,11 @@ fn forge_eyes(log: &str) -> Option<Point3> {
     (v.len() == 3).then(|| [v[0], v[1], v[2]])
 }
 
+/// Gap sample spacing, mm (env MF_FILL_SAMPLE for experiments; default 3).
+fn fill_sample_mm() -> f32 {
+    std::env::var("MF_FILL_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0)
+}
+
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
     let game = tier == Tier::Game;
     let lod = tier != Tier::Hero;
@@ -740,6 +745,9 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             _ => 0.04,
         },
         fill_views: h2,
+        // Small holes between card roots need a finer gap search than 4
+        // samples per scalp triangle (median edge 14 mm; L40).
+        fill_sample: if h2 { fill_sample_mm() * 1e-3 } else { 0.0 },
         tuck: if h2 { 0.0075 } else { 0.0 },
         // Game and phone: looser point cuts leave segments for more,
         // shorter cards (coverage), as hlab's game LOD does.

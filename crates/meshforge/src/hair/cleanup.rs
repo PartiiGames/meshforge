@@ -262,7 +262,9 @@ pub(crate) struct Gap {
 /// Scalp samples (4 per triangle) with wanted coverage >= 0.5 where a ray
 /// along the scalp normal hits no card within 4 cm.
 /// With `views`, also along each view axis the scalp faces.
-pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface, views: bool) -> Vec<Gap> {
+/// `spacing > 0` samples each scalp triangle on a grid that fine instead of
+/// at 4 points (small holes between card roots slip between those).
+pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface, views: bool, spacing: f32) -> Vec<Gap> {
     let boxes: Vec<(Point3, Point3)> = out
         .triangles
         .iter()
@@ -284,7 +286,27 @@ pub(crate) fn uncovered(out: &HairCards, scalp: &Scalp, ss: &Surface, views: boo
         if cv.iter().all(|&c| c < 0.5) {
             continue;
         }
-        for b in SAMPLES {
+        let samples: Vec<[f32; 3]> = if spacing > 0.0 {
+            let q = t.map(|v| scalp.positions[v as usize]);
+            let e = dist(q[0], q[1]).max(dist(q[1], q[2])).max(dist(q[2], q[0]));
+            let n = ((e / spacing).ceil() as usize).clamp(2, 24);
+            let nf = n as f32;
+            let mut v = Vec::new();
+            for i in 0..n {
+                for j in 0..n - i {
+                    let (a, b) = ((i as f32 + 1.0 / 3.0) / nf, (j as f32 + 1.0 / 3.0) / nf);
+                    v.push([a, b, 1.0 - a - b]);
+                    if i + j + 2 <= n {
+                        let (a, b) = ((i as f32 + 2.0 / 3.0) / nf, (j as f32 + 2.0 / 3.0) / nf);
+                        v.push([a, b, 1.0 - a - b]);
+                    }
+                }
+            }
+            v
+        } else {
+            SAMPLES.to_vec()
+        };
+        for b in samples {
             let cov = b[0] * cv[0] + b[1] * cv[1] + b[2] * cv[2];
             if cov < 0.5 {
                 continue;
@@ -342,7 +364,7 @@ pub(crate) fn fill_gaps(
     max_w: f32,
     max_cards: usize,
 ) -> u32 {
-    let gaps = uncovered(out, scalp, ss, opts.fill_views);
+    let gaps = uncovered(out, scalp, ss, opts.fill_views, opts.fill_sample);
     if gaps.is_empty() || max_cards == 0 {
         return 0;
     }
