@@ -95,20 +95,19 @@ const Z0: f32 = 0.85;
 const Z1: f32 = 2.0;
 /// Slow ramp's length at the corners (in `E`).
 const L1: f32 = 0.3;
-/// The jaw line: the chin's underside is where the front of the midline
-/// has receded `CHIN_BACK·E` behind the seam; the line rises by `KZ` per
-/// unit behind `BC·E`, and the neck comes back over `W·E` below it.
-const CHIN_BACK: f32 = 0.35;
-const CHIN_FALLBACK: f32 = 0.75;
-const KZ: f32 = 0.3;
-const BC: f32 = 0.5;
-const W: f32 = 0.3;
+/// Neck cap: everywhere above `GD·E` below the seam (ramped over `GW·E`
+/// below that), and where the head's share of the row is over `T1`
+/// (ramped from `T0`).
+const GD: f32 = 0.25;
+const GW: f32 = 0.2;
+const T0: f32 = 0.3;
+const T1: f32 = 0.6;
 /// The step at the lips: full up to `A0` of the half-width, gone at the
 /// corners, and only within `AB0 + AB1` (in `E`) of the lips' front (not
 /// deep in the mouth).
 const A0: f32 = 0.6;
-const AB0: f32 = 0.15;
-const AB1: f32 = 0.3;
+const AB0: f32 = 0.3;
+const AB1: f32 = 0.4;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
@@ -130,28 +129,6 @@ struct Face {
     /// Interocular distance and the seam.
     e: f32,
     m: Point3,
-    /// Height of the chin's underside on the midline.
-    chin_y: f32,
-}
-
-/// The chin's underside: walking down the front of the midline from the
-/// seam, the first height where the face has receded `CHIN_BACK·E` behind
-/// the seam. Falls back to `CHIN_FALLBACK·E` below the seam.
-fn chin(pos: &[Point3], m: Point3, e: f32) -> f32 {
-    let step = 0.05 * e;
-    let mut y = m[1] - 0.2 * e;
-    while y > m[1] - 1.6 * e {
-        let zf = pos
-            .iter()
-            .filter(|p| (p[0] - m[0]).abs() < 0.1 * e && p[1] <= y && p[1] > y - step)
-            .map(|p| p[2])
-            .fold(f32::NEG_INFINITY, f32::max);
-        if zf.is_finite() && zf < m[2] - tune("CHIN_BACK", CHIN_BACK) * e {
-            return y;
-        }
-        y -= step;
-    }
-    m[1] - CHIN_FALLBACK * e
 }
 
 fn subtree(skel: &Skeleton, root: usize) -> Vec<bool> {
@@ -322,12 +299,10 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
     let mx = 0.5 * (a[0] + b[0]);
     let my = 0.5 * (a[1] + b[1]) - tune("SEAM_Y", SEAM_Y) * e;
     let (m, _found) = seam(pos, tris, (mx, my), e);
-    let chin_y = chin(pos, m, e);
     if std::env::var("MF_FACE_DEBUG").is_ok() {
-        eprintln!("face pass: E {:.1} cm, seam [{:.1},{:.1},{:.1}] (contact {_found}), chin y {:.1}", e * 100.0, m[0] * 100.0, m[1] * 100.0, m[2] * 100.0, chin_y * 100.0);
+        eprintln!("face pass: E {:.1} cm, seam [{:.1},{:.1},{:.1}] (contact {_found})", e * 100.0, m[0] * 100.0, m[1] * 100.0, m[2] * 100.0);
     }
     Some(Face {
-        chin_y,
         head_set,
         jaw_set,
         head: head as u16,
@@ -358,11 +333,13 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     }
     let total: f32 = row.iter().map(|x| x.weight).sum();
     let nk = total - t;
-    // Neck: off above the jaw line (the chin's underside, rising towards
-    // the back), ramped out below it.
-    let yj = f.chin_y + tune("KZ", KZ) * (back - tune("BC", BC) * e).max(0.0);
-    let w = tune("W", W) * e;
-    let keep_n = 1.0 - q * smoothstep((p[1] - yj + w) / w);
+    // Neck: off on the lips and above them, and wherever the head holds
+    // most of the row (the chin, the cheeks, the jaw line); under the jaw
+    // the heat blend stays.
+    let geo = smoothstep((p[1] - f.m[1] + tune("GD", GD) * e) / (tune("GW", GW) * e));
+    let (t0, t1) = (tune("T0", T0), tune("T1", T1));
+    let by_t = smoothstep((t / total - t0) / (t1 - t0));
+    let keep_n = 1.0 - q * geo.max(by_t);
     let n_new = nk * keep_n;
     let t_new = t + (nk - n_new);
     // Jaw fraction: a step at the lips (the seam is a slit there), fading
