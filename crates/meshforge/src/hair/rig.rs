@@ -143,7 +143,7 @@ pub(crate) fn rig(
                 _ => 1.0,
             }
         };
-        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, &mut w);
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, opts.root_bind, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -280,6 +280,7 @@ fn blend(
     soft: f32,
     hold: &dyn Fn(Point3, &mut Vec<u32>) -> f32,
     head_shift: f32,
+    root_bind: [f32; 2],
     w: &mut Weights,
 ) {
     let mut buf = Vec::new();
@@ -294,6 +295,25 @@ fn blend(
         for r in 1..c.rows as usize {
             arc[r] = arc[r - 1] + dist(mid(r - 1), mid(r));
         }
+        let root_d: Vec<(f32, usize)> = {
+            let r = mid(0);
+            let mut d: Vec<(f32, usize)> = lines.iter().enumerate().map(|(i, l)| (closest_on_line(r, &l.1).0, i)).collect();
+            d.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            d
+        };
+        let root_bind_share = |a: f32| -> f32 {
+            let [a0, a1] = root_bind;
+            if a1 <= 0.0 {
+                0.0
+            } else if a <= a0 {
+                1.0
+            } else if a >= a1 {
+                0.0
+            } else {
+                let t = (a - a0) / (a1 - a0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            }
+        };
         for v in c.first_vertex as usize..(c.first_vertex + 2 * c.rows) as usize {
             let p = out.positions[v];
             // Share of the chains: 0 at the root, 1 past `pin`.
@@ -316,20 +336,42 @@ fn blend(
             // weight: a chain's share falls to zero just as it stops being
             // one of the two nearest, so weights stay continuous across the
             // groom (neighbouring cards move together, no clump flares out).
-            let take = d.len().min(k_near.max(1));
-            let floor = d.get(take).map_or(0.0, |x| 1.0 / (x.0 + soft).powi(2));
-            let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + soft).powi(2) - floor).collect();
-            if inv.iter().sum::<f32>() <= 1e-9 {
-                inv = vec![1.0; take];
+            let mix = |d: &[(f32, usize)]| -> Vec<(usize, f32)> {
+                let take = d.len().min(k_near.max(1));
+                let floor = d.get(take).map_or(0.0, |x| 1.0 / (x.0 + soft).powi(2));
+                let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + soft).powi(2) - floor).collect();
+                if inv.iter().sum::<f32>() <= 1e-9 {
+                    inv = vec![1.0; take];
+                }
+                let tot: f32 = inv.iter().sum();
+                d[..take].iter().zip(inv).map(|(x, i)| (x.1, i / tot)).collect()
+            };
+            // The k nearest chains, inverse-square, less the next one's
+            // weight: a chain's share falls to zero just as it stops being
+            // one of the nearest, so weights stay continuous across the
+            // groom (neighbouring cards move together, no clump flares out).
+            let mut coef = mix(&d);
+            // Near the root, the card's own chains (from its root) instead.
+            let rt = root_bind_share(arc[(v - f0) / 2]);
+            if rt > 0.0 {
+                let rm = mix(&root_d);
+                for c in coef.iter_mut() {
+                    c.1 *= 1.0 - rt;
+                }
+                for (i, x) in rm {
+                    match coef.iter_mut().find(|c| c.0 == i) {
+                        Some(c) => c.1 += rt * x,
+                        None => coef.push((i, rt * x)),
+                    }
+                }
             }
-            let tot: f32 = inv.iter().sum::<f32>() / chain_share.max(1e-6);
             let mut acc: Vec<(u16, f32)> = Vec::new();
             if chain_share < 1.0 {
                 acc.push((head, 1.0 - chain_share));
             }
-            for k in 0..take {
-                for (b, x) in chain_weights_shifted(p, &lines[d[k].1].1, head, head_shift) {
-                    let x = x * inv[k] / tot;
+            for &(li, ck) in &coef {
+                for (b, x) in chain_weights_shifted(p, &lines[li].1, head, head_shift) {
+                    let x = x * ck * chain_share;
                     match acc.iter_mut().find(|a| a.0 == b) {
                         Some(a) => a.1 += x,
                         None => acc.push((b, x)),

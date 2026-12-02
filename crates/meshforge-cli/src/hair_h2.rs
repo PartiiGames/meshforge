@@ -83,6 +83,8 @@ pub struct H2Args {
     pub head_shift: Option<f32>,
     /// Fill gaps seen along the view axes too.
     pub fill_views: bool,
+    /// Root binding `<a0 mm>,<a1 mm>` (empty: the variant's own).
+    pub root_bind: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -915,6 +917,13 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         if a.fill_views {
             o.fill_views = true;
         }
+        if !a.root_bind.is_empty() {
+            let v: Vec<f32> = a.root_bind.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 2 {
+                return Err(CliError::usage(format!("--root-bind '{}': want <a0 mm>,<a1 mm>", a.root_bind)));
+            }
+            o.rig.root_bind = [v[0] * 1e-3, v[1] * 1e-3];
+        }
         if let Some(h) = a.head_shift {
             o.rig.head_shift = h;
         }
@@ -980,6 +989,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
                 "triangles": c.triangles,
                 "uvs": c.uvs.iter().map(|u| [(u[0] as f64 * 1e5).round() / 1e5, (u[1] as f64 * 1e5).round() / 1e5]).collect::<Vec<_>>(),
                 "cards": c.cards.iter().map(|k| json!([format!("{:?}", k.kind), k.first_vertex, k.rows])).collect::<Vec<_>>(),
+                "weights": c.weights.iter().map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>()).collect::<Vec<_>>(),
             });
             write_file(&format!("{}/{}.{}.cards.json", a.out, inp.style, tn), cj.to_string().as_bytes())?;
         }

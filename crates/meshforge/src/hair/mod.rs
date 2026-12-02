@@ -257,6 +257,10 @@ pub struct RigOptions {
     /// Blended binding: the head's share below each chain root is moved
     /// this many segments up the chain (0: the head holds half at the root).
     pub head_shift: f32,
+    /// Blended binding: up to `[a0]` metres of arc from the root, a card
+    /// takes its chains from its root (one mixture for the whole card),
+    /// easing to each vertex's nearest chains by `[a1]`. `a1 = 0`: off.
+    pub root_bind: [f32; 2],
 }
 
 impl Default for RigOptions {
@@ -277,6 +281,7 @@ impl Default for RigOptions {
             chain_soft: 0.0,
             skull_hold: [0.0; 3],
             head_shift: 0.0,
+            root_bind: [0.0; 2],
         }
     }
 }
