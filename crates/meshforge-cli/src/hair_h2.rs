@@ -75,6 +75,8 @@ pub struct H2Args {
     pub lod_uv_skip: Option<f32>,
     /// Guide/fill UV root skip for hero.
     pub hero_uv_skip: Option<f32>,
+    /// Skull hold `<d0 mm>,<d1 mm>,<strength>` (empty: the variant's own).
+    pub skull_hold: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -790,6 +792,13 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if let Some(u) = if game_like { a.lod_uv_skip } else { a.hero_uv_skip } {
             o.uv_root_skip = u;
+        }
+        if !a.skull_hold.is_empty() {
+            let v: Vec<f32> = a.skull_hold.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 3 {
+                return Err(CliError::usage(format!("--skull-hold '{}': want <d0 mm>,<d1 mm>,<strength>", a.skull_hold)));
+            }
+            o.rig.skull_hold = [v[0] * 1e-3, v[1] * 1e-3, v[2]];
         }
         if !a.chain_blend.is_empty() {
             let v: Vec<f32> = a.chain_blend.split(',').filter_map(|x| x.trim().parse().ok()).collect();

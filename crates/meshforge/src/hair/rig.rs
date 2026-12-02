@@ -4,7 +4,7 @@
 //! tier of one groom gets the same skeleton.
 
 use super::build::Prepared;
-use super::geom::{dist, lerp3, Grid};
+use super::geom::{dist, lerp3, Grid, Surface};
 use super::lod::NS;
 use super::{CardKind, HairCards, RigOptions};
 use crate::math::{mat4_from_trs, Point3};
@@ -52,6 +52,7 @@ pub(crate) fn rig(
     opts: &RigOptions,
     center: Point3,
     pivot: Point3,
+    head_s: Option<&Surface>,
 ) -> (Skeleton, Weights, Vec<Vec<Point3>>) {
     let mut sk = opts.skeleton.clone().unwrap_or_else(|| Skeleton::with_root("Root"));
     let head = match sk.find(&opts.head_bone) {
@@ -131,7 +132,18 @@ pub(crate) fn rig(
     if opts.blend_chains && nchains > 0 {
         let k = if opts.chain_k == 0 { 2 } else { opts.chain_k as usize };
         let soft = if opts.chain_soft > 0.0 { opts.chain_soft } else { 0.01 };
-        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &mut w);
+        let hold = |p: Point3, buf: &mut Vec<u32>| -> f32 {
+            let [d0, d1, strength] = opts.skull_hold;
+            match head_s {
+                Some(hs) if strength > 0.0 && d1 > d0 => {
+                    let d = hs.closest(p, buf).map_or(f32::INFINITY, |h| h.dist);
+                    let t = ((d - d0) / (d1 - d0)).clamp(0.0, 1.0);
+                    1.0 - strength.clamp(0.0, 1.0) * (1.0 - t * t * (3.0 - 2.0 * t))
+                }
+                _ => 1.0,
+            }
+        };
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         let polylines = lines.into_iter().map(|(_, l)| l.into_iter().map(|x| x.1).collect()).collect();
         return (sk, w, polylines);
@@ -251,7 +263,18 @@ fn chain_weights(p: Point3, line: &[(u16, Point3)], head: u16) -> Vec<(u16, f32)
 /// linearly between joints, so neighbouring cards move together. Within
 /// `pin` of the root (arc length along the card) the head takes over.
 #[allow(clippy::too_many_arguments)]
-fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, rigid: f32, pin: f32, k_near: usize, soft: f32, w: &mut Weights) {
+fn blend(
+    out: &mut HairCards,
+    lines: &[(u32, Vec<(u16, Point3)>)],
+    head: u16,
+    rigid: f32,
+    pin: f32,
+    k_near: usize,
+    soft: f32,
+    hold: &dyn Fn(Point3, &mut Vec<u32>) -> f32,
+    w: &mut Weights,
+) {
+    let mut buf = Vec::new();
     for c in out.cards.iter_mut() {
         if c.kind != CardKind::Guide || c.length <= rigid {
             continue;
@@ -271,7 +294,7 @@ fn blend(out: &mut HairCards, lines: &[(u32, Vec<(u16, Point3)>)], head: u16, ri
                 t * t * (3.0 - 2.0 * t)
             } else {
                 1.0
-            };
+            } * hold(p, &mut buf);
             let mut d: Vec<(f32, usize)> = lines
                 .iter()
                 .enumerate()

@@ -468,7 +468,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     clock.lap("fill", &mut timings);
 
-    let (skeleton, weights, chains) = rig::rig(&mut out, &st, &opts.rig, center, pivot);
+    let (skeleton, weights, chains) = rig::rig(&mut out, &st, &opts.rig, center, pivot, Some(head));
     out.skeleton = skeleton;
     out.weights = weights;
     out.report.chains = chains.len() as u32;

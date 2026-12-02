@@ -250,6 +250,10 @@ pub struct RigOptions {
     /// Blended binding: softening distance of the inverse-square chain
     /// weights (metres); larger is smoother across the groom. 0 means 0.01.
     pub chain_soft: f32,
+    /// Blended binding: hair lying on the head holds to it. `[d0, d1,
+    /// strength]`: within d0 (metres) of the head surface the chains' share
+    /// is cut by `strength`, easing back to full by d1. Zero strength: off.
+    pub skull_hold: [f32; 3],
 }
 
 impl Default for RigOptions {
@@ -268,6 +272,7 @@ impl Default for RigOptions {
             root_pin: 0.0,
             chain_k: 0,
             chain_soft: 0.0,
+            skull_hold: [0.0; 3],
         }
     }
 }

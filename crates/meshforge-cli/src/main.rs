@@ -324,6 +324,9 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// The same for hero.
         #[arg(long)]
         hero_uv_skip: Option<f32>,
+        /// Hair on the head holds to it: `<d0 mm>,<d1 mm>,<strength>` (default: the variant's own).
+        #[arg(long, default_value = "")]
+        skull_hold: String,
     },
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
     #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
@@ -663,7 +666,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
-        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance, root_pin, lod_fill, lod_band, dump_cards, band_uv, rigid_length, rig_smooth_lod, chain_blend, lod_uv_skip, hero_uv_skip } => hair_h2::run(&hair_h2::H2Args {
+        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance, root_pin, lod_fill, lod_band, dump_cards, band_uv, rigid_length, rig_smooth_lod, chain_blend, lod_uv_skip, hero_uv_skip, skull_hold } => hair_h2::run(&hair_h2::H2Args {
             dir,
             out,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
@@ -686,6 +689,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             chain_blend,
             lod_uv_skip,
             hero_uv_skip,
+            skull_hold,
         }),
         Cmd::Weights {
             body,
