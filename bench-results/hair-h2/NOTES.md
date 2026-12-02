@@ -54,3 +54,35 @@ max 175 mm, 5 flared cards; H2 hero p95 1.27 mm, max 29.6, 0 flared (hlab 1.43 /
 
 Checks at 6c7694a (farm noir, rust 1.100.1, job 8812ddb1): workspace tests ok,
 hair tests ok, clippy -D warnings ok, check-features ok.
+
+## Gate at b879bc0 (L45): 7 of 8 cells pass
+
+Full gate (hero, game, phone; repeat 3; render), cast frame. Jobs: wavy 2a5f1627,
+bob 6621761c, long 0599dc24, man 29b330df.
+
+| style | hero | game |
+|---|---|---|
+| long | PASS | PASS |
+| man | PASS (cc pairs 8534 vs 8647, L44 704e9255) | PASS |
+| wavy | FAIL: flare p95 0.67 vs 0.61 (max 3.05 vs 3.79 passes) | PASS (max 4.17 vs 4.23) |
+| bob | PASS (bare g 0, max 3.63 vs 4.10) | PASS |
+
+What changed since L39:
+- Bob hero bare 6 px: holes between card roots smaller than the 4-sample gap
+  search per scalp triangle (median edge 14 mm). Gap search on a grid per
+  triangle: 3 mm fixed bob (d07b3f91) but added crossing fill on man (cc
+  9043 vs 8647, L43 8e73f68e); 7 mm passes both (L44 704e9255, 9c76ebc5).
+- Bob hero max (v8531, card 410 row 11): the card hopped from chain 62-64 to
+  chain 74-76 halfway down, and the two chains part in the run. Root binding
+  (first 60 mm take the root's chains, easing to nearest by 160 mm) gives max
+  3.63 (L42 bf98df4d). 8 smoothing passes made it worse (4.88, e6a5faad).
+- Wavy game max (v1393, single neighbour 14.3 mm away): 8 smoothing passes on
+  lod tiers: 4.17 (L41 57790c81); radius 50 mm instead: 4.55 (1c24b391).
+- Wavy hero p95, root binding: flat over 2 loops (L40 8c502354 40-80,
+  b31ba766 60-120, e27b0d0c 100-180 worse; L41 565adca0 whole card 1.78,
+  ee64dc4b 0-150 flat at 0.66).
+- Bake motion by height (L42 c26180f0, p95 own motion mm, ours vs bake):
+  y1520 9.0 vs 8.1, y1560 2.1 vs 1.0, y1600 0.8 vs none (the bake has no
+  moving vertices above 1600 mm). Flare p95 by band: y1480 0.68 vs 0.54,
+  y1520 0.60 vs 0.49, y1560 0.33 vs 0.18. The bake holds the crown still and
+  has about 1.7-2x our moving vertices in y1440-1520.
