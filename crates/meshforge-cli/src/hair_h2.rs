@@ -59,6 +59,9 @@ pub struct H2Args {
     pub lod_fill: Option<f32>,
     /// Game/phone hairline band override: `<spacing mm>,<length mm>`.
     pub lod_band: String,
+    /// Write each tier's cards (positions, triangles, card kinds) as json
+    /// next to the report (diagnostics; derived from the inputs, keep off-repo).
+    pub dump_cards: bool,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -795,6 +798,14 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         times.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
         let gen_ms = times[times.len() / 2];
+        if a.dump_cards {
+            let cj = json!({
+                "positions": c.positions.iter().map(|p| [r2(p[0] * 1e3), r2(p[1] * 1e3), r2(p[2] * 1e3)]).collect::<Vec<_>>(),
+                "triangles": c.triangles,
+                "cards": c.cards.iter().map(|k| json!([format!("{:?}", k.kind), k.first_vertex, k.rows])).collect::<Vec<_>>(),
+            });
+            write_file(&format!("{}/{}.{}.cards.json", a.out, inp.style, tn), cj.to_string().as_bytes())?;
+        }
         let tex = if game_like { inp.game_tex.as_ref() } else { inp.hero_tex.as_ref() };
         let budget = Some((o.triangles.unwrap_or(tier.triangle_budget()), o.cards.unwrap_or(tier.max_cards())));
         let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&run_ctx), a.res, band_w, budget);
