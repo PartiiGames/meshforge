@@ -93,13 +93,17 @@ const KL: f32 = 3.0;
 /// none from `Z1` (MakeHuman's jaw: 0.5 at 6–7 cm behind the lips, 0 at 11).
 const Z0: f32 = 0.85;
 const Z1: f32 = 2.0;
-/// Neck cap ramp on the head's share `T`.
-const T0: f32 = 0.45;
-const T1: f32 = 0.75;
+/// Slow ramp's length at the corners (in `E`).
+const L1: f32 = 0.5;
+/// The jaw line, where the neck's share starts (in `E` below the seam,
+/// rising by `KZ` per unit behind it), and the width of its ramp.
+const DJ: f32 = 0.75;
+const KZ: f32 = 0.22;
+const W: f32 = 0.3;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
-const RING_R: f32 = 0.1;
-const SMOOTH_R: f32 = 0.1;
+const RING_R: f32 = 0.15;
+const SMOOTH_R: f32 = 0.15;
 
 fn tune(name: &str, d: f32) -> f32 {
     std::env::var(format!("MF_FACE_{name}"))
@@ -309,7 +313,8 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     }
     let e = f.e;
     let (z0, z1) = (tune("Z0", Z0), tune("Z1", Z1));
-    let q = smoothstep((p[2] - f.m[2] + z1 * e) / ((z1 - z0) * e));
+    let back = f.m[2] - p[2];
+    let q = 1.0 - smoothstep((back - z0 * e) / ((z1 - z0) * e));
     if q <= 0.0 {
         // Behind the jaw: the heat rows stay, jaw weight included (the
         // jaw's heat share there is small).
@@ -317,15 +322,25 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     }
     let total: f32 = row.iter().map(|x| x.weight).sum();
     let nk = total - t;
-    let (t0, t1) = (tune("T0", T0), tune("T1", T1));
-    let keep_n = 1.0 - smoothstep((t / total - t0) / (t1 - t0)) * q;
+    // Neck: off above the jaw line, which rises towards the back.
+    let yj = f.m[1] - tune("DJ", DJ) * e + tune("KZ", KZ) * back.max(0.0);
+    let keep_n = 1.0 - q * smoothstep((p[1] - yj) / (tune("W", W) * e));
     let n_new = nk * keep_n;
     let t_new = t + (nk - n_new);
-    // Jaw fraction.
-    let lat = ((p[0] - f.m[0]).abs() - tune("H", H) * e).max(0.0);
+    // Jaw fraction: a step at the lips (the seam is a slit there), fading
+    // out towards the corners, and a long ramp down the cheek.
+    let dx = (p[0] - f.m[0]).abs();
+    let hw = tune("H", H) * e;
+    let lat = (dx - hw).max(0.0);
+    let a = 1.0 - smoothstep(dx / hw);
     let b = (f.m[1] - p[1]) - tune("S", S) * lat;
-    let l = tune("L0", L0) * e + tune("KL", KL) * lat;
-    let r = if b > 0.0 { tune("R", R) * smoothstep(b / l) * q } else { 0.0 };
+    let l0 = tune("L0", L0) * e;
+    let l1 = tune("L1", L1) * e + tune("KL", KL) * lat;
+    let r = if b > 0.0 {
+        tune("R", R) * q * (a * smoothstep(b / l0) + (1.0 - a) * smoothstep(b / l1))
+    } else {
+        0.0
+    };
     let jaw_old: f32 = row
         .iter()
         .filter(|x| f.jaw_set[x.bone as usize])
@@ -351,12 +366,11 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     if head_old <= 0.0 && head_new > 0.0 {
         out.push(Influence { bone: f.head, weight: head_new });
     }
-    let changed = out.len() != row.len()
+    out.len() != row.len()
         || out
             .iter()
             .zip(row)
-            .any(|(a, b)| a.bone != b.bone || (a.weight - b.weight).abs() > 1e-6);
-    changed
+            .any(|(a, b)| a.bone != b.bone || (a.weight - b.weight).abs() > 1e-6)
 }
 
 /// The pass (see the module docs). Returns the number of rows it wrote.
