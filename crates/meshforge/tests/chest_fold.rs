@@ -2006,3 +2006,191 @@ fn face_mouth_cc0() {
         }
     }
 }
+
+/// The face pass's coordinates on a body with reference rows: the lip seam
+/// (where the reference rows' jaw share on the front of the midline goes
+/// from under 0.1 above to over 0.5 below), the eyes and the mouth's
+/// half-width (0.36 of the interocular distance, as the pass).
+struct FaceRef {
+    jaw: usize,
+    head_set: Vec<bool>,
+    cx: f32,
+    seam_y: f32,
+    seam_z: f32,
+    eye_y: f32,
+    e: f32,
+}
+
+fn face_ref(b: &Body, w: &[Influences4]) -> Option<FaceRef> {
+    let s = &b.skel;
+    let head = joint(s, &["Head"])?;
+    let jaw = joint(s, &["Jaw"])?;
+    let eyes = [joint(s, &["LeftEye"])?, joint(s, &["RightEye"])?];
+    let (a, c) = (jp(s, eyes[0]), jp(s, eyes[1]));
+    let e = length(sub(a, c));
+    let cx = 0.5 * (a[0] + c[0]);
+    let eye_y = 0.5 * (a[1] + c[1]);
+    let head_set = below(s, &[head]);
+    let jw = |r: &Influences4| wsum(r, |j| j == jaw);
+    let y0 = eye_y - 1.2 * e;
+    let zf = (0..b.solve_n)
+        .filter(|&v| b.skin[v] && (b.pos[v][0] - cx).abs() < 0.15 * e && (b.pos[v][1] - y0).abs() < 0.15 * e)
+        .map(|v| b.pos[v][2])
+        .fold(f32::MIN, f32::max);
+    let front: Vec<usize> = (0..b.solve_n)
+        .filter(|&v| b.skin[v] && w[v].1[0] > 0.0 && (b.pos[v][0] - cx).abs() < 0.07 * e && b.pos[v][2] > zf - 0.4 * e && (b.pos[v][1] - y0).abs() < 0.6 * e)
+        .collect();
+    let hi_j = front.iter().filter(|&&v| jw(&w[v]) > 0.5).map(|&v| b.pos[v][1]).fold(f32::MIN, f32::max);
+    let lo_h = front.iter().filter(|&&v| jw(&w[v]) < 0.1 && b.pos[v][1] > hi_j).map(|&v| b.pos[v][1]).fold(f32::MAX, f32::min);
+    if hi_j == f32::MIN || lo_h == f32::MAX {
+        return None;
+    }
+    let seam_y = 0.5 * (hi_j + lo_h);
+    let seam_z = front.iter().filter(|&&v| (b.pos[v][1] - seam_y).abs() < 0.1 * e).map(|&v| b.pos[v][2]).fold(f32::MIN, f32::max);
+    Some(FaceRef { jaw, head_set, cx, seam_y, seam_z, eye_y, e })
+}
+
+/// Probe bands on the skin: nose, upper lip, cheeks above the mouth
+/// corners (the jaw should have none), lower lip and chin (the jaw's).
+fn face_bands(b: &Body, f: &FaceRef) -> [(&'static str, Vec<usize>); 4] {
+    let (e, hw) = (f.e, 0.36 * f.e);
+    let mut out: [(&'static str, Vec<usize>); 4] = [("nose", vec![]), ("upper lip", vec![]), ("cheeks", vec![]), ("lower lip+chin", vec![])];
+    for v in 0..b.solve_n {
+        if !b.skin[v] {
+            continue;
+        }
+        let p = b.pos[v];
+        let (x, up, back) = ((p[0] - f.cx).abs(), p[1] - f.seam_y, f.seam_z - p[2]);
+        if x < 0.25 * e && up > 0.3 * e && p[1] < f.eye_y - 0.15 * e && back < 0.35 * e {
+            out[0].1.push(v);
+        } else if x < hw && up > 0.05 * e && up <= 0.3 * e && back < 0.35 * e {
+            out[1].1.push(v);
+        } else if x > 0.45 * e && x < 0.9 * e && up > 0.15 * e && p[1] < f.eye_y - 0.35 * e && back < 0.8 * e {
+            out[2].1.push(v);
+        } else if x < hw && up < -0.05 * e && up > -0.6 * e && back < 0.4 * e {
+            out[3].1.push(v);
+        }
+    }
+    out
+}
+
+/// Jaw open: `Jaw` 20° about +X (the chin down and back).
+fn jaw_open_metrics(b: &Body, f: &FaceRef, bands: &[(&str, Vec<usize>); 4], w: &[Influences4]) -> (f32, f32, f32) {
+    let s = &b.skel;
+    let pose = hlab_pose(s, None, &[("Jaw", X, 20.0)]);
+    let q = skin_lbs(&b.pos, w, s, &pose);
+    let rigid = skin_lbs(&b.pos, &vec![([f.jaw as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); b.pos.len()], s, &pose);
+    let ids = &bands[3].1;
+    let follow = ids.iter().map(|&v| length(sub(q[v], b.pos[v])) / length(sub(rigid[v], b.pos[v])).max(1e-6)).sum::<f32>() / ids.len().max(1) as f32;
+    let still = bands[..3].iter().flat_map(|x| x.1.iter()).map(|&v| length(sub(q[v], b.pos[v]))).fold(0f32, f32::max) * 1000.0;
+    // Fold on the face: hlab's measure on the skin above the seam − 1.5 E.
+    let lo = f.seam_y - 1.5 * f.e;
+    let mask: Vec<bool> = (0..b.pos.len()).map(|v| b.skin[v] && b.pos[v][1] > lo && (b.pos[v][0] - f.cx).abs() < 1.5 * f.e).collect();
+    let panel = hlab_panel(b, &mask);
+    let (fd, _, _) = fold_edge(&b.pos, &q, &panel);
+    (follow, still, fd)
+}
+
+/// The face pass (design §19) on every hlab body with reference rows:
+/// the jaw's share and the neck's on the face's probe bands, jaw-open
+/// (the chin follows the jaw, the upper face stays) and hlab's head-down
+/// fold, for the reference rows (MakeHuman's), the pass off and on; and
+/// the locality check (rows the pass changes with hand, finger or leg
+/// weight, or below the clavicles: 0). The cut shipped files (CHEST2_DIR)
+/// are re-solved on the cut skin, which only approximates hlab's result.
+/// Gate (uncut baseline and rc samples): on the bands above the seam the
+/// jaw holds at most the reference's + 0.03; the chin follows the jaw at
+/// least 0.6 of the way; nothing above the seam moves more than 1 mm.
+#[test]
+fn face_jaw_probes() {
+    let mut list: Vec<(Body, Vec<Influences4>)> = bodies().into_iter().map(|(b, _)| {
+        let w = b.weights.clone();
+        (b, w)
+    }).collect();
+    if let Some(dir) = std::env::var_os("CHEST2_DIR").map(PathBuf::from) {
+        for who in ["athlete", "heavy"] {
+            let read = |t: &str| std::fs::read(dir.join(format!("{who}-tee-game-{t}.glb"))).unwrap();
+            let bm = load(&format!("chest2 {who} main"), &read("main"));
+            let w = bm.weights.clone();
+            list.push((bm, w));
+        }
+    }
+    if list.is_empty() {
+        eprintln!("face_jaw_probes: no hlab data; skipped");
+        return;
+    }
+    let mut fails = Vec::new();
+    for (b, refw) in &list {
+        let Some(f) = face_ref(b, refw) else {
+            eprintln!("{}: no seam in the reference rows", b.name);
+            continue;
+        };
+        let u = upper(&b.skel);
+        let bands = face_bands(b, &f);
+        let off = solve(b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let on = solve(b, &AutoWeightsOptions::default());
+        eprintln!(
+            "{}: seam y {:.1} z {:.1}, eyes y {:.1}, E {:.1} cm; bands {}",
+            b.name, f.seam_y * 100.0, f.seam_z * 100.0, f.eye_y * 100.0, f.e * 100.0,
+            bands.iter().map(|x| format!("{} {}", x.0, x.1.len())).collect::<Vec<_>>().join(", ")
+        );
+        let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
+        let hd_pose = hlab_pose(&b.skel, Some((15.0, 30.0)), &turns);
+        let skin_p = hlab_panel(b, &b.skin);
+        let mut jaw_means = Vec::new();
+        for (label, w) in [("reference", refw), ("pass off", &off), ("pass on", &on)] {
+            let mut line = format!("  {label:<10}");
+            let mut jm = Vec::new();
+            for (bn, ids) in &bands {
+                let n = ids.len().max(1) as f32;
+                let j = ids.iter().map(|&v| wsum(&w[v], |k| k == f.jaw)).sum::<f32>() / n;
+                let nk = ids.iter().map(|&v| 1.0 - wsum(&w[v], |k| f.head_set[k])).sum::<f32>() / n;
+                line += &format!(" | {bn}: jaw {j:.2} neck {nk:.2}");
+                jm.push(j);
+            }
+            let (follow, still, jfold) = jaw_open_metrics(b, &f, &bands, w);
+            let q = skin_lbs(&b.pos, w, &b.skel, &hd_pose);
+            let (hd, at, _) = fold_edge(&b.pos, &q, &skin_p);
+            line += &format!(
+                " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm, face fold {jfold:.1} || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}]",
+                at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
+            );
+            eprintln!("{line}");
+            jaw_means.push((jm, follow, still));
+        }
+        // Locality.
+        let (mut changed, mut hand, mut leg, mut low) = (0, 0, 0, 0);
+        if let Some(u) = &u {
+            for v in 0..b.solve_n {
+                if on[v] == off[v] {
+                    continue;
+                }
+                changed += 1;
+                let any = |r: &Influences4, m: &[bool]| wsum(r, |j| m[j]) > 0.0;
+                hand += (any(&on[v], &u.in_hand) || any(&off[v], &u.in_hand)) as usize;
+                leg += (any(&on[v], &u.in_leg) || any(&off[v], &u.in_leg)) as usize;
+                low += (b.pos[v][1] < u.cy) as usize;
+            }
+        }
+        eprintln!("  locality: pass changed {changed} of {} rows; {hand} hand/finger, {leg} leg/hip, {low} below the clavicles", b.solve_n);
+        if hand + leg + low > 0 {
+            fails.push(format!("{}: rows changed outside the head: hand {hand} leg {leg} below clavicles {low}", b.name));
+        }
+        if b.cut {
+            continue;
+        }
+        let (r, x) = (&jaw_means[0], &jaw_means[2]);
+        for k in 0..3 {
+            if x.0[k] > r.0[k] + 0.03 {
+                fails.push(format!("{}: {} jaw {:.2} (reference {:.2})", b.name, bands[k].0, x.0[k], r.0[k]));
+            }
+        }
+        if x.1 < 0.6 {
+            fails.push(format!("{}: jaw open, chin follows {:.2}", b.name, x.1));
+        }
+        if x.2 > 1.0 {
+            fails.push(format!("{}: jaw open, upper face moves {:.1} mm", b.name, x.2));
+        }
+    }
+    assert!(fails.is_empty(), "face jaw: {fails:#?}");
+}

@@ -526,6 +526,18 @@ pub struct AutoWeightsOptions {
     /// without the shoulder joints (see
     /// [`super::skeleton_roles::Shoulder`]) are left as they are.
     pub clavicle_sternum: bool,
+    /// Face pass (design §19): the jaw takes the lower lip, the chin and
+    /// the jaw line (0.85 of the head's share, rising from the mouth
+    /// corners down the cheek) and nothing above the lip seam; the neck's
+    /// share is taken off the face where the head already holds most of a
+    /// row. Default on: heat alone gives hlab's `Jaw` (a stub in the middle
+    /// of the head) 0.1–0.25 of the nose, the upper lip and the cheeks and
+    /// 0–0.1 of the chin (MakeHuman's: 0 and 0.8–0.9), and leaves 0.1–0.3
+    /// neck weight up to the eyes, which folds the face when the head bends
+    /// (hlab's athlete, head down forward: 87° against MakeHuman's 33°).
+    /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
+    /// they are.
+    pub face_jaw: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -602,6 +614,7 @@ impl Default for AutoWeightsOptions {
             twist_ramp: (0.15, 0.85),
             hip_crease: true,
             clavicle_sternum: true,
+            face_jaw: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights
