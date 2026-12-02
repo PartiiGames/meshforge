@@ -570,6 +570,7 @@ fn measure(
             let w = r.clip.run_window();
             (0..6).map(|i| w.start + i * (w.end - w.start) / 6).collect()
         };
+        j["weights_by_y"] = weight_stats(set, r.rig.head);
         let res = motion::run_cards(&r.rig, r.nbones, &set.pos, &set.tris, &set.w, &r.cols, &r.clip, &r.popts, r.clip.run_window(), 2, &keep);
         let p = &res.physics;
         let fl = &res.flare;
@@ -585,6 +586,92 @@ fn measure(
     }
     j["metrics_ms"] = json!(t0.elapsed().as_millis() as u64);
     (j, rr)
+}
+
+/// Skin weight statistics per 40 mm height band (diagnostics): vertices,
+/// mean head weight, mean influences over 0.02, and roughness (mean L1
+/// distance of a vertex's weights to the mean of up to 12 vertices of other
+/// cards within 15 mm).
+fn weight_stats(set: &CardSet, head: u16) -> Value {
+    let (ids, _) = hair::metrics::card_ids(set.pos.len(), &set.tris);
+    let mut vcard = vec![u32::MAX; set.pos.len()];
+    for (t, &id) in set.tris.iter().zip(&ids) {
+        for &v in t {
+            vcard[v as usize] = id;
+        }
+    }
+    let r = 0.015f32;
+    let key = |p: Point3| [(p[0] / r).floor() as i32, (p[1] / r).floor() as i32, (p[2] / r).floor() as i32];
+    let mut grid: std::collections::HashMap<[i32; 3], Vec<u32>> = std::collections::HashMap::new();
+    for (v, &p) in set.pos.iter().enumerate() {
+        if vcard[v] != u32::MAX {
+            grid.entry(key(p)).or_default().push(v as u32);
+        }
+    }
+    let dense = |x: &W4| -> BTreeMap<u16, f32> {
+        let mut m = BTreeMap::new();
+        for k in 0..4 {
+            if x.1[k] > 0.0 {
+                *m.entry(x.0[k]).or_insert(0.0) += x.1[k];
+            }
+        }
+        m
+    };
+    let mut bands: BTreeMap<i32, (u32, f64, f64, f64)> = BTreeMap::new();
+    for (v, &p) in set.pos.iter().enumerate() {
+        if vcard[v] == u32::MAX || v >= set.w.len() {
+            continue;
+        }
+        let k = key(p);
+        let mut nb: Vec<(f32, u32)> = Vec::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(l) = grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                        for &u in l {
+                            if vcard[u as usize] != vcard[v] {
+                                let d = length(sub(set.pos[u as usize], p));
+                                if d <= r {
+                                    nb.push((d, u));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        nb.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        nb.truncate(12);
+        let own = dense(&set.w[v]);
+        let rough = if nb.is_empty() {
+            0.0
+        } else {
+            let mut m: BTreeMap<u16, f32> = BTreeMap::new();
+            for &(_, u) in &nb {
+                for (b, x) in dense(&set.w[u as usize]) {
+                    *m.entry(b).or_insert(0.0) += x / nb.len() as f32;
+                }
+            }
+            let mut keys: Vec<u16> = own.keys().chain(m.keys()).copied().collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys.iter().map(|b| (own.get(b).copied().unwrap_or(0.0) - m.get(b).copied().unwrap_or(0.0)).abs()).sum::<f32>()
+        };
+        let hw = own.get(&head).copied().unwrap_or(0.0);
+        let infl = own.values().filter(|&&x| x > 0.02).count();
+        let e = bands.entry(((p[1] * 1e3 / 40.0).floor() as i32) * 40).or_default();
+        e.0 += 1;
+        e.1 += hw as f64;
+        e.2 += infl as f64;
+        e.3 += rough as f64;
+    }
+    json!(bands
+        .iter()
+        .map(|(y, e)| {
+            let n = e.0.max(1) as f64;
+            json!([y, e.0, (e.1 / n * 100.0).round() / 100.0, (e.2 / n * 100.0).round() / 100.0, (e.3 / n * 1000.0).round() / 1000.0])
+        })
+        .collect::<Vec<_>>())
 }
 
 fn of_cards(c: &HairCards) -> CardSet {
