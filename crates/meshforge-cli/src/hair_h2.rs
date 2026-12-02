@@ -55,6 +55,10 @@ pub struct H2Args {
     pub lod_tolerance: Option<f32>,
     /// Root pin override, mm (None: the variant's own).
     pub root_pin: Option<f32>,
+    /// Game/phone fill reserve override (share of the segments).
+    pub lod_fill: Option<f32>,
+    /// Game/phone hairline band override: `<spacing mm>,<length mm>`.
+    pub lod_band: String,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -761,6 +765,17 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
         no_parting_band(&mut o, fringe);
         rig_smooth(&mut o, &a.rig_smooth)?;
+        if let (Some(f), true) = (a.lod_fill, game_like) {
+            o.fill_budget = f;
+        }
+        if game_like && !a.lod_band.is_empty() {
+            let v: Vec<f32> = a.lod_band.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 2 {
+                return Err(CliError::usage(format!("--lod-band '{}': want <spacing mm>,<length mm>", a.lod_band)));
+            }
+            o.band.spacing = v[0] * 1e-3;
+            o.band.length = v[1] * 1e-3;
+        }
         if let Some(p) = a.root_pin {
             o.rig.root_pin = p * 1e-3;
         }
