@@ -575,6 +575,7 @@ fn measure(
             "jitter_mm": r2(p.jitter_mm), "end_speed_mm_s": r2(p.end_speed_mm_s), "max_penetration_mm": r2(p.max_penetration_mm), "stable": p.stable});
         j["flare"] = json!({"cards": fl.cards, "vertices": fl.vertices, "frames": fl.frames, "mean_mm": r2(fl.mean_mm), "p95_mm": r2(fl.p95_mm),
             "max_mm": r2(fl.max_mm), "flared_cards": fl.flared_cards, "bound_mm": r2(fl.bound_mm),
+            "groups": fl.groups.iter().map(|(g, n, p)| json!([g, n, r2(*p)])).collect::<Vec<_>>(),
             "worst": fl.worst.iter().map(|o| json!({"v": o.vertex, "card": o.card, "frame": o.frame, "mm": r2(o.mm), "own_mm": r2(o.own_mm),
                 "nb_mm": r2(o.nb_mm), "nb": o.neighbours, "nb_moving": o.moving_neighbours, "rest": [r2(o.rest[0]*1e3), r2(o.rest[1]*1e3), r2(o.rest[2]*1e3)],
                 "w": set.w.get(o.vertex as usize).map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>())})).collect::<Vec<_>>()});

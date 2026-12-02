@@ -203,6 +203,9 @@ pub struct FlareReport {
     /// The worst vertices (largest relative displacement over the frames,
     /// one entry per vertex, largest first): where the max comes from.
     pub worst: Vec<FlareOutlier>,
+    /// Breakdown (diagnostics): (group, samples, p95 mm), by rest height in
+    /// 40 mm bands ("y<mm>") and by the share of moving neighbours ("nbm<0..4>").
+    pub groups: Vec<(String, u32, f32)>,
 }
 
 /// One vertex behind the flare max.
@@ -264,6 +267,16 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
         })
         .collect();
     let mut all: Vec<f32> = Vec::new();
+    let mut grp: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
+    let gkeys: Vec<[String; 2]> = verts
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            let n = nb[k].len().max(1);
+            let m = nb[k].iter().filter(|&&u| moving.get(u as usize).copied().unwrap_or(false)).count();
+            [format!("y{}", ((rest[v][1] * 1e3 / 40.0).floor() as i32) * 40), format!("nbm{}", (4 * m) / n)]
+        })
+        .collect();
     // Per measured vertex: its worst (mm, frame, own, nb mean).
     let mut vworst: Vec<(f32, u32, f32, f32)> = vec![(0.0, 0, 0.0, 0.0); verts.len()];
     let mut card_worst = vec![0.0f32; ncards as usize];
@@ -286,6 +299,9 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
             m = scale(m, 1.0 / nb[k].len() as f32);
             let r = length(sub(d, m));
             all.push(r);
+            for g in &gkeys[k] {
+                grp.entry(g.clone()).or_default().push(r);
+            }
             if r > vworst[k].0 {
                 vworst[k] = (r, fi as u32, length(d), length(m));
             }
@@ -333,6 +349,14 @@ pub fn flare(rest: &[Point3], tris: &[[u32; 3]], moving: &[bool], frames: &[Vec<
         flared_cards: card_worst.iter().filter(|&&w| w > bound).count() as u32,
         bound_mm: bound * 1e3,
         worst,
+        groups: grp
+            .into_iter()
+            .map(|(g, mut x)| {
+                x.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let p = x[(x.len() * 95 / 100).min(x.len() - 1)] * 1e3;
+                (g, x.len() as u32, p)
+            })
+            .collect(),
     }
 }
 
