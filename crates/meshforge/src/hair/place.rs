@@ -1,0 +1,210 @@
+//! Game-tier card placement (loop C): instead of merging guide strands
+//! down to the budget, wide cards are laid greedily in shingled rows over
+//! the scalp, from the parting (and the crown) outward, until the scalp
+//! the groom covers is covered.
+//!
+//! Each card copies the shape of the nearest main guide strand on its side
+//! of the parting, moved to the card's root, so it lies along the groom's
+//! flow. Only the root part of a card marks the scalp as covered, so the
+//! next row starts under the tips of the last one, like roof tiles.
+
+use super::build::{Prepared, SKind};
+use super::geom::{dist, Grid, Surface};
+use super::lod::{Unit, NS};
+use super::{CardOptions, Scalp};
+use crate::math::{sub, Point3};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+/// Placed cards' stats, for the report line.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PlaceStats {
+    pub target: u32,
+    pub covered: u32,
+    pub cards: u32,
+}
+
+#[derive(PartialEq)]
+struct Item(f32, u32);
+impl Eq for Item {}
+impl PartialOrd for Item {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Item {
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.0.partial_cmp(&self.0).unwrap_or(Ordering::Equal).then(o.1.cmp(&self.1))
+    }
+}
+
+fn hash01(i: u64) -> f32 {
+    let h = i.wrapping_add(7).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+    h as f32 / (1u64 << 24) as f32
+}
+
+fn side_at(scalp: &Scalp, p: Point3) -> i8 {
+    match scalp.plane {
+        Some(pl) if p[2] > pl.from_z => {
+            if p[0] >= pl.x {
+                1
+            } else {
+                -1
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Places up to `max_cards` cards. `use_strand` marks the strands that may
+/// lend their shape (clump, dense and other strands are used; baby and fly
+/// strands never are).
+pub(crate) fn place_units(
+    st: &[Prepared],
+    use_strand: &[bool],
+    scalp: &Scalp,
+    ss: &Surface,
+    opts: &CardOptions,
+    max_cards: usize,
+) -> (Vec<Unit>, PlaceStats) {
+    let nv = scalp.positions.len();
+    let pos = &scalp.positions;
+    let mut stats = PlaceStats::default();
+    // Main strands by root.
+    let main: Vec<u32> = (0..st.len() as u32)
+        .filter(|&i| {
+            let s = &st[i as usize];
+            use_strand[i as usize] && matches!(s.kind, SKind::Clump | SKind::Dense | SKind::Other) && s.length >= opts.min_strand_length
+        })
+        .collect();
+    if main.is_empty() || nv == 0 {
+        return (Vec::new(), stats);
+    }
+    let rb: Vec<(Point3, Point3)> = main.iter().map(|&i| (st[i as usize].samples[0], st[i as usize].samples[0])).collect();
+    let rgrid = Grid::build(&rb, 0.01);
+    let mut buf = Vec::new();
+    let near_root = |p: Point3, r: f32, side: i8, buf: &mut Vec<u32>| -> Option<u32> {
+        rgrid.query([p[0] - r, p[1] - r, p[2] - r], [p[0] + r, p[1] + r, p[2] + r], buf);
+        buf.iter()
+            .map(|&k| main[k as usize])
+            .filter(|&i| side == 0 || st[i as usize].side == 0 || st[i as usize].side == side)
+            .map(|i| (dist(st[i as usize].samples[0], p), i))
+            .filter(|x| x.0 <= r)
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)))
+            .map(|x| x.1)
+    };
+    // Target: scalp the groom covers (wanted coverage, main strands near).
+    let reach = opts.place_reach.max(0.005);
+    let target: Vec<bool> = (0..nv)
+        .map(|v| {
+            let c = scalp.coverage.get(v).copied().unwrap_or(1.0);
+            c >= 0.35 && near_root(pos[v], reach, 0, &mut buf).is_some()
+        })
+        .collect();
+    stats.target = target.iter().filter(|&&t| t).count() as u32;
+    // Order: distance over the scalp from the parting and the crown.
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    for t in &scalp.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            adj[a as usize].push(b);
+            adj[b as usize].push(a);
+        }
+    }
+    let mut key = vec![f32::INFINITY; nv];
+    let mut heap = BinaryHeap::new();
+    let top = (0..nv).filter(|&v| target[v]).max_by(|&a, &b| pos[a][1].partial_cmp(&pos[b][1]).unwrap_or(Ordering::Equal));
+    if let Some(t) = top {
+        key[t] = 0.0;
+        heap.push(Item(0.0, t as u32));
+    }
+    if let Some(pl) = scalp.plane {
+        for v in 0..nv {
+            if pos[v][2] > pl.from_z && (pos[v][0] - pl.x).abs() < 0.004 {
+                key[v] = 0.0;
+                heap.push(Item(0.0, v as u32));
+            }
+        }
+    }
+    while let Some(Item(d, v)) = heap.pop() {
+        if d > key[v as usize] {
+            continue;
+        }
+        for &u in &adj[v as usize] {
+            let nd = d + dist(pos[v as usize], pos[u as usize]);
+            if nd < key[u as usize] {
+                key[u as usize] = nd;
+                heap.push(Item(nd, u));
+            }
+        }
+    }
+    let mut order: Vec<u32> = (0..nv as u32).filter(|&v| target[v as usize]).collect();
+    order.sort_by(|&a, &b| key[a as usize].partial_cmp(&key[b as usize]).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
+    let vb: Vec<(Point3, Point3)> = pos.iter().map(|&p| (p, p)).collect();
+    let vgrid = Grid::build(&vb, 0.008);
+    let mut covered = vec![false; nv];
+    let mut units = Vec::new();
+    let cover = opts.place_cover.clamp(0.1, 1.0);
+    let lift = opts.place_lift.max(0.002);
+    for &v in &order {
+        if units.len() >= max_cards {
+            break;
+        }
+        if covered[v as usize] {
+            continue;
+        }
+        let p = pos[v as usize];
+        let side = side_at(scalp, p);
+        let Some(si) = near_root(p, 2.0 * reach, side, &mut buf) else {
+            covered[v as usize] = true;
+            continue;
+        };
+        let s = &st[si as usize];
+        let off = sub(p, s.samples[0]);
+        let mut center: Vec<Point3> = s.samples.iter().map(|q| [q[0] + off[0], q[1] + off[1], q[2] + off[2]]).collect();
+        if side != 0 {
+            if let Some(pl) = scalp.plane {
+                let sg = side as f32;
+                for q in &mut center {
+                    if q[2] > pl.from_z && sg * (q[0] - pl.x) < 0.001 {
+                        q[0] = pl.x + sg * 0.001;
+                    }
+                }
+            }
+        }
+        let n = units.len() as u64;
+        let base = if s.kind == SKind::Dense { opts.place_width[1] } else { opts.place_width[0] };
+        let w = base * (1.0 + opts.place_jitter * (2.0 * hash01(n) - 1.0));
+        // Cover the scalp under the root part of the card.
+        let ncov = ((NS as f32 - 1.0) * cover).round() as usize;
+        let r = 0.5 * w;
+        covered[v as usize] = true;
+        for i in 0..=ncov.min(NS - 1) {
+            let q = center[i];
+            let Some(h) = ss.closest(q, &mut buf) else { continue };
+            if dist(h.point, q) > lift {
+                continue;
+            }
+            let c = h.point;
+            vgrid.query([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r], &mut buf);
+            for &k in buf.iter() {
+                if dist(pos[k as usize], c) <= r && side_at(scalp, pos[k as usize]) == side {
+                    covered[k as usize] = true;
+                }
+            }
+        }
+        units.push(Unit {
+            members: vec![si],
+            center,
+            clump: s.clump,
+            npts: s.points.len() as u32,
+            kind: s.kind,
+            side,
+            boost: 1.0,
+            fixed_w: w,
+        });
+    }
+    stats.covered = (0..nv).filter(|&v| target[v] && covered[v]).count() as u32;
+    stats.cards = units.len() as u32;
+    (units, stats)
+}

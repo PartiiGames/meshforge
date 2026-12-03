@@ -27,6 +27,8 @@ pub(crate) struct Unit {
     pub side: i8,
     /// Width factor for a unit kept by [`subsample_to`] (1 otherwise).
     pub boost: f32,
+    /// Fixed card width (placed cards), 0 = from the members.
+    pub fixed_w: f32,
 }
 
 /// Greedy refinement of a polyline: keeps the end points, then inserts the
@@ -120,6 +122,7 @@ fn merge(a: &Unit, b: &Unit) -> Unit {
         kind: if na >= nb { a.kind } else { b.kind },
         side: if a.side != 0 { a.side } else { b.side },
         boost: a.boost.max(b.boost),
+        fixed_w: a.fixed_w.max(b.fixed_w),
     }
 }
 
@@ -170,7 +173,7 @@ pub(crate) fn subsample_to(units: Vec<Unit>, k: usize) -> Vec<Unit> {
     let mut units = units;
     keep.into_iter()
         .map(|(i, b)| {
-            let mut u = std::mem::replace(&mut units[i], Unit { members: Vec::new(), center: Vec::new(), clump: 0, npts: 2, kind: SKind::Other, side: 0, boost: 1.0 });
+            let mut u = std::mem::replace(&mut units[i], Unit { members: Vec::new(), center: Vec::new(), clump: 0, npts: 2, kind: SKind::Other, side: 0, boost: 1.0, fixed_w: 0.0 });
             u.boost = b;
             u
         })
@@ -351,6 +354,7 @@ mod tests {
                 npts: 10,
                 kind: super::super::build::SKind::Other,
                 boost: 1.0,
+                fixed_w: 0.0,
                 side: 0,
             })
             .collect();

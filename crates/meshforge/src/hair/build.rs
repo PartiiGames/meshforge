@@ -5,6 +5,7 @@ use super::band;
 use super::cleanup::{self, GuideShell};
 use super::geom::{bbox, dist, lerp3, smoothstep, Surface};
 use super::lod::{self, Unit, NS};
+use super::place;
 use super::rig;
 use super::{AtlasTile, Card, CardKind, CardOptions, CardsReport, Guides, HairCards, Scalp, StrandRoot, Tier, TileKind};
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
@@ -178,6 +179,7 @@ fn unit_of(members: Vec<u32>, st: &[Prepared]) -> Unit {
         kind,
         side,
         boost: 1.0,
+        fixed_w: 0.0,
     }
 }
 
@@ -381,8 +383,20 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         let target = (us.len() * guide_segments / total_nat.max(1)).min(max_cards);
         split_to(&mut us, &st, target);
     }
+    let mut placed = None;
+    if opts.place {
+        let fly: Vec<Unit> = us.iter().filter(|u| u.kind == SKind::Fly).cloned().collect();
+        let room = max_cards.saturating_sub(fly.len()).max(1);
+        let (mut p, ps) = place::place_units(&st, &use_strand, scalp, &scalp_s, opts, room);
+        p.extend(fly);
+        us = p;
+        placed = Some(ps);
+    }
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
     let mut k = lod::plan_cards(&nat, guide_segments, max_cards, opts.seg_pref as usize);
+    if placed.is_some() {
+        k = us.len();
+    }
     if opts.keep_units > 0 && us.len() * opts.keep_units as usize <= guide_segments {
         k = k.max(us.len().min(max_cards));
     }
@@ -520,6 +534,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         cards: out.cards.len() as u32,
         fill_cards,
         band_cards,
+        placed: placed.map_or([0; 3], |p| [p.cards, p.covered, p.target]),
         baby_cards,
         strands: st.len() as u32,
         clumps: nclumps,
@@ -699,7 +714,7 @@ fn ribbon(
         let ks = keep[j];
         let mut half = 0.0f32;
         let cs = opts.clump_width_scale.max(0.0);
-        for &m in &u.members {
+        for &m in u.members.iter().filter(|_| u.fixed_w <= 0.0) {
             let s = &st[m as usize];
             let ws = if matches!(u.kind, SKind::Dense | SKind::Fly) {
                 1.0
@@ -712,7 +727,7 @@ fn ribbon(
             half = half.max(d + 0.5 * ws * u.boost * s.width[ks]);
         }
         let taper = 1.0 + (opts.tip_taper - 1.0) * t.powf(1.2);
-        let w = (2.0 * half).clamp(opts.min_card_width, max_w) * taper.max(0.05);
+        let w = if u.fixed_w > 0.0 { u.fixed_w } else { (2.0 * half).clamp(opts.min_card_width, max_w) } * taper.max(0.05);
         let p = pts[j];
         out.positions.push(sub(p, scale(side, 0.5 * w)));
         out.positions.push(add(p, scale(side, 0.5 * w)));

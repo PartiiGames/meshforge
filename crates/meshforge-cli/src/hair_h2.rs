@@ -755,6 +755,28 @@ fn la_off(what: &str) -> bool {
 
 /// Loop B attribution: `MF_LB_OFF=width,merge,flow,short,back` turns
 /// single loop B changes off.
+/// Loop C game builder (MF_PLACE=1): wide cards placed in shingled rows.
+/// Widths and card counts are the bake's game medians per style
+/// (hairstruct on the rc7.1 bakes); `MF_PC_<NAME>` overrides.
+fn place_opts(o: &mut CardOptions, style: &str) {
+    let (cw, dw, cards) = match style {
+        "man-side-part" => (0.023, 0.045, 327),
+        "woman-bob-fringe" => (0.027, 0.043, 378),
+        "woman-long-straight" => (0.056, 0.056, 270),
+        "woman-wavy-shoulder" => (0.063, 0.058, 217),
+        _ => (0.03, 0.045, 300),
+    };
+    let num = |n: &str, d: f32| std::env::var(format!("MF_PC_{n}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    o.place = true;
+    o.place_width = [num("CW", cw), num("DW", dw)];
+    o.place_jitter = num("JITTER", 0.15);
+    o.place_cover = num("COVER", 0.6);
+    o.place_lift = num("LIFT", 0.04);
+    o.place_reach = num("REACH", 0.015);
+    o.cards = Some(num("CARDS", cards as f32) as u32);
+    o.fill_gaps = num("FILL", 0.0) > 0.0;
+}
+
 fn lb_off(what: &str) -> bool {
     std::env::var("MF_LB_OFF").is_ok_and(|v| v.split(',').any(|x| x.trim() == what))
 }
@@ -1193,6 +1215,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         let tl = tiles(&inp.asset, game_like);
         let mut o = tier_opts(tier, h2, pushout.clone(), Some(inp.sk.clone()), &inp.head_bone, tl);
         no_parting_band(&mut o, fringe);
+        if game_like && h2 && std::env::var("MF_PLACE").is_ok_and(|v| v == "1") {
+            place_opts(&mut o, &inp.style);
+        }
         rig_smooth(&mut o, &a.rig_smooth)?;
         if game_like {
             rig_smooth(&mut o, &a.rig_smooth_lod)?;
@@ -1327,7 +1352,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         };
         let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&our_ctx), a.res, band_w, budget);
         let report = crate::hair::report_json(&c);
-        eprintln!("[{}] ours {} {} tris {} cards ({} band, {} baby, {} fill) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.baby_cards, c.report.fill_cards, gen_ms);
+        eprintln!("[{}] ours {} {} tris {} cards ({} band, {} baby, {} fill, placed {:?}) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.baby_cards, c.report.fill_cards, c.report.placed, gen_ms);
         if let Some(r) = ro {
             our_runs.insert(tn.clone(), r);
         }

@@ -26,6 +26,7 @@ pub mod fit;
 pub(crate) mod geom;
 pub mod json;
 mod lod;
+mod place;
 pub mod metrics;
 pub mod motion;
 pub mod physics;
@@ -505,6 +506,18 @@ pub struct CardOptions {
     /// of fewer cards with more segments (the bake's long hero cards have
     /// ~6). 0: off.
     pub keep_units: u32,
+    /// Game builder by placement (see `place.rs`) instead of merging.
+    pub place: bool,
+    /// Placed card widths, metres: [clump, dense] (the bake's medians).
+    pub place_width: [f32; 2],
+    /// Width jitter, +- fraction.
+    pub place_jitter: f32,
+    /// Share of a card's length (from the root) that covers the scalp.
+    pub place_cover: f32,
+    /// Card samples farther than this from the scalp cover nothing.
+    pub place_lift: f32,
+    /// Scalp counts as groomed where a main strand roots within this.
+    pub place_reach: f32,
 }
 
 impl Default for CardOptions {
@@ -534,6 +547,12 @@ impl Default for CardOptions {
             dense_share: 1.0,
             lod_subsample: false,
             keep_units: 0,
+            place: false,
+            place_width: [0.023, 0.045],
+            place_jitter: 0.15,
+            place_cover: 0.6,
+            place_lift: 0.04,
+            place_reach: 0.015,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
@@ -608,6 +627,9 @@ pub struct CardsReport {
     pub band_cards: u32,
     /// Baby hair cards among them.
     pub baby_cards: u32,
+    /// Placement (game builder): [cards placed, scalp vertices covered,
+    /// target vertices]; zeros when merging.
+    pub placed: [u32; 3],
     /// Strands used.
     pub strands: u32,
     /// Clumps in the input.
