@@ -1794,6 +1794,20 @@ full 40.4 / 45.1 / 44.6 → 38.0 / 34.2 / 39.9; woman 63.0 / 58.5 / 64.2 →
 50.5, MakeHuman 44.5). The woman phone shrug stays over MakeHuman's (41.2
 against 32.6; §20.3's open row).
 
+**Final, at b07f4bd** (job a7463d1e; skin under the tee, big shrug / arms
+raised, ours against MakeHuman): tall phone 50.5 / 17.5 against 54.0 /
+18.1, game 40.7 / 29.9 against 54.4 / 61.4, full 43.4 / 28.7 against 52.2 /
+77.5. `tee_body` now asserts this on the tall body (within 0.5°) whenever
+hlab's baseline is present; the `tee_fold` target passes with it (job
+30f9b449: 3 passed, `tee_glb_solve` ignored).
+
+**Determinism.** Every CC0 hash moved again (the floor writes the neck base
+rows) and is re-recorded; native x86_64 and wasm32-wasip1 with simd128 on
+and off agree (job 84969230, luzz). **Other gates** pass at 67a9b5b (same
+library code; job 7bb59ed4): `chest_fold` with `face_jaw_probes` and
+`hlab_probe_cells`, `thumb_band`, `hand_shape`, `hip_crease`,
+`auto_weights_cc0`, `cc0_shoulder_style`.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

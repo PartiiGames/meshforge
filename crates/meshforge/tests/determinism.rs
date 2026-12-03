@@ -204,18 +204,18 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native (bench-weights --det-hash under node; spine spread, design
-    // §20: farm job 492551a9, luzz x86_64, simd128 on and off).
-    ("cc0/phone", 0x5668ba3577ecfee8, 0x5668ba3577ecfee8),
-    ("cc0/phone/correctives", 0x5668ba3577ecfee8, 0x5668ba3577ecfee8),
-    ("cc0/game", 0xe2cae1ac63794573, 0xe2cae1ac63794573),
-    ("cc0/game/correctives", 0x0316c147213d444a, 0x0316c147213d444a),
-    ("cc0/game/hlab-shoulder", 0x79e1724cd95c89ae, 0x79e1724cd95c89ae),
-    ("cc0/full", 0x6733e1929a324430, 0x6733e1929a324430),
-    ("cc0/full/correctives", 0x0a0e82bc0cb14d47, 0x0a0e82bc0cb14d47),
-    ("cc0/transfer/shorts", 0x0cbb5c18f300f669, 0x0cbb5c18f300f669),
-    ("cc0/transfer/top", 0x0d4626d2692b65e3, 0x0d4626d2692b65e3),
-    ("cc0/transfer/shorts/garments", 0xe728f372c3c87bfb, 0),
-    ("cc0/transfer/top/garments", 0x018c12129b9cb275, 0),
+    // §20: farm job 84969230, luzz x86_64, simd128 on and off).
+    ("cc0/phone", 0xea1b7486d8e351b3, 0xea1b7486d8e351b3),
+    ("cc0/phone/correctives", 0xea1b7486d8e351b3, 0xea1b7486d8e351b3),
+    ("cc0/game", 0x2e6e7e23085776ef, 0x2e6e7e23085776ef),
+    ("cc0/game/correctives", 0xb1368543ff7fd7b6, 0xb1368543ff7fd7b6),
+    ("cc0/game/hlab-shoulder", 0x738b609fdf992f7e, 0x738b609fdf992f7e),
+    ("cc0/full", 0x5b30e75625328522, 0x5b30e75625328522),
+    ("cc0/full/correctives", 0x91e8cd793b200ff5, 0x91e8cd793b200ff5),
+    ("cc0/transfer/shorts", 0x618e7cc16456f17f, 0x618e7cc16456f17f),
+    ("cc0/transfer/top", 0xbbfa024531d0674b, 0xbbfa024531d0674b),
+    ("cc0/transfer/shorts/garments", 0x75f4bff0198d68a0, 0),
+    ("cc0/transfer/top/garments", 0x09b0bf8d32b3ec9f, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -267,12 +267,12 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0x5668ba3577ecfee8),
-    ("cc0/game", 0xe2cae1ac63794573),
-    ("cc0/game/hlab-shoulder", 0x79e1724cd95c89ae),
-    ("cc0/full", 0x6733e1929a324430),
-    ("cc0/transfer/shorts", 0x0cbb5c18f300f669),
-    ("cc0/transfer/top", 0x0d4626d2692b65e3),
+    ("cc0/phone", 0xea1b7486d8e351b3),
+    ("cc0/game", 0x2e6e7e23085776ef),
+    ("cc0/game/hlab-shoulder", 0x738b609fdf992f7e),
+    ("cc0/full", 0x5b30e75625328522),
+    ("cc0/transfer/shorts", 0x618e7cc16456f17f),
+    ("cc0/transfer/top", 0xbbfa024531d0674b),
 ];
 
 #[test]
