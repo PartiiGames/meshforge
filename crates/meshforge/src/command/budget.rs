@@ -513,6 +513,21 @@ impl Session {
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
             Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
+            // Exact (an upper bound where a bevel gets narrowed): outlines
+            // are worked out once per distinct character, nothing
+            // proportional to the output. With per_glyph the whole text
+            // counts against max_faces too.
+            Command::CreateText { text, font, .. } => {
+                let args = super::text_cmd::TextArgs::of(cmd)?;
+                let o = super::text_cmd::text_options(&args).ok()?;
+                let f = self.text_font(font.as_deref()).ok()?;
+                Some(
+                    Prediction::new_object(crate::text::predict_faces(text, f, &o).ok()?)
+                        .field("text")
+                        .hint("shorten the text, lower bevel_segments / curve_segments, or split it over several create_text commands"),
+                )
+            }
+            Command::LoadFont { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -609,7 +624,8 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
-            | Command::ImportObj { .. } => 0,
+            | Command::ImportObj { .. }
+            | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,

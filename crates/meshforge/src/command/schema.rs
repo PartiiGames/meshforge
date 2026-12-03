@@ -702,6 +702,37 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"untag","object":"mug","name":"handle","faces":[3]}"#,
     },
+    OpSpec {
+        op: "create_text",
+        summary: "Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' \" / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {\"tag\":\"front\"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.",
+        fields: &[
+            Field::req("text", "string", "The text; \\n starts a new line. Missing characters are left out with a warning. At most 10000 characters."),
+            Field::opt("name", "string", "Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique."),
+            Field::opt("size", "number", "Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline.").def("1").positive(),
+            Field::opt("depth", "number", "Extrusion depth along Z; the text spans z = -depth/2 .. depth/2.").def("0.2").positive(),
+            Field::opt("align", "string", "Each line about x = 0: left (starts at 0), center, right (ends at 0).").def("\"center\"").enums(&["left", "center", "right"]),
+            Field::opt("valign", "string", "The block about y = 0: baseline (first baseline at 0), top (first cap top), center (first cap top to last baseline, centred), bottom (last baseline).").def("\"center\"").enums(&["baseline", "top", "center", "bottom"]),
+            Field::opt("letter_spacing", "number", "Extra space between letters as a fraction of size; negative tightens (below -1/7 letters can touch).").def("0").range(-1.0, 10.0),
+            Field::opt("line_spacing", "number", "Baseline distance as a multiple of the font's line height.").def("1").positive(),
+            Field::opt("per_glyph", "bool", "One object per glyph (name/0, name/1, ...) instead of one object.").def("false"),
+            Field::opt("center", "number[3]", "Moves the text here after layout.").def("[0,0,0]"),
+            Field::opt("font", "string", "builtin, or the name given to load_font.").def("\"builtin\""),
+            Field::opt("bevel", "number", "Bevel width on the front and back edges (0 = sharp); at most 0.45 x depth, narrowed per glyph where strokes are too thin (text.bevel_reduced). Bevel faces are tagged bevel.").def("0").at_least(0.0),
+            Field::opt("bevel_segments", "int", "Rings across the bevel: 1 = flat chamfer, more = rounder.").def("2").range(1.0, 16.0),
+            Field::opt("curve_segments", "int", "Straight pieces per curve of a loaded font's outlines.").def("8").range(1.0, 64.0),
+        ],
+        example: r#"{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}"#,
+    },
+    OpSpec {
+        op: "load_font",
+        summary: "Loads a TrueType (.ttf) or OpenType (.otf) font for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.",
+        fields: &[
+            Field::opt("name", "string", "Name for create_text's font (not builtin); loading the same name again replaces it.").def("\"font\""),
+            Field::opt("data", "base64", "The font file's bytes. Required unless path is given to the CLI."),
+            Field::opt("path", "string", "Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path)."),
+        ],
+        example: r#"{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}"#,
+    },
 ];
 
 /// One key of the `select` selector.

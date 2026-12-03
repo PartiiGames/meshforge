@@ -11,6 +11,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- `create_text`: 3D text (signs, labels, titles) as closed, manifold solids in a
+  built-in blocky font (A-Z a-z 0-9, basic punctuation), one object or one per
+  glyph; faces carry the built-in tags `front` / `back` / `side`
+  (`{"tag":"front"}` selects the letter faces).
+- `create_text` options `bevel` / `bevel_segments` (round or chamfered edges, tagged
+  `bevel`), `font` and `curve_segments`; `load_font` loads a TrueType / OpenType font
+  (base64 `data`, or `path` in the CLI). The full wasm build has the new `ttf` feature.
+
 ## [0.2.0-rc.2] - 2026-11-28
 
 ### Changed (breaking)

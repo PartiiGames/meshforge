@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # `weights-lod` adds decimate_glb. scripts/build-wasm.sh builds them.
 [features]
 default = ["full"]
-full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate"]
+full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
 weights-only = ["weights"]
 ## weights-only plus `decimate_glb` (LOD tiers).
 weights-lod = ["weights", "decimate"]
@@ -30,6 +30,7 @@ uv = ["meshforge/uv"]
 boolean = ["meshforge/boolean"]
 bevel = ["meshforge/bevel"]
 modifiers = ["meshforge/modifiers"]
+ttf = ["meshforge/ttf"]
 
 [dependencies]
 meshforge = { path = "../meshforge", default-features = false }

@@ -104,6 +104,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`.
+* `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
+  font file and sends its bytes as `data`, so `create_text` can use
+  `"font":"sign"` (a session file logs the bytes, so replays need no file).
 * `--dry-run` applies everything in memory and adds
   `"dry_run":{"objects":[{"name","counts","bbox"}]}` (plus `cage_bbox`, and
   `counts.evaluated` with the evaluated stack's counts, for objects with

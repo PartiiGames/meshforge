@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -51,6 +51,10 @@ face = []
 ## shell clamp, head push-out, coverage fill, chain rig, metrics, verlet
 ## physics check, synthetic grooms, guide/scalp JSON). Off by default.
 hair = ["dep:serde_json"]
+## TrueType / OpenType fonts for 3D text (`text::TtfFont`, the command
+## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
+## `create_text` still works with the built-in font.
+ttf = ["dep:ttf-parser"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -58,6 +62,9 @@ rayon = ["dep:rayon", "faer?/rayon"]
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
+# TrueType / OpenType outlines for 3D text (MIT OR Apache-2.0); no default
+# features: std only, no layout or variation tables.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"], optional = true }
 # Sparse Cholesky for the weights and UV solvers (MIT). Kept behind weights::solver::SpdSolver.
 # Portable atan2/asin/cos for the weights code (MIT): std calls the platform
 # libm, whose last bits differ between native and wasm32 (determinism, §13).
@@ -65,7 +72,9 @@ libm = { version = "0.2", optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]
-proptest = "1"
+# No fork/timeout features: rusty-fork pulls in wait-timeout, which does not
+# build for wasm32-wasip1 (the lib tests run there for the determinism check).
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 

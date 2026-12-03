@@ -11,6 +11,11 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
   - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
     syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
     none of their code is linked into the library
+- ttf-parser 0.25 (MIT OR Apache-2.0), https://github.com/harfbuzz/ttf-parser  [feature "ttf",
+  default; default-features = false, feature "std"; no dependencies]. Parses fonts the caller
+  supplies; meshforge ships no font files. The built-in font in crates/meshforge/src/text/builtin.rs
+  was drawn for this project, and the test font in crates/meshforge/src/text/fixture.rs is
+  generated in code.
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,

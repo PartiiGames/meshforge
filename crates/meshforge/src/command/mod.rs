@@ -34,6 +34,9 @@ mod tests_followups;
 mod tests_modifiers;
 #[cfg(test)]
 mod tests_tags;
+#[cfg(test)]
+mod tests_text;
+mod text_cmd;
 mod types;
 
 pub use budget::{
@@ -193,6 +196,8 @@ pub struct Session {
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
     batch_step: Option<bool>,
+    /// Fonts from `load_font`, by name (not part of the undo history).
+    fonts: Vec<(String, crate::text::Font)>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -2451,6 +2456,14 @@ impl Session {
                 name,
                 faces,
             } => self.tag(tx, op, object, name, faces, false),
+            c @ Command::CreateText { .. } => {
+                let args = text_cmd::TextArgs::of(&c).expect("create_text");
+                self.create_text(args, tx)
+            }
+            #[cfg(feature = "ttf")]
+            Command::LoadFont { name, data, path } => self.load_font(name, data, path),
+            #[cfg(not(feature = "ttf"))]
+            Command::LoadFont { .. } => Err(CommandError::unsupported("load_font", "ttf")),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2748,8 +2761,11 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
-        Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
+        Command::ImportGltf { name, .. }
+        | Command::ImportObj { name, .. }
+        | Command::CreateText { name, .. } => name.as_deref(),
         Command::Query { .. }
+        | Command::LoadFont { .. }
         | Command::ExportGlb { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }

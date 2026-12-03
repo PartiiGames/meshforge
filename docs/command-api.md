@@ -91,6 +91,8 @@ through JSON commands. The same contract works natively
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
+| `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
@@ -214,14 +216,14 @@ that survive. Tags never change geometry or the exported file.
 | tag | written by |
 |---|---|
 | `top`, `bottom` | cube +Y / -Y face; cylinder, cone, capsule ends; sphere and torus faces facing up / down |
-| `side` | cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level |
+| `side` | `create_text`'s walls; cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level |
 | `cap` | cylinder and cone end discs, capsule hemispheres |
-| `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front` |
+| `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front`; `create_text`'s letter faces (+Z) and their backs (-Z) |
 | `extruded` | `extrude`: the caps (they keep their other tags, so an extruded top is still `top`) |
 | `extrude_wall` | `extrude`: the new side walls (no other built-in tags) |
 | `inset` | `inset`: the inset faces (keeping their tags) |
 | `inset_wall` | `inset`: the ring around them (keeping position tags such as `top`) |
-| `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
+| `bevel` | `bevel`: the new strips and corner patches (no other built-in tags); `create_text`'s bevel rings |
 | `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags, built-in and user, are dropped). A `union` keeps `with`'s tags. |
 | `inner`, `cap_start`, `cap_end` | reserved for the revolve / loft / sweep generators (inner wall, start and end caps) |
 
@@ -909,6 +911,137 @@ faces lost it; a name no face carries is an `invalid_argument`.
 ```json
 {"op":"untag","object":"plate","name":"hole"}
 ```
+
+### create_text
+
+Adds 3D text for signs, shop fronts, labels and titles: the string,
+extruded along Z into closed, manifold solids. The text reads along +X with
+Y up; the front faces +Z at `z = depth/2`, the back faces -Z (rotate it
+with `transform`, e.g. `"rotate_deg":[-90,0,0]` to lay it flat facing up).
+Glyphs come from the built-in font, a blocky geometric face drawn for
+meshforge (`A-Z a-z 0-9` and `. , ! ? - + = : ; ' " / ( ) _`), or from a
+TrueType / OpenType font you load with `load_font` (`"font":"<name>"`).
+Holes (`o`, `a`, `8`, `A`) are real holes, dots (`i`, `!`, `:`) are
+separate shells, overlapping contours in a font are merged (nonzero fill),
+and every glyph is closed and manifold.
+Glyphs are not merged with each other: when letters touch or overlap
+(a tight `letter_spacing`, a script font, a kerning pair), each glyph is
+still its own closed solid, so one object holds solids that intersect.
+That renders fine; for one clean solid (e.g. for 3D printing), use
+`per_glyph` and join the parts with `boolean` `"mode":"union"`.
+
+* `text` (required): `\n` starts a new line, a tab is 4 spaces. A character
+  the font lacks is left out (it advances like a space) with a warning.
+  At most 10000 characters.
+* `size` (1): cap height, the height of a capital letter. Lowercase
+  x-height is 5/7 of it, descenders reach 2/7 below the baseline, and
+  lines are 11/7 x `size` apart.
+* `depth` (0.2): extrusion along Z, centred on z = 0.
+* `align` (`center`): each line `left` (starts at x = 0), `center` or
+  `right` (ends at x = 0).
+* `valign` (`center`): `baseline` (first baseline at y = 0), `top` (first
+  cap top at 0), `center` (first cap top to last baseline, centred) or
+  `bottom` (last baseline at 0).
+* `letter_spacing` (0, -1..=10): extra space between letters as a
+  fraction of `size`; negative tightens (below -1/7, letters can touch; a
+  warning says so). `line_spacing` (1) scales the line distance.
+* `per_glyph` (false): one object per glyph, named `name/0`, `name/1`, ...
+  in the order of the drawn characters (the text without whitespace, or
+  `text.drawn` when some are missing), so each letter can be moved,
+  coloured or animated alone. The names are listed once, in
+  `created_objects`. Default: one object.
+* `center` ([0,0,0]) moves the laid-out text; `name` defaults to `text`,
+  made unique.
+* `font` (`builtin`): or the `name` of a `load_font`. `size` is the
+  font's cap height (from its OS/2 table, else the height of `H`); its
+  own advances and `kern` pairs space the letters.
+* `bevel` (0): rounds or chamfers the front and back edges by this width
+  (and depth); at most 0.45 x `depth` (wider is narrowed, with a warning).
+  Where a glyph's strokes are too thin for it the bevel is narrowed for
+  that glyph (`text.bevel_reduced` lists them, with a warning).
+  `bevel_segments` (2, 1..=16): rings across it, 1 = a flat chamfer.
+* `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
+  font's outlines (flat curves get 1). A glyph may have at most 50000
+  points once flattened (composite glyphs count every part they use), and
+  a text's outlines at most a fixed amount of work (about a second of
+  CPU); past either, the command fails (field `curve_segments`, "too
+  complex"), so a damaged or hostile font cannot stall a session.
+
+Every face carries one built-in tag (see "Tags"): `front`, `back`,
+`side` or `bevel`, so
+`{"select":{"tag":"front"}}` then `set_material` paints the letter faces
+and leaves the sides alone. Built-in glyphs without a bevel have caps made
+of the font's cells (quads and half-cell triangles); otherwise caps are
+triangulated. The object has generated UVs (front and back planar in units
+of `size`, sides along each edge). The face count is known
+from the text before anything is built (the face budget checks it exactly;
+with `per_glyph` all glyphs together count against `max_faces`).
+
+```json
+{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}
+```
+
+```json
+{"op":"create_text","text":"Bakery\nfresh daily","name":"shopfront","size":0.3,"depth":0.06,"align":"left","valign":"top","center":[-1.5,2.4,0.26]}
+```
+
+```json
+{"op":"create_text","text":"WIN!","name":"title","per_glyph":true,"letter_spacing":0.1}
+```
+
+```json
+{"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}
+```
+
+Result (582 bytes): `{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}`.
+`text.drawn` (the drawn characters in order) is sent only when it differs
+from the text without whitespace, i.e. when some characters are missing.
+
+Errors: `invalid_argument` (field `text`) for text with nothing to draw
+(only spaces, or no character the font has) or over 10000 characters;
+(field `size`, `depth`, `line_spacing`) for values that are not > 0;
+`object_exists` if `name` (or one of `name/0`, `name/1`, ...) is taken;
+`budget_exceeded` (field `text`) when the text has more faces than
+`max_faces`; `invalid_argument` (field `font`) for a font that is not
+loaded (the hint shows `load_font`), (field `bevel`) for a negative bevel,
+(field `letter_spacing`) outside -1..=10; (field `curve_segments`) for a
+glyph that is too complex, and (field `font`) for a font whose outlines
+make no valid mesh (both name the character).
+
+### load_font
+
+Loads a TrueType (`.ttf`) or OpenType (`.otf`, CFF outlines) font for
+`create_text`'s `font`. `data` is the file's bytes, base64; the meshforge
+CLI also takes `"path"` and reads the file for you (the library and wasm
+never touch files). `name` defaults to `font`; loading a name again
+replaces that font (with a warning). Fonts stay in the session and are
+not undo steps; a session holds at most 8 fonts of at most 32 MB each
+(reusing a name replaces that font). No fonts ship with meshforge: bring
+one whose licence lets you use it in your game.
+
+A server that hosts sessions for others must keep refusing `path` (the
+library does): only a local tool such as the CLI should turn a path into
+`data`, or a client could make the server read its files.
+
+```json
+{"op":"load_font","name":"sign","data":"AAEAAAAIAIAAAwAA..."}
+```
+
+```json
+{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}
+```
+
+Then `{"op":"create_text","text":"Old Mill","font":"sign","size":0.4,"depth":0.08,"bevel":0.01}`
+sets text in it.
+
+Result: `{"op":"load_font","font":{"name":"sign","family":"My Font","glyphs":412,"units_per_em":1000,"cap_height_em":0.7,"bytes":81234,"loaded":["sign"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not a font
+(WOFF / WOFF2 must be decompressed first) or a font without outlines;
+(field `path`) when `path` reaches the library instead of the CLI; (field
+`name`) for an empty name or `builtin`, or a ninth font; (field `data`)
+for data over 32 MB. Builds without the `ttf` cargo
+feature answer `unsupported_op`.
 
 ## Batches
 
