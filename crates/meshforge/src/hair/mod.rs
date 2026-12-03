@@ -539,6 +539,8 @@ pub struct CardOptions {
     pub place_part_gap: f32,
     /// Clump cards rooted on the inner layer start on top of it.
     pub place_rest_on_inner: bool,
+    /// The parting gap starts this far behind the front of the scalp.
+    pub place_gap_front: f32,
 }
 
 impl Default for CardOptions {
@@ -584,6 +586,7 @@ impl Default for CardOptions {
             place_trim_front: false,
             place_part_gap: 0.0,
             place_rest_on_inner: false,
+            place_gap_front: 0.0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

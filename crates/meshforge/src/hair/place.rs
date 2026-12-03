@@ -137,6 +137,7 @@ pub(crate) fn place_units(
     // Target: points spread over the scalp (the scalp mesh is coarse)
     // where the groom wants coverage and main strands root near.
     let step = opts.place_step.max(0.001);
+    let zgap = pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max) - opts.place_gap_front;
     let mut sp: Vec<Point3> = Vec::new();
     let mut skey: Vec<f32> = Vec::new();
     for t in &scalp.triangles {
@@ -153,7 +154,9 @@ pub(crate) fn place_units(
                 let z = 1.0 - u - w;
                 let p = [a[0] * z + b[0] * u + c[0] * w, a[1] * z + b[1] * u + c[1] * w, a[2] * z + b[2] * u + c[2] * w];
                 let cv = cov(t[0] as usize) * z + cov(t[1] as usize) * u + cov(t[2] as usize) * w;
-                let in_gap = scalp.plane.is_some_and(|pl| p[2] > pl.from_z && (p[0] - pl.x).abs() < opts.place_part_gap);
+                // The parting gap is kept behind the front band only (at the
+            // front it opens holes in the three-quarter view).
+            let in_gap = scalp.plane.is_some_and(|pl| p[2] > pl.from_z && p[2] < zgap && (p[0] - pl.x).abs() < opts.place_part_gap);
                 if in_gap || cv < 0.35 || near_root(p, reach, 0, &mut buf).is_none() {
                     continue;
                 }
@@ -360,6 +363,9 @@ pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, band: f32, margin
 /// 20 mm of x over the front `band` of the scalp (by z).
 pub(crate) struct FrontLine {
     pub zf: f32,
+    /// Forehead span: |x - xc| <= half (the temples are left alone).
+    pub xc: f32,
+    pub half: f32,
     edge: Vec<f32>,
 }
 
@@ -378,11 +384,15 @@ impl FrontLine {
                 edge[b] = edge[b].min(p[1]);
             }
         }
-        FrontLine { zf, edge }
+        let (lo, hi) = pos.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
+        FrontLine { zf, edge, xc: 0.5 * (lo + hi), half: 0.04 }
     }
     /// The line's height at `x` (linear between bin centres; -inf where
     /// there is no groomed scalp).
     pub(crate) fn at(&self, x: f32) -> f32 {
+        if (x - self.xc).abs() > self.half {
+            return f32::NEG_INFINITY;
+        }
         let nb = self.edge.len();
         let f = ((x - Self::X0) / Self::BW - 0.5).clamp(0.0, (nb - 1) as f32);
         let (i, t) = (f.floor() as usize, f.fract());

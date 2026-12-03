@@ -553,6 +553,21 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         // Last, after the sink (which moves front roots down the forehead).
         place::clamp_front(&mut out, scalp, 0.045, 0.0);
     }
+    if opts.place {
+        // A last push-out (tuck and the front clamp can leave rows in the
+        // head); sunk root rows stay where they are.
+        let roots: Vec<(usize, Point3)> = out
+            .cards
+            .iter()
+            .flat_map(|c| (c.first_vertex..c.first_vertex + 2).map(|v| v as usize))
+            .map(|v| (v, out.positions[v]))
+            .collect();
+        let todo: Vec<bool> = out.cards.iter().map(|c| c.kind == CardKind::Guide).collect();
+        pushed += cleanup::push_out(&mut out, head, opts.head_clearance, &todo).0;
+        for (v, p) in roots {
+            out.positions[v] = p;
+        }
+    }
     clock.lap("fill", &mut timings);
 
     let (skeleton, weights, chains) = rig::rig(&mut out, &st, &opts.rig, center, pivot, Some(head));
