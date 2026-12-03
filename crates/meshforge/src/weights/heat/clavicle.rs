@@ -147,6 +147,14 @@ const NT1: f32 = 0.5;
 /// Neck base cap floor (design §20.4): the cap never takes a row's girdle
 /// share under this (MakeHuman keeps 0.24 at 2 cm under the neck joint).
 const NK: f32 = 0.15;
+/// Back cap (design §20.5), see [`back_cap`].
+const BZ: f32 = 0.3;
+const BX0: f32 = 0.45;
+const BX1: f32 = 0.85;
+const BD0: f32 = 1.0;
+const BD1: f32 = 1.5;
+const BU0: f32 = 0.0;
+const BU1: f32 = 0.2;
 const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
@@ -190,6 +198,41 @@ fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
         return None;
     }
     Some(1.0 - up * top * (1.0 - side) * (1.0 - NK))
+}
+
+fn tv(name: &str, d: f32) -> f32 {
+    std::env::var(format!("MF_BACK_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+/// Back cap (design §20.5): girdle cap at `p` on the back beside the spine,
+/// or `None` where there is none. Behind the neck joint (fading in over
+/// `BZ` clavicle lengths), within `BX0`..`BX1` of the shoulders' half span
+/// from the midline (nothing kept to no cap), from the clavicle head's
+/// height down to `BD0`..`BD1` clavicle lengths under it, and fading out
+/// over the neck base (`BU0`..`BU1` over the clavicle head), where the neck
+/// base cap takes over.
+fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
+    let (_, np) = gd.neck?;
+    let hx = (gd.arm.0[0] - np[0]).abs();
+    if hx <= 0.0 {
+        return None;
+    }
+    let back = smoothstep((np[2] - p[2]) / gd.l / tv("BZ", BZ));
+    if back <= 0.0 {
+        return None;
+    }
+    let side = smoothstep(((p[0] - np[0]).abs() / hx - tv("BX0", BX0)) / (tv("BX1", BX1) - tv("BX0", BX0)));
+    if side >= 1.0 {
+        return None;
+    }
+    let below = (gd.c[1] - p[1]) / gd.l;
+    let low = 1.0 - smoothstep((below - tv("BD0", BD0)) / (tv("BD1", BD1) - tv("BD0", BD0)));
+    let top = 1.0 - smoothstep((-below - tv("BU0", BU0)) / (tv("BU1", BU1) - tv("BU0", BU0)));
+    let g = back * (1.0 - side) * low * top * tv("K", 1.0);
+    if g <= 0.0 {
+        return None;
+    }
+    Some(1.0 - g)
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
@@ -369,16 +412,17 @@ fn cap_rows(
         for (i, gd) in gs.iter().enumerate() {
             let c = cap(pos[v], gd);
             let nc = if neck_base { neck_cap(pos[v], gd) } else { None };
-            if c.is_none() && nc.is_none() {
+            let bc = if neck_base && tv("ON", 1.0) > 0.0 { back_cap(pos[v], gd) } else { None };
+            if c.is_none() && nc.is_none() && bc.is_none() {
                 continue;
             }
-            region[v] |= c.is_some_and(|c| c.1) || nc.is_some();
+            region[v] |= c.is_some_and(|c| c.1) || nc.is_some() || bc.is_some();
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
                 .map(|x| x.weight)
                 .sum();
-            let k = c.map_or(1.0, |c| c.0);
+            let k = c.map_or(1.0, |c| c.0).min(bc.unwrap_or(1.0));
             let g1 = g.min(k);
             let g2 = nc.map_or(g1, |n| g1.min(n));
             if g2 < g && g > 0.0 {

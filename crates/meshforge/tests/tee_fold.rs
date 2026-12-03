@@ -1855,6 +1855,14 @@ fn tee_collar() {
                         }
                     }
                 }
+                // the back panel spots of hlab's reach-to-camera cell
+                if std::env::var("TEE_SPOTS").is_ok() && flab == "makehuman" {
+                    for c in [[0.0f32, 1.374, -0.096], [-0.108, 1.415, -0.093], [0.108, 1.415, -0.093], [0.025, 1.462, -0.092], [-0.05, 1.40, -0.095], [0.0, 1.43, -0.095]] {
+                        let c = c.map(|x| x * k / 1.04);
+                        let v = (0..f.pos.len()).filter(|&v| f.cloth[v]).min_by(|&a, &d| length(sub(f.pos[a], c)).total_cmp(&length(sub(f.pos[d], c)))).unwrap();
+                        eprintln!("      spot {} v{v}: port {} | MH file {}", cm(c), row_names(&f.skel, &wf2[v]), row_names(&f.skel, &f.weights[v]));
+                    }
+                }
                 eprintln!(
                     "   {lab:<9} port, {flab:<9} tee: {}   big shrug @{}; collar row gap to the file {:.3}; at {}: port {} | file {}",
                     fs.iter().map(|x| format!("{:5.1}", x.0)).collect::<Vec<_>>().join(" "),
