@@ -255,6 +255,20 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
     },
     /// Hair cards on a real groom export (guides, scalp, template and cast GLBs) against its bake.
     #[command(after_help = "Examples:\n  meshforge hair-h2 styles/woman-long-straight --out res --tiers hero,game,phone --render\n\nThe folder holds guides.json, scalp.json, forge_asset.json, forge.log, cast.spec.json,\ntemplate_head.glb, template_bake.glb, hero.glb and game.glb. Writes <out>/<style>.h2.json;\n--render adds blind A/B council sheets in <out>/sheets and their key in <out>/key.")]
+    /// Render-based bare scalp (as on the council sheets) of hlab's bake or a cards file.
+    HairCoverage {
+        /// hlab style folder.
+        dir: String,
+        /// Tiers (hero, game).
+        #[arg(long, default_value = "hero,game")]
+        tiers: String,
+        /// Cards JSON instead of hlab's bake (positions mm, triangles, uvs, optional weights).
+        #[arg(long)]
+        cards: Option<String>,
+        /// Write the JSON here.
+        #[arg(long)]
+        out: Option<String>,
+    },
     HairH2 {
         /// Style folder.
         dir: String,
@@ -684,6 +698,12 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        Cmd::HairCoverage { dir, tiers, cards, out } => hair_h2::coverage(&hair_h2::CovArgs {
+            dir,
+            tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            cards,
+            out,
+        }),
         Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance, root_pin, lod_fill, lod_band, dump_cards, band_uv, rigid_length, rig_smooth_lod, chain_blend, lod_uv_skip, hero_uv_skip, skull_hold, hero_fill, head_shift, fill_views, root_bind, crown_hold, chain_sigma } => hair_h2::run(&hair_h2::H2Args {
             dir,
             out,

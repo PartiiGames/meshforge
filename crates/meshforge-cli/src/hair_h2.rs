@@ -36,6 +36,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+#[path = "hair_cov.rs"]
+mod cov;
+
 /// Arguments of `hair-h2`.
 pub struct H2Args {
     pub dir: String,
@@ -849,6 +852,169 @@ fn hero_triangles(arg: &str, hlab_tris: usize) -> Option<u32> {
 
 // -------------------------------------------------------------- main --
 
+/// Render-based coverage, ours and hlab's per tier, from the sheets' views
+/// and run frames (see `hair_cov.rs`).
+fn render_coverage(
+    inp: &Inputs,
+    built: &BTreeMap<String, (HairCards, Value)>,
+    our_runs: &BTreeMap<String, motion::RunResult>,
+    hlab_runs: &BTreeMap<String, motion::RunResult>,
+    rc: &RunCtx,
+    scalp_c: &Scalp,
+) -> CliResult<Value> {
+    let layer = cov::ScalpLayer::new(scalp_c);
+    let (hc, top) = cov::anchors(inp);
+    let mut out = serde_json::Map::new();
+    for tn in ["hero", "game"] {
+        let Some((ours_c, _)) = built.get(tn) else { continue };
+        let game = tn == "game";
+        let (tex, tint, hl) = if game { (inp.game_tex.as_ref(), inp.game_tint, &inp.game_hair) } else { (inp.hero_tex.as_ref(), inp.hero_tint, &inp.hero_hair) };
+        let Some(tex) = tex else { continue };
+        let body = body_pieces(inp, game, &rc.rig)?;
+        let extra = extras(inp, game)?;
+        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &layer, tex, tint };
+        let ours = of_cards(ours_c);
+        let none: Vec<(usize, Vec<Point3>)> = Vec::new();
+        let ok = our_runs.get(tn).map_or(&none, |r| &r.kept);
+        let hk = hlab_runs.get(tn).map_or(&none, |r| &r.kept);
+        let t0 = Instant::now();
+        let v = cov::measure_sets(&sc, rc, hc, top, &[&ours, hl], &[ok.as_slice(), hk.as_slice()]);
+        eprintln!("[{}] render coverage {tn}: {:.1} s", inp.style, t0.elapsed().as_secs_f32());
+        out.insert(tn.to_string(), json!({"ours": v[0], "hlab": v[1]}));
+    }
+    Ok(Value::Object(out))
+}
+
+/// Cast-frame setup shared with `hair-h2` (same formulas): hlab's scalp
+/// carried onto the cast head and the run context. Used by `hair-coverage`.
+fn cast_setup(inp: &Inputs) -> (Scalp, RunCtx) {
+    let height_t = bbox(&inp.t_head.positions).1[1];
+    let (blo, bhi) = bbox(&inp.body.positions);
+    let height_c = bbox(&inp.head.positions).1[1].max(bhi[1]) - blo[1].min(0.0);
+    let hf = fit::fit_heads(&head_region(&inp.t_head, height_t), &head_region(&inp.head, height_c), 30);
+    let am: Affine = hf.map;
+    let scalp_c = fit::map_scalp(&inp.scalp, &am, Some(&inp.head));
+    let eye_t = forge_eyes(&inp.forge_log).unwrap_or([0.0, 1.639, 0.12]);
+    let eye_y = am.apply(eye_t)[1];
+    let headb = inp.sk.find(&inp.head_bone).map(|b| {
+        let m = inp.sk.bones[b as usize].bind;
+        [m[12], m[13], m[14]]
+    });
+    let neckb = inp.sk.find("mixamorig:Neck").or_else(|| inp.sk.find("Neck")).map(|b| {
+        let m = inp.sk.bones[b as usize].bind;
+        [m[12], m[13], m[14]]
+    });
+    let pivot = headb.unwrap_or([0.0, eye_y - 0.08, 0.0]);
+    let low_y = bbox(&inp.hero_hair.pos).0[1].min(eye_y - 0.3);
+    let cols = colliders(&inp.head, &inp.body, eye_y, low_y, pivot, neckb.unwrap_or(sub(pivot, [0.0, 0.08, 0.0])), pivot);
+    let rc = RunCtx {
+        rig: ChainRig::from_skeleton(&inp.sk, &inp.head_bone),
+        nbones: inp.sk.bones.len(),
+        cols,
+        clip: HeadClip::run(pivot, 60.0),
+        popts: PhysicsOptions { root_frame_damping: true, ..Default::default() },
+    };
+    (scalp_c, rc)
+}
+
+/// Arguments of `hair-coverage`.
+pub struct CovArgs {
+    /// An hlab style folder (body, head, skeleton, atlas, scalp, bake).
+    pub dir: String,
+    /// Tiers to measure.
+    pub tiers: Vec<String>,
+    /// Optional cards file instead of hlab's bake: JSON with `positions`
+    /// (mm), `triangles`, `uvs` and optional `weights` ([[bone, w], ...] on
+    /// the style's skeleton). Drawn with the tier's atlas.
+    pub cards: Option<String>,
+    /// Output JSON path (default: print only).
+    pub out: Option<String>,
+}
+
+fn read_cards(path: &str, nbones: usize) -> CliResult<(CardSet, bool)> {
+    let v: Value = serde_json::from_slice(&read_file(path)?).map_err(|e| cerr(format!("{path}: {e}")))?;
+    let f = |x: &Value| x.as_f64().unwrap_or(0.0) as f32;
+    let pos: Vec<Point3> = v["positions"].as_array().into_iter().flatten().map(|p| [f(&p[0]) * 1e-3, f(&p[1]) * 1e-3, f(&p[2]) * 1e-3]).collect();
+    let tris: Vec<[u32; 3]> = v["triangles"].as_array().into_iter().flatten().map(|t| [0, 1, 2].map(|k| t[k].as_u64().unwrap_or(0) as u32)).collect();
+    let uvs: Vec<[f32; 2]> = v["uvs"].as_array().into_iter().flatten().map(|u| [f(&u[0]), f(&u[1])]).collect();
+    if pos.is_empty() || uvs.len() != pos.len() || tris.iter().flatten().any(|&i| i as usize >= pos.len()) {
+        return Err(cerr(format!("{path}: want positions, uvs (one per position) and triangles")));
+    }
+    let mut runnable = v["weights"].is_array();
+    let w: Vec<W4> = match v["weights"].as_array() {
+        Some(ws) if ws.len() == pos.len() => ws
+            .iter()
+            .map(|x| {
+                let mut j = [0u16; 4];
+                let mut wt = [0.0f32; 4];
+                for (k, e) in x.as_array().into_iter().flatten().take(4).enumerate() {
+                    j[k] = e[0].as_u64().unwrap_or(0) as u16;
+                    wt[k] = f(&e[1]);
+                    if j[k] as usize >= nbones && wt[k] > 0.0 {
+                        runnable = false;
+                    }
+                }
+                (j, wt)
+            })
+            .collect(),
+        _ => {
+            runnable = false;
+            vec![([0u16; 4], [1.0, 0.0, 0.0, 0.0]); pos.len()]
+        }
+    };
+    Ok((CardSet { pos, tris, uvs, w }, runnable))
+}
+
+/// `meshforge hair-coverage`: render-based bare scalp of hlab's bake (or a
+/// given cards file) per view and per run frame.
+pub fn coverage(a: &CovArgs) -> CliResult<Out> {
+    let inp = load_inputs(&a.dir)?;
+    let (scalp_c, rc) = cast_setup(&inp);
+    let layer = cov::ScalpLayer::new(&scalp_c);
+    let (hc, top) = cov::anchors(&inp);
+    let mut res = serde_json::Map::new();
+    let mut text = String::new();
+    for tn in &a.tiers {
+        let game = tn == "game";
+        let (tex, tint, hl) = if game { (inp.game_tex.as_ref(), inp.game_tint, &inp.game_hair) } else { (inp.hero_tex.as_ref(), inp.hero_tint, &inp.hero_hair) };
+        let Some(tex) = tex else { return Err(cerr(format!("{tn}: no hair atlas"))) };
+        let (set, runnable, source) = match &a.cards {
+            Some(p) => {
+                let (s, r) = read_cards(p, rc.nbones)?;
+                (s, r, p.clone())
+            }
+            None => (hl.clone(), true, format!("hlab {tn} bake")),
+        };
+        let body = body_pieces(&inp, game, &rc.rig)?;
+        let extra = extras(&inp, game)?;
+        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &layer, tex, tint };
+        let kept = if runnable { cov::run_frames(&rc, &set) } else { Vec::new() };
+        let v = cov::measure_sets(&sc, &rc, hc, top, &[&set], &[kept.as_slice()]).remove(0);
+        text.push_str(&format!("{} {tn} ({source}): stills mean bare {}% spots {}", inp.style, v["stills_mean_bare_pct"], v["stills_spots"]));
+        for (name, _) in cov::VIEWS {
+            let s = &v["stills"][name];
+            text.push_str(&format!("; {name} {}% {} spots", s["bare_pct"], s["spots"]));
+        }
+        if runnable {
+            text.push_str(&format!("; run strip mean bare {}% spots {}", v["run_strip_mean_bare_pct"], v["run_strip_spots"]));
+            for f in v["run_strip"].as_array().into_iter().flatten() {
+                text.push_str(&format!(" [f{} {}% {}]", f["frame"], f["bare_pct"], f["spots"]));
+            }
+        } else {
+            text.push_str("; run frames skipped (no weights on this skeleton)");
+        }
+        text.push('\n');
+        let mut v = v;
+        v["source"] = json!(source);
+        res.insert(tn.clone(), v);
+    }
+    let j = json!({"style": inp.style, "measure": "render coverage v1", "tiers": res});
+    if let Some(o) = &a.out {
+        write_file(o, serde_json::to_string_pretty(&j).unwrap_or_default().as_bytes())?;
+    }
+    Ok(Out { json: j, text })
+}
+
 /// `meshforge hair-h2`.
 pub fn run(a: &H2Args) -> CliResult<Out> {
     let t_all = Instant::now();
@@ -1093,6 +1259,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
     if a.render {
         let key = render_sheets(a, &inp, &built, &our_runs, &hlab_runs, &run_ctx)?;
         j["sheets"] = key;
+        j["render_coverage"] = render_coverage(&inp, &built, &our_runs, &hlab_runs, &run_ctx, &scalp_c)?;
     }
     j["total_ms"] = json!(t_all.elapsed().as_millis() as u64);
     let path = format!("{}/{}.h2.json", a.out, inp.style);
