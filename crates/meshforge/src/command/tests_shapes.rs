@@ -67,7 +67,7 @@ fn revolve_vase_reply_tags_and_budget() {
     // Tags by name: the top cap and the sides.
     assert_eq!(tagged(&mut s, "vase", "cap_top"), vec![96]);
     assert_eq!(tagged(&mut s, "vase", "top"), vec![96]);
-    assert_eq!(tagged(&mut s, "vase", "side").len(), 96);
+    assert_eq!(tag_count(&mut s, "vase", "side"), 96);
     assert!(tagged(&mut s, "vase", "cap_bottom").is_empty());
     assert_eq!(r["closed"], true);
     assert!(r.get("warnings").is_none(), "{r}");
