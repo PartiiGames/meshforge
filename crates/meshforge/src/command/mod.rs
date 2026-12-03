@@ -25,16 +25,19 @@ mod ops_ext;
 mod preview;
 pub mod schema;
 mod select;
-mod tags;
+mod shapes;
 mod sweep_cmd;
+mod tags;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
-mod tests_sweep;
-#[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_shapes;
+#[cfg(test)]
+mod tests_sweep;
 #[cfg(test)]
 mod tests_tags;
 mod types;
@@ -1675,6 +1678,32 @@ impl Session {
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
+            Command::Revolve {
+                profile,
+                name,
+                segments,
+                angle_deg,
+                axis,
+                closed,
+                caps,
+                sharp,
+                center,
+            } => {
+                let opts = shapes::revolve_options(
+                    segments,
+                    angle_deg,
+                    axis,
+                    closed,
+                    caps,
+                    sharp.as_deref(),
+                );
+                self.revolve_cmd(tx, op, &profile, name, opts, center)
+            }
+            Command::Loft {
+                sections,
+                name,
+                caps,
+            } => self.loft_cmd(tx, op, &sections, name, caps),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -2943,7 +2972,9 @@ fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
 
 fn command_object(cmd: &Command) -> Option<&str> {
     match cmd {
-        Command::CreatePrimitive { name, .. } => name.as_deref(),
+        Command::CreatePrimitive { name, .. }
+        | Command::Revolve { name, .. }
+        | Command::Loft { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::Extrude { object, .. }
         | Command::Subdivide { object, .. }
