@@ -58,6 +58,13 @@ def tile_kind(uv):
         if min(r[0],r[2]) <= u <= max(r[0],r[2]) and min(r[1],r[3]) <= v <= max(r[1],r[3]): return t['kind']
     return 'none'
 
+def tile_rect(uv):
+    u, v = uv
+    for t in (tiles or []):
+        r = t['rect']
+        if min(r[0],r[2]) <= u <= max(r[0],r[2]) and min(r[1],r[3]) <= v <= max(r[1],r[3]): return r
+    return None
+
 def analyse(name, P, T, UV, cards, kinds):
     info = []
     for ci, vs in enumerate(cards):
@@ -68,6 +75,13 @@ def analyse(name, P, T, UV, cards, kinds):
         offs = [head_off(p) for p in X]
         o = np.array([x[0] for x in offs])
         r = int(np.argmin(o)); root = X[r]
+        # True root: the card's tile-start end (uv v = rect[1], as both our
+        # cards and hlab's bake map v along the card from the root).
+        # Falls back to the vertex nearest the head when no tile matches.
+        rect = tile_rect(UV[vs].mean(0))
+        if rect is not None:
+            vv = UV[vs][:,1]; key = vv if rect[3] >= rect[1] else -vv
+            ends = np.argsort(key)[:2]; root = X[ends].mean(0); r = int(ends[0])
         tip = X[int(np.argmax(np.linalg.norm(X-root, axis=1)))]
         tdir = tip-root; tdir /= np.linalg.norm(tdir)+1e-9
         j = offs[r][1]; nrm = hn[j] if j is not None else np.array([0,1,0.])
