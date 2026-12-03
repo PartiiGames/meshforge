@@ -171,6 +171,20 @@ const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
 const BU0: f32 = 0.0;
 const BU1: f32 = 0.2;
+/// Arm-root boundary on the back (design §20.9): on rows near the trunk's
+/// back surface (within `AD0`..`AD1` clavicle lengths in front of it, the
+/// back at the same height near the midline), from `AU` clavicle lengths
+/// over the arm joint down to the back cap's `BD0`..`BD1` under the
+/// clavicle head, the upper arm's own share is held to `AC` up to `AX0` of
+/// the shoulders' half span, rising to no cap at `AX1` (MakeHuman's arm
+/// stops at 0.8–0.9 and ramps to 0.7–0.9 by 1.1). What it takes goes to
+/// the clavicles' parent (`UpperChest`), as MakeHuman's does.
+const AD0: f32 = 0.2;
+const AD1: f32 = 0.4;
+const AU: f32 = 0.2;
+const AC: f32 = 0.1;
+const AX0: f32 = 0.8;
+const AX1: f32 = 1.1;
 const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
@@ -187,6 +201,9 @@ struct Girdle {
     la: f32,
     /// The clavicle and every joint below it.
     member: Vec<bool>,
+    /// The upper arm: the arm joint and the joints below it that are not
+    /// the elbow or below it (its twist joints).
+    upper: Vec<bool>,
     /// The neck joint (the clavicles' parent's child towards the head) and
     /// its bind position.
     neck: Option<(u16, Point3)>,
@@ -328,6 +345,19 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
             if l <= 0.0 || lh <= 0.0 || la <= 0.0 {
                 return None;
             }
+            let under = |j: usize, r: usize| {
+                let mut x = Some(j);
+                while let Some(y) = x {
+                    if y == r {
+                        return true;
+                    }
+                    x = skel.bones[y].parent.map(|p| p as usize).filter(|&p| p < n);
+                }
+                false
+            };
+            let upper = (0..n)
+                .map(|j| under(j, sh.arm as usize) && !under(j, sh.elbow as usize))
+                .collect();
             let member = (0..n)
                 .map(|j| {
                     let mut x = Some(j);
@@ -352,6 +382,7 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
                 arm,
                 la,
                 member,
+                upper,
             })
         })
         .collect()
@@ -591,6 +622,140 @@ fn trunk_band(pos: &[Point3], gs: &[Girdle], skel: &Skeleton, rig: &Rig, keep_ou
 /// result without the read.
 const FLOOR_FADE: f32 = 0.1;
 
+/// The trunk's back surface by height (design §20.9): the smallest z of
+/// the rows within 0.3 of the half span of the midline, in bins of 0.05
+/// clavicle lengths.
+struct BackZ {
+    y0: f32,
+    h: f32,
+    z: Vec<f32>,
+}
+
+impl BackZ {
+    fn new(pos: &[Point3], gs: &[Girdle]) -> Option<BackZ> {
+        let gd = gs.iter().find(|g| g.neck.is_some())?;
+        let np = gd.neck?.1;
+        let hx = (gd.arm.0[0] - np[0]).abs();
+        let h = 0.05 * gd.l;
+        if hx <= 0.0 || h <= 0.0 || pos.is_empty() {
+            return None;
+        }
+        let y0 = pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let y1 = pos.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let nb = (((y1 - y0) / h) as usize + 1).min(1 << 16);
+        let mut z = vec![f32::INFINITY; nb];
+        for p in pos {
+            if (p[0] - np[0]).abs() < 0.3 * hx {
+                let b = (((p[1] - y0) / h) as usize).min(nb - 1);
+                z[b] = z[b].min(p[2]);
+            }
+        }
+        Some(BackZ { y0, h, z })
+    }
+    fn at(&self, y: f32) -> Option<f32> {
+        let b = ((y - self.y0) / self.h).floor();
+        if b < 0.0 || b as usize >= self.z.len() {
+            return None;
+        }
+        Some(self.z[b as usize]).filter(|z| z.is_finite())
+    }
+}
+
+/// Upper-arm share cap at `p` (design §20.9), or `None` where there is none.
+fn arm_root_cap(p: Point3, gd: &Girdle, back: &BackZ) -> Option<f32> {
+    let (_, np) = gd.neck?;
+    let a = gd.arm.0;
+    let hx = (a[0] - np[0]).abs();
+    if hx <= 0.0 || (p[0] - np[0]) * (a[0] - np[0]) <= 0.0 {
+        return None;
+    }
+    let ramp = AC + (1.0 - AC) * smoothstep(((p[0] - np[0]).abs() / hx - AX0) / (AX1 - AX0));
+    if ramp >= 1.0 {
+        return None;
+    }
+    let zb = back.at(p[1])?;
+    let near = 1.0 - smoothstep(((p[2] - zb) / gd.l - AD0) / (AD1 - AD0));
+    let below = (gd.c[1] - p[1]) / gd.l;
+    let low = 1.0 - smoothstep((below - BD0) / (BD1 - BD0));
+    let top = 1.0 - smoothstep((p[1] - a[1]) / (AU * gd.l));
+    let g = near * low * top;
+    if g <= 0.0 {
+        return None;
+    }
+    Some(1.0 - g * (1.0 - ramp))
+}
+
+/// Applies [`arm_root_cap`] on every row but `keep_out`, the excess to the
+/// clavicles' parent. Only the rows it changes join the smoothing (marked
+/// in `changed`, `seeds` and `region`); returns them.
+fn arm_root_rows(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    gs: &[Girdle],
+    keep_out: &[bool],
+    back: &BackZ,
+    marks: [&mut Vec<bool>; 3],
+) -> Vec<bool> {
+    let [changed, seeds, region] = marks;
+    let mut mine = vec![false; w.len()];
+    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    for v in 0..w.len().min(pos.len()) {
+        if keep_out[v] {
+            continue;
+        }
+        buf.clear();
+        buf.extend_from_slice(w.get(v));
+        let mut any = false;
+        for gd in gs {
+            let Some(k) = arm_root_cap(pos[v], gd, back) else { continue };
+            let ua: f32 = buf
+                .iter()
+                .filter(|x| gd.upper[x.bone as usize])
+                .map(|x| x.weight)
+                .sum();
+            if ua <= k {
+                continue;
+            }
+            for x in buf.iter_mut() {
+                if gd.upper[x.bone as usize] {
+                    x.weight *= k / ua;
+                }
+            }
+            buf.push(Influence { bone: gd.spine, weight: ua - k });
+            any = true;
+        }
+        if any {
+            set_row(w, v, &buf);
+            changed[v] = true;
+            seeds[v] = true;
+            region[v] = true;
+            mine[v] = true;
+        }
+    }
+    mine
+}
+
+/// The distance-to-`rows` blend weight: 1 on them, fading to 0 at
+/// `FLOOR_FADE` clavicle lengths.
+fn fade_to(pos: &[Point3], rows: &[bool], fade: f32) -> Vec<f32> {
+    let pts: Vec<Point3> = (0..pos.len()).filter(|&v| rows[v]).map(|v| pos[v]).collect();
+    (0..pos.len())
+        .map(|v| {
+            if rows[v] {
+                return 1.0;
+            }
+            let d2 = pts
+                .iter()
+                .map(|q| {
+                    let d = sub(pos[v], *q);
+                    dot(d, d)
+                })
+                .fold(f32::INFINITY, f32::min);
+            1.0 - smoothstep(d2.sqrt() / fade)
+        })
+        .collect()
+}
+
 /// The pass (see the module docs) on the body's rows: cap, masked
 /// smoothing with `stiffness`, continuous top-`k_out`. Returns the number
 /// of rows it wrote.
@@ -612,53 +777,84 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
+    let n = w.len().min(pos.len());
+    let back = BackZ::new(&pos[..n], &gs);
     // The rows the floor-plane read lifts (§20.7): where the clavicle cap
     // differs with and without it.
-    let n = w.len().min(pos.len());
     let lifted: Vec<bool> = (0..w.len())
         .map(|v| {
             v < n && !keep_out[v] && gs.iter().any(|gd| cap(pos[v], gd, true) != cap(pos[v], gd, false))
         })
         .collect();
-    if !lifted.contains(&true) {
-        return pass_core(w, pos, tris, &gs, skel, rig, stiffness, k_out, spread, &keep_out, false);
-    }
-    // Locality by construction (§20.10): the pass with and without the
-    // read, blended by the distance to the lifted rows (full on them, none
-    // past `FLOOR_FADE` clavicle lengths), so the read changes no row
-    // farther away, whatever the smoothing spreads.
-    let mut base = w.clone();
-    let k0 = pass_core(&mut base, pos, tris, &gs, skel, rig, stiffness, k_out, spread, &keep_out, false);
-    let k1 = pass_core(w, pos, tris, &gs, skel, rig, stiffness, k_out, spread, &keep_out, true);
+    let run = |w: &mut SkinWeights, floor: bool, arm: bool| {
+        pass_core(w, pos, tris, &gs, skel, rig, stiffness, k_out, spread, &keep_out, floor, back.as_ref().filter(|_| arm))
+    };
+    // Locality by construction (§20.10, §20.9): the pass without the floor
+    // read and the arm-root boundary, plus each one's change blended in by
+    // the distance to the rows it acts on (full on them, none past
+    // `FLOOR_FADE` clavicle lengths), so neither changes a row farther
+    // away, whatever the smoothing spreads.
+    let pre = w.clone();
+    let (k0, _) = run(w, false, false);
+    let mut parts: Vec<(SkinWeights, Vec<f32>)> = Vec::new();
     let lc = gs.iter().map(|g| g.l).sum::<f32>() / gs.len() as f32;
     let fade = FLOOR_FADE * lc;
-    let lift_pts: Vec<Point3> = (0..n).filter(|&v| lifted[v]).map(|v| pos[v]).collect();
+    if lifted.contains(&true) {
+        let mut f = pre.clone();
+        run(&mut f, true, false);
+        parts.push((f, fade_to(&pos[..n], &lifted[..n], fade)));
+    }
+    if back.is_some() {
+        let mut a = pre.clone();
+        let (_, mine) = run(&mut a, false, true);
+        if mine.contains(&true) {
+            parts.push((a, fade_to(&pos[..n], &mine[..n], fade)));
+        }
+    }
+    if parts.is_empty() {
+        return k0;
+    }
     let mut blended = vec![false; w.len()];
-    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    let mut buf: Vec<Influence> = Vec::with_capacity(16);
     for v in 0..n {
-        if lifted[v] || w.get(v) == base.get(v) {
+        let base = w.get(v).to_vec();
+        if parts.iter().all(|(p, t)| t[v] <= 0.0 || p.get(v) == &base[..]) {
             continue;
         }
-        let d2 = lift_pts
-            .iter()
-            .map(|q| {
-                let d = sub(pos[v], *q);
-                dot(d, d)
-            })
-            .fold(f32::INFINITY, f32::min);
-        let t = 1.0 - smoothstep(d2.sqrt() / fade);
         buf.clear();
-        buf.extend(base.get(v).iter().map(|x| Influence { bone: x.bone, weight: x.weight * (1.0 - t) }));
-        buf.extend(w.get(v).iter().map(|x| Influence { bone: x.bone, weight: x.weight * t }));
-        set_row(w, v, &buf);
+        buf.extend_from_slice(&base);
+        for (p, t) in &parts {
+            if t[v] <= 0.0 {
+                continue;
+            }
+            buf.extend(p.get(v).iter().map(|x| Influence { bone: x.bone, weight: x.weight * t[v] }));
+            buf.extend(base.iter().map(|x| Influence { bone: x.bone, weight: -x.weight * t[v] }));
+        }
+        // per joint: base + t·(part − base), clamped at 0 and renormalized
+        let mut acc: Vec<Influence> = Vec::with_capacity(buf.len());
+        for x in &buf {
+            match acc.iter_mut().find(|e| e.bone == x.bone) {
+                Some(e) => e.weight += x.weight,
+                None => acc.push(*x),
+            }
+        }
+        acc.retain(|x| x.weight > 0.0);
+        let sum: f32 = acc.iter().map(|x| x.weight).sum();
+        if sum > 0.0 {
+            for x in acc.iter_mut() {
+                x.weight /= sum;
+            }
+        }
+        set_row(w, v, &acc);
         blended[v] = true;
     }
     soft_top_k(w, &blended, k_out);
-    k0.max(k1)
+    k0
 }
 
 /// The pass's caps, masked smoothing and continuous top-k, with or without
-/// the floor-plane read. Returns the number of rows it wrote.
+/// the floor-plane read and the arm-root boundary (with `back`). Returns
+/// the number of rows it wrote and the rows the arm-root boundary changed.
 #[allow(clippy::too_many_arguments)]
 fn pass_core(
     w: &mut SkinWeights,
@@ -672,11 +868,18 @@ fn pass_core(
     spread: Option<&SpineChain>,
     keep_out: &[bool],
     floor: bool,
-) -> usize {
-    let (changed, mut mask, region) =
+    back: Option<&BackZ>,
+) -> (usize, Vec<bool>) {
+    let (mut changed, mut mask, mut region) =
         cap_rows(w, pos, gs, keep_out, spread, spread.is_some(), floor);
+    // The smoothing region's geometry, before the arm-root rows join it.
+    let geo = region.clone();
+    let mine = match back {
+        Some(b) => arm_root_rows(w, pos, gs, keep_out, b, [&mut changed, &mut mask, &mut region]),
+        None => vec![false; w.len()],
+    };
     if !changed.contains(&true) || stiffness.n() != mask.len() {
-        return changed.iter().filter(|&&m| m).count();
+        return (changed.iter().filter(|&&m| m).count(), mine);
     }
     // Mean edge over the triangles of the smoothing region, in clavicle
     // lengths: the region is geometry only, so the ring and step counts do
@@ -684,7 +887,7 @@ fn pass_core(
     // two shoulder styles got 3 and 2 rings on the CC0 body, §20.11).
     let (mut el, mut ne) = (0f64, 0usize);
     for t in tris {
-        if t.iter().any(|&v| region[v as usize]) {
+        if t.iter().any(|&v| geo[v as usize]) {
             for k in 0..3 {
                 let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
                 el += length(sub(pos[a], pos[b])) as f64;
@@ -715,5 +918,5 @@ fn pass_core(
         .map(|v| mask[v] || changed[v] || band[v])
         .collect();
     soft_top_k(w, &rows, k_out);
-    (0..mask.len()).filter(|&v| mask[v] || changed[v]).count()
+    ((0..mask.len()).filter(|&v| mask[v] || changed[v]).count(), mine)
 }
