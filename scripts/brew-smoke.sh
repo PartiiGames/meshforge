@@ -16,6 +16,8 @@ export HOME=$JOBHOME HOMEBREW_CACHE=$JOBHOME/cache HOMEBREW_LOGS=$JOBHOME/logs H
 export XDG_CONFIG_HOME=$JOBHOME/.config XDG_CACHE_HOME=$JOBHOME/.cache XDG_DATA_HOME=$JOBHOME/.local/share
 mkdir -p "$HOMEBREW_TEMP" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
 echo "HOME=$HOME (passwd home: $(getent passwd "$(id -u)" | cut -d: -f6))"
+# Homebrew's own Ruby: a system Ruby with another Bundler breaks `brew test`.
+export HOMEBREW_FORCE_VENDOR_RUBY=1
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_ENV_HINTS=1
 B=$JOBHOME/brew
 git clone -q --depth 1 https://github.com/Homebrew/brew "$B"
