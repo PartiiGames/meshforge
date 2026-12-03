@@ -203,15 +203,15 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/twist8", 0x3bfb1147039261c1, 0),
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
-    // native (bench-weights --det-hash under node; clavicle pass second
-    // pass, design §18.4: farm job cee9e670, x86_64, simd128 on and off).
-    ("cc0/phone", 0xfd85f7d268704f32, 0xfd85f7d268704f32),
-    ("cc0/phone/correctives", 0xfd85f7d268704f32, 0xfd85f7d268704f32),
-    ("cc0/game", 0xc423439e2fe0fc4a, 0xc423439e2fe0fc4a),
-    ("cc0/game/correctives", 0x8d79b8e6319d9423, 0x8d79b8e6319d9423),
-    ("cc0/game/hlab-shoulder", 0xada9c0a30ffb26c7, 0xada9c0a30ffb26c7),
-    ("cc0/full", 0xeecd379dabc76595, 0xeecd379dabc76595),
-    ("cc0/full/correctives", 0xd39903030a06adf6, 0xd39903030a06adf6),
+    // native (bench-weights --det-hash under node; face pass, design §19:
+    // farm job e901def4, x86_64, simd128 on and off).
+    ("cc0/phone", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
+    ("cc0/phone/correctives", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
+    ("cc0/game", 0x00b00d83f86b6387, 0x00b00d83f86b6387),
+    ("cc0/game/correctives", 0xe7222c821e935732, 0xe7222c821e935732),
+    ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc, 0xbe03342c17c577fc),
+    ("cc0/full", 0x948115f5e3b96cb4, 0x948115f5e3b96cb4),
+    ("cc0/full/correctives", 0x094a639731034083, 0x094a639731034083),
     ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592, 0x1dc5e7a21fbd0592),
     ("cc0/transfer/top", 0xc3b7f03aa723afa2, 0xc3b7f03aa723afa2),
     ("cc0/transfer/shorts/garments", 0xf906e9e573ed83f2, 0),
@@ -260,14 +260,17 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// The default profile's CC0 hashes on main: before the grip work (abcdc1c)
 /// and since the hip crease pass (design §16) and the clavicle sternum pass
 /// (design §18) and its second pass (§18.4: the ramp ceiling, the arm
-/// fade and the trunk band's continuous top-4), the deliberate changes.
+/// fade and the trunk band's continuous top-4), and the face pass (§19:
+/// the jaw off the upper face, the neck off the face), the deliberate
+/// changes. The face pass left the two transfer cases' hashes as they
+/// were.
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xfd85f7d268704f32),
-    ("cc0/game", 0xc423439e2fe0fc4a),
-    ("cc0/game/hlab-shoulder", 0xada9c0a30ffb26c7),
-    ("cc0/full", 0xeecd379dabc76595),
+    ("cc0/phone", 0x2c377fa2aa72e5e5),
+    ("cc0/game", 0x00b00d83f86b6387),
+    ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc),
+    ("cc0/full", 0x948115f5e3b96cb4),
     ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592),
     ("cc0/transfer/top", 0xc3b7f03aa723afa2),
 ];

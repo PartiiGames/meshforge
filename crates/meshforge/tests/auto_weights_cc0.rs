@@ -512,3 +512,72 @@ fn island_vertices(tris: &[[u32; 3]], w: &[Influences4]) -> Vec<(usize, u16)> {
     }
     out
 }
+
+/// The face pass (design §19) on the CC0 head: no jaw weight on the nose,
+/// the upper lip or the cheeks above the mouth corners; the lower lip and
+/// the chin follow the jaw when it opens (20° about +X) and nothing above
+/// the seam moves. The lip seam of the CC0 head is at y 0.661, z 0.150 on
+/// every tier (`face::detect_mouth`; the `Jaw` joint is at y 0.688, the
+/// eyes at 0.728, 6.2 cm apart).
+#[test]
+fn cc0_jaw_owns_the_chin_only() {
+    use meshforge::weights::metrics::{fk, local_rotation_for_world_axis, skin_lbs};
+    let (seam_y, seam_z) = (0.661f32, 0.150f32);
+    for tier in ["phone", "game", "full"] {
+        let b = cc0_body(tier);
+        let s = &b.skel;
+        let jaw = find(s, "Jaw").unwrap();
+        let (on, _) = weights(&b, &AutoWeightsOptions::default());
+        let (off, _) = weights(&b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let e = dist(joint_pos(s, "LeftEye"), joint_pos(s, "RightEye"));
+        let eye_y = joint_pos(s, "LeftEye")[1];
+        let band = |v: usize| -> Option<usize> {
+            let p = b.positions[v];
+            let (x, up, back) = (p[0].abs(), p[1] - seam_y, seam_z - p[2]);
+            if x < 0.25 * e && up > 0.3 * e && p[1] < eye_y - 0.15 * e && back < 0.35 * e {
+                Some(0)
+            } else if x < 0.36 * e && up > 0.05 * e && up <= 0.3 * e && back < 0.35 * e {
+                Some(1)
+            } else if x > 0.45 * e && x < 0.9 * e && up > 0.15 * e && p[1] < eye_y - 0.35 * e && back < 0.8 * e {
+                Some(2)
+            } else if x < 0.36 * e && up < -0.05 * e && up > -0.6 * e && back < 0.4 * e {
+                Some(3)
+            } else {
+                None
+            }
+        };
+        let mut local = vec![None; s.len()];
+        local[jaw] = Some(local_rotation_for_world_axis(s, jaw, [1.0, 0.0, 0.0], 20f32.to_radians()));
+        let pose = fk(s, &local);
+        let rigid = skin_lbs(&b.positions, &vec![([jaw as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); b.positions.len()], s, &pose);
+        for (label, w) in [("off", &off), ("on", &on)] {
+            let q = skin_lbs(&b.positions, w, s, &pose);
+            let (mut jaw_sum, mut cnt) = ([0f32; 4], [0usize; 4]);
+            let (mut follow, mut nf, mut still) = (0f32, 0usize, 0f32);
+            for v in 0..b.positions.len() {
+                let Some(k) = band(v) else { continue };
+                jaw_sum[k] += weight_of(&w[v], jaw as u16);
+                cnt[k] += 1;
+                let d = length(sub(q[v], b.positions[v]));
+                if k == 3 {
+                    follow += d / length(sub(rigid[v], b.positions[v])).max(1e-6);
+                    nf += 1;
+                } else {
+                    still = still.max(d);
+                }
+            }
+            let m: Vec<f32> = (0..4).map(|k| jaw_sum[k] / cnt[k].max(1) as f32).collect();
+            let follow = follow / nf.max(1) as f32;
+            eprintln!(
+                "cc0 {tier} {label}: jaw nose {:.2} upper lip {:.2} cheeks {:.2} chin {:.2} ({:?} rows); jaw open: chin follows {follow:.2}, upper face moves {:.1} mm",
+                m[0], m[1], m[2], m[3], cnt, still * 1000.0
+            );
+            assert!(cnt.iter().all(|&c| c > 0), "cc0 {tier}: empty band {cnt:?}");
+            if label == "on" {
+                assert!(m[0] <= 0.02 && m[1] <= 0.03 && m[2] <= 0.05, "cc0 {tier}: jaw above the seam {m:?}");
+                assert!(follow >= 0.6, "cc0 {tier}: chin follows the jaw {follow:.2}");
+                assert!(still <= 1e-3, "cc0 {tier}: upper face moves {:.1} mm", still * 1000.0);
+            }
+        }
+    }
+}

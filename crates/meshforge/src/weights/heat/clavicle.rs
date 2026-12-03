@@ -231,7 +231,7 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
 
 /// The hands and fingers: every finger chain's joints and base, and the
 /// joints below the bases.
-fn hand_joints(rig: &Rig, skel: &Skeleton) -> Vec<bool> {
+pub(super) fn hand_joints(rig: &Rig, skel: &Skeleton) -> Vec<bool> {
     let n = skel.len();
     let roots: Vec<usize> = rig
         .fingers
@@ -261,7 +261,7 @@ fn hand_joints(rig: &Rig, skel: &Skeleton) -> Vec<bool> {
 /// triangle ring and the ring's stiffness neighbours, so any change there
 /// would move the hand; on a coarse tier (hlab's crowd: 1.7k vertices) heat
 /// leaves finger weight on the arm skin, whose neighbours reach the chest.
-fn protected_rows(
+pub(super) fn protected_rows(
     w: &SkinWeights,
     tris: &[[u32; 3]],
     stiffness: &SymCsc,
@@ -359,7 +359,7 @@ fn cap_rows(
 /// where the plain top-`k` cut at the output is not: on hlab's full tier it
 /// made the girdle share jump 0.06 → 0.18 between rows 6 mm apart on the
 /// pectoral and folded the skin 100° when the shoulders moved.
-fn soft_top_k(w: &mut SkinWeights, rows: &[bool], k: usize) {
+pub(super) fn soft_top_k(w: &mut SkinWeights, rows: &[bool], k: usize) {
     let mut buf: Vec<Influence> = Vec::with_capacity(8);
     for v in 0..w.len().min(rows.len()) {
         if !rows[v] || w.get(v).len() <= k {

@@ -1332,6 +1332,253 @@ weight gradient is unchanged.
 on and off (cee9e670) give the same hashes. Every CC0 hash except the
 shorts moved.
 
+## 19. Face: the jaw keeps to the chin (hlab, 2026-12-02)
+
+hlab's report: on the athlete (game tier) the "head down forward" skin fold
+is 33° with MakeHuman's weights and 87° with ours (heavy man: 166.8° / 150.2°),
+and the jaw holds part of the nose and the upper face. MakeHuman's face is
+rigid: `Head` 1.0 down to the lip seam, `Jaw` 0.7–0.9 on the lower lip and
+the chin, rising from the mouth corners down the cheek to the jaw line, and
+the neck only below the jaw.
+
+**Cause.** hlab's `Jaw` joint (MakeHuman's placement) sits in the middle of
+the head, about 4 cm below the eyes, and has no tip joint, so its bone is a
+4–9 mm stub (athlete: Jaw [-0.1, 168.9, 6.7] → [-0.2, 168.6, 7.5] cm; the
+head bone runs up the back of the skull). Every face vertex is 7–11 cm from
+both bones, so under [BP07]'s `H = 1/d²` heat gives the jaw a blob in the
+middle of the face (0.1–0.3 on the nose, the upper lip and the cheeks) and
+little on the chin (0–0.3). The face is also weakly pinned compared with the
+neck, so the neck's heat reaches up to the eyes (0.2–0.3).
+
+The jaw share is not what folds in head-down. `Jaw` is a child of `Head` and
+the pose does not open the jaw, so the jaw/head split moves nothing there:
+moving every jaw weight onto the head left the athlete's fold at 84.2° (farm
+job f7bf0f76). The fold is the neck's share on the face: the athlete's worst
+edge is at the eye corner ([-3.1, 173.0, 11.2] cm), rows Head 0.65 / Jaw 0.24
+/ neck 0.12. The jaw share matters when the jaw opens: the nose and the
+cheeks then move with it, and the chin barely does.
+
+**Fix: the face pass** (`weights/heat/face.rs`, option `face_jaw`, default
+on). It runs after the clavicle pass on the body rows that hold head weight:
+
+- Landmarks: the eye joints give the interocular distance `E`, the unit of
+  every constant. The lip seam `M` is found the way `face::detect_mouth` finds
+  it (lips touching: close in space, far over the surface), written again in
+  the weights module so the `weights` feature does not need `face`. The
+  detector found the seam within 2–3 mm on every hlab body and tier (job
+  203364f0).
+- Neck: its share is scaled down to 0 on the lips and everything above them
+  (from 0.25 `E` below the seam, ramped over 0.2 `E`) and wherever the head
+  already holds most of the row (head share ramped from 0.3 to 0.6). Under
+  the jaw, where the head holds less, the heat blend stays. What the neck
+  loses goes to the head.
+- Jaw: of the head's share, the jaw gets 0.9 below the mouth line. The line
+  is level between the mouth corners (0.36 `E` either side) and rises with
+  slope 1 beyond them, along the cheek. On the lips' front it is a step of
+  0.05 `E` (the seam is a slit, so the step falls inside the mouth). The step
+  is full up to 0.6 of the mouth's half-width and gone at the corners and
+  0.15 `E` behind the seam. Elsewhere it is a ramp of 0.2 `E` plus 3× the
+  offset beyond the corners. Both fade out from 0.85 to 2 `E` behind the seam,
+  so the back of the head and the nape keep their heat rows.
+- Spine under the jaw: in rows where the head holds part of the row, the
+  share of the joints outside the head and the neck chain (in hlab's rig,
+  `Spine2`) moves to the neck chain. All of it moves where the head holds
+  0.4 of the row or more, none where it holds 0.1 or less. The top spine
+  bone ends at the neck's root, so on some bodies heat gives it 0.2–0.5 on
+  the throat under the chin. The diagnostic job a1fb1a01 found 0.26–0.33
+  there on every person-1113-01 tier and 0.08–0.14 on the baseline man, where
+  MakeHuman has 0–0.03. In a head bend that row stays with the chest while
+  its neighbours turn with the head.
+- The changed rows, grown by 0.2 `E`, are smoothed over 0.2 `E` (cotan
+  Jacobi, the same physical radius on every tier) and get the continuous
+  top-4. Hand and finger rows and the rings around them are never written,
+  and rows with no head weight are never read.
+
+**Variants dropped** (sweep jobs 745c3205, 6d6c68ef, 41df3b5c, 09912d5e,
+8d688225, 7ead28ec, 9ca55331, 95ceb8f6, aab921bc, 94812460):
+
+- A neck cap on the head's share alone left folds at the lip seam.
+- A neck cap on height alone put the neck ramp on the chin's front and the
+  chin's jaw share fell to 0.5–0.6.
+- Finding the chin's underside was unreliable across tiers. On
+  person-1113-01 it caught the groove under the lower lip.
+- A floor under the pass (1.2–2 `E` below the seam) changed no chest-table
+  cell. At 1.2 `E` the heavy man's head-down got worse (44.5° → 86.7°; jobs
+  70410e8c, 69eedde7).
+- More smoothing (0.3 `E`) lowered some jaw-open folds but dropped chin
+  follow to 0.53–0.6.
+- A lip step reaching 0.3–0.7 `E` into the mouth folded the mouth's inner
+  wall when the jaw opened: heavy man 154°, MakeHuman 91°. The step now stays
+  on the lips' front (103°).
+- Moving the spine share under the jaw by height (all of it down to 0.8–1.2
+  `E` below the seam, none from 1.3–2 `E`) fixed person-1113-01's throat.
+  It moved the step onto the chest panel instead: 3–8 chest-table cells got
+  worse and went above MakeHuman, up to 171° (tables 2e12acca, 719f1c0e,
+  8dde2aad). Fading by the head's share keeps the change inside the head's
+  own heat (tables 96d2e04f, cc591a22, ceb2eeb3). A 0.05–0.3 fade still
+  blocked 3 cells, and 0.2–0.5 left person-1113-01 game at 118°.
+
+**Before → after.** "Before" is main with this pass off and "after" is the
+default; MakeHuman's rows are in brackets. Measures are from
+`face_jaw_probes` (farm job cf49840d, at a5c7442):
+
+- the jaw's mean share on probe bands (nose, upper lip, cheeks beside the
+  nose, and lower lip with the chin);
+- the neck's largest band share above the seam;
+- jaw open: the jaw turned 20°. "Chin follows" is the lower lip and chin's
+  movement as a fraction of rigid jaw movement. "Upper face moves" is the
+  mean movement of the bands above the seam. "Face fold" is hlab's fold
+  measure on the face's skin;
+- hlab's "head down forward" skin fold over the whole body.
+
+The athlete and heavy rows are hlab's shipped game files, re-solved on the
+cut skin. That only approximates hlab's result, because hlab solves on the
+uncut body.
+
+| body | nose | upper lip | cheeks | lower lip + chin | neck (upper face) |
+|---|---|---|---|---|---|
+| hero-man crowd | 0.27 → 0.00 (0.00) | 0.26 → 0.00 (0.00) | 0.29 → 0.01 (0.04) | 0.31 → 0.76 (0.76) | 0.25 → 0.00 (0.00) |
+| hero-man phone | 0.19 → 0.00 (0.00) | 0.25 → 0.03 (0.01) | 0.24 → 0.01 (0.05) | 0.23 → 0.78 (0.79) | 0.27 → 0.00 (0.00) |
+| hero-man game | 0.13 → 0.00 (0.00) | 0.19 → 0.03 (0.00) | 0.15 → 0.00 (0.04) | 0.10 → 0.66 (0.77) | 0.30 → 0.00 (0.00) |
+| hero-woman crowd | 0.04 → 0.00 (0.00) | 0.00 → 0.06 (0.33) | 0.04 → 0.00 (0.07) | 0.00 → 0.76 (0.75) | 0.34 → 0.00 (0.00) |
+| hero-woman phone | 0.06 → 0.00 (0.00) | 0.06 → 0.02 (0.01) | 0.09 → 0.00 (0.04) | 0.00 → 0.68 (0.72) | 0.21 → 0.00 (0.00) |
+| hero-woman game | 0.07 → 0.00 (0.00) | 0.09 → 0.02 (0.00) | 0.11 → 0.00 (0.04) | 0.04 → 0.63 (0.70) | 0.19 → 0.00 (0.00) |
+| person-1113-00 crowd | 0.16 → 0.00 (0.00) | 0.23 → 0.06 (0.26) | 0.12 → 0.00 (0.03) | 0.20 → 0.81 (0.77) | 0.27 → 0.00 (0.00) |
+| person-1113-00 phone | 0.15 → 0.00 (0.00) | 0.19 → 0.02 (0.01) | 0.12 → 0.00 (0.02) | 0.21 → 0.72 (0.74) | 0.26 → 0.00 (0.00) |
+| person-1113-00 game | 0.12 → 0.00 (0.00) | 0.18 → 0.02 (0.00) | 0.11 → 0.00 (0.04) | 0.12 → 0.75 (0.76) | 0.27 → 0.00 (0.00) |
+| person-1113-01 crowd | 0.23 → 0.00 (0.00) | 0.26 → 0.00 (0.01) | 0.21 → 0.00 (0.08) | 0.18 → 0.82 (0.78) | 0.26 → 0.00 (0.00) |
+| person-1113-01 phone | 0.18 → 0.00 (0.00) | 0.23 → 0.01 (0.01) | 0.23 → 0.00 (0.04) | 0.17 → 0.72 (0.85) | 0.29 → 0.00 (0.00) |
+| person-1113-01 game | 0.15 → 0.00 (0.00) | 0.23 → 0.04 (0.00) | 0.17 → 0.00 (0.05) | 0.17 → 0.69 (0.88) | 0.29 → 0.00 (0.00) |
+| baseline hero-man phone | 0.21 → 0.00 (0.00) | 0.26 → 0.06 (0.10) | 0.23 → 0.01 (0.09) | 0.24 → 0.81 (0.77) | 0.26 → 0.00 (0.00) |
+| baseline hero-man game | 0.15 → 0.00 (0.00) | 0.18 → 0.11 (0.23) | 0.19 → 0.00 (0.06) | 0.08 → 0.75 (0.79) | 0.27 → 0.00 (0.00) |
+| baseline hero-man full | 0.12 → 0.00 (0.00) | 0.18 → 0.00 (0.00) | 0.14 → 0.00 (0.04) | 0.09 → 0.71 (0.76) | 0.29 → 0.00 (0.00) |
+| baseline hero-woman phone | 0.05 → 0.00 (0.00) | 0.03 → 0.00 (0.01) | 0.08 → 0.00 (0.03) | 0.00 → 0.73 (0.73) | 0.25 → 0.00 (0.00) |
+| baseline hero-woman game | 0.06 → 0.00 (0.00) | 0.08 → 0.01 (0.00) | 0.10 → 0.00 (0.03) | 0.04 → 0.63 (0.69) | 0.18 → 0.00 (0.00) |
+| baseline hero-woman full | 0.06 → 0.00 (0.00) | 0.08 → 0.01 (0.00) | 0.10 → 0.00 (0.03) | 0.06 → 0.69 (0.70) | 0.18 → 0.00 (0.00) |
+| athlete (cut game) | 0.27 → 0.00 (0.00) | 0.34 → 0.05 (0.00) | 0.29 → 0.01 (0.05) | 0.34 → 0.58 (0.92) | 0.29 → 0.00 (0.00) |
+| heavy (cut game) | 0.13 → 0.00 (0.00) | 0.19 → 0.04 (0.00) | 0.16 → 0.00 (0.03) | 0.07 → 0.65 (0.76) | 0.29 → 0.00 (0.00) |
+
+| body | head_down skin | jaw open: chin follows | jaw open: upper face moves (mm) | jaw open: face fold |
+|---|---|---|---|---|
+| hero-man crowd | 54.9 → 48.7 (40.1) | 0.31 → 0.76 (0.76) | 7.8 → 0.1 (0.6) | 54 → 52 (89) |
+| hero-man phone | 126.6 → 55.9 (32.3) | 0.23 → 0.78 (0.79) | 7.1 → 0.7 (0.5) | 47 → 94 (89) |
+| hero-man game | 152.1 → 82.7 (37.6) | 0.10 → 0.66 (0.77) | 4.3 → 0.2 (0.4) | 45 → 100 (78) |
+| hero-woman crowd | 126.8 → 126.8 (27.5) | 0.00 → 0.76 (0.75) | 0.7 → 0.6 (3.4) | 13 → 62 (81) |
+| hero-woman phone | 78.3 → 78.3 (28.0) | 0.00 → 0.68 (0.72) | 1.8 → 0.2 (0.3) | 139 → 113 (144) |
+| hero-woman game | 93.0 → 93.0 (52.0) | 0.04 → 0.63 (0.70) | 2.3 → 0.1 (0.3) | 144 → 117 (125) |
+| person-1113-00 crowd | 86.2 → 86.2 (37.2) | 0.20 → 0.81 (0.77) | 5.4 → 0.9 (4.0) | 50 → 52 (101) |
+| person-1113-00 phone | 65.9 → 57.6 (36.4) | 0.21 → 0.72 (0.74) | 4.6 → 0.3 (0.2) | 68 → 70 (135) |
+| person-1113-00 game | 156.0 → 122.8 (40.9) | 0.12 → 0.75 (0.76) | 3.3 → 0.1 (0.4) | 101 → 75 (105) |
+| person-1113-01 crowd | 164.4 → 65.3 (53.3) | 0.18 → 0.81 (0.78) | 6.5 → 0.0 (0.9) | 48 → 102 (86) |
+| person-1113-01 phone | 161.8 → 68.9 (40.1) | 0.17 → 0.72 (0.86) | 6.3 → 0.2 (0.3) | 93 → 85 (58) |
+| person-1113-01 game | 108.3 → 104.3 (46.9) | 0.17 → 0.69 (0.90) | 5.1 → 0.4 (0.4) | 55 → 78 (118) |
+| baseline hero-man phone | 96.3 → 42.2 (33.0) | 0.24 → 0.81 (0.77) | 7.5 → 1.2 (2.4) | 15 → 85 (71) |
+| baseline hero-man game | 151.4 → 40.2 (39.7) | 0.08 → 0.75 (0.79) | 4.9 → 1.0 (2.5) | 61 → 44 (74) |
+| baseline hero-man full | 151.3 → 48.7 (37.6) | 0.09 → 0.71 (0.76) | 4.4 → 0.0 (0.2) | 129 → 82 (108) |
+| baseline hero-woman phone | 82.0 → 35.5 (22.4) | 0.00 → 0.73 (0.73) | 1.2 → 0.0 (0.2) | 82 → 62 (158) |
+| baseline hero-woman game | 91.8 → 28.3 (41.8) | 0.04 → 0.63 (0.69) | 2.1 → 0.0 (0.3) | 144 → 86 (115) |
+| baseline hero-woman full | 121.3 → 40.9 (42.2) | 0.06 → 0.69 (0.70) | 2.0 → 0.1 (0.1) | 149 → 101 (118) |
+| athlete (cut game) | 94.1 → 68.4 (46.7) | 0.34 → 0.58 (0.92) | 8.5 → 0.6 (0.4) | 67 → 150 (65) |
+| heavy (cut game) | 159.4 → 43.9 (166.8) | 0.07 → 0.64 (0.76) | 4.4 → 0.2 (0.3) | 105 → 103 (91) |
+
+What changes:
+
+- **Upper face.** The jaw leaves the nose and the cheeks (0.00–0.01;
+  MakeHuman 0–0.09). On the upper lip it keeps 0–0.11, at or below
+  MakeHuman's 0–0.33.
+- **Neck.** The neck leaves the face above the seam on every body.
+- **Jaw open.** The chin follows at 0.63–0.83 (MakeHuman 0.69–0.90). The
+  upper face moves 0–1.2 mm, against 0.7–8.5 mm before.
+- **Head down.** The fold falls on 16 of the 20 bodies and stays the same on
+  the other 4. On the 6 baselines it is 28.3–48.7° (MakeHuman 22.4–42.2°).
+  person-1113-01 phone goes from 161.8° to 68.9°. person-1113-01 game goes
+  from 108.3° to 104.3°, and its worst edge moves off the face to the side
+  of the waist ([13.0, 126.2, -1.9] cm), outside the pass.
+
+What does not reach MakeHuman:
+
+- **Sample head-down folds outside the face.** On woman crowd, phone and
+  game and person-1113-00 crowd, the worst head-down edge is at hip height,
+  outside the face. Those cells do not move.
+- **Jaw-open folds, accepted.** Jaw-open folds are above MakeHuman on five
+  uncut bodies:
+  - man phone: 94° (MakeHuman 89°)
+  - man game: 100° (78°)
+  - person-1113-01 crowd: 102° (86°)
+  - person-1113-01 phone: 85° (58°)
+  - baseline man phone: 85° (71°)
+
+  The folds sit 1–4 cm behind the lips, on the mouth's inner wall. With the
+  pass off these folds are lower only because the jaw does not
+  work (the chin follows 0.0–0.3). The function gained outweighs the fold.
+- **Athlete, jaw open.** On the cut athlete the jaw-open fold is 150°
+  (MakeHuman 65°). It sits 4.9 cm behind the lips inside the mouth, where
+  the cut file's inner wall has 0.5 jaw beside 0.2. The chin follows at 0.58
+  there (MakeHuman 0.92). hlab's uncut solve has to confirm both.
+- **Athlete, head down.** 64.9° on the cut mesh (MakeHuman's rows through
+  our measure 46.7°, hlab's own 33°). hlab measures it on its uncut solve.
+
+**hlab's probe cells** (`hlab_probe_cells`, same job). These are hlab's
+athlete and heavy GLBs, re-solved on the cut skin. Head down forward, skin:
+
+| body | MakeHuman rows | face pass off | default |
+|---|---|---|---|
+| athlete | 46.7 @[4,162,8] | 107.1 @[-3,173,11] | 64.9 @[3,164,9] |
+| heavy | 166.8 @[-5,157,6] | 159.8 @[-2,168,14] | 43.8 @[-1,157,12] |
+
+- **Athlete.** The eye-corner fold is gone. The worst edge is now under the
+  chin. The athlete stays above
+  hlab's 33° target and above MakeHuman's rows through our measure (46.7).
+- **Heavy man.** Now well under MakeHuman's.
+- **Tee, reach.** The tee cells and reach cells do not change.
+
+**Chest table** (design §18.4's measure, `chest_stays_on_spine`; jobs
+3a8f015b on main and 3f45a04c at a5c7442). Of the 128 cells, three are more
+than 2° worse. All three stay at or below MakeHuman's value and under 80°:
+
+- the baseline man's phone-tier skin in head_down: 6.3° → 10.6°
+  (MakeHuman 27.7°);
+- person-1113-01 crowd skin in head_down: 11.5° → 22.7° (MakeHuman 28.0°);
+- person-1113-01 game skin in head_down: 27.3° → 33.3° (MakeHuman 45.5°).
+
+The cells that improve include:
+
+- person-1113-00 crowd tee in head_down: 15.4° → 9.1°;
+- person-1113-01 game tee in fwd_down: 45.5° → 41.3°;
+- the baseline man's game-tier skin in head_down: 15.2° → 11.2°.
+
+**Locality.** On every body the pass changes 0 hand or finger rows, 0 leg
+or hip rows and 0 rows below the clavicles (job cf49840d). The clavicle
+pass's own locality check (`chest_bend_tests`) now compares with the face
+pass off on both sides. The face pass reads the neck rows the clavicle pass
+leaves, so with it on, head rows differ too.
+
+**CC0.** The test `cc0_jaw_owns_the_chin_only` gives these jaw shares
+(nose / upper lip / cheeks / chin):
+
+| tier | off | on |
+|---|---|---|
+| phone | 0.52 / 0.62 / 0.56 / 0.90 | 0.00 / 0.00 / 0.00 / 0.76 |
+| game | 0.52 / 0.62 / 0.53 / 0.93 | 0.00 / 0.00 / 0.00 / 0.82 |
+| full | | 0.00 / 0.00 / 0.00 / 0.72 |
+
+With the pass on, the upper face moves 0.0–0.7 mm when the jaw opens.
+
+**Determinism.** Every CC0 hash except the two transfer cases moved. They
+are re-recorded in `tests/determinism.rs`. Native x86_64 and wasm32-wasip1
+with simd128 on and off (node, `bench-weights --det-hash`) give the same
+hashes (job e901def4, luzz).
+
+**Other gates** (jobs cf49840d, ae7b2986). These pass:
+
+- the thumb band, hand shape and hip crease tests;
+- `auto_weights_cc0`, including the CC0 shoulder style, the body metrics
+  and the new jaw test;
+- `face_cc0` and `face_hlab`;
+- `cargo test --workspace --release`;
+- clippy with `-D warnings`;
+- `scripts/check-features.sh`.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

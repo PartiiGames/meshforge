@@ -158,6 +158,17 @@ pub fn auto_weights_with(
             k_out,
         );
     }
+    if opts.face_jaw {
+        face::face_jaw_pass(
+            &mut body_w,
+            &body.positions,
+            &body.tris,
+            &rig,
+            skel,
+            &heat.stiffness,
+            k_out,
+        );
+    }
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it
     // set and their neighbours: smooth the region it touched plus one ring.
     if let Some(mut mask) = shoulder_mask {
@@ -2526,6 +2537,7 @@ fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
 }
 
 mod clavicle;
+mod face;
 mod hip;
 
 #[cfg(test)]
