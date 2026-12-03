@@ -403,7 +403,7 @@ fn volume_area(m: &Mesh) -> (f64, f64) {
             / 6.0;
     }
     let r = |x: f64| {
-        if x == 0.0 || !x.is_finite() {
+        if x.abs() < 1e-300 || !x.is_finite() {
             return x;
         }
         let k = 10f64.powi(8 - x.abs().log10().floor() as i32);
@@ -710,7 +710,7 @@ impl Session {
                 }
                 self.batch_step = None;
                 let applied = results.len();
-                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief);
+                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &touched);
                 let mut out = match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
@@ -3196,9 +3196,11 @@ impl Session {
                 QueryItem::Volume | QueryItem::Area => {
                     let ev = o.evaluated();
                     let (v, a) = volume_area(&ev);
-                    q.volume = Some(v);
+                    let closed = ev.boundary_loops().is_empty();
+                    // An open surface encloses nothing: no volume.
+                    q.volume = closed.then_some(v);
                     q.area = Some(a);
-                    q.closed = Some(ev.boundary_loops().is_empty());
+                    q.closed = Some(closed);
                 }
                 QueryItem::Objects => unreachable!("handled above"),
             }

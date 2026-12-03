@@ -131,8 +131,9 @@ for batches by default). Then:
   `glb_bytes`, `path`, `stats`, `reverted`, `reapplied`, `tagged_faces`,
   ...), the count of a `select`, `closed: false` or `assigned_faces: 0`.
   A line carrying only `new`, `deleted`, `material`, `assigned_faces`,
-  `renumbered`, `closed: true`, `new_tags` or (for ops other than `select`)
-  `selected` is dropped. Then `"applied":n` counts the commands that ran
+  `closed: true`, `new_tags` or (for ops other than `select`) `selected` is
+  dropped; `renumbered` (old ids are void) keeps it, and so do `new` /
+  `deleted` names the `objects` summary leaves out. Then `"applied":n` counts the commands that ran
   and each kept line carries its `index` in the batch. A batch where every
   line has news keeps them all, without `applied` or indices. Results a
   command asked in full (`"reply":"full"`) are never dropped;
@@ -763,7 +764,9 @@ tag present with its face count, `{"side":4,"top":1,...}`), `volume` (or
 its synonym `area`: adds `volume`, the enclosed volume, signed so it is
 negative when the faces point inwards and meaningful only when closed;
 `area`, the surface area; and `closed`, true when there are no boundary
-edges; all of what export writes). `faces` entries
+loops; all of what export writes; `volume` is left out of an open mesh,
+and the shells of one object are summed, so overlapping shells count their
+shared space twice). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -1620,7 +1623,7 @@ deforming joints is over 67108864: decimate first, or use fewer joints.
 
 ## Error codes
 
-`meshforge ops --json` (or `meshforge::command::schema::ops_schema()`) gives
+`meshforge ops --all` (or `meshforge::command::schema::ops_schema()`) gives
 every op's fields with types, defaults and ranges, the selector keys and
 these codes with their fields, generated from the parser.
 

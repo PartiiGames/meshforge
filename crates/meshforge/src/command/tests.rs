@@ -1263,5 +1263,9 @@ fn query_volume_area_closed() {
         json!({"op":"query","object":"g","include":["volume"]}),
     );
     assert_eq!(r["query"]["closed"], false);
+    assert!(
+        r["query"].get("volume").is_none(),
+        "an open mesh has no volume"
+    );
     assert_eq!(r["query"]["area"], 1.0);
 }

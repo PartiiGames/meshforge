@@ -247,6 +247,19 @@ fn brief_batch_is_bounded() {
     assert_eq!(objs.len(), BRIEF_MAX_OBJECTS + 1);
     assert_eq!(objs[0], json!({"truncated": 8, "hint": TRUNCATED_HINT}));
     assert_eq!(objs.last().unwrap()["name"], "c39");
+    // The 8 objects the summary cut keep their create lines; the rest are
+    // counted in `applied`.
+    let lines = out["results"].as_array().unwrap();
+    let names: Vec<&str> = lines
+        .iter()
+        .map(|l| l["new"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"],
+        "{out}"
+    );
+    assert_eq!(out["applied"], 40);
 }
 
 #[test]
@@ -388,12 +401,12 @@ fn echo_lines() {
     for l in [
         json!({"op":"create_primitive","object":"a","ok":true,"new":["a"]}),
         json!({"op":"transform","object":"a","ok":true}),
-        json!({"op":"boolean","object":"a","ok":true,"renumbered":true,"new_tags":["cut_wall"]}),
+        json!({"op":"boolean","object":"a","ok":true,"new_tags":["cut_wall"]}),
         json!({"op":"revolve","object":"v","ok":true,"new":["v"],"closed":true}),
         json!({"op":"array","object":"a","ok":true,"selected":{"faces":54}}),
         json!({"op":"set_material","object":"a","ok":true,"material":{"name":"w"},"assigned_faces":6}),
     ] {
-        assert!(reply::is_echo(&l), "{l}");
+        assert!(reply::is_echo(&l, &["a", "v"]), "{l}");
     }
     for l in [
         json!({"op":"select","object":"a","ok":true,"selected":{"faces":1}}),
@@ -402,7 +415,16 @@ fn echo_lines() {
         json!({"op":"transform","object":"a","ok":true,"warnings":["moved nothing"]}),
         json!({"op":"query","object":"a","ok":true,"query":{}}),
         json!({"op":"undo","ok":true,"reverted":["transform a"]}),
+        // Old ids are void: news.
+        json!({"op":"boolean","object":"a","ok":true,"renumbered":true}),
     ] {
-        assert!(!reply::is_echo(&l), "{l}");
+        assert!(!reply::is_echo(&l, &["a", "v"]), "{l}");
+    }
+    // A name the summary leaves out is news.
+    for l in [
+        json!({"op":"create_primitive","object":"z","ok":true,"new":["z"]}),
+        json!({"op":"delete_object","object":"z","ok":true,"deleted":["z"]}),
+    ] {
+        assert!(!reply::is_echo(&l, &["a"]), "{l}");
     }
 }

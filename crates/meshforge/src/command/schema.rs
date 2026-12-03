@@ -1,6 +1,6 @@
 //! Machine-readable schema of the command API: every op with its fields
 //! (type, required, default, range, allowed values), an example, the
-//! `select` selector keys and every error code. `meshforge ops --json`
+//! `select` selector keys and every error code. `meshforge ops --all`
 //! prints it; agents learn the API from it.
 //!
 //! The tables here sit next to the parser ([`Command`]) and the tests below
@@ -607,7 +607,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds volume (signed: negative when faces point inwards), area and closed (no boundary edges), of what export writes.")
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes.")
                 .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags", "volume", "area"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),

@@ -627,7 +627,11 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         eprintln!("[{i}] {}", summarize(r));
     }
     if let Some(n) = reply.get("applied").and_then(Value::as_u64) {
-        eprintln!("{n} commands applied; lines that only echo the request are left out (--full shows every line)");
+        let shown = results.iter().filter(|r| r.get("index").is_some()).count() as u64;
+        eprintln!(
+            "{n} commands applied; {} lines that only echo the request left out (--full shows every line)",
+            n.saturating_sub(shown)
+        );
     }
     if let Value::Object(m) = &mut reply {
         m.extend(extra);

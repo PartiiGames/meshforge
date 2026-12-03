@@ -20,8 +20,13 @@ For game code written against rc.1, the short upgrade guide is
   `query`, a `select` count, `closed: false`, `assigned_faces: 0`); the
   reply's new `applied` counts the commands that ran and each kept line
   carries its `index`. Lines with only `new`, `deleted`, `material`,
-  `assigned_faces`, `renumbered`, `closed: true`, `new_tags` or (outside
-  `select`) `selected` are left out; `"reply":"full"` results never are.
+  `assigned_faces`, `closed: true`, `new_tags` or (outside `select`)
+  `selected` are left out; `renumbered` keeps a line (old ids are void), as
+  do `new` / `deleted` names the `objects` summary cuts; `"reply":"full"`
+  results are never left out.
+- `transform` without `target`, `faces` or `vertices` on an object with
+  nothing selected moves the whole object and warns (it was an
+  `empty_selection` error); an explicit `"target":"selection"` still fails.
 - Brief replies no longer carry the undo depth (`undo`; `redo` stays when
   non-zero). Full results keep `history`.
 - CLI: brief replies (batches by default, `--brief`) leave out the
@@ -49,7 +54,8 @@ For game code written against rc.1, the short upgrade guide is
   types and defaults per op plus an example (`ops create_primitive
   transform boolean --sig --text` is about 1 KB); op aliases (`lathe`,
   `tube`) resolve. `--format json-schema|gbnf`, `ops_schema()` and the d.ts
-  are unchanged.
+  are unchanged except for the new fields below (cube `size` as `[x, y, z]`,
+  `query` `include` `volume` / `area`).
 - SKILL.md and AGENTS.md: a "Common ops" block with the exact fields and
   defaults of create_primitive (every kind), transform, boolean,
   delete_object, duplicate, set_material, array, revolve, select, extrude,
@@ -58,11 +64,9 @@ For game code written against rc.1, the short upgrade guide is
   example and `field?` name against the schema.
 - `create_primitive` cube: `size` also takes `[x, y, z]` for a box of that
   extent (a number is unchanged, bit for bit).
-- `query` `include` `volume` (synonym `area`): `volume` (signed), `area` and
-  `closed` of what export writes.
-- `transform` without `target`, `faces` or `vertices` on an object with
-  nothing selected moves the whole object and warns (it was an
-  `empty_selection` error); an explicit `"target":"selection"` still fails.
+- `query` `include` `volume` (synonym `area`): `area`, `closed` (no
+  boundary loops) and, when closed, `volume` (signed; shells summed) of
+  what export writes.
 
 ## [0.3.0] - unreleased (release candidate)
 

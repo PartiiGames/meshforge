@@ -29,7 +29,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
   capped?=true; `uv_sphere` radius?=0.5 segments?=16 rings?=8; `torus`
   radius?=0.5 minor_radius?=0.15 segments?=24 rings?=12; `capsule`
-  radius?=0.25 height?=1; `grid` nx ny size_x size_y (XY plane). Other
+  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY plane). Other
   kinds' fields are errors.
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?

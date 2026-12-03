@@ -2286,15 +2286,16 @@ pub struct QueryOutput {
     /// Face tags present on the object, with how many faces carry each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<std::collections::BTreeMap<String, usize>>,
-    /// `volume` / `area`: enclosed volume (signed: negative when the faces
-    /// point inwards; meaningful when `closed`), of what export writes.
+    /// `volume` / `area`: enclosed volume, of what export writes, only when
+    /// `closed`. Signed: negative when the faces point inwards. Shells are
+    /// summed, so overlapping shells count their shared space twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     /// `volume` / `area`: total surface area, of what export writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<f64>,
-    /// `volume` / `area`: no boundary edges (watertight), of what export
-    /// writes.
+    /// `volume` / `area`: true when the mesh has no boundary loops (no
+    /// boundary edges: watertight), of what export writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
     /// True if `faces` or `vertices` hit `limit`.

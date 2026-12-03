@@ -606,7 +606,7 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds volume (signed: negative when faces point inwards), area and closed (no boundary edges), of what export writes. */
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. */
     include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags" | "volume" | "area">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];

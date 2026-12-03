@@ -45,7 +45,7 @@ pub struct Out {
 
 const TOP_HELP: &str = "\
 Examples:
-  meshforge ops                                       list every JSON command with its fields
+  meshforge ops                                       list every JSON command (--sig: fields; --all: everything)
   meshforge apply crate.json -o out/crate.glb         run a batch, write the GLB
   meshforge apply crate.json --dry-run                validate + counts/bbox, write nothing
   cat steps.json | meshforge apply - --session crate.mfs
@@ -97,7 +97,7 @@ Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects lo
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
 omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
-'meshforge ops' lists every command."
+'meshforge ops' lists every command; 'meshforge ops OP --sig' its fields."
     )]
     Apply {
         /// Commands: a .json file, or '-' for stdin.

@@ -192,9 +192,9 @@ fn cap_query(q: &mut Value) {
 
 /// Keys a brief line may carry and still only echo the request: the
 /// object names it made or removed (the `objects` summary lists them too),
-/// a material it was given, `renumbered`, `closed` when true, the tags an
-/// edit always adds (`new_tags`: `extruded`, `cut_wall`, ...), and the
-/// selection count of any op but `select`.
+/// a material it was given, `closed` when true, the tags an edit always
+/// adds (`new_tags`: `extruded`, `cut_wall`, ...), and the selection count
+/// of any op but `select`. `renumbered` is news: old ids are void.
 const ECHO_KEYS: &[&str] = &[
     "op",
     "object",
@@ -203,7 +203,6 @@ const ECHO_KEYS: &[&str] = &[
     "deleted",
     "material",
     "assigned_faces",
-    "renumbered",
     "closed",
     "selected",
     "new_tags",
@@ -212,12 +211,22 @@ const ECHO_KEYS: &[&str] = &[
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
 /// the news), an open shape (`closed` false) or a material that reached no
-/// face.
-pub(super) fn is_echo(line: &Value) -> bool {
+/// face. `shown` names the objects the reply's summary lists: a line that
+/// made or removed an object the summary leaves out (it keeps the last
+/// [`BRIEF_MAX_OBJECTS`]) is news.
+pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
     let Some(m) = line.as_object() else {
         return false;
     };
+    let listed = |k: &str| {
+        m.get(k).and_then(Value::as_array).is_none_or(|a| {
+            a.iter()
+                .all(|n| n.as_str().is_some_and(|n| shown.contains(&n)))
+        })
+    };
     m.keys().all(|k| ECHO_KEYS.contains(&k.as_str()))
+        && listed("new")
+        && listed("deleted")
         && m.get("op") != Some(&json!("select"))
         && m.get("closed") != Some(&json!(false))
         && m.get("assigned_faces") != Some(&json!(0))
@@ -230,11 +239,17 @@ pub(super) fn is_echo(line: &Value) -> bool {
 /// results (`brief[i]` false) are never dropped as echoes. When anything
 /// was dropped, each kept line carries its `index` in the batch and the
 /// function returns true (the reply then says how many commands ran).
-pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool]) -> bool {
+pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[String]) -> bool {
+    let shown: Vec<&str> = touched
+        .iter()
+        .rev()
+        .take(BRIEF_MAX_OBJECTS)
+        .map(String::as_str)
+        .collect();
     let kept: Vec<(usize, Value)> = std::mem::take(lines)
         .into_iter()
         .enumerate()
-        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l)))
+        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, &shown)))
         .collect();
     let total = brief.len();
     let tail = kept.len().saturating_sub(BRIEF_MAX_LINES);

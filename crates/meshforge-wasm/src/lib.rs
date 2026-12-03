@@ -21,7 +21,7 @@ pub use render::RenderData;
 #[cfg(feature = "command")]
 pub use session::{MeshBuffers, Session};
 
-/// The command API schema as JSON (`meshforge ops --json`): every op with
+/// The command API schema as JSON (`meshforge ops --all`): every op with
 /// its typed fields, the selector keys, modifiers and error codes.
 #[cfg(feature = "command")]
 #[wasm_bindgen::prelude::wasm_bindgen]
