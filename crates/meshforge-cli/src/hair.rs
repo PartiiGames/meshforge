@@ -145,6 +145,7 @@ fn card_layers(c: &HairCards) -> Vec<OwnedLayer> {
         (c.positions.clone(), tri_of(CardKind::Guide), HAIR),
         (c.positions.clone(), tri_of(CardKind::Fill), FILL),
         (c.positions.clone(), tri_of(CardKind::Band), FILL),
+        (c.positions.clone(), tri_of(CardKind::Baby), FILL),
     ]
 }
 
@@ -182,7 +183,7 @@ pub fn metrics_json(m: &HairMetrics) -> Value {
 pub fn report_json(c: &HairCards) -> Value {
     let r = &c.report;
     json!({
-        "tier": r.tier, "budget": r.budget, "triangles": r.triangles, "cards": r.cards, "fill_cards": r.fill_cards, "band_cards": r.band_cards,
+        "tier": r.tier, "budget": r.budget, "triangles": r.triangles, "cards": r.cards, "fill_cards": r.fill_cards, "band_cards": r.band_cards, "baby_cards": r.baby_cards,
         "strands": r.strands, "clumps": r.clumps, "units": r.units, "clamped_vertices": r.clamped_vertices,
         "pushed_vertices": r.pushed_vertices, "rerooted": r.rerooted, "chains": r.chains, "bones": c.skeleton.bones.len(),
         "timings_ms": r.timings_ms.iter().map(|(k, v)| json!({"stage": k, "ms": r2(*v)})).collect::<Vec<_>>(),

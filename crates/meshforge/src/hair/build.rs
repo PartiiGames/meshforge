@@ -318,14 +318,15 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
 
     let tier = opts.tier;
     let max_w = tier.max_card_width(opts.max_card_width);
-    // Which strands get cards: baby hairs go to the hairline band when it
-    // is on (at hero they also keep their own wispy cards on top of the band,
-    // which softens its edge); only a share of the flyaways.
+    // Which strands get cards: baby hairs go to the baby cards when they
+    // are on, else to the hairline band when it is on (at hero they also
+    // keep their own wispy cards on top of the band, which softens its
+    // edge); only a share of the flyaways.
     let mut fly_i = 0usize;
     let use_strand: Vec<bool> = st
         .iter()
         .map(|s| match s.kind {
-            SKind::Baby => !opts.band.hairline || tier == Tier::Hero,
+            SKind::Baby => opts.band.baby_cards == 0 && (!opts.band.hairline || tier == Tier::Hero),
             SKind::Fly => {
                 fly_i += 1;
                 keep_share(fly_i, opts.fly_share)
@@ -338,7 +339,11 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     clock.lap("clumps", &mut timings);
 
     // Hairline and parting bands first: their cards come off the budget.
-    let bands = band::band_cards(scalp, &scalp_s, head, &st, opts);
+    let mut bands = band::band_cards(scalp, &scalp_s, head, &st, opts);
+    let band_cards = bands.cards.len() as u32;
+    let babies = band::baby_cards(scalp, &scalp_s, head, &st, opts);
+    let baby_cards = babies.cards.len() as u32;
+    band::append(&mut bands, &babies);
     let band_segments: usize = bands.cards.iter().map(|c| c.rows.saturating_sub(1) as usize).sum();
     clock.lap("bands", &mut timings);
 
@@ -432,7 +437,6 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     band::append(&mut out, &bands);
     let todo: Vec<bool> = (0..out.cards.len()).map(|i| i >= band_first).collect();
     pushed += cleanup::push_out(&mut out, head, cleanup::BAND_LIFT, &todo).0;
-    let band_cards = bands.cards.len() as u32;
     clock.lap("clamp+push", &mut timings);
     let mut fill_cards = 0;
     if opts.fill_gaps && reserve >= 1 {
@@ -466,6 +470,9 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
             .collect();
         cleanup::tuck_strays(&mut out, opts.tuck, &eligible);
     }
+    if opts.root_sink[1] > 0.0 {
+        cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink);
+    }
     clock.lap("fill", &mut timings);
 
     let (skeleton, weights, chains) = rig::rig(&mut out, &st, &opts.rig, center, pivot, Some(head));
@@ -482,6 +489,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         cards: out.cards.len() as u32,
         fill_cards,
         band_cards,
+        baby_cards,
         strands: st.len() as u32,
         clumps: nclumps,
         units: nunits,

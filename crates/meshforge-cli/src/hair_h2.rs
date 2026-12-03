@@ -740,12 +740,27 @@ fn fill_sample_mm() -> f32 {
     std::env::var("MF_FILL_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0)
 }
 
+/// Loop A switch (hairline): `MF_HAIRLINE=bands` brings back the L45
+/// hairline and parting bands, no baby cards and roots on the scalp.
+fn hairline_bands() -> bool {
+    std::env::var("MF_HAIRLINE").is_ok_and(|v| v == "bands")
+}
+
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
     let game = tier == Tier::Game;
     let lod = tier != Tier::Hero;
+    // Loop A: no bands; baby hair as flat clumped cards and main card roots
+    // sunk into the head, as the bake has them (structure study S7).
+    let bands = h2 && hairline_bands();
+    let la = h2 && !bands;
     CardOptions {
         tier,
         head: Some(head),
+        root_sink: match (la, tier) {
+            (true, Tier::Hero) => [0.004, 0.008],
+            (true, _) => [0.002, 0.006],
+            _ => [0.0; 2],
+        },
         tiles,
         fly_share: if tier == Tier::Hero { 0.06 } else { 0.0 },
         // The bands cover the hairline and parting, so fill needs little;
@@ -767,9 +782,17 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         // A tile's root end is sparse: game cards start past it (L27).
         uv_root_skip: if h2 && game { 0.08 } else { 0.0 },
         band: BandOptions {
-            hairline: h2,
-            parting: h2,
+            hairline: bands,
+            parting: bands,
             parting_guard: h2,
+            // The bake: ~300-380 baby cards of 9-16 x 19-23 mm at hero,
+            // 0-30 of ~23 x 31 mm at game.
+            baby_cards: match (la, tier) {
+                (true, Tier::Hero) => 340,
+                (true, _) => 24,
+                _ => 0,
+            },
+            baby_size: if game { [0.023, 0.030] } else { [0.015, 0.020] },
             // Band cards draw the tile's dense middle (L23); game bands
             // are denser and wider (L33).
             uv_start: if h2 { 0.3 } else { 0.0 },
@@ -1256,7 +1279,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         };
         let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&our_ctx), a.res, band_w, budget);
         let report = crate::hair::report_json(&c);
-        eprintln!("[{}] ours {} {} tris {} cards ({} band, {} fill) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.fill_cards, gen_ms);
+        eprintln!("[{}] ours {} {} tris {} cards ({} band, {} baby, {} fill) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.baby_cards, c.report.fill_cards, gen_ms);
         if let Some(r) = ro {
             our_runs.insert(tn.clone(), r);
         }

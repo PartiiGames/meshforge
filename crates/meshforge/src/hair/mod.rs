@@ -367,6 +367,12 @@ pub struct BandOptions {
     pub uv_start: f32,
     /// Hairline card width as a multiple of the spacing; 0 means 2.
     pub width_factor: f32,
+    /// Baby hair as about this many flat clumped cards lying on the scalp
+    /// (the baby/hairline tile), rooted where the baby strands grow; the
+    /// baby strands then get no cards of their own. 0: off.
+    pub baby_cards: u32,
+    /// Baby card width and length (metres).
+    pub baby_size: [f32; 2],
 }
 
 impl Default for BandOptions {
@@ -380,6 +386,8 @@ impl Default for BandOptions {
             rows: 0,
             uv_start: 0.0,
             width_factor: 0.0,
+            baby_cards: 0,
+            baby_size: [0.015, 0.020],
         }
     }
 }
@@ -450,6 +458,10 @@ pub struct CardOptions {
     pub fill_views: bool,
     /// Gap sample spacing on the scalp (metres); 0: 4 samples per triangle.
     pub fill_sample: f32,
+    /// Sinks the root row of every guide card this deep into the head
+    /// (metres, from..to: each card gets a depth in the range), so no root
+    /// line shows where the cards leave the scalp. 0: roots on the scalp.
+    pub root_sink: [f32; 2],
 }
 
 impl Default for CardOptions {
@@ -466,6 +478,7 @@ impl Default for CardOptions {
             uv_root_skip: 0.0,
             fill_views: false,
             fill_sample: 0.0,
+            root_sink: [0.0; 2],
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
@@ -496,6 +509,8 @@ pub enum CardKind {
     Fill,
     /// A hairline or parting band card.
     Band,
+    /// A flat clumped baby hair card lying on the scalp.
+    Baby,
 }
 
 /// One card strip: rows of two vertices from root to tip.
@@ -536,6 +551,8 @@ pub struct CardsReport {
     pub fill_cards: u32,
     /// Hairline and parting band cards among them.
     pub band_cards: u32,
+    /// Baby hair cards among them.
+    pub baby_cards: u32,
     /// Strands used.
     pub strands: u32,
     /// Clumps in the input.

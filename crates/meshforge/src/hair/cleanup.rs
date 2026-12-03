@@ -96,6 +96,28 @@ fn is_root_row(c: &Card, v: u32) -> bool {
     v < c.first_vertex + 2
 }
 
+/// Sinks the root row of every guide card into the head along the scalp
+/// normal at its root, each card `range[0]..range[1]` deep (a fixed hash
+/// of its index), so the cards grow out of the scalp with no root line.
+/// Returns how many cards moved.
+pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2]) -> u32 {
+    let mut n = 0;
+    for (ci, c) in out.cards.iter().enumerate() {
+        if c.kind != CardKind::Guide || c.rows < 2 {
+            continue;
+        }
+        let nrm = scalp.normal_at(c.root.tri, c.root.bary);
+        let h = ((ci as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32;
+        let depth = range[0] + (range[1] - range[0]) * h;
+        for v in c.first_vertex..c.first_vertex + 2 {
+            let p = &mut out.positions[v as usize];
+            *p = sub(*p, scale(nrm, depth));
+        }
+        n += 1;
+    }
+    n
+}
+
 /// Pulls card vertices (not the root row) of the cards flagged in `todo`
 /// back inside the shell. Returns how many moved and which cards.
 pub(crate) fn clamp_to_shell(out: &mut HairCards, shell: &GuideShell, head: &Surface, todo: &[bool]) -> (u32, Vec<bool>) {

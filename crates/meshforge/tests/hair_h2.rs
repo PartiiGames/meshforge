@@ -1,5 +1,5 @@
 //! H2 hair features on synthetic grooms: atlas tiles, the hairline and
-//! parting bands, the parting guard, blended chain weights under the run
+//! parting bands, baby cards and root sink, the parting guard, blended chain weights under the run
 //! clip, and the head fit.
 
 use meshforge::hair::alpha::{alpha_coverage, TexturedCards};
@@ -194,4 +194,59 @@ fn tuck_pulls_stray_rows_into_the_mass() {
     assert!(sb.stray_cards <= sa.stray_cards, "{sa:?} -> {sb:?}");
     assert!(sb.max_off_mm <= sa.max_off_mm + 0.5, "{sa:?} -> {sb:?}");
     assert_eq!(a.triangles.len(), b.triangles.len());
+}
+
+/// Loop A: baby strands become flat clumped cards on the scalp (none of
+/// their own), and guide card roots sink into the head.
+#[test]
+fn baby_cards_lie_flat_and_roots_sink() {
+    let mut g = small(Style::Long);
+    for (i, s) in g.guides.strands.iter_mut().enumerate() {
+        if i % 8 == 0 {
+            s.kind = "baby".into();
+            s.points.truncate(3);
+            if s.width.len() > 3 {
+                s.width.truncate(3);
+            }
+        }
+    }
+    let mut o = CardOptions { tier: Tier::Hero, head: Some(g.head.clone()), fill_gaps: false, ..Default::default() };
+    let plain = cards_from_guides(&g.guides, &g.scalp, &o);
+    assert_eq!(plain.report.baby_cards, 0);
+    o.band.baby_cards = 40;
+    let baby = cards_from_guides(&g.guides, &g.scalp, &o);
+    assert!((20..=40).contains(&baby.report.baby_cards), "{:?}", baby.report);
+    assert!(baby.report.cards < plain.report.cards, "baby strands still get cards: {} vs {}", baby.report.cards, plain.report.cards);
+    let r = |p: [f32; 3]| ((p[0] - g.center[0]).powi(2) + (p[1] - g.center[1]).powi(2) + (p[2] - g.center[2]).powi(2)).sqrt();
+    let head_r = |p: [f32; 3]| {
+        g.head.positions.iter().map(|q| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()).fold(f32::MAX, f32::min)
+    };
+    for c in baby.cards.iter().filter(|c| c.kind == CardKind::Baby) {
+        for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            let p = baby.positions[v as usize];
+            assert!(head_r(p) < 0.006, "baby card off the scalp: {p:?} {}", head_r(p));
+        }
+        assert!(c.length > 0.015 && c.length < 0.026, "{}", c.length);
+    }
+    // Root sink: same cards, root rows 4-8 mm further in, the rest as is.
+    o.band.baby_cards = 0;
+    o.root_sink = [0.004, 0.008];
+    let sunk = cards_from_guides(&g.guides, &g.scalp, &o);
+    assert_eq!(sunk.cards.len(), plain.cards.len());
+    let mut n = 0;
+    for (a, b) in plain.cards.iter().zip(&sunk.cards) {
+        assert_eq!(a.first_vertex, b.first_vertex);
+        for v in a.first_vertex..a.first_vertex + 2 * a.rows {
+            let (p, q) = (plain.positions[v as usize], sunk.positions[v as usize]);
+            let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+            if a.kind == CardKind::Guide && v < a.first_vertex + 2 {
+                assert!((0.0039..=0.0081).contains(&d), "sink {d}");
+                assert!(r(q) < r(p), "sunk outwards");
+                n += 1;
+            } else {
+                assert!(d < 1e-6, "non-root vertex moved {d}");
+            }
+        }
+    }
+    assert!(n > 20);
 }

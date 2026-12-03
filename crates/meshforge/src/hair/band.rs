@@ -245,7 +245,7 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
         let out_t = tangent(seed.out, n0, [0.0, -1.0, 0.0]);
         let f = flow(st, &rgrid, h.point, 0.012, seed.side, &mut buf).unwrap_or(out_t);
         let f = tangent(f, n0, out_t);
-        let mut d = if parting {
+        let d = if parting {
             // Away from the plane, bending with the flow on this side.
             let d = tangent(add(scale(out_t, 0.6), scale(f, 0.8)), n0, out_t);
             let a = dot(d, out_t);
@@ -261,59 +261,10 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
         } else {
             f
         };
-        let first = out.positions.len() as u32;
         let tile = pick_tile(&opts.tiles, TileKind::Dense, w, si as u32);
-        let (mut q, mut nq) = (h.point, n0);
         let root = StrandRoot { tri: h.tri, bary: h.bary };
-        let mut ok = true;
-        for j in 0..rows {
-            if j > 0 {
-                let step = add(q, scale(d, l / (rows - 1) as f32));
-                match head.closest(step, &mut buf) {
-                    Some(hh) => {
-                        nq = head.normal_at(hh.tri, hh.bary);
-                        q = hh.point;
-                        d = tangent(d, nq, d);
-                    }
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            let fr = j as f32 / (rows - 1) as f32;
-            let lift = ROOT_LIFT + (BAND_LIFT - ROOT_LIFT) * fr;
-            let c = add(q, scale(nq, lift));
-            let side = normalize(cross(d, nq));
-            let hw = 0.5 * w * (1.0 - 0.2 * fr);
-            out.positions.push(sub(c, scale(side, hw)));
-            out.positions.push(add(c, scale(side, hw)));
-            out.normals.push(nq);
-            out.normals.push(nq);
-            let s = l * fr;
-            match tile {
-                Some(ti) => {
-                    // Start down the tile (its dense part), keeping the
-                    // whole card on it.
-                    let tl = opts.tiles[ti].length;
-                    let s = s + (opts.band.uv_start.clamp(0.0, 0.9) * tl).min((tl - l).max(0.0));
-                    out.uvs.push(tile_uv(&opts.tiles[ti], 0, s));
-                    out.uvs.push(tile_uv(&opts.tiles[ti], 1, s));
-                }
-                None => {
-                    let v = opts.atlas[1] + (opts.atlas[3] - opts.atlas[1]) * fr;
-                    let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) / opts.atlas_strips.max(1) as f32;
-                    out.uvs.push([opts.atlas[0], v]);
-                    out.uvs.push([s1, v]);
-                }
-            }
-        }
-        if !ok {
-            out.positions.truncate(first as usize);
-            out.normals.truncate(first as usize);
-            out.uvs.truncate(first as usize);
-            continue;
-        }
+        let uv = Uv::Start(opts.band.uv_start);
+        let Some(first) = lay(&mut out, head, opts, (h.point, n0), d, (l, w, rows), tile, uv, &mut buf) else { continue };
         if parting {
             keep_side(&mut out.positions[first as usize..], scalp, seed.side);
         }
@@ -331,6 +282,188 @@ pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
         });
     }
     out
+}
+
+/// How a lying card maps onto its tile.
+#[derive(Clone, Copy, Debug)]
+enum Uv {
+    /// From this share down the tile (its dense part), keeping the whole
+    /// card on it.
+    Start(f32),
+    /// The whole tile stretched over the card.
+    Fit,
+}
+
+/// Lays one card of `rows` rows on the head from `root` (point and normal)
+/// along `d`, following the surface: `(length, width, rows)`. Returns its
+/// first vertex, or `None` (nothing added) if the head runs out.
+#[allow(clippy::too_many_arguments)]
+fn lay(
+    out: &mut HairCards,
+    head: &Surface,
+    opts: &CardOptions,
+    root: (Point3, Vec3),
+    mut d: Vec3,
+    (l, w, rows): (f32, f32, u32),
+    tile: Option<usize>,
+    uv: Uv,
+    buf: &mut Vec<u32>,
+) -> Option<u32> {
+    let first = out.positions.len() as u32;
+    let (mut q, mut nq) = root;
+    for j in 0..rows {
+        if j > 0 {
+            let step = add(q, scale(d, l / (rows - 1) as f32));
+            match head.closest(step, buf) {
+                Some(hh) => {
+                    nq = head.normal_at(hh.tri, hh.bary);
+                    q = hh.point;
+                    d = tangent(d, nq, d);
+                }
+                None => {
+                    out.positions.truncate(first as usize);
+                    out.normals.truncate(first as usize);
+                    out.uvs.truncate(first as usize);
+                    return None;
+                }
+            }
+        }
+        let fr = j as f32 / (rows - 1) as f32;
+        let lift = ROOT_LIFT + (BAND_LIFT - ROOT_LIFT) * fr;
+        let c = add(q, scale(nq, lift));
+        let side = normalize(cross(d, nq));
+        let hw = 0.5 * w * (1.0 - 0.2 * fr);
+        out.positions.push(sub(c, scale(side, hw)));
+        out.positions.push(add(c, scale(side, hw)));
+        out.normals.push(nq);
+        out.normals.push(nq);
+        let s = l * fr;
+        match tile {
+            Some(ti) => {
+                let tl = opts.tiles[ti].length;
+                let s = match uv {
+                    Uv::Start(u) => s + (u.clamp(0.0, 0.9) * tl).min((tl - l).max(0.0)),
+                    Uv::Fit => fr * tl,
+                };
+                out.uvs.push(tile_uv(&opts.tiles[ti], 0, s));
+                out.uvs.push(tile_uv(&opts.tiles[ti], 1, s));
+            }
+            None => {
+                let v = opts.atlas[1] + (opts.atlas[3] - opts.atlas[1]) * fr;
+                let s1 = opts.atlas[0] + (opts.atlas[2] - opts.atlas[0]) / opts.atlas_strips.max(1) as f32;
+                out.uvs.push([opts.atlas[0], v]);
+                out.uvs.push([s1, v]);
+            }
+        }
+    }
+    Some(first)
+}
+
+/// Rows of a baby card for a tier.
+fn baby_rows(opts: &CardOptions) -> u32 {
+    if opts.tier.triangle_budget() >= 10_000 {
+        3
+    } else {
+        2
+    }
+}
+
+/// Coverage wanted at a scalp point (1 with no coverage given).
+fn coverage_near(scalp: &Scalp, ss: &Surface, p: Point3, buf: &mut Vec<u32>) -> f32 {
+    if scalp.coverage.is_empty() {
+        return 1.0;
+    }
+    let Some(h) = ss.closest(p, buf) else { return 1.0 };
+    let t = scalp.triangles[h.tri as usize];
+    (0..3).map(|k| h.bary[k] * scalp.coverage_at(t[k] as usize)).sum()
+}
+
+/// Baby hair as flat clumped cards lying on the scalp: the baby strands'
+/// roots are spaced out to about `opts.band.baby_cards` seeds; each seed
+/// gets one card of `opts.band.baby_size` on the baby tile, combed with the
+/// baby strands around it. A card whose tip would leave the wanted
+/// coverage (onto the face) starts further back.
+pub(crate) fn baby_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prepared], opts: &CardOptions) -> HairCards {
+    let mut out = HairCards::default();
+    let want = opts.band.baby_cards as usize;
+    let babies: Vec<usize> = (0..st.len()).filter(|&i| st[i].kind == SKind::Baby).collect();
+    if want == 0 || babies.is_empty() {
+        return out;
+    }
+    let seeds: Vec<Seed> = babies.iter().map(|&i| Seed { p: st[i].samples[0], out: [0.0; 3], side: 0 }).collect();
+    // The smallest spacing that keeps at most `want` seeds (bisection).
+    let (mut lo, mut hi) = (0.001f32, 0.05f32);
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        if space_out(&seeds, mid).len() > want {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let r = hi;
+    let picked = space_out(&seeds, r);
+    let bboxes: Vec<(Point3, Point3)> = babies.iter().map(|&i| (st[i].samples[0], st[i].samples[0])).collect();
+    let bgrid = Grid::build(&bboxes, r.max(0.004));
+    let mut buf = Vec::new();
+    let mut nb = Vec::new();
+    let [w, l] = opts.band.baby_size;
+    let rows = baby_rows(opts);
+    for (si, seed) in picked.iter().enumerate() {
+        // Flow: the mean root direction of the baby strands within r.
+        bgrid.query(sub(seed.p, [r; 3]), add(seed.p, [r; 3]), &mut nb);
+        let mut acc = [0.0f32; 3];
+        for &k in nb.iter() {
+            let s = &st[babies[k as usize]];
+            if dist(s.samples[0], seed.p) > r {
+                continue;
+            }
+            let dir = normalize(sub(s.samples[2.min(s.samples.len() - 1)], s.samples[0]));
+            acc = add(acc, dir);
+        }
+        let Some(h) = ss.closest(seed.p, &mut buf) else { continue };
+        let n0 = ss.normal_at(h.tri, h.bary);
+        let mut d = tangent(acc, n0, [0.0, -1.0, 0.0]);
+        let mut root = h.point;
+        // Keep the tip in the hair: back the root up along the flow, then
+        // turn the card round if that is not enough.
+        let tip = add(root, scale(d, l));
+        if coverage_near(scalp, ss, tip, &mut buf) < 0.35 {
+            let back = sub(root, scale(d, 0.5 * l));
+            if coverage_near(scalp, ss, add(back, scale(d, l)), &mut buf) < 0.35 {
+                d = scale(d, -1.0);
+            } else {
+                root = back;
+            }
+        }
+        let Some(hr) = ss.closest(root, &mut buf) else { continue };
+        let nr = ss.normal_at(hr.tri, hr.bary);
+        let d = tangent(d, nr, d);
+        // Some size variety, as clumps vary.
+        let jit = 0.85 + 0.3 * hash01(si as u64);
+        let (lj, wj) = (l * jit, w * (1.15 - 0.3 * hash01(si as u64 ^ 0x5bd1)));
+        let tile = pick_tile(&opts.tiles, TileKind::Hairline, wj, si as u32);
+        let Some(first) = lay(&mut out, head, opts, (hr.point, nr), d, (lj, wj, rows), tile, Uv::Fit, &mut buf) else { continue };
+        push_strip_tris(&mut out, first, rows);
+        out.cards.push(Card {
+            kind: CardKind::Baby,
+            clump: u32::MAX,
+            strands: 0,
+            root: StrandRoot { tri: hr.tri, bary: hr.bary },
+            first_vertex: first,
+            rows,
+            strip: tile.map_or(0, |t| t as u32),
+            length: lj,
+            chain: None,
+        });
+    }
+    out
+}
+
+/// A deterministic number in 0..1 from `i`.
+fn hash01(i: u64) -> f32 {
+    let h = i.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+    h as f32 / (1u64 << 24) as f32
 }
 
 /// Keeps points on `side` of the parting plane (in front of `from_z`),
