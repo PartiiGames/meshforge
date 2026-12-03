@@ -2068,7 +2068,8 @@ decimals on the man (phone, game, full) and the woman (game, full); at
 and the fold steps pass; the tee cells move by a few points elsewhere
 (offset 0, sagittal: the man's full-tier shoulders forward-down 75.5 →
 57.5). So the arm's share on the back of the armpit does not come from
-those rows' attachment: they already attach to the spine, and the share
+those rows' attachment: most likely they already attach to the spine (not
+checked row by row), and the share
 arrives by diffusion from the arm's own rows across the fold. A boundary
 there has to act in the solve itself (a lower conductance across the
 armpit fold in the Laplacian, or the arm's heat column clamped to 0 on a
