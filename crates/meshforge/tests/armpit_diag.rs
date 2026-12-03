@@ -26,7 +26,12 @@ fn armpit_diag() {
         let pos = m.positions().to_vec();
         eprintln!("DIAG ======== {label}");
         std::env::set_var("MF_DIAG_P", pts.replace('|', ";"));
-        let out = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &AutoWeightsOptions::default()).unwrap();
+        // DIAG_OPTS=runtime: hlab's shipping options (`for_correctives_runtime`)
+        let opts = match std::env::var("DIAG_OPTS").as_deref() {
+            Ok("runtime") => AutoWeightsOptions::for_correctives_runtime(),
+            _ => AutoWeightsOptions::default(),
+        };
+        let out = auto_weights_with(&TriMeshRef::new(&pos, &idx), &skel, &opts).unwrap();
         std::env::remove_var("MF_DIAG_P");
         eprintln!("DIAG done {label}: {} rows", out.weights.len());
     }
