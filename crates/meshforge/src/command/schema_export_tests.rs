@@ -679,7 +679,15 @@ fn json_schema_matches_ops_schema() {
         .collect();
     assert_eq!(branches.len(), ops.len());
     for (b, op) in branches.iter().zip(&ops) {
-        assert_eq!(b["properties"]["op"]["const"], *op);
+        let names: Vec<&str> = std::iter::once(*op)
+            .chain(crate::command::schema::op_aliases(op))
+            .collect();
+        let op_schema = &b["properties"]["op"];
+        if names.len() == 1 {
+            assert_eq!(op_schema["const"], *op);
+        } else {
+            assert_eq!(op_schema["enum"], json!(names), "{op}");
+        }
         let spec = op_spec(op).unwrap();
         let mut keys: Vec<&str> = b["properties"]
             .as_object()
@@ -792,4 +800,29 @@ fn loft_section_fields_match_the_parser() {
     assert_eq!(names, sorted_keys);
     serde_json::from_value::<LoftSectionArg>(full).expect("every listed key parses");
     assert!(serde_json::from_value::<LoftSectionArg>(json!({"bogus":1})).is_err());
+}
+
+/// Every alias the exports accept parses as its op, the op's summary
+/// mentions it, and op_spec resolves it.
+#[test]
+fn op_aliases_match_the_parser() {
+    use crate::command::schema::OP_ALIASES;
+    for (alias, op) in OP_ALIASES {
+        if unavailable_feature(op).is_some() {
+            continue;
+        }
+        let spec = op_spec(op).unwrap_or_else(|| panic!("alias {alias} -> unknown op {op}"));
+        assert!(
+            spec.summary.contains(alias),
+            "{op}'s summary should name its alias {alias}"
+        );
+        assert_eq!(op_spec(alias).map(|s| s.op), Some(*op));
+        let mut ex: Value = serde_json::from_str(spec.example).unwrap();
+        ex["op"] = json!(alias);
+        let cmd: Command = serde_json::from_value(ex.clone())
+            .unwrap_or_else(|e| panic!("{ex} does not parse: {e}"));
+        let back = serde_json::to_value(&cmd).unwrap();
+        assert_eq!(back["op"], *op, "alias {alias}");
+        assert!(valid(&json_schema(), &ex).is_ok(), "{ex}");
+    }
 }

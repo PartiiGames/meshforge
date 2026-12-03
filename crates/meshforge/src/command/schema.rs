@@ -1335,7 +1335,25 @@ fn field_json(f: &Field) -> Value {
 
 /// The spec of one op.
 pub fn op_spec(op: &str) -> Option<&'static OpSpec> {
+    let op = OP_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == op)
+        .map_or(op, |(_, target)| *target);
     OPS.iter().find(|s| s.op == op)
+}
+
+/// Other names the parser accepts for an op (its serde aliases):
+/// `(alias, op)`. The JSON Schema and GBNF exports accept them too, and
+/// [`op_spec`] resolves them.
+pub const OP_ALIASES: &[(&str, &str)] = &[("tube", "pipe"), ("lathe", "revolve")];
+
+/// The aliases of `op` (see [`OP_ALIASES`]).
+pub fn op_aliases(op: &str) -> Vec<&'static str> {
+    OP_ALIASES
+        .iter()
+        .filter(|(_, target)| *target == op)
+        .map(|(alias, _)| *alias)
+        .collect()
 }
 
 /// One op as JSON: `{"op","summary","fields":[...],"example"}`.

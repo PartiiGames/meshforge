@@ -12,8 +12,8 @@
 //! Schema only (the grammar checks types, not bounds).
 
 use super::schema::{
-    Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS, LOFT_SECTION_FIELDS,
-    MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
+    LOFT_SECTION_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -226,7 +226,16 @@ fn op_schema_with(spec: &OpSpec, common_refs: bool) -> Value {
     } else {
         spec.fields.iter().chain(COMMON_FIELDS).copied().collect()
     };
-    let mut v = object_schema(&fields, &[("op", json!({"const": spec.op}))]);
+    // The op's name, or one of the aliases the parser accepts for it.
+    let names: Vec<&str> = std::iter::once(spec.op)
+        .chain(op_aliases(spec.op))
+        .collect();
+    let op = if names.len() == 1 {
+        json!({"const": spec.op})
+    } else {
+        json!({"enum": names})
+    };
+    let mut v = object_schema(&fields, &[("op", op)]);
     if common_refs {
         for f in COMMON_FIELDS {
             v["properties"][f.name] = json!({"$ref": format!("#/$defs/{}", f.name)});
@@ -570,7 +579,14 @@ pub fn gbnf() -> String {
         let name = gbnf_op_rule(s.op);
         let mut members = vec![Member {
             key: "op".into(),
-            value: lit(&format!("\"{}\"", s.op)),
+            value: format!(
+                "( {} )",
+                std::iter::once(s.op)
+                    .chain(op_aliases(s.op))
+                    .map(|n| lit(&format!("\"{n}\"")))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ),
             optional: false,
         }];
         members.extend(g.members(&name, s.fields));
