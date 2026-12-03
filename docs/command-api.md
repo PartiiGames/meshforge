@@ -1147,7 +1147,7 @@ the default `auto` picks creases by angle); `center` moves the result;
 ```
 
 ```json
-{"op":"lathe","name":"mug","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":32,"sharp":[1,2,3,4],"center":[1.5,0,0]}
+{"op":"lathe","name":"cup","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":32,"sharp":[1,2,3,4],"center":[1.5,0,0]}
 ```
 
 ```json
