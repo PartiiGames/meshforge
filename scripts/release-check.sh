@@ -30,7 +30,12 @@ step() {
   shift
   local t0=$SECONDS
   echo "=== $name: $*"
-  if "$@" > "$LOG/$name.log" 2>&1; then
+  # A subshell with errexit, outside any `if`, `&&` or `||`: bash ignores
+  # `set -e` inside a function run in those contexts (subshells included),
+  # so a failing middle command of a step function would pass unnoticed.
+  ( set -e; "$@" ) > "$LOG/$name.log" 2>&1
+  local rc=$?
+  if [ "$rc" -eq 0 ]; then
     RESULTS+=("ok     $name ($((SECONDS - t0)) s)")
   else
     RESULTS+=("FAILED $name ($((SECONDS - t0)) s; $LOG/$name.log)")
