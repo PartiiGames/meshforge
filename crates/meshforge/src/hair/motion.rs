@@ -397,6 +397,10 @@ pub struct Excursion {
     pub disp_mm: f32,
     /// Its card's reach, mm.
     pub reach_mm: f32,
+    /// Vertices weighted to a bone the rig does not have (skinning drops
+    /// those influences; with no other, the vertex stays at its bind
+    /// position while the head moves on).
+    pub unbound: u32,
 }
 
 /// Checks `frames` (frame index, skinned positions) against the bind
@@ -510,7 +514,8 @@ pub fn run_cards(
         }
     }
     checked.extend(kept.iter().cloned());
-    let excursion = excursion(pos, tris, clip, &checked, 0.03);
+    let mut excursion = excursion(pos, tris, clip, &checked, 0.03);
+    excursion.unbound = weights.iter().filter(|(j, w)| (0..4).any(|k| w[k] > 0.0 && j[k] as usize >= nbones)).count() as u32;
     RunResult {
         physics,
         flare: flare_r,

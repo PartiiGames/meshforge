@@ -73,6 +73,34 @@ fn bands_cover_the_parting_and_hairline() {
     }
 }
 
+/// The first-frame streak (L45c man run sheets): cards skinned to chain
+/// bones that the run rig did not have stayed at their bind position while
+/// the head ran on. No vertex may leave its card's reach in any frame.
+#[test]
+fn run_keeps_every_vertex_within_its_card_reach() {
+    let g = small(Style::Long);
+    let o = CardOptions { tier: Tier::Game, head: Some(g.head.clone()), ..Default::default() };
+    let c = cards_from_guides(&g.guides, &g.scalp, &o);
+    let pivot = [g.center[0], g.center[1] - 0.1, g.center[2]];
+    let clip = HeadClip::run(pivot, 60.0);
+    let popts = PhysicsOptions { root_frame_damping: true, ..Default::default() };
+    let w = clip.run_window();
+    let keep: Vec<usize> = (0..6).map(|i| w.start + i * (w.end - w.start) / 6).collect();
+    let rig = ChainRig::from_skeleton(&c.skeleton, &o.rig.head_bone);
+    let ok = run_cards(&rig, c.skeleton.bones.len(), &c.positions, &c.triangles, &c.weights, &g.colliders, &clip, &popts, w.clone(), 2, &keep);
+    assert_eq!(ok.excursion.over, 0, "{:?}", ok.excursion);
+    assert_eq!(ok.excursion.unbound, 0, "{:?}", ok.excursion);
+    assert!(ok.excursion.frames as usize >= keep.len());
+    // The bug: a rig that only knows the head (the chains' bones missing).
+    let head = rig.head as usize;
+    let mut sk = c.skeleton.clone();
+    sk.bones.truncate(head + 1);
+    let bad_rig = ChainRig::from_skeleton(&sk, &o.rig.head_bone);
+    let bad = run_cards(&bad_rig, sk.bones.len(), &c.positions, &c.triangles, &c.weights, &g.colliders, &clip, &popts, w, 2, &keep);
+    assert!(bad.excursion.unbound > 0, "{:?}", bad.excursion);
+    assert!(bad.excursion.over > 0 && bad.excursion.max_over_mm > 1000.0, "{:?}", bad.excursion);
+}
+
 #[test]
 fn blended_chains_flare_less_on_the_run() {
     let g = small(Style::Long);

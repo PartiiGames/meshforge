@@ -596,7 +596,7 @@ fn measure(
                 "w": set.w.get(o.vertex as usize).map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>())})).collect::<Vec<_>>()});
         let ex = &res.excursion;
         j["excursion"] = json!({"frames": ex.frames, "over": ex.over, "max_over_mm": r2(ex.max_over_mm), "vertex": ex.vertex, "frame": ex.frame,
-            "disp_mm": r2(ex.disp_mm), "reach_mm": r2(ex.reach_mm),
+            "disp_mm": r2(ex.disp_mm), "reach_mm": r2(ex.reach_mm), "unbound": ex.unbound,
             "w": set.w.get(ex.vertex as usize).map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>()),
             "pos_mm": set.pos.get(ex.vertex as usize).map(|p| [r2(p[0]*1e3), r2(p[1]*1e3), r2(p[2]*1e3)])});
         rr = Some(res);
@@ -1028,7 +1028,17 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         let tex = if game_like { inp.game_tex.as_ref() } else { inp.hero_tex.as_ref() };
         let budget = Some((o.triangles.unwrap_or(tier.triangle_budget()), o.cards.unwrap_or(tier.max_cards())));
-        let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&run_ctx), a.res, band_w, budget);
+        // Our cards run on our own skeleton: where hlab's groom has no
+        // chains (man), ours adds bones hlab's rig lacks, and those
+        // vertices would stay behind at their bind position (L45c streak).
+        let our_ctx = RunCtx {
+            rig: ChainRig::from_skeleton(&c.skeleton, &inp.head_bone),
+            nbones: c.skeleton.bones.len(),
+            cols: run_ctx.cols.clone(),
+            clip: run_ctx.clip.clone(),
+            popts: run_ctx.popts,
+        };
+        let (mo, ro) = measure(&of_cards(&c), tex, &guides_c, &scalp_c, &inp.head, Some(&our_ctx), a.res, band_w, budget);
         let report = crate::hair::report_json(&c);
         eprintln!("[{}] ours {} {} tris {} cards ({} band, {} fill) in {:.0} ms", inp.style, tn, c.report.triangles, c.report.cards, c.report.band_cards, c.report.fill_cards, gen_ms);
         if let Some(r) = ro {
