@@ -315,8 +315,9 @@ fn max_delta(a: &([u16; 4], [f32; 4]), b: &([u16; 4], [f32; 4])) -> f32 {
 /// changes rows around the shoulders (valid rows, the hands, legs and head
 /// untouched), lowering the clavicle share there. With the clavicle pass
 /// on, a few rows of its chest region beyond the shoulders may also
-/// differ, by under 0.02, and only rows that pass wrote; likewise rows the
-/// spine spread's top-k wrote (design §20).
+/// differ, by under 0.02 of girdle and arm (0.03 between the spine joints,
+/// where the back cap moved the girdle share: design §20.5), and only rows
+/// that pass wrote; likewise rows the spine spread's top-k wrote (design §20).
 #[test]
 fn cc0_shoulder_style() {
     use meshforge::weights::ShoulderStyle;
@@ -408,7 +409,28 @@ fn cc0_shoulder_style() {
     // has set the girdle rows, so the style's shoulder rows diffuse a little
     // into the region's far rows (lower chest, beyond 1.3 upper arms). There
     // a row may differ only if the pass wrote it in one of the styles, and
-    // only by a small girdle share: the spine chain carries the rest.
+    // only by a small girdle share: the spine chain carries the rest. The
+    // back cap (design §20.5) hands a row's whole girdle share to the spine
+    // chain, so there the styles' different girdle shares become a
+    // different split between the spine joints, held under 0.03 per joint
+    // (vertex 2139 of the game body: 0.0200, job 3b8444d3).
+    let spine_j: Vec<u16> = (0..s.bones.len())
+        .filter(|&j| {
+            let n = s.bones[j].name.rsplit(':').next().unwrap();
+            n == "Hips" || n.starts_with("Spine")
+        })
+        .map(|j| j as u16)
+        .collect();
+    let girdle_delta = |a: &([u16; 4], [f32; 4]), b: &([u16; 4], [f32; 4])| {
+        let w = |r: &([u16; 4], [f32; 4]), j: u16| {
+            (0..4).filter(|&k| r.0[k] == j).map(|k| r.1[k]).sum::<f32>()
+        };
+        a.0.iter()
+            .chain(&b.0)
+            .filter(|j| !spine_j.contains(j))
+            .map(|&j| (w(a, j) - w(b, j)).abs())
+            .fold(0.0, f32::max)
+    };
     let mut far_dmax = 0.0f32;
     let mut far = 0;
     for (heat, hlab, pass) in [(&heat_nc, &hlab_nc, false), (&heat, &hlab, true)] {
@@ -427,7 +449,7 @@ fn cc0_shoulder_style() {
                 || hlab[v] != hlab_ns[v];
             let d = max_delta(&heat[v], &hlab[v]);
             assert!(
-                by_pass && d < 0.02,
+                by_pass && girdle_delta(&heat[v], &hlab[v]) < 0.02 && d < 0.03,
                 "vertex {v} changed {:?} -> {:?} away from the shoulders (clavicle pass {pass}, max change {d})",
                 heat[v], hlab[v]
             );

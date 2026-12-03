@@ -1852,6 +1852,15 @@ phone arms raised goes 17.5 → 20.9 (MakeHuman 18.1): reported, not gated,
 since hlab's phone and crowd tiers ship MakeHuman's weights in every
 build; the tall gate in `tee_body` now covers game and full.
 
+The cap's rows stay in the clavicle pass's region smoothing: kept out of
+it, the cap's share leaks back (port rows at (-11, 142, -9) keep 0.16 of
+girdle and arm, reach to camera 77.9; job 8c9dfcdc) and the woman's
+shoulders-back ridge count rises (job d3fd37a2). On the CC0 body
+`ShoulderStyle` then differs on a few back rows only in how the spine
+joints split the capped share (largest 0.020, job 3b8444d3), so
+`cc0_shoulder_style` holds girdle and arm to 0.02 there and the spine
+split to 0.03.
+
 ### 20.6 The body-to-tee port is a guide, not a gate
 
 hlab's fixed tee measure agrees with ours on their shipped files (1ee2048
