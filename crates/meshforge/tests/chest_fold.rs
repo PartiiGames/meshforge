@@ -2211,8 +2211,15 @@ fn face_jaw_probes() {
         // Locality.
         let (mut changed, mut hand, mut leg, mut low) = (0, 0, 0, 0);
         if let Some(u) = &u {
+            // Changed: some joint's weight moves by more than 1e-4 (the
+            // non-body shells share one transfer solve, so a change on the
+            // neck can move a sleeve's rows by a few 1e-6).
+            let moved = |a: &Influences4, c: &Influences4| {
+                let w = |r: &Influences4, j: u16| (0..4).filter(|&k| r.0[k] == j && r.1[k] > 0.0).map(|k| r.1[k]).sum::<f32>();
+                a.0.iter().chain(&c.0).any(|&j| (w(a, j) - w(c, j)).abs() > 1e-4)
+            };
             for v in 0..b.solve_n {
-                if on[v] == off[v] {
+                if !moved(&on[v], &off[v]) {
                     continue;
                 }
                 changed += 1;
