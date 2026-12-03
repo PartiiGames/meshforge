@@ -377,3 +377,33 @@ Man game, ours / bake: B7 (merging) vs C7 (placement).
 Run log: C1 to C2 placed on scalp vertices only (80% holes). C3 to C4
 tightened the cover and combed the cards. C5 added the inner layer, C6
 taper-aware cover, C7 no baby cards.
+
+### Loop C, round 2 (C8-C14): front sweep, direction, crossings
+
+- **Front.** The spikes on the forehead were the root corners of wide
+  cards rooted at the hairline, not card tips: their width axis runs down
+  the forehead, and the root sink moved them further down. Fixed in two
+  steps. Cards are cut where they come below the groomed hairline (lowest
+  coverage >= 0.35 per 20 mm of x over the front 45 mm). After the sink,
+  card vertices are raised to that line (`clamp_front`). C14's lowest card
+  vertex per 20 mm bin is at or above the bake's in all 7 front bins.
+- **Direction.** Cards within 20 mm of the parting point away from it, and
+  the inner layer is combed by clump strands. Almost all opposed neighbour
+  pairs are across the parting. A 5-8 mm root gap at the parting cut them
+  but opened holes in the three-quarter view (C10: 20%), so it is off.
+- **Crossings.** Clump cards rooted on the inner layer rest on it: the
+  whole card is lifted 5.5 mm and its root is not sunk. cc pairs went
+  from 1342 to 955.
+- **Coherence measure.** hairstruct takes a card's root to be its vertex
+  nearest the head. For resting cards (lifted, not sunk) that is often
+  the tip, so its coherence for C13 and C14 is not meaningful. With the
+  true roots (row 0), C14 gives mean 0.69, p10 0.04.
+
+| man game | C7 | C12g | C14 | bake |
+|---|---|---|---|---|
+| holes stills | 4.88 | 3.54 | 3.35 | 0.31 |
+| holes run | 4.53 | 5.55 | 2.77 | 2.56 |
+| cc pairs | 1357 | 1342 | 955 | 866 |
+| c-head>root | 27 | 34 | 34 | 26 |
+| od mean | 6.96 | 6.72 | 5.75 | 9.1 |
+| coherence p10 (true roots) | - | 0.09 | 0.04 | 0.64 (hairstruct) |
