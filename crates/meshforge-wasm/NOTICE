@@ -159,6 +159,11 @@ Test data:
   (github.com/makehumancommunity/makehuman), dedicated to the public domain under CC0 1.0 by the
   MakeHuman team (their LICENSE.md, section C). Decimated tiers, garments and skeleton derived by
   scripts/cc0-makehuman.py and released under CC0 as well; see testdata/cc0/makehuman/README.md.
+- testdata/fonts/syncopate/Syncopate-Regular.ttf: the Syncopate font, Copyright (c) 2010 by
+  Brian J. Bonislawsky DBA Astigmatic (AOETI), licensed under the Apache License 2.0 (text in
+  testdata/fonts/syncopate/LICENSE.txt). Unmodified copy from github.com/google/fonts
+  (apache/syncopate). Used only as the shared TrueType input of the bench-blender text_ttf case;
+  not part of the published crate. See testdata/fonts/syncopate/README.md.
 
 crates/meshforge-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).
