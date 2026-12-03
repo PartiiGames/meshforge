@@ -185,6 +185,18 @@ pub fn auto_weights_with(
             chain.as_ref(),
         );
     }
+    if let Ok(d) = std::env::var("MF_DIAG_DUMP") {
+        let mut t = String::new();
+        for v in 0..body_w.len() {
+            let mut r: Vec<(u16, f32)> = body_w.get(v).iter().map(|x| (x.bone, x.weight)).collect();
+            r.sort_by_key(|e| e.0);
+            let p = body.positions[v];
+            t.push_str(&format!("{v} {} {} {}", p[0], p[1], p[2]));
+            for (b, w) in r { t.push_str(&format!(" {b}:{w}")); }
+            t.push('\n');
+        }
+        let _ = std::fs::write(format!("{d}/{:?}_{}_{}_{}.txt", opts.shoulder_style, opts.clavicle_sternum, opts.spine_spread, "a_pass"), t);
+    }
     if opts.face_jaw {
         face::face_jaw_pass(
             &mut body_w,
@@ -258,6 +270,18 @@ pub fn auto_weights_with(
             opts.smoothing.lambda,
             None,
         );
+    }
+    if let Ok(d) = std::env::var("MF_DIAG_DUMP") {
+        let mut t = String::new();
+        for v in 0..body_w.len() {
+            let mut r: Vec<(u16, f32)> = body_w.get(v).iter().map(|x| (x.bone, x.weight)).collect();
+            r.sort_by_key(|e| e.0);
+            let p = body.positions[v];
+            t.push_str(&format!("{v} {} {} {}", p[0], p[1], p[2]));
+            for (b, w) in r { t.push_str(&format!(" {b}:{w}")); }
+            t.push('\n');
+        }
+        let _ = std::fs::write(format!("{d}/{:?}_{}_{}_{}.txt", opts.shoulder_style, opts.clavicle_sternum, opts.spine_spread, "b_end"), t);
     }
     drop(heat.stiffness);
     clock.lap(&mut report, "passes");
