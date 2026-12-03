@@ -1911,8 +1911,8 @@ fn tee_collar() {
 /// hlab's older body at the hero tier (`TEE_OLDER`: the shipped file with
 /// MakeHuman's weights, hlab data, never committed): the bow cell's belly
 /// edge. Our weights solved on the file's skin, both carried to its tee by
-/// `tee_rows`; the rows at hlab's worst-edge vertices (`TEE_OLDER_V`, by
-/// index into the file, checked by position) beside the file's own rows,
+/// `tee_rows`; the rows at hlab's worst-edge vertices (`TEE_OLDER_P`, by
+/// position, each within 0.5 cm) beside the file's own rows,
 /// the skin under them, and the tee's bow fold (LBS, no correctives).
 #[test]
 fn tee_older() {
@@ -1921,12 +1921,23 @@ fn tee_older() {
         return;
     };
     let f = load_shipped("older hero", &std::fs::read(path).unwrap());
-    let ids: Vec<usize> = std::env::var("TEE_OLDER_V")
-        .unwrap_or_else(|_| "8403,8404,8439,8440,8477,8478,8513".into())
-        .split(',')
-        .filter_map(|x| x.parse().ok())
-        .filter(|&v| v < f.pos.len())
-        .collect();
+    // hlab's worst-edge vertices by their rest positions (cm, as hlab
+    // printed them; `TEE_OLDER_P` = "label x y z;..."), matched to the
+    // file's garment vertices within 0.5 cm: indices differ between builds.
+    let spots = std::env::var("TEE_OLDER_P").unwrap_or_else(|_| {
+        "v8403 0.0 113.8 16.8;v8404 1.9 113.8 16.8;v8439 -0.0 114.9 16.9;v8440 2.0 114.9 16.9;v8477 2.0 115.8 17.0;v8478 3.9 115.9 16.9;v8513 3.8 116.2 17.0".into()
+    });
+    let mut labels: Vec<String> = Vec::new();
+    let mut ids: Vec<usize> = Vec::new();
+    for sp in spots.split(';') {
+        let t: Vec<&str> = sp.split_whitespace().collect();
+        let c: Point3 = [0, 1, 2].map(|i| t[i + 1].parse::<f32>().unwrap() / 100.0);
+        let v = (0..f.pos.len()).filter(|&v| f.cloth[v]).min_by(|&a, &d| length(sub(f.pos[a], c)).total_cmp(&length(sub(f.pos[d], c)))).unwrap();
+        let d = length(sub(f.pos[v], c));
+        assert!(d < 0.005, "{} {}: nearest garment vertex v{v} {} is {:.2} cm off", t[0], cm(c), cm(f.pos[v]), d * 100.0);
+        labels.push(t[0].to_string());
+        ids.push(v);
+    }
     // the skin alone, reindexed, so the solve sees only the body
     let mut map = vec![u32::MAX; f.pos.len()];
     let mut pos = Vec::new();
@@ -1970,6 +1981,9 @@ fn tee_older() {
         }
     }
     let _ = &near;
+    assert!(ttris.len() > 1000, "tee: only {} triangles", ttris.len());
+    let ty = geo.iter().map(|p| p[1]).fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
+    eprintln!("   tee y {:.0}..{:.0} cm", ty.0 * 100.0, ty.1 * 100.0);
     let bf = with_cloth(&sb, &geo, &ttris);
     eprintln!("== older hero: {} skin verts / {} tris, tee {} verts / {} tris; hlab vertices on the tee {} of {}", n, sb.solve_tris, geo.len(), ttris.len(), near.len(), ids.len());
     let e = panel_edges(&bf, &bf.cloth_tris, |_| true);
@@ -1985,12 +1999,13 @@ fn tee_older() {
         let rows = tee_rows(&bf, &wf);
         let fs = pose_folds(&bf, &rows, &e);
         eprintln!("   {lab:<9} port: bow {:.1} @{}; all {}", fs[bow].0, cm(fs[bow].1), fs.iter().map(|x| format!("{:.1}", x.0)).collect::<Vec<_>>().join(" "));
-        for &v in &ids {
+        for (lab_v, &v) in labels.iter().zip(&ids) {
             let p = f.pos[v];
             let t = (n..bf.pos.len()).min_by(|&a, &c| length(sub(bf.pos[a], p)).total_cmp(&length(sub(bf.pos[c], p)))).unwrap();
             let sk = skin_grid.knn(&sb.pos, p, 1).first().map(|x| x.1 as usize).unwrap();
+            assert!(length(sub(sb.pos[sk], p)) < 0.05, "{lab_v}: the nearest skin is {:.1} cm away", length(sub(sb.pos[sk], p)) * 100.0);
             eprintln!(
-                "      v{v} {} ({:.1} cm off): port {} | file {} || skin {} ({:.1} cm in): {}",
+                "      {lab_v} (file v{v}) {} ({:.1} cm off): port {} | file {} || skin {} ({:.1} cm in): {}",
                 cm(p),
                 length(sub(bf.pos[t], p)) * 100.0,
                 row_names(&f.skel, &rows[t]),
