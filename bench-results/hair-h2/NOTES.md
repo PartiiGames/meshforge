@@ -311,3 +311,39 @@ With bands kept (baby cards and sink on), wavy hero passes every gate,
 including the flare p95 that S5 failed (0.51 vs 0.61). Wavy game fails only
 flare max. Dropping the bands accounts for nearly all of the holes on wavy,
 and for about half of them on man.
+
+## Loop B: holes, direction, crossings, flare (B1-B7, 2026-12-03)
+
+**Crossing rule (from loop B on).** Roots are sunk 2-8 mm into the scalp
+by design, as the bake's are. A card-head crossing therefore counts only
+if the crossing triangle does not touch the card's sunk-root component:
+the vertices inside the head that connect, through other inside vertices,
+to the card's deepest vertex. The gate column is `c-head>root`
+(`card_head_tris_above` in the intersections JSON). The same rule is
+applied to the bake. Card-card crossings (`cc pairs`) are unchanged and
+must still come in at or under the bake's.
+
+What loop B changed (each behind `MF_LB_OFF=<name>`, numbers via `MF_LB_<NAME>`):
+- `width`: clump cards 3.5x the strand bundle width, scaled down for
+  short strands (max 50 mm; dense 60 mm). This gives the bake's layer
+  counts at hero (man 11 vs 10, bob 38 vs 33, wavy 48 vs 54).
+- `merge`: merges only within a layer (dense vs clump) and penalise
+  turns (`turn` 2.0).
+- `flow`: baby and fill cards only where main strands are within 15 mm,
+  with their direction from the main strands. This keeps man's faded nape
+  bare, as the bake's is.
+- `short`: drop clump strands under 10 mm. `dense`: keep 55% of the
+  dense strands (the bake keeps about half).
+- `back`: shift sunk roots back along the scalp by 1.5x the sink depth.
+- `segs`: cap at 5 segments at game when cards need clearance.
+- `twist`: 0 (alternate +-12 deg twist made neighbours cross).
+- `pin`: 25 mm root pin. `follow` (B6): baby and fill cards take the
+  nearest guide card's weights, so they move with their neighbours.
+  This brought bob hero flare p95 from 0.50 to 0.40 (bake 0.43) and max
+  from 4.03 to 2.69 (bake 4.10). Wavy's max is unchanged (it is at guide
+  card tips).
+
+Tried and dropped: one card per guide strand at hero (`KEEP`, B5: long
+hero cc 208k vs 155k); subsampled LOD instead of merging (`SUB`, B5s:
+game holes much worse); game fill budget 0.25 (B4f: helps long game
+holes, worse for man game); clearance cap 4 (B4c).
