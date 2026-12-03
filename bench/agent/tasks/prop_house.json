@@ -1,0 +1,31 @@
+{
+ "id": "prop_house",
+ "kind": "prop",
+ "units": "m",
+ "title": "House",
+ "prompt": "Model a small cottage: walls, a pitched roof, a door, at least two windows and a chimney. About 6 m wide, 5 m deep and 5-6 m tall to the top of the roof. Keep it under 10000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "min": 5
+  },
+  "max_tris": 10000,
+  "ground": {
+   "tol": 0.01
+  },
+  "proportions": {
+   "height": [
+    4.0,
+    7.5
+   ],
+   "width": [
+    5.0,
+    9.0
+   ],
+   "depth": [
+    3.5,
+    8.0
+   ]
+  }
+ }
+}

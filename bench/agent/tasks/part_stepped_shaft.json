@@ -1,0 +1,54 @@
+{
+ "id": "part_stepped_shaft",
+ "kind": "part",
+ "units": "mm",
+ "title": "Stepped shaft",
+ "prompt": "Model a stepped round shaft standing upright on the ground, its axis vertical through the origin. From the bottom up it has three coaxial sections: 30 mm diameter for 40 mm, then 24 mm diameter for 60 mm, then 16 mm diameter for 30 mm (130 mm long overall). Flat ends, sharp steps. Use enough segments that it reads as round. Keep it under 3000 triangles.\n\nUnits are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis; \"the ground\" is up = 0. Build it as one closed (watertight) solid unless the task says otherwise.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "eq": 1
+  },
+  "genus": {
+   "eq": 0
+  },
+  "max_tris": 3000,
+  "bbox": {
+   "size": [
+    30,
+    130,
+    30
+   ],
+   "tol_rel": 0.01,
+   "tol_abs": 0.3,
+   "horizontal_any_order": true
+  },
+  "volume": {
+   "value": 61449.6,
+   "tol_rel": 0.03
+  },
+  "ground": {
+   "tol": 0.05
+  },
+  "centered": {
+   "tol": 0.5
+  },
+  "sections": [
+   {
+    "at": 20,
+    "width": 30,
+    "tol_abs": 0.6
+   },
+   {
+    "at": 70,
+    "width": 24,
+    "tol_abs": 0.6
+   },
+   {
+    "at": 115,
+    "width": 16,
+    "tol_abs": 0.6
+   }
+  ]
+ }
+}

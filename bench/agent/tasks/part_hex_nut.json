@@ -1,0 +1,37 @@
+{
+ "id": "part_hex_nut",
+ "kind": "part",
+ "units": "mm",
+ "title": "Hex nut",
+ "prompt": "Model a plain hex nut lying flat on the ground, centred on the origin horizontally: a regular hexagonal prism 17 mm across the flats and 8 mm thick, with two of its flats facing left and right. A round 10 mm through-hole (no thread) runs vertically through its centre. Keep it under 1000 triangles.\n\nUnits are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis; \"the ground\" is up = 0. Build it as one closed (watertight) solid unless the task says otherwise.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "eq": 1
+  },
+  "genus": {
+   "eq": 1
+  },
+  "max_tris": 1000,
+  "bbox": {
+   "size": [
+    17.0,
+    8,
+    19.629909152447276
+   ],
+   "tol_rel": 0.005,
+   "tol_abs": 0.15,
+   "horizontal_any_order": true
+  },
+  "volume": {
+   "value": 1373.93,
+   "tol_rel": 0.02
+  },
+  "ground": {
+   "tol": 0.05
+  },
+  "centered": {
+   "tol": 0.3
+  }
+ }
+}

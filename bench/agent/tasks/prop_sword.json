@@ -1,0 +1,31 @@
+{
+ "id": "prop_sword",
+ "kind": "prop",
+ "units": "m",
+ "title": "Sword",
+ "prompt": "Model a fantasy knight's sword standing upright on its pommel, tip pointing up: a long straight blade, a crossguard, a grip and a pommel. About 1 m long overall. Keep it under 3000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "min": 3
+  },
+  "max_tris": 3000,
+  "ground": {
+   "tol": 0.005
+  },
+  "proportions": {
+   "height": [
+    0.85,
+    1.25
+   ],
+   "width": [
+    0.14,
+    0.35
+   ],
+   "depth": [
+    0.0,
+    0.08
+   ]
+  }
+ }
+}

@@ -1,0 +1,49 @@
+{
+ "id": "part_box_with_lid",
+ "kind": "part",
+ "units": "mm",
+ "title": "Box with lid",
+ "prompt": "Model an open-topped box and its separate lid, as two separate closed solids. The box stands on the ground, centred on the origin horizontally: outside 100 mm long, 70 mm wide and 60 mm tall, with 4 mm thick walls and a 4 mm thick floor, open at the top. The lid is a flat plate 100 mm by 70 mm and 6 mm thick, with a rectangular locating rim on its underside that fits inside the box opening: the rim's outside is 91.6 mm by 61.6 mm (0.2 mm clearance each side), its walls are 3 mm thick and it is 4 mm tall. Show the lid floating above the box, right way up and aligned with it: the bottom of the rim at 76 mm and the top of the lid at 86 mm. Keep the two under 3000 triangles in total.\n\nUnits are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis; \"the ground\" is up = 0. Build it as one closed (watertight) solid unless the task says otherwise.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "eq": 2
+  },
+  "genus": {
+   "eq": 0
+  },
+  "max_tris": 3000,
+  "bbox": {
+   "size": [
+    100,
+    86,
+    70
+   ],
+   "tol_rel": 0.005,
+   "tol_abs": 0.3,
+   "horizontal_any_order": true
+  },
+  "volume": {
+   "value": 146108.8,
+   "tol_rel": 0.02
+  },
+  "ground": {
+   "tol": 0.05
+  },
+  "centered": {
+   "tol": 0.5
+  },
+  "sections": [
+   {
+    "at": 30,
+    "width": 100,
+    "tol_abs": 0.5
+   },
+   {
+    "at": 81,
+    "width": 100,
+    "tol_abs": 0.5
+   }
+  ]
+ }
+}

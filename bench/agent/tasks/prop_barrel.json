@@ -1,0 +1,31 @@
+{
+ "id": "prop_barrel",
+ "kind": "prop",
+ "units": "m",
+ "title": "Barrel",
+ "prompt": "Model a wooden barrel standing upright, about 90 cm tall and 60 cm across at its widest, with a bulging middle and at least two metal hoops. Keep it under 6000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "min": 3
+  },
+  "max_tris": 6000,
+  "ground": {
+   "tol": 0.005
+  },
+  "proportions": {
+   "height": [
+    0.75,
+    1.05
+   ],
+   "width": [
+    0.5,
+    0.75
+   ],
+   "depth": [
+    0.5,
+    0.75
+   ]
+  }
+ }
+}

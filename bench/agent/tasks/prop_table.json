@@ -1,0 +1,31 @@
+{
+ "id": "prop_table",
+ "kind": "prop",
+ "units": "m",
+ "title": "Table",
+ "prompt": "Model a rectangular wooden dining table for four to six people, with a flat top about 75 cm high and four legs. Keep it under 5000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "min": 5
+  },
+  "max_tris": 5000,
+  "ground": {
+   "tol": 0.005
+  },
+  "proportions": {
+   "height": [
+    0.68,
+    0.82
+   ],
+   "width": [
+    1.2,
+    1.9
+   ],
+   "depth": [
+    0.7,
+    1.05
+   ]
+  }
+ }
+}

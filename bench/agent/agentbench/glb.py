@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Minimal GLB (glTF 2.0 binary) reader and writer, standard library only.
+
+The reader flattens every triangle primitive of every mesh instance in the
+default scene into world space (node TRS / matrix hierarchy applied). Each
+primitive instance is kept separate, so the scorer can weld vertices inside a
+primitive without fusing two objects that merely touch.
+"""
+from __future__ import annotations
+
+import json
+import math
+import struct
+
+_COMPONENT = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), 5126: ("f", 4)}
+_NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+class GlbError(Exception):
+    pass
+
+
+def _mat_mul(a, b):
+    # 4x4 column-major (glTF) multiply: returns a*b
+    out = [0.0] * 16
+    for c in range(4):
+        for r in range(4):
+            out[c * 4 + r] = sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4))
+    return out
+
+
+_IDENT = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+
+
+def _node_matrix(node):
+    if "matrix" in node:
+        return [float(v) for v in node["matrix"]]
+    t = node.get("translation", [0, 0, 0])
+    x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+    s = node.get("scale", [1, 1, 1])
+    r = [
+        1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+        2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+        2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0,
+        0, 0, 0, 1,
+    ]
+    for c in range(3):
+        for k in range(3):
+            r[c * 4 + k] *= s[c]
+    r[12], r[13], r[14] = t
+    return r
+
+
+def _apply(m, p):
+    x, y, z = p
+    return (
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    )
+
+
+def _det3(m):
+    return (m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]))
+
+
+def parse_glb(data: bytes):
+    if len(data) < 20 or data[:4] != b"glTF":
+        raise GlbError("not a GLB file")
+    _, version, length = struct.unpack_from("<4sII", data, 0)
+    if version != 2:
+        raise GlbError(f"GLB version {version} unsupported")
+    off, js, binchunk = 12, None, b""
+    while off + 8 <= min(length, len(data)):
+        clen, ctype = struct.unpack_from("<II", data, off)
+        chunk = data[off + 8: off + 8 + clen]
+        if ctype == 0x4E4F534A:
+            js = json.loads(chunk.decode("utf-8"))
+        elif ctype == 0x004E4942:
+            binchunk = chunk
+        off += 8 + clen
+    if js is None:
+        raise GlbError("GLB has no JSON chunk")
+    return js, binchunk
+
+
+def _accessor(js, binchunk, idx):
+    acc = js["accessors"][idx]
+    if "sparse" in acc:
+        raise GlbError("sparse accessors unsupported")
+    fmt, size = _COMPONENT[acc["componentType"]]
+    n = _NCOMP[acc["type"]]
+    count = acc["count"]
+    bv = js["bufferViews"][acc["bufferView"]]
+    if bv.get("buffer", 0) != 0:
+        raise GlbError("external buffers unsupported")
+    base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    stride = bv.get("byteStride") or size * n
+    out = []
+    st = struct.Struct("<" + fmt * n)
+    for i in range(count):
+        v = st.unpack_from(binchunk, base + i * stride)
+        out.append(v if n > 1 else v[0])
+    return out
+
+
+def load_glb(path_or_bytes):
+    """Returns a list of primitive instances: {"name", "positions", "triangles"} in world space."""
+    data = path_or_bytes if isinstance(path_or_bytes, (bytes, bytearray)) else open(path_or_bytes, "rb").read()
+    js, binchunk = parse_glb(bytes(data))
+    for ext in js.get("extensionsRequired", []):
+        raise GlbError(f"required extension {ext} unsupported")
+    nodes = js.get("nodes", [])
+    scenes = js.get("scenes", [])
+    if scenes:
+        roots = scenes[js.get("scene", 0)].get("nodes", [])
+    else:
+        children = {c for n in nodes for c in n.get("children", [])}
+        roots = [i for i in range(len(nodes)) if i not in children]
+    prims = []
+
+    def visit(i, parent, depth):
+        if depth > 64:
+            raise GlbError("node hierarchy too deep")
+        node = nodes[i]
+        m = _mat_mul(parent, _node_matrix(node))
+        if "mesh" in node:
+            mesh = js["meshes"][node["mesh"]]
+            flip = _det3(m) < 0
+            for pi, prim in enumerate(mesh.get("primitives", [])):
+                mode = prim.get("mode", 4)
+                if mode != 4 or "POSITION" not in prim["attributes"]:
+                    continue
+                pos = [_apply(m, p) for p in _accessor(js, binchunk, prim["attributes"]["POSITION"])]
+                if "indices" in prim:
+                    idx = _accessor(js, binchunk, prim["indices"])
+                else:
+                    idx = list(range(len(pos)))
+                tris = []
+                for t in range(0, len(idx) - 2, 3):
+                    a, b, c = idx[t], idx[t + 1], idx[t + 2]
+                    tris.append((a, c, b) if flip else (a, b, c))
+                prims.append({"name": f"{node.get('name', mesh.get('name', 'mesh'))}#{pi}", "positions": pos, "triangles": tris})
+        for c in node.get("children", []):
+            visit(c, m, depth + 1)
+
+    for r in roots:
+        visit(r, _IDENT, 0)
+    return prims
+
+
+def write_glb(path, meshes):
+    """Writes a GLB with one node per mesh. meshes: [(name, positions, triangles, translation|None)]."""
+    binbuf = bytearray()
+    js = {"asset": {"version": "2.0", "generator": "agentbench test writer"}, "scenes": [{"nodes": []}], "scene": 0,
+          "nodes": [], "meshes": [], "accessors": [], "bufferViews": []}
+    for name, pos, tris, tr in meshes:
+        po = len(binbuf)
+        for p in pos:
+            binbuf += struct.pack("<3f", *p)
+        io = len(binbuf)
+        for t in tris:
+            binbuf += struct.pack("<3I", *t)
+        mins = [min(p[k] for p in pos) for k in range(3)]
+        maxs = [max(p[k] for p in pos) for k in range(3)]
+        bv0 = len(js["bufferViews"])
+        js["bufferViews"] += [{"buffer": 0, "byteOffset": po, "byteLength": io - po},
+                              {"buffer": 0, "byteOffset": io, "byteLength": len(binbuf) - io}]
+        a0 = len(js["accessors"])
+        js["accessors"] += [{"bufferView": bv0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": mins, "max": maxs},
+                            {"bufferView": bv0 + 1, "componentType": 5125, "count": len(tris) * 3, "type": "SCALAR"}]
+        js["meshes"].append({"name": name, "primitives": [{"attributes": {"POSITION": a0}, "indices": a0 + 1}]})
+        node = {"name": name, "mesh": len(js["meshes"]) - 1}
+        if tr:
+            node["translation"] = list(tr)
+        js["scenes"][0]["nodes"].append(len(js["nodes"]))
+        js["nodes"].append(node)
+    js["buffers"] = [{"byteLength": len(binbuf)}]
+    jb = json.dumps(js).encode()
+    jb += b" " * ((4 - len(jb) % 4) % 4)
+    binbuf += b"\0" * ((4 - len(binbuf) % 4) % 4)
+    total = 12 + 8 + len(jb) + 8 + len(binbuf)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, total))
+        f.write(struct.pack("<II", len(jb), 0x4E4F534A) + jb)
+        f.write(struct.pack("<II", len(binbuf), 0x004E4942) + bytes(binbuf))
+
+
+# Test helpers: closed, outward-wound primitive meshes.
+def box(cx, cy, cz, sx, sy, sz):
+    hx, hy, hz = sx / 2, sy / 2, sz / 2
+    p = [(cx + x * hx, cy + y * hy, cz + z * hz) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    # index = (x>0)*4 + (y>0)*2 + (z>0)
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    tris = []
+    for a, b, c, d in quads:
+        tris += [(a, b, c), (a, c, d)]
+    return p, tris
+
+
+def cylinder(cx, cy0, cz, r, h, seg, phase=0.0):
+    p = []
+    for k in range(seg):
+        a = phase + 2 * math.pi * k / seg
+        p.append((cx + r * math.cos(a), cy0, cz + r * math.sin(a)))
+    for k in range(seg):
+        a = phase + 2 * math.pi * k / seg
+        p.append((cx + r * math.cos(a), cy0 + h, cz + r * math.sin(a)))
+    p += [(cx, cy0, cz), (cx, cy0 + h, cz)]
+    b, t = 2 * seg, 2 * seg + 1
+    tris = []
+    for k in range(seg):
+        k1 = (k + 1) % seg
+        tris += [(k, seg + k1, k1), (k, seg + k, seg + k1)]
+        tris.append((b, k, k1))
+        tris.append((t, seg + k1, seg + k))
+    return p, tris

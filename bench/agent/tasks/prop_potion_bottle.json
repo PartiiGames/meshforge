@@ -1,0 +1,31 @@
+{
+ "id": "prop_potion_bottle",
+ "kind": "prop",
+ "units": "m",
+ "title": "Potion bottle",
+ "prompt": "Model a fantasy potion bottle: a round glass body, a narrow neck, and a cork stopper. About 20 cm tall. Keep it under 4000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "score": {
+  "watertight": true,
+  "components": {
+   "min": 2
+  },
+  "max_tris": 4000,
+  "ground": {
+   "tol": 0.002
+  },
+  "proportions": {
+   "height": [
+    0.14,
+    0.3
+   ],
+   "width": [
+    0.07,
+    0.18
+   ],
+   "depth": [
+    0.07,
+    0.18
+   ]
+  }
+ }
+}
