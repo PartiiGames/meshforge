@@ -460,3 +460,9 @@ taper-aware cover, C7 no baby cards.
 
 Still-image holes did not drop below 2.0 in two runs after C16, so man
 game stops here (the coordinator's rule) and bob game is next.
+
+**Open cause, man game (stopped at C17x):** the bake covers the scalp with
+one smooth swept layer of long cards. Ours is chunky clump cards, and in the
+three-quarter view the scalp shows through the gaps between them. That is
+what is left of the still-image holes (C17x 3.51 vs 0.31). The fix is a
+smoother swept outer layer, not more inner cards.
