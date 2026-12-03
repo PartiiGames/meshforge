@@ -3,7 +3,7 @@
 // Run: node --test web/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { initSync, Session } from '../pkg/meshforge_wasm.js';
 import { EXAMPLES } from '../core.js';
 
@@ -250,6 +250,7 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   assert.equal(r.results[3].skin.unweighted, 0);
   assert.equal(r.results[3].skin.skeleton, 'arm_rig');
   const glb = Buffer.from(r.results[4].glb_base64, 'base64');
+  if (process.env.RIG_GLB_OUT) writeFileSync(process.env.RIG_GLB_OUT, glb);
   let h = 0xcbf29ce484222325n;
   for (const b of glb) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
   const hex = h.toString(16).padStart(16, '0');

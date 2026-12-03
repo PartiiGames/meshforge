@@ -442,7 +442,11 @@ fn rig_glb_hash_is_stable() {
             .as_str()
             .unwrap()
             .to_string();
-        fnv(&base64::decode(&b64).unwrap())
+        let glb = base64::decode(&b64).unwrap();
+        if let Ok(p) = std::env::var("RIG_GLB_OUT") {
+            std::fs::write(p, &glb).unwrap();
+        }
+        fnv(&glb)
     };
     let h = hash();
     assert_eq!(h, hash());
