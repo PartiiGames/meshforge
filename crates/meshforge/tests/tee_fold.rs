@@ -162,7 +162,7 @@ fn mx(name: &str) -> String {
         "Chest" => "hl_spine02".into(),
         "Neck1" => "hl_neck02".into(),
         "Neck2" => "hl_neck03".into(),
-        n => n.replace("UpperArm", "Arm").replace("LowerArm", "ForeArm"),
+        n => n.replace("UpperArm", "Arm").replace("LowerArm", "ForeArm").replace("UpperLeg", "UpLeg").replace("LowerLeg", "Leg"),
     }
 }
 
@@ -197,7 +197,7 @@ const GROUPS: [&str; 11] = ["Hips", "Spine", "Spine1", "Spine2", "Chest", "Upper
 fn group_of(s: &Skeleton) -> Vec<usize> {
     let r = |n: &str| find(s, n);
     let gird = below(s, &[r("LeftShoulder").unwrap(), r("RightShoulder").unwrap()]);
-    let legs = below(s, &[r("LeftUpperLeg").or(r("LeftUpLeg")).unwrap(), r("RightUpperLeg").or(r("RightUpLeg")).unwrap()]);
+    let legs = below(s, &[r("LeftUpperLeg").unwrap(), r("RightUpperLeg").unwrap()]);
     let neck1 = below(s, &[r("Neck1").or(r("Head")).unwrap()]);
     (0..s.len())
         .map(|j| {
@@ -495,6 +495,41 @@ fn hlab_cells() -> HashMap<(String, String, String), (f32, f32)> {
     out
 }
 
+/// hlab's listed corners per cell: (body, tier, pose) → [(which, point
+/// in m, hlab's row text)], `which` = "1ee2048 worst" or "MH at the same spot".
+fn hlab_corners() -> HashMap<(String, String, String), Vec<(String, Point3, String)>> {
+    let mut out: HashMap<_, Vec<_>> = HashMap::new();
+    let Some(p) = std::env::var_os("TEE_CELLS") else { return out };
+    let Ok(text) = std::fs::read_to_string(p) else { return out };
+    let mut cur: Option<(String, String, String)> = None;
+    for l in text.lines() {
+        let f: Vec<&str> = l.split(" | ").collect();
+        if f.len() == 4 && f[3].starts_with("overnight") {
+            cur = Some((f[0].to_string(), f[1].to_string(), f[2].to_string()));
+            continue;
+        }
+        let Some(c) = &cur else { continue };
+        let t = l.trim();
+        let which = if t.starts_with("1ee2048 worst") {
+            "1ee2048"
+        } else if t.starts_with("MH at the same spot") {
+            "MH"
+        } else {
+            continue;
+        };
+        // the corners: "[x,y,z] Name w Name w ..." separated by " ; " after the last '|'
+        let tail = t.rsplit(" | ").next().unwrap_or("");
+        for corner in tail.split(" ; ") {
+            let Some(end) = corner.find(']') else { continue };
+            let xyz: Vec<f32> = corner[1..end].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if xyz.len() == 3 {
+                out.entry(c.clone()).or_default().push((which.to_string(), [xyz[0] / 100.0, xyz[1] / 100.0, xyz[2] / 100.0], corner[end + 1..].trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
 fn glb_pairs() -> Option<(PathBuf, Vec<(String, String)>)> {
     let dir = PathBuf::from(std::env::var_os("TEE_GLB")?);
     let only = std::env::var("TEE_ONLY").ok();
@@ -529,6 +564,7 @@ fn tee_cells() {
     };
     assert!(!pairs.is_empty(), "TEE_GLB has no tee GLB pairs");
     let cells = hlab_cells();
+    let corners = hlab_corners();
     let mut worst_gap = 0f32;
     for (body, tier) in pairs {
         let (mh, ours) = read_pair(&dir, &body, &tier);
@@ -541,6 +577,31 @@ fn tee_cells() {
             mh.cloth_tris.len(),
             scale_of(&mh)
         );
+        let nc = |b: &Body| b.cloth.iter().filter(|&&x| x).count();
+        let cl_same = nc(&mh) == nc(&ours) && (0..mh.pos.len().min(ours.pos.len())).filter(|&v| mh.cloth[v]).all(|v| mh.pos[v] == ours.pos[v]);
+        eprintln!("  cloth verts MH {} / 1ee2048 {}, cloth positions identical: {cl_same}", nc(&mh), nc(&ours));
+        // the files' rows at hlab's listed corners (first listed pose of this body and tier)
+        if std::env::var("TEE_ROWS").is_ok() {
+            let mut seen = std::collections::HashSet::new();
+            for ((cb, ct, cp), list) in &corners {
+                if *cb != body || *ct != tier {
+                    continue;
+                }
+                for (which, p, txt) in list {
+                    if !seen.insert((which.clone(), p.map(|x| (x * 1e3) as i32))) {
+                        continue;
+                    }
+                    let f = if which == "MH" { &mh } else { &ours };
+                    let v = (0..f.pos.len()).filter(|&v| f.cloth[v]).min_by(|&a, &c| length(sub(f.pos[a], *p)).total_cmp(&length(sub(f.pos[c], *p)))).unwrap();
+                    eprintln!(
+                        "    row {which:<7} {} ({cp}): file v{v} at {:.1} mm: {} | hlab: {txt}",
+                        cm(*p),
+                        length(sub(f.pos[v], *p)) * 1e3,
+                        row_names(&f.skel, &f.weights[v])
+                    );
+                }
+            }
+        }
         let e_mh = panel_edges(&mh, &mh.cloth_tris, |_| true);
         let e_ours = panel_edges(&ours, &ours.cloth_tris, |_| true);
         let f_mh = pose_folds(&mh, &mh.weights, &e_mh);
@@ -1025,7 +1086,7 @@ fn body_report(b: &Body, tier: &str) {
         cm(jp(s, find(s, "Neck").unwrap())),
         cm(jp(s, find(s, "LeftShoulder").unwrap())),
         cm(jp(s, find(s, "LeftUpperArm").unwrap())),
-        cm(jp(s, find(s, "LeftUpLeg").unwrap())),
+        cm(jp(s, find(s, "LeftUpperLeg").unwrap())),
     );
     let t0 = std::time::Instant::now();
     let sets: Vec<(&str, Vec<Influences4>)> = variants()
@@ -1139,8 +1200,21 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
     pos.extend(cl.iter().map(|&v| mh.pos[v]));
     let ctris: Vec<[u32; 3]> = mh.cloth_tris.iter().map(|t| t.map(|v| map[&(v as usize)])).collect();
     tris.extend_from_slice(&ctris);
-    let jm: Vec<u16> = mh.skel.bones.iter().map(|x| b.skel.find(&x.name).unwrap_or(0)).collect();
+    let jm_of = |sk: &Skeleton| -> Vec<u16> { sk.bones.iter().map(|x| b.skel.find(&x.name).unwrap_or(0)).collect() };
+    let (jm, jo) = (jm_of(&mh.skel), jm_of(&ours.skel));
     let remap = |w: &Influences4| -> Influences4 { (w.0.map(|j| jm[j as usize]), w.1) };
+    let remap_o = |w: &Influences4| -> Influences4 { (w.0.map(|j| jo[j as usize]), w.1) };
+    // our re-solves against the 1ee2048 file's skin rows (vertices at the same place)
+    let og = Grid::new(&ours.pos, (0..ours.pos.len()).filter(|&v| ours.skin[v]), 0.02);
+    let pairs: Vec<(usize, usize)> = (0..b.solve_n)
+        .filter(|&v| b.skin[v])
+        .filter_map(|v| og.knn(&ours.pos, b.pos[v], 1).first().filter(|x| x.0 < 1e-5).map(|x| (v, x.1 as usize)))
+        .collect();
+    for (nm, w) in sets {
+        let gap = pairs.iter().map(|&(v, u)| row_gap(&[w[v]], &[remap_o(&ours.weights[u])], &[0])).sum::<f32>() / pairs.len().max(1) as f32;
+        let close = pairs.iter().filter(|&&(v, u)| row_gap(&[w[v]], &[remap_o(&ours.weights[u])], &[0]) < 0.02).count();
+        eprintln!("   skin rows {nm:<10} vs 1ee2048 file on {} shared skin verts: mean row gap {gap:.3}, within 0.02 on {close}", pairs.len());
+    }
     let mut cloth = vec![false; pos.len()];
     cloth[b.solve_n..].iter_mut().for_each(|x| *x = true);
     let mut skin_m = b.skin[..b.solve_n].to_vec();
@@ -1148,7 +1222,14 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
     let mut gw_mh = b.weights[..b.solve_n].to_vec();
     gw_mh.extend(cl.iter().map(|&v| remap(&mh.weights[v])));
     let mut gw_ours = b.weights[..b.solve_n].to_vec();
-    gw_ours.extend(cl.iter().map(|&v| remap(&ours.weights[v])));
+    let oc = Grid::new(&ours.pos, (0..ours.pos.len()).filter(|&v| ours.cloth[v]), 0.02);
+    let mut far = 0usize;
+    gw_ours.extend(cl.iter().map(|&v| {
+        let (d, u) = oc.knn(&ours.pos, mh.pos[v], 1)[0];
+        far += (d > 1e-4) as usize;
+        remap_o(&ours.weights[u as usize])
+    }));
+    eprintln!("   1ee2048 cloth rows matched by position ({far} of {} farther than 0.1 mm)", cl.len());
     let gb = Body {
         name: format!("man {tier} glb tee on baseline skin"),
         pos,
