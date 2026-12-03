@@ -32,3 +32,10 @@ bench = false
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "sweep"
+path = "fuzz_targets/sweep.rs"
+test = false
+doc = false
+bench = false

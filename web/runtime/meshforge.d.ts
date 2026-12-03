@@ -105,6 +105,8 @@ declare module "meshforge" {
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
+    /** sweep / pipe: face id ranges [first, count] by part. */
+    face_groups?: { side: [number, number]; inner?: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -859,6 +861,56 @@ declare module "meshforge" {
     /** Moves the result here. Default [0,0,0]. */
     center?: Vec3;
   }
+  /** Adds an object: a closed 2D profile swept along a 3D path with rotation-minimizing frames (no unwanted twist), mitred at corners. Open paths get caps; closed paths join seamlessly. The result's face_groups gives the side, cap_start and cap_end face ids. Faces: (path segments x smooth) x profile points, + 2 caps.
+   *  @example {"name":"rail","op":"sweep","path":[[0,1,0],[1,1,0],[1,1,1]],"profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"smooth":8} */
+  export interface SweepCommand {
+    op: "sweep";
+    /** Closed outline [[x,y],...], 3+ points, either winding, not repeating the first point; x runs across the path, y along up. */
+    profile: Array<[number, number]>;
+    /** Path points [[x,y,z],...] in order (2+, 3+ when closed). Repeated points are dropped; turns over 175 degrees are an error. */
+    path: Vec3[];
+    /** Object name (must be new). Default: sweep, made unique. */
+    name?: string;
+    /** The path is a loop (last point joins the first; no caps). Also inferred when the last point repeats the first. Default false. */
+    closed?: boolean;
+    /** Round the path into a Catmull-Rom curve through its points, with this many samples per segment (8 is plenty). Default: the polyline as given, with mitred corners. Range >= 0, <= 64. */
+    smooth?: number;
+    /** Twist about the path from start to end, degrees (closed paths: a multiple of 360). Default 0. */
+    twist_deg?: number;
+    /** Profile scale: one number, or [start, end] for a taper (linear along the path; closed paths: one number). Default 1. */
+    scale?: number | [number, number];
+    /** Close the ends of an open path. Default true. */
+    caps?: boolean;
+    /** Where the profile's +y points at the start (projected across the path). Default [0,1,0], or [0,0,1] when the path starts along Y. */
+    up?: Vec3;
+    /** Where the profile is wider than the path's turn radius: clamp shrinks it there so the surface does not fold; warn keeps the size. Both warn. Default "clamp". */
+    tight_turns?: "clamp" | "warn";
+  }
+  /** Adds an object: a circle swept along a path (a rod, or a hollow tube with inner_radius). Also accepted as op tube. Same path rules and face_groups as sweep. Faces: (path segments x smooth) x segments (x2 when hollow), + caps (2, or 2 x segments when hollow).
+   *  @example {"name":"handle","op":"pipe","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"segments":12,"smooth":6} */
+  export interface PipeCommand {
+    op: "pipe";
+    /** Path points [[x,y,z],...] in order (2+, 3+ when closed). */
+    path: Vec3[];
+    /** Outer radius. Range > 0. */
+    radius: number;
+    /** Object name (must be new). Default: pipe, made unique. */
+    name?: string;
+    /** Makes it hollow with this inner radius (below radius); the caps become rings. Default: solid. Range > 0. */
+    inner_radius?: number;
+    /** Segments around. Default 16. Range >= 3, <= 4096. */
+    segments?: number;
+    /** The path is a loop (no caps). Default false. */
+    closed?: boolean;
+    /** Catmull-Rom samples per path segment (8 is plenty). Default: the polyline, mitred at corners. Range >= 0, <= 64. */
+    smooth?: number;
+    /** Radius scale: one number, or [start, end] for a taper (closed paths: one number). Default 1. */
+    scale?: number | [number, number];
+    /** Close the ends of an open path. Default true. */
+    caps?: boolean;
+    /** Where the radius is larger than the path's turn radius: clamp shrinks it there so the surface does not fold; warn keeps the size. Both warn. Default "clamp". */
+    tight_turns?: "clamp" | "warn";
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -900,7 +952,9 @@ declare module "meshforge" {
     | ImportStlCommand
     | ExportStlCommand
     | HelixCommand
-    | ThreadCommand;
+    | ThreadCommand
+    | SweepCommand
+    | PipeCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

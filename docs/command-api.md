@@ -97,6 +97,7 @@ through JSON commands. The same contract works natively
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
+| `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -214,8 +215,8 @@ that survive. Tags never change geometry or the exported file.
 | tag | written by |
 |---|---|
 | `top`, `bottom` | cube +Y / -Y face; cylinder, cone, capsule ends; sphere and torus faces facing up / down |
-| `side` | cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level |
-| `cap` | cylinder and cone end discs, capsule hemispheres |
+| `side` | cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level; `sweep` / `pipe` walls (outer wall of a hollow pipe) |
+| `cap` | cylinder and cone end discs, capsule hemispheres, `sweep` / `pipe` end caps |
 | `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front` |
 | `extruded` | `extrude`: the caps (they keep their other tags, so an extruded top is still `top`) |
 | `extrude_wall` | `extrude`: the new side walls (no other built-in tags) |
@@ -223,7 +224,7 @@ that survive. Tags never change geometry or the exported file.
 | `inset_wall` | `inset`: the ring around them (keeping position tags such as `top`) |
 | `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
 | `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags, built-in and user, are dropped). A `union` keeps `with`'s tags. |
-| `inner`, `cap_start`, `cap_end` | reserved for the revolve / loft / sweep generators (inner wall, start and end caps) |
+| `inner`, `cap_start`, `cap_end` | the revolve / loft / sweep generators: inner wall (a hollow `pipe`), start and end caps (`sweep` / `pipe` on an open path, also `cap`) |
 | `side`, `cap`, `cap_start`, `cap_end` | `helix` tube: the tube wall is `side`; its start and end discs are `cap` plus `cap_start` / `cap_end` |
 | `side`, `top`, `bottom`, `cap` | `thread`: the threaded wall is `side`; the end discs are `cap` plus `top` / `bottom` |
 
@@ -1014,6 +1015,98 @@ faces lost it; a name no face carries is an `invalid_argument`.
 ```json
 {"op":"untag","object":"plate","name":"hole"}
 ```
+
+### sweep
+
+Adds an object: a closed 2D `profile` swept along a 3D `path`. Use it for
+railings, sword guards, handles, horns, frames and trims: one command
+instead of a chain of extrudes.
+
+- `profile`: the outline `[[x, y], ...]`, 3+ points, either winding (do not
+  repeat the first point). x runs across the path, y along `up`. It must
+  not cross itself.
+- `path`: points `[[x, y, z], ...]` in order. As given it is a polyline with
+  mitred corners (the ring at a corner is stretched so the bar keeps its
+  thickness). `"smooth": N` rounds it into a Catmull-Rom curve through the
+  same points with N samples per segment (centripetal, so no loops or
+  cusps). The curve passes through every point, so at a sharp corner it
+  bulges a little past it (about a tenth of the shorter leg; the 1 m rail
+  below reaches x = 1.10): to keep a corner exact, leave `smooth` off or
+  add points either side of it. Repeated points are dropped; a turn over
+  175 degrees is an error.
+- `closed: true` (or a last point equal to the first) makes a loop: the end
+  joins the start with no seam and no caps. A last point equal to the first
+  with a `[start, end]` scale or a twist that is not a multiple of 360 stays
+  open (with a warning), since those ends cannot meet.
+- The profile is carried by rotation-minimizing frames, so it does not spin
+  around the path on its own. `up` sets where the profile's +y points at
+  the start (default +Y, or +Z if the path starts along Y). `twist_deg` adds
+  a twist from start to end (on a closed path, a multiple of 360).
+- `scale`: one number, or `[start, end]` for a taper (a horn: `[1, 0.05]`).
+- `caps` (default true) closes the ends of an open path: one n-gon each.
+- `tight_turns`: where the profile reaches further across a bend than the
+  turn radius, neighbouring rings would cross and fold the surface. `clamp`
+  (default) shrinks the profile at those points just enough to stop it;
+  `warn` keeps the size. Both add a warning naming the path point and the
+  fix (smooth the path, space its points out, or make the profile smaller).
+  The shrink tapers over 3 rings each side, so the bar narrows into the
+  bend instead of notching.
+- Not checked: a path that comes back near itself (an S that touches, a
+  coil with too little pitch) can make the surface pass through itself.
+  `query` `validate` reports self-intersections; keep the path's loops at
+  least twice the profile's size apart.
+
+Faces: path segments x `smooth` x profile points, plus 2 caps. The budget
+is checked from these numbers before anything is built. UVs: U around the
+profile, V along the path; caps mapped flat.
+
+```json
+{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8}
+```
+
+```json
+{"op":"sweep","name":"horn","profile":[[0.1,0],[0,0.1],[-0.1,0],[0,-0.1]],"path":[[0,0,0],[0,0.3,0.1],[0.1,0.5,0.4]],"smooth":8,"scale":[1,0.05],"twist_deg":90}
+```
+
+Result: `created_objects`, `counts`, `stats`, and `face_groups`, e.g.
+`{"side":[0,64],"cap_start":[64,1],"cap_end":[65,1]}` (face ids `first ..
+first+count`), so you can `select` `{"faces":[65]}` to inset or extrude an
+end. The faces also carry tags: `side` (walls), `cap` plus `cap_start` /
+`cap_end` (ends), and `inner` (a hollow pipe's inner wall; its range is
+`face_groups.inner`), so
+`{"select":{"tag":"cap_end"}}` works without ids. Warnings for dropped
+repeated points, an inferred closed path,
+`caps` on a closed path, and tight turns.
+
+Errors (`invalid_argument`, each with a hint): `profile` with fewer than 3
+distinct points, no area, or crossing edges; `path` with fewer than 2
+distinct points (3 when closed) or a turn over 175 degrees (the point is
+named); `twist_deg` not a multiple of 360 or a `[start, end]` `scale` on a
+closed path; `up` along the path's first segment; `smooth` over 64.
+
+### pipe
+
+Adds an object: a circle of `radius` (`segments` around, default 16) swept
+along `path`, like `sweep`. `inner_radius` makes it hollow; the caps are
+then rings of quads. Also accepted as `"op":"tube"`. `path`, `closed`,
+`smooth`, `scale`, `caps`, `tight_turns`, the result's `face_groups` and the
+errors are as for `sweep`. Use it for mug handles, pipe runs, chair frames,
+cables and hoops.
+
+```json
+{"op":"pipe","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"segments":12,"smooth":6}
+```
+
+```json
+{"op":"tube","name":"hoop","path":[[1,0,0],[0,0,1],[-1,0,0],[0,0,-1]],"closed":true,"smooth":8,"radius":0.05,"inner_radius":0.04}
+```
+
+Faces: path segments x `smooth` x `segments` (twice when hollow), plus
+caps (2 solid, 2 x `segments` hollow). Errors as for `sweep`, plus
+`radius` not positive and `inner_radius` not between 0 and `radius`. For
+`sweep` with a hole through the library (`ops::sweep`, `inner`), the hole
+must have the profile's points in the same order and lie strictly inside
+it.
 
 ## Batches
 

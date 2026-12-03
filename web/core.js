@@ -109,6 +109,10 @@ export const EXAMPLES = [
   ['toggle modifier 0 off', { op: 'set_modifier', object: 'box', index: 0, enabled: false }],
   ['show modifier stack', { op: 'query', object: 'box', include: ['modifiers'] }],
   ['apply all modifiers', { op: 'apply_modifier', object: 'box', all: true }],
+  ['sweep: railing', { op: 'sweep', name: 'rail', profile: [[-0.04, -0.03], [0.04, -0.03], [0.04, 0.03], [-0.04, 0.03]], path: [[-1.5, 1, 1.5], [1.5, 1, 1.5], [1.5, 1, -1.5]], smooth: 8 }],
+  ['sweep: twisted horn', { op: 'sweep', name: 'horn', profile: [[0.15, 0], [0, 0.15], [-0.15, 0], [0, -0.15]], path: [[2, 0, 0], [2, 0.5, 0.2], [2.2, 0.9, 0.7]], smooth: 8, scale: [1, 0.05], twist_deg: 90 }],
+  ['pipe: hollow handle', { op: 'pipe', name: 'handle', path: [[0.5, 0.2, 0], [0.8, 0.2, 0], [0.8, 0.8, 0], [0.5, 0.8, 0]], radius: 0.05, inner_radius: 0.035, segments: 12, smooth: 6 }],
+  ['tube: closed hoop', { op: 'tube', name: 'hoop', path: [[1, -1, 0], [0, -1, 1], [-1, -1, 0], [0, -1, -1]], closed: true, smooth: 8, radius: 0.05 }],
   ['export glb', { op: 'export_glb' }],
   ['batch: new cube, raise top', [
     { op: 'create_primitive', kind: 'cube', name: 'tower', center: [0, 0.5, 2] },

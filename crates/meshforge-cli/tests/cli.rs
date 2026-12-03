@@ -1633,3 +1633,23 @@ fn packaged_copies_match_the_repository() {
         assert!(x == y, "{b} differs from {a}: copy it again (cp {a} {b})");
     }
 }
+
+#[test]
+fn sweep_and_pipe_round_trip() {
+    let d = tmpdir("sweep");
+    let cmds = r#"[{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8},
+{"op":"tube","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"inner_radius":0.03,"segments":12,"smooth":6}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][0]["face_groups"]["cap_end"], serde_json::json!([65, 1]));
+    assert_eq!(j["results"][1]["op"], "pipe");
+    assert!(d.join("props.glb").exists());
+    let r = run_in(&d, &["apply", "-", "--in", "props.glb"], Some(r#"{"op":"query","include":["objects"]}"#));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A degenerate path fails with a fix hint.
+    let r = run_in(&d, &["apply", "-"], Some(r#"{"op":"pipe","path":[[0,0,0]],"radius":0.1}"#));
+    let j = assert_fixable(&r, r.code.max(1));
+    assert_eq!(j["error"]["field"], "path");
+}

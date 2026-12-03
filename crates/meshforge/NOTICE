@@ -13,6 +13,8 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
     none of their code is linked into the library
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
+- libm 0.2 (MIT OR Apache-2.0), https://github.com/rust-lang/libm  [always on; portable
+  sin/cos/atan2 for ops/sweep and the weights code, so native and wasm32 give the same bits]
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
   features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,

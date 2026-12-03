@@ -726,6 +726,76 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
     },
+    /// Adds a new object: a closed 2D `profile` swept along a 3D `path`
+    /// with rotation-minimizing frames (`meshforge::ops::sweep`). Faces are
+    /// grouped `side`, `cap_start`, `cap_end` (see `face_groups` in the
+    /// result).
+    Sweep {
+        /// Closed outline `[[x, y], ...]` (3+ points, either winding); x
+        /// runs across the path, y along `up`.
+        profile: Vec<[f32; 2]>,
+        /// Path points `[[x, y, z], ...]` (2+; 3+ when closed).
+        path: Vec<[f32; 3]>,
+        /// Object name. Default `sweep`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The path is a loop (default false; also inferred when the last
+        /// point repeats the first).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        /// Catmull-Rom samples per path segment (default: the polyline as given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smooth: Option<u32>,
+        /// Twist from start to end, degrees (default 0; closed: multiple of 360).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist_deg: Option<f32>,
+        /// Profile scale: one number, or `[start, end]` (linear in length).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<SweepScale>,
+        /// Close the ends of an open path (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+        /// Where the profile's +y points at the start (default +Y; +Z for a
+        /// path starting along Y).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up: Option<[f32; 3]>,
+        /// Where the profile is wider than a turn: `clamp` (default) or `warn`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tight_turns: Option<TightTurnsArg>,
+    },
+    /// Adds a new object: a circle swept along a path (a pipe), optionally
+    /// hollow. Also accepted as `tube`.
+    #[serde(alias = "tube")]
+    Pipe {
+        /// Path points `[[x, y, z], ...]` (2+; 3+ when closed).
+        path: Vec<[f32; 3]>,
+        /// Outer radius.
+        radius: f32,
+        /// Object name. Default `pipe`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Hollow: inner radius, below `radius` (default: solid).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_radius: Option<f32>,
+        /// Segments around (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// The path is a loop (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        /// Catmull-Rom samples per path segment (default: the polyline).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smooth: Option<u32>,
+        /// Radius scale: one number, or `[start, end]` (a taper).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<SweepScale>,
+        /// Close the ends of an open path (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+        /// Where the radius is wider than a turn: `clamp` (default) or `warn`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tight_turns: Option<TightTurnsArg>,
+    },
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -771,6 +841,8 @@ pub const ALL_OPS: &[&str] = &[
     "export_stl",
     "helix",
     "thread",
+    "sweep",
+    "pipe",
 ];
 
 impl Command {
@@ -817,6 +889,8 @@ impl Command {
             Command::ExportStl { .. } => "export_stl",
             Command::Helix { .. } => "helix",
             Command::Thread { .. } => "thread",
+            Command::Sweep { .. } => "sweep",
+            Command::Pipe { .. } => "pipe",
         }
     }
 }
@@ -1007,6 +1081,35 @@ impl ScaleArg {
             ScaleArg::PerAxis(s) => s,
         }
     }
+}
+
+/// `sweep` / `pipe` scale: uniform, or `[start, end]`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "a number or a [start, end] array")]
+pub enum SweepScale {
+    /// Same scale all along.
+    Uniform(f32),
+    /// Scale at the start and at the end, linear in arc length.
+    Ends([f32; 2]),
+}
+
+impl SweepScale {
+    pub(crate) fn ends(self) -> [f32; 2] {
+        match self {
+            SweepScale::Uniform(s) => [s; 2],
+            SweepScale::Ends(e) => e,
+        }
+    }
+}
+
+/// `sweep` / `pipe` tight-turn policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TightTurnsArg {
+    /// Shrink the profile at too-tight turns so the surface does not fold.
+    Clamp,
+    /// Keep the size and warn.
+    Warn,
 }
 
 /// Transform pivot.
@@ -1901,6 +2004,10 @@ pub struct CommandResult {
     /// documented positional tags out, to keep replies short.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_tags: Vec<String>,
+    /// `sweep` / `pipe`: face id ranges `[first, count]` by part (`side`,
+    /// `inner` for a hollow pipe, `cap_start`, `cap_end`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_groups: Option<std::collections::BTreeMap<String, [u32; 2]>>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

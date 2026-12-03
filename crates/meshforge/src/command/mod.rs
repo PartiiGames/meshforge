@@ -26,10 +26,13 @@ mod preview;
 pub mod schema;
 mod select;
 mod tags;
+mod sweep_cmd;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
+#[cfg(test)]
+mod tests_sweep;
 #[cfg(test)]
 mod tests_modifiers;
 #[cfg(test)]
@@ -1671,6 +1674,7 @@ impl Session {
                     })?;
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
+            c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -2974,7 +2978,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::ImportObj { name, .. }
         | Command::ImportStl { name, .. }
         | Command::Helix { name, .. }
-        | Command::Thread { name, .. } => name.as_deref(),
+        | Command::Thread { name, .. }
+        | Command::Sweep { name, .. }
+        | Command::Pipe { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }

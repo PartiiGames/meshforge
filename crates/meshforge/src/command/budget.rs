@@ -331,6 +331,45 @@ impl Session {
                         .hint("reduce the mesh before mirroring"),
                 )
             }
+            Command::Sweep {
+                profile,
+                path,
+                closed,
+                smooth,
+                caps,
+                ..
+            } => Some(
+                Prediction::new_object(crate::ops::sweep::predict_sweep_faces(
+                    profile.len(),
+                    false,
+                    path.len(),
+                    *closed,
+                    smooth.unwrap_or(0),
+                    caps.unwrap_or(true),
+                ))
+                .field("smooth")
+                .hint("use fewer path points, profile points or smooth samples"),
+            ),
+            Command::Pipe {
+                path,
+                inner_radius,
+                segments,
+                closed,
+                smooth,
+                caps,
+                ..
+            } => Some(
+                Prediction::new_object(crate::ops::sweep::predict_sweep_faces(
+                    segments.unwrap_or(DEF_SEGMENTS) as usize,
+                    inner_radius.is_some(),
+                    path.len(),
+                    *closed,
+                    smooth.unwrap_or(0),
+                    caps.unwrap_or(true),
+                ))
+                .field("segments")
+                .hint("lower segments or smooth, or use fewer path points"),
+            ),
             // Without the feature, `apply` rejects it before the budget check.
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => None,
@@ -671,6 +710,8 @@ impl Session {
         let of = |n: &str| self.object(n).map_or(0, |o| self.object_total_faces(o));
         match cmd {
             Command::CreatePrimitive { .. }
+            | Command::Sweep { .. }
+            | Command::Pipe { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }
