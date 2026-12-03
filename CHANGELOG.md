@@ -75,7 +75,7 @@ For game code written against rc.1, the short upgrade guide is
   boundary loops) and, when closed, `volume` (signed; shells summed) of
   what export writes.
 
-## [0.3.0] - unreleased (release candidate)
+## [0.3.0] - 2026-12-03
 
 The agent-surface release: tags and named selectors, patterns, profile
 solids (sweep, revolve, loft), 3D text, brief replies, checkpoints and a
@@ -89,6 +89,15 @@ machine-readable schema. Release notes: [docs/releases/0.3.0.md](docs/releases/0
   docs/command-api.md.
 - Rust API: `Session::objects()` returns `&[Arc<SessionObject>]` (objects are
   shared copy-on-write so checkpoints and undo copy only what changed).
+- `bevel`'s `select` is an edge selector: Rust `EdgeSelect` changed from a
+  struct (`sharper_than_deg: Option<f32>`, `all: Option<bool>`) to an enum
+  (`SharperThan`, `All`, `Border`, `Between`, `Vertical`, `Horizontal`,
+  `Boundary`), and the TypeScript type of `BevelCommand.select` is the union
+  `EdgeSelector` (also `loop_cut`'s `select` and `uv_unwrap`'s
+  `seams_select`). JSON that worked in 0.2.0 (`{"sharper_than_deg":30}`,
+  `{"all":true}`) still works; a selector with none or two of the keys, or
+  `"all":false`, now fails with `parse` (was `invalid_argument`), field
+  `select`.
 
 ### Added
 
@@ -135,7 +144,7 @@ machine-readable schema. Release notes: [docs/releases/0.3.0.md](docs/releases/0
 
 - Workspace version 0.3.0 (crates, npm package and runtime folder).
 
-## [0.2.0] - unreleased (release candidate)
+## [0.2.0] - 2026-12-03
 
 The first "try it" release: the crates, the CLI, the wasm runtime and an npm
 package with the same version. Release notes: [docs/releases/0.2.0.md](docs/releases/0.2.0.md).

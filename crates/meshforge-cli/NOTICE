@@ -162,8 +162,10 @@ Test data:
 - testdata/fonts/syncopate/Syncopate-Regular.ttf: the Syncopate font, Copyright (c) 2010 by
   Brian J. Bonislawsky DBA Astigmatic (AOETI), licensed under the Apache License 2.0 (text in
   testdata/fonts/syncopate/LICENSE.txt). Unmodified copy from github.com/google/fonts
-  (apache/syncopate). Used only as the shared TrueType input of the bench-blender text_ttf case;
-  not part of the published crate. See testdata/fonts/syncopate/README.md.
+  (apache/syncopate). Used only as test input: the shared TrueType font of the bench-blender
+  text_ttf case, and the font the runtime guide's doc test (web/runtime/test/jam-headless.mjs)
+  serves to the load_font examples of docs/partii-runtime.md. Not part of the published crate.
+  See testdata/fonts/syncopate/README.md.
 
 crates/meshforge-bench (publish = false) uses only rayon and serde_json, listed above, and its
 own SHA-256 (FIPS 180-4).

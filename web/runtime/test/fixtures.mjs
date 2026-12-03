@@ -64,3 +64,23 @@ export function makeFixtures(meshforge) {
   s.free();
   return { characterGlb, rigGlb: makeRigGlb(), scarfGlb };
 }
+
+/**
+ * A font load_font must refuse as CFF: the TrueType font's `glyf` table
+ * renamed `CFF ` (table records re-sorted by tag, as the sfnt format
+ * requires), so it has CFF outlines and no TrueType ones.
+ */
+export function makeCffFont(ttf) {
+  const out = new Uint8Array(ttf);
+  const dv = new DataView(out.buffer);
+  const n = dv.getUint16(4);
+  const recs = [];
+  for (let i = 0; i < n; i++) recs.push(out.slice(12 + 16 * i, 28 + 16 * i));
+  const tag = (r) => String.fromCharCode(...r.subarray(0, 4));
+  const glyf = recs.find((r) => tag(r) === 'glyf');
+  if (!glyf) throw new Error('makeCffFont: the font has no glyf table');
+  glyf.set([0x43, 0x46, 0x46, 0x20]); // "CFF "
+  recs.sort((a, b) => (tag(a) < tag(b) ? -1 : tag(a) > tag(b) ? 1 : 0));
+  recs.forEach((r, i) => out.set(r, 12 + 16 * i));
+  return out;
+}

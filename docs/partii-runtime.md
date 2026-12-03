@@ -3,94 +3,76 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
+This page documents **meshforge 0.3.0**.
 
-Every `js` block on this page runs, in order, in a headless Chromium test
-(`node web/runtime/test/jam-headless.mjs`), as one module. The test fails if
-any call returns `ok: false` (except in blocks marked "fails on purpose"), if
-a block uses a name it did not declare, or if a `console.log(...) // value`
-comment does not match what the call printed.
+<!-- Every js block on this page runs, in order, as one module in a headless
+Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
+ok:false reply outside blocks marked "fails on purpose", a name a block did
+not declare, a console.log(...) // value comment that does not match, or a
+commented console.log that never ran. -->
 
-## Changes in 0.2.0-rc.2 (upgrading from rc.1)
+## Changes in 0.3.0 (upgrading from 0.2.0)
 
-If a game was written against 0.2.0-rc.1, these changes can break it. Each
-comes with a one-line fix. The full list is in CHANGELOG.md.
+New ops: see "New in 0.3.0". What can break a 0.2.0 game:
 
-* **`meshData()` / `exportGlb()` of a missing name throw** `MeshforgeError`
-  `unknown_object` (rc.1 returned `null`). Fix: check first,
-  `if ((await s.objects()).includes(name)) ...`, or wrap the call in
-  `try { ... } catch (err) { if (err.code !== "unknown_object") throw err; }`.
-* **Bad session options throw** `invalid_argument` (`0`, `-1`, `2.5`,
-  `"5000"`, or an unknown key such as `max_faces`); rc.1 silently used the
-  defaults. Fix: pass positive whole numbers with the camelCase names,
-  `meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 })`.
-* **`meshforge.version` / `info.version` are the release** (`"0.2.0-rc.2"`),
-  no longer the crate version. Fix: read `info.crateVersion` if you wanted
-  the crate's (`"0.1.0"`).
-* **A batch `apply([...])` is one undo step.** Code that undid a batch with
-  `{ op: "undo", steps: N }` now undoes too much. Fix: undo a batch with one
-  `{ op: "undo" }`, and drop any grouping of your own.
-* **Error field `range` is now `valid_range`.** Fix: read
-  `r.error.valid_range` on a reply (`err.error.valid_range` on a thrown
-  `MeshforgeError`), and show `error.hint`, which almost every error now has;
-  other new fields: `reason`, `expected`, `detail`, `limit`, `limit_kind`,
-  `estimated_faces`.
-* **Boolean walls take the cutter's material**, or the target's most-used
-  material when the cutter has none (rc.1 made them default grey). Fix:
-  delete any code that repainted the walls after a boolean; give the cutter
-  a material if you want the walls a different colour.
-* **New thrown codes** to expect in `catch`: `not_initialized`,
-  `init_failed`, `freed`, `worker_error`, `terminated`, `not_supported`,
-  `not_in_build`. Fix: switch on `err.code` and read `err.error.hint`.
-
-New, nothing to fix: `meshforge.memoryBytes()`; `meshforge.version` is
-readable before `init()`; phone budgets `maxFaces: 5000`,
-`maxTotalFaces: 20000` (see "Budgets"). Still true: Partii's import map has
-no `three/addons/` (no OrbitControls, no GLTFLoader).
+* **bevel's `select` is an `EdgeSelector`** (meshforge.d.ts; also
+  `loop_cut`'s `select` and `uv_unwrap`'s `seams_select`): exactly one of
+  `sharper_than_deg`, `all: true` or `edges` (see "Tags and edge
+  selectors"). 0.2.0 JSON (`{ sharper_than_deg: 30 }`, `{ all: true }`)
+  still works; a bad selector (no key, two keys, `all: false`) now fails
+  with `parse` (was `invalid_argument`), `field` `"select"`. Fix: type
+  selectors as `EdgeSelector` and handle `parse`.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.0"`.
+* **Bigger download:** the full wasm is 1.09 MB gzip (0.2.0: 892 KB); load it once at start-up.
+* **Runtime replies stay full** (only CLI batches went brief; see "Short replies").
 
 ## Runtime or CLI?
 
 * **Runtime (this page):** geometry that changes while someone plays:
-  building toys, level editors, procedural props, cutting holes, painting,
-  LODs, re-skinning a character's outfit in the browser.
-* **CLI (`meshforge apply`, docs/cli.md):** props you can make once, offline.
-  Ship the .glb and load it with three's GLTFLoader. That costs players no
-  wasm download and no start-up time, and you can preview and check the
-  result there (see "Checking what you made").
+  building toys, level editors, procedural props, cutting holes, LODs.
+* **CLI (`meshforge apply`, docs/cli.md):** props you can make once,
+  offline: ship the .glb (no wasm download for players), and preview and
+  check it there.
 
 ## Import and init
 
-Partii's import map gives games the bare specifier `"meshforge"` (a
-versioned, immutable URL on the shared origin; the .wasm sits next to it).
-Partii's import map has `three` but **no `three/addons/`** (no
-OrbitControls, no GLTFLoader from addons): write your own drag-to-turn, as
-`examples/partii-jam/game.js` does.
+Partii hosts each release in its own folder,
+`https://api.partii.games/_partii/meshforge/<version>/`: `meshforge.js` (the
+API, full build) and `meshforge-weights.js` (weights-only, see the last
+section), plus the files they load, `meshforge.d.ts` (types for every
+command and reply) and `PIN.json` (sha256 and size of every file). The
+import map maps the bare specifier `"meshforge"` to a release's
+`meshforge.js`. Partii's import map has `three` but **no `three/addons/`**
+(no OrbitControls or GLTFLoader; see `examples/partii-jam/game.js`).
+
+**Pinning a version:** the folder name is the pin. A version folder never
+changes (it is served `immutable`) and there is no `latest` alias, so a game
+keeps its version until you change the URL; to upgrade, change the folder,
+read "Changes in ..." above and re-test. Check at start-up which one you
+got (`meshforge.version` is known before `init()`; `info.crateVersion` is
+the Rust crate inside, the same for 0.3.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.2.0-rc.2" "0.1.0"
+console.log(info.version, info.crateVersion); // "0.3.0" "0.3.0"
+console.log(meshforge.version === "0.3.0"); // true
 ```
 
-**Versions:** `info.version` (and `meshforge.version`, known before
-`init()`) is the release, the folder in the URL (`0.2.0-rc.2`).
-`info.crateVersion` is the version of the meshforge Rust crate inside it
-(`0.1.0`); releases before 0.2.0-rc.2 reported only that one, as `version`.
-
-The import-map entry for local testing (see `examples/partii-jam/index.html`):
+The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.2.0-rc.2/meshforge.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.3.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.3.0/meshforge-weights.js"
 ```
 
 ### If init fails
 
-A static `import` that fails (network, CSP, an old browser) takes the whole
-game down with it. If the game can run without live modelling, import
-meshforge dynamically and fall back to prebuilt .glb files. `init()` rejects
-with a `MeshforgeError` whose `code` is `"init_failed"`, and can be called
-again to retry.
+A failed static `import` takes the whole game down. If the game can run
+without live modelling, import dynamically and fall back to prebuilt .glb
+files; `init()` rejects with `init_failed` and can be retried.
 
 ```js
 let live = null; // the meshforge API, or null: use prebuilt .glb files
@@ -112,10 +94,9 @@ console.log(live === meshforge); // true
 ## Sessions and commands
 
 A session holds named objects. `s.apply(command)` runs one command (or an
-array of commands) and returns the reply. **It never throws on a bad
-command:** check `ok` on every call. A failed command changes nothing. The
-full command list is in `docs/command-api.md`; `meshforge.schema()` returns
-it as JSON, and `meshforge.d.ts` types every command.
+array) and returns the reply. **It never throws on a bad command:** check
+`ok`; a failed command changes nothing. All commands: `docs/command-api.md`,
+`meshforge.schema()`, `meshforge.d.ts`.
 
 ```js
 const s = meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 }); // phone budgets, see "Budgets"
@@ -124,18 +105,13 @@ if (!r.ok) throw new Error(`${r.error.message} (${r.error.hint})`);
 console.log(r.result.counts); // {vertices: 8, edges: 12, faces: 6}
 ```
 
-**Undo:** `s.undo()` / `s.redo()` step back and forward. A single command is
-one step; **a batch (`s.apply([...])`) undoes as one step**, so one player
-action written as one batch is one undo.
+**Undo:** `s.undo()` / `s.redo()`; **a batch (`s.apply([...])`) is one undo step**.
 
 ## The 10 commands you will use most
 
-Y is up. Place new shapes with `center`. `select` names geometry by
-direction or region, and then edit commands act on the selection, so you
-rarely need face ids. **Check `ok` on every call: a size that doesn't fit
-(an inset wider than its face, a bevel wider than its edges) fails without
-throwing.** `check` below throws so a mistake shows up at once; a game would
-show `error.message` and `error.hint` instead.
+Y is up; place shapes with `center`. `select` picks geometry by
+direction, region or tag, and edits act on the selection. **Check `ok` on
+every call:** `check` below throws so a mistake shows at once.
 
 ```js
 const check = (r) => {
@@ -184,17 +160,12 @@ console.log(s.objects()); // ["crate", "post"]
 Other handy ones: `duplicate`, `join`, `mirror`, `subdivide`, `uv_unwrap`,
 `decimate`, `query` (counts, bbox, faces, validate), `export_glb`.
 
-**Booleans and materials:** the walls a boolean cuts take the cutter's
-material. A cutter with no material (like the drill above) gives them the
-target's main material, so the hole matches the crate. To colour the walls
-differently, `set_material` on the cutter before the boolean.
+A boolean's walls take the cutter's material, or the target's if the cutter has none.
 
 ## Checking what you made
 
-The runtime has **no preview and no back-face check**: you cannot see the
-result from your code. Check it with numbers instead: `query` returns (under
-`result.query`) the counts, the bounding box and a validation report, and every reply can carry
-`warnings` (a no-op boolean, an unclamped bevel, overlapping parts).
+The runtime has **no preview**: check with numbers. `query` returns counts,
+the bounding box and a validation report; replies can carry `warnings`.
 
 ```js
 const reply = check(s.apply({ op: "query", object: "crate", include: ["counts", "bbox", "validate"] }));
@@ -204,21 +175,224 @@ console.log(q.bbox.size.map((x) => +x.toFixed(2))); // [1, 1.1, 0.99]
 console.log(reply.result.warnings ?? []); // []
 ```
 
-`validate.valid` false (its `errors` say why), open boundary loops on a prop that
-should be closed, or a
-bounding box that is not the size you meant are signs to stop and fix the
-commands. For anything you can make ahead of time, build it with the CLI
-(`meshforge apply`), look at it there (`meshforge preview` renders a PNG
-contact sheet; `meshforge validate` checks the file), and ship the .glb.
+`validate.valid` false, open boundary loops on a closed prop, or a box of
+the wrong size mean: stop and fix the commands. For props made ahead of
+time, use the CLI (`meshforge preview`, `meshforge validate`).
+
+## New in 0.3.0
+
+### The new ops at a glance
+
+Shape ops (`helix` to `create_text`) make new, tagged, closed objects
+(unless `caps: false` or a partial `revolve`) and check the face budget
+first. Geometry ops are one undo step each; `load_font` and checkpoints are
+not. All fields: `meshforge.schema()` or `docs/command-api.md`.
+
+| op | makes | key fields |
+|---|---|---|
+| `tag` / `untag` | your own face tags | `object`, `name`, `faces` |
+| `array` | row, grid or ring of copies | `count`, `offset`; `count2`/`offset2`, `count3`/`offset3`; ring: `axis`, `angle_deg`, `rotate_copies` |
+| `helix` | a spring, or a path | `radius`, `pitch`, `turns`, `tube_radius`; `output: "path"` |
+| `thread` | a threaded rod along Y | `radius`, `length`, `pitch`, `depth` |
+| `sweep` | an outline along a path | `profile` `[[x,y]]`, `path` `[[x,y,z]]`, `closed`, `smooth`, `twist_deg`, `scale` |
+| `pipe` (`tube`) | a rod or hollow tube | `path`, `radius`, `inner_radius`, `smooth` |
+| `revolve` (`lathe`) | a profile spun round an axis | `profile` `[[r,y]]`, `segments`, `angle_deg`, `axis` |
+| `loft` | a skin over sections | `sections: [{ points, y, scale, offset, rotate_deg }]` |
+| `create_text` | 3D letters | `text`, `size`, `depth`, `bevel`, `align`, `font`, `per_glyph` |
+| `load_font` | a TrueType font | `name`, `data` (base64) |
+| `import_stl` / `export_stl` | STL (base64) | `data` / `objects`, `z_up` |
+| `checkpoint` / `restore` / `list_checkpoints` / `drop_checkpoint` | save points | `name` |
+
+The examples below run in one session with phone budgets.
+
+```js
+const p = meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 });
+```
+
+### Tags and edge selectors: name faces, not ids
+
+Faces carry **tags** that follow them through edits: `top`, `bottom`,
+`side`, `front`, `back`, `left`, `right`, `cap`, `extruded`,
+`extrude_wall`, `inset`, `inset_wall`, `bevel`, `cut_wall` (a hole's
+walls), `inner`, `cap_start` / `cap_end`, and `cap_top` / `cap_bottom` (both
+`cap` and `top` / `bottom`). Select with `{ tag: "top" }`; add your own with
+`tag`; `query` `include: ["tags"]` counts them.
+
+**Edge selectors** (`bevel`, `loop_cut`, `uv_unwrap` seams), exactly one
+of: `{ edges: "border", of: <face selector> }`, `{ edges: "between", a, b }`,
+`{ edges: "vertical" | "horizontal", within_deg? }`, `{ edges: "boundary" }`,
+`{ sharper_than_deg: 30 }`, `{ all: true }`.
+
+```js
+// This block fails on purpose: an edge selector takes exactly one key.
+check(p.apply({ op: "create_primitive", kind: "cube", name: "probe", size: 0.2, center: [-2, 0, 0] }));
+const twoKeys = p.apply({ op: "bevel", object: "probe", select: { sharper_than_deg: 30, all: true }, width: 0.01 });
+console.log(twoKeys.ok, twoKeys.error.code, twoKeys.error.field); // false "parse" "select"
+check(p.apply({ op: "delete_object", object: "probe" }));
+```
+
+### Example: a vase (revolve, tags, bevel by rule)
+
+```js
+// [r, y] points: r is the distance from the Y axis. r = 0 at the start closes the bottom.
+check(p.apply({ op: "revolve", name: "vase", profile: [[0, 0], [0.3, 0], [0.4, 0.3], [0.22, 0.8], [0.25, 1]], segments: 24 }));
+// Hollow it: the lid face is tagged cap_top. Inset it, push it down, round the rim.
+check(p.apply({ op: "select", object: "vase", select: { tag: "cap_top" } }));
+check(p.apply({ op: "inset", object: "vase", thickness: 0.06 }));
+check(p.apply({ op: "extrude", object: "vase", distance: -0.85 }));
+check(p.apply({ op: "bevel", object: "vase", select: { edges: "border", of: { tag: "inset_wall" } }, width: 0.008, segments: 2 }));
+check(p.apply({ op: "set_material", object: "vase", name: "clay", color: [0.7, 0.35, 0.2], roughness: 0.9 }));
+const vase = check(p.apply({ op: "query", object: "vase", include: ["validate", "tags", "counts"] })).result.query;
+console.log(vase.validate.valid, vase.counts.boundary_loops, vase.tags.extruded, vase.tags.inset_wall); // true 0 1 24
+```
+
+### Example: a fence (pipe, array grid, sweep)
+
+```js
+// Posts: one cylinder, then a grid of 5 x 2 copies.
+check(p.apply({ op: "create_primitive", kind: "cylinder", name: "post", radius: 0.04, height: 1, segments: 12, center: [0, 0.5, 0] }));
+check(p.apply({ op: "array", object: "post", count: 5, offset: [0.5, 0, 0], count2: 2, offset2: [0, 0, 1.5] }));
+// A rail along the posts' tops that turns the corner, rounded with smooth.
+check(p.apply({ op: "pipe", name: "rail", path: [[0, 1, 0], [2, 1, 0], [2, 1, 1.5], [0, 1, 1.5]], radius: 0.03, segments: 12, smooth: 6 }));
+// A flat board along the bottom: a rectangle swept along a path.
+check(p.apply({ op: "sweep", name: "plank", profile: [[-0.01, -0.06], [0.01, -0.06], [0.01, 0.06], [-0.01, 0.06]], path: [[0, 0.2, 0], [2, 0.2, 0], [2, 0.2, 1.5], [0, 0.2, 1.5]] }));
+const fence = check(p.apply({ op: "query", object: "post", include: ["counts"] })).result.query;
+console.log(fence.counts.shells); // 10
+```
+
+`array` with `axis` makes a ring (`rotate_copies: false`: stool legs). Springs and bolts:
+
+```js
+check(p.apply({ op: "helix", name: "spring", radius: 0.1, pitch: 0.05, turns: 5, tube_radius: 0.01, center: [3, 0, 0] }));
+check(p.apply({ op: "thread", name: "bolt", radius: 0.05, length: 0.3, pitch: 0.03, segments: 16, rows_per_pitch: 6, center: [3.5, 0.15, 0] }));
+check(p.apply({ op: "create_primitive", kind: "cylinder", name: "head", radius: 0.08, height: 0.06, segments: 6, center: [3.5, 0.33, 0] }));
+check(p.apply({ op: "join", objects: ["bolt", "head"] }));
+```
+
+### Example: a sign (create_text, load_font, loft)
+
+`create_text`'s built-in blocky font has A-Z a-z 0-9 and basic
+punctuation; letters face +Z, `size` is the capital height.
+
+```js
+check(p.apply({ op: "create_primitive", kind: "cube", name: "board", size: 1, center: [0, 1.2, 0] }));
+check(p.apply({ op: "transform", object: "board", target: "object", scale: [1.4, 0.5, 0.06] }));
+check(p.apply({ op: "create_text", name: "word", text: "OPEN", size: 0.25, depth: 0.04, bevel: 0.005, center: [0, 1.2, 0.04] }));
+check(p.apply({ op: "set_material", object: "word", name: "paint", color: [0.95, 0.8, 0.2] }));
+// A tapered post: two square sections, the top one smaller.
+check(p.apply({ op: "loft", name: "signpost", sections: [{ points: [[-0.05, -0.05], [0.05, -0.05], [0.05, 0.05], [-0.05, 0.05]], y: 0 }, { scale: 0.6, y: 0.95 }] }));
+const word = check(p.apply({ op: "query", object: "word", include: ["bbox"] })).result.query;
+console.log(word.bbox.size.map((x) => +x.toFixed(2))); // [0.82, 0.25, 0.04]
+```
+
+Your own font: `load_font` takes a **TrueType** font (`.ttf`, or `.otf`
+with TrueType outlines) as base64 `data`. None ship with meshforge: use
+one whose licence lets you ship it.
+
+```js
+const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const toBase64 = (bytes) => {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+const font = check(p.apply({ op: "load_font", name: "sign", data: toBase64(await fetchBytes("assets/sign.ttf")) })).result.font;
+console.log(font.family, font.loaded); // "Syncopate" ["sign"]
+check(p.apply({ op: "create_text", name: "title", text: "Mill", font: "sign", size: 0.2, depth: 0.03, center: [0, 1.6, 0] }));
+```
+
+**CFF (PostScript) fonts** (most `.otf`) are refused; convert them to
+TrueType (e.g. with fonttools) or pick a `.ttf`.
+
+```js
+// This block fails on purpose: a font with CFF outlines is refused.
+const cff = p.apply({ op: "load_font", name: "fancy", data: toBase64(await fetchBytes("assets/fancy-cff.otf")) });
+console.log(cff.ok, cff.error.code, cff.error.field); // false "invalid_argument" "font"
+console.log(cff.error.hint.includes("convert with fonttools")); // true
+```
+
+### STL in and out
+
+`export_stl` returns a binary STL as base64; `import_stl` reads binary or
+ASCII STL and welds it into an editable mesh. `z_up: true` converts for
+3D printing and CAD.
+
+```js
+const stl = check(p.apply({ op: "export_stl", objects: ["vase"] })).result;
+const stlBytes = Uint8Array.from(atob(stl.stl_base64), (c) => c.charCodeAt(0)); // e.g. to download
+console.log(stlBytes.length === stl.stl_bytes); // true
+const back = check(p.apply({ op: "import_stl", name: "vase_copy", data: stl.stl_base64 })).result;
+console.log(back.import.watertight, back.import.triangles === stl.stats.tris); // true true
+check(p.apply({ op: "delete_object", object: "vase_copy" }));
+```
+
+### Short replies
+
+`reply: "brief"` on a command (or `{ op: "set_limits", default_reply:
+"brief" }` for the session) makes each command answer in one short line,
+and the reply end with a summary per object touched (`tris`, `shells`,
+`boundary_loops`, rounded `bbox`). Errors stay full, so `check` works on
+both; base64 payloads are elided (use `exportGlb()` for bytes).
+
+```js
+const lamp = [
+  { op: "create_primitive", kind: "cylinder", name: "lamp", radius: 0.05, height: 0.6, segments: 12, center: [5, 0.3, 0] },
+  { op: "select", object: "lamp", select: { tag: "top" } },
+  { op: "extrude", object: "lamp", distance: 0.1 },
+];
+const full = check(p.apply(lamp));
+check(p.undo());
+const brief = check(p.apply(lamp.map((c) => ({ ...c, reply: "brief" }))));
+console.log(brief.objects[0].name, brief.objects[0].shells, brief.objects[0].bbox); // "lamp" 1 [[4.95, 0, -0.05], [5.05, 0.7, 0.05]]
+console.log(JSON.stringify(brief).length * 4 < JSON.stringify(full).length); // true
+```
+
+### Checkpoints: try an edit, keep it or go back
+
+`checkpoint` saves the whole scene by name; `restore` brings it back (one
+undo step; the checkpoint stays). Cheap (unchanged objects are shared) and
+bounded (512 MB, 64; over fails with `checkpoint_limit`). Use them instead
+of counting undo steps.
+
+```js
+check(p.apply({ op: "set_limits", default_reply: "brief" })); // every reply short from here on
+check(p.apply({ op: "create_primitive", kind: "cube", name: "chest", size: 0.6, center: [6, 0.3, 0] }));
+check(p.apply({ op: "checkpoint", name: "plain_chest" }));
+// Try a big round bevel ...
+const tryRound = check(p.apply({ op: "bevel", object: "chest", select: { all: true }, width: 0.2, segments: 4 }));
+console.log(tryRound.objects[0].tris > 100); // true
+// ... too soft for a chest: go back and bevel only the upright corners.
+check(p.apply({ op: "restore", name: "plain_chest" }));
+const kept = check(p.apply({ op: "bevel", object: "chest", select: { edges: "vertical" }, width: 0.03, segments: 2 }));
+console.log(kept.objects[0].tris, kept.objects[0].boundary_loops); // 44 0
+console.log(check(p.apply({ op: "list_checkpoints" })).result.checkpoints.list.map((c) => c.name)); // ["plain_chest"]
+check(p.apply({ op: "drop_checkpoint", name: "plain_chest" }));
+p.free(); // done with this session (see "Dispose what you are done with")
+```
+
+An unknown name fails with `unknown_checkpoint` (`available` lists the names).
+
+### The schema, for tool definitions
+
+`meshforge.schema()` returns every op with its typed fields (type,
+required, default, range, enum, doc), an example and a summary, plus the
+selector, edge selector, modifier and error-code tables.
+
+```js
+const schema = meshforge.schema();
+const revolveSpec = schema.ops.find((o) => o.op === "revolve");
+console.log(revolveSpec.fields.filter((f) => f.required).map((f) => f.name)); // ["profile"]
+console.log(schema.edge_selector.edges_rules); // ["border", "between", "vertical", "horizontal", "boundary"]
+```
+
+JSON Schema or GBNF for tool definitions: `meshforge ops --format json-schema|gbnf` (CLI, docs/cli.md).
 
 ## Show it in three.js
 
-`meshData` returns indexed triangles with the same normals as a glb export
-(hard edges over `angleDeg` stay sharp), grouped by material, modifiers
-applied. It throws `MeshforgeError` `unknown_object` for a name that does
-not exist. `toThree` turns that into a `THREE.Mesh` with one
-`MeshStandardMaterial` per group. meshforge does not import three: pass
-yours in.
+`meshData` returns indexed triangles (normals as in a glb export, grouped
+by material, modifiers applied; `unknown_object` throws). `toThree` makes a
+`THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
+pass in.
 
 ```js
 const scene = new THREE.Scene();
@@ -231,10 +405,8 @@ check(s.apply({ op: "extrude", object: "crate", distance: 0.05 }));
 meshforge.toThree(THREE, s.meshData("crate"), { mesh: crateMesh });
 ```
 
-**Picking a face:** a raycast hit's `faceIndex` is a triangle;
-`mesh.userData.triFaces[faceIndex]` is the meshforge face id to pass to
-`faces: [id]`. With modifiers on, pick on `s.meshData(name, { cage: true })`
-so the ids match the editable mesh.
+**Picking a face:** `mesh.userData.triFaces[hit.faceIndex]` is the
+meshforge face id. With modifiers, pick on `s.meshData(name, { cage: true })`.
 
 ```js
 const ray = new THREE.Raycaster(new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, -1, 0));
@@ -246,11 +418,9 @@ check(s.apply({ op: "extrude", object: "crate", faces: [faceId], distance: 0.05 
 
 ## Heavy work in a Worker
 
-Booleans on big meshes, bevels, decimate and auto-weights can take longer
-than a frame. `meshforge.worker()` runs the same API in a module Worker;
-every method returns a Promise (`meshforge.createWorker()` is the same
-call). Write `await` everywhere and the same code
-works on both (awaiting a plain value is fine).
+Big booleans, bevels, decimate and auto-weights can take longer than a
+frame. `meshforge.worker()` runs the same API in a Worker, every method
+returning a Promise; write `await` everywhere and the code works on both.
 
 ```js
 const mf = await meshforge.worker();
@@ -267,30 +437,15 @@ await ws.free();
 mf.terminate();
 ```
 
-The worker works when meshforge is served from another origin (Partii's
-shared origin): browsers refuse a cross-origin worker URL, so it starts as a
-same-origin `blob:` module that imports the worker script by its absolute
-URL (CORS) and gets the absolute wasm URL in a message. If a page's CSP
-blocks `blob:` workers, `worker()` rejects with `worker_error`: use the
-main-thread API.
+The worker starts as a same-origin `blob:` module, so it works from Partii's shared origin; if a CSP blocks `blob:` workers, `worker()` rejects with `worker_error`: use the main-thread API.
 
 ## Dispose what you are done with
 
-meshforge memory is not freed by the garbage collector on its own, and
-three.js GPU buffers are not either:
-
-* when you remove a mesh from the scene, call `mesh.geometry.dispose()` and
-  `dispose()` on each of its materials (`toThree(..., { mesh })` does this
-  for you when it replaces a mesh's contents);
-* call `s.free()` on a session you are done with, and never use it again
-  (it throws `MeshforgeError` `freed`);
-* call `mf.terminate()` on a worker you are done with.
-
-Measured in headless Chromium (see "Performance"): 300 sessions, each with a
-512-face sphere, that were never freed grew wasm memory by 7.7 MB, which
-never shrinks; freed after use, the same 300 sessions grew it by 0 MB,
-because freed memory is reused. `meshforge.memoryBytes()` reports the wasm
-memory, to check for leaks while you test.
+The garbage collector frees neither meshforge memory nor three.js GPU
+buffers. Dispose a removed mesh's geometry and materials (`toThree(..., {
+mesh })` does it when it replaces them), `s.free()` sessions (using one
+afterwards throws `freed`), `mf.terminate()` workers. Wasm memory never
+shrinks but freed memory is reused; `meshforge.memoryBytes()` shows leaks.
 
 ```js
 scene.remove(ballMesh);
@@ -309,20 +464,11 @@ try {
 
 ## Budgets
 
-Each session caps faces per object (`maxFaces`, default 200000) and for all
-objects together (`maxTotalFaces`, default 1000000). A command that would go
-over fails **before** allocating anything, with `budget_exceeded`, and
-changes nothing.
-
-**On phones,** keep each prop under about 5k triangles and a session around
-20k in all: `meshforge.session({ maxFaces: 5000, maxTotalFaces: 20000 })`,
-as the examples above do. (`maxFaces` counts faces; a quad is one face and
-two triangles, so read `stats.tris` in a reply for the triangle count; with
-modifiers it counts what you see, the evaluated stack, and `stats.cage_tris`
-the mesh you edit.)
-Bad options throw `MeshforgeError` `invalid_argument` with a hint (`0`,
-`-1`, `2.5`, or an unknown key such as `max_faces`); they never fall back to
-the defaults silently.
+Sessions cap faces per object (`maxFaces`, default 200000) and in all
+(`maxTotalFaces`, default 1000000). Going over fails **before** allocating,
+with `budget_exceeded`, and changes nothing. **On phones** use `{ maxFaces:
+5000, maxTotalFaces: 20000 }` (faces, not triangles: read `stats.tris`).
+Bad options throw `invalid_argument`; they never fall back silently.
 
 ```js
 // This block fails on purpose: it shows the budget error.
@@ -342,14 +488,11 @@ try {
 
 ## Errors
 
-Failed replies carry `error.code` (see `ErrorCode` in meshforge.d.ts) and
-`message` (what is wrong), plus, when they apply, `field` (the argument at
-fault), `valid_range` (what is accepted), `reason`, `expected` (the type a
-field takes), and usually `hint`: what to do instead, often with an example
-command (parse errors too: "did you mean 'size'? ... Example: ..."). **Read
-`error.hint` first.** Fix the argument and try again; nothing changed. For a
-batch, `failed_index` says which command failed, the message starts with
-"command N (op) failed", and the commands before it stayed applied.
+Failed replies carry `error.code` (`ErrorCode` in meshforge.d.ts),
+`message`, and when they apply `field`, `valid_range`, `reason`, `expected`
+and `hint` (what to do instead, often with an example). **Read `error.hint`
+first**; nothing changed. In a batch, `failed_index` names the failed
+command; the ones before it stayed applied.
 
 ```js
 // This block fails on purpose: it shows the error replies.
@@ -364,11 +507,9 @@ console.log(batch.failed_index, batch.error.code, batch.error.message.split(":")
 check(s.undo()); // the batch's first command stayed applied; one undo removes it
 ```
 
-Calls that return data instead of a reply throw `MeshforgeError` (with
-`code` and `error`, the same shape as above): `exportGlb` and `meshData` on
-a bad name (`unknown_object`), a bad option (`invalid_argument`), a freed
-session (`freed`), anything before `init()` (`not_initialized`), and a
-failed `init()` (`init_failed`).
+Calls that return data throw `MeshforgeError` (`code`, `error`):
+`unknown_object`, `invalid_argument`, `freed`, `not_initialized`,
+`init_failed`.
 
 ```js
 // This block fails on purpose: exportGlb throws for a name that does not exist.
@@ -381,25 +522,8 @@ try {
 
 ## Performance
 
-Measured 2026-11-27 in headless Chromium 141 (Playwright 1.56, SwiftShader)
-on Sterling's Mac (Apple silicon), meshforge 0.2.0-rc.2 served
-cross-origin from a local server; `node web/runtime/test/jam-headless.mjs`
-prints these `PERF` lines; ranges are two runs. Over a real network, add
-the download.
-
-| what | number |
-|---|---|
-| download, full build | `meshforge_bg.wasm` 1.75 MB raw, 672 KB gzip; JS 50 KB raw, 14 KB gzip |
-| download, weights-only build | `meshforge-weights_bg.wasm` 672 KB raw, 269 KB gzip |
-| `import` + `init()`, cold cache, localhost | 9-10 ms (`init()` itself 5-7 ms) |
-| `s.apply()`, 1000 cubes, create + transform, one call each | 31,000-40,000 commands/s |
-| same, 1000 transforms in one `apply([...])` batch | 49,000-64,000 commands/s |
-| `meshData` 50k-triangle sphere, `normals: "auto"` / `"smooth"` | 24-29 ms / 14 ms |
-| `toThree` of that | 0.4-3 ms |
-| `exportGlb` of that | 39-40 ms (1.1 MB) |
-| worker: sphere (64x32) minus cube, boolean incl. create | 9 ms |
-| worker: decimate the 50k glb to 25% | 272-276 ms; main thread meanwhile: worst frame gap 18-20 ms |
-| 300 sessions with a 512-face sphere each | never freed: +7.7 MB wasm memory; freed after use: +0 MB |
+Timings for 0.3.0 in headless Chromium: docs/releases/0.3.0.md, "Runtime
+performance" (`node web/runtime/test/jam-headless.mjs` prints them).
 
 Tips: batch commands in one `apply([...])` call; call `meshData` once per
 frame at most, only for objects in `changed_objects`; reuse the mesh with
@@ -408,10 +532,9 @@ are done with.
 
 ## Characters: the weights-only build
 
-For skinning (no modelling), import `meshforge-weights.js`, about a third
-of the full download. Same API; `session()` throws `not_in_build`. Weights
-calls take glb bytes and return `{ok, ..., glb}` (the skinned glb), or
-`{ok: false, error}`. The full build has these calls too.
+For skinning only, import `meshforge-weights.js` (a third of the
+download; `session()` throws `not_in_build`). Weights calls take glb bytes
+and return `{ok, ..., glb}`; the full build has them too.
 
 **Only skin clothed characters or props.** A character you pass to
 `autoWeights` must keep at least its base clothing layer; never skin, show
@@ -437,7 +560,5 @@ const lod = check(meshforge.decimate(skinned.glb, { ratio: 0.5 }));
 console.log(lod.ok, lod.glb.length < skinned.glb.length); // true true
 ```
 
-Load the result with three's GLTFLoader (`loader.parse(glb.buffer, "", onLoad)`;
-in Partii, get GLTFLoader from your game's own dependencies, as
-`three/addons/` is not in the import map). These calls are heavy: in a game,
-run them through `meshforge.worker()` (`await mf.autoWeights(characterGlb, rigGlb)`).
+Load the result with GLTFLoader from your game's own dependencies. These
+calls are heavy: run them in `meshforge.worker()` (`await mf.autoWeights(...)`).
