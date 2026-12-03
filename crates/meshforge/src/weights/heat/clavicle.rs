@@ -60,7 +60,7 @@
 //! written, so the arms, the hands, the fingers, the head and the legs keep
 //! their weights bit for bit.
 
-use super::spine::{tune, SpineChain};
+use super::spine::SpineChain;
 use super::{set_row, smoothstep};
 use crate::math::{dot, length, scale, sub, Point3};
 use crate::skin::{Influence, Skeleton, SkinWeights};
@@ -169,7 +169,7 @@ struct Girdle {
 /// (`NQ0`..`NQ1`), or `None` where there is none.
 fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     let (_, np) = gd.neck?;
-    let (r0, r1, q0, q1) = (tune("NR0", NR0), tune("NR1", NR1), tune("NQ0", NQ0), tune("NQ1", NQ1));
+    let (r0, r1, q0, q1) = (NR0, NR1, NQ0, NQ1);
     let q = (p[1] - gd.c[1]) / gd.l;
     let up = smoothstep((q - q0) / (q1 - q0));
     if up <= 0.0 {
@@ -510,7 +510,7 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some() && tune("NECK", 1.0) > 0.0);
+    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }

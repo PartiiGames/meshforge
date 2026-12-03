@@ -1122,8 +1122,7 @@ fn solve(b: &Body, o: &AutoWeightsOptions) -> Vec<Influences4> {
 }
 
 /// The weight sets compared on a baseline body (label, options or MH).
-/// `TEE_VARIANTS` picks them; `TEE_EXTRA` adds "new" again under its own
-/// label with the `MF_TEE_*` overrides of the job.
+/// `TEE_VARIANTS` picks them.
 fn variants() -> Vec<(&'static str, Option<AutoWeightsOptions>)> {
     let p = AutoWeightsOptions::for_correctives_runtime;
     let all = std::env::var("TEE_VARIANTS").unwrap_or_else(|_| "MH,1ee,main,new,hip off,clav off".into());

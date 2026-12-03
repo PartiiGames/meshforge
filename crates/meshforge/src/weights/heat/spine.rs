@@ -45,10 +45,6 @@ use crate::weights::skeleton_roles::{base_name, Rig};
 /// man (MakeHuman's blends: about ±7 cm).
 const SH: f32 = 0.15;
 
-pub(super) fn tune(name: &str, d: f32) -> f32 {
-    std::env::var(format!("MF_TEE_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
-}
-
 /// The spine chain, hips first, and its blend.
 pub(super) struct SpineChain {
     joints: Vec<u16>,
@@ -87,7 +83,7 @@ impl SpineChain {
         for i in 1..y.len() {
             y[i] = y[i].max(y[i - 1]);
         }
-        let h = tune("SH", SH) * (y[y.len() - 1] - y[0]);
+        let h = SH * (y[y.len() - 1] - y[0]);
         if h <= 0.0 {
             return None;
         }
