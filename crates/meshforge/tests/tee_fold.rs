@@ -1448,3 +1448,95 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
         eprintln!("      row gap to MH file {:.3}, to 1ee2048 file {:.3}", gap(&gw_mh), gap(&gw_ours));
     }
 }
+
+/// Our weights solved on the skin of hlab's 1ee2048 tee files (every body
+/// in `TEE_GLB`, `TEE_ONLY`), per variant: the re-solve of 1ee2048's
+/// options against the file's skin rows (is it hlab's input?), hlab's fold
+/// on the skin under the tee (MH's file rows, keyed) and the tee estimate
+/// `file tee rows + tee_rows(variant) − tee_rows(1ee)` (keyed).
+#[test]
+fn tee_glb_solve() {
+    let Some((dir, pairs)) = glb_pairs() else {
+        eprintln!("tee_glb_solve: TEE_GLB unset; skipped");
+        return;
+    };
+    let names: Vec<String> = POSES.iter().map(|p| p.0.split_whitespace().map(|w| &w[..w.len().min(5)]).collect::<Vec<_>>().join("_")).collect();
+    for (body, tier) in pairs {
+        let (mh, f) = read_pair(&dir, &body, &tier);
+        // the skin as its own mesh (the file's hair and clothes left out)
+        let sv: Vec<usize> = (0..f.pos.len()).filter(|&v| f.skin[v]).collect();
+        let mut map = vec![u32::MAX; f.pos.len()];
+        sv.iter().enumerate().for_each(|(i, &v)| map[v] = i as u32);
+        let st: Vec<[u32; 3]> = f.tris.iter().filter(|t| t.iter().all(|&v| f.skin[v as usize])).copied().collect();
+        let idx: Vec<u32> = st.iter().flat_map(|t| t.map(|v| map[v as usize])).collect();
+        let spos: Vec<Point3> = sv.iter().map(|&v| f.pos[v]).collect();
+        let mesh = TriMeshRef::new(&spos, &idx);
+        let t0 = std::time::Instant::now();
+        let mut sets: Vec<(&str, Vec<Influences4>)> = Vec::new();
+        let jm: Vec<u16> = mh.skel.bones.iter().map(|x| f.skel.find(&x.name).unwrap_or(0)).collect();
+        let mh_rows: Vec<Influences4> = if mh.pos == f.pos { mh.weights.iter().map(|w| (w.0.map(|j| jm[j as usize]), w.1)).collect() } else { Vec::new() };
+        for (nm, o) in variants() {
+            let full = match o {
+                None if !mh_rows.is_empty() => mh_rows.clone(),
+                None => continue,
+                Some(o) => {
+                    let w = auto_weights_with(&mesh, &f.skel, &o).unwrap().weights;
+                    let mut full = f.weights.clone();
+                    sv.iter().enumerate().for_each(|(i, &v)| full[v] = w[i]);
+                    full
+                }
+            };
+            sets.push((nm, full));
+        }
+        eprintln!("== {body} {tier}: {} verts ({} skin, {} skin tris), same mesh as MH file {}; solves {:.1} s", f.pos.len(), sv.len(), st.len(), !mh_rows.is_empty(), t0.elapsed().as_secs_f32());
+        for (nm, w) in &sets {
+            let gap = row_gap(w, &f.weights, &sv);
+            let close = sv.iter().filter(|&&v| row_gap(&[w[v]], &[f.weights[v]], &[0]) < 0.02).count();
+            eprintln!("   skin rows {nm:<10} vs the 1ee2048 file: mean row gap {gap:.3}, within 0.02 on {close} of {}", sv.len());
+        }
+        let under = under_cloth(&f, 0.04);
+        let s = &f.skel;
+        let head = below(s, &[find(s, "Neck1").or(find(s, "Head")).unwrap()]);
+        let hands = below(s, &[find(s, "LeftHand").unwrap(), find(s, "RightHand").unwrap()]);
+        let fw = f.weights.clone();
+        let keep = |v: u32| {
+            let v = v as usize;
+            under[v] && {
+                let w = &fw[v];
+                (0..4).filter(|&k| head[w.0[k] as usize] || hands[w.0[k] as usize]).map(|k| w.1[k]).sum::<f32>() < 0.5
+            }
+        };
+        let e_skin = panel_edges(&f, &st, keep);
+        let e_tee = panel_edges(&f, &f.cloth_tris, |_| true);
+        let cv: Vec<usize> = (0..f.pos.len()).filter(|&v| f.cloth[v]).collect();
+        eprintln!("   hlab fold (keyed), {tier}: {}", names.join(" "));
+        let row = |label: String, w: &[Influences4], e: &[([u32; 3], [u32; 3])]| {
+            let fs = pose_folds_c(&f, w, e, true);
+            let mut s = format!("   {label:<22}");
+            for (x, _) in &fs {
+                s += &format!(" {x:5.1}");
+            }
+            s += &format!("   worst @{}", cm(fs.iter().max_by(|a, c| a.0.total_cmp(&c.0)).unwrap().1));
+            eprintln!("{s}");
+        };
+        for (nm, w) in &sets {
+            row(format!("skin {nm}"), w, &e_skin);
+        }
+        row("skin 1ee2048 file".into(), &f.weights, &e_skin);
+        row("tee 1ee2048 file".into(), &f.weights, &e_tee);
+        if !mh_rows.is_empty() {
+            row("tee MH file".into(), &mh_rows, &e_tee);
+        }
+        let Some((_, w1)) = sets.iter().find(|(n, _)| *n == "1ee") else {
+            continue;
+        };
+        let p1 = tee_rows(&f, w1);
+        for (nm, w) in &sets {
+            let est = delta_rows(&f.weights, &tee_rows(&f, w), &p1, &cv);
+            row(format!("tee est({nm})"), &est, &e_tee);
+            if *nm == "MH" && !mh_rows.is_empty() {
+                eprintln!("      est(MH) row gap to the MH file {:.3} (1ee2048 file to MH file {:.3})", row_gap(&est, &mh_rows, &cv), row_gap(&f.weights, &mh_rows, &cv));
+            }
+        }
+    }
+}
