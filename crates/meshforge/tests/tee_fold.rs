@@ -1178,7 +1178,7 @@ fn tee_body() {
         return;
     };
     let tiers = std::env::var("TEE_TIERS").unwrap_or_else(|_| "game,full,phone".into());
-    let whos = std::env::var("TEE_WHO").unwrap_or_else(|_| "hero-man,hero-woman".into());
+    let whos = std::env::var("TEE_WHO").unwrap_or_else(|_| "hero-man,hero-woman,tall".into());
     let mut n = 0;
     for who in whos.split(',') {
         for (t, f, g) in [("phone", "phone/body.glb", Some("phone")), ("game", "game/body.glb", Some("game")), ("full", "body_full.glb", None)] {
@@ -1262,8 +1262,10 @@ fn body_report(b: &Body, tier: &str) {
     let e_tee = panel_edges(b, &b.cloth_tris, |_| true);
     eprintln!("   skin panel edges {} (under the top: {has_top}), tee panel edges {}", e_skin.len(), e_tee.len());
     let mut rows = String::new();
+    let mut skin_folds: Vec<(&str, Vec<f32>)> = Vec::new();
     for (nm, w) in &refs {
         let fs = pose_folds(b, w, &e_skin);
+        skin_folds.push((nm, fs.iter().map(|x| x.0).collect()));
         rows += &format!("   skin {nm:<10}");
         for (f, _) in &fs {
             rows += &format!(" {f:5.1}");
@@ -1294,6 +1296,17 @@ fn body_report(b: &Body, tier: &str) {
     let names: Vec<String> = POSES.iter().map(|p| p.0.split_whitespace().map(|w| &w[..w.len().min(5)]).collect::<Vec<_>>().join("_")).collect();
     eprintln!("   hlab fold, {tier}: {}", names.join(" "));
     eprint!("{rows}");
+    // design §20.4: on hlab's tall body the skin under the tee folds no
+    // more than MakeHuman's in arms raised and big shrug
+    if b.name.contains("tall") {
+        let get = |n: &str| skin_folds.iter().find(|x| x.0 == n).map(|x| &x.1);
+        if let (Some(mh), Some(new)) = (get("MH"), get("new")) {
+            for p in ["arms raised", "big shrug"] {
+                let i = POSES.iter().position(|x| x.0.starts_with(p)).unwrap();
+                assert!(new[i] <= mh[i] + 0.5, "{} {tier}: {p} skin fold {:.1} over MakeHuman's {:.1}", b.name, new[i], mh[i]);
+            }
+        }
+    }
     // with hlab's man tee files: is the GLB man this body, and how close is tee_rows?
     if b.name.contains("hero-man") {
         if let Some((dir, pairs)) = glb_pairs() {

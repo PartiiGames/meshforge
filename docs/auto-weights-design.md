@@ -1625,7 +1625,9 @@ fcc4b4b5).
    (a re-solve on it matches nothing: row gap 0.5, job f65bef43), so this
    one is diagnosed, not fixed. On the man's baseline the back midline is
    close to MakeHuman's and arms raised / big shrug are below MakeHuman's
-   (16.7 / 45.1 against 43.3 / 64.9, game).
+   (16.7 / 45.1 against 43.3 / 64.9, game). Measured on hlab's uncut
+   tall body in §20.4: the weights reproduce, the fold does not come from
+   them.
 
 ### 20.2 Fix: `spine_spread` (default on)
 
@@ -1739,6 +1741,58 @@ hlab's tee itself could not be gated here (the port's collar and heavy/
 older bow cells do not reproduce, and the tee-rows approximation is off by
 0.11–0.19). The branch needs hlab's run of their own measure before it
 replaces 1ee2048.
+
+### 20.4 Tall body: the back beside the spine, and the neck floor (2026-12-03)
+
+hlab sent an uncut tall body (council cast tall-thin-woman, MakeHuman
+weights at hlab e09778793; jeans and tee fused in the same primitive, the
+skin split off in memory by `scenes[0].extras.hlab_baseline`). Measured on
+the skin under the tee (4 cm), hlab's 9 poses, phone / game / full tiers.
+
+**Cause 4 reproduced in the weights, not in the fold.** At 6187a48 the back
+at x = 0.5 shoulder half-span (8 cm on her) holds girdle and arm weight
+where MakeHuman's holds almost none (game, job 9ac4b2c9):
+
+| y (cm) | MakeHuman | 6187a48 |
+|---|---|---|
+| 144.4 | Chest 0.15, UpperChest 0.82, girdle 0.02 | Chest 0.33, UpperChest 0.24, girdle 0.43 |
+| 141.2 | Chest 0.34, UpperChest 0.62, girdle 0.02 | Chest 0.52, UpperChest 0.15, girdle 0.33 |
+| 138.0 | Chest 0.56, UpperChest 0.34, girdle 0.02 | Chest 0.72, UpperChest 0.05, girdle 0.22 |
+
+A back cap (the girdle capped behind the neck joint within 0.45..0.85 of
+the shoulder half-span, from the clavicle head down 1.0..1.5 clavicle
+lengths, the excess to the spine chain) brought those rows to girdle 0.16 /
+0.10 / 0.06. It did not move the fold: the game tier was identical to the
+tenth, and on the phone tier it made arms raised worse (17.5 → 25.2°,
+MakeHuman 18.1; job bbccfd39). Arms raised was already under MakeHuman on
+every tier at 6187a48 (17.5 / 29.9 / 20.3 against 18.1 / 61.4 / 77.5): the
+worst rows are at the neck base ([5, 161, -1]), not the back. So the back
+cap is not shipped.
+
+**What did regress on her: big shrug, from the neck base cap (§20.2).** At
+6187a48 big shrug was 81.9 / 60.4 / 63.5° against MakeHuman's 54.0 / 54.4 /
+52.2 (phone / game / full), worst at the back of the neck base ([-5, 160,
+-2]); with the clavicle pass off it was 49.7 / 50.6 / 122. The cap took the
+girdle share there to 0.05 where MakeHuman keeps 0.24, so the shrug pulled
+the skin over a hard edge. Fix: the neck base cap never takes a row's
+girdle share under `NK` = 0.15 (part of `spine_spread`; no new option).
+Sweep (jobs bbccfd39, d27d9231), big shrug / arms raised:
+
+| NK | tall phone | tall game | tall full | woman phone |
+|---|---|---|---|---|
+| 0 (6187a48) | 81.9 / 17.5 | 60.4 / 29.9 | 63.5 / 20.3 | 63.0 / 15.0 |
+| 0.05 | 69.5 / 17.5 | 53.7 / 29.9 | 55.2 / 20.3 | 53.7 / 15.0 |
+| 0.1 | 59.5 / 17.5 | 46.6 / 29.9 | 48.1 / 20.3 | 48.1 / 15.0 |
+| **0.15** | **50.5 / 17.5** | **40.7 / 29.9** | **43.4 / 28.7** | **41.2 / 15.0** |
+| 0.2 | 48.3 / 24.1 | 52.7 / 40.1 | 39.3 / 32.2 | 38.8 / 31.3 |
+| MakeHuman | 54.0 / 18.1 | 54.4 / 61.4 | 52.2 / 77.5 | 32.6 / 23.4 |
+
+0.15 is the largest floor that keeps arms raised under MakeHuman on the
+phone tiers. It also lowers big shrug on every hero row (man phone / game /
+full 40.4 / 45.1 / 44.6 → 38.0 / 34.2 / 39.9; woman 63.0 / 58.5 / 64.2 →
+41.2 / 45.2 / 49.3), and her forward-raise twist on the phone tier (69.5 →
+50.5, MakeHuman 44.5). The woman phone shrug stays over MakeHuman's (41.2
+against 32.6; §20.3's open row).
 
 ## Method sources and patent status
 
