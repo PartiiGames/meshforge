@@ -2,7 +2,8 @@
 //! touches the filesystem.
 //!
 //! UV convention: meshforge stores UVs in the glTF convention (origin top-left,
-//! v grows downwards). The OBJ importer flips v on the way in.
+//! v grows downwards). The OBJ importer flips v on the way in. STL carries no
+//! UVs.
 
 #[cfg(feature = "gltf")]
 pub(crate) mod base64;
@@ -11,3 +12,4 @@ pub mod gltf;
 #[cfg(feature = "gltf")]
 mod meshopt;
 pub mod obj;
+pub mod stl;

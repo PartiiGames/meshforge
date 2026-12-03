@@ -111,15 +111,16 @@ fn inject_object(cmd: &mut Value, default: &str) -> bool {
     }
 }
 
-/// Replaces `glb_base64` strings (they can be megabytes) with a note.
+/// Replaces `glb_base64` / `stl_base64` strings (they can be megabytes)
+/// with a note.
 pub fn elide_base64(v: &mut Value) {
     match v {
         Value::Object(m) => {
             for (k, x) in m.iter_mut() {
-                if k == "glb_base64" {
+                if k == "glb_base64" || k == "stl_base64" {
                     if let Value::String(s) = x {
                         *s = format!(
-                            "<elided {} base64 chars; use --out FILE.glb or --keep-base64>",
+                            "<elided {} base64 chars; give the export a \"path\", use --out FILE, or --keep-base64>",
                             s.len()
                         );
                     }
@@ -379,12 +380,18 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             _ => Vec::new(),
         };
         for (i, r) in results.into_iter().enumerate() {
-            let Some(b64s) = r
-                .get("glb_base64")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-            else {
-                continue;
+            let (kind, b64s) = match (
+                r.get("glb_base64").and_then(Value::as_str),
+                r.get("stl_base64").and_then(Value::as_str),
+            ) {
+                (Some(b), _) => ("glb", b.to_string()),
+                (None, Some(b)) => ("stl", b.to_string()),
+                _ => continue,
+            };
+            let (b64_key, bytes_key, path_key) = if kind == "glb" {
+                ("glb_base64", "glb_bytes", "glb_path")
+            } else {
+                ("stl_base64", "stl_bytes", "stl_path")
             };
             let path = paths
                 .get(i)
@@ -394,20 +401,23 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             match path {
                 Some(p) if !a.dry_run => {
                     let bytes = b64::decode(&b64s).ok_or_else(|| {
-                        CliError::command("internal", "export_glb returned invalid base64")
+                        CliError::command(
+                            "internal",
+                            format!("export_{kind} returned invalid base64"),
+                        )
                     })?;
                     write_file(&p, &bytes)?;
                     if let Some(m) = r.as_object_mut() {
-                        m.remove("glb_base64");
-                        m.insert("glb_bytes".into(), json!(bytes.len()));
-                        m.insert("glb_path".into(), json!(p));
+                        m.remove(b64_key);
+                        m.insert(bytes_key.into(), json!(bytes.len()));
+                        m.insert(path_key.into(), json!(p));
                     }
                     written.push(p);
                 }
                 Some(p) => {
                     if let Some(m) = r.as_object_mut() {
-                        m.remove("glb_base64");
-                        m.insert("glb_path".into(), json!(p));
+                        m.remove(b64_key);
+                        m.insert(path_key.into(), json!(p));
                         m.insert("written".into(), json!(false));
                     }
                 }
@@ -456,8 +466,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         );
     } else {
         if let Some(path) = &a.out {
-            let is_obj = path.to_ascii_lowercase().ends_with(".obj");
-            let (bytes, stats) = if is_obj {
+            let lower = path.to_ascii_lowercase();
+            let is_obj = lower.ends_with(".obj");
+            let is_stl = lower.ends_with(".stl");
+            let (bytes, stats) = if is_stl {
+                export_stl(&mut session)?
+            } else if is_obj {
                 if session.objects().len() > 1 {
                     eprintln!(
                         "note: {path} holds {} objects; importing an OBJ gives one merged object",
@@ -476,7 +490,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             };
             write_file(path, &bytes)?;
             eprintln!("wrote {path} ({} bytes)", bytes.len());
-            let (pk, bk) = if is_obj {
+            let (pk, bk) = if is_obj || is_stl {
                 ("out_path", "out_bytes")
             } else {
                 ("glb_path", "glb_bytes")
@@ -557,14 +571,15 @@ fn join_strs(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// `run --out`: .glb (everything, triangles) or .obj (polygons kept, no skin).
+/// `run --out`: .glb (everything, triangles), .obj (polygons kept, no
+/// skin) or .stl (binary, triangles only).
 pub fn check_out_path(p: &str) -> CliResult<()> {
     let l = p.to_ascii_lowercase();
-    if l.ends_with(".glb") || l.ends_with(".obj") {
+    if l.ends_with(".glb") || l.ends_with(".obj") || l.ends_with(".stl") {
         Ok(())
     } else {
         Err(CliError::usage(format!("--out '{p}': unsupported output type"))
-            .hint(format!("use .glb (binary glTF; triangles, skins) or .obj (keeps quads for further editing), e.g. --out {}.glb", load::stem(p))))
+            .hint(format!("use .glb (binary glTF; triangles, skins), .obj (keeps quads for further editing) or .stl (binary STL for printing/CAD), e.g. --out {}.glb", load::stem(p))))
     }
 }
 
@@ -637,6 +652,25 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let s = reply["result"]["glb_base64"].as_str().unwrap_or("");
     let bytes = b64::decode(s)
         .ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))?;
+    Ok((bytes, reply["result"]["stats"].clone()))
+}
+
+/// Exports every session object through the API's `export_stl`. Returns
+/// the bytes and the export's `stats`.
+pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
+    let reply: Value = serde_json::from_str(&session.apply_json(r#"{"op":"export_stl"}"#))
+        .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
+    if reply["ok"] != json!(true) {
+        let msg = reply["error"]["message"]
+            .as_str()
+            .unwrap_or("export failed")
+            .to_string();
+        return Err(CliError::command("export", format!("cannot write output: {msg}"))
+            .hint("the session has no objects to export; load one with --in or create one with create_primitive"));
+    }
+    let s = reply["result"]["stl_base64"].as_str().unwrap_or("");
+    let bytes = b64::decode(s)
+        .ok_or_else(|| CliError::command("internal", "export_stl returned invalid base64"))?;
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 

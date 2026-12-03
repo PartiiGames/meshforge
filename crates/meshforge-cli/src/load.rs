@@ -1,10 +1,11 @@
 //! Reading model files: into a command `Session` (through the JSON API's
-//! `import_gltf` / `import_obj`), or into a `Scene` for the weights tools.
+//! `import_gltf` / `import_obj` / `import_stl`), or into a `Scene` for the
+//! weights tools.
 
 use crate::b64;
 use crate::error::{read_file, CliError, CliResult, Exit};
 use meshforge::command::Session;
-use meshforge::io::{gltf, obj};
+use meshforge::io::{gltf, obj, stl};
 use meshforge::Scene;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -14,6 +15,7 @@ pub enum Format {
     Glb,
     Gltf,
     Obj,
+    Stl,
 }
 
 impl Format {
@@ -22,6 +24,7 @@ impl Format {
             Format::Glb => "glb",
             Format::Gltf => "gltf",
             Format::Obj => "obj",
+            Format::Stl => "stl",
         }
     }
 }
@@ -42,6 +45,7 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
         .hint("re-export it as binary glTF 2.0 (.glb), or rename it if it is really .gltf/.obj")),
         "gltf" => Ok(Format::Gltf),
         "obj" => Ok(Format::Obj),
+        "stl" => Ok(Format::Stl),
         _ => {
             let head = bytes.iter().find(|b| !b.is_ascii_whitespace());
             if head == Some(&b'{') {
@@ -49,7 +53,7 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
             } else {
                 Err(
                     CliError::io(format!("cannot tell the format of '{path}'")).hint(
-                        "meshforge reads .glb, .gltf and .obj files; use one of those extensions",
+                        "meshforge reads .glb, .gltf, .obj and .stl files; use one of those extensions",
                     ),
                 )
             }
@@ -177,6 +181,9 @@ pub fn import_command(file: &ModelFile, name: &str, explicit: bool) -> Value {
     if file.format == Format::Obj {
         return json!({"op": "import_obj", "data": b64::encode(&file.bytes), "name": name});
     }
+    if file.format == Format::Stl {
+        return json!({"op": "import_stl", "data": b64::encode(&file.bytes), "name": name});
+    }
     if !explicit && mesh_nodes(file) > 1 {
         return json!({"op": "import_gltf", "data": b64::encode(&file.bytes)});
     }
@@ -217,6 +224,7 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
         }
         _ => CliError::io(format!("cannot import '{path}': {msg}")).hint(match file.format {
             Format::Obj => "check the file is Wavefront OBJ text with 'v' and 'f' lines",
+            Format::Stl => "check the file is a binary or ASCII STL ('solid ... facet ... endsolid')",
             _ => "check the file is valid glTF 2.0 with triangle meshes (run 'meshforge validate' on it)",
         }),
     })
@@ -226,7 +234,7 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
 /// (materials, morph targets, animations).
 pub fn gltf_doc(file: &ModelFile) -> Option<Value> {
     let b = &file.bytes;
-    if file.format == Format::Obj {
+    if matches!(file.format, Format::Obj | Format::Stl) {
         return None;
     }
     if !b.starts_with(b"glTF") {
@@ -259,6 +267,25 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
                 source_triangles: mesh.to_triangles().len(),
                 welded_vertices: 0,
                 dropped_faces: rep.dropped_faces.len(),
+                split_vertices: rep.split_vertices,
+                nonmanifold_edges: rep.nonmanifold_edges,
+            };
+            Ok((Scene::from_mesh(&name, mesh), vec![st]))
+        }
+        Format::Stl => {
+            let (mesh, rep) =
+                stl::import_stl(&file.bytes, &stl::StlOptions::default()).map_err(|e| {
+                    CliError::io(format!("cannot import '{path}': {e}")).hint(
+                        "check the file is a binary or ASCII STL ('solid ... facet ... endsolid')",
+                    )
+                })?;
+            let name = stem(path);
+            let st = gltf::ImportStats {
+                name: name.clone(),
+                source_vertices: 3 * rep.triangles,
+                source_triangles: rep.triangles,
+                welded_vertices: (3 * rep.triangles).saturating_sub(rep.vertices),
+                dropped_faces: rep.degenerate,
                 split_vertices: rep.split_vertices,
                 nonmanifold_edges: rep.nonmanifold_edges,
             };

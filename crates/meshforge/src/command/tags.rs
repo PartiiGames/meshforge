@@ -304,6 +304,45 @@ pub(crate) fn unknown(m: &Mesh, object: &str, field: &str, name: &str) -> Comman
 
 /// Writes the positional tags of a fresh primitive (from face normals, so
 /// it does not depend on face order).
+/// Which generator made a mesh, for [`tag_generated`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Generated {
+    /// `helix` tube: side quads, then (when capped) the start and end caps.
+    HelixTube {
+        /// The tube has its two caps (the last two faces).
+        capped: bool,
+    },
+    /// `thread`: side quads, then the top and bottom caps (the last two faces).
+    Thread,
+}
+
+/// Tags a generated mesh by its face order: `side` on the body; for the
+/// helix tube `cap` + `cap_start` / `cap_end`, for the thread `cap` + `top` /
+/// `bottom`.
+pub(crate) fn tag_generated(m: &mut Mesh, g: Generated) {
+    const CAP_START: u32 = 1 << 15;
+    const CAP_END: u32 = 1 << 16;
+    let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
+    let n = faces.len();
+    let (caps, a, b) = match g {
+        Generated::HelixTube { capped } => (if capped { 2 } else { 0 }, CAP | CAP_START, CAP | CAP_END),
+        Generated::Thread => (2, TOP | CAP, BOTTOM | CAP),
+    };
+    let l = layer_mut(m);
+    for (i, f) in faces.into_iter().enumerate() {
+        let t = if caps == 2 && i == n - 2 {
+            a
+        } else if caps == 2 && i == n - 1 {
+            b
+        } else {
+            SIDE
+        };
+        if let Some(x) = l.get_mut(f as usize) {
+            *x = t as i32;
+        }
+    }
+}
+
 pub(crate) fn tag_primitive(m: &mut Mesh, kind: PrimitiveKind) {
     const FLAT: f32 = 1e-4;
     let faces: Vec<(u32, [f32; 3])> = m.faces().map(|f| (f.raw(), m.face_normal(f))).collect();

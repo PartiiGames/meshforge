@@ -9,6 +9,16 @@
 //! weights; `normal` layers are rotated with their copy. With a merge
 //! distance, vertices of neighbouring copies that land within it are
 //! welded (Blender's "merge" option).
+//!
+//! A radial array normally turns each copy with its position (spokes,
+//! crown points). With `rotate_copies: false` the copies keep the input's
+//! orientation and only their centre (the input's bounding-box centre)
+//! moves around the circle (stool legs, a ring of upright posts).
+//!
+//! [`ArrayOptions::grid`] repeats the whole row (linear or radial) along up
+//! to two more directions, for 2D and 3D grids, or stacked rings. Copy
+//! `i + count * (j + count2 * l)` is row copy `i` translated by
+//! `j * offset2 + l * offset3`.
 
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{add, dot, length, normalize, scale, sub, Point3, Vec3};
@@ -36,6 +46,9 @@ pub enum ArrayMode {
         angle_deg: f32,
         /// A point on the axis.
         centre: Point3,
+        /// Turn each copy with its position (true), or only move its
+        /// bounding-box centre around the axis and keep its orientation.
+        rotate_copies: bool,
     },
 }
 
@@ -48,7 +61,13 @@ pub struct ArrayOptions {
     pub mode: ArrayMode,
     /// Weld vertices closer than this after copying (0 = no welding).
     pub merge_distance: f32,
+    /// Further repetition of the whole row: `(count, offset)` along a second
+    /// and a third direction (`(1, _)` = none).
+    pub grid: [(u32, Vec3); 2],
 }
+
+/// No grid repetition.
+pub const NO_GRID: [(u32, Vec3); 2] = [(1, [0.0; 3]), (1, [0.0; 3])];
 
 impl ArrayOptions {
     /// A linear array of `count` copies spaced by `offset`.
@@ -57,6 +76,7 @@ impl ArrayOptions {
             count,
             mode: ArrayMode::Linear { offset },
             merge_distance: 0.0,
+            grid: NO_GRID,
         }
     }
 
@@ -68,9 +88,27 @@ impl ArrayOptions {
                 axis,
                 angle_deg,
                 centre,
+                rotate_copies: true,
             },
             merge_distance: 0.0,
+            grid: NO_GRID,
         }
+    }
+
+    /// A 2D/3D grid: `counts[k]` copies along `offsets[k]` (k = 0, 1, 2).
+    pub fn grid(counts: [u32; 3], offsets: [Vec3; 3]) -> Self {
+        ArrayOptions {
+            grid: [(counts[1], offsets[1]), (counts[2], offsets[2])],
+            ..ArrayOptions::linear(counts[0], offsets[0])
+        }
+    }
+
+    /// All copies including the original: `count * count2 * count3`
+    /// (saturating).
+    pub fn total_copies(&self) -> u64 {
+        (self.count as u64)
+            .saturating_mul(self.grid[0].0 as u64)
+            .saturating_mul(self.grid[1].0 as u64)
     }
 }
 
@@ -90,8 +128,9 @@ pub struct ArrayResult {
 /// Why [`array`] refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArrayError {
-    /// `count` is 0 or above [`MAX_ARRAY_COUNT`].
-    BadCount(u32),
+    /// `count` (or a grid count) is 0, or the total copy count is above
+    /// [`MAX_ARRAY_COUNT`].
+    BadCount(u64),
     /// The offset, axis, angle, centre or merge distance is not finite, or
     /// the axis has zero length.
     BadParameter(&'static str),
@@ -146,11 +185,36 @@ fn rotation(k: Vec3, theta: f32) -> [Vec3; 3] {
     ]
 }
 
-fn transforms(opts: &ArrayOptions) -> Result<Vec<Rigid>, ArrayError> {
+fn transforms(opts: &ArrayOptions, pivot: Point3) -> Result<Vec<Rigid>, ArrayError> {
     let n = opts.count;
-    if n == 0 || n > MAX_ARRAY_COUNT {
-        return Err(ArrayError::BadCount(n));
+    let total = opts.total_copies();
+    if n == 0 || opts.grid.iter().any(|g| g.0 == 0) || total > MAX_ARRAY_COUNT as u64 {
+        return Err(ArrayError::BadCount(if n == 0 { 0 } else { total }));
     }
+    for (c, o) in opts.grid {
+        if c > 1 && !o.iter().all(|x| x.is_finite()) {
+            return Err(ArrayError::BadParameter("grid offset"));
+        }
+    }
+    let row = row_transforms(opts, pivot)?;
+    let mut all = Vec::with_capacity(total as usize);
+    for l in 0..opts.grid[1].0 {
+        for j in 0..opts.grid[0].0 {
+            let d = add(
+                scale(opts.grid[0].1, j as f32),
+                scale(opts.grid[1].1, l as f32),
+            );
+            all.extend(row.iter().map(|t| Rigid {
+                r: t.r,
+                t: if j == 0 && l == 0 { t.t } else { add(t.t, d) },
+            }));
+        }
+    }
+    Ok(all)
+}
+
+fn row_transforms(opts: &ArrayOptions, pivot: Point3) -> Result<Vec<Rigid>, ArrayError> {
+    let n = opts.count;
     if !(opts.merge_distance.is_finite() && opts.merge_distance >= 0.0) {
         return Err(ArrayError::BadParameter("merge_distance"));
     }
@@ -171,6 +235,7 @@ fn transforms(opts: &ArrayOptions) -> Result<Vec<Rigid>, ArrayError> {
             axis,
             angle_deg,
             centre,
+            rotate_copies,
         } => {
             if !axis.iter().all(|c| c.is_finite()) || length(axis) <= 1e-12 {
                 return Err(ArrayError::BadParameter("axis"));
@@ -189,9 +254,16 @@ fn transforms(opts: &ArrayOptions) -> Result<Vec<Rigid>, ArrayError> {
                 .map(|i| {
                     let r = rotation(k, step * i as f32);
                     let rc = [dot(r[0], centre), dot(r[1], centre), dot(r[2], centre)];
-                    Rigid {
-                        r,
-                        t: sub(centre, rc),
+                    let t = sub(centre, rc);
+                    if rotate_copies || i == 0 {
+                        Rigid { r, t }
+                    } else {
+                        // Only the pivot travels: p -> p + (R pivot + t - pivot).
+                        let rp = [dot(r[0], pivot), dot(r[1], pivot), dot(r[2], pivot)];
+                        Rigid {
+                            r: id,
+                            t: sub(add(rp, t), pivot),
+                        }
                     }
                 })
                 .collect())
@@ -202,9 +274,18 @@ fn transforms(opts: &ArrayOptions) -> Result<Vec<Rigid>, ArrayError> {
 /// Replaces `mesh` by `opts.count` copies of itself. Copy 0 keeps every
 /// vertex and face id; copies `1..` are appended in order.
 pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayError> {
-    let xf = transforms(opts)?;
+    let pivot = match opts.mode {
+        ArrayMode::Radial {
+            rotate_copies: false,
+            ..
+        } => mesh.bounding_box().map_or([0.0; 3], |b| {
+            std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k]))
+        }),
+        _ => [0.0; 3],
+    };
+    let xf = transforms(opts, pivot)?;
     let mut res = ArrayResult::default();
-    if opts.count == 1 {
+    if xf.len() == 1 {
         return Ok(res);
     }
     if mesh.has_garbage() {
@@ -364,6 +445,78 @@ mod tests {
         // the shell stays closed.
         assert!(m.faces().all(|f| length(m.face_normal(f)) > 0.9));
         assert_eq!(m.boundary_loops().len(), 0);
+    }
+
+    #[test]
+    fn grid_and_upright_radial() {
+        // 3 x 2 x 2 grid of unit cubes.
+        let mut m = Mesh::cube(1.0);
+        let o = ArrayOptions::grid(
+            [3, 2, 2],
+            [[2.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 3.0, 0.0]],
+        );
+        assert_eq!(o.total_copies(), 12);
+        let r = array(&mut m, &o).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.num_faces(), 72);
+        assert_eq!(r.new_faces.len(), 66);
+        let bb = m.bounding_box().unwrap();
+        assert!((bb.max[0] - 4.5).abs() < 1e-6, "{bb:?}");
+        assert!((bb.max[2] - 2.5).abs() < 1e-6, "{bb:?}");
+        assert!((bb.max[1] - 3.5).abs() < 1e-6, "{bb:?}");
+        // Upright radial: a thin bar along X at x=2 keeps its direction.
+        let bar = || {
+            let mut m = Mesh::cube(1.0);
+            for p in m.positions_mut() {
+                p[0] = p[0] * 0.8 + 2.0;
+                p[2] *= 0.1;
+            }
+            m
+        };
+        let mut up = bar();
+        let mut o = ArrayOptions::radial(4, [0.0, 1.0, 0.0], 360.0, [0.0; 3]);
+        if let ArrayMode::Radial { rotate_copies, .. } = &mut o.mode {
+            *rotate_copies = false;
+        }
+        array(&mut up, &o).unwrap();
+        up.validate().unwrap();
+        // Copy 1 (90 degrees about +Y) has its centre at (0,0,-2) and is still
+        // 0.8 long in X and 0.1 in Z.
+        let n = 8;
+        let c1: Vec<Point3> = (n..2 * n).map(|v| up.pos[v]).collect();
+        let ext = |k: usize| {
+            let lo = c1.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+            let hi = c1.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+            (lo, hi)
+        };
+        let (x0, x1) = ext(0);
+        let (z0, z1) = ext(2);
+        assert!((x1 - x0 - 0.8).abs() < 1e-5 && (z1 - z0 - 0.1).abs() < 1e-5);
+        assert!(((x0 + x1) * 0.5).abs() < 1e-5 && ((z0 + z1) * 0.5 + 2.0).abs() < 1e-5);
+        // The turned array has copy 1 rotated: long in Z.
+        let mut turned = bar();
+        array(
+            &mut turned,
+            &ArrayOptions::radial(4, [0.0, 1.0, 0.0], 360.0, [0.0; 3]),
+        )
+        .unwrap();
+        let zs: Vec<f32> = (n..2 * n).map(|v| turned.pos[v][2]).collect();
+        let span = zs.iter().cloned().fold(f32::MIN, f32::max)
+            - zs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!((span - 0.8).abs() < 1e-5);
+        // Radial rings stacked: 6 around Y, 3 tiers.
+        let mut m = Mesh::cube(0.2);
+        let mut o = ArrayOptions::radial(6, [0.0, 1.0, 0.0], 360.0, [-1.0, 0.0, 0.0]);
+        o.grid[0] = (3, [0.0, 0.5, 0.0]);
+        array(&mut m, &o).unwrap();
+        assert_eq!(m.num_faces(), 6 * 18);
+        // Too many copies in total.
+        let mut o = ArrayOptions::linear(200, [1.0, 0.0, 0.0]);
+        o.grid[0] = (100, [0.0, 1.0, 0.0]);
+        assert!(matches!(
+            array(&mut Mesh::cube(1.0), &o),
+            Err(ArrayError::BadCount(20000))
+        ));
     }
 
     #[test]

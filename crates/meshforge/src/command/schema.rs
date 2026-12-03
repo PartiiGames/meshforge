@@ -416,7 +416,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "array",
-        summary: "Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center). The original keeps its ids; the copies' faces are selected.",
+        summary: "Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center, rotate_copies); count2/offset2 and count3/offset3 repeat the row into a 2D/3D grid. The original keeps its ids; the copies' faces are selected.",
         fields: &[
             OBJECT,
             Field::req("count", "int", "Copies including the original.").range(1.0, 10000.0),
@@ -425,6 +425,11 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("angle_deg", "number", "Radial: total angle; a full turn spaces copies 360/count apart, a partial one puts the last copy at the angle.").def("360"),
             Field::opt("center", "number[3]", "Radial: a point on the axis.").def("[0,0,0]"),
             Field::opt("merge_distance", "number", "Weld coincident vertices where copies touch (0 = off).").def("0").at_least(0.0),
+            Field::opt("rotate_copies", "bool", "Radial: turn each copy with its position; false keeps copies upright and only moves them around the axis (stool legs).").def("true"),
+            Field::opt("count2", "int", "Grid: repeat the whole row this many times along offset2 (count*count2*count3 <= 10000).").range(1.0, 10000.0),
+            Field::opt("offset2", "number[3]", "Grid: translation between rows (required with count2)."),
+            Field::opt("count3", "int", "Grid: repeat all rows this many times along offset3.").range(1.0, 10000.0),
+            Field::opt("offset3", "number[3]", "Grid: translation between layers (required with count3)."),
         ],
         example: r#"{"op":"array","object":"chest","count":3,"offset":[1.5,0,0]}"#,
     },
@@ -702,6 +707,64 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"untag","object":"mug","name":"handle","faces":[3]}"#,
     },
+    OpSpec {
+        op: "import_stl",
+        summary: "Imports an STL file (binary or ASCII) given as base64, as one object: corners within weld_distance are welded into a half-edge mesh. The result's import block reports format, triangles, vertices, watertight and any repair (non-manifold edges cut, vertices split, degenerate triangles dropped, open boundary edges), with a warning when the input was not a clean closed mesh.",
+        fields: &[
+            Field::req("data", "base64", "The file bytes."),
+            Field::opt("name", "string", "Object name (must be new).").def("\"stl\""),
+            Field::opt("weld_distance", "number", "Weld corners closer than this; 0 joins only identical corners.").def("1e-5").at_least(0.0),
+            Field::opt("z_up", "bool", "The file is Z-up (3D printing, CAD): turn it to Y-up.").def("false"),
+        ],
+        example: r#"{"op":"import_stl","data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri"}"#,
+    },
+    OpSpec {
+        op: "export_stl",
+        summary: "Exports objects (default all) as one binary STL (triangulated, facet normals; no materials or UVs), returned base64 in stl_base64, with stl_bytes and stats {tris, vertices, bbox}.",
+        fields: &[
+            Field::opt("objects", "string[]", "Object names. Default: all objects."),
+            Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
+            Field::opt("z_up", "bool", "Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y).").def("false"),
+            Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64)."),
+        ],
+        example: r#"{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}"#,
+    },
+    OpSpec {
+        op: "helix",
+        summary: "A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output \"path\" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.",
+        fields: &[
+            Field::opt("name", "string", "Object name (must be new). Default: helix, made unique."),
+            Field::opt("radius", "number", "Start radius (axis to path).").def("0.5").positive(),
+            Field::opt("pitch", "number", "Rise per turn.").def("0.25").positive(),
+            Field::opt("turns", "number", "Number of turns (fractions allowed).").def("3").positive(),
+            Field::opt("taper", "number", "End radius as a fraction of radius (1 straight, 0.5 narrowing).").def("1").at_least(0.0),
+            Field::opt("handedness", "string", "right: counter-clockwise seen from above while rising (standard); left: clockwise.").def("\"right\"").enums(&["right", "left"]),
+            Field::opt("segments_per_turn", "int", "Path segments per turn.").def("32").range(3.0, 4096.0),
+            Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
+            Field::opt("tube_radius", "number", "Tube radius: below the smallest helix radius, and 2*tube_radius below pitch when turns > 1.").def("0.05").positive(),
+            Field::opt("tube_segments", "int", "Segments around the tube.").def("8").range(3.0, 1024.0),
+            Field::opt("capped", "bool", "Close the tube ends.").def("true"),
+            Field::opt("output", "string", "tube: a new object; path: only the points (no object).").def("\"tube\"").enums(&["tube", "path"]),
+        ],
+        example: r#"{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}"#,
+    },
+    OpSpec {
+        op: "thread",
+        summary: "A threaded rod along Y (a bolt shaft), centred on the origin: a closed manifold shell with a trapezoid screw thread between radius - depth and radius. Join a cylinder or cube on top for the head.",
+        fields: &[
+            Field::opt("name", "string", "Object name (must be new). Default: thread, made unique."),
+            Field::opt("radius", "number", "Major (crest) radius.").def("0.25").positive(),
+            Field::opt("length", "number", "Rod length along Y.").def("1").positive(),
+            Field::opt("pitch", "number", "Crest to crest along Y.").def("0.1").positive(),
+            Field::opt("depth", "number", "Thread depth, crest to root; below radius. Default 0.6 x pitch.").positive(),
+            Field::opt("segments", "int", "Vertices around.").def("32").range(8.0, 1024.0),
+            Field::opt("rows_per_pitch", "int", "Vertex rows per pitch (more = sharper crests).").def("12").range(4.0, 256.0),
+            Field::opt("handedness", "string", "right (standard screws) or left.").def("\"right\"").enums(&["right", "left"]),
+            Field::opt("runout", "bool", "Fade the thread out over one pitch at each end (plain round ends).").def("true"),
+            Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
+        ],
+        example: r#"{"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}"#,
+    },
 ];
 
 /// One key of the `select` selector.
@@ -794,7 +857,7 @@ pub const SELECTOR_KEYS: &[SelectorKey] = &[
     SelectorKey {
         key: "tag",
         ty: "string",
-        doc: "Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has.",
+        doc: "Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft, sweep; helix tubes get side / cap_start / cap_end, thread rods side / top / bottom). Tags follow their faces through every edit; query lists the tags an object has.",
         options: &[],
         example: r#"{"tag":"top"}"#,
     },
@@ -952,6 +1015,18 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
             )
             .def("0")
             .at_least(0.0),
+            Field::opt(
+                "rotate_copies",
+                "bool",
+                "Radial: turn copies with their position (false: keep them upright).",
+            )
+            .def("true"),
+            Field::opt("count2", "int", "Grid: repeats of the row along offset2.")
+                .range(1.0, 10000.0),
+            Field::opt("offset2", "number[3]", "Grid: translation between rows."),
+            Field::opt("count3", "int", "Grid: repeats of all rows along offset3.")
+                .range(1.0, 10000.0),
+            Field::opt("offset3", "number[3]", "Grid: translation between layers."),
         ],
         example: r#"{"type":"array","count":4,"offset":[1.2,0,0]}"#,
     },
