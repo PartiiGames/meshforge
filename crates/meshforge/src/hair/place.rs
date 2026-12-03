@@ -309,29 +309,8 @@ pub(crate) fn place_units(
 /// below it ends the card there, and the centreline is resampled. Cards
 /// left shorter than 10 mm are dropped. Returns the number of cards cut.
 pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, band: f32, margin: f32) -> u32 {
-    let pos = &scalp.positions;
-    let zmax = pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
-    let zf = zmax - band;
-    let (x0, bw, nb) = (-0.1f32, 0.02f32, 10usize);
-    let mut edge = vec![f32::INFINITY; nb];
-    for (v, p) in pos.iter().enumerate() {
-        if p[2] > zf && scalp.coverage_at(v) >= 0.35 {
-            let b = (((p[0] - x0) / bw).floor().max(0.0) as usize).min(nb - 1);
-            edge[b] = edge[b].min(p[1]);
-        }
-    }
-    let line = |x: f32| -> f32 {
-        // Linear between bin centres; bins without groomed scalp: no limit.
-        let f = ((x - x0) / bw - 0.5).clamp(0.0, (nb - 1) as f32);
-        let (i, t) = (f.floor() as usize, f.fract());
-        let j = (i + 1).min(nb - 1);
-        match (edge[i].is_finite(), edge[j].is_finite()) {
-            (true, true) => edge[i] * (1.0 - t) + edge[j] * t,
-            (true, false) => edge[i],
-            (false, true) => edge[j],
-            _ => f32::NEG_INFINITY,
-        }
-    };
+    let fl = FrontLine::new(scalp, band);
+    let (zf, line) = (fl.zf, |x: f32| fl.at(x));
     let mut cut = 0;
     units.retain_mut(|u| {
         let mut end = NS;
@@ -372,4 +351,68 @@ pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, band: f32, margin
         true
     });
     cut
+}
+
+/// The front hairline: the lowest groomed scalp (coverage >= 0.35) per
+/// 20 mm of x over the front `band` of the scalp (by z).
+pub(crate) struct FrontLine {
+    pub zf: f32,
+    edge: Vec<f32>,
+}
+
+impl FrontLine {
+    const X0: f32 = -0.1;
+    const BW: f32 = 0.02;
+    pub(crate) fn new(scalp: &Scalp, band: f32) -> FrontLine {
+        let pos = &scalp.positions;
+        let zmax = pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        let zf = zmax - band;
+        let nb = 10usize;
+        let mut edge = vec![f32::INFINITY; nb];
+        for (v, p) in pos.iter().enumerate() {
+            if p[2] > zf && scalp.coverage_at(v) >= 0.35 {
+                let b = (((p[0] - Self::X0) / Self::BW).floor().max(0.0) as usize).min(nb - 1);
+                edge[b] = edge[b].min(p[1]);
+            }
+        }
+        FrontLine { zf, edge }
+    }
+    /// The line's height at `x` (linear between bin centres; -inf where
+    /// there is no groomed scalp).
+    pub(crate) fn at(&self, x: f32) -> f32 {
+        let nb = self.edge.len();
+        let f = ((x - Self::X0) / Self::BW - 0.5).clamp(0.0, (nb - 1) as f32);
+        let (i, t) = (f.floor() as usize, f.fract());
+        let j = (i + 1).min(nb - 1);
+        let e = &self.edge;
+        match (e[i].is_finite(), e[j].is_finite()) {
+            (true, true) => e[i] * (1.0 - t) + e[j] * t,
+            (true, false) => e[i],
+            (false, true) => e[j],
+            _ => f32::NEG_INFINITY,
+        }
+    }
+}
+
+/// Raises guide-card vertices in the front band that are more than
+/// `margin` below the hairline to `margin` below it: wide cards rooted at
+/// the hairline otherwise poke a root corner down onto the forehead.
+/// Returns the vertices moved.
+pub(crate) fn clamp_front(out: &mut super::HairCards, scalp: &Scalp, band: f32, margin: f32) -> u32 {
+    let fl = FrontLine::new(scalp, band);
+    let mut moved = 0;
+    for c in &out.cards {
+        if c.kind != super::CardKind::Guide {
+            continue;
+        }
+        for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            let p = &mut out.positions[v as usize];
+            let lim = fl.at(p[0]) - margin;
+            if p[2] > fl.zf && p[1] < lim {
+                p[1] = lim;
+                moved += 1;
+            }
+        }
+    }
+    moved
 }

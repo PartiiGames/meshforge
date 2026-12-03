@@ -469,6 +469,9 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     clock.lap("ribbons", &mut timings);
 
+    if opts.place && opts.place_trim_front {
+        place::clamp_front(&mut out, scalp, 0.045, 0.006);
+    }
     // Cleanup: shell clamp, then head push-out, then fill cards.
     let shell = GuideShell::new(&st, opts.shell_offset);
     // Push-out can lift rows off the shell and the clamp can pull them
