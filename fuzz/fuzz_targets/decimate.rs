@@ -84,7 +84,8 @@ fuzz_target!(|data: &[u8]| {
     check_mesh(&m, "decimated");
     assert_eq!(r.triangles_after, tris(&m), "triangles_after vs mesh");
     assert!(r.triangles_after <= r.triangles_before, "decimate added triangles");
-    if let DecimateTarget::Triangles(_) | DecimateTarget::Ratio(_) = target {
+    // `reached_target` is also set when `max_error` stopped it.
+    if let (DecimateTarget::Triangles(_) | DecimateTarget::Ratio(_), None) = (target, opts.max_error) {
         if r.reached_target {
             assert!(r.triangles_after <= r.target_triangles, "reached_target but {} > {}", r.triangles_after, r.target_triangles);
         }

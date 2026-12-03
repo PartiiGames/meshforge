@@ -59,7 +59,9 @@ fuzz_target!(|data: &[u8]| {
             return;
         }
     };
-    if cmds.len() > MAX_COMMANDS || !cmds.iter().all(allowed) {
+    // Each element must be one command (a nested array would be a batch of
+    // its own when sent alone).
+    if cmds.len() > MAX_COMMANDS || !cmds.iter().all(|c| c.is_object() && allowed(c)) {
         return;
     }
 

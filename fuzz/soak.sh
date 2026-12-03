@@ -48,17 +48,17 @@ done
 echo "== triage"
 for t in $TARGETS; do
   declare -A seen=()
-  for a in artifacts/"$t"/*; do
+  for a in $(ls artifacts/"$t"/* 2>/dev/null | head -300); do
     [ -f "$a" ] || continue
     out=$(RUST_BACKTRACE=1 timeout 60 cargo +"$TC" fuzz run "${FZ[@]}" "$t" "$a" -- -runs=1 -timeout=10 2>&1)
-    site=$(printf '%s\n' "$out" | grep -m1 -E "panicked at|ERROR: libFuzzer: (timeout|out-of-memory)" || echo "no reproduce (exit $?)")
+    site=$(printf '%s\n' "$out" | grep -m1 -E "panicked at|ERROR: libFuzzer: (timeout|out-of-memory)" | sed -E 's/ \([0-9]+\)//; s/==[0-9]+==//' || echo "no reproduce")
     n=${seen[$site]:-0}
     seen[$site]=$((n + 1))
     [ "$n" -ge 2 ] && continue
     echo "--- $t $(basename "$a") ($(stat -c %s "$a") bytes): $site"
     printf '%s\n' "$out" | grep -A3 -m1 "panicked at"
     printf '%s\n' "$out" | grep -E "^\s+[0-9]+: (meshforge|fuzz_target|[a-z_]+::)" | grep -v -E "std::|core::|libfuzzer_sys|__rust" | head -12
-    if [[ $(basename "$a") == crash-* ]]; then
+    if [[ $(basename "$a") == crash-* ]] && [ "$n" -eq 0 ]; then
       cp "$a" "triage/$t-$(basename "$a")"
       timeout 180 cargo +"$TC" fuzz tmin "${FZ[@]}" -r 3000 "$t" "$a" >"triage/$t-$(basename "$a").tmin.log" 2>&1
       m=$(ls -t artifacts/"$t"/minimized-from-* 2>/dev/null | head -1)
