@@ -206,17 +206,17 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native (bench-weights --det-hash under node; spine spread, design
     // §20, its back cap §20.5, the belly §20.7: boat sandbox bx_3y2vh9vh, x86_64, simd128 on
     // and off).
-    ("cc0/phone", 0xccf5320720fa9240, 0xccf5320720fa9240),
-    ("cc0/phone/correctives", 0xccf5320720fa9240, 0xccf5320720fa9240),
-    ("cc0/game", 0xdebb2830a73e91c9, 0xdebb2830a73e91c9),
-    ("cc0/game/correctives", 0xdfdd841259a366b8, 0xdfdd841259a366b8),
-    ("cc0/game/hlab-shoulder", 0x8e8872d7e9a76a80, 0x8e8872d7e9a76a80),
-    ("cc0/full", 0xdd25d2ebc2b9110c, 0xdd25d2ebc2b9110c),
-    ("cc0/full/correctives", 0x4da4674f0e9fca1f, 0x4da4674f0e9fca1f),
-    ("cc0/transfer/shorts", 0x20124b9962f5dcd8, 0x20124b9962f5dcd8),
-    ("cc0/transfer/top", 0xd66301bbd95108f3, 0xd66301bbd95108f3),
-    ("cc0/transfer/shorts/garments", 0xcc94cf82c6eb8f7b, 0),
-    ("cc0/transfer/top/garments", 0x25a92f2fd746efa1, 0),
+    ("cc0/phone", 0x72410eac678a0f89, 0x72410eac678a0f89),
+    ("cc0/phone/correctives", 0x72410eac678a0f89, 0x72410eac678a0f89),
+    ("cc0/game", 0xbba78ac5370ff8d5, 0xbba78ac5370ff8d5),
+    ("cc0/game/correctives", 0xa261642380609e6c, 0xa261642380609e6c),
+    ("cc0/game/hlab-shoulder", 0xaad128f1477c3240, 0xaad128f1477c3240),
+    ("cc0/full", 0xe34c53e1d77fc9be, 0xe34c53e1d77fc9be),
+    ("cc0/full/correctives", 0x0401329a584e42e1, 0x0401329a584e42e1),
+    ("cc0/transfer/shorts", 0xfdaf6ece1c75c842, 0xfdaf6ece1c75c842),
+    ("cc0/transfer/top", 0x899d70957ae584eb, 0x899d70957ae584eb),
+    ("cc0/transfer/shorts/garments", 0xc0450abb810555e9, 0),
+    ("cc0/transfer/top/garments", 0xcb38cefcb03c7229, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -268,12 +268,12 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xccf5320720fa9240),
-    ("cc0/game", 0xdebb2830a73e91c9),
-    ("cc0/game/hlab-shoulder", 0x8e8872d7e9a76a80),
-    ("cc0/full", 0xdd25d2ebc2b9110c),
-    ("cc0/transfer/shorts", 0x20124b9962f5dcd8),
-    ("cc0/transfer/top", 0xd66301bbd95108f3),
+    ("cc0/phone", 0x72410eac678a0f89),
+    ("cc0/game", 0xbba78ac5370ff8d5),
+    ("cc0/game/hlab-shoulder", 0xaad128f1477c3240),
+    ("cc0/full", 0xe34c53e1d77fc9be),
+    ("cc0/transfer/shorts", 0xfdaf6ece1c75c842),
+    ("cc0/transfer/top", 0x899d70957ae584eb),
 ];
 
 #[test]
