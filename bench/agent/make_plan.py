@@ -34,9 +34,13 @@ def main():
     ap.add_argument("--blender-bin")
     ap.add_argument("--farm-cache", default="agentbench")
     ap.add_argument("--model", default="subagent", help="label for the manifest (the model the subagents run on)")
+    ap.add_argument("--controls", type=int, default=0, help="control runs: a brief that only replies 'ok' (fixed-cost baseline)")
+    ap.add_argument("--meshforge-brief", default="full", choices=["full", "trim"],
+                    help="meshforge reference in briefs/: full, or trim (same length as the Blender reference); "
+                         "the other variant is written to briefs-alt/ for meshforge runs")
     a = ap.parse_args()
     root = os.path.abspath(a.root)
-    for d in ("briefs", "runs", "glb"):
+    for d in ("briefs", "briefs-alt", "runs", "glb"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
     rows, plan = [], []
     for seed in range(1, a.seeds + 1):
@@ -52,26 +56,42 @@ def main():
                 if a.blender_bin:
                     cmd += ["--blender-bin", os.path.abspath(a.blender_bin)]
                 subprocess.run(cmd, check=True, capture_output=True)
-                text = prompts.brief(surface, task, TOOL, run, glb)
+                trim = a.meshforge_brief == "trim"
+                text = prompts.brief(surface, task, TOOL, run, glb, trim=trim)
                 bp = os.path.join(root, "briefs", f"{rid}.md")
                 with open(bp, "w") as f:
                     f.write(text)
+                if surface == "meshforge":
+                    with open(os.path.join(root, "briefs-alt", f"{rid}.md"), "w") as f:
+                        f.write(prompts.brief(surface, task, TOOL, run, glb, trim=not trim))
                 rows.append({"surface": surface, "task": tid, "seed": seed, "tokens": None, "tool_uses": None,
                              "glb": glb, "run": run, "model": a.model})
                 plan.append((rid, bp, len(text)))
+    for n in range(1, a.controls + 1):
+        rid = f"control__none__s{n}"
+        bp = os.path.join(root, "briefs", f"{rid}.md")
+        with open(bp, "w") as f:
+            f.write(prompts.CONTROL_BRIEF)
+        rows.append({"surface": "control", "task": "control", "seed": n, "tokens": None, "tool_uses": None,
+                     "run": rid, "model": a.model})
+        plan.append((rid, bp, len(prompts.CONTROL_BRIEF)))
     with open(os.path.join(root, "manifest.todo.jsonl"), "w") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
     lines = [f"# Agent benchmark plan: {len(plan)} runs", "",
              "Launch each run as a FRESH subagent (not a fork), general-purpose type, same model for every run, "
              "prompt = the whole brief file, Bash allowed. Runs are independent and may go in parallel "
-             "(Blender calls queue on the farm).", "",
+             f"(Blender: {a.blender_exec}). meshforge briefs use the {a.meshforge_brief} reference; briefs-alt/ holds the "
+             "other variant for the same runs. Control runs (control__none__sN) get only their brief and should use no tools.", "",
              "| run | brief | brief chars |", "|---|---|---|"]
     lines += [f"| {rid} | {bp} | {n:,} |" for rid, bp, n in plan]
-    lines += ["", "After each run: put the subagent's reported total tokens and tool uses into its row of "
-              "manifest.todo.jsonl (`tokens`, `tool_uses`), save the file as manifest.jsonl, then:", "",
-              f"    python3 {os.path.join(AGENT_DIR, 'collect.py')} {os.path.join(root, 'manifest.jsonl')} "
-              f"--out {os.path.join(root, 'collected')} --meshforge-bin {os.path.abspath(a.meshforge_bin)}", ""]
+    lines += ["", "After the runs: either fill `tokens` and `tool_uses` in manifest.todo.jsonl and save it as manifest.jsonl, "
+              "or keep it and write usage.jsonl with one line per finished run, "
+              '`{"run": "<run id>", "tokens": N, "tool_uses": N}` (matched on the run id), then:', "",
+              f"    python3 {os.path.join(AGENT_DIR, 'collect.py')} {os.path.join(root, 'manifest.todo.jsonl')} "
+              f"--tokens {os.path.join(root, 'usage.jsonl')} --out {os.path.join(root, 'collected')} "
+              f"--meshforge-bin {os.path.abspath(a.meshforge_bin)}", "",
+              "Runs without tokens are listed as pending and left out, so collect.py can run while runs are still going.", ""]
     with open(os.path.join(root, "PLAN.md"), "w") as f:
         f.write("\n".join(lines))
     print("\n".join(lines))

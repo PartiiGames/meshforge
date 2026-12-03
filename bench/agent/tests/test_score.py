@@ -176,7 +176,43 @@ class CollectTests(unittest.TestCase):
         self.assertAlmostEqual(s["ratios"]["m"]["tokens_per_passed_task"], 1000 / 6000)
 
 
+class CollectNetTests(unittest.TestCase):
+    def test_net_tokens_and_ratio(self):
+        rows = [{"model": "m", "surface": "meshforge", "task": "t", "seed": 1, "tokens": 50000, "passed": True},
+                {"model": "m", "surface": "blender", "task": "t", "seed": 1, "tokens": 60000, "passed": True}]
+        controls = [{"tokens": 39000}, {"tokens": 40000}, {"tokens": 45000}]
+        s = collect.summarise(rows, controls)
+        self.assertEqual(s["control"]["baseline_median"], 40000)
+        g = {x["surface"]: x for x in s["groups"] if x["model"] == "m"}
+        self.assertEqual(g["meshforge"]["net_tokens_per_passed_task"], 10000)
+        self.assertEqual(g["blender"]["mean_net_tokens_per_run"], 20000)
+        self.assertAlmostEqual(s["ratios"]["m"]["net_tokens_per_passed_task"], 0.5)
+        self.assertIsNone(collect.summarise(rows)["ratios"]["m"]["net_tokens_per_passed_task"])
+
+    def test_paths_and_usage_match_on_basename(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "runs", "t__meshforge__s1"))
+            os.makedirs(os.path.join(d, "glb"))
+            open(os.path.join(d, "glb", "t__meshforge__s1.glb"), "wb").write(b"x")
+            m = collect.resolve({"run": "/elsewhere/runs/t__meshforge__s1", "glb": "/elsewhere/glb/t__meshforge__s1.glb"}, d)
+            self.assertEqual(m["run"], os.path.join(d, "runs", "t__meshforge__s1"))
+            self.assertEqual(m["glb"], os.path.join(d, "glb", "t__meshforge__s1.glb"))
+            self.assertEqual(collect.run_key({"run": "/a/b/t__meshforge__s1/"}), "t__meshforge__s1")
+            self.assertEqual(collect.run_key({"surface": "control", "task": "control", "seed": 2, "run": "control__none__s2"}),
+                             "control__none__s2")
+
+
 class BriefTests(unittest.TestCase):
+    def test_trim_matches_blender_length_and_control_is_tiny(self):
+        mf = len(prompts.surface_reference("meshforge", trim=True))
+        bl = len(prompts.surface_reference("blender"))
+        self.assertLess(abs(mf - bl) / bl, 0.05)
+        full = prompts.surface_reference("meshforge")
+        for sec in ("### Command API", "#### create_primitive", "#### boolean", "#### select", "#### query"):
+            self.assertIn(sec, prompts.surface_reference("meshforge", trim=True), sec)
+        self.assertIn("#### decimate", full)
+        self.assertIn("Reply with exactly: ok", prompts.CONTROL_BRIEF)
+
     def test_briefs_match_and_are_self_contained(self):
         t = task("prop_chair")
         sizes = {}
