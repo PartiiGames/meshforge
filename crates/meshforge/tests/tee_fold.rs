@@ -7,7 +7,7 @@
 //! What is measured here (all of it numeric, nothing is written out):
 //! - `tee_cells`: hlab's own fold measure, ported (see [`tee_fold`]), on
 //!   hlab's tee GLBs as shipped with MakeHuman's and with 1ee2048's rows,
-//!   for hlab's nine probe poses (see [`POSES`]); printed beside hlab's own
+//!   for hlab's nine probe poses and our shoulders back (see [`POSES`]); printed beside hlab's own
 //!   numbers from their `cells.txt` when it is given.
 //! - `tee_profile`: the spine chain's share (Hips … UpperChest, the neck,
 //!   the shoulder girdle, the legs) on the tee and the skin along the front
@@ -358,8 +358,10 @@ const Z: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// hlab's nine probe poses (`hero_tee::poses()` at hlab 74b9862d0, as data
 /// in their poses.json): arms (lift, heading) and world-frame turns by
-/// hlab's default joint names.
-const POSES: [(&str, Option<(f32, f32)>, &[(&str, [f32; 3], f32)]); 9] = [
+/// hlab's default joint names; then "shoulders back", ours (hlab's gate has
+/// the cell, their poses.json at 74b9862d0 does not): the clavicles turned
+/// 20° back, the mirror of "shoulders forward down"'s turn.
+const POSES: [(&str, Option<(f32, f32)>, &[(&str, [f32; 3], f32)]); 10] = [
     (
         "shoulders forward down",
         Some((8.0, 15.0)),
@@ -392,6 +394,7 @@ const POSES: [(&str, Option<(f32, f32)>, &[(&str, [f32; 3], f32)]); 9] = [
     ("bow", None, &[("Spine", X, 14.0), ("Spine1", X, 12.0), ("Spine2", X, 12.0), ("Chest", X, 10.0), ("UpperChest", X, 8.0)]),
     ("arms raised", Some((170.0, 10.0)), &[]),
     ("big shrug", Some((10.0, 10.0)), &[("LeftShoulder", Z, 28.0), ("RightShoulder", Z, -28.0)]),
+    ("shoulders back", Some((8.0, -15.0)), &[("LeftShoulder", Y, 20.0), ("RightShoulder", Y, -20.0)]),
 ];
 
 /// hlab's pose (`hero_tee::animation`): world-frame turns per joint (own =
