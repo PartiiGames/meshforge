@@ -334,6 +334,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     // keep their own wispy cards on top of the band, which softens its
     // edge); only a share of the flyaways.
     let mut fly_i = 0usize;
+    let mut dense_i = 0usize;
     let use_strand: Vec<bool> = st
         .iter()
         .map(|s| match s.kind {
@@ -342,7 +343,11 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
                 fly_i += 1;
                 keep_share(fly_i, opts.fly_share)
             }
-            SKind::Clump | SKind::Dense | SKind::Other => s.length >= opts.min_strand_length,
+            SKind::Dense => {
+                dense_i += 1;
+                s.length >= opts.min_strand_length && keep_share(dense_i, opts.dense_share)
+            }
+            SKind::Clump | SKind::Other => s.length >= opts.min_strand_length,
         })
         .collect();
     let (mut us, nclumps) = units(&st, &use_strand, opts.max_card_width, opts.dense_max_width);

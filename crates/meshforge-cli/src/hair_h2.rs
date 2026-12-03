@@ -786,10 +786,14 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         clump_width_scale: if width { lb_num("SCALE", 3.5) } else { 1.0 },
         clump_width_length: if width { lb_num("SCALELEN", 0.3) } else { 0.0 },
         merge_by_layer: lb && !lb_off("merge"),
+        // B4: the bake keeps about half the dense strands; untwisted cards
+        // lie parallel to their neighbours instead of crossing them.
+        dense_share: if lb && !lb_off("dense") { lb_num("DENSESHARE", 0.55) } else { 1.0 },
+        twist_deg: if lb && !lb_off("twist") { lb_num("TWIST", 0.0) } else { 12.0 },
         // The bake's game cards have 3-4 segments: more, shorter-segmented
         // cards cover more (B2).
         seg_pref: if lb && lod && !lb_off("segs") { lb_num("SEGS", 0.0) as u32 } else { 0 },
-        max_clear_segments: if lb && lod && !lb_off("segs") { lb_num("CLEARSEGS", 3.0) as u32 } else { 0 },
+        max_clear_segments: if lb && lod && !lb_off("segs") { lb_num("CLEARSEGS", 5.0) as u32 } else { 0 },
         merge_turn: if lb && !lb_off("turn") { lb_num("TURN", 2.0) } else { 0.0 },
         main_flow: lb && !lb_off("flow"),
         min_strand_length: if lb && !lb_off("short") { 0.010 } else { 0.0 },

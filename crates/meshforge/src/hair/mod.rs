@@ -491,6 +491,9 @@ pub struct CardOptions {
     /// Budget merges weigh direction too: merging units whose root-to-tip
     /// directions differ costs `1 + merge_turn * (1 - cos)` times more.
     pub merge_turn: f32,
+    /// Share of `dense` strands that get a card (0..1; the bake keeps
+    /// about half).
+    pub dense_share: f32,
 }
 
 impl Default for CardOptions {
@@ -517,6 +520,7 @@ impl Default for CardOptions {
             seg_pref: 0,
             max_clear_segments: 0,
             merge_turn: 0.0,
+            dense_share: 1.0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
