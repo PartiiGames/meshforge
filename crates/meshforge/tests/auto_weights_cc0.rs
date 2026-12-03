@@ -315,7 +315,8 @@ fn max_delta(a: &([u16; 4], [f32; 4]), b: &([u16; 4], [f32; 4])) -> f32 {
 /// changes rows around the shoulders (valid rows, the hands, legs and head
 /// untouched), lowering the clavicle share there. With the clavicle pass
 /// on, a few rows of its chest region beyond the shoulders may also
-/// differ, by under 0.02, and only rows that pass wrote.
+/// differ, by under 0.02, and only rows that pass wrote; likewise rows the
+/// spine spread's top-k wrote (design §20).
 #[test]
 fn cc0_shoulder_style() {
     use meshforge::weights::ShoulderStyle;
@@ -325,17 +326,27 @@ fn cc0_shoulder_style() {
     );
     let b = cc0_body("game");
     let s = &b.skel;
-    let style = |shoulder_style, clavicle_sternum| {
+    let style_s = |shoulder_style, clavicle_sternum, spine_spread| {
         weights(
             &b,
             &AutoWeightsOptions {
                 shoulder_style,
                 clavicle_sternum,
+                spine_spread,
                 ..Default::default()
             },
         )
         .0
     };
+    let style = |shoulder_style, clavicle_sternum| style_s(shoulder_style, clavicle_sternum, true);
+    // The spine spread's continuous top-k on the hip crease rows (design
+    // §20) takes the fifth weight off the top four, so a waist row that
+    // carries a little arm weight (the arm hanging beside it) differs
+    // between the styles by a small share there too.
+    let (heat_ns, hlab_ns) = (
+        style_s(ShoulderStyle::Heat, false, false),
+        style_s(ShoulderStyle::Hlab, false, false),
+    );
     let (heat, hlab) = (
         style(ShoulderStyle::Heat, true),
         style(ShoulderStyle::Hlab, true),
@@ -408,7 +419,8 @@ fn cc0_shoulder_style() {
             if near(v) || small_arm_only(&heat[v], &hlab[v]) {
                 continue;
             }
-            let by_pass = pass && (heat[v] != heat_nc[v] || hlab[v] != hlab_nc[v]);
+            let by_pass = (pass && (heat[v] != heat_nc[v] || hlab[v] != hlab_nc[v]))
+                || (!pass && (heat[v] != heat_ns[v] || hlab[v] != hlab_ns[v]));
             let d = max_delta(&heat[v], &hlab[v]);
             assert!(
                 by_pass && d < 0.02,
