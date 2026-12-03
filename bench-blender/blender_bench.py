@@ -211,6 +211,9 @@ GENERATORS = {
     "uv_sphere": gen_uv_sphere,
     "uv_sphere_pair": gen_boolean_a,
     "sphere_cylinder_grid": gen_boolean_a,
+    "none": lambda: gen_none(),
+    "cylinder": lambda **k: gen_cylinder_input(**k),
+    "stl_file": lambda **k: gen_stl_file(**k),
 }
 
 
@@ -253,7 +256,10 @@ def remove_object(obj):
     me = obj.data
     bpy.data.objects.remove(obj, do_unlink=True)
     if me is not None and me.users == 0:
-        bpy.data.meshes.remove(me)
+        if isinstance(me, bpy.types.Mesh):
+            bpy.data.meshes.remove(me)
+        elif isinstance(me, bpy.types.Curve):
+            bpy.data.curves.remove(me)
 
 
 # --------------------------------------------------------------------------
@@ -725,6 +731,490 @@ class BooleanManifold(BooleanModifier):
     solver = "MANIFOLD"
 
 
+# --------------------------------------------------------------------------
+# 0.3.0 ops: shape builders (revolve, loft, sweep, helix, text), array and
+# STL. The shape parameters below are the reference definitions; README.md
+# ("New ops") describes the same in words and meshforge-bench builds the
+# same numbers (f64, stored as f32).
+# --------------------------------------------------------------------------
+
+def vase_profile(p):
+    """[(r, y)]: a pole at (0, 0), n + 1 points r(t) = r0 + amp*sin(2*pi*waves*t)
+    + slope*t at y = height*t (t = i/n), a pole at (0, height)."""
+    n, h = int(p["n"]), float(p["height"])
+    pts = [(0.0, 0.0)]
+    for i in range(n + 1):
+        t = i / n
+        pts.append((p["r0"] + p["amp"] * math.sin(2.0 * math.pi * p["waves"] * t) + p["slope"] * t, h * t))
+    pts.append((0.0, h))
+    return pts
+
+
+def loft_section_points(shape, n):
+    """[(x, z)] of a closed section, point k at angle 2*pi*k/n from +x towards +z:
+    circle = unit circle; square = the unit circle pushed out radially onto the
+    square |x|, |z| <= 1 (corners included when n is a multiple of 8)."""
+    out = []
+    for k in range(n):
+        a = 2.0 * math.pi * k / n
+        c, s = math.cos(a), math.sin(a)
+        if shape == "square":
+            m = max(abs(c), abs(s))
+            c, s = c / m, s / m
+        elif shape != "circle":
+            raise ValueError("unknown loft section shape %r" % shape)
+        out.append((c, s))
+    return out
+
+
+def loft_sections(p):
+    """[(points [(x, z)], y, scale)]: section k lies in the plane at height y,
+    3D point (x*scale, y, z*scale)."""
+    n = int(p["points"])
+    return [(loft_section_points(s["shape"], n), float(s["y"]), float(s["scale"])) for s in p["sections"]]
+
+
+def torus_knot_path(p):
+    """Closed (p, q) torus knot, `points` samples t = 2*pi*i/points:
+    ((R + r cos(q t)) cos(p t), (R + r cos(q t)) sin(p t), r sin(q t))."""
+    kp, kq, R, r, n = p["p"], p["q"], p["R"], p["r"], int(p["points"])
+    out = []
+    for i in range(n):
+        t = 2.0 * math.pi * i / n
+        w = R + r * math.cos(kq * t)
+        out.append((w * math.cos(kp * t), w * math.sin(kp * t), r * math.sin(kq * t)))
+    return out
+
+
+def helix_path(p):
+    """meshforge's helix (Y up, right-handed, no taper): segments =
+    turns * segments_per_turn; point i at s = i/segments, theta = 2*pi*turns*s:
+    (R cos theta, pitch*turns*s, -R sin theta)."""
+    turns, spt = float(p["turns"]), int(p["segments_per_turn"])
+    n = int(round(turns * spt))
+    if abs(n - turns * spt) > 1e-9:
+        raise ValueError("turns * segments_per_turn must be a whole number")
+    R, pitch = float(p["radius"]), float(p["pitch"])
+    out = []
+    for i in range(n + 1):
+        s = i / n
+        th = 2.0 * math.pi * turns * s
+        out.append((R * math.cos(th), pitch * turns * s, -R * math.sin(th)))
+    return out
+
+
+def triangulate(sizes, corners):
+    """Fan triangulation from each face's first corner (the STL input)."""
+    tris = []
+    k = 0
+    for s in sizes:
+        f = corners[k:k + s]
+        for j in range(1, s - 1):
+            tris.append((f[0], f[j], f[j + 1]))
+        k += s
+    return np.asarray(tris, dtype=np.int64)
+
+
+STL_HEADER = b"meshforge-bench stl input".ljust(80, b" ")
+
+
+def stl_bytes(pos, sizes, corners):
+    """Binary STL of the fan-triangulated mesh: the fixed 80-byte header,
+    zero facet normals, attribute 0. meshforge-bench writes the same bytes."""
+    tris = triangulate(sizes, corners)
+    rec = np.zeros(len(tris), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    rec["v"] = np.asarray(pos, dtype=np.float32)[tris]
+    return STL_HEADER + struct.pack("<I", len(tris)) + rec.tobytes()
+
+
+def gen_none():
+    """Shape builders have no input mesh: their input is op_params."""
+    return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+
+
+def gen_stl_file(mesh):
+    """The input of stl_import: `mesh` (another generator) fan-triangulated
+    and welded (so the reference is the triangle mesh). The file itself is
+    written by the op (untimed) with stl_bytes."""
+    pos, sizes, corners = GENERATORS[mesh["generator"]](**mesh["params"])
+    tris = triangulate(sizes, corners)
+    return pos, np.full(len(tris), 3), tris.ravel()
+
+
+def gen_cylinder_input(segments, radius, height, center=(0.0, 0.0, 0.0)):
+    return gen_cylinder(segments, radius, height, center)
+
+
+def mesh_closed_volume(me):
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    nonmanifold = sum(1 for e in bm.edges if not e.is_manifold)
+    boundary = sum(1 for e in bm.edges if e.is_boundary)
+    vol = bm.calc_volume(signed=True) if nonmanifold == 0 else None
+    bm.free()
+    return {"closed": nonmanifold == 0, "nonmanifold_edges": nonmanifold, "boundary_edges": boundary,
+            "signed_volume": vol}
+
+
+class Revolve(ModifierApply):
+    """Screw modifier (angle 360, no offset, merge on the axis) on the profile as
+    a polyline of edges in the XZ plane, axis Z; applied (timed)."""
+    impl = "Screw modifier (360 deg, steps = segments, merge on axis) + bpy.ops.object.modifier_apply"
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        p = case["op_params"]
+        if p.get("axis", "z") != "z" or float(p.get("angle_deg", 360.0)) != 360.0:
+            raise ValueError("revolve: only axis z, 360 deg is supported")
+        prof = vase_profile(p["profile"])
+        me = bpy.data.meshes.new("profile")
+        me.from_pydata([(r, 0.0, y) for r, y in prof], [(i, i + 1) for i in range(len(prof) - 1)], [])
+        me.use_fake_user = True
+        self.profile = me
+        self.segments = int(p["segments"])
+        # Untimed: Blender's face orientation depends on the profile's direction;
+        # pick use_normal_flip so the solid faces outwards (what a user checks).
+        self.flip = False
+        obj = new_object("probe", me.copy())
+        m = self._screw(obj)
+        bpy.ops.object.modifier_apply(modifier=m.name)
+        info = mesh_closed_volume(obj.data)
+        self.flip = (info["signed_volume"] or 0.0) < 0.0
+        remove_object(obj)
+
+    def _screw(self, obj):
+        m = obj.modifiers.new("screw", "SCREW")
+        m.axis = "Z"
+        m.angle = 2.0 * math.pi
+        m.steps = self.segments
+        m.render_steps = self.segments
+        m.screw_offset = 0.0
+        m.iterations = 1
+        m.use_merge_vertices = True
+        m.merge_threshold = 1e-5
+        m.use_normal_calculate = False
+        m.use_normal_flip = self.flip
+        m.use_smooth_shade = False
+        return m
+
+    def prepare(self, i):
+        self.obj = new_object("revolve", self.profile.copy())
+        self.mod = self._screw(self.obj)
+
+    def finish(self):
+        c = mesh_counts(self.obj.data)
+        extra = mesh_closed_volume(self.obj.data)
+        extra["use_normal_flip"] = self.flip
+        remove_object(self.obj)
+        return c, extra
+
+
+class Loft:
+    """Bridge Edge Loops between consecutive sections + an n-gon on each end loop
+    + Recalculate Outside, all through bmesh (timed: building the section loops too,
+    as meshforge's loft builds them from the section points)."""
+    impl = ("bmesh: section loops + bmesh.ops.bridge_loops per pair + bmesh.ops.contextual_create"
+            " (end caps) + bmesh.ops.recalc_face_normals")
+
+    def __init__(self, base, case):
+        self.sections = loft_sections(case["op_params"])
+        self.caps = bool(case["op_params"].get("caps", True))
+
+    def prepare(self, i):
+        self.bm = bmesh.new()
+
+    def run(self):
+        bm = self.bm
+        loops = []
+        for pts, y, s in self.sections:
+            vs = [bm.verts.new((x * s, y, z * s)) for x, z in pts]
+            loops.append([bm.edges.new((vs[k], vs[(k + 1) % len(vs)])) for k in range(len(vs))])
+        for a, b in zip(loops, loops[1:]):
+            bmesh.ops.bridge_loops(bm, edges=a + b)
+        if self.caps:
+            bmesh.ops.contextual_create(bm, geom=loops[0])
+            bmesh.ops.contextual_create(bm, geom=loops[-1])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+    def dump(self, path):
+        write_bm(path, self.bm)
+
+    def finish(self):
+        c = bm_counts(self.bm)
+        me = bpy.data.meshes.new("loft_out")
+        self.bm.to_mesh(me)
+        extra = mesh_closed_volume(me)
+        bpy.data.meshes.remove(me)
+        self.bm.free()
+        return c, extra
+
+
+class CurvePipe:
+    """A POLY curve through the path points with a round bevel (Bevel > Round,
+    depth = radius, resolution chosen so the ring has profile_segments
+    vertices), converted to a mesh. Timed: depsgraph evaluation of a fresh
+    curve object + bpy.data.meshes.new_from_object (what Object > Convert > Mesh
+    runs). Building the curve datablock is untimed."""
+    impl = ("curve object (POLY spline, Bevel Round, fill caps) evaluated + "
+            "bpy.data.meshes.new_from_object (Convert to Mesh)")
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        if case["op"] == "sweep_pipe":
+            self.path = torus_knot_path(p["path"])
+            self.cyclic = True
+            self.caps = False
+        else:  # helix_tube
+            self.path = helix_path(p)
+            self.cyclic = False
+            self.caps = bool(p.get("capped", True))
+        self.radius = float(p["tube_radius"])
+        n = int(p["tube_segments"])
+        # Measured on Blender 5.0.1 (probe in README): a round bevel of
+        # resolution k has 2k + 4 vertices around.
+        if n < 4 or n % 2:
+            raise ValueError("tube_segments must be even and >= 4 for a round bevel")
+        self.resolution = (n - 4) // 2
+        self.ring = n
+
+    def _curve(self):
+        cu = bpy.data.curves.new("pipe", "CURVE")
+        cu.dimensions = "3D"
+        cu.twist_mode = "MINIMUM"
+        cu.fill_mode = "FULL"
+        cu.bevel_mode = "ROUND"
+        cu.bevel_depth = self.radius
+        cu.bevel_resolution = self.resolution
+        cu.use_fill_caps = self.caps
+        sp = cu.splines.new("POLY")
+        sp.points.add(len(self.path) - 1)
+        co = np.ones((len(self.path), 4))
+        co[:, :3] = self.path
+        sp.points.foreach_set("co", co.ravel())
+        sp.use_cyclic_u = self.cyclic
+        return cu
+
+    def prepare(self, i):
+        self.obj = new_object("pipe", self._curve())
+        self.out = None
+
+    def run(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        self.out = bpy.data.meshes.new_from_object(self.obj.evaluated_get(dg))
+
+    def dump(self, path):
+        write_meshfile(path, self.out)
+
+    def finish(self):
+        me = self.out
+        c = mesh_counts(me)
+        extra = mesh_closed_volume(me)
+        extra["bevel_resolution"] = self.resolution
+        extra["path_points"] = len(self.path)
+        rings = len(self.path)
+        extra["ring_vertices_measured"] = (len(me.vertices) - (2 * self.ring if self.caps else 0)) / rings
+        remove_object(self.obj)
+        bpy.data.meshes.remove(me)
+        return c, extra
+
+
+class Text:
+    """A text object with the case's TrueType font, converted to a mesh. Size
+    is set so a capital H is `cap_height` tall (measured untimed at size 1: the
+    scale of Blender's size differs from the font's em, see README), extrude =
+    depth / 2 (Blender extrudes both ways), resolution_u = curve_segments,
+    left aligned with the baseline at y = 0. Timed: evaluation +
+    new_from_object of a fresh text object (font loaded once, untimed)."""
+    impl = "text object (FONT curve, extrude, resolution_u) evaluated + bpy.data.meshes.new_from_object"
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.font = bpy.data.fonts.load(os.path.join(REPO_ROOT, p["font"]))
+        self.body = p["text"]
+        self.depth = float(p["depth"])
+        self.res = int(p["curve_segments"])
+        cu = self._curve("H", 1.0)
+        obj = new_object("probe", cu)
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        me = bpy.data.meshes.new_from_object(obj.evaluated_get(dg))
+        zs = np.empty(len(me.vertices) * 3)
+        me.vertices.foreach_get("co", zs)
+        zs = zs.reshape(-1, 3)
+        self.h_at_size1 = float(zs[:, 1].max() - zs[:, 1].min())
+        self.depth_at_size1 = float(zs[:, 2].max() - zs[:, 2].min())
+        remove_object(obj)
+        bpy.data.meshes.remove(me)
+        self.size = float(p["cap_height"]) / self.h_at_size1
+
+    def _curve(self, body, size):
+        cu = bpy.data.curves.new("text", "FONT")
+        cu.font = self.font
+        cu.body = body
+        cu.size = size
+        cu.extrude = self.depth / 2.0
+        cu.resolution_u = self.res
+        cu.align_x = "LEFT"
+        cu.bevel_depth = 0.0
+        cu.offset = 0.0
+        return cu
+
+    def prepare(self, i):
+        self.obj = new_object("text", self._curve(self.body, self.size))
+        self.out = None
+
+    def run(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        self.out = bpy.data.meshes.new_from_object(self.obj.evaluated_get(dg))
+
+    def dump(self, path):
+        write_meshfile(path, self.out)
+
+    def finish(self):
+        me = self.out
+        c = mesh_counts(me)
+        extra = mesh_closed_volume(me)
+        extra.update({"size": self.size, "h_height_at_size_1": self.h_at_size1,
+                      "depth_at_size_1": self.depth_at_size1})
+        remove_object(self.obj)
+        bpy.data.meshes.remove(me)
+        return c, extra
+
+
+class ArrayMod(ModifierApply):
+    """Array modifier, applied (timed). linear: constant offset (relative
+    offset off); radial: object offset by an empty at the origin rotated by
+    angle/count about the axis (copy k = that rotation k times)."""
+    impl = "Array modifier + bpy.ops.object.modifier_apply"
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        p = case["op_params"]
+        self.empty = None
+        if p["mode"] == "radial":
+            if list(p.get("axis", [0, 0, 1])) != [0, 0, 1] or any(p.get("centre", [0, 0, 0])):
+                raise ValueError("radial array: only axis +z through the origin")
+            self.empty = bpy.data.objects.new("array_offset", None)
+            bpy.context.scene.collection.objects.link(self.empty)
+            self.empty.rotation_euler = (0.0, 0.0, math.radians(float(p["angle_deg"]) / int(p["count"])))
+            bpy.context.view_layer.update()
+        self.impl = "Array modifier (%s) + bpy.ops.object.modifier_apply" % p["mode"]
+
+    def setup_modifier(self, obj):
+        p = self.case["op_params"]
+        m = obj.modifiers.new("array", "ARRAY")
+        m.fit_type = "FIXED_COUNT"
+        m.count = int(p["count"])
+        m.use_relative_offset = False
+        m.use_constant_offset = p["mode"] == "linear"
+        if p["mode"] == "linear":
+            m.constant_offset_displace = p["offset"]
+        m.use_object_offset = self.empty is not None
+        if self.empty is not None:
+            m.offset_object = self.empty
+        md = float(p.get("merge_distance", 0.0))
+        m.use_merge_vertices = md > 0.0
+        m.merge_threshold = md
+        m.use_merge_vertices_cap = False
+        return m
+
+    def finish(self):
+        c = mesh_counts(self.obj.data)
+        extra = mesh_closed_volume(self.obj.data)
+        remove_object(self.obj)
+        return c, extra
+
+
+class StlExport:
+    """bpy.ops.wm.stl_export (binary, whole scene, no modifiers, default axes:
+    no conversion). The written file goes to the mesh dir for bench-quality."""
+    impl = "bpy.ops.wm.stl_export (binary)"
+
+    def __init__(self, base, case):
+        self.base = base
+        self.obj = new_object("stl_src", base)
+        self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
+        self.path = os.path.join(self.tmpdir, "out.stl")
+        props = bpy.ops.wm.stl_export.get_rna_type().properties.keys()
+        wanted = {"filepath": self.path, "ascii_format": False, "export_selected_objects": False,
+                  "apply_modifiers": False, "global_scale": 1.0, "use_scene_unit": False,
+                  "forward_axis": "Y", "up_axis": "Z", "use_batch": False}
+        self.kwargs = {k: v for k, v in wanted.items() if k in props}
+
+    def prepare(self, i):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+    def run(self):
+        bpy.ops.wm.stl_export(**self.kwargs)
+
+    def dump(self, path):
+        import shutil
+        write_meshfile(path, self.base)
+        shutil.copyfile(self.path, path[:-len(".mfbq")] + ".stl")
+
+    def finish(self):
+        extra = {"stl_bytes": os.path.getsize(self.path)}
+        os.remove(self.path)
+        return mesh_counts(self.base), extra
+
+    def close(self):
+        try:
+            os.rmdir(self.tmpdir)
+        except OSError:
+            pass
+
+
+class StlImport:
+    """bpy.ops.wm.stl_import of the case's STL file (written untimed with
+    stl_bytes; its sha256 is recorded so both sides provably read the same
+    bytes). Default options: no facet normals, no axis change, scale 1."""
+    impl = "bpy.ops.wm.stl_import"
+
+    def __init__(self, base, case):
+        inp = case["input"]["params"]["mesh"]
+        pos, sizes, corners = GENERATORS[inp["generator"]](**inp["params"])
+        data = stl_bytes(pos, sizes, corners)
+        self.sha = hashlib.sha256(data).hexdigest()
+        self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
+        self.path = os.path.join(self.tmpdir, "in.stl")
+        with open(self.path, "wb") as f:
+            f.write(data)
+        props = bpy.ops.wm.stl_import.get_rna_type().properties.keys()
+        wanted = {"filepath": self.path, "global_scale": 1.0, "use_scene_unit": False,
+                  "use_facet_normal": False, "forward_axis": "Y", "up_axis": "Z", "use_mesh_validate": False}
+        self.kwargs = {k: v for k, v in wanted.items() if k in props}
+
+    def prepare(self, i):
+        self.before = set(bpy.data.objects)
+
+    def run(self):
+        bpy.ops.wm.stl_import(**self.kwargs)
+
+    def _new(self):
+        new = [o for o in bpy.data.objects if o not in self.before]
+        if len(new) != 1:
+            raise RuntimeError("stl_import made %d objects" % len(new))
+        return new[0]
+
+    def dump(self, path):
+        write_meshfile(path, self._new().data)
+
+    def finish(self):
+        obj = self._new()
+        c = mesh_counts(obj.data)
+        extra = mesh_closed_volume(obj.data)
+        extra["input_sha256"] = self.sha
+        remove_object(obj)
+        return c, extra
+
+    def close(self):
+        os.remove(self.path)
+        os.rmdir(self.tmpdir)
+
+
 def glb_summary(path):
     """Read the GLB JSON chunk and report vertex/index counts actually written."""
     with open(path, "rb") as f:
@@ -754,11 +1244,17 @@ OPS = {
     "gltf_export": {"default": GltfExport},
     "uv_unwrap_pack": {"default": UvSmartProject, "angle_based": UvAngleBased},
     "uv_project_pack": {"default": UvSmartProject},
-
-
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},
+    "revolve": {"default": Revolve},
+    "loft": {"default": Loft},
+    "sweep_pipe": {"default": CurvePipe},
+    "helix_tube": {"default": CurvePipe},
+    "text": {"default": Text},
+    "array": {"default": ArrayMod},
+    "stl_export": {"default": StlExport},
+    "stl_import": {"default": StlImport},
 }
 
 

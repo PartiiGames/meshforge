@@ -860,6 +860,12 @@ fn checked_for(op: &str) -> &'static str {
         }
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
+        "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
+            "ours vs Blender, and each vs a reference surface: Hausdorff, normals, closed/manifold, volume"
+        }
+        "stl_export" => {
+            "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
+        }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
     }
 }
@@ -936,10 +942,34 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             };
             (metrics, summary, v.to_string(), notes)
         }
+        "stl_export" => stl_case(
+            name,
+            &bdir,
+            &mdir,
+            &input(case, &mdir, root)?,
+            samples,
+            &tol,
+        )?,
         _ => {
             let g = geometry(&b, &m, samples)?;
-            let (v, why) = geo_verdict(&g, &tol);
+            let (mut v, why) = geo_verdict(&g, &tol);
             let mut notes = why;
+            let mut metrics = g.json.clone();
+            let mut summary = geo_summary(&g);
+            let rpath = mdir.join(format!("{name}.reference.mfbq"));
+            if rpath.exists() {
+                let rf = load(&rpath)?;
+                let rr = vs_reference(&g, &b, &m, &rf, samples, &tol, case)?;
+                metrics["vs_reference"] = rr.json;
+                summary += &rr.summary;
+                if v != "match" {
+                    v = rr.verdict;
+                    notes = rr.notes;
+                }
+            }
+            if op == "stl_import" {
+                notes.push(same_input_note(dir, name));
+            }
             if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
                 notes.push(n.to_string());
             }
@@ -952,7 +982,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                     ),
                 );
             }
-            (g.json.clone(), geo_summary(&g), v, notes)
+            (metrics, summary, v, notes)
         }
     };
     Ok(json!({
@@ -963,6 +993,354 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "notes": notes,
         "metrics": metrics,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.0 cases: both results against a reference surface; STL export.
+// ---------------------------------------------------------------------------
+
+struct RefResult {
+    json: Value,
+    summary: String,
+    verdict: String,
+    notes: Vec<String>,
+}
+
+fn bad_edges(t: &Topology) -> usize {
+    t.boundary_edges + t.nonmanifold_edges + t.misoriented_edges
+}
+
+/// Both results against the case's reference surface (`<case>.reference.mfbq`,
+/// built by meshforge-bench from the analytic shape, see README "New ops").
+/// Verdict when the two results do not match each other: **within tolerance**
+/// when ours is no worse than Blender's against the reference (Hausdorff and
+/// normal mean within `tol_vs_reference_ratio`, default 1.05, plus the match
+/// floor; no more bad edges; no more flipped faces; volume error no larger),
+/// else **differs**.
+fn vs_reference(
+    g: &Geo,
+    b: &MeshFile,
+    m: &MeshFile,
+    rf: &MeshFile,
+    samples: usize,
+    t: &Tol,
+    case: &Value,
+) -> Result<RefResult, String> {
+    let ratio = case["quality"]["tol_vs_reference_ratio"]
+        .as_f64()
+        .unwrap_or(1.05);
+    let rm = mesh(rf)?;
+    let opts = QualityOptions {
+        samples,
+        ..Default::default()
+    };
+    let qb = compare(&rm, &mesh(b)?, &opts);
+    let qm = compare(&rm, &mesh(m)?, &opts);
+    let (hb, hm) = (qb.hausdorff as f64 * 100.0, qm.hausdorff as f64 * 100.0);
+    let (mb, mm) = (qb.mean as f64 * 100.0, qm.mean as f64 * 100.0);
+    let (nb, nm) = (qb.normal_dev_mean_deg as f64, qm.normal_dev_mean_deg as f64);
+    // Volumes against the reference's (a polygon soup's divergence sum is
+    // exact for a closed surface even when its patches are not welded).
+    let vr = signed_volume(&rf.pos, rf);
+    let vol = |f: &MeshFile, tp: &Topology| tp.closed().then(|| signed_volume(&f.pos, f));
+    let (vb, vm) = (vol(b, &g.tb), vol(m, &g.tm));
+    let rel = |v: Option<f64>| v.map(|v| (v - vr).abs() / vr.abs().max(1e-300));
+    let json = json!({
+        "reference": case["quality"]["reference"],
+        "reference_triangles": qb.triangles_reference,
+        "blender": qrep(&qb),
+        "meshforge": qrep(&qm),
+        "volume": { "reference": vr, "blender": vb, "meshforge": vm,
+                    "blender_rel_err": rel(vb).map(r), "meshforge_rel_err": rel(vm).map(r) },
+    });
+    let summary = format!(
+        " · vs reference: H {}% / {}%, mean {}% / {}%, normal mean {:.3}° / {:.3}°{} (ours / Blender)",
+        fmt_pct(hm),
+        fmt_pct(hb),
+        fmt_pct(mm),
+        fmt_pct(mb),
+        nm,
+        nb,
+        match (rel(vm), rel(vb)) {
+            (Some(a), Some(c)) => format!(", vol err {a:.1e} / {c:.1e}"),
+            (Some(a), None) => format!(", vol err {a:.1e} / – (Blender's not closed)"),
+            _ => String::new(),
+        }
+    );
+    let mut why = Vec::new();
+    if bad_edges(&g.tm) > bad_edges(&g.tb) {
+        why.push(format!(
+            "ours has more open/non-manifold/mis-wound edges ({} vs {})",
+            bad_edges(&g.tm),
+            bad_edges(&g.tb)
+        ));
+    }
+    if hm > hb * ratio + t.match_h {
+        why.push(format!(
+            "Hausdorff to the reference {}% > Blender's {}% x {ratio}",
+            fmt_pct(hm),
+            fmt_pct(hb)
+        ));
+    }
+    if mm > mb * ratio + t.match_h {
+        why.push(format!(
+            "mean distance to the reference {}% > Blender's {}% x {ratio}",
+            fmt_pct(mm),
+            fmt_pct(mb)
+        ));
+    }
+    if nm > nb * ratio + 0.01 {
+        why.push(format!(
+            "normal mean vs reference {nm:.3}° > Blender's {nb:.3}° x {ratio}"
+        ));
+    }
+    if qm.flipped_faces > qb.flipped_faces {
+        why.push(format!(
+            "{} of our faces face away from the reference (Blender {})",
+            qm.flipped_faces, qb.flipped_faces
+        ));
+    }
+    if let (Some(a), Some(c)) = (rel(vm), rel(vb)) {
+        if a > c * ratio + 1e-6 {
+            why.push(format!("volume error {a:.1e} > Blender's {c:.1e}"));
+        }
+    }
+    let (verdict, notes) = if why.is_empty() {
+        let mut n = vec![format!(
+            "no worse than Blender against the reference: H {}% vs {}%, normal mean {nm:.3}° vs {nb:.3}°",
+            fmt_pct(hm),
+            fmt_pct(hb)
+        )];
+        if bad_edges(&g.tb) > bad_edges(&g.tm) {
+            n.push(format!(
+                "Blender's result has {} open/non-manifold edges, ours {}",
+                bad_edges(&g.tb),
+                bad_edges(&g.tm)
+            ));
+        }
+        ("within tolerance".to_string(), n)
+    } else {
+        ("differs".to_string(), why)
+    };
+    let mut notes = notes;
+    if let Some(n) = case["quality"]["note"].as_str() {
+        notes.push(n.to_string());
+    }
+    Ok(RefResult {
+        json,
+        summary,
+        verdict,
+        notes,
+    })
+}
+
+/// stl_import: both sides must have read the same bytes (sha256 in their
+/// results files).
+fn same_input_note(dir: &Path, name: &str) -> String {
+    let sha = |file: &str| -> Option<String> {
+        let v: Value = serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()?;
+        v["cases"]
+            .as_array()?
+            .iter()
+            .find(|c| c["name"].as_str() == Some(name))?["extra"]["input_sha256"]
+            .as_str()
+            .map(str::to_string)
+    };
+    match (sha("blender.json"), sha("meshforge.json")) {
+        (Some(a), Some(b)) if a == b => {
+            format!("both imported the same file (sha256 {})", &a[..12])
+        }
+        (Some(a), Some(b)) => format!("INPUT FILES DIFFER: Blender {a}, meshforge {b}"),
+        _ => "input sha256 not found in blender.json / meshforge.json".into(),
+    }
+}
+
+struct StlFile {
+    tris: Vec<[[f32; 3]; 3]>,
+    normals: Vec<[f32; 3]>,
+    bytes: usize,
+}
+
+/// A binary STL, read with our own minimal reader (not meshforge's importer).
+fn read_stl(b: &[u8]) -> Result<StlFile, String> {
+    if b.len() < 84 {
+        return Err("STL shorter than its header".into());
+    }
+    let n = u32::from_le_bytes([b[80], b[81], b[82], b[83]]) as usize;
+    if b.len() != 84 + 50 * n {
+        return Err(format!(
+            "not a binary STL: {} bytes for {n} triangles",
+            b.len()
+        ));
+    }
+    let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let v = |o: usize| [f(o), f(o + 4), f(o + 8)];
+    let mut s = StlFile {
+        tris: Vec::with_capacity(n),
+        normals: Vec::with_capacity(n),
+        bytes: b.len(),
+    };
+    for k in 0..n {
+        let o = 84 + 50 * k;
+        s.normals.push(v(o));
+        s.tris.push([v(o + 12), v(o + 24), v(o + 36)]);
+    }
+    Ok(s)
+}
+
+struct StlCheck {
+    json: Value,
+    q: QualityReport,
+    topo: Topology,
+    verts: usize,
+    tris: usize,
+    off_vertex: usize,
+    normal_max: f64,
+    zero_normals: usize,
+}
+
+fn check_stl(
+    s: &StlFile,
+    inp: &MeshFile,
+    inp_mesh: &Mesh,
+    samples: usize,
+) -> Result<StlCheck, String> {
+    use std::collections::HashMap;
+    let key = |p: &[f32; 3]| p.map(f32::to_bits);
+    let input_pos: std::collections::HashSet<[u32; 3]> = inp.pos.iter().map(key).collect();
+    let mut id: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut w = MeshFile::default();
+    let (mut off_vertex, mut zero_normals, mut normal_max) = (0usize, 0usize, 0f64);
+    for (t, n) in s.tris.iter().zip(&s.normals) {
+        for p in t {
+            if !input_pos.contains(&key(p)) {
+                off_vertex += 1;
+            }
+            let next = w.pos.len() as u32;
+            let i = *id.entry(key(p)).or_insert(next);
+            if i == next {
+                w.pos.push(*p);
+            }
+            w.corners.push(i);
+        }
+        w.sizes.push(3);
+        let d = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|k| b[k] as f64 - a[k] as f64);
+        let c = cross(d(t[0], t[1]), d(t[0], t[2]));
+        let sn = n.map(|x| x as f64);
+        if len(sn) == 0.0 {
+            zero_normals += 1;
+        } else if len(c) > 0.0 {
+            normal_max = normal_max.max(angle_deg(c, sn));
+        }
+    }
+    let tp = Topology::of(&w);
+    let q = compare(
+        inp_mesh,
+        &mesh(&w)?,
+        &QualityOptions {
+            samples,
+            ..Default::default()
+        },
+    );
+    let json = json!({
+        "bytes": s.bytes,
+        "triangles": s.tris.len(),
+        "welded_vertices": w.pos.len(),
+        "corners_not_on_an_input_vertex": off_vertex,
+        "facet_normal_max_err_deg": r(normal_max),
+        "zero_facet_normals": zero_normals,
+        "welded_topology": topo(&tp),
+        "vs_input": qrep(&q),
+    });
+    Ok(StlCheck {
+        json,
+        q,
+        topo: tp,
+        verts: w.pos.len(),
+        tris: s.tris.len(),
+        off_vertex,
+        normal_max,
+        zero_normals,
+    })
+}
+
+fn stl_case(
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+    inp: &MeshFile,
+    samples: usize,
+    t: &Tol,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let rd = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let sb = read_stl(&rd(bdir.join(format!("{name}.stl")))?)?;
+    let sm = read_stl(&rd(mdir.join(format!("{name}.stl")))?)?;
+    let inp_mesh = mesh(inp)?;
+    let want_tris: usize = inp.sizes.iter().map(|&s| s as usize - 2).sum();
+    let inp_closed = Topology::of(inp).closed();
+    let cb = check_stl(&sb, inp, &inp_mesh, samples)?;
+    let cm = check_stl(&sm, inp, &inp_mesh, samples)?;
+    let ok = |c: &StlCheck| {
+        c.q.hausdorff as f64 * 100.0 <= t.match_h
+            && c.q.flipped_faces == 0
+            && c.tris == want_tris
+            && c.verts == inp.pos.len()
+            && c.off_vertex == 0
+            && c.topo.closed() == inp_closed
+            && c.zero_normals == 0
+            && c.normal_max <= t.match_n
+    };
+    let metrics = json!({
+        "expected_triangles": want_tris,
+        "input_vertices": inp.pos.len(),
+        "blender": cb.json,
+        "meshforge": cm.json,
+        "size_ratio_ours_over_blender": r(sm.bytes as f64 / sb.bytes as f64),
+    });
+    let mut notes = Vec::new();
+    for (who, c) in [("ours", &cm), ("Blender", &cb)] {
+        if c.zero_normals > 0 {
+            notes.push(format!("{who}: {} zero facet normals", c.zero_normals));
+        }
+        if c.normal_max > t.match_n {
+            notes.push(format!(
+                "{who}: facet normals off by up to {:.3}°",
+                c.normal_max
+            ));
+        }
+        if c.q.flipped_faces > 0 {
+            notes.push(format!(
+                "{who}: {} triangles wound against the input",
+                c.q.flipped_faces
+            ));
+        }
+    }
+    let v = if ok(&cb) && ok(&cm) {
+        "match"
+    } else if ok(&cm) {
+        notes.push("ours writes the input exactly; Blender's file differs".into());
+        "within tolerance"
+    } else {
+        "differs"
+    };
+    let summary = format!(
+        "read back vs input: H {}% / {}%, flipped {} / {}, facet normal err {:.1e}° / {:.1e}°, welded {} / {} (ours / Blender) · V {} / {}, tris {} / {} (want {want_tris}) · size {:.2} / {:.2} MB",
+        fmt_pct(cm.q.hausdorff as f64 * 100.0),
+        fmt_pct(cb.q.hausdorff as f64 * 100.0),
+        cm.q.flipped_faces,
+        cb.q.flipped_faces,
+        cm.normal_max,
+        cb.normal_max,
+        if cm.topo.closed() { "closed" } else { "open" },
+        if cb.topo.closed() { "closed" } else { "open" },
+        cm.verts,
+        cb.verts,
+        cm.tris,
+        cb.tris,
+        sm.bytes as f64 / 1e6,
+        sb.bytes as f64 / 1e6,
+    );
+    Ok((metrics, summary, v.into(), notes))
 }
 
 fn main() -> ExitCode {
