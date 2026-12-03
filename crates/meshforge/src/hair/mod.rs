@@ -471,7 +471,7 @@ pub struct CardOptions {
     /// Card width as a multiple of the strand width for clump, edge and
     /// other non-dense, non-fly cards (the guides' width is the hair
     /// bundle's, the card spans the clump around it). Short strands get
-    /// less: the scale times `clamp(0.55 + length / clump_width_length, 0.55, 1)`
+    /// less: the scale times `clamp(0.45 + length / clump_width_length, 0.45, 1)`
     /// (the bake's short-hair clumps are ~2.8x, long ones ~4x).
     pub clump_width_scale: f32,
     /// See `clump_width_scale` (metres; 0: no length term).

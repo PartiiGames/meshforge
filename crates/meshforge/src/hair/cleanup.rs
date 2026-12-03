@@ -86,6 +86,10 @@ pub(crate) const ROOT_LIFT: f32 = 0.0003;
 /// under the guide cards' `head_clearance`, so they form the base layer.
 pub(crate) const BAND_LIFT: f32 = 0.0007;
 
+/// With `main_flow`: fill and baby cards only within this distance of a
+/// carded clump or dense root (metres).
+pub(crate) const NEAR_MAIN: f32 = 0.015;
+
 /// Clearance wanted at fraction `t` along a root segment: from the root
 /// lift at the root up to `clearance` at the next row.
 pub(crate) fn root_clearance(clearance: f32, t: f32) -> f32 {
@@ -428,6 +432,11 @@ pub(crate) fn fill_gaps(
             }
         }
         claimed[gi] = true;
+        // Only among the main hair: where no clump or dense strand grows
+        // (a faded nape) the scalp stays bare, as in the bake.
+        if main_flow && !super::build::near_main(st, &rgrid, p, NEAR_MAIN, opts.min_strand_length, &mut buf) {
+            continue;
+        }
         let n = gap.n;
         // Nearest guide root's flow direction (else down the head).
         let mut dir: Vec3 = [0.0, -1.0, 0.0];

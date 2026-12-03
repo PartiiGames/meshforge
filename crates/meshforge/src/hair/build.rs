@@ -294,6 +294,17 @@ pub(crate) fn head_frame(pos: &[Point3]) -> (Point3, Point3, f32) {
     (c, [c[0], lo[1] + 0.1 * (hi[1] - lo[1]), c[2]], r)
 }
 
+/// True if a clump or dense strand that gets a card (at least
+/// `min_len` long) is rooted within `r` of `p`. `grid` holds every
+/// strand's root.
+pub(crate) fn near_main(st: &[Prepared], grid: &super::geom::Grid, p: Point3, r: f32, min_len: f32, buf: &mut Vec<u32>) -> bool {
+    grid.query(sub(p, [r; 3]), add(p, [r; 3]), buf);
+    buf.iter().any(|&i| {
+        let s = &st[i as usize];
+        matches!(s.kind, SKind::Clump | SKind::Dense) && s.length >= min_len && dist(s.samples[0], p) <= r
+    })
+}
+
 /// Deterministic share test for strand `i` (a multiplicative hash).
 fn keep_share(i: usize, share: f32) -> bool {
     if share >= 1.0 {
@@ -680,7 +691,7 @@ fn ribbon(
             let ws = if matches!(u.kind, SKind::Dense | SKind::Fly) {
                 1.0
             } else if opts.clump_width_length > 0.0 {
-                cs * (0.55 + s.length / opts.clump_width_length).clamp(0.55, 1.0)
+                cs * (0.45 + s.length / opts.clump_width_length).clamp(0.45, 1.0)
             } else {
                 cs
             };

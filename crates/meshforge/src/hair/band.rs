@@ -413,7 +413,15 @@ fn coverage_near(scalp: &Scalp, ss: &Surface, p: Point3, buf: &mut Vec<u32>) -> 
 pub(crate) fn baby_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prepared], opts: &CardOptions) -> HairCards {
     let mut out = HairCards::default();
     let want = opts.band.baby_cards as usize;
-    let babies: Vec<usize> = (0..st.len()).filter(|&i| st[i].kind == SKind::Baby).collect();
+    let mboxes: Vec<(Point3, Point3)> = st.iter().map(|s| (s.samples[0], s.samples[0])).collect();
+    let mgrid = Grid::build(&mboxes, 0.01);
+    let mut nb = Vec::new();
+    // With main_flow, only baby strands among the main hair (no fuzz cards
+    // on a faded nape).
+    let babies: Vec<usize> = (0..st.len())
+        .filter(|&i| st[i].kind == SKind::Baby)
+        .filter(|&i| !opts.main_flow || super::build::near_main(st, &mgrid, st[i].samples[0], super::cleanup::NEAR_MAIN, opts.min_strand_length, &mut nb))
+        .collect();
     if want == 0 || babies.is_empty() {
         return out;
     }
@@ -432,10 +440,7 @@ pub(crate) fn baby_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
     let picked = space_out(&seeds, r);
     let bboxes: Vec<(Point3, Point3)> = babies.iter().map(|&i| (st[i].samples[0], st[i].samples[0])).collect();
     let bgrid = Grid::build(&bboxes, r.max(0.004));
-    let mboxes: Vec<(Point3, Point3)> = st.iter().map(|s| (s.samples[0], s.samples[0])).collect();
-    let mgrid = Grid::build(&mboxes, 0.01);
     let mut buf = Vec::new();
-    let mut nb = Vec::new();
     let [w, l] = opts.band.baby_size;
     let rows = baby_rows(opts);
     for (si, seed) in picked.iter().enumerate() {
@@ -463,10 +468,14 @@ pub(crate) fn baby_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
         let tip = add(root, scale(d, l));
         if coverage_near(scalp, ss, tip, &mut buf) < 0.35 {
             let back = sub(root, scale(d, 0.5 * l));
-            if coverage_near(scalp, ss, add(back, scale(d, l)), &mut buf) < 0.35 {
-                d = scale(d, -1.0);
-            } else {
+            if coverage_near(scalp, ss, add(back, scale(d, l)), &mut buf) >= 0.35 {
                 root = back;
+            } else if opts.main_flow {
+                // Combed with the main flow: end at the seed instead of
+                // turning against the hair around it.
+                root = sub(root, scale(d, l));
+            } else {
+                d = scale(d, -1.0);
             }
         }
         let Some(hr) = ss.closest(root, &mut buf) else { continue };
