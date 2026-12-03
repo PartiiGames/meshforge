@@ -2029,3 +2029,150 @@ fn tee_older() {
         }
     }
 }
+
+/// hlab's older hero bow measure, reproduced (`hero_tee` as hlab described
+/// it): the tee panel's largest dihedral growth in the bow pose, over the
+/// whole panel (front and back, without the sleeves). `TEE_OLDER`: hlab's
+/// older-tee hero file as shipped (MakeHuman, face identity on, the
+/// library tee-crew); `TEE_OLDER_BODY`: its uncut body. Prints, per panel
+/// floor (hips + 14 cm as ported, and hlab's "waist + 6 cm" read as each
+/// candidate joint + 6 cm, scaled by height):
+/// - the file's own tee rows, plain LBS and with the correctives keyed;
+/// - MakeHuman's and our body rows carried to the tee by [`tee_rows`];
+/// and for each the worst edge: where it is, its four vertices' rest
+/// positions and rows, beside the file's (MakeHuman's) rows there.
+#[test]
+fn tee_older_panel() {
+    let (Some(path), Some(bp)) = (std::env::var_os("TEE_OLDER"), std::env::var_os("TEE_OLDER_BODY")) else {
+        eprintln!("tee_older_panel: TEE_OLDER / TEE_OLDER_BODY unset; skipped");
+        return;
+    };
+    let f = load_shipped("older hero", &std::fs::read(path).unwrap());
+    let sb = load_baseline("older body_full", &std::fs::read(bp).unwrap(), None);
+    assert!(sb.skel.bones.iter().zip(&f.skel.bones).all(|(a, c)| a.name == c.name), "body and hero file skeletons differ");
+    let s = &f.skel;
+    let k = scale_of(&f);
+    // the tee: garment components (welded by position) reaching above the
+    // upper arm joints less 5 cm (the chinos and shoes stay below)
+    let key = |p: Point3| p.map(|x| (x * 1e5).round() as i32);
+    let mut wid: HashMap<[i32; 3], usize> = HashMap::new();
+    let wv: Vec<usize> = (0..f.pos.len()).map(|v| { let n = wid.len(); *wid.entry(key(f.pos[v])).or_insert(n) }).collect();
+    let mut par: Vec<usize> = (0..wid.len()).collect();
+    fn root(par: &mut [usize], mut x: usize) -> usize {
+        while par[x] != x {
+            par[x] = par[par[x]];
+            x = par[x];
+        }
+        x
+    }
+    for t in &f.cloth_tris {
+        for q in 1..3 {
+            let (a, c) = (root(&mut par, wv[t[0] as usize]), root(&mut par, wv[t[q] as usize]));
+            par[a] = c;
+        }
+    }
+    let arm_y = jp(s, find(s, "LeftUpperArm").unwrap())[1];
+    let mut top: HashMap<usize, f32> = HashMap::new();
+    for v in (0..f.pos.len()).filter(|&v| f.cloth[v]) {
+        let r = root(&mut par, wv[v]);
+        let e = top.entry(r).or_insert(f32::MIN);
+        *e = e.max(f.pos[v][1]);
+    }
+    let tee_tris: Vec<[u32; 3]> = f.cloth_tris.iter().copied().filter(|t| top[&root(&mut par, wv[t[0] as usize])] > arm_y - 0.05 * k).collect();
+    let mut gmap: HashMap<u32, u32> = HashMap::new();
+    let mut geo: Vec<Point3> = Vec::new();
+    let ttris: Vec<[u32; 3]> = tee_tris.iter().map(|t| t.map(|v| *gmap.entry(v).or_insert_with(|| { geo.push(f.pos[v as usize]); geo.len() as u32 - 1 }))).collect();
+    let ty = geo.iter().map(|p| p[1]).fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
+    eprintln!("== older hero tee: {} verts / {} tris, y {:.1}..{:.1} cm; scale {k:.3}; correctives in file: {}", geo.len(), ttris.len(), ty.0 * 100.0, ty.1 * 100.0, f.corr.is_some());
+    for j in ["Hips", "Spine", "Spine1", "Spine2", "Chest", "UpperChest", "LeftUpperArm"] {
+        if let Some(i) = find(s, j) {
+            eprintln!("   joint {j:<12} {} cm", cm(jp(s, i)));
+        }
+    }
+    let bf = with_cloth(&sb, &geo, &ttris);
+    let n = bf.solve_n;
+    let bow = POSES.iter().position(|p| p.0 == "bow").unwrap();
+    let (_, arms, turns) = POSES[bow];
+    let pose = hlab_pose(s, arms, turns);
+    let ax = jp(s, find(s, "LeftUpperArm").unwrap())[0].abs();
+    let mid_z = jp(s, find(s, "Spine2").unwrap())[2];
+    let hy = jp(s, find(s, "Hips").unwrap())[1];
+    let mut floors: Vec<(String, f32)> = vec![("hips+14 (port)".into(), hy + 0.14 * k)];
+    for j in ["Hips", "Spine", "Spine1"] {
+        if let Some(i) = find(s, j) {
+            floors.push((format!("{j}+6"), jp(s, i)[1] + 0.06 * k));
+        }
+    }
+    // the edges of a panel with floor `fy` over triangles `tris` of `pos`
+    let edges_at = |pos: &[Point3], tris: &[[u32; 3]], fy: f32| -> Vec<([u32; 3], [u32; 3])> {
+        let inp = |v: u32| {
+            let p = pos[v as usize];
+            p[0].abs() < 0.85 * ax && p[1] > fy
+        };
+        let mut weld: HashMap<[i32; 3], u32> = HashMap::new();
+        let mut id = HashMap::new();
+        for t in tris {
+            for &v in t {
+                let m = weld.len() as u32;
+                id.insert(v, *weld.entry(key(pos[v as usize])).or_insert(m));
+            }
+        }
+        let mut em: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (fi, t) in tris.iter().enumerate() {
+            for q in 0..3 {
+                let (x, y) = (id[&t[q]], id[&t[(q + 1) % 3]]);
+                if x != y {
+                    em.entry((x.min(y), x.max(y))).or_default().push(fi);
+                }
+            }
+        }
+        let panel: Vec<bool> = tris.iter().map(|t| t.iter().all(|&v| inp(v))).collect();
+        let mut out: Vec<_> = em.into_iter().filter(|(_, fs)| fs.len() == 2 && panel[fs[0]] && panel[fs[1]]).map(|(e, fs)| (e, tris[fs[0]], tris[fs[1]])).collect();
+        out.sort_unstable_by_key(|x| x.0);
+        out.into_iter().map(|(_, a, c)| (a, c)).collect()
+    };
+    // the file's MakeHuman row at the file vertex nearest `p`
+    let file_row = |p: Point3| -> String {
+        let v = tee_tris.iter().flatten().min_by(|&&a, &&c| length(sub(f.pos[a as usize], p)).total_cmp(&length(sub(f.pos[c as usize], p)))).unwrap();
+        row_names(s, &f.weights[*v as usize])
+    };
+    let report = |lab: &str, pos: &[Point3], w: &[Influences4], posed: &[Point3], edges: &[([u32; 3], [u32; 3])]| {
+        let (d, at, e) = tee_fold(pos, posed, edges);
+        let side = if at[2] > mid_z { "front" } else { "back" };
+        eprintln!("   {lab:<26} bow {d:.1} @{} ({side}; {} edges)", cm(at), edges.len());
+        if let Some((a, c)) = e {
+            let mut vs: Vec<u32> = a.iter().chain(c.iter()).copied().collect();
+            vs.sort_unstable();
+            vs.dedup();
+            for v in vs {
+                let p = pos[v as usize];
+                let mv = sub(posed[v as usize], p);
+                eprintln!("      v{v} {} moved {}: {} || file (MH) {}", cm(p), cm(mv), row_names(s, &w[v as usize]), file_row(p));
+            }
+        }
+    };
+    for (fl, fy) in &floors {
+        eprintln!("-- panel floor {fl}: y > {:.1} cm", fy * 100.0);
+        let fe = edges_at(&f.pos, &tee_tris, *fy);
+        let plain = skin_lbs(&f.pos, &f.weights, s, &pose);
+        report("file MH as shipped, LBS", &f.pos, &f.weights, &plain, &fe);
+        if let Some(c) = &f.corr {
+            let src = c.rules_only(s, &pose, &f.pos);
+            let keyed = skin_lbs(&src, &f.weights, s, &pose);
+            report("file MH as shipped, keyed", &f.pos, &f.weights, &keyed, &fe);
+        }
+        let be = edges_at(&bf.pos, &bf.cloth_tris, *fy);
+        for (lab, opts) in variants() {
+            let w = match &opts {
+                None => sb.weights.clone(),
+                Some(o) => solve(&sb, o),
+            };
+            let mut wf = w.clone();
+            wf.resize(bf.pos.len(), ([0; 4], [1.0, 0.0, 0.0, 0.0]));
+            let rows = tee_rows(&bf, &wf);
+            let q = skin_lbs(&bf.pos, &rows, s, &pose);
+            report(&format!("{lab} body -> port tee, LBS"), &bf.pos, &rows, &q, &be);
+        }
+    }
+    let _ = n;
+}
