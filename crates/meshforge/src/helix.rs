@@ -86,15 +86,19 @@ fn positive(field: &'static str, v: f32) -> Result<(), HelixError> {
     }
 }
 
-/// `ceil(x)`, but values within 1e-4 of an integer round to it (so
-/// `0.6 / 0.05 * 12` is 144, not 145 from f32 noise); at least 1,
+/// `ceil(x)`, but values within a relative 1e-5 of an integer round to it
+/// (so `0.6 / 0.05 * 12` is 144, not 145 from f32 noise); at least 1,
 /// saturating.
 fn count_ceil(x: f64) -> u64 {
     if !x.is_finite() {
         return if x > 0.0 { u64::MAX } else { 1 };
     }
     let r = x.round();
-    let c = if (x - r).abs() < 1e-4 { r } else { x.ceil() };
+    let c = if (x - r).abs() <= 1e-5 * x.abs().max(1.0) {
+        r
+    } else {
+        x.ceil()
+    };
     c.max(1.0) as u64
 }
 
@@ -222,7 +226,18 @@ pub fn helix_tube(
     tube_segments: u32,
     capped: bool,
 ) -> Result<Mesh, HelixError> {
+    helix_tube_with_length(o, tube_radius, tube_segments, capped).map(|(m, _)| m)
+}
+
+/// Like [`helix_tube`], also returning the path length.
+pub fn helix_tube_with_length(
+    o: &HelixOptions,
+    tube_radius: f32,
+    tube_segments: u32,
+    capped: bool,
+) -> Result<(Mesh, f32), HelixError> {
     let pts = helix_points(o)?;
+    let len = polyline_length(&pts);
     positive("tube_radius", tube_radius)?;
     if !(3..=1024).contains(&tube_segments) {
         return Err(bad(
@@ -239,7 +254,9 @@ pub fn helix_tube(
             ),
         ));
     }
-    if o.turns > 1.0 && 2.0 * tube_radius >= o.pitch {
+    // From about three quarters of a turn the tube can meet itself one turn
+    // up (at exactly one turn the end cap sits `pitch` above the start).
+    if o.turns >= 0.75 && 2.0 * tube_radius >= o.pitch {
         return Err(bad(
             "tube_radius",
             format!(
@@ -250,8 +267,15 @@ pub fn helix_tube(
         ));
     }
     let n = pts.len();
-    if (n as u64).saturating_mul(tube_segments as u64) >= u32::MAX as u64 / 4 {
-        return Err(bad("turns", "too many vertices; lower turns or segments"));
+    let verts = (n as u64).saturating_mul(tube_segments as u64);
+    if verts >= MAX_HELIX_POINTS as u64 * 4 {
+        return Err(bad(
+            "turns",
+            format!(
+                "turns x segments_per_turn x tube_segments = {verts} vertices is over {}; lower turns, segments_per_turn or tube_segments",
+                MAX_HELIX_POINTS * 4
+            ),
+        ));
     }
     let tangents: Vec<Vec3> = (0..n)
         .map(|i| {
@@ -298,9 +322,9 @@ pub fn helix_tube(
         uvs.push((0..ts).rev().map(cap_uv).collect());
     }
     if !capped {
-        return Ok(build_open_tube(&p, &faces, &uvs, &pts));
+        return Ok((build_open_tube(&p, &faces, &uvs, &pts), len));
     }
-    Ok(build_outward(&p, &mut faces, &mut uvs))
+    Ok((build_outward(&p, &mut faces, &mut uvs), len))
 }
 
 /// Open tube: orient by the first quad (outward = away from the path).
@@ -554,6 +578,17 @@ mod tests {
         open.validate().unwrap();
         assert_eq!(open.boundary_loops().len(), 2);
         // Overlapping turns and axis crossing are refused with a fix.
+        // One turn with 2 x tube_radius >= pitch meets itself too.
+        let one = HelixOptions { turns: 1.0, ..o };
+        assert_eq!(helix_tube(&one, 0.13, 8, true).unwrap_err().field, "tube_radius");
+        // Vertex cap for library / wasm callers.
+        let big = HelixOptions {
+            turns: 4000.0,
+            segments_per_turn: 256,
+            pitch: 10.0,
+            ..o
+        };
+        assert_eq!(helix_tube(&big, 0.05, 8, true).unwrap_err().field, "turns");
         let e = helix_tube(&o, 0.2, 8, true).unwrap_err();
         assert_eq!(e.field, "tube_radius");
         assert!(e.reason.contains("pitch"), "{e}");

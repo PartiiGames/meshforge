@@ -2334,7 +2334,7 @@ impl Session {
                         ..Default::default()
                     });
                 }
-                let mut mesh = crate::helix::helix_tube(
+                let (mut mesh, len) = crate::helix::helix_tube_with_length(
                     &o,
                     tube_radius.unwrap_or(0.05),
                     tube_segments.unwrap_or(8),
@@ -2344,11 +2344,8 @@ impl Session {
                 for p in mesh.positions_mut() {
                     *p = add(*p, c);
                 }
-                let len = crate::helix::helix_points(&o)
-                    .map(|p| crate::helix::polyline_length(&p))
-                    .ok();
                 let mut res = self.add_generated(tx, op, name, "helix", mesh)?;
-                res.path_length = len;
+                res.path_length = Some(len);
                 Ok(res)
             }
             Command::Thread {
@@ -2375,8 +2372,16 @@ impl Session {
                     runout: runout.unwrap_or(true),
                 };
                 let c = finite3("center", center.unwrap_or([0.0; 3]))?;
-                let mut mesh = crate::helix::screw_thread(&o)
-                    .map_err(|e| CommandError::invalid(e.field, e.reason))?;
+                let mut mesh = crate::helix::screw_thread(&o).map_err(|e| {
+                    let mut reason = e.reason;
+                    if e.field == "depth" && depth.is_none() {
+                        reason.push_str(&format!(
+                            " (depth was not given: the default is 0.6 x pitch = {}; give a smaller depth or pitch)",
+                            0.6 * pitch
+                        ));
+                    }
+                    CommandError::invalid(e.field, reason)
+                })?;
                 for p in mesh.positions_mut() {
                     *p = add(*p, c);
                 }
