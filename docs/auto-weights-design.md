@@ -1974,13 +1974,44 @@ gate's belly). The older bow stays fixed (tee_older 71.0, MakeHuman 72.7,
 eda9df1 150.2). `cc0_shoulder_style` fails again (0.053 at one far row;
 eda9df1 failed it at 0.020): the seed change was what had passed it.
 
+**Follow-up (diagnostic boat bx_eyt2mttt, leak-diag hooks; 25 files).**
+The athlete's outside rows (up to 0.19 at `hl_spine04` and
+`LeftArmTwist`) are real, not a skin-cut artifact: rows only the floor
+read changed seeded the smoothing, which carried them past the belly.
+Measured in the code's own span measure (midline through the `Neck` joint,
+half span to that side's arm joint), the older body's outside rows were
+mostly *above* `Spine2` at the front of the sternum, where the floor read
+had no top. Taken, as code:
+
+- **Rows only the floor read changes do not seed the smoothing** (they
+  still get the continuous top-k). Largest outside difference over the 25
+  files at `FHX` 0.5: 0.188 → 0.077.
+- **`FHX` = 0.3** (the read fades out from 0.3 to 0.5 of the half span):
+  with the seed change, 515 rows outside, largest 0.025; older bow 68.2.
+- **The read ends at the clavicles' parent joint's height** (`Spine2` on
+  hlab's rig), fading over the last `FHT` = 0.2 clavicle lengths below it,
+  so the code and the gate's region share the top.
+
 **Gate.** `tests/locality_ref.rs`: `locality_dump` writes every row of
 each listed GLB at a reference commit (the last build hlab gated),
 `locality_vs_ref` solves the same files at the head and fails on any row
 changed (`common::row_changed`, §20.8) outside `LOC_REGION` (`none`, or
 `belly`: between the hips' and `Spine2`'s heights, in front of `Spine`,
-within 0.7 of the half span). It prints, per file, the rows changed inside
+within 0.7 of the half span, measured as the pass does: from the
+`Neck` joint's x to that side's arm joint). It prints, per file, the rows changed inside
 and outside and the largest difference outside with its vertex.
+
+### 20.11 Open item: the sternum cap on the CC0 body's far row
+
+`cc0_shoulder_style` compares `ShoulderStyle::Hlab` with the default away
+from the shoulders. One far row, vertex 2147 of the CC0 game body (the
+front of the sternum near the midline, [−0.012, 0.221, 0.146]), differs by
+0.0495 already in hlab's accepted build eda9df1 (its own limit was 0.03, so
+eda9df1 fails the test; boat bx_eyt2mttt). The whole difference comes from
+the clavicle pass: with the pass off the two styles agree there. The test's
+far-row limit is now eda9df1's value (`FAR_MAX` = 0.04955), so a candidate
+may be no worse than what hlab accepted; it is to be tightened once the
+sternum cap treats both shoulder styles alike on that row.
 
 ## Method sources and patent status
 

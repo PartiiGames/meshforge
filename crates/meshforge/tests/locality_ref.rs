@@ -13,7 +13,9 @@
 //!   locality check (`common::row_changed`); a changed row outside
 //!   `LOC_REGION` fails. Regions: `none` (nothing may change) and `belly`
 //!   (between the hips' and the `Spine2` joint's heights, in front of the
-//!   `Spine` joint, within 0.7 of the shoulders' half span of the midline).
+//!   `Spine` joint, within 0.7 of the shoulders' half span of the midline;
+//!   the clavicle pass's own measure: the midline through the `Neck`
+//!   joint, the half span from it to that side's arm joint).
 mod common;
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
@@ -109,10 +111,16 @@ fn locality_vs_ref() {
             "none" => Box::new(|_| false),
             "belly" => {
                 let j = |n| find(&skel, n).unwrap_or_else(|| panic!("{label}: no {n} joint"));
-                let (hips, spine, s2, la, ra) = (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"));
-                let (hs, cx) = ((la[0] - ra[0]).abs() / 2.0, (la[0] + ra[0]) / 2.0);
+                let (hips, spine, s2, la, ra, nk) =
+                    (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"), j("Neck"));
+                let cx = nk[0];
+                // The side's half span: the neck joint to that side's arm joint.
+                let hs_of = move |x: f32| {
+                    let a = if (x - cx) * (la[0] - cx) > 0.0 { la } else { ra };
+                    (a[0] - cx).abs()
+                };
                 Box::new(move |p: Point3| {
-                    p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * hs
+                    p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * hs_of(p[0])
                 })
             }
             x => panic!("LOC_REGION {x}: none or belly"),

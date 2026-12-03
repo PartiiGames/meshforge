@@ -94,7 +94,11 @@ const FH0: f32 = 0.7;
 const FH1: f32 = 1.1;
 /// The floor-plane read's reach from the midline (design §20.10), in the
 /// shoulders' half span: full to `FHX`, gone at `FHX` + 0.2.
-const FHX: f32 = 0.5;
+const FHX: f32 = 0.3;
+/// The floor-plane read's top (design §20.10): it fades out over the last
+/// `FHT` clavicle lengths below the clavicles' parent joint and is gone at
+/// its height, so it acts only on the belly below the chest.
+const FHT: f32 = 0.2;
 /// Fade towards the shoulder cap (clavicle lengths, floor plane): full up
 /// to `S0`, off from `S1`, at the clavicle's level; this fade itself fades
 /// out with depth from `L0` to `L1` clavicle lengths below the clavicle,
@@ -171,6 +175,8 @@ const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
     spine: u16,
+    /// The height of the clavicles' parent joint (`spine`).
+    spine_y: f32,
     c: Point3,
     u: [f32; 3],
     l: f32,
@@ -244,8 +250,9 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
-/// `None` where the pass is off.
-fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
+/// `None` where the pass is off. Without `floor`, the floor-plane read
+/// (§20.7) is left out.
+fn cap(p: Point3, gd: &Girdle, floor: bool) -> Option<(f32, bool)> {
     let d = sub(p, gd.c);
     let a = dot(d, gd.u);
     let s = a / gd.l;
@@ -261,7 +268,8 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
     // The floor-plane read (§20.7, §20.10): only in front (`fh` > 0, so
     // rows behind the clavicle keep their 3D cosine), below the chest
     // (`FH0`..`FH1`) and near the midline (fading out from `FHX` to
-    // `FHX` + 0.2 of the shoulders' half span, away from the arm's root).
+    // `FHX` + 0.2 of the shoulders' half span, away from the arm's root),
+    // gone at the height of the clavicles' parent joint (`FHT`).
     let mut deep = smoothstep(((-r[1]).max(0.0) / gd.l - FH0) / (FH1 - FH0));
     if let Some((_, np)) = gd.neck {
         let hx = (gd.arm.0[0] - np[0]).abs();
@@ -269,9 +277,14 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
             deep *= 1.0 - smoothstep(((p[0] - np[0]).abs() / hx - FHX) / 0.2);
         }
     }
+    deep *= smoothstep((gd.spine_y - p[1]) / (FHT * gd.l));
     let fl = (r[0] * r[0] + r[2] * r[2]).sqrt();
     let fh = if fl > 0.0 { r[2] / fl } else { 0.0 };
-    let f = if fh > 0.0 { (r[2] / rl).max(fh * deep) } else { r[2] / rl };
+    let f = if fh > 0.0 && floor {
+        (r[2] / rl).max(fh * deep)
+    } else {
+        r[2] / rl
+    };
     if f <= F0 {
         return None;
     }
@@ -329,6 +342,7 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
             Some(Girdle {
                 neck: sh.neck.map(|j| (j, rig.pos[j as usize])),
                 spine: sh.spine,
+                spine_y: rig.pos[sh.spine as usize][1],
                 c,
                 u: scale(d, 1.0 / l),
                 l,
@@ -410,7 +424,8 @@ pub(super) fn protected_rows(
 /// rows. The excess goes to the clavicles' parent, or with `spread` to the
 /// spine chain by height; with `neck_base`, the neck base cap (design
 /// §20.2) then takes what it caps to the neck. Returns which rows it
-/// changed and which rows lie in the smoothing region.
+/// changed, which of those seed the smoothing (§20.10) and which rows lie
+/// in the smoothing region.
 fn cap_rows(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -418,8 +433,9 @@ fn cap_rows(
     keep_out: &[bool],
     spread: Option<&SpineChain>,
     neck_base: bool,
-) -> (Vec<bool>, Vec<bool>) {
+) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
+    let mut seeds = vec![false; w.len()];
     let mut region = vec![false; w.len()];
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..w.len().min(pos.len()) {
@@ -430,8 +446,12 @@ fn cap_rows(
         let mut keep = [1.0f32; 2];
         let mut moved = [0.0f32; 2];
         let mut to_neck = [0.0f32; 2];
+        // Whether the caps change the row without the floor-plane read:
+        // rows only the floor read changes do not seed the smoothing
+        // (§20.10), so it cannot spread them past the belly.
+        let mut seed = false;
         for (i, gd) in gs.iter().enumerate() {
-            let c = cap(pos[v], gd);
+            let c = cap(pos[v], gd, true);
             let nc = if neck_base { neck_cap(pos[v], gd) } else { None };
             let bc = if neck_base { back_cap(pos[v], gd) } else { None };
             if c.is_none() && nc.is_none() && bc.is_none() {
@@ -446,6 +466,12 @@ fn cap_rows(
             let k = c.map_or(1.0, |c| c.0).min(bc.unwrap_or(1.0));
             let g1 = g.min(k);
             let g2 = nc.map_or(g1, |n| g1.min(n));
+            let c0 = if c.is_some() {
+                cap(pos[v], gd, false).map_or(1.0, |c| c.0)
+            } else {
+                1.0
+            };
+            seed |= g > c0.min(bc.unwrap_or(1.0)).min(nc.unwrap_or(1.0));
             if g2 < g && g > 0.0 {
                 keep[i] = g2 / g;
                 moved[i] = g - g1;
@@ -480,8 +506,9 @@ fn cap_rows(
         }
         set_row(w, v, &buf);
         changed[v] = true;
+        seeds[v] = seed;
     }
-    (changed, region)
+    (changed, seeds, region)
 }
 
 /// Continuous top-`k` on `rows`: where a row has more than `k` influences,
@@ -578,9 +605,10 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
-    if !mask.contains(&true) || stiffness.n() != mask.len() {
-        return mask.iter().filter(|&&m| m).count();
+    let (changed, mut mask, region) =
+        cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    if !changed.contains(&true) || stiffness.n() != mask.len() {
+        return changed.iter().filter(|&&m| m).count();
     }
     // Mean edge over the triangles the cap touched, in clavicle lengths.
     let (mut el, mut ne) = (0f64, 0usize);
@@ -608,9 +636,13 @@ pub(super) fn clavicle_sternum_pass(
             }
         }
     }
-    smooth(w, stiffness, iters, 0.5, Some(&mask));
+    if mask.contains(&true) {
+        smooth(w, stiffness, iters, 0.5, Some(&mask));
+    }
     let band = trunk_band(pos, &gs, skel, rig, &keep_out);
-    let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
+    let rows: Vec<bool> = (0..mask.len())
+        .map(|v| mask[v] || changed[v] || band[v])
+        .collect();
     soft_top_k(w, &rows, k_out);
-    mask.iter().filter(|&&m| m).count()
+    (0..mask.len()).filter(|&v| mask[v] || changed[v]).count()
 }
