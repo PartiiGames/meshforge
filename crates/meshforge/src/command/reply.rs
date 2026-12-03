@@ -41,6 +41,9 @@ pub const BRIEF_MAX_LINES: usize = 50;
 pub const BRIEF_MAX_OBJECTS: usize = 32;
 /// Most entries per list in a brief `query` payload.
 pub const BRIEF_MAX_ITEMS: usize = 32;
+/// Most path points (`helix` with `"output":"path"`) a brief line lists;
+/// above it the line says how many there were and keeps `path_length`.
+pub const BRIEF_MAX_POINTS: usize = 64;
 /// What a truncation marker tells the caller to do.
 pub const TRUNCATED_HINT: &str = "reply full, or query";
 /// What a brief line puts in place of `glb_base64`.
@@ -127,6 +130,12 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
         if let Some(v) = full.get(*k) {
             out.insert((*k).into(), v.clone());
         }
+    }
+    if let Some(p) = r.points.as_ref().filter(|p| p.len() > BRIEF_MAX_POINTS) {
+        out.insert(
+            "points".into(),
+            json!(format!("elided ({}): reply full", p.len())),
+        );
     }
     if r.glb_base64.is_some() {
         out.insert("glb_base64".into(), json!(GLB_ELIDED));

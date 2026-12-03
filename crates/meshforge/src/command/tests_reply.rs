@@ -282,3 +282,24 @@ fn set_limits_rejects_before_changing_reply() {
     assert_eq!(out["ok"], false);
     assert_eq!(s.reply_mode(), ReplyMode::Full);
 }
+
+#[test]
+fn brief_elides_long_point_paths() {
+    let mut s = Session::new();
+    let short = ok(
+        &mut s,
+        json!({"op":"helix","turns":1,"segments_per_turn":8,"output":"path","reply":"brief"}),
+    );
+    assert_eq!(short["result"]["points"].as_array().unwrap().len(), 9);
+    let long = ok(
+        &mut s,
+        json!({"op":"helix","turns":4,"segments_per_turn":32,"output":"path","reply":"brief"}),
+    );
+    assert_eq!(long["result"]["points"], "elided (129): reply full");
+    assert!(long["result"]["path_length"].as_f64().unwrap() > 0.0);
+    let full = ok(
+        &mut s,
+        json!({"op":"helix","turns":4,"segments_per_turn":32,"output":"path"}),
+    );
+    assert_eq!(full["result"]["points"].as_array().unwrap().len(), 129);
+}

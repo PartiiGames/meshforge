@@ -53,7 +53,8 @@ pub use budget::{
 };
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use reply::{
-    ReplyMode, BRIEF_MAX_ITEMS, BRIEF_MAX_LINES, BRIEF_MAX_OBJECTS, GLB_ELIDED, TRUNCATED_HINT,
+    ReplyMode, BRIEF_MAX_ITEMS, BRIEF_MAX_LINES, BRIEF_MAX_OBJECTS, BRIEF_MAX_POINTS, GLB_ELIDED,
+    TRUNCATED_HINT,
 };
 pub use select::Selection;
 pub use types::*;

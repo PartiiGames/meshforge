@@ -123,7 +123,8 @@ for batches by default). Then:
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
-  left out: select parts by tag;
+  left out: select parts by tag; a `points` path over 64 points reads
+  `"elided (N): reply full"` (`path_length` stays);
 * the reply ends with **one summary per object** the command or batch
   touched, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
