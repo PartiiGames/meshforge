@@ -385,7 +385,8 @@ pub(super) fn protected_rows(
 /// rows. The excess goes to the clavicles' parent, or with `spread` to the
 /// spine chain by height; with `neck_base`, the neck base cap (design
 /// §20.2) then takes what it caps to the neck. Returns which rows it
-/// changed and which rows lie in the smoothing region.
+/// changed, which rows lie in the smoothing region, and the back cap's
+/// rows (smoothed whether or not the cap changed them: design §20.5).
 fn cap_rows(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -393,9 +394,10 @@ fn cap_rows(
     keep_out: &[bool],
     spread: Option<&SpineChain>,
     neck_base: bool,
-) -> (Vec<bool>, Vec<bool>) {
+) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
     let mut region = vec![false; w.len()];
+    let mut back = vec![false; w.len()];
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..w.len().min(pos.len()) {
         if keep_out[v] {
@@ -413,6 +415,7 @@ fn cap_rows(
                 continue;
             }
             region[v] |= c.is_some_and(|c| c.1) || nc.is_some() || bc.is_some();
+            back[v] |= bc.is_some();
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
@@ -456,7 +459,7 @@ fn cap_rows(
         set_row(w, v, &buf);
         changed[v] = true;
     }
-    (changed, region)
+    (changed, region, back)
 }
 
 /// Continuous top-`k` on `rows`: where a row has more than `k` influences,
@@ -553,7 +556,7 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    let (mut mask, region, back) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }
@@ -573,6 +576,13 @@ pub(super) fn clavicle_sternum_pass(
     let rel = if e > 0.0 { lc / e } else { 1.0 };
     let rings = (RING_R * rel).ceil().clamp(1.0, 32.0) as usize;
     let iters = (2.0 * (SMOOTH_R * rel).powi(2)).ceil().clamp(1.0, 256.0) as usize;
+    // The back cap's rows are smoothed whether or not the cap changed them:
+    // grown only from the rows it changed, the smoothed set would depend
+    // on how much girdle reached the back (`ShoulderStyle::Heat` smoothed
+    // the CC0 body's spine split 0.05 further down the back than `Hlab`).
+    for (m, &b) in mask.iter_mut().zip(&back) {
+        *m |= b;
+    }
     for _ in 0..rings {
         let seed = mask.clone();
         for t in tris {
