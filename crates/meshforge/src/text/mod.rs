@@ -351,6 +351,28 @@ struct GlyphGeom {
 }
 
 const MITER_LIMIT: f64 = 3.0;
+/// Smallest step, in grid units, between two bevel rings. Ring points are
+/// rounded to the grid, so a smaller step can round to no step at all: the
+/// rings coincide in x and y and a bevel face stands vertical. Bevels
+/// narrower than one grid unit (under 1/7000 of the cap height) are
+/// dropped, and the ring count drops until every step is a grid unit.
+const MIN_BEVEL_STEP: f64 = 1.0;
+
+/// Bevel segments that keep every ring step at least [`MIN_BEVEL_STEP`]
+/// wide: at most `wanted`, at least 1 (with `inset >= MIN_BEVEL_STEP`). The
+/// narrowest step is the one next to the side wall, `inset * (1 - cos(90deg / segs))`.
+fn bevel_segments_for(inset: f64, wanted: u32) -> usize {
+    let mut segs = wanted.max(1) as usize;
+    while segs > 1 {
+        let a = std::f64::consts::FRAC_PI_2 / segs as f64;
+        let step = inset * (1.0 - geom::sin_q(std::f64::consts::FRAC_PI_2 - a));
+        if step >= MIN_BEVEL_STEP {
+            break;
+        }
+        segs -= 1;
+    }
+    segs
+}
 
 /// The glyph's caps, loops and bevel insets; stops early (with a partial
 /// result) once `work` is spent.
@@ -440,6 +462,9 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
         if !ok {
             w = 0.0;
         }
+    }
+    if w < MIN_BEVEL_STEP {
+        w = 0.0;
     }
     let rings = inner(w);
     let mut forced = 0;
@@ -571,7 +596,7 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
     let inv = 1.0 / size;
     let hd = o.depth as f64 * 0.5;
     let segs = if g.inset > 0.0 {
-        o.bevel_segments.max(1) as usize
+        bevel_segments_for(g.inset, o.bevel_segments)
     } else {
         0
     };
