@@ -552,6 +552,9 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     if opts.place && opts.place_trim_front {
         // Last, after the sink (which moves front roots down the forehead).
         place::clamp_front(&mut out, scalp, 0.045, 0.0);
+        if opts.place_narrow_roots {
+            place::narrow_front_roots(&mut out, scalp, 0.045);
+        }
     }
     if opts.place {
         // A last push-out (tuck and the front clamp can leave rows in the
@@ -563,7 +566,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
             .map(|v| (v, out.positions[v]))
             .collect();
         let todo: Vec<bool> = out.cards.iter().map(|c| c.kind == CardKind::Guide).collect();
-        pushed += cleanup::push_out(&mut out, head, opts.head_clearance, &todo).0;
+        pushed += cleanup::push_out(&mut out, head, opts.place_final_clear, &todo).0;
         for (v, p) in roots {
             out.positions[v] = p;
         }

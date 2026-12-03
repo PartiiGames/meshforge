@@ -429,3 +429,31 @@ pub(crate) fn clamp_front(out: &mut super::HairCards, scalp: &Scalp, band: f32, 
     }
     moved
 }
+
+/// Narrows root rows that reach below the front hairline (wide cards at the
+/// temples): both root vertices move toward their midpoint until the lower
+/// one is on the line, down to 30% of the width. Returns the rows narrowed.
+pub(crate) fn narrow_front_roots(out: &mut super::HairCards, scalp: &Scalp, band: f32) -> u32 {
+    let fl = FrontLine::new(scalp, band, f32::INFINITY);
+    let mut n = 0;
+    for c in &out.cards {
+        if c.kind != super::CardKind::Guide {
+            continue;
+        }
+        let f = c.first_vertex as usize;
+        let (a, b) = (out.positions[f], out.positions[f + 1]);
+        let m = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+        let low = if a[1] < b[1] { a } else { b };
+        let line = fl.at(low[0]);
+        if low[2] <= fl.zf || low[1] >= line || m[1] - low[1] <= 1e-6 {
+            continue;
+        }
+        let k = ((m[1] - line) / (m[1] - low[1])).clamp(0.3, 1.0);
+        for v in [f, f + 1] {
+            let p = out.positions[v];
+            out.positions[v] = [m[0] + (p[0] - m[0]) * k, m[1] + (p[1] - m[1]) * k, m[2] + (p[2] - m[2]) * k];
+        }
+        n += 1;
+    }
+    n
+}

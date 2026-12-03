@@ -541,6 +541,10 @@ pub struct CardOptions {
     pub place_rest_on_inner: bool,
     /// The parting gap starts this far behind the front of the scalp.
     pub place_gap_front: f32,
+    /// Clearance of the last push-out (placed cards), metres.
+    pub place_final_clear: f32,
+    /// Narrow root rows that reach below the front hairline.
+    pub place_narrow_roots: bool,
 }
 
 impl Default for CardOptions {
@@ -587,6 +591,8 @@ impl Default for CardOptions {
             place_part_gap: 0.0,
             place_rest_on_inner: false,
             place_gap_front: 0.0,
+            place_final_clear: 0.0,
+            place_narrow_roots: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
