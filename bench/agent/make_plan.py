@@ -38,7 +38,13 @@ def main():
     ap.add_argument("--meshforge-brief", default="full", choices=["full", "trim"],
                     help="meshforge reference in briefs/: full, or trim (same length as the Blender reference); "
                          "the other variant is written to briefs-alt/ for meshforge runs")
+    ap.add_argument("--brief-version", default="v1", choices=["v1", "v2"],
+                    help="v2: SKILL.md + `meshforge ops` vs a short Blender guide + introspection (run 2)")
+    ap.add_argument("--skill-md", help="v2: the SKILL.md to embed (from the meshforge commit under test)")
     a = ap.parse_args()
+    skill_md = open(a.skill_md).read() if a.skill_md else None
+    if a.brief_version == "v2" and not skill_md:
+        sys.exit("--brief-version v2 needs --skill-md")
     root = os.path.abspath(a.root)
     for d in ("briefs", "briefs-alt", "runs", "glb"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -57,11 +63,14 @@ def main():
                     cmd += ["--blender-bin", os.path.abspath(a.blender_bin)]
                 subprocess.run(cmd, check=True, capture_output=True)
                 trim = a.meshforge_brief == "trim"
-                text = prompts.brief(surface, task, TOOL, run, glb, trim=trim)
+                if a.brief_version == "v2":
+                    text = prompts.brief_v2(surface, task, TOOL, run, glb, skill_md)
+                else:
+                    text = prompts.brief(surface, task, TOOL, run, glb, trim=trim)
                 bp = os.path.join(root, "briefs", f"{rid}.md")
                 with open(bp, "w") as f:
                     f.write(text)
-                if surface == "meshforge":
+                if surface == "meshforge" and a.brief_version == "v1":
                     with open(os.path.join(root, "briefs-alt", f"{rid}.md"), "w") as f:
                         f.write(prompts.brief(surface, task, TOOL, run, glb, trim=not trim))
                 rows.append({"surface": surface, "task": tid, "seed": seed, "tokens": None, "tool_uses": None,

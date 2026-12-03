@@ -83,3 +83,45 @@ def sizes(blender_version="5.0.1"):
         out[name] = {"reference_chars": len(ref), "reference_words": len(ref.split()),
                      "est_tokens_chars_div_4": len(ref) // 4, "sha256": hashlib.sha256(ref.encode()).hexdigest()[:16]}
     return out
+
+
+# ---- v2 briefs (run 2): what a real user of each tool has, plus the tool's own discovery ----
+# meshforge: the call step + SKILL.md from main (verbatim) + `meshforge ops` (tool.py ops).
+# Blender: the call step + a short guide of the same size + Python introspection inside `call`.
+SUB2 = os.path.join(SUB, "v2")
+DISCOVERY = {
+    "meshforge": ("To look up commands, use meshforge's own discovery, `meshforge ops` (each lookup is a tool call; "
+                  "the same {max_chars}-character cut applies):\n\n"
+                  "```bash\npython3 {tool} --run {run_dir} ops extrude --text\n```\n\n"
+                  "`ops OP` shows one command's typed fields, defaults, ranges and examples (`--text` for plain text, "
+                  "default JSON); `ops select` gives the selector; `ops --text` with no OP lists every command."),
+    "blender": ("To look up the API, use Python introspection inside a `call` (Blender's own discovery; it is a "
+                "tool call like any other), for example:\n\n"
+                "```python\nprint(bpy.ops.mesh.primitive_cylinder_add.__doc__)\n"
+                "print(bmesh.ops.bevel.__doc__)\n"
+                "print([p.identifier for p in bpy.types.BooleanModifier.bl_rna.properties])\n```"),
+}
+SEMANTICS2 = {
+    "meshforge": "The input is JSON commands for meshforge's command API (the `-e` batches in the guide below), applied "
+                 "to this run's persistent session; the output is the CLI's reply (details under \"meshforge guide\").",
+    "blender": SEMANTICS["blender"].replace("\"Blender reference\"", "\"Blender guide\""),
+}
+
+
+def surface_reference_v2(surface, skill_md, blender_version="5.0.1"):
+    if surface == "meshforge":
+        return _read(os.path.join(SUB2, "meshforge.md")).replace("{skill_md}", skill_md.strip())
+    if surface == "blender":
+        return _read(os.path.join(SUB2, "blender.md")).replace("{blender_version}", blender_version)
+    raise ValueError(surface)
+
+
+def brief_v2(surface, task, tool, run_dir, glb, skill_md, max_chars=8000, blender_version="5.0.1"):
+    text = _read(os.path.join(SUB2, "common.md"))
+    disc = DISCOVERY[surface].replace("{tool}", tool).replace("{run_dir}", run_dir).replace("{max_chars}", str(max_chars))
+    for k, v in {"{discovery}": disc, "{title}": task["title"], "{surface_label}": LABEL[surface], "{tool}": tool,
+                 "{run_dir}": run_dir, "{glb}": glb, "{input_example}": EXAMPLE[surface],
+                 "{call_semantics}": SEMANTICS2[surface], "{max_chars}": str(max_chars),
+                 "{task_prompt}": task["prompt"]}.items():
+        text = text.replace(k, v)
+    return text.replace("{surface_reference}", surface_reference_v2(surface, skill_md, blender_version)).rstrip() + "\n"

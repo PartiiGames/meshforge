@@ -64,7 +64,7 @@ def verify_run(run_dir, glb):
         problems.append("GLB does not match the export receipt")
     logp = os.path.join(run_dir, "calls.jsonl")
     log = [json.loads(x) for x in open(logp)] if os.path.exists(logp) else []
-    calls = sum(1 for e in log if e["kind"] == "call" and not e.get("refused"))
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops") and not e.get("refused"))
     if calls > cfg["max_calls"]:
         problems.append(f"{calls} calls > limit {cfg['max_calls']}")
     return problems, {"calls": calls, "call_errors": sum(1 for e in log if e["kind"] == "call" and e.get("ok") is False),

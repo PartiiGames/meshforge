@@ -4,6 +4,7 @@
 
   tool.py --run RUN_DIR call            < step input (JSON commands | Python script)
   tool.py --run RUN_DIR export --out FILE.glb
+  tool.py --run RUN_DIR ops [OP] [--text]   (meshforge only: `meshforge ops`, counts as a call)
   tool.py init --run RUN_DIR --surface meshforge|blender --task ID --seed N [--exec local|farm]
           [--meshforge-bin PATH] [--blender-bin PATH] [--farm-cache NAME] [--max-calls 12]
 
@@ -61,8 +62,28 @@ def cmd_init(a):
     print(json.dumps(cfg))
 
 
+def cmd_ops(a, cfg, log):
+    """meshforge's own discovery (`meshforge ops [OP] [--text]`), output capped like a call.
+    Counts against max_calls, as Blender's discovery (introspection inside a `call`) does."""
+    import subprocess
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops"))
+    if cfg["surface"] != "meshforge":
+        print("error: ops is only for the meshforge surface")
+        return 2, {"kind": "ops", "refused": True}
+    if calls >= cfg["max_calls"]:
+        print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
+        return 2, {"kind": "ops", "refused": True}
+    from agentbench.surfaces import truncate
+    argv = [cfg["meshforge_bin"], "ops"] + ([a.op] if a.op else []) + (["--text"] if a.text else [])
+    p = subprocess.run(argv, text=True, capture_output=True, timeout=60)
+    out = truncate(p.stdout.strip() or p.stderr.strip() or f"(no output, exit {p.returncode})", cfg["max_chars"])
+    print(out)
+    return (0 if p.returncode == 0 else 1), {"kind": "ops", "n": calls + 1, "ok": p.returncode == 0,
+                                             "args": ([a.op] if a.op else []) + (["--text"] if a.text else []), "output_chars": len(out)}
+
+
 def cmd_call(a, cfg, log):
-    calls = sum(1 for e in log if e["kind"] == "call")
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops"))
     if calls >= cfg["max_calls"]:
         print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
         return 2, {"kind": "call", "refused": True}
@@ -106,6 +127,9 @@ def main():
     sub.add_parser("call")
     e = sub.add_parser("export")
     e.add_argument("--out", required=True)
+    o = sub.add_parser("ops")
+    o.add_argument("op", nargs="?")
+    o.add_argument("--text", action="store_true")
     i = sub.add_parser("init")
     i.add_argument("--run", dest="run_init", required=True)
     i.add_argument("--surface", required=True, choices=["meshforge", "blender"])
@@ -136,6 +160,8 @@ def main():
         log = [json.loads(x) for x in open(logp)] if os.path.exists(logp) else []
         if a.cmd == "call":
             code, entry = cmd_call(a, cfg, log)
+        elif a.cmd == "ops":
+            code, entry = cmd_ops(a, cfg, log)
         else:
             code, entry = cmd_export(a, cfg)
         entry["time"] = now()
