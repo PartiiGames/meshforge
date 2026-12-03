@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 meshforge = { path = "../crates/meshforge" }
+serde_json = "1"
 
 # Not part of the main workspace (needs nightly + libFuzzer).
 [workspace]
@@ -43,6 +44,62 @@ debug = 1
 [[bin]]
 name = "sweep"
 path = "fuzz_targets/sweep.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "command_batch"
+path = "fuzz_targets/command_batch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "revolve_loft"
+path = "fuzz_targets/revolve_loft.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "boolean"
+path = "fuzz_targets/boolean.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bevel_inset_extrude"
+path = "fuzz_targets/bevel_inset_extrude.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decimate"
+path = "fuzz_targets/decimate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uv_unwrap"
+path = "fuzz_targets/uv_unwrap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export_import_roundtrip"
+path = "fuzz_targets/export_import_roundtrip.rs"
 test = false
 doc = false
 bench = false
