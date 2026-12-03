@@ -1050,15 +1050,19 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
         .collect();
     // TEE_PORT_STOP (test diagnostics): 0 the binding blend only, 1 + the
     // smoothing, 2 + the armpits, 3 + the collar, 4 (default) + the neck glue
+    // TEE_ROUND_SCALE: rounds per hlab round on a finer mesh (hlab's hero
+    // tier tee is the `.mhclo` mesh split 1 to 4: 4 rounds there diffuse as
+    // far as 1 on hlab's mesh)
+    let rs: usize = std::env::var("TEE_ROUND_SCALE").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
     let stop: u32 = std::env::var("TEE_PORT_STOP").ok().and_then(|x| x.parse().ok()).unwrap_or(4);
     if stop >= 1 {
-        smooth(&nbr, &mut rows, 8, &|_| true);
+        smooth(&nbr, &mut rows, 8 * rs, &|_| true);
         top4(&mut rows);
     }
     let arms: Vec<Point3> = ["LeftUpperArm", "RightUpperArm"].iter().filter_map(|n| find(s, n)).map(|j| jp(s, j)).collect();
     let pit = |p: Point3| arms.iter().any(|a| length(sub(p, [a[0], a[1] - 0.08 * k, a[2]])) < 0.10 * k);
     if stop >= 2 {
-        smooth(&nbr, &mut rows, 80, &|i| pit(geo[i]));
+        smooth(&nbr, &mut rows, 80 * rs, &|i| pit(geo[i]));
         top4(&mut rows);
     }
     let neck = jp(s, find(s, "Neck").unwrap());
@@ -1091,7 +1095,7 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
         }
     }
     if stop >= 3 {
-        smooth(&nbr, &mut rows, 40, &|i| length(sub(geo[i], neck)) < r);
+        smooth(&nbr, &mut rows, 40 * rs, &|i| length(sub(geo[i], neck)) < r);
         top4(&mut rows);
     }
     // neck_glue
@@ -1111,7 +1115,7 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
         glue[i] = zone * (1.0 - smoothstep01((h - near) / (far - near)));
         under[i] = Some(row_of(&w[v as usize]));
     }
-    for _ in 0..6 {
+    for _ in 0..6 * rs {
         let prev = glue.clone();
         for i in 0..geo.len() {
             if !nbr[i].is_empty() {
@@ -1694,18 +1698,54 @@ fn with_cloth(b: &Body, geo: &[Point3], tris: &[[u32; 3]]) -> Body {
     Body { name: b.name.clone(), pos, tris: all, weights, skel: b.skel.clone(), skin, cloth, cloth_tris: ct, solve_n: n, solve_tris: b.solve_tris, corr: None }
 }
 
-/// `dst`'s cloth vertices within `r` of `src`'s cloth take the nearest
-/// one's row (joints matched by name).
+/// Area-weighted vertex normals over `tris`.
+fn vertex_normals(pos: &[Point3], tris: &[[u32; 3]]) -> Vec<Point3> {
+    let mut n = vec![[0f32; 3]; pos.len()];
+    for t in tris {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let f = cross(sub(b, a), sub(c, a));
+        for &i in t {
+            for q in 0..3 {
+                n[i as usize][q] += f[q];
+            }
+        }
+    }
+    n.iter().map(|x| if length(*x) > 0.0 { normalize(*x) } else { *x }).collect()
+}
+
+/// `dst`'s cloth vertices within `r` of `src`'s cloth take a `src` row
+/// (joints matched by name): the vertex at the same position if there is
+/// one (hlab's decimator keeps vertices where they are), else the nearest
+/// of the 8 nearest whose normal faces the same way (the rib's two layers
+/// lie millimetres apart), else the nearest. Prints how many matched how.
 fn carry_rows(src: &Body, rows: &[Influences4], dst: &Body, r: f32) -> Vec<Influences4> {
     let g = Grid::new(&src.pos, (0..src.pos.len()).filter(|&v| src.cloth[v]), 0.02);
     let jm: Vec<u16> = src.skel.bones.iter().map(|x| dst.skel.find(&x.name).unwrap_or(0)).collect();
+    let ns = vertex_normals(&src.pos, &src.cloth_tris);
+    let nd = vertex_normals(&dst.pos, &dst.cloth_tris);
     let mut out = dst.weights.clone();
+    let (mut exact, mut facing, mut plain) = (0, 0, 0);
     for v in (0..dst.pos.len()).filter(|&v| dst.cloth[v]) {
-        let Some(&(d, u)) = g.knn(&src.pos, dst.pos[v], 1).first() else { continue };
-        if d < r {
-            let w = rows[u as usize];
-            out[v] = (w.0.map(|j| jm[j as usize]), w.1);
+        let nn = g.knn(&src.pos, dst.pos[v], 8);
+        let Some(&(d0, u0)) = nn.first() else { continue };
+        if d0 >= r {
+            continue;
         }
+        let u = if d0 < 1e-4 {
+            exact += 1;
+            u0
+        } else if let Some(&(_, u)) = nn.iter().find(|(d, u)| *d < r && dot(ns[*u as usize], nd[v]) > 0.3) {
+            facing += 1;
+            u
+        } else {
+            plain += 1;
+            u0
+        };
+        let w = rows[u as usize];
+        out[v] = (w.0.map(|j| jm[j as usize]), w.1);
+    }
+    if std::env::var("TEE_DIAG").is_ok() {
+        eprintln!("      carry: {exact} at the same position, {facing} by facing, {plain} nearest");
     }
     out
 }
