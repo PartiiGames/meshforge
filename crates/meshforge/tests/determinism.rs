@@ -204,19 +204,19 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native (bench-weights --det-hash under node; spine spread, design
-    // §20, its back cap §20.5, the hero cells §20.7: farm job a70dba8a, luzz x86_64, simd128 on
+    // §20, its back cap §20.5, the belly §20.7: boat sandbox bx_3y2vh9vh, x86_64, simd128 on
     // and off).
-    ("cc0/phone", 0xa8d530e770d7f934, 0xa8d530e770d7f934),
-    ("cc0/phone/correctives", 0xa8d530e770d7f934, 0xa8d530e770d7f934),
-    ("cc0/game", 0xc3f49d06dc97185c, 0xc3f49d06dc97185c),
-    ("cc0/game/correctives", 0x141684e6b72e9f99, 0x141684e6b72e9f99),
-    ("cc0/game/hlab-shoulder", 0x511b3d647853fbd0, 0x511b3d647853fbd0),
-    ("cc0/full", 0x8457343c656d3e84, 0x8457343c656d3e84),
-    ("cc0/full/correctives", 0x43cb386240527ae3, 0x43cb386240527ae3),
+    ("cc0/phone", 0x75be20ad849c4b04, 0x75be20ad849c4b04),
+    ("cc0/phone/correctives", 0x75be20ad849c4b04, 0x75be20ad849c4b04),
+    ("cc0/game", 0xee3453993a2be533, 0xee3453993a2be533),
+    ("cc0/game/correctives", 0x1d53b3e21b6c05d2, 0x1d53b3e21b6c05d2),
+    ("cc0/game/hlab-shoulder", 0x24b01b3a96741515, 0x24b01b3a96741515),
+    ("cc0/full", 0x4cf08c1372ffb658, 0x4cf08c1372ffb658),
+    ("cc0/full/correctives", 0xa90d750a9b8e710f, 0xa90d750a9b8e710f),
     ("cc0/transfer/shorts", 0xfca8a367414a1493, 0xfca8a367414a1493),
-    ("cc0/transfer/top", 0x4111b262c4b4826d, 0x4111b262c4b4826d),
+    ("cc0/transfer/top", 0xf069c505effe617d, 0xf069c505effe617d),
     ("cc0/transfer/shorts/garments", 0x7c3f9fccb8c2edbd, 0),
-    ("cc0/transfer/top/garments", 0x91f557d7fa6ec144, 0),
+    ("cc0/transfer/top/garments", 0x275fc3dbd0084e14, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -264,16 +264,16 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// fade and the trunk band's continuous top-4), and the face pass (§19:
 /// the jaw off the upper face, the neck off the face) and the spine spread
 /// (§20: the passes' trunk share to the spine chain by height; §20.5: the
-/// back cap), the deliberate changes.
+/// back cap; §20.7: the belly), the deliberate changes.
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xa8d530e770d7f934),
-    ("cc0/game", 0xc3f49d06dc97185c),
-    ("cc0/game/hlab-shoulder", 0x511b3d647853fbd0),
-    ("cc0/full", 0x8457343c656d3e84),
+    ("cc0/phone", 0x75be20ad849c4b04),
+    ("cc0/game", 0xee3453993a2be533),
+    ("cc0/game/hlab-shoulder", 0x24b01b3a96741515),
+    ("cc0/full", 0x4cf08c1372ffb658),
     ("cc0/transfer/shorts", 0xfca8a367414a1493),
-    ("cc0/transfer/top", 0x4111b262c4b4826d),
+    ("cc0/transfer/top", 0xf069c505effe617d),
 ];
 
 #[test]
