@@ -1,6 +1,6 @@
 //! Brief replies, for cheap agent loops: `"reply":"brief"` on a command, or
-//! `set_limits` `default_reply` for the session (the CLI's default for
-//! batches). Errors are always full.
+//! `set_limits` `default_reply` for the session (the CLI's default).
+//! Errors are always full.
 //!
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,

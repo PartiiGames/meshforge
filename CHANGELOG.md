@@ -63,7 +63,8 @@ For game code written against rc.1, the short upgrade guide is
 - SKILL.md and AGENTS.md: a "Common ops" block with the exact fields and
   defaults of create_primitive (every kind), transform, boolean,
   delete_object, duplicate, set_material, array, revolve, select, extrude,
-  inset, bevel, query and export_glb, so a typical prop needs no lookup.
+  inset, bevel, query, export_glb, auto_weights and transfer_weights, so a
+  typical prop needs no lookup.
   SKILL.md's crate example gave way to it; a CLI test checks every inline
   example and `field?` name against the schema.
 - `create_primitive` cube: `size` also takes `[x, y, z]` for a box of that

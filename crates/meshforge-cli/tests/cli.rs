@@ -1968,13 +1968,17 @@ fn rig_ops_batch_round_trip() {
     let r = run_in(&d, &["apply", "-e", batch, "-o", "arm.glb"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    let skin = &j["results"][2]["skin"];
+    // Brief: the echo lines (create, loop_cut) are left out; the rig line
+    // (index 2) keeps its counts.
+    assert_eq!(j["applied"], 3, "{j}");
+    assert_eq!(j["results"][0]["index"], 2, "{j}");
+    let skin = &j["results"][0]["skin"];
     assert_eq!(skin["skeleton"], "arm_rig", "{j}");
     assert_eq!(skin["vertices"], 108, "{j}");
     assert_eq!(skin["unweighted"], 0, "{j}");
     assert_eq!(skin["joints_used"], 2, "{j}");
     assert!(skin.get("detail").is_none(), "brief by default: {j}");
-    assert_eq!(j["results"][2]["skeleton"]["tips"], json!(["lower_end"]));
+    assert_eq!(j["results"][0]["skeleton"]["tips"], json!(["lower_end"]));
     let scene = gltf::import(&std::fs::read(d.join("arm.glb")).unwrap()).unwrap();
     assert_eq!(scene.skeletons.len(), 1);
     assert_eq!(scene.skeletons[0].len(), 3);

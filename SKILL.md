@@ -50,7 +50,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30}.
-- `query` object, include ["counts","bbox","volume"] (volume, area, closed). `export_glb` objects?, path?,
-  normals?=auto|flat|smooth.
-
-Skinning: `meshforge weights m.glb --skeleton-from rig.glb -o out.glb`.
+- `query` object, include ["counts","bbox","volume"] (+area, closed);
+  `export_glb` objects?, path?, normals?=auto|flat|smooth.
+- Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
+  `transfer_weights` object, from. Files: `meshforge weights --help`.
