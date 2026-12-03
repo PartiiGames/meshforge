@@ -858,6 +858,7 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             // A sunk root starts ~10 mm further back and down (B3): the pin
             // covers that too, so the hair still holds still where it leaves
             // the scalp.
+            follow_lying: lb && !lb_off("follow"),
             root_pin: if lb && !lb_off("pin") { lb_num("PIN", 0.025) } else if h2 { 0.015 } else { 0.0 },
             smooth_radius: if lod { 0.036 } else if lb { lb_num("SMOOTH", 0.02) } else { 0.02 },
             // Sparse game cards: more passes close the odd pair of

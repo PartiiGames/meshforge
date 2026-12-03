@@ -13,6 +13,42 @@ use std::collections::BTreeMap;
 
 type Weights = Vec<([u16; 4], [f32; 4])>;
 
+/// Baby and fill cards (lying on the scalp, rigid by default) take the
+/// weights of the nearest guide-card vertex within 20 mm, so they move
+/// with the hair rooted around them instead of standing still beside it.
+fn follow_lying(out: &HairCards, w: &mut Weights) {
+    let mut guide = vec![false; out.positions.len()];
+    for c in &out.cards {
+        if c.kind == CardKind::Guide {
+            for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+                guide[v as usize] = true;
+            }
+        }
+    }
+    let gv: Vec<u32> = (0..out.positions.len() as u32).filter(|&v| guide[v as usize]).collect();
+    let boxes: Vec<(Point3, Point3)> = gv.iter().map(|&v| (out.positions[v as usize], out.positions[v as usize])).collect();
+    let grid = Grid::build(&boxes, 0.01);
+    let mut buf = Vec::new();
+    let r = 0.02;
+    for c in &out.cards {
+        if !matches!(c.kind, CardKind::Baby | CardKind::Fill) {
+            continue;
+        }
+        for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            let p = out.positions[v as usize];
+            grid.query([p[0] - r, p[1] - r, p[2] - r], [p[0] + r, p[1] + r, p[2] + r], &mut buf);
+            let best = buf
+                .iter()
+                .map(|&i| (dist(out.positions[gv[i as usize] as usize], p), gv[i as usize]))
+                .filter(|x| x.0 <= r)
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            if let Some((_, g)) = best {
+                w[v as usize] = w[g as usize];
+            }
+        }
+    }
+}
+
 fn sector(p: Point3, center: Point3, n: u32) -> u32 {
     let a = (p[0] - center[0]).atan2(p[2] - center[2]); // 0 = front (+Z)
     let f = (a + std::f32::consts::PI) / (2.0 * std::f32::consts::PI);
@@ -145,6 +181,9 @@ pub(crate) fn rig(
         };
         blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, opts.root_bind, opts.chain_sigma, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
+        if opts.follow_lying {
+            follow_lying(out, &mut w);
+        }
         if opts.crown_hold[1] > opts.crown_hold[0] {
             let top = st.iter().filter_map(|g| g.samples.first()).map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
             crown_hold(out, &mut w, head, top - opts.crown_hold[0], top - opts.crown_hold[1], opts.crown_hold[2]);

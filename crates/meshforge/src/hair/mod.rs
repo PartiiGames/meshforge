@@ -244,6 +244,8 @@ pub struct RigOptions {
     /// which a vertex fades from the head to its chains (smoothstep), so
     /// roots stay on the scalp. 0: the chains take the root as well.
     pub root_pin: f32,
+    /// Baby and fill cards follow the nearest guide card's weights.
+    pub follow_lying: bool,
     /// Blended binding: chains mixed per vertex (the nearest k, less the
     /// next one's share, so weights stay continuous). 0 means 2.
     pub chain_k: u32,
@@ -289,6 +291,7 @@ impl Default for RigOptions {
             smooth_all_cards: false,
             smooth_movers_only: false,
             root_pin: 0.0,
+            follow_lying: false,
             chain_k: 0,
             chain_soft: 0.0,
             skull_hold: [0.0; 3],
