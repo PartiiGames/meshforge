@@ -158,6 +158,10 @@ const TY0: f32 = 0.3;
 const TY1: f32 = 3.0;
 const TZ0: f32 = -0.3;
 const TZW: f32 = 0.6;
+/// ... and from the clavicles' heads (`TC·E` above them) over `TCW·E`, so
+/// the neck's base and the trunk keep their rows.
+const TC: f32 = 0.0;
+const TCW: f32 = 0.5;
 
 /// Development overrides (`MF_FACE2_<NAME>`); removed before merge.
 fn tun(name: &str, v: f32) -> f32 {
@@ -397,6 +401,9 @@ fn edge_dist(pos: &[Point3], adj: &Adj, inside: &[bool], sources: &[u32]) -> Vec
 fn lip_sides(pos: &[Point3], adj: &Adj, m: Point3, e: f32) -> Vec<i8> {
     let n = pos.len();
     let mut side = vec![0i8; n];
+    if tun("LIP", 1.0) == 0.0 {
+        return side;
+    }
     let (r, hx) = (tun("LIP_R", LIP_R) * e, tun("LIP_X", LIP_X) * H * e);
     let (y0, y1, zb) = (LIP_Y0 * e, LIP_Y1 * e, LIP_ZB * e);
     let inside: Vec<bool> = pos.iter().map(|p| length(sub(*p, m)) < r).collect();
@@ -731,6 +738,14 @@ fn throat_pass(
         return 0;
     }
     let zr = rig.pos[root as usize][2];
+    let (tc, tcw) = (tun("TC", TC), tun("TCW", TCW));
+    let yc = if rig.shoulders.is_empty() {
+        f32::MIN
+    } else {
+        rig.shoulders.iter().map(|s| rig.pos[s.clavicle as usize][1]).sum::<f32>()
+            / rig.shoulders.len() as f32
+            + tc * e
+    };
     let n = w.len().min(pos.len());
     let rank = |row: &[Influence]| -> (f32, f32, f32, f32) {
         let (mut h, mut nk, mut tot) = (0f32, 0f32, 0f32);
@@ -753,7 +768,12 @@ fn throat_pass(
         .map(|v| {
             let p = pos[v];
             let dy = f.m[1] - p[1];
-            v < n && !keep_out[v] && dy > ty0 * e && dy < ty1 * e && p[2] > zr + tz0 * e
+            v < n
+                && !keep_out[v]
+                && dy > ty0 * e
+                && dy < ty1 * e
+                && p[2] > zr + tz0 * e
+                && p[1] > yc
         })
         .collect();
     if !region.contains(&true) {
@@ -797,7 +817,9 @@ fn throat_pass(
             continue;
         }
         let p = pos[v];
-        let add = (c[v] - c0[v]).max(0.0) * smoothstep((p[2] - (zr + tz0 * e)) / (tzw * e));
+        let add = (c[v] - c0[v]).max(0.0)
+            * smoothstep((p[2] - (zr + tz0 * e)) / (tzw * e))
+            * smoothstep((p[1] - yc) / (tcw * e));
         if add <= 1e-4 {
             continue;
         }

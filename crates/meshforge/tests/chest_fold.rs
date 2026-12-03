@@ -1656,6 +1656,15 @@ fn hlab_pose(s: &Skeleton, arms: Option<(f32, f32)>, turns: &[(&str, [f32; 3], f
 /// hlab's fold measure: welded edges with every vertex of both faces at
 /// |x| < 0.85 of the upper arm joint's |x| and y above the hips + 0.14 m
 /// (1.75 m body), no upper limit; over the vertices in `mask`.
+/// hlab's panel above the clavicles' heads: the chin, the throat and the
+/// neck (the head-down fold hlab reported sits there; the whole panel's
+/// maximum can be on the trunk when the rows are re-solved on a cut mesh).
+fn chin_panel(b: &Body) -> Vec<([u32; 3], [u32; 3])> {
+    let cy = upper(&b.skel).map_or(f32::MIN, |u| u.cy);
+    let m: Vec<bool> = (0..b.pos.len()).map(|v| b.skin[v] && b.pos[v][1] > cy).collect();
+    hlab_panel(b, &m)
+}
+
 fn hlab_panel(b: &Body, mask: &[bool]) -> Vec<([u32; 3], [u32; 3])> {
     let s = &b.skel;
     let (lo, hi) = b.pos.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
@@ -2087,6 +2096,7 @@ fn face_jaw_probes() {
         let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
         let hd_pose = hlab_pose(&b.skel, Some((15.0, 30.0)), &turns);
         let skin_p = hlab_panel(b, &b.skin);
+        let chin_p = chin_panel(b);
         let mut jaw_means = Vec::new();
         for (label, w) in [("reference", refw), ("pass off", &off), ("pass on", &on)] {
             let mut line = format!("  {label:<10}");
@@ -2101,6 +2111,7 @@ fn face_jaw_probes() {
             let (follow, still, jfold, jat) = jaw_open_metrics(b, &f, &bands, w);
             let q = skin_lbs(&b.pos, w, &b.skel, &hd_pose);
             let (hd, at, edge) = fold_edge(&b.pos, &q, &skin_p);
+            let (hc, _, _) = fold_edge(&b.pos, &q, &chin_p);
             if std::env::var("FACE_WHERE").is_ok() {
                 if let Some((ta, tc)) = edge {
                     let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
@@ -2116,7 +2127,7 @@ fn face_jaw_probes() {
             }
             let (um, ux, lm, _, _) = lip_seam(b, &f, w);
             line += &format!(
-                " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm (mean), face fold {jfold:.1} @[{:.1},{:.1},{:.1}] || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}] || seam rows: upper jaw {um:.2} (max {ux:.2}) lower jaw {lm:.2}",
+                " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm (mean), face fold {jfold:.1} @[{:.1},{:.1},{:.1}] || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}] chin {hc:.1} || seam rows: upper jaw {um:.2} (max {ux:.2}) lower jaw {lm:.2}",
                 jat[0] * 100.0, jat[1] * 100.0, jat[2] * 100.0, at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
             );
             eprintln!("{line}");
@@ -2284,7 +2295,8 @@ fn lip_seam(b: &Body, f: &FaceRef, w: &[Influences4]) -> (f32, f32, f32, usize, 
 /// different vertices for different weights, so the two files' meshes
 /// differ), the 4eb161b file's own rows, and the rows re-solved on the
 /// 4eb161b file's cut skin with the face pass off and on. Gate (re-solved,
-/// pass on, against MakeHuman's rows on the same mesh): head down no more
+/// pass on, against MakeHuman's rows on the same mesh): head down (the fold
+/// above the clavicles, [`chin_panel`]) no more
 /// than 3° over, or under 50°; the upper lip's seam rows' mean jaw share no
 /// more than MakeHuman's + 0.05; the lower lip's at least MakeHuman's − 0.15.
 #[test]
@@ -2314,14 +2326,15 @@ fn face2_shipped() {
             let pose = hlab_pose(&b.skel, Some((15.0, 30.0)), &turns);
             let q = skin_lbs(&b.pos, w, &b.skel, &pose);
             let (hd, at, _) = fold_edge(&b.pos, &q, &hlab_panel(b, &b.skin));
+            let (hc, ct, _) = fold_edge(&b.pos, &q, &chin_panel(b));
             let (um, ux, lm, nu, nl) = lip_seam(b, &f, w);
             let bands = face_bands(b, &f);
             let (follow, still, jf, _) = jaw_open_metrics(b, &f, &bands, w);
             eprintln!(
-                "face2 {who} {label:<16} head_down {hd:.1} @[{:.1},{:.1},{:.1}] | seam rows: upper jaw {um:.2} (max {ux:.2}, {nu}) lower jaw {lm:.2} ({nl}) | jaw open: chin {follow:.2} upper face {still:.1} mm fold {jf:.0}",
-                at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
+                "face2 {who} {label:<16} chin {hc:.1} @[{:.1},{:.1},{:.1}] head_down {hd:.1} @[{:.1},{:.1},{:.1}] | seam rows: upper jaw {um:.2} (max {ux:.2}, {nu}) lower jaw {lm:.2} ({nl}) | jaw open: chin {follow:.2} upper face {still:.1} mm fold {jf:.0}",
+                ct[0] * 100.0, ct[1] * 100.0, ct[2] * 100.0, at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
             );
-            Some((hd, um, lm))
+            Some((hc, um, lm))
         };
         let _ = row("makehuman", &bm, &bm.weights);
         let r = row("mh rows on 4eb", &bf, &mh_on_f);
@@ -2330,7 +2343,7 @@ fn face2_shipped() {
         let x = row("solve default", &bf, &on);
         if let (Some(r), Some(x)) = (r, x) {
             if x.0 > r.0 + 3.0 && x.0 > 50.0 {
-                fails.push(format!("{who}: head down {:.1} (MakeHuman's rows {:.1})", x.0, r.0));
+                fails.push(format!("{who}: head down, chin {:.1} (MakeHuman's rows {:.1})", x.0, r.0));
             }
             if x.1 > r.1 + 0.05 {
                 fails.push(format!("{who}: upper lip seam jaw {:.2} (MakeHuman's {:.2})", x.1, r.1));
