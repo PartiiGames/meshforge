@@ -86,3 +86,34 @@ What changed since L39:
   moving vertices above 1600 mm). Flare p95 by band: y1480 0.68 vs 0.54,
   y1520 0.60 vs 0.49, y1560 0.33 vs 0.18. The bake holds the crown still and
   has about 1.7-2x our moving vertices in y1440-1520.
+
+## Crown hold (L46-L47, 2026-12-02/03): flat after 2 loops, off by default
+
+Why the old skull hold (`--skull-hold d0,d1,s`, L30: 5,25,1 p95 0.83; 5,25,0.6
+0.71; 10,35,0.8 0.69) was flat: it held by distance to the head surface at
+every height, not the crown. Rerun on current code (L46 af0cd563, 5,25,0.8):
+p95 0.76. It took nape hair from 20.3 to 6.9 mm of motion (y1360) and left the
+crown about where it was (y1560 1.85 mm vs 2.10). That put a held/moving
+boundary inside the moving mass at y1400-1440 (flare 1.13/1.00 vs 0.87/0.75).
+
+Crown hold (`--crown-hold full,free[,strength]`, mm below the top guide root;
+cast top root about 1685 mm; applied after smoothing, smoothstep fade). Wavy,
+hero p95 (bake 0.61), flare/motion p95 at y1520 and y1560:
+| run | job | p95 | y1520 flare/motion | y1560 flare/motion | game max |
+|---|---|---|---|---|---|
+| default (L42) | c26180f0 | 0.66 | 0.60 / 9.0 | 0.33 / 2.10 | 4.17 (L45) |
+| 166,246 | 3d4327f2 | 1.12 | held | held | 5.54 |
+| 186,306 | 45e58f4d | 0.80 | held | held | pass |
+| 85,165 | 0f53977c | 0.71 | 0.68 / 8.9 | 0.23 / 1.15 | 4.69 |
+| 125,205,0.9 | 828b9edd | 0.79 | 0.49 / 4.4 | 0.06 / 0.32 | 4.62 |
+| 85,205,0.9 | 48b9fc75 | 0.76 | 0.58 / 6.6 | 0.14 / 0.78 | 5.09 |
+| 125,245,0.8 | 222ac48f | 0.75 | 0.30 / 3.2 | 0.07 / 0.49 | 5.19 |
+(bake: y1520 0.49 / 8.1, y1560 0.18 / 1.04)
+
+85,165 matches the bake on the crown (1.15 vs 1.04 mm). But every hold raises
+flare in the band where the fade starts (y1440-1480 up to 0.93-1.02), and it
+removes low-flare crown vertices from the measured set, so p95 rises. The excess
+over the bake is at y1480-1520, where our bulk motion already matches the
+bake's (14.2 vs 15.1, 9.0 vs 8.1 mm). Neighbouring cards there move apart more
+than the bake's do (0.68/0.60 vs 0.54/0.49): it is neighbour coherence at
+mid-height, not crown motion.
