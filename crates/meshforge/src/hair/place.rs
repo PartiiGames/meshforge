@@ -302,26 +302,41 @@ pub(crate) fn place_units(
     (units, stats)
 }
 
-/// Cuts cards where they leave the groomed scalp at the front: from the
-/// first sample (past the root) whose closest scalp point is on a forward
-/// facing part of the scalp with coverage under 0.35, the rest of the card
-/// goes, and the centreline is resampled. Cards left shorter than 10 mm
-/// are dropped. Returns the number of cards cut.
-pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, ss: &Surface, min_facing: f32) -> u32 {
-    let mut buf = Vec::new();
+/// Cuts cards that come down past the front hairline. The hairline is the
+/// lowest groomed scalp (coverage >= 0.35) per 20 mm of x, over the front
+/// `band` of the scalp (by z); a sample in that band more than `margin`
+/// below it ends the card there, and the centreline is resampled. Cards
+/// left shorter than 10 mm are dropped. Returns the number of cards cut.
+pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, band: f32, margin: f32) -> u32 {
+    let pos = &scalp.positions;
+    let zmax = pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+    let zf = zmax - band;
+    let (x0, bw, nb) = (-0.1f32, 0.02f32, 10usize);
+    let mut edge = vec![f32::INFINITY; nb];
+    for (v, p) in pos.iter().enumerate() {
+        if p[2] > zf && scalp.coverage_at(v) >= 0.35 {
+            let b = (((p[0] - x0) / bw).floor().max(0.0) as usize).min(nb - 1);
+            edge[b] = edge[b].min(p[1]);
+        }
+    }
+    let line = |x: f32| -> f32 {
+        // Linear between bin centres; bins without groomed scalp: no limit.
+        let f = ((x - x0) / bw - 0.5).clamp(0.0, (nb - 1) as f32);
+        let (i, t) = (f.floor() as usize, f.fract());
+        let j = (i + 1).min(nb - 1);
+        match (edge[i].is_finite(), edge[j].is_finite()) {
+            (true, true) => edge[i] * (1.0 - t) + edge[j] * t,
+            (true, false) => edge[i],
+            (false, true) => edge[j],
+            _ => f32::NEG_INFINITY,
+        }
+    };
     let mut cut = 0;
     units.retain_mut(|u| {
         let mut end = NS;
         for i in 1..NS {
             let q = u.center[i];
-            let Some(h) = ss.closest(q, &mut buf) else { continue };
-            let n = ss.normal_at(h.tri, h.bary);
-            if n[2] < min_facing {
-                continue;
-            }
-            let t = scalp.triangles[h.tri as usize];
-            let c: f32 = (0..3).map(|k| h.bary[k] * scalp.coverage_at(t[k] as usize)).sum();
-            if c < 0.35 {
+            if q[2] > zf && q[1] < line(q[0]) - margin {
                 end = i;
                 break;
             }

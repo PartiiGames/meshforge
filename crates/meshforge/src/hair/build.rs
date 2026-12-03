@@ -390,7 +390,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         let (mut p, ps) = place::place_units(&st, &use_strand, scalp, &scalp_s, opts, room);
         p.extend(fly);
         if opts.place_trim_front {
-            place::trim_front(&mut p, scalp, &scalp_s, 0.4);
+            place::trim_front(&mut p, scalp, 0.045, 0.006);
         }
         us = p;
         placed = Some(ps);
