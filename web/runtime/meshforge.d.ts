@@ -105,6 +105,7 @@ declare module "meshforge" {
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
+    closed?: boolean;
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -859,6 +860,40 @@ declare module "meshforge" {
     /** Moves the result here. Default [0,0,0]. */
     center?: Vec3;
   }
+  /** Spins a 2D profile of [r, y] points around an axis into a new object (lathe; "op":"lathe" also works): vases, mugs, lamp posts, pawns, barrels. r = 0 ends become poles, other open ends get caps; faces are tagged side, inner, cap_bottom (bottom + cap), cap_top (top + cap): select them with {"tag":"cap_top"}.
+   *  @example {"name":"vase","op":"revolve","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24} */
+  export interface RevolveCommand {
+    op: "revolve";
+    /** Outline as [r, y] points, r = distance from the axis (>= 0), y = height along it. Only the first and last point may have r = 0. Direction does not matter. */
+    profile: Array<[number, number]>;
+    /** Object name. Default: revolve, made unique. */
+    name?: string;
+    /** Steps around. Default 24. Range >= 1, <= 4096. */
+    segments?: number;
+    /** Sweep angle; below 360 the two ends stay open. Default 360. Range >= 0.01, <= 360. */
+    angle_deg?: number;
+    /** Axis the profile's y runs along. Default "y". */
+    axis?: "x" | "y" | "z";
+    /** The profile is a closed loop (a ring, or a solid closed along one axis segment). Default false. */
+    closed?: boolean;
+    /** Cap open ends that are off the axis (full turns only). Default true. */
+    caps?: boolean;
+    /** Profile point indices with a hard crease; stores normals (export_glb with normals keep uses them; auto picks creases by angle). */
+    sharp?: number[];
+    /** Translation applied after construction. Default [0,0,0]. */
+    center?: Vec3;
+  }
+  /** Skins two or more closed cross-sections into a new object: sword blades, tree trunks, bottles, table legs. Sections with fewer points are resampled to match (corners kept); faces are tagged side, cap_start and cap_end (both also cap): select them with {"tag":"cap_end"}.
+   *  @example {"name":"blade","op":"loft","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"scale":0.8,"y":0.7},{"scale":0.05,"y":0.85}]} */
+  export interface LoftCommand {
+    op: "loft";
+    /** At least 2 sections in order, each {points?, y?, offset?, scale?, rotate_deg?}: points = closed [x, z] outline (default: the previous section's; the first must give it), y = height (default the index), offset = [x,y,z] added, scale = number or [sx, sz] (default 1, != 0), rotate_deg = twist around Y in degrees, or [rx,ry,rz] Euler degrees to tilt. */
+    sections: Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>;
+    /** Object name. Default: loft, made unique. */
+    name?: string;
+    /** Close both ends with flat polygons. Default true. */
+    caps?: boolean;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -900,7 +935,9 @@ declare module "meshforge" {
     | ImportStlCommand
     | ExportStlCommand
     | HelixCommand
-    | ThreadCommand;
+    | ThreadCommand
+    | RevolveCommand
+    | LoftCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
