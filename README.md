@@ -33,7 +33,7 @@ let mut s = Session::new();
 let reply = s.apply_json(r#"[
   {"op":"create_primitive","kind":"cube","name":"crate"},
   {"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3},
-  {"op":"export_glb","object":"crate"}
+  {"op":"export_glb","objects":["crate"]}
 ]"#);
 assert!(reply.contains(r#""ok":true"#));
 ```
