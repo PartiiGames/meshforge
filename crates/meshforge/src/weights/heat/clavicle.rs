@@ -678,13 +678,10 @@ fn pass_core(
     if !changed.contains(&true) || stiffness.n() != mask.len() {
         return changed.iter().filter(|&&m| m).count();
     }
-    // Mean edge over the triangles of the smoothing region, in clavicle
-    // lengths: the region is geometry only, so the ring and step counts do
-    // not depend on which rows the caps changed (with the changed rows, the
-    // two shoulder styles got 3 and 2 rings on the CC0 body, §20.11).
+    // Mean edge over the triangles the cap touched, in clavicle lengths.
     let (mut el, mut ne) = (0f64, 0usize);
     for t in tris {
-        if t.iter().any(|&v| region[v as usize]) {
+        if t.iter().any(|&v| mask[v as usize]) {
             for k in 0..3 {
                 let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
                 el += length(sub(pos[a], pos[b])) as f64;
