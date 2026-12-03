@@ -69,6 +69,12 @@ fn locality_dump() {
     std::fs::create_dir_all(&out).unwrap();
     for (label, path) in fs {
         let (pos, skel, w) = solve(&path);
+        write_dump(&out, &label, &pos, &skel, &w);
+    }
+}
+
+fn write_dump(out: &std::path::Path, label: &str, pos: &[Point3], skel: &Skeleton, w: &[Influences4]) {
+    {
         let mut f = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{label}.txt"))).unwrap());
         writeln!(f, "J {}", skel.bones.len()).unwrap();
         for b in &skel.bones {
@@ -103,16 +109,31 @@ fn read_ref(p: &PathBuf) -> Vec<Influences4> {
 fn locality_vs_ref() {
     let (Some(fs), Ok(rf)) = (files(), std::env::var("LOC_REF")) else { return };
     let region = std::env::var("LOC_REGION").unwrap_or_else(|_| "none".into());
+    // DIAG (armpit-heat): with LOC_OUT, also write this commit's rows.
+    let dump = std::env::var("LOC_OUT").ok().map(PathBuf::from);
+    if let Some(d) = &dump {
+        std::fs::create_dir_all(d).unwrap();
+    }
     let mut fails = Vec::new();
     for (label, path) in fs {
         let (pos, skel, w) = solve(&path);
+        if let Some(d) = &dump {
+            write_dump(d, &label, &pos, &skel, &w);
+        }
         let r = read_ref(&PathBuf::from(&rf).join(format!("{label}.txt")));
         assert_eq!(r.len(), w.len(), "{label}: row count differs from the reference");
-        let inside: Box<dyn Fn(Point3) -> bool> = match region.as_str() {
-            "none" => Box::new(|_| false),
-            "belly" => Box::new(common::belly_region(&skel)),
-            x => panic!("LOC_REGION {x}: none or belly"),
-        };
+        let parts: Vec<Box<dyn Fn(Point3) -> bool>> = region
+            .split('+')
+            .map(|r| -> Box<dyn Fn(Point3) -> bool> {
+                match r {
+                    "none" => Box::new(|_| false),
+                    "belly" => Box::new(common::belly_region(&skel)),
+                    "back-armpit" => Box::new(back_armpit(&skel, &pos)),
+                    x => panic!("LOC_REGION {x}: none, belly or back-armpit"),
+                }
+            })
+            .collect();
+        let inside = |p: Point3| parts.iter().any(|f| f(p));
         let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);
         for v in 0..w.len() {
             let d = common::row_delta(&w[v], &r[v]);
@@ -139,4 +160,23 @@ fn locality_vs_ref() {
         }
     }
     assert!(fails.is_empty(), "locality against the reference: {fails:#?}");
+}
+
+/// DIAG (armpit-heat): the arm-root boundary's rows, design §20.9.1: behind
+/// the arm joint (z below it), 0.5..1.25 of the half span (neck joint to
+/// that side's arm joint), from 0.3 clavicle lengths over the arm joint to
+/// 1.6 under the clavicle head.
+fn back_armpit(s: &Skeleton, _pos: &[Point3]) -> impl Fn(Point3) -> bool {
+    let j = |n: &str| {
+        let b = s.bones.iter().find(|b| b.name.rsplit(':').next() == Some(n)).unwrap();
+        [b.bind[12], b.bind[13], b.bind[14]]
+    };
+    let (la, ra, lc, rc, nk) = (j("LeftArm"), j("RightArm"), j("LeftShoulder"), j("RightShoulder"), j("Neck"));
+    let cx = nk[0];
+    move |p: Point3| {
+        let (a, c) = if (p[0] - cx) * (la[0] - cx) > 0.0 { (la, lc) } else { (ra, rc) };
+        let l = ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2) + (a[2] - c[2]).powi(2)).sqrt();
+        let xr = (p[0] - cx).abs() / (a[0] - cx).abs();
+        p[2] < a[2] && (0.5..1.25).contains(&xr) && p[1] < a[1] + 0.3 * l && p[1] > c[1] - 1.6 * l
+    }
 }

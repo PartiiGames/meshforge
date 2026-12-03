@@ -2060,6 +2060,23 @@ approach goes back to design; if 1 passes and 2–4 fail, the plane's
 orientation (perpendicular to the arm vs. the body's sagittal plane) is
 the next thing to try.
 
+**First run (boat bx_484xdg2d): criterion 1 fails.** Both orientations
+(perpendicular to the arm, and the body's sagittal plane) at offsets 0,
+0.1 and 0.2 left the back-of-armpit spots' shares unchanged to two
+decimals on the man (phone, game, full) and the woman (game, full); at
+0.2 both orientations reproduce `leak-fix-b` exactly. The ridge stays 0
+and the fold steps pass; the tee cells move by a few points elsewhere
+(offset 0, sagittal: the man's full-tier shoulders forward-down 75.5 →
+57.5). So the arm's share on the back of the armpit does not come from
+those rows' attachment: they already attach to the spine, and the share
+arrives by diffusion from the arm's own rows across the fold. A boundary
+there has to act in the solve itself (a lower conductance across the
+armpit fold in the Laplacian, or the arm's heat column clamped to 0 on a
+seam), which is the next design question. The locality and arm-share
+profile steps of this run did not run (the bundle's test lacked the
+`back-armpit` region: a staging error), but with the spots unchanged they
+would not change the decision.
+
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
