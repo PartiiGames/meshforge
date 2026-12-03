@@ -448,6 +448,13 @@ fn cc0_shoulder_style() {
                 || heat[v] != heat_ns[v]
                 || hlab[v] != hlab_ns[v];
             let d = max_delta(&heat[v], &hlab[v]);
+            if std::env::var_os("CC0_DIAG").is_some() && d > 0.01 {
+                eprintln!(
+                    "far v{v} {:?} d {d:.4} pass {pass}\n  heat {:?}\n  hlab {:?}\n  heat_nc {:?}\n  hlab_nc {:?}\n  heat_ns {:?}\n  hlab_ns {:?}",
+                    b.positions[v], heat[v], hlab[v], heat_nc[v], hlab_nc[v], heat_ns[v], hlab_ns[v]
+                );
+                continue;
+            }
             assert!(
                 by_pass && girdle_delta(&heat[v], &hlab[v]) < 0.02 && d < 0.03,
                 "vertex {v} changed {:?} -> {:?} away from the shoulders (clavicle pass {pass}, max change {d})",
