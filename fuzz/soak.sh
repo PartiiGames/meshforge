@@ -16,13 +16,17 @@ echo "== head $(git rev-parse HEAD), $(nproc) CPUs, ${DUR}s per target"
 # boat images set RUSTUP_HOME=/usr/local/rustup but not CARGO_HOME, and
 # rustup then refuses to run ("not installed at ~/.cargo").
 if [ -z "${CARGO_HOME:-}" ] && [ -x /usr/local/cargo/bin/rustup ]; then export CARGO_HOME=/usr/local/cargo; fi
-rustup toolchain install nightly --profile minimal -c llvm-tools-preview >/dev/null
-command -v cargo-fuzz >/dev/null || cargo +nightly install cargo-fuzz --locked -q
+# The image's stable toolchain with RUSTC_BOOTSTRAP=1 (the newest nightly
+# failed to write build-script dep files there). FUZZ_TOOLCHAIN overrides.
+TC=${FUZZ_TOOLCHAIN:-stable}
+export RUSTC_BOOTSTRAP=1
+rustup component add --toolchain "$TC" llvm-tools-preview >/dev/null 2>&1 || rustup toolchain install "$TC" --profile minimal -c llvm-tools-preview >/dev/null
+command -v cargo-fuzz >/dev/null || cargo +"$TC" install cargo-fuzz --locked -q
 rm -rf target  # never reuse a stale fuzz target dir from the warm image
-cargo +nightly run -q --example seeds
-TARGETS=${*:-$(cargo +nightly fuzz list)}
+cargo +"$TC" run -q --example seeds
+TARGETS=${*:-$(cargo +"$TC" fuzz list)}
 FZ=(-a -s none)
-cargo +nightly fuzz build "${FZ[@]}" 2>&1 | tail -3
+cargo +"$TC" fuzz build "${FZ[@]}" 2>&1 | grep -v -E "^\s+(Compiling|Downloaded|Downloading)" | tail -30
 
 mkdir -p logs triage
 set +e
@@ -30,7 +34,7 @@ for t in $TARGETS; do
   mkdir -p "corpus/$t" "artifacts/$t"
   dict=()
   [ -f "dicts/$t.dict" ] && dict=("-dict=$PWD/dicts/$t.dict")
-  cargo +nightly fuzz run "${FZ[@]}" "$t" -- -max_total_time="$DUR" -timeout=10 -rss_limit_mb=2048 \
+  cargo +"$TC" fuzz run "${FZ[@]}" "$t" -- -max_total_time="$DUR" -timeout=10 -rss_limit_mb=2048 \
     -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 "${dict[@]}" >"logs/$t.log" 2>&1 &
 done
 wait
@@ -46,7 +50,7 @@ for t in $TARGETS; do
   declare -A seen=()
   for a in artifacts/"$t"/*; do
     [ -f "$a" ] || continue
-    out=$(RUST_BACKTRACE=1 timeout 60 cargo +nightly fuzz run "${FZ[@]}" "$t" "$a" -- -runs=1 -timeout=10 2>&1)
+    out=$(RUST_BACKTRACE=1 timeout 60 cargo +"$TC" fuzz run "${FZ[@]}" "$t" "$a" -- -runs=1 -timeout=10 2>&1)
     site=$(printf '%s\n' "$out" | grep -m1 -E "panicked at|ERROR: libFuzzer: (timeout|out-of-memory)" || echo "no reproduce (exit $?)")
     n=${seen[$site]:-0}
     seen[$site]=$((n + 1))
@@ -56,7 +60,7 @@ for t in $TARGETS; do
     printf '%s\n' "$out" | grep -E "^\s+[0-9]+: (meshforge|fuzz_target|[a-z_]+::)" | grep -v -E "std::|core::|libfuzzer_sys|__rust" | head -12
     if [[ $(basename "$a") == crash-* ]]; then
       cp "$a" "triage/$t-$(basename "$a")"
-      timeout 180 cargo +nightly fuzz tmin "${FZ[@]}" -r 3000 "$t" "$a" >"triage/$t-$(basename "$a").tmin.log" 2>&1
+      timeout 180 cargo +"$TC" fuzz tmin "${FZ[@]}" -r 3000 "$t" "$a" >"triage/$t-$(basename "$a").tmin.log" 2>&1
       m=$(ls -t artifacts/"$t"/minimized-from-* 2>/dev/null | head -1)
       [ -n "$m" ] && mv "$m" "triage/$t-$(basename "$a").min" && echo "minimised: $(stat -c %s "triage/$t-$(basename "$a").min") bytes"
     else
@@ -68,9 +72,9 @@ for t in $TARGETS; do
 done
 
 echo "== coverage (llvm-cov line/region totals over the corpus)"
-COV=$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-cov
+COV=$(rustc +"$TC" --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-cov
 for t in $TARGETS; do
-  ( timeout 1200 cargo +nightly fuzz coverage -s none "$t" >"logs/$t.cov.log" 2>&1 &&
+  ( timeout 1200 cargo +"$TC" fuzz coverage -s none "$t" >"logs/$t.cov.log" 2>&1 &&
     "$COV" report --summary-only --ignore-filename-regex='(\.cargo|rustc|fuzz_targets)' \
       --instr-profile="coverage/$t/coverage.profdata" \
       "target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/$t" 2>/dev/null |
