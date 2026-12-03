@@ -36,10 +36,8 @@ fn cube(s: &mut Session, name: &str) -> Value {
 fn primitives_tag_their_faces() {
     let mut s = Session::new();
     let r = cube(&mut s, "box");
-    assert_eq!(
-        r["new_tags"],
-        json!(["back", "bottom", "front", "left", "right", "side", "top"])
-    );
+    // Positional tags are documented, not listed in the reply.
+    assert!(r.get("new_tags").is_none(), "{r}");
     assert_eq!(
         tags_of(&mut s, "box"),
         json!({"back":1,"bottom":1,"front":1,"left":1,"right":1,"side":4,"top":1})
@@ -51,9 +49,9 @@ fn primitives_tag_their_faces() {
     );
     assert_eq!(q["query"]["faces"][0]["tags"], json!(["top"]));
     assert_eq!(q["query"]["faces"][1]["tags"], json!(["side", "right"]));
-    // Default query includes the tags.
+    // The tags map is opt-in: the default query stays short.
     let q = ok(&mut s, json!({"op":"query","object":"box"}));
-    assert_eq!(q["query"]["tags"]["top"], 1);
+    assert!(q["query"].get("tags").is_none(), "{q}");
 
     ok(
         &mut s,
@@ -347,6 +345,91 @@ fn edge_selector_errors_say_how_to_fix() {
     assert_eq!(e["field"], "select.of");
     let e = err(&mut s, bevel(json!({"edges":"border","of":{"tags":"top"}})));
     assert_eq!(e["field"], "select.of.tags", "{e}");
+    // border without of needs a face selection.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"b","select":{"all":true,"domain":"vertices"}}),
+    );
+    let e = err(&mut s, bevel(json!({"edges":"border"})));
+    assert_eq!(e["field"], "select.of", "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("current selection is vertices"),
+        "{e}"
+    );
+}
+
+#[test]
+fn between_needs_differing_sides_and_degenerate_edges_have_no_direction() {
+    let mut s = Session::new();
+    cube(&mut s, "b");
+    // a = top + sides, b = sides: edges between two side faces have both
+    // sides in a and in b, so they are not "between"; the top rim is.
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"b","select":{"edges":"between","a":{"faces_facing":[0,1,0],"within_deg":95},"b":{"tag":"side"}},"width":0.05}),
+    );
+    // Only the 4 top rim edges: 4 strips.
+    assert_eq!(tags_of(&mut s, "b")["bevel"], 4, "{r}");
+
+    // A zero-length edge (vertices 2 and 3 coincide) is neither vertical
+    // nor horizontal; the other three edges of the flat quad are horizontal.
+    let m = Mesh::from_polygons(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+        &[[0u32, 1, 2, 3]],
+    )
+    .unwrap();
+    assert_eq!(m.edges().count(), 4);
+    let sel = Selection::default();
+    let count = |e: EdgeSelect| {
+        super::select::evaluate_edges(&m, "m", &sel, &e, "select")
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(EdgeSelect::Horizontal(10.0)), 3);
+    assert_eq!(count(EdgeSelect::Vertical(90.0)), 3);
+}
+
+#[test]
+fn seams_select_matching_nothing_warns() {
+    let mut s = Session::new();
+    cube(&mut s, "b");
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"b","seams_select":{"edges":"boundary"}}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("seams_select matched no edges"), "{r}");
+}
+
+#[test]
+fn user_tags_are_capped() {
+    let mut s = Session::new();
+    cube(&mut s, "b");
+    for i in 0..super::tags::MAX_USER_TAGS {
+        ok(
+            &mut s,
+            json!({"op":"tag","object":"b","name":format!("t{i}"),"faces":[0]}),
+        );
+    }
+    // Re-tagging an existing one is fine; a new one is refused.
+    ok(
+        &mut s,
+        json!({"op":"tag","object":"b","name":"t0","faces":[1]}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"tag","object":"b","name":"one_more","faces":[0]}),
+    );
+    assert_eq!(e["field"], "name", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("64"), "{e}");
 }
 
 #[cfg(feature = "boolean")]
@@ -358,6 +441,12 @@ fn boolean_cut_walls() {
         &mut s,
         json!({"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":2,"segments":12}),
     );
+    // A user tag on the cutter must not end up on the hole walls.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"drill","select":{"all":true}}),
+    );
+    ok(&mut s, json!({"op":"tag","object":"drill","name":"handle"}));
     let r = ok(
         &mut s,
         json!({"op":"boolean","object":"plate","with":"drill","mode":"difference"}),
@@ -370,6 +459,9 @@ fn boolean_cut_walls() {
         t.get("cap").is_none(),
         "the cutter's caps are not the plate's: {t}"
     );
+    assert!(t.get("handle").is_none(), "cutter user tags dropped: {t}");
+    // The drill itself keeps its tag.
+    assert_eq!(tags_of(&mut s, "drill")["handle"], 14);
     // Cut walls carry nothing else, and the temporary mark is gone.
     let m = &s.object("plate").unwrap().mesh;
     let l = m
@@ -399,10 +491,16 @@ fn boolean_cut_walls() {
     );
     ok(
         &mut s,
+        json!({"op":"tag","object":"post","name":"handle","faces":[0,1,2,3,4,5,6,7,8,9]}),
+    );
+    ok(
+        &mut s,
         json!({"op":"boolean","object":"a","with":"post","mode":"union"}),
     );
     let t = tags_of(&mut s, "a");
     assert!(t.get("cut_wall").is_none() && t["cap"] == 1, "{t}");
+    // A union keeps user tags too.
+    assert!(t.get("handle").is_some(), "{t}");
 }
 
 #[test]

@@ -96,7 +96,7 @@ through JSON commands. The same contract works natively
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
-| `new_tags` | face tags `object` has now that it did not have before (`create_primitive`: all of its tags; `extrude`: `["extrude_wall","extruded"]`) |
+| `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -148,7 +148,7 @@ Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"chan
 A cube's faces are 0: -Z, 1: +Z, 2: -Y (bottom), 3: +Y (top), 4: -X, 5: +X.
 Rather than relying on that, select by tag: every primitive tags its faces
 (`top`, `bottom`, `side`, `cap`, `front`, `back`, `left`, `right`; see
-"Tags"), and the result lists them in `new_tags`.
+"Tags"; the reply does not list them, to stay short).
 
 ### delete_object
 
@@ -222,12 +222,13 @@ that survive. Tags never change geometry or the exported file.
 | `inset` | `inset`: the inset faces (keeping their tags) |
 | `inset_wall` | `inset`: the ring around them (keeping position tags such as `top`) |
 | `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
-| `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags are dropped). A `union` keeps `with`'s tags. |
+| `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags, built-in and user, are dropped). A `union` keeps `with`'s tags. |
+| `inner`, `cap_start`, `cap_end` | reserved for the revolve / loft / sweep generators (inner wall, start and end caps) |
 
-Add your own with `tag` / `untag` (e.g. `handle`). Every reply lists tags
-the object did not have before in `new_tags`, and
-`query` reports `tags` (each tag present with its face count) by default
-and each face's `tags` in `faces`. Modifiers keep tags on the faces they
+Add your own with `tag` / `untag` (e.g. `handle`; at most 64 per object).
+Edit replies list tags the object did not have before in `new_tags`, and
+`query` reports `tags` (each tag present with its face count) with
+`"include":["tags"]` and each face's `tags` in `faces`. Modifiers keep tags on the faces they
 copy or split but do not add op tags (a bevel modifier's strips are not
 tagged `bevel`).
 
@@ -247,10 +248,10 @@ Exactly one of:
 
 | selector | edges |
 |---|---|
-| `{"edges":"border","of":<face selector>}` | the outline of a face region (edges with one side in it); without `of`, the current face selection's outline. `{"edges":"border","of":{"tag":"top"}}` is a cube's top rim. |
-| `{"edges":"between","a":<face selector>,"b":<face selector>}` | edges with an `a` face on one side and a `b` face on the other: `"a":{"tag":"top"},"b":{"tag":"cut_wall"}` is the rim of a drilled hole |
+| `{"edges":"border","of":<face selector>}` | the outline of a face region (edges with one side in it); without `of`, the current face selection's outline (an error if the selection is vertices). Open boundary edges of the region count too (an open grid's rim is its border). `{"edges":"border","of":{"tag":"top"}}` is a cube's top rim. |
+| `{"edges":"between","a":<face selector>,"b":<face selector>}` | edges with an `a` face on one side and a `b` face on the other, the two sides differing (an edge inside a region in both `a` and `b` is not between them): `"a":{"tag":"top"},"b":{"tag":"cut_wall"}` is the rim of a drilled hole |
 | `{"edges":"vertical"}`, optional `within_deg` (10) | edges within the angle of the Y axis (a box's upright corners) |
-| `{"edges":"horizontal"}`, optional `within_deg` (10) | edges within the angle of the XZ plane |
+| `{"edges":"horizontal"}`, optional `within_deg` (10) | edges within the angle of the XZ plane (zero-length edges are neither vertical nor horizontal) |
 | `{"edges":"boundary"}` | open edges (with one face) |
 | `{"sharper_than_deg":30}` | edges whose faces meet at more than 30 degrees |
 | `{"all":true}` | every edge |
@@ -644,7 +645,7 @@ On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
 skeleton), `modifiers` (the modifier stack, see above), `tags` (each face
 tag present with its face count, `{"side":4,"top":1,...}`). `faces` entries
-also list each face's `tags`. Default: `["counts","bbox","selection","tags"]`, or `["objects"]` when
+also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
 
@@ -889,7 +890,8 @@ Adds a tag to faces (`faces`, default: the face selection), so
 `left_leg`: 1 to 32 of a-z, 0-9, `_` and `-`, starting with a letter) or a
 built-in one. Your tags follow their faces like the built-in ones (extrude
 walls, subdivided and boolean pieces keep them; `join` keeps each part's).
-Result: `tagged_faces` (how many faces gained it) and `new_tags`.
+Result: `tagged_faces` (how many faces gained it) and `new_tags`. At most
+64 user tags per object (`invalid_argument`, field `name`, past that).
 
 ```json
 [

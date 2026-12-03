@@ -539,7 +539,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\",\"tags\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
                 .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
@@ -794,7 +794,7 @@ pub const SELECTOR_KEYS: &[SelectorKey] = &[
     SelectorKey {
         key: "tag",
         ty: "string",
-        doc: "Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter). Tags follow their faces through every edit; query lists the tags an object has.",
+        doc: "Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has.",
         options: &[],
         example: r#"{"tag":"top"}"#,
     },
@@ -824,7 +824,7 @@ pub const EDGE_SELECTOR_KEYS: &[SelectorKey] = &[
     SelectorKey {
         key: "edges",
         ty: "string",
-        doc: "A rule: border (edges with exactly one side in the face region of, a face selector; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face).",
+        doc: "A rule: border (edges with exactly one side in the face region of, a face selector, open boundary edges of the region included; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other, the two sides differing), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face).",
         options: &[
             Field::opt("of", "selector", "border: the face region (a selector, e.g. {\"tag\":\"top\"}). Default: the current face selection."),
             Field::opt("a", "selector", "between: one side's faces."),

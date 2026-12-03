@@ -376,10 +376,13 @@ pub(crate) fn evaluate_edges(
             ))
         }
     };
-    // |cos| of the angle between an edge and the Y axis.
+    // |cos| of the angle between an edge and the Y axis; `None` for a
+    // degenerate edge (no direction: neither vertical nor horizontal).
     let dir_y = |e: EdgeId| {
         let (a, b) = m.edge_vertices(e);
-        normalize(sub(m.position(b), m.position(a)))[1].abs()
+        let d = sub(m.position(b), m.position(a));
+        let len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        (len2 > 1e-24).then(|| normalize(d)[1].abs())
     };
     Ok(match sel {
         EdgeSelect::SharperThan(a) => {
@@ -397,16 +400,28 @@ pub(crate) fn evaluate_edges(
         EdgeSelect::Boundary => m.edges().filter(|&e| m.is_boundary_edge(e)).collect(),
         EdgeSelect::Vertical(d) => {
             let c = within(*d)?.to_radians().cos() - 1e-6;
-            m.edges().filter(|&e| dir_y(e) >= c).collect()
+            m.edges()
+                .filter(|&e| dir_y(e).is_some_and(|y| y >= c))
+                .collect()
         }
         EdgeSelect::Horizontal(d) => {
             let s = within(*d)?.to_radians().sin() + 1e-6;
-            m.edges().filter(|&e| dir_y(e) <= s).collect()
+            m.edges()
+                .filter(|&e| dir_y(e).is_some_and(|y| y <= s))
+                .collect()
         }
         EdgeSelect::Border(of) => {
             let region = match of {
                 Some(s) => face_region(m, object, current, s, &format!("{field}.of"))?,
                 None => {
+                    if current.domain != Domain::Faces && !current.is_empty() {
+                        return Err(CommandError::invalid_with(
+                            &format!("{field}.of"),
+                            "the current selection is vertices; border without \"of\" needs a face selection",
+                            "a face selector in \"of\", or select faces first",
+                            "e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}}",
+                        ));
+                    }
                     let mut mark = vec![false; m.face_slots()];
                     if current.domain == Domain::Faces {
                         for &f in &current.ids {
@@ -430,7 +445,11 @@ pub(crate) fn evaluate_edges(
             m.edges()
                 .filter(|&e| match edge_faces(m, e) {
                     [Some(x), Some(y)] => {
-                        (ra[x.index()] && rb[y.index()]) || (rb[x.index()] && ra[y.index()])
+                        let (x, y) = (x.index(), y.index());
+                        // The two sides must differ: an edge inside a region
+                        // that is both `a` and `b` is not "between" them.
+                        let differ = ra[x] != ra[y] || rb[x] != rb[y];
+                        differ && ((ra[x] && rb[y]) || (rb[x] && ra[y]))
                     }
                     _ => false,
                 })

@@ -1706,7 +1706,8 @@ pub struct CommandResult {
     /// Undo/redo depth.
     pub history: HistoryInfo,
     /// Face tags `object` has now that it did not have before the command
-    /// (select them with `{"tag":name}`).
+    /// (select them with `{"tag":name}`). `create_primitive` leaves its
+    /// documented positional tags out, to keep replies short.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_tags: Vec<String>,
     /// Non-fatal notes.

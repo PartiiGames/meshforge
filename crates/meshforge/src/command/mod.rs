@@ -1334,6 +1334,9 @@ impl Session {
         let idx = self.require(&object)?;
         if on {
             tags::check_name(&name)?;
+            if let Some(e) = tags::check_room(&self.objects[idx].mesh, &object, &name) {
+                return Err(e);
+            }
         } else if tags::mask(&self.objects[idx].mesh, &name).is_none() {
             return Err(tags::unknown(
                 &self.objects[idx].mesh,
@@ -1499,7 +1502,8 @@ impl Session {
                 let new = self.objects.len() - 1;
                 self.objects[new].uv0_generated = true;
                 let mut res = self.base_result(op, new);
-                res.new_tags = tags::counts(&self.objects[new].mesh).into_keys().collect();
+                // The positional tags every primitive gets are documented,
+                // not listed: replies stay short.
                 res.created_objects = vec![name.clone()];
                 res.changed_objects = vec![name];
                 Ok(res)
@@ -1651,7 +1655,7 @@ impl Session {
                 let widx = self.require(&with)?;
                 let mut other = self.objects[widx].mesh.clone();
                 cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
-                tags::mark_cutter(&mut other);
+                tags::mark_cutter(&mut other, mode);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
                 let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
@@ -2099,14 +2103,22 @@ impl Session {
                         })?;
                     opts.seams.push(h.edge());
                 }
+                let mut seam_warning = None;
                 if let Some(sel) = seams_select {
-                    opts.seams.extend(select::evaluate_edges(
+                    let es = select::evaluate_edges(
                         &o.mesh,
                         &o.name,
                         &o.selection,
                         &sel,
                         "seams_select",
-                    )?);
+                    )?;
+                    if es.is_empty() {
+                        seam_warning = Some(
+                            "seams_select matched no edges; no seams were added from it"
+                                .to_string(),
+                        );
+                    }
+                    opts.seams.extend(es);
                 }
                 opts.keep_existing_seams = keep_seams.unwrap_or(false);
                 if let Some(mg) = margin {
@@ -2173,8 +2185,9 @@ impl Session {
                 }
                 // Replacing a primitive's generated uv0 is expected: no warning.
                 let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
-                let res =
+                let mut res =
                     self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
+                res.warnings.extend(seam_warning);
                 if opts.layer == crate::attr::UV0 {
                     self.objects[idx].uv0_generated = false;
                 }
@@ -2559,12 +2572,7 @@ impl Session {
         limit: Option<usize>,
     ) -> Result<CommandResult, CommandError> {
         let include = include.unwrap_or_else(|| match object {
-            Some(_) => vec![
-                QueryItem::Counts,
-                QueryItem::Bbox,
-                QueryItem::Selection,
-                QueryItem::Tags,
-            ],
+            Some(_) => vec![QueryItem::Counts, QueryItem::Bbox, QueryItem::Selection],
             None => vec![QueryItem::Objects],
         });
         let limit = limit.unwrap_or(256);
@@ -2637,6 +2645,7 @@ impl Session {
                         None => m.faces().map(|f| f.raw()).collect(),
                     };
                     q.truncated |= ids.len() > limit;
+                    let users = tags::user_names(m);
                     q.faces = Some(
                         ids.iter()
                             .take(limit)
@@ -2648,7 +2657,7 @@ impl Session {
                                     normal: m.face_normal(f),
                                     area: m.face_area(f),
                                     vertices: m.face_vertices(f).map(|v| v.raw()).collect(),
-                                    tags: tags::face_tags(m, f),
+                                    tags: tags::face_tags(m, f, &users),
                                 }
                             })
                             .collect(),

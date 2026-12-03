@@ -408,7 +408,7 @@ meshforge validate chair.glb --text
 stderr of step 1:
 
 ```text
-[0] create_primitive 'chair'; created: chair; new tags: back, bottom, front, left, right, side, top; 8 verts, 12 edges, 6 faces; selection: 0 faces []
+[0] create_primitive 'chair'; created: chair; 8 verts, 12 edges, 6 faces; selection: 0 faces []
 [1] transform 'chair'; moved 8 vertices; 8 verts, 12 edges, 6 faces; selection: 0 faces []
 [2] loop_cut 'chair'; new faces: 24; new vertices: 24; 32 verts, 60 edges, 30 faces; selection: 0 faces []
 [3] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 9 faces [2,8,9,14,15,16,17,18,19]

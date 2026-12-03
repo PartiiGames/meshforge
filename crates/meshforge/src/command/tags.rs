@@ -28,8 +28,13 @@ pub const USER_TAG_PREFIX: &str = "tag:";
 /// Longest user tag name.
 const MAX_NAME: usize = 32;
 
+/// Most user tags one object can carry (each is its own face layer).
+pub const MAX_USER_TAGS: usize = 64;
+
 /// Built-in tags, in bit order (bit `i` = `BUILTIN[i]`).
-pub const BUILTIN: [&str; 14] = [
+/// Bits 14..=16 (`inner`, `cap_start`, `cap_end`) are written by the
+/// revolve / loft / sweep generators.
+pub const BUILTIN: [&str; 17] = [
     "top",
     "bottom",
     "side",
@@ -44,6 +49,9 @@ pub const BUILTIN: [&str; 14] = [
     "inset_wall",
     "bevel",
     "cut_wall",
+    "inner",
+    "cap_start",
+    "cap_end",
 ];
 
 const fn b(i: u32) -> u32 {
@@ -111,7 +119,7 @@ fn user_layer<'a>(m: &'a Mesh, name: &str) -> Option<&'a [i32]> {
 }
 
 /// User tag names with a layer on `m`, in layer order.
-fn user_names(m: &Mesh) -> Vec<String> {
+pub(crate) fn user_names(m: &Mesh) -> Vec<String> {
     m.attr_names(AttrDomain::Face)
         .filter_map(|n| n.strip_prefix(USER_TAG_PREFIX))
         .filter(|n| user_layer(m, n).is_some())
@@ -189,16 +197,30 @@ pub(crate) fn set(m: &mut Mesh, faces: &[u32], name: &str, on: bool) -> usize {
             changed += 1;
         }
     }
-    if !on && !m.faces().any(|f| l_get(m, &key, f)) {
-        m.remove_attr(AttrDomain::Face, &key);
+    if !on {
+        let l = user_layer(m, name).expect("made above");
+        if !m.faces().any(|f| l[f.index()] != 0) {
+            m.remove_attr(AttrDomain::Face, &key);
+        }
     }
     changed
 }
 
-fn l_get(m: &Mesh, key: &str, f: FaceId) -> bool {
-    m.attr(AttrDomain::Face, key)
-        .and_then(AttrData::as_i32)
-        .is_some_and(|l| l[f.index()] != 0)
+/// The error when tagging `name` would add a user tag past
+/// [`MAX_USER_TAGS`]; `None` when it fits (or the tag exists already).
+pub(crate) fn check_room(m: &Mesh, object: &str, name: &str) -> Option<CommandError> {
+    if builtin_bit(name).is_some() || user_layer(m, name).is_some() {
+        return None;
+    }
+    let n = user_names(m).len();
+    (n >= MAX_USER_TAGS).then(|| {
+        CommandError::invalid_with(
+            "name",
+            format!("'{object}' already has {n} user tags, the most an object can carry"),
+            format!("at most {MAX_USER_TAGS} user tags per object"),
+            "reuse a tag, or untag one you no longer need from all its faces",
+        )
+    })
 }
 
 /// Tags present on live faces, with how many faces carry each.
@@ -232,8 +254,9 @@ pub(crate) fn counts(m: &Mesh) -> BTreeMap<String, usize> {
     out
 }
 
-/// Tag names of one face.
-pub(crate) fn face_tags(m: &Mesh, f: FaceId) -> Vec<String> {
+/// Tag names of one face; `users` is [`user_names`] of `m` (computed once
+/// per query, not per face).
+pub(crate) fn face_tags(m: &Mesh, f: FaceId, users: &[String]) -> Vec<String> {
     let x = layer(m).map_or(0, |l| l[f.index()] as u32);
     let mut out: Vec<String> = BUILTIN
         .iter()
@@ -241,9 +264,9 @@ pub(crate) fn face_tags(m: &Mesh, f: FaceId) -> Vec<String> {
         .filter(|(i, _)| x >> i & 1 != 0)
         .map(|(_, n)| n.to_string())
         .collect();
-    for n in user_names(m) {
-        if user_layer(m, &n).is_some_and(|l| l[f.index()] != 0) {
-            out.push(n);
+    for n in users {
+        if user_layer(m, n).is_some_and(|l| l[f.index()] != 0) {
+            out.push(n.clone());
         }
     }
     out
@@ -409,7 +432,15 @@ pub(crate) fn apply(m: &mut Mesh, rule: TagRule, new_faces: &[u32], selected: &[
 
 #[cfg(feature = "boolean")]
 /// Marks every face of a boolean cutter (a copy) with [`CUTTER_MARK`].
-pub(crate) fn mark_cutter(m: &mut Mesh) {
+/// For a difference or intersection the cutter's user tags are dropped as
+/// well: its faces become `cut_wall` and nothing else (a drill tagged
+/// `handle` must not leave `handle` on the hole).
+pub(crate) fn mark_cutter(m: &mut Mesh, mode: BooleanMode) {
+    if mode != BooleanMode::Union {
+        for n in user_names(m) {
+            m.remove_attr(AttrDomain::Face, &format!("{USER_TAG_PREFIX}{n}"));
+        }
+    }
     let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
     update(m, &faces, 0, CUTTER_MARK);
 }
