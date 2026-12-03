@@ -45,7 +45,7 @@ pub struct Out {
 
 const TOP_HELP: &str = "\
 Examples:
-  meshforge ops                                       list every JSON command with its fields
+  meshforge ops                                       list every JSON command (--sig: fields; --all: everything)
   meshforge apply crate.json -o out/crate.glb         run a batch, write the GLB
   meshforge apply crate.json --dry-run                validate + counts/bbox, write nothing
   cat steps.json | meshforge apply - --session crate.mfs
@@ -97,7 +97,7 @@ Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects lo
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
 omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
-'meshforge ops' lists every command."
+'meshforge ops' lists every command; 'meshforge ops OP --sig' its fields."
     )]
     Apply {
         /// Commands: a .json file, or '-' for stdin.
@@ -142,12 +142,13 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
-        /// Brief replies for every command: one short line per command plus a final
-        /// per-object summary (tris, shells, boundary_loops, bbox); errors stay full.
-        /// The default for batches (several commands); a single command replies in full.
+        /// Brief replies (the default, kept for compatibility): a short line per command
+        /// with news plus a final per-object summary (tris, shells, boundary_loops,
+        /// bbox); errors stay full.
         #[arg(long, conflicts_with = "full")]
         brief: bool,
-        /// Full replies for batches too (every command's counts, selection, stats, ids).
+        /// Full replies (every command's counts, selection, stats, ids, history, and the
+        /// session path); "reply":"full" on one command does it for that command.
         #[arg(long)]
         full: bool,
     },
@@ -459,14 +460,21 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
         #[arg(long, value_name = "JSON")]
         commands: Option<String>,
     },
-    /// List every command of the JSON command API, with fields and an example. Alias: commands.
+    /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                 JSON: every op with typed fields, the selector keys, error codes\n  meshforge ops extrude         one op\n  meshforge ops --text          human-readable list\n  meshforge ops --format json-schema   JSON Schema of a command (or batch)\n  meshforge ops --format gbnf          GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops create_primitive boolean  these ops in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array --sig    one line of fields, types and defaults per op, plus an example\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
-        /// Show one op in detail.
-        op: Option<String>,
+        /// Ops to show (any number). None: an index of every op name.
+        op: Vec<String>,
+        /// Signatures only: per op, its fields with types and defaults on one
+        /// line, then an example.
+        #[arg(long, visible_alias = "signature")]
+        sig: bool,
+        /// The whole API (the full listing; with --format json, the machine-readable schema).
+        #[arg(long, conflicts_with = "sig")]
+        all: bool,
         /// Output format: json (default; the API schema with docs), json-schema
         /// (JSON Schema 2020-12 of a command or batch), or gbnf (a llama.cpp
         /// grammar for constrained decoding). The last two are generated from
@@ -608,7 +616,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             highlight_selection,
             no_materials,
             keep_base64,
-            brief,
+            brief: _, // the default; kept for compatibility
             full,
         } => run::run(run::RunArgs {
             commands,
@@ -625,7 +633,6 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview_highlight: highlight_selection,
             preview_materials: !no_materials,
             keep_base64,
-            brief,
             full,
         }),
         Cmd::Info { file } => inspect::info(&file),
@@ -722,9 +729,14 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             };
             render_preview(&file, &out, opts, object, commands, uv)
         }
-        Cmd::Ops { op, format } => match format.as_str() {
-            "json" => commands::commands(op.as_deref()),
-            f => commands::export(f, op.as_deref()),
+        Cmd::Ops {
+            op,
+            sig,
+            all,
+            format,
+        } => match format.as_str() {
+            "json" => commands::commands(&op, sig, all),
+            f => commands::export(f, &op),
         },
     }
 }

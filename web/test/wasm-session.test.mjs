@@ -131,10 +131,13 @@ test('brief replies through the wasm build', () => {
   const r = run(s, [
     { op: 'create_primitive', kind: 'cube', name: 'seat', reply: 'brief' },
     { op: 'bevel', object: 'seat', width: 0.02, select: { all: true }, reply: 'brief' },
+    { op: 'select', object: 'seat', select: { faces_facing: [0, 1, 0] }, reply: 'brief' },
   ]);
   assert.equal(r.ok, true);
-  assert.deepEqual(r.results[0], { op: 'create_primitive', object: 'seat', ok: true, new: ['seat'] });
-  assert.equal(r.results[1].counts, undefined);
+  // Lines that only echo the request are left out; `applied` counts every command.
+  assert.equal(r.applied, 3);
+  assert.deepEqual(r.results, [{ op: 'select', object: 'seat', ok: true, selected: { faces: 1 }, index: 2 }]);
+  assert.equal(r.undo, undefined);
   assert.equal(r.objects.length, 1);
   assert.equal(r.objects[0].name, 'seat');
   assert.equal(r.objects[0].shells, 1);

@@ -27,7 +27,7 @@ impl HintEnv for HintCtx {
     fn ops_ref(&self, op: Option<&str>) -> String {
         match op {
             Some(o) => format!("'meshforge ops {o}'"),
-            None => "'meshforge ops --json'".into(),
+            None => "'meshforge ops --all'".into(),
         }
     }
     fn naming(&self) -> String {

@@ -1,16 +1,21 @@
 //! Brief replies, for cheap agent loops: `"reply":"brief"` on a command, or
-//! `set_limits` `default_reply` for the session (the CLI's default for
-//! batches). Errors are always full.
+//! `set_limits` `default_reply` for the session (the CLI's default).
+//! Errors are always full.
 //!
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `limits`, `checkpoints`, `skeleton`, `skin` without its
 //!   `detail`, export fields, `reverted` / `reapplied`).
+//! * In a batch, lines that only echo the request ([`is_echo`]: a clean
+//!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
+//!   are dropped; the reply's `"applied"` counts the commands that ran and
+//!   every kept line carries its `index`.
 //! * The reply ends with one summary per object the command (or batch)
 //!   touched, as it is now: `{"name","tris","shells","boundary_loops",
-//!   "bbox"}` (of what export writes), or `{"name","deleted":true}`; and the
-//!   undo depth.
+//!   "bbox"}` (of what export writes), or `{"name","deleted":true}`; and
+//!   `redo` when there are steps to redo. The undo depth is left out
+//!   (`"reply":"full"` results carry `history`).
 //! * Size is bounded: a batch keeps its last [`BRIEF_MAX_LINES`] lines (and
 //!   every line with warnings), the summary its last [`BRIEF_MAX_OBJECTS`]
 //!   objects, and a `query` payload [`BRIEF_MAX_ITEMS`] entries per list; a
@@ -185,26 +190,95 @@ fn cap_query(q: &mut Value) {
     }
 }
 
-/// Keeps the last [`BRIEF_MAX_LINES`] lines and every line with warnings;
-/// when lines are left out, the kept ones carry their `index` and a marker
-/// leads the list.
-pub(super) fn cap_lines(lines: &mut Vec<Value>) {
-    if lines.len() <= BRIEF_MAX_LINES {
-        return;
-    }
-    let tail = lines.len() - BRIEF_MAX_LINES;
-    let mut kept = Vec::with_capacity(BRIEF_MAX_LINES + 1);
-    for (i, mut l) in std::mem::take(lines).into_iter().enumerate() {
-        if i >= tail || l.get("warnings").is_some() {
+/// Keys a brief line may carry and still only echo the request: the
+/// object names it made or removed (the `objects` summary lists them too),
+/// a material it was given, `closed` when true, the tags an edit always
+/// adds (`new_tags`: `extruded`, `cut_wall`, ...), and the selection count
+/// of any op but `select`. `renumbered` is news: old ids are void.
+const ECHO_KEYS: &[&str] = &[
+    "op",
+    "object",
+    "ok",
+    "new",
+    "deleted",
+    "material",
+    "assigned_faces",
+    "closed",
+    "selected",
+    "new_tags",
+];
+
+/// A brief line that says nothing the request and the `objects` summary do
+/// not: no warnings, no payload; not a `select` (its count is
+/// the news), an open shape (`closed` false) or a material that reached no
+/// face. `shown` names the objects the reply's summary lists: a line that
+/// made or removed an object the summary leaves out (it keeps the last
+/// [`BRIEF_MAX_OBJECTS`]) is news.
+pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
+    let Some(m) = line.as_object() else {
+        return false;
+    };
+    let listed = |k: &str| {
+        m.get(k).and_then(Value::as_array).is_none_or(|a| {
+            a.iter()
+                .all(|n| n.as_str().is_some_and(|n| shown.contains(&n)))
+        })
+    };
+    m.keys().all(|k| ECHO_KEYS.contains(&k.as_str()))
+        && listed("new")
+        && listed("deleted")
+        && m.get("op") != Some(&json!("select"))
+        && m.get("closed") != Some(&json!(false))
+        && m.get("assigned_faces") != Some(&json!(0))
+}
+
+/// Shrinks a batch's lines: brief lines that only echo the request
+/// ([`is_echo`]) are dropped, then of the rest the last
+/// [`BRIEF_MAX_LINES`] are kept plus every line with warnings (a marker
+/// `{"truncated":n,"hint":..}` leads the list when that cuts any). Full
+/// results (`brief[i]` false) are never dropped as echoes. When anything
+/// was dropped, each kept line carries its `index` in the batch and the
+/// function returns true (the reply then says how many commands ran).
+pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[String]) -> bool {
+    let shown: Vec<&str> = touched
+        .iter()
+        .rev()
+        .take(BRIEF_MAX_OBJECTS)
+        .map(String::as_str)
+        .collect();
+    let kept: Vec<(usize, Value)> = std::mem::take(lines)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, &shown)))
+        .collect();
+    let total = brief.len();
+    let tail = kept.len().saturating_sub(BRIEF_MAX_LINES);
+    let mut out = Vec::with_capacity(kept.len().min(BRIEF_MAX_LINES) + 1);
+    let mut capped = 0;
+    for (k, (i, mut l)) in kept.into_iter().enumerate() {
+        if k >= tail || l.get("warnings").is_some() {
             if let Some(m) = l.as_object_mut() {
                 m.insert("index".into(), json!(i));
             }
-            kept.push(l);
+            out.push(l);
+        } else {
+            capped += 1;
         }
     }
-    let dropped = tail + BRIEF_MAX_LINES - kept.len();
-    kept.insert(0, truncated_marker(dropped));
-    *lines = kept;
+    let dropped = out.len() < total;
+    if !dropped {
+        // Nothing left out: the lines stay as they were, without indices.
+        for l in out.iter_mut() {
+            if let Some(m) = l.as_object_mut() {
+                m.remove("index");
+            }
+        }
+    }
+    if capped > 0 {
+        out.insert(0, truncated_marker(capped));
+    }
+    *lines = out;
+    dropped
 }
 
 impl Session {

@@ -18,9 +18,12 @@ CLI details: [docs/cli.md](docs/cli.md).
 
 ## The loop
 
-1. **Discover the commands once.** `meshforge ops` prints every op with typed
-   fields, defaults, ranges and complete examples (JSON). Use those field names
-   exactly: unknown fields are errors, never silently ignored.
+1. **Know the commands.** "Common ops" below covers a typical prop with
+   exact field names. For anything else, `meshforge ops OP1 OP2 --sig` prints
+   one line of fields, types and defaults per op plus an example;
+   `meshforge ops OP` the full detail; plain `meshforge ops` an index of every
+   op. Use the field names exactly: unknown fields are errors, never silently
+   ignored.
 2. **Make or load an object.** `create_primitive` (cube, grid, uv_sphere,
    cylinder, cone, torus, capsule), or `--in file.glb` / `import_gltf`.
 3. **Select, then edit.** Select by meaning, not by id:
@@ -28,13 +31,13 @@ CLI details: [docs/cli.md](docs/cli.md).
    or `{"all":true}`. Edit commands without explicit ids act on the selection,
    and commands that create faces select them (extrude selects the caps, so the
    next `transform` moves them).
-4. **Read every reply.** Check `ok`; then `counts`, `stats.bbox` (what export
-   writes), `selection.count` and `warnings` (a no-op, an empty selection, a
-   clamped width). Warnings mean "this did less than you think". CLI batches
-   reply brief by default: one line per command (`op`, `ok`, `new`/`deleted`,
-   `selected`, `warnings`) and a final `objects` summary (`tris`, `shells`,
-   `boundary_loops`, `bbox`); pass `--full` (or `"reply":"full"`) when you
-   need counts and ids.
+4. **Read every reply.** Check `ok`, then `warnings` (a no-op, an empty
+   selection, a clamped width: "this did less than you think"). CLI replies
+   are brief by default: a line only for commands with news (a payload such
+   as `query`, a `select` count, `warnings`; a single command keeps its
+   line), `applied` (how many commands ran) and a final `objects` summary
+   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object touched. Pass `--full` (or
+   `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
    and iso views into one PNG. Back faces are hatched magenta; the reply's
    `back_faces_visible` should be 0 for a closed, correctly wound prop.
@@ -48,6 +51,33 @@ Conventions: Y is up, the front of a model faces +Z, units are metres, faces
 wind counter-clockwise seen from the front. Ids are stable: deleting never
 renumbers; a reply with `"renumbered":true` (boolean, subdivide, decimate)
 voids old ids, so select again.
+
+## Common ops
+
+`?` optional, `=` default. Everything else: `meshforge ops OP --sig`.
+
+| op | fields |
+|---|---|
+| `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
+| `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
+| `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
+| `delete_object` | `object` |
+| `duplicate` | `object`, `name?`, `translate?`, `rotate_deg?`, `scale?` |
+| `set_material` | `object`, `name?`, `color?` linear [r,g,b(,a)], `metallic?`=0, `roughness?`=0.8, `target?`=`object`\|`selection` |
+| `array` | `object`, `count`, `offset?`=[1,0,0]; radial: `axis` (`"y"`), `angle_deg?`=360, `center?`=[0,0,0], `rotate_copies?`=true. Copies stay in the object. |
+| `revolve` | `profile` [[r,y],...], `name?`, `segments?`=24, `axis?`=`y`, `caps?`=true, `center?`. Axis to axis, or capped: closed. |
+| `select` | `object`, `select`: one of `faces_facing` [x,y,z] (+`within_deg`=10), `in_box` {min,max}, `tag` (`top`, `side`, `cap`, `extruded`, ...), `all` true, `faces` [ids], `grow` n, `invert` true; `mode?`=`replace`\|`add`\|`subtract`\|`intersect` |
+| `extrude`, `inset`, `bevel` | on the selection: `distance`; `thickness`, `depth?`=0; `width`, `segments?`=1, `select?` {"sharper_than_deg":30} |
+| `query` | `object?`, `include?` [`counts`, `bbox`, `selection`, `faces`, `tags`, `volume` (volume, area, closed), ...] |
+| `export_glb` | `objects?` (all), `path?`, `normals?`=`auto`\|`flat`\|`smooth`\|`keep` |
+
+```json
+[{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]},
+ {"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.03,"height":0.75,"center":[0.5,0.375,0.3]},
+ {"op":"array","object":"leg","count":2,"offset":[-1,0,0],"count2":2,"offset2":[0,0,-0.6]},
+ {"op":"set_material","object":"top","name":"wood","color":[0.55,0.36,0.18]},
+ {"op":"set_material","object":"leg","name":"wood"}]
+```
 
 ## Budgets
 

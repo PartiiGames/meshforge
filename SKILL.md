@@ -5,61 +5,52 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-meshforge is a CPU-only modelling kernel driven by JSON commands. The same
-commands work in the `meshforge` CLI, in Rust (`meshforge::command::Session`)
-and in JavaScript (npm `meshforge`). Full guide: AGENTS.md; reference:
-docs/command-api.md and docs/cli.md.
-
-## Setup
-
-```sh
-meshforge --version || cargo install meshforge-cli
-```
+JSON-command modelling kernel: CLI (`cargo install meshforge-cli`), Rust
+`meshforge::command::Session`, npm `meshforge`. More: AGENTS.md, docs/command-api.md.
 
 ## Loop
 
-1. `meshforge ops` once: every op, typed fields, defaults, ranges, examples.
-   Unknown fields are errors; never guess a field name.
-2. Keep state in a session file and send small batches:
-   `meshforge apply --session NAME.mfs -e '<json command or array>'`.
-3. Select by meaning, then edit the selection:
-   `{"op":"select","object":"o","select":{"faces_facing":[0,1,0]}}` then
-   `{"op":"extrude","object":"o","distance":0.2}` (the new caps are selected).
-4. Read the reply: `ok`, `counts`, `stats.bbox`, `selection.count`,
-   `warnings`. Batches reply brief by default (one line per command plus an
-   `objects` summary: `tris`, `shells`, `boundary_loops`, `bbox`); `--full`
-   gives every field. On `"ok":false`, nothing changed: follow `error.hint`.
-5. Look: `meshforge preview NAME.mfs -o shot.png` (4 views; magenta hatching
-   = back faces, should be 0 on a closed prop). Open the PNG and check it.
-6. Fix with `{"op":"undo"}` rather than stacking corrections.
-7. Write: `meshforge apply --session NAME.mfs -o out.glb`, then
-   `meshforge validate out.glb --text`.
+1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
+   changes nothing: fix it from `error.hint`, resend.
+2. The reply lists only lines with news (payloads, select counts, `warnings`),
+   `applied` (commands run) and `objects`: `tris`, `shells`,
+   `boundary_loops` (0 = closed), `bbox` per object touched. `--full`: all.
+3. Ops not below: `meshforge ops OP1 OP2 --sig` (one line each); unknown
+   fields are errors. Index: `meshforge ops`.
+4. `meshforge preview S.mfs -o shot.png` (magenta: back faces); write with
+   `meshforge apply --session S.mfs -o out.glb`; `{"op":"undo"}` steps back.
 
-## Rules of thumb
+Y up, front +Z, metres; a prop sits on y = 0. Every object is exported:
+delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select again.
 
-- Y up, front faces +Z, metres. A prop sits on y = 0.
-- Build from closed primitives (cube, cylinder, uv_sphere, cone, torus,
-  capsule); `boolean` needs closed operands.
-- Bevel hard edges (`"select":{"sharper_than_deg":30}`) for a finished look;
-  `set_material` with a linear `color` per part.
-- Budgets: 200k faces per object, 1M per session by default; a
-  `budget_exceeded` error names the `field` to lower. Phone games: about 5k
-  faces per object.
-- After `boolean`, `subdivide` or `decimate` ids are renumbered: select again.
-- Skinning: `meshforge weights model.glb --skeleton-from rig.glb -o out.glb`;
-  `meshforge transfer skinned.glb item.glb -o item_skinned.glb`.
-  In a session (re-rig after edits): ops `create_skeleton`, `auto_weights`, `transfer_weights`.
+## Common ops (`?` optional, `=` default)
 
-## Example: a crate with a recessed lid
-
-```sh
-meshforge apply --session crate.mfs -e '[
-  {"op":"create_primitive","kind":"cube","name":"crate"},
-  {"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.04,"segments":2},
-  {"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2]},
-  {"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}},
-  {"op":"inset","object":"crate","thickness":0.1,"depth":-0.05}
-]'
-meshforge preview crate.mfs -o crate.png
-meshforge apply --session crate.mfs -o crate.glb
-```
+- `create_primitive` kind, name?, center?=[0,0,0] (bbox centre). `cube`
+  size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
+  capped?=true; `uv_sphere` radius?=0.5 segments?=16 rings?=8; `torus`
+  radius?=0.5 minor_radius?=0.15 segments?=24 rings?=12; `capsule`
+  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY plane). Other
+  kinds' fields are errors.
+  `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
+- `transform` object, target?=selection|object, translate?, rotate_deg?
+  [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
+  scale, rotate, then translate; nothing selected: the whole object.
+  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0],"translate":[0,0.75,0],"pivot":"origin"}`
+- `boolean` object, with, mode union|difference|intersection; closed
+  operands; `with` stays: delete it.
+- `delete_object` object. `duplicate` object, name?, translate?.
+- `set_material` object, name?, color? linear [r,g,b], metallic?=0,
+  roughness?=0.8, target?=object|selection.
+- `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,
+  center?=[0,0,0], rotate_copies?=true. Copies stay in one object.
+- `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
+  center?. Axis to axis, or capped: a closed solid.
+- `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
+  in_box {min,max}, tag ("top", "side", "cap", "extruded"), all true,
+  faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
+  Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
+  object, width, segments?, select? {"sharper_than_deg":30}.
+- `query` object, include ["counts","bbox","volume"] (+area, closed);
+  `export_glb` objects?, path?, normals?=auto|flat|smooth.
+- Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
+  `transfer_weights` object, from. Files: `meshforge weights --help`.

@@ -29,10 +29,7 @@ pub struct RunArgs {
     /// `--preview` without `--no-materials`.
     pub preview_materials: bool,
     pub keep_base64: bool,
-    /// `--brief`: brief replies (the core's `"reply":"brief"`) for every
-    /// command.
-    pub brief: bool,
-    /// `--full`: full replies for batches too (brief is their default).
+    /// `--full`: full replies (brief is the default for every command).
     pub full: bool,
 }
 
@@ -388,11 +385,14 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             .map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
     }
 
-    // Brief replies: asked for, or the default for a batch. `--full` wins
-    // over a replayed session's `default_reply` too.
+    // Every reply is brief unless `--full` (a command's own
+    // `"reply":"full"` still wins for that command). A brief reply also
+    // leaves out the session file's path (the caller named it). `--full`
+    // wins over a replayed session's `default_reply` too.
+    let brief_reply = !a.full;
     if a.full {
         session.set_reply_mode(meshforge::command::ReplyMode::Full);
-    } else if a.brief || !lone {
+    } else {
         session.set_reply_mode(meshforge::command::ReplyMode::Brief);
     }
     // The CLI writes export_glb's / export_stl's bytes itself, so it always asks for them
@@ -455,6 +455,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             } else {
                 ("stl_base64", "stl_bytes", "stl_path")
             };
+            // `paths` is per command; a collapsed brief batch drops lines,
+            // so a kept line names its command in `index`.
+            let i = r
+                .get("index")
+                .and_then(Value::as_u64)
+                .map_or(i, |n| n as usize);
             let path = paths
                 .get(i)
                 .cloned()
@@ -496,7 +502,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         // A failed batch leaves the session file as it was (and creates none).
         let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx);
         if let Some(f) = &sfile {
-            e.body.insert("session".into(), json!(f.path));
+            if !brief_reply {
+                e.body.insert("session".into(), json!(f.path));
+            }
             e.body.insert("session_saved".into(), json!(false));
         }
         return Err(e);
@@ -595,13 +603,17 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 || a.max_total_faces.is_some()
             {
                 f.save()?;
-                extra.insert("session".into(), json!(f.path));
+                if !brief_reply {
+                    extra.insert("session".into(), json!(f.path));
+                }
             } else {
                 eprintln!(
                     "note: session '{}' does not exist and nothing was logged, so it was not created (create it with a state-changing command such as create_primitive)",
                     f.path
                 );
-                extra.insert("session".into(), json!(f.path));
+                if !brief_reply {
+                    extra.insert("session".into(), json!(f.path));
+                }
                 extra.insert("session_saved".into(), json!(false));
             }
         }
@@ -611,7 +623,18 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         _ => reply.get("result").cloned().into_iter().collect(),
     };
     for (i, r) in results.iter().enumerate() {
+        if r.get("truncated").is_some() {
+            continue;
+        }
+        let i = r.get("index").and_then(Value::as_u64).unwrap_or(i as u64);
         eprintln!("[{i}] {}", summarize(r));
+    }
+    if let Some(n) = reply.get("applied").and_then(Value::as_u64) {
+        let shown = results.iter().filter(|r| r.get("index").is_some()).count() as u64;
+        eprintln!(
+            "{n} commands applied; {} lines that only echo the request left out (--full shows every line)",
+            n.saturating_sub(shown)
+        );
     }
     if let Value::Object(m) = &mut reply {
         m.extend(extra);
@@ -760,7 +783,7 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
     }
     let mut body = Map::new();
-    for k in ["objects", "undo"] {
+    for k in ["objects", "applied", "redo"] {
         if let Some(v) = reply.get(k) {
             body.insert(k.into(), v.clone());
         }

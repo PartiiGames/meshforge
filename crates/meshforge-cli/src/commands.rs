@@ -168,49 +168,304 @@ fn op_text(v: &Value, detail: bool) -> String {
     t
 }
 
-pub fn commands(op: Option<&str>) -> CliResult<Out> {
-    let docs = apidoc::ops();
-    let doc_of = |name: &str| docs.iter().find(|d| d.op == name);
-    if let Some(name) = op {
-        if !ALL_OPS.contains(&name) {
-            let near = apidoc::nearest(name, ALL_OPS.iter().copied(), 3);
-            let mut h = format!("valid ops: {}", ALL_OPS.join(", "));
-            if !near.is_empty() {
-                h = format!("did you mean '{}'? {h}", near.join("' or '"));
-            }
-            return Err(CliError::usage(format!("unknown op '{name}'")).hint(h));
-        }
-        let j = op_entry(name, doc_of(name), true);
-        let mut t = op_text(&j, true);
-        for (key, title) in [
-            ("selector", "selector (\"select\" holds exactly one key)"),
+/// Groups for the `meshforge ops` index (presentation only: an op missing
+/// here is listed under "other", so a new op always shows up).
+const INDEX_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "make",
+        &[
+            "create_primitive",
+            "revolve",
+            "loft",
+            "sweep",
+            "pipe",
+            "helix",
+            "thread",
+            "create_text",
+            "load_font",
+            "duplicate",
+            "join",
+            "delete_object",
+        ],
+    ),
+    (
+        "edit",
+        &[
+            "select",
+            "transform",
+            "extrude",
+            "inset",
+            "bevel",
+            "loop_cut",
+            "subdivide",
+            "mirror",
+            "array",
+            "solidify",
+            "boolean",
+            "displace",
+            "delete_faces",
+            "merge_by_distance",
+            "decimate",
+            "uv_unwrap",
+            "set_material",
+            "tag",
+            "untag",
+        ],
+    ),
+    (
+        "modifiers",
+        &[
+            "add_modifier",
+            "set_modifier",
+            "set_modifiers",
+            "remove_modifier",
+            "move_modifier",
+            "apply_modifier",
+        ],
+    ),
+    (
+        "session",
+        &[
+            "query",
+            "undo",
+            "redo",
+            "checkpoint",
+            "restore",
+            "list_checkpoints",
+            "drop_checkpoint",
+            "set_limits",
+        ],
+    ),
+    (
+        "files",
+        &[
+            "import_gltf",
+            "import_obj",
+            "import_stl",
+            "export_glb",
+            "export_stl",
+        ],
+    ),
+];
+
+/// The usage line of the index.
+const INDEX_USAGE: &str = "meshforge ops OP [OP...]: those ops in full (fields, defaults, ranges, examples); --sig: one line of fields per op; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
+
+/// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
+/// ops no group names come last under "other".
+fn index_groups() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = INDEX_GROUPS
+        .iter()
+        .map(|(g, ops)| {
             (
-                "edge_selector",
-                "edge selector (\"select\" holds exactly one key)",
-            ),
-        ] {
-            let Some(sel) = j[key].as_object() else {
+                *g,
+                ops.iter()
+                    .copied()
+                    .filter(|o| ALL_OPS.contains(o))
+                    .collect(),
+            )
+        })
+        .collect();
+    let other: Vec<&str> = ALL_OPS
+        .iter()
+        .copied()
+        .filter(|o| !INDEX_GROUPS.iter().any(|(_, g)| g.contains(o)))
+        .collect();
+    if !other.is_empty() {
+        out.push(("other", other));
+    }
+    out
+}
+
+/// `meshforge ops` with no op: every op name, grouped, in about 1 KB.
+fn index() -> Out {
+    let groups = index_groups();
+    let aliases: serde_json::Map<String, Value> = schema::OP_ALIASES
+        .iter()
+        .map(|(a, o)| (a.to_string(), json!(o)))
+        .collect();
+    let j = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ops": groups.iter().map(|(g, o)| (g.to_string(), json!(o))).collect::<serde_json::Map<_, _>>(),
+        "aliases": aliases,
+        "usage": INDEX_USAGE,
+    });
+    let mut t = format!(
+        "meshforge {} command API: {} ops. Run: meshforge apply -e '<json command or array>'\n",
+        env!("CARGO_PKG_VERSION"),
+        ALL_OPS.len()
+    );
+    for (g, ops) in &groups {
+        t.push_str(&format!("{g}: {}\n", ops.join(", ")));
+    }
+    let al: Vec<String> = schema::OP_ALIASES
+        .iter()
+        .map(|(a, o)| format!("{a} = {o}"))
+        .collect();
+    t.push_str(&format!("aliases: {}\n{INDEX_USAGE}\n", al.join(", ")));
+    Out { json: j, text: t }
+}
+
+/// One field as a signature item: `name?: type = default`; an enum shows
+/// its values in place of the type, a nested object its keys.
+fn sig_field(f: &schema::Field) -> String {
+    let ty = if !f.enum_values.is_empty() {
+        f.enum_values.join("|")
+    } else if !f.children.is_empty() {
+        let keys: Vec<String> = f
+            .children
+            .iter()
+            .map(|c| format!("{}{}", c.name, if c.required { "" } else { "?" }))
+            .collect();
+        format!("{{{}}}", keys.join(","))
+    } else {
+        f.ty.to_string()
+    };
+    let mut t = format!("{}{}: {ty}", f.name, if f.required { "" } else { "?" });
+    if let Some(d) = f.default {
+        t.push_str(&format!(" = {d}"));
+    }
+    t
+}
+
+/// The keys of a selector, one item each: `key: type (+option = default)`.
+fn sig_selector(keys: &[schema::SelectorKey]) -> String {
+    keys.iter()
+        .map(|k| {
+            let mut t = format!("{}: {}", k.key, k.ty);
+            if !k.options.is_empty() {
+                let o: Vec<String> = k.options.iter().map(sig_field).collect();
+                t.push_str(&format!(" (+{})", o.join(", +")));
+            }
+            t
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// One op as a signature: fields on one line, the example on the next
+/// (plus the selector's keys for ops that take one).
+fn signature(spec: &schema::OpSpec) -> (Value, String) {
+    let fields: Vec<String> = spec.fields.iter().map(sig_field).collect();
+    let sig = fields.join(", ");
+    let example = serde_json::from_str::<Value>(spec.example).unwrap_or(Value::Null);
+    let mut t = format!("{}: {sig}\n  e.g. {example}\n", spec.op);
+    let mut j = json!({"op": spec.op, "sig": sig, "example": example});
+    if spec.op == "select" {
+        let s = sig_selector(schema::SELECTOR_KEYS);
+        t.push_str(&format!("  select holds one of: {s}\n"));
+        j["selector"] = json!(s);
+    }
+    if spec.fields.iter().any(|f| f.ty == "edge_selector") {
+        let s = sig_selector(schema::EDGE_SELECTOR_KEYS);
+        t.push_str(&format!("  edge_selector holds one of: {s}\n"));
+        j["edge_selector"] = json!(s);
+    }
+    (j, t)
+}
+
+/// The canonical name of `name` (an op or one of its aliases), or a usage
+/// error that suggests the nearest ops.
+fn resolve(name: &str) -> CliResult<&'static str> {
+    if let Some(&o) = ALL_OPS.iter().find(|&&o| o == name) {
+        return Ok(o);
+    }
+    if let Some((_, o)) = schema::OP_ALIASES.iter().find(|(a, _)| *a == name) {
+        return Ok(o);
+    }
+    let near = apidoc::nearest(name, ALL_OPS.iter().copied(), 3);
+    let mut h = format!("valid ops: {}", ALL_OPS.join(", "));
+    if !near.is_empty() {
+        h = format!("did you mean '{}'? {h}", near.join("' or '"));
+    }
+    Err(CliError::usage(format!("unknown op '{name}'")).hint(h))
+}
+
+/// `meshforge ops [OP...] [--sig] [--all]` (JSON format).
+pub fn commands(names: &[String], sig: bool, all: bool) -> CliResult<Out> {
+    let ops: Vec<&'static str> = names.iter().map(|n| resolve(n)).collect::<CliResult<_>>()?;
+    if sig {
+        let list: Vec<&str> = if ops.is_empty() {
+            ALL_OPS.to_vec()
+        } else {
+            ops
+        };
+        let (mut js, mut t) = (Vec::new(), String::new());
+        for o in list {
+            let Some(spec) = schema::op_spec(o) else {
                 continue;
             };
-            t.push_str(&format!("\n  {title}:\n"));
-            for k in sel["exactly_one_of"].as_array().into_iter().flatten() {
-                t.push_str(&format!(
-                    "    {}: {} — {}\n",
-                    k["key"].as_str().unwrap_or(""),
-                    k["type"].as_str().unwrap_or(""),
-                    k["doc"].as_str().unwrap_or("")
-                ));
-                for o in k["options"].as_array().into_iter().flatten() {
-                    t.push_str(&format!("        + {}\n", field_text(o)));
-                }
+            let (j, s) = signature(spec);
+            js.push(j);
+            t.push_str(&s);
+        }
+        t.push_str("Fields: name?: optional, = default. Full detail: meshforge ops OP\n");
+        return Ok(Out {
+            json: json!({"signatures": js}),
+            text: t,
+        });
+    }
+    match ops.as_slice() {
+        [] if all => Ok(full_listing()),
+        [] => Ok(index()),
+        [one] => Ok(op_detail(one)),
+        many => {
+            let outs: Vec<Out> = many.iter().map(|o| op_detail(o)).collect();
+            let text = outs
+                .iter()
+                .map(|o| o.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Out {
+                json: json!({"commands": outs.into_iter().map(|o| o.json).collect::<Vec<_>>()}),
+                text,
+            })
+        }
+    }
+}
+
+/// One op in full: typed fields with docs, selector keys, the docs'
+/// prose and examples.
+fn op_detail(name: &str) -> Out {
+    let docs = apidoc::ops();
+    let doc_of = |n: &str| docs.iter().find(|d| d.op == n);
+    let j = op_entry(name, doc_of(name), true);
+    let mut t = op_text(&j, true);
+    for (key, title) in [
+        ("selector", "selector (\"select\" holds exactly one key)"),
+        (
+            "edge_selector",
+            "edge selector (\"select\" holds exactly one key)",
+        ),
+    ] {
+        let Some(sel) = j[key].as_object() else {
+            continue;
+        };
+        t.push_str(&format!("\n  {title}:\n"));
+        for k in sel["exactly_one_of"].as_array().into_iter().flatten() {
+            t.push_str(&format!(
+                "    {}: {} — {}\n",
+                k["key"].as_str().unwrap_or(""),
+                k["type"].as_str().unwrap_or(""),
+                k["doc"].as_str().unwrap_or("")
+            ));
+            for o in k["options"].as_array().into_iter().flatten() {
+                t.push_str(&format!("        + {}\n", field_text(o)));
             }
         }
-        if let Some(d) = doc_of(name).filter(|d| !d.description.is_empty()) {
-            t.push_str(&format!("\n{}\n", d.description));
-        }
-        t.push_str(&format!("\ntry: meshforge apply -e '{}'\n", j["example"]));
-        return Ok(Out { json: j, text: t });
     }
+    if let Some(d) = doc_of(name).filter(|d| !d.description.is_empty()) {
+        t.push_str(&format!("\n{}\n", d.description));
+    }
+    t.push_str(&format!("\ntry: meshforge apply -e '{}'\n", j["example"]));
+    Out { json: j, text: t }
+}
+
+/// `meshforge ops --all`: every op with its fields and examples, the
+/// selector, modifier types, types, error codes and reply shapes.
+fn full_listing() -> Out {
+    let docs = apidoc::ops();
+    let doc_of = |name: &str| docs.iter().find(|d| d.op == name);
     let list: Vec<Value> = ALL_OPS
         .iter()
         .map(|&o| op_entry(o, doc_of(o), false))
@@ -246,14 +501,25 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
         ));
     }
     t.push_str(
-        "\nDetails for one op: meshforge ops <op>. Machine-readable (default): meshforge ops\n",
+        "\nDetails: meshforge ops OP [OP...]; one line per op: meshforge ops --sig; machine-readable: meshforge ops --all\n",
     );
-    Ok(Out { json: j, text: t })
+    Out { json: j, text: t }
 }
 
 /// `meshforge ops --format json-schema|gbnf`: the generated exports, printed
 /// as they are (text output; no `ok` key is added).
-pub fn export(format: &str, op: Option<&str>) -> CliResult<Out> {
+pub fn export(format: &str, ops: &[String]) -> CliResult<Out> {
+    let op = match ops {
+        [] => None,
+        [one] => Some(one.as_str()),
+        _ => {
+            return Err(CliError::usage(format!(
+                "--format {format} takes at most one op, got {}",
+                ops.len()
+            ))
+            .hint("ask for one op at a time, or none for the whole API"))
+        }
+    };
     use meshforge::command::schema_export as ex;
     let unknown = |name: &str| {
         CliError::usage(format!("unknown op '{name}'"))

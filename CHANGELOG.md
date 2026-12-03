@@ -13,6 +13,36 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Brief replies (all front ends) drop lines that only echo the request: a
+  batch keeps a line only when it has news (warnings, a payload such as
+  `query`, a `select` count, `closed: false`, `assigned_faces: 0`); the
+  reply's new `applied` counts the commands that ran and each kept line
+  carries its `index`. Lines with only `new`, `deleted`, `material`,
+  `assigned_faces`, `closed: true`, `new_tags` or (outside `select`)
+  `selected` are left out; `renumbered` keeps a line (old ids are void), as
+  do `new` / `deleted` names the `objects` summary cuts; `"reply":"full"`
+  results are never left out.
+- `transform` without `target`, `faces` or `vertices` on an object with
+  nothing selected moves the whole object and warns (it was an
+  `empty_selection` error); an explicit `"target":"selection"` still fails.
+- Brief replies no longer carry the undo depth (`undo`; `redo` stays when
+  non-zero). Full results keep `history`.
+- CLI: a single command replies brief by default too (its one short line
+  plus the `objects` summary; payloads such as `query`, `export_glb`'s
+  `glb_path` and `undo`'s `reverted` stay). `--full` or the command's
+  `"reply":"full"` gives the old full reply; `--brief` is now the default.
+  A single `query` is brief too: its lists (ids, selection, ...) are capped
+  at 32 entries with a `brief_truncated` marker; `--full` for everything.
+  The Rust and JS `Session` APIs keep full replies by default.
+- CLI: brief replies leave out the `--session` path, errors included;
+  `--full` keeps it.
+- CLI: plain `meshforge ops` prints a grouped index of op names (about
+  0.9 KB) instead of the whole schema (95 KB of JSON, 23 KB as text); the
+  old listing is `meshforge ops --all` (`--all --text` for the text form).
+  `meshforge ops --json` is the index too.
+
 ### Added
 
 - Rigging in the command API (native and wasm): `create_skeleton` (joints
@@ -25,6 +55,25 @@ For game code written against rc.1, the short upgrade guide is
   per-object detail; `export_glb` writes the skin. New schema type `joint[]`.
   Work is capped (live vertices x deforming joints, `budget_exceeded` with
   `"limit_kind":"weights"`) and skeletons at 1024 joints.
+- CLI: `meshforge ops OP1 OP2 ...` shows several ops at once (JSON
+  `{"commands":[...]}`); `--sig` prints signatures, one line of fields,
+  types and defaults per op plus an example (`ops create_primitive
+  transform boolean --sig --text` is about 1 KB); op aliases (`lathe`,
+  `tube`) resolve. `--format json-schema|gbnf`, `ops_schema()` and the d.ts
+  are unchanged except for the new fields below (cube `size` as `[x, y, z]`,
+  `query` `include` `volume` / `area`).
+- SKILL.md and AGENTS.md: a "Common ops" block with the exact fields and
+  defaults of create_primitive (every kind), transform, boolean,
+  delete_object, duplicate, set_material, array, revolve, select, extrude,
+  inset, bevel, query, export_glb, auto_weights and transfer_weights, so a
+  typical prop needs no lookup.
+  SKILL.md's crate example gave way to it; a CLI test checks every inline
+  example and `field?` name against the schema.
+- `create_primitive` cube: `size` also takes `[x, y, z]` for a box of that
+  extent (a number is unchanged, bit for bit).
+- `query` `include` `volume` (synonym `area`): `area`, `closed` (no
+  boundary loops) and, when closed, `volume` (signed; shells summed) of
+  what export writes.
 
 ## [0.3.0] - unreleased (release candidate)
 

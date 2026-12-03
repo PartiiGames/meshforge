@@ -22,9 +22,9 @@ pub enum Command {
         /// Object name. Default: the kind name, made unique (`cube`, `cube.1`, ...).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// Cube edge length (default 1).
+        /// Cube edge length (default 1), or `[x, y, z]` for a box.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<f32>,
+        size: Option<ScaleArg>,
         /// Radius: sphere / cylinder / cone (default 0.5), torus ring (0.5),
         /// capsule (0.25).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1980,6 +1980,11 @@ pub enum QueryItem {
     Modifiers,
     /// The face tags present, with face counts.
     Tags,
+    /// Volume, surface area and whether the mesh is closed (of what export
+    /// writes).
+    Volume,
+    /// Same as `volume`.
+    Area,
 }
 
 // ---------------------------------------------------------------------------
@@ -2281,6 +2286,18 @@ pub struct QueryOutput {
     /// Face tags present on the object, with how many faces carry each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<std::collections::BTreeMap<String, usize>>,
+    /// `volume` / `area`: enclosed volume, of what export writes, only when
+    /// `closed`. Signed: negative when the faces point inwards. Shells are
+    /// summed, so overlapping shells count their shared space twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// `volume` / `area`: total surface area, of what export writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// `volume` / `area`: true when the mesh has no boundary loops (no
+    /// boundary edges: watertight), of what export writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
     /// True if `faces` or `vertices` hit `limit`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,

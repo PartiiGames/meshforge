@@ -100,7 +100,7 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
-| `objects`, `undo` | brief replies only, at the top level: see "Brief replies" |
+| `objects`, `applied`, `redo` | brief replies only, at the top level: see "Brief replies" |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -111,7 +111,8 @@ Full results repeat counts, selection, stats and history for every
 command, which adds up in a batch. For agent loops, add `"reply":"brief"`
 to a command (or set it for the session with
 `{"op":"set_limits","default_reply":"brief"}`; the CLI uses brief replies
-for batches by default). Then:
+for every command by default, `--full` or a command's `"reply":"full"`
+opting out; the Rust and JS `Session` APIs stay full by default). Then:
 
 * each command's result is **one short line**: `op`, `object`, `"ok":true`,
   `new` / `deleted` (object names), `selected` (a count only, such as
@@ -125,11 +126,24 @@ for batches by default). Then:
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
   left out: select parts by tag; a `points` path over 64 points reads
   `"elided (N): reply full"` (`path_length` stays);
+* in a batch, **lines that only echo the request are left out**: a line
+  is kept only when it has news, that is `warnings`, a payload (`query`,
+  `uv`, `limits`, `checkpoints`, `import`, `points`, `text`, `font`,
+  `glb_bytes`, `path`, `stats`, `reverted`, `reapplied`, `tagged_faces`,
+  ...), the count of a `select`, `closed: false` or `assigned_faces: 0`.
+  A line carrying only `new`, `deleted`, `material`, `assigned_faces`,
+  `closed: true`, `new_tags` or (for ops other than `select`) `selected` is
+  dropped; `renumbered` (old ids are void) keeps it, and so do `new` /
+  `deleted` names the `objects` summary leaves out. Then `"applied":n` counts the commands that ran
+  and each kept line carries its `index` in the batch. A batch where every
+  line has news keeps them all, without `applied` or indices. Results a
+  command asked in full (`"reply":"full"`) are never dropped;
 * the reply ends with **one summary per object** the command or batch
   touched, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
   modifiers evaluated; the box rounded to 4 decimals), or
-  `{"name","deleted":true}`; then `undo` (and `redo` when non-zero).
+  `{"name","deleted":true}`; then `redo` when there are steps to redo. The
+  undo depth is not in brief replies (full results carry `history`).
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. **Errors are
@@ -154,11 +168,24 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":1}`
+Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+
+A batch (a single command keeps its line):
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"step_demo"},
+  {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
+  {"op":"extrude","object":"step_demo","distance":0.5}
+]
+```
+
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,642 bytes in full and 946 bytes brief (about 1,160 vs 240 tokens,
-estimated as bytes / 4).
+4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
+estimated as bytes / 4): every line only echoed its command, so the reply
+is `applied`, an empty `results` and the summary.
 
 ## Commands
 
@@ -167,7 +194,8 @@ show their default in the description.
 
 ### create_primitive
 
-Adds an object. `kind`: `cube` (`size` 1), `grid` (`nx` 1, `ny` 1,
+Adds an object. `kind`: `cube` (`size` 1, or `[x, y, z]` for a box of
+that extent), `grid` (`nx` 1, `ny` 1,
 `size_x` 1, `size_y` 1; lies in XY facing +Z), `uv_sphere` (`radius` 0.5,
 `segments` 16, `rings` 8), `cylinder` along Y (`radius` 0.5, `height` 1,
 `segments` 16, `capped` true), `cone` along Y with the apex up (`radius`
@@ -184,6 +212,10 @@ segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 
 ```json
 {"op":"create_primitive","kind":"cube","name":"box","size":2}
+```
+
+```json
+{"op":"create_primitive","kind":"cube","name":"plank","size":[1.2,0.05,0.3],"center":[0,0.5,0]}
 ```
 
 ```json
@@ -329,8 +361,10 @@ key inside names its path (`field` `select.of.tag`).
 Scales, then rotates (Euler degrees, X then Y then Z), then translates
 vertices about a `pivot`: `centroid` (default; mean of the moved vertices),
 `bbox_center`, `origin`, or a point `[x,y,z]`. What moves: `faces` (their
-vertices) or `vertices` if given, else `target`: `selection` (default; an
-error if nothing is selected) or `object`. `scale` is a number or `[x,y,z]`;
+vertices) or `vertices` if given, else `target`: `selection` (default) or
+`object`. Without `target` and with nothing selected (a new object), the
+whole object moves and the result carries a warning saying so; an explicit
+`"target":"selection"` with nothing selected is an `empty_selection` error. `scale` is a number or `[x,y,z]`;
 a 0 on any axis is an `invalid_argument` (it would collapse faces to zero
 area; use 0.001 to flatten).
 
@@ -727,7 +761,13 @@ overlapping in one object, normal for kitbashed props), with up to 16
 On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
 skeleton), `modifiers` (the modifier stack, see above), `tags` (each face
-tag present with its face count, `{"side":4,"top":1,...}`). `faces` entries
+tag present with its face count, `{"side":4,"top":1,...}`), `volume` (or
+its synonym `area`: adds `volume`, the enclosed volume, signed so it is
+negative when the faces point inwards and meaningful only when closed;
+`area`, the surface area; and `closed`, true when there are no boundary
+loops; all of what export writes; `volume` is left out of an open mesh,
+and the shells of one object are summed, so overlapping shells count their
+shared space twice). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -743,6 +783,12 @@ the selection, else everything, up to `limit` (256).
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
 ```
+
+```json
+{"op":"query","object":"box","include":["volume"]}
+```
+
+Result for the 2 m cube: `"query":{"volume":8,"area":24,"closed":true}`.
 
 Result: `{"op":"query","object":"box","counts":{...},"query":{"counts":{"vertices":8,"edges":12,"faces":6,"triangles":12,"vertex_slots":8,"face_slots":6,"shells":1,"boundary_loops":0},"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]},"faces":[{"id":0,"centroid":[0,0,-1],"normal":[0,0,-1],"area":4,"vertices":[0,2,3,1]},...]},...}`
 
@@ -1583,7 +1629,7 @@ deforming joints is over 67108864: decimate first, or use fewer joints.
 
 ## Error codes
 
-`meshforge ops --json` (or `meshforge::command::schema::ops_schema()`) gives
+`meshforge ops --all` (or `meshforge::command::schema::ops_schema()`) gives
 every op's fields with types, defaults and ranges, the selector keys and
 these codes with their fields, generated from the parser.
 
