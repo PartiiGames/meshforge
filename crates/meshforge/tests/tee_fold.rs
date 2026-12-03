@@ -739,7 +739,7 @@ fn lines(b: &Body, mask: &[bool]) -> Vec<(String, Vec<(f32, Vec<usize>)>)> {
     let nb = ((neck[1] + 0.06 * k - hips[1]) / step).ceil() as usize;
     let mut out = Vec::new();
     // front midline, front of each armpit (0.75 of the arm joint's x), back midline
-    for (label, xc, front) in [("front mid", 0.0f32, true), ("front x=+0.75A", 0.75 * ax, true), ("front x=-0.75A", -0.75 * ax, true), ("back mid", 0.0, false)] {
+    for (label, xc, front) in [("front mid", 0.0f32, true), ("front x=+0.75A", 0.75 * ax, true), ("back mid", 0.0, false), ("back x=+0.5A", 0.5 * ax, false)] {
         let mut bins = vec![Vec::new(); nb];
         for v in 0..b.pos.len() {
             let p = b.pos[v];

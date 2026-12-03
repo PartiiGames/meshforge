@@ -80,9 +80,12 @@ impl SpineChain {
         if chain.len() < 2 {
             return None;
         }
-        let y: Vec<f32> = chain.iter().map(|&j| rig.pos[j as usize][1]).collect();
-        if y.windows(2).any(|w| w[1] < w[0]) {
-            return None;
+        // Bind heights, made non-decreasing: a spine joint a few mm under
+        // the hips joint (hlab's woman: `Spine` 0.4 mm below `Hips`) starts
+        // where the hips joint does.
+        let mut y: Vec<f32> = chain.iter().map(|&j| rig.pos[j as usize][1]).collect();
+        for i in 1..y.len() {
+            y[i] = y[i].max(y[i - 1]);
         }
         let h = tune("SH", SH) * (y[y.len() - 1] - y[0]);
         if h <= 0.0 {
