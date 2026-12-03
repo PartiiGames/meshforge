@@ -51,6 +51,11 @@ to crates/meshforge with features "command" and "rayon" (listed above). All pure
   - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
 - The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
 
+crates/meshforge-mcp (binary `meshforge-mcp`; publish = false) adds no third-party dependencies:
+it uses crates/meshforge, crates/meshforge-cli and serde_json, listed above. The Model Context
+Protocol (JSON-RPC 2.0 over stdio) is implemented from its published specification
+(modelcontextprotocol.io); no MCP SDK code was used.
+
 web/ preview page:
 - three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from
   cdn.jsdelivr.net (pinned version); not vendored in this repository.

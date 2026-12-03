@@ -10,6 +10,7 @@ Status: early development.
 - `crates/meshforge`: core (half-edge mesh, edit ops, export). No GPU.
 - `crates/meshforge-wasm`: wasm-bindgen bindings.
 - `crates/meshforge-cli`: the `meshforge` command-line tool (apply JSON commands, sessions, PNG previews, info/validate, weights); see `docs/cli.md`.
+- `crates/meshforge-mcp`: `meshforge-mcp`, an MCP server over stdio so any MCP client (Claude Code, Claude Desktop, ...) can drive a session; see `docs/mcp.md`. Not published.
 - `crates/meshforge-lab`: parameter hot-reload harness for the skin weights (edit a params JSON, get council metrics and renders in seconds); see `docs/lab.md`. Not published.
 - `web/`: three.js preview page (`scripts/build-wasm.sh`, then serve `web/`).
 - `docs/command-api.md`: the JSON command API agents use (`meshforge::command`).
