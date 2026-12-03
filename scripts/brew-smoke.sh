@@ -9,8 +9,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 VER=${1:?usage: $0 <version> <release dir>}
 REL=$(cd "${2:?usage: $0 <version> <release dir>}" && pwd)
+# Some farm nodes run jobs with HOME=/nonexistent; Homebrew needs a real,
+# writable HOME (taps, cache, logs), so give it a job-local one.
+JOBHOME=$(mktemp -d)
+export HOME=$JOBHOME HOMEBREW_CACHE=$JOBHOME/cache HOMEBREW_LOGS=$JOBHOME/logs HOMEBREW_TEMP=$JOBHOME/tmp
+mkdir -p "$HOMEBREW_TEMP"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_ENV_HINTS=1
-B=$(mktemp -d)/brew
+B=$JOBHOME/brew
 git clone -q --depth 1 https://github.com/Homebrew/brew "$B"
 export PATH="$B/bin:$PATH"
 brew --version
