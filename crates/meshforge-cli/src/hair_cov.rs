@@ -190,7 +190,20 @@ pub(super) fn view(cam: &Camera, sc: &Scene, xf: Option<(&BoneXf, &BoneXf)>, set
             v.bare_pct = if v.scalp_px > 0 { (100.0 * sum / v.scalp_px as f64) as f32 } else { 0.0 };
             // Hair: pixels the hair changed (against the hairless render).
             let hair: Vec<bool> = (0..n).map(|i| diff(&r2, &r0, i) > 12.0).collect();
-            let (spots, largest, holes, hole_px) = blobs(&bare, &hair, cam.width, cam.height, 3);
+            let dbg = std::env::var("MF_COV_DEBUG").ok().filter(|_| xf.is_none());
+            let mut hm = vec![false; if dbg.is_some() { n } else { 0 }];
+            let (spots, largest, holes, hole_px) = blobs(&bare, &hair, cam.width, cam.height, 3, dbg.as_ref().map(|_| &mut hm));
+            if let Some(dir) = &dbg {
+                // Debug: hole pixels in magenta over the render.
+                let n2 = DEBUG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut img = r2.clone();
+                for (i, &hp) in hm.iter().enumerate() {
+                    if hp {
+                        img[3 * i..3 * i + 3].copy_from_slice(&[255, 0, 255]);
+                    }
+                }
+                let _ = std::fs::write(format!("{dir}/holes_{n2:03}.png"), crate::render::png::encode_rgb(cam.width as u32, cam.height as u32, &img));
+            }
             v.spots = spots;
             v.largest = largest;
             v.holes = holes;
@@ -202,7 +215,7 @@ pub(super) fn view(cam: &Camera, sc: &Scene, xf: Option<(&BoneXf, &BoneXf)>, set
 
 /// 4-connected components of `m` with at least `min` pixels: (count,
 /// largest, holes, hole pixels). A hole's border is at least 75 % `ring`.
-fn blobs(m: &[bool], ring: &[bool], w: usize, h: usize, min: u32) -> (u32, u32, u32, u32) {
+fn blobs(m: &[bool], ring: &[bool], w: usize, h: usize, min: u32, mut mask: Option<&mut Vec<bool>>) -> (u32, u32, u32, u32) {
     let mut seen = vec![false; m.len()];
     let (mut count, mut largest, mut holes, mut hole_px) = (0u32, 0u32, 0u32, 0u32);
     let mut stack = Vec::new();
@@ -213,8 +226,12 @@ fn blobs(m: &[bool], ring: &[bool], w: usize, h: usize, min: u32) -> (u32, u32, 
         seen[s] = true;
         stack.push(s);
         let (mut size, mut border, mut ringed) = (0u32, 0u32, 0u32);
+        let mut comp = Vec::new();
         while let Some(i) = stack.pop() {
             size += 1;
+            if mask.is_some() {
+                comp.push(i);
+            }
             let (x, y) = (i % w, i / w);
             let nb = [
                 (x > 0).then(|| i - 1),
@@ -246,6 +263,11 @@ fn blobs(m: &[bool], ring: &[bool], w: usize, h: usize, min: u32) -> (u32, u32, 
             if border > 0 && ringed * 4 >= border * 3 {
                 holes += 1;
                 hole_px += size;
+                if let Some(mk) = mask.as_deref_mut() {
+                    for &i in &comp {
+                        mk[i] = true;
+                    }
+                }
             }
         }
     }
