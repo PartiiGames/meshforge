@@ -554,13 +554,7 @@ pub(super) fn clavicle_sternum_pass(
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
     let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
-    // The trunk band's top-k runs whether or not a cap bound: skipped where
-    // none did, a band row's spine split would depend on how much girdle
-    // reached the caps (`ShoulderStyle::Hlab` on the CC0 body binds none
-    // and kept the output's hard top-4 cut, 0.05 off `Heat`'s on the belly).
-    let band = trunk_band(pos, &gs, skel, rig, &keep_out);
     if !mask.contains(&true) || stiffness.n() != mask.len() {
-        soft_top_k(w, &band, k_out);
         return mask.iter().filter(|&&m| m).count();
     }
     // Mean edge over the triangles the cap touched, in clavicle lengths.
@@ -590,6 +584,7 @@ pub(super) fn clavicle_sternum_pass(
         }
     }
     smooth(w, stiffness, iters, 0.5, Some(&mask));
+    let band = trunk_band(pos, &gs, skel, rig, &keep_out);
     let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
     soft_top_k(w, &rows, k_out);
     mask.iter().filter(|&&m| m).count()
