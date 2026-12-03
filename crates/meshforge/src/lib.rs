@@ -55,6 +55,7 @@ pub mod ops;
 mod primitives;
 pub mod scene;
 pub mod skin;
+pub mod text;
 pub mod trimesh;
 #[cfg(feature = "uv")]
 pub mod uv;

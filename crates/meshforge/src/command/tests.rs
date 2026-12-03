@@ -888,10 +888,11 @@ fn doc_examples_run_in_sequence() {
         let code = out["error"]["code"].as_str().unwrap_or_default();
         let op: Value = serde_json::from_str(&ex).unwrap();
         // Stubbed ops, ops whose cargo feature is off, and the placeholder
-        // glTF bytes.
+        // glTF and font bytes (and a font path, which only the CLI reads).
         let expected = code == "not_implemented"
             || code == "unsupported_op"
-            || (op["op"] == "import_gltf" && code == "invalid_argument");
+            || (op["op"] == "import_gltf" && code == "invalid_argument")
+            || (op["op"] == "load_font" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
     }
 }

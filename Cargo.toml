@@ -14,6 +14,12 @@ rust-version = "1.85"
 lto = true
 codegen-units = 1
 
+# ttf-parser has debug_assert!s on offsets that damaged fonts can reach (it
+# then returns None, as in release). Off in debug builds too, so the
+# damaged-font fuzz test sees what release and wasm do.
+[profile.dev.package.ttf-parser]
+debug-assertions = false
+
 # Iteration loops (targeted tests on hlab bodies, sweeps, harnesses): fast and
 # incremental, no LTO. Benchmarks and shipped builds keep `release`.
 # Use: cargo test --profile loop --test x filter
