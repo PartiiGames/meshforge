@@ -15,7 +15,8 @@
 //!
 //! Scalp: `{"positions": [[x, y, z], ...] | [x, y, z, ...],
 //! "triangles" | "indices": [[a, b, c], ...] | [a, b, c, ...],
-//! "coverage": [...], "parting": [...]}`.
+//! "coverage": [...], "parting": [...]}`. hlab's scalp names the coverage
+//! `hairline_coverage`; it is read as the coverage when `coverage` is absent.
 
 use super::{Guides, Scalp, Strand, StrandRoot};
 use crate::math::Point3;
@@ -162,7 +163,7 @@ pub fn read_scalp(bytes: &[u8]) -> Result<Scalp, JsonError> {
     if tr.iter().flatten().any(|&v| v as usize >= pos.len()) {
         return err("scalp JSON: triangle index out of range");
     }
-    let coverage = get(&doc, &["coverage", "density"]).and_then(f32s).unwrap_or_default();
+    let coverage = get(&doc, &["coverage", "density", "hairline_coverage"]).and_then(f32s).unwrap_or_default();
     let parting = get(&doc, &["parting", "part"]).and_then(f32s);
     Ok(Scalp {
         positions: pos.iter().map(|p| p.map(|c| c * s)).collect(),
@@ -257,5 +258,15 @@ mod tests {
         };
         assert_eq!(read_scalp(&write_scalp(&s)).unwrap(), s);
         assert!(read_scalp(br#"{"positions":[0,0,0],"triangles":[0,1,2]}"#).is_err());
+    }
+
+    #[test]
+    fn reads_hlab_hairline_coverage() {
+        let j = br#"{"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
+            "hairline_coverage":[1,0.5,0],"root_coverage":[1,1,1],
+            "parting":{"kind":"side","x":0.012,"from_z":-0.03}}"#;
+        let s = read_scalp(j).unwrap();
+        assert_eq!(s.coverage, vec![1.0, 0.5, 0.0]);
+        assert_eq!(s.parting, None);
     }
 }

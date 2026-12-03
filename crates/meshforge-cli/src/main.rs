@@ -13,6 +13,9 @@ mod commands;
 mod error;
 mod face;
 mod hair;
+mod hair_cov;
+mod hair_cov_cli;
+mod hair_render;
 mod hints;
 mod inspect;
 mod limits;
@@ -266,6 +269,24 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Metric raster resolution.
         #[arg(long, default_value_t = 256)]
         res: usize,
+    },
+    /// Render-based bare scalp and holes of a hair-card bake (hlab style folder), per view and run frame.
+    #[command(after_help = "Examples:\n  meshforge hair-coverage styles/woman-bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/woman-bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
+    HairCoverage {
+        /// hlab style folder.
+        dir: String,
+        /// Tiers (hero, game).
+        #[arg(long, default_value = "hero,game")]
+        tiers: String,
+        /// Cards JSON instead of the tier's bake (positions mm, triangles, uvs, optional weights).
+        #[arg(long, value_name = "FILE")]
+        cards: Option<String>,
+        /// Write the JSON here.
+        #[arg(long, value_name = "FILE")]
+        out: Option<String>,
+        /// Write debug renders of the stills here (cov_NNN.png: scalp in red; holes_NNN.png: holes in magenta).
+        #[arg(long, value_name = "DIR")]
+        debug_dir: Option<String>,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
@@ -589,6 +610,13 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        Cmd::HairCoverage { dir, tiers, cards, out, debug_dir } => hair_cov_cli::coverage(&hair_cov_cli::CovArgs {
+            dir,
+            tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            cards,
+            out,
+            debug_dir,
+        }),
         Cmd::Weights {
             body,
             skeleton_from,

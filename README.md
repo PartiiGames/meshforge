@@ -13,6 +13,7 @@ Status: early development.
 - `crates/meshforge-lab`: parameter hot-reload harness for the skin weights (edit a params JSON, get council metrics and renders in seconds); see `docs/lab.md`. Not published.
 - `web/`: three.js preview page (`scripts/build-wasm.sh`, then serve `web/`).
 - `docs/command-api.md`: the JSON command API agents use (`meshforge::command`).
+- `docs/hair-coverage.md`: `meshforge hair-coverage`, bare scalp and holes of a hair-card bake as the council sheets show it.
 - `benches/`: criterion benchmarks.
 - `bench-blender/`: headless Blender comparison harness (our own scripts; Blender is run as an external program, none of its code is included).
 

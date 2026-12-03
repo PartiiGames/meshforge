@@ -20,10 +20,12 @@
 
 mod build;
 mod cleanup;
+pub mod fit;
 pub(crate) mod geom;
 pub mod json;
 mod lod;
 pub mod metrics;
+pub mod motion;
 pub mod physics;
 pub(crate) mod raster;
 mod rig;
