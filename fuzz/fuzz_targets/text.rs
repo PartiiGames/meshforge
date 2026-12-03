@@ -54,8 +54,11 @@ fuzz_target!(|data: &[u8]| {
         }
         Err(_) => Font::Builtin,
     };
+    // build_text leaves these checks to its callers (the command layer
+    // makes them); the command path below gets the raw values.
+    let valid = o.size.is_finite() && o.size > 0.0 && o.depth.is_finite() && o.depth > 0.0 && o.bevel.is_finite() && o.bevel >= 0.0;
     let pred = predict_faces(&text, &font, &o);
-    if let Ok(t) = build_text(&text, &font, &o) {
+    if let Some(Ok(t)) = valid.then(|| build_text(&text, &font, &o)) {
         let mut faces = 0u64;
         for m in &t.meshes {
             check_mesh(m, &format!("text {text:?}"));

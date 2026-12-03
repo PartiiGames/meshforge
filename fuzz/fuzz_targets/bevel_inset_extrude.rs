@@ -33,8 +33,9 @@ fuzz_target!(|data: &[u8]| {
         let euler = m.euler_characteristic();
         let closed = is_closed(&m);
         let faces: Vec<FaceId> = m.faces().collect();
-        let what = format!("step {step}");
-        match b.u8() % 4 {
+        let kind = b.u8() % 4;
+        let what = format!("step {step} ({})", ["extrude", "inset", "bevel_edges", "bevel_vertices"][kind as usize]);
+        match kind {
             0 => {
                 let sel: Vec<FaceId> = subset(&mut b, faces.len()).into_iter().map(|i| faces[i]).collect();
                 let d = b.finite_in(-1.0, 1.0); // the command layer rejects non-finite values
