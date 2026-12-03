@@ -437,7 +437,7 @@ declare module "meshforge" {
     /** Store normals that keep the big faces flat-shaded. Default false. */
     harden_normals?: boolean;
   }
-  /** Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center). The original keeps its ids; the copies' faces are selected.
+  /** Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center, rotate_copies); count2/offset2 and count3/offset3 repeat the row into a 2D/3D grid. The original keeps its ids; the copies' faces are selected.
    *  @example {"count":3,"object":"chest","offset":[1.5,0,0],"op":"array"} */
   export interface ArrayCommand {
     op: "array";
@@ -455,6 +455,16 @@ declare module "meshforge" {
     center?: Vec3;
     /** Weld coincident vertices where copies touch (0 = off). Default 0. Range >= 0. */
     merge_distance?: number;
+    /** Radial: turn each copy with its position; false keeps copies upright and only moves them around the axis (stool legs). Default true. */
+    rotate_copies?: boolean;
+    /** Grid: repeat the whole row this many times along offset2 (count*count2*count3 <= 10000). Range >= 1, <= 10000. */
+    count2?: number;
+    /** Grid: translation between rows (required with count2). */
+    offset2?: Vec3;
+    /** Grid: repeat all rows this many times along offset3. Range >= 1, <= 10000. */
+    count3?: number;
+    /** Grid: translation between layers (required with count3). */
+    offset3?: Vec3;
   }
   /** Gives a surface thickness: a reversed inner shell plus rim quads along open boundaries. Selects the inner shell.
    *  @example {"object":"sheet","op":"solidify","thickness":0.05} */
@@ -769,6 +779,86 @@ declare module "meshforge" {
     /** Face ids (non-empty). Default: the object's current face selection. */
     faces?: number[];
   }
+  /** Imports an STL file (binary or ASCII) given as base64, as one object: corners within weld_distance are welded into a half-edge mesh. The result's import block reports format, triangles, vertices, watertight and any repair (non-manifold edges cut, vertices split, degenerate triangles dropped, open boundary edges), with a warning when the input was not a clean closed mesh.
+   *  @example {"data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri","op":"import_stl"} */
+  export interface ImportStlCommand {
+    op: "import_stl";
+    /** The file bytes. */
+    data: string;
+    /** Object name (must be new). Default "stl". */
+    name?: string;
+    /** Weld corners closer than this; 0 joins only identical corners. Default 0.00001. Range >= 0. */
+    weld_distance?: number;
+    /** The file is Z-up (3D printing, CAD): turn it to Y-up. Default false. */
+    z_up?: boolean;
+  }
+  /** Exports objects (default all) as one binary STL (triangulated, facet normals; no materials or UVs), returned base64 in stl_base64, with stl_bytes and stats {tris, vertices, bbox}.
+   *  @example {"objects":["tri"],"op":"export_stl","path":"out/tri.stl","z_up":true} */
+  export interface ExportStlCommand {
+    op: "export_stl";
+    /** Object names. Default: all objects. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64). */
+    path?: string;
+  }
+  /** A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output "path" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.
+   *  @example {"name":"spring","op":"helix","pitch":0.15,"radius":0.3,"tube_radius":0.03,"turns":6} */
+  export interface HelixCommand {
+    op: "helix";
+    /** Object name (must be new). Default: helix, made unique. */
+    name?: string;
+    /** Start radius (axis to path). Default 0.5. Range > 0. */
+    radius?: number;
+    /** Rise per turn. Default 0.25. Range > 0. */
+    pitch?: number;
+    /** Number of turns (fractions allowed). Default 3. Range > 0. */
+    turns?: number;
+    /** End radius as a fraction of radius (1 straight, 0.5 narrowing). Default 1. Range >= 0. */
+    taper?: number;
+    /** right: counter-clockwise seen from above while rising (standard); left: clockwise. Default "right". */
+    handedness?: "right" | "left";
+    /** Path segments per turn. Default 32. Range >= 3, <= 4096. */
+    segments_per_turn?: number;
+    /** Moves the result here. Default [0,0,0]. */
+    center?: Vec3;
+    /** Tube radius: below the smallest helix radius, and 2*tube_radius below pitch when turns > 1. Default 0.05. Range > 0. */
+    tube_radius?: number;
+    /** Segments around the tube. Default 8. Range >= 3, <= 1024. */
+    tube_segments?: number;
+    /** Close the tube ends. Default true. */
+    capped?: boolean;
+    /** tube: a new object; path: only the points (no object). Default "tube". */
+    output?: "tube" | "path";
+  }
+  /** A threaded rod along Y (a bolt shaft), centred on the origin: a closed manifold shell with a trapezoid screw thread between radius - depth and radius. Join a cylinder or cube on top for the head.
+   *  @example {"length":0.6,"name":"bolt","op":"thread","pitch":0.05,"radius":0.1} */
+  export interface ThreadCommand {
+    op: "thread";
+    /** Object name (must be new). Default: thread, made unique. */
+    name?: string;
+    /** Major (crest) radius. Default 0.25. Range > 0. */
+    radius?: number;
+    /** Rod length along Y. Default 1. Range > 0. */
+    length?: number;
+    /** Crest to crest along Y. Default 0.1. Range > 0. */
+    pitch?: number;
+    /** Thread depth, crest to root; below radius. Default 0.6 x pitch. Range > 0. */
+    depth?: number;
+    /** Vertices around. Default 32. Range >= 8, <= 1024. */
+    segments?: number;
+    /** Vertex rows per pitch (more = sharper crests). Default 12. Range >= 4, <= 256. */
+    rows_per_pitch?: number;
+    /** right (standard screws) or left. Default "right". */
+    handedness?: "right" | "left";
+    /** Fade the thread out over one pitch at each end (plain round ends). Default true. */
+    runout?: boolean;
+    /** Moves the result here. Default [0,0,0]. */
+    center?: Vec3;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -806,7 +896,11 @@ declare module "meshforge" {
     | JoinCommand
     | BooleanCommand
     | TagCommand
-    | UntagCommand;
+    | UntagCommand
+    | ImportStlCommand
+    | ExportStlCommand
+    | HelixCommand
+    | ThreadCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
@@ -884,6 +978,16 @@ declare module "meshforge" {
     center?: Vec3;
     /** Weld coincident vertices of neighbouring copies (0 = off). Default 0. Range >= 0. */
     merge_distance?: number;
+    /** Radial: turn copies with their position (false: keep them upright). Default true. */
+    rotate_copies?: boolean;
+    /** Grid: repeats of the row along offset2. Range >= 1, <= 10000. */
+    count2?: number;
+    /** Grid: translation between rows. */
+    offset2?: Vec3;
+    /** Grid: repeats of all rows along offset3. Range >= 1, <= 10000. */
+    count3?: number;
+    /** Grid: translation between layers. */
+    offset3?: Vec3;
   }
   /** Thickness: an inner shell plus rim quads along boundaries. */
   export interface SolidifyModifier {
@@ -930,7 +1034,7 @@ declare module "meshforge" {
     | { faces: number[]; }
     /** These vertex ids (a vertex selection). */
     | { vertices: number[]; }
-    /** Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has. */
+    /** Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft, sweep; helix tubes get side / cap_start / cap_end, thread rods side / top / bottom). Tags follow their faces through every edit; query lists the tags an object has. */
     | { tag: string; };
   /** Edges named by rule (bevel's "select"): exactly one key plus that key's options. */
   export type EdgeSelector =
