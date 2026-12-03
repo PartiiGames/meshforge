@@ -414,7 +414,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "array",
-        summary: "Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center). The original keeps its ids; the copies' faces are selected.",
+        summary: "Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center, rotate_copies); count2/offset2 and count3/offset3 repeat the row into a 2D/3D grid. The original keeps its ids; the copies' faces are selected.",
         fields: &[
             OBJECT,
             Field::req("count", "int", "Copies including the original.").range(1.0, 10000.0),
@@ -423,6 +423,11 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("angle_deg", "number", "Radial: total angle; a full turn spaces copies 360/count apart, a partial one puts the last copy at the angle.").def("360"),
             Field::opt("center", "number[3]", "Radial: a point on the axis.").def("[0,0,0]"),
             Field::opt("merge_distance", "number", "Weld coincident vertices where copies touch (0 = off).").def("0").at_least(0.0),
+            Field::opt("rotate_copies", "bool", "Radial: turn each copy with its position; false keeps copies upright and only moves them around the axis (stool legs).").def("true"),
+            Field::opt("count2", "int", "Grid: repeat the whole row this many times along offset2 (count*count2*count3 <= 10000).").range(1.0, 10000.0),
+            Field::opt("offset2", "number[3]", "Grid: translation between rows (required with count2)."),
+            Field::opt("count3", "int", "Grid: repeat all rows this many times along offset3.").range(1.0, 10000.0),
+            Field::opt("offset3", "number[3]", "Grid: translation between layers (required with count3)."),
         ],
         example: r#"{"op":"array","object":"chest","count":3,"offset":[1.5,0,0]}"#,
     },
@@ -884,6 +889,18 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
             )
             .def("0")
             .at_least(0.0),
+            Field::opt(
+                "rotate_copies",
+                "bool",
+                "Radial: turn copies with their position (false: keep them upright).",
+            )
+            .def("true"),
+            Field::opt("count2", "int", "Grid: repeats of the row along offset2.")
+                .range(1.0, 10000.0),
+            Field::opt("offset2", "number[3]", "Grid: translation between rows."),
+            Field::opt("count3", "int", "Grid: repeats of all rows along offset3.")
+                .range(1.0, 10000.0),
+            Field::opt("offset3", "number[3]", "Grid: translation between layers."),
         ],
         example: r#"{"type":"array","count":4,"offset":[1.2,0,0]}"#,
     },

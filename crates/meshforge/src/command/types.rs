@@ -239,7 +239,9 @@ pub enum Command {
         harden_normals: Option<bool>,
     },
     /// Repeats the object: linear (`offset` between copies) or radial
-    /// (`axis`, total `angle_deg`, `center`). Copy 0 keeps the ids.
+    /// (`axis`, total `angle_deg`, `center`), optionally repeated again as
+    /// a 2D/3D grid (`count2`/`offset2`, `count3`/`offset3`). Copy 0 keeps
+    /// the ids.
     Array {
         /// Object name.
         object: String,
@@ -261,6 +263,22 @@ pub enum Command {
         /// Weld coincident vertices of neighbouring copies (default 0 = off).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_distance: Option<f32>,
+        /// Grid: repeat the whole row this many times along `offset2`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count2: Option<u32>,
+        /// Grid: translation between rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset2: Option<[f32; 3]>,
+        /// Grid: repeat all rows this many times along `offset3`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count3: Option<u32>,
+        /// Grid: translation between layers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset3: Option<[f32; 3]>,
+        /// Radial: turn each copy with its position (default true); false
+        /// keeps copies upright, only moving them around the axis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_copies: Option<bool>,
     },
     /// Gives the surface thickness: an inner shell plus rim quads along
     /// open boundaries.

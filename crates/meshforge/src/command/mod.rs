@@ -1699,6 +1699,11 @@ impl Session {
                 angle_deg,
                 center,
                 merge_distance,
+                count2,
+                offset2,
+                count3,
+                offset3,
+                rotate_copies,
             } => {
                 let idx = self.require(&object)?;
                 let opts = crate::modifiers::array_options(
@@ -1708,9 +1713,16 @@ impl Session {
                     angle_deg,
                     center,
                     merge_distance.unwrap_or(0.0),
+                    crate::modifiers::ArrayExtra {
+                        count2,
+                        offset2,
+                        count3,
+                        offset3,
+                        rotate_copies,
+                    },
                 )
                 .map_err(|e| CommandError::invalid(e.field, e.reason))?;
-                if count == 1 {
+                if opts.total_copies() == 1 {
                     let mut res = self.base_result(op, idx);
                     res.warnings.push("count is 1; nothing was copied".into());
                     return Ok(res);

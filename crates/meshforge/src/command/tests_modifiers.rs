@@ -200,6 +200,63 @@ fn bevel_noops_warn_and_errors_keep_format() {
 }
 
 #[test]
+fn array_grid_and_upright() {
+    let mut s = Session::new();
+    cube(&mut s, "tile");
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"tile","count":4,"offset":[1.5,0,0],"count2":3,"offset2":[0,0,1.5],"count3":2,"offset3":[0,1.5,0]}),
+    );
+    assert_eq!(faces(&r), 6 * 24);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"center":[0.25,0,0]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false}),
+    );
+    assert_eq!(faces(&r), 4 * 18);
+    // Upright copies: every leg is still a vertical cylinder of radius 0.04.
+    let bb = mesh_bb(&s, "leg");
+    assert!((bb.max[0] - 0.29).abs() < 1e-4 && (bb.min[0] + 0.29).abs() < 1e-4, "{bb:?}");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"leg","count":2,"offset":[1,0,0],"rotate_copies":false}),
+    );
+    assert_eq!(e["field"], "rotate_copies");
+    assert!(e["message"].as_str().unwrap().contains("give axis"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"tile","count":2,"count2":3}),
+    );
+    assert_eq!(e["field"], "offset2");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"tile","count":2,"offset3":[0,1,0]}),
+    );
+    assert_eq!(e["field"], "count3");
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"c"}));
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"c","count":200,"count2":100,"offset2":[0,1,0]}),
+    );
+    assert_eq!(e["field"], "count2");
+    assert!(e["message"].as_str().unwrap().contains("20000"), "{e}");
+    // Modifier form evaluates the same grid.
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"m"}));
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"m","modifier":{"type":"array","count":2,"offset":[2,0,0],"count2":2,"offset2":[0,2,0]}}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 24, "{r}");
+}
+
+fn mesh_bb(s: &Session, name: &str) -> crate::Aabb {
+    s.object(name).unwrap().mesh.bounding_box().unwrap()
+}
+
+#[test]
 fn array_and_solidify_commands() {
     let mut s = Session::new();
     cube(&mut s, "a");

@@ -380,6 +380,24 @@ fn dry_run_writes_nothing_and_export_path_writes_file() {
 }
 
 #[test]
+fn array_grid_and_upright_radial_cli() {
+    let d = tmpdir("array-grid");
+    let cmds = r#"[{"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"segments":8,"center":[0.25,0,0]},
+{"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false},
+{"op":"create_primitive","kind":"cube","name":"tile","size":0.9},
+{"op":"array","object":"tile","count":4,"offset":[1,0,0],"count2":3,"offset2":[0,0,1]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][1]["counts"]["faces"], 40);
+    assert_eq!(j["results"][3]["counts"]["faces"], 72);
+    let r = run_in(&d, &["info", "props.obj", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["totals"]["faces"], 112);
+}
+
+#[test]
 fn obj_output_keeps_quads() {
     let d = tmpdir("obj");
     let r = run_in(&d, &["apply", "-e", CUBE, "-o", "box.obj"], None);

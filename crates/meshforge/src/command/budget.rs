@@ -411,15 +411,26 @@ impl Session {
                         .hint("lower segments or bevel fewer edges"),
                 )
             }
-            Command::Array { object, count, .. } => {
+            Command::Array {
+                object,
+                count,
+                count2,
+                count3,
+                ..
+            } => {
                 let m = mesh(object)?;
+                let grid = count2.is_some() || count3.is_some();
+                let copies = (*count as u64)
+                    .saturating_mul(count2.unwrap_or(1) as u64)
+                    .saturating_mul(count3.unwrap_or(1) as u64);
                 Some(
-                    Prediction::grow(
-                        m,
-                        crate::modifiers::predict_array_faces(m.num_faces(), *count) as u64,
-                    )
-                    .field("count")
-                    .hint("lower count"),
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_mul(copies))
+                        .field(if grid { "count2" } else { "count" })
+                        .hint(if grid {
+                            "lower count, count2 or count3"
+                        } else {
+                            "lower count"
+                        }),
                 )
             }
             Command::Solidify {

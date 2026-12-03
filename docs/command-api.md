@@ -363,6 +363,16 @@ partial angle puts the last copy at `angle_deg`. `merge_distance` (default 0
 = off) welds coincident vertices where copies touch. The original keeps its
 ids; the copies' faces are selected.
 
+Radial copies turn with their position (spokes, a crown's points). With
+`"rotate_copies": false` they stay upright: only the object's bounding-box
+centre travels around the axis (stool legs, a ring of posts).
+
+Grids: `count2` with `offset2` repeats the whole row (linear or radial) that
+many times, and `count3` with `offset3` repeats all rows again: a 2D or 3D
+grid of tiles, or radial rings stacked along the axis. Copy
+*i + count (j + count2 l)* is row copy *i* moved by *j* x `offset2` + *l* x
+`offset3`. `count * count2 * count3` is at most 10000.
+
 ```json
 {"op":"array","object":"chest","count":3,"offset":[1.5,0,0]}
 ```
@@ -371,6 +381,15 @@ ids; the copies' faces are selected.
 [
   {"op":"create_primitive","kind":"cube","name":"tooth","size":0.2,"center":[1,0,0]},
   {"op":"array","object":"tooth","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
+]
+```
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"center":[0.25,0,0]},
+  {"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false},
+  {"op":"create_primitive","kind":"cube","name":"tile","size":0.9},
+  {"op":"array","object":"tile","count":4,"offset":[1,0,0],"count2":3,"offset2":[0,0,1]}
 ]
 ```
 
@@ -410,7 +429,7 @@ optional `"enabled"` (default true):
 | `bevel` | `width`; `segments` (1), `profile` (0.5), `angle_deg` (all edges; else edges sharper than this), `width_mode` (`offset`), `clamp` (true), `harden_normals` (false) |
 | `merge` | `distance` |
 | `transform` | `translate` ([0,0,0]), `rotate_deg` ([0,0,0], X then Y then Z), `scale` ([1,1,1]); about the origin |
-| `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]); `merge_distance` (0) |
+| `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 
 Modifier commands return `modifiers`: `stack` (the definitions; pass them
