@@ -604,6 +604,42 @@ fn tee_cells() {
         }
         let e_mh = panel_edges(&mh, &mh.cloth_tris, |_| true);
         let e_ours = panel_edges(&ours, &ours.cloth_tris, |_| true);
+        // TEE_NEAR=x,y,z (cm): the edges near that point, per pose, both files
+        if let Some(c) = std::env::var("TEE_NEAR").ok().map(|t| t.split(',').filter_map(|x| x.parse::<f32>().ok()).map(|x| x / 100.0).collect::<Vec<_>>()) {
+            let c = [c[0], c[1], c[2]];
+            for (lab, f, e) in [("MH", &mh, &e_mh), ("1ee2048", &ours, &e_ours)] {
+                let near: Vec<_> = e.iter().filter(|(a, _)| length(sub(f.pos[a[0] as usize], c)) < 0.03).copied().collect();
+                // every cloth tri near c, and how many faces each welded edge has
+                let key = |p: Point3| p.map(|x| (x * 1e5).round() as i32);
+                let mut cnt: HashMap<([i32; 3], [i32; 3]), usize> = HashMap::new();
+                for t in &f.cloth_tris {
+                    for q in 0..3 {
+                        let (a, b) = (key(f.pos[t[q] as usize]), key(f.pos[t[(q + 1) % 3] as usize]));
+                        if a != b {
+                            *cnt.entry((a.min(b), a.max(b))).or_default() += 1;
+                        }
+                    }
+                }
+                let mut hist = [0usize; 5];
+                for t in f.cloth_tris.iter().filter(|t| length(sub(f.pos[t[0] as usize], c)) < 0.03) {
+                    for q in 0..3 {
+                        let (a, b) = (key(f.pos[t[q] as usize]), key(f.pos[t[(q + 1) % 3] as usize]));
+                        hist[cnt[&(a.min(b), a.max(b))].min(4)] += 1;
+                    }
+                }
+                eprintln!("  near {} {lab}: {} panel edges; face counts of edges of tris near (0..4+) {hist:?}", cm(c), near.len());
+                for (pname, arms, turns) in POSES.iter().take(3) {
+                    let pose = hlab_pose(&f.skel, *arms, turns);
+                    let q = skin_lbs(&f.pos, &f.weights, &f.skel, &pose);
+                    let mut g: Vec<(f32, [u32; 3], [u32; 3])> = near.iter().map(|&(a, b)| (tee_fold(&f.pos, &q, &[(a, b)]).0, a, b)).collect();
+                    g.sort_by(|x, y| y.0.total_cmp(&x.0));
+                    for (d, a, b) in g.iter().take(3) {
+                        let mv = |v: u32| length(sub(q[v as usize], f.pos[v as usize])) * 1e3;
+                        eprintln!("    {pname:<22} {d:6.1} faces {a:?} {b:?} moved {:.0}/{:.0}/{:.0} mm; rows {} | {} | {}", mv(a[0]), mv(a[1]), mv(a[2]), row_names(&f.skel, &f.weights[a[0] as usize]), row_names(&f.skel, &f.weights[a[1] as usize]), row_names(&f.skel, &f.weights[a[2] as usize]));
+                    }
+                }
+            }
+        }
         let f_mh = pose_folds(&mh, &mh.weights, &e_mh);
         let f_ours = pose_folds(&ours, &ours.weights, &e_ours);
         for (i, (pname, _, _)) in POSES.iter().enumerate() {
