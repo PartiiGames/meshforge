@@ -1114,16 +1114,19 @@ fn solve(b: &Body, o: &AutoWeightsOptions) -> Vec<Influences4> {
 }
 
 /// The weight sets compared on a baseline body (label, options or MH).
+/// `TEE_VARIANTS` picks them; `TEE_EXTRA` adds "new" again under its own
+/// label with the `MF_TEE_*` overrides of the job.
 fn variants() -> Vec<(&'static str, Option<AutoWeightsOptions>)> {
     let p = AutoWeightsOptions::for_correctives_runtime;
-    let all = std::env::var("TEE_VARIANTS").unwrap_or_else(|_| "MH,1ee,main,hip off,clav off,passes off,new".into());
+    let all = std::env::var("TEE_VARIANTS").unwrap_or_else(|_| "MH,1ee,main,new,hip off,clav off".into());
     let mut v: Vec<(&'static str, Option<AutoWeightsOptions>)> = vec![
         ("MH", None),
-        ("1ee", Some(AutoWeightsOptions { face_jaw: false, ..p() })),
-        ("main", Some(p())),
+        ("1ee", Some(AutoWeightsOptions { face_jaw: false, spine_spread: false, ..p() })),
+        ("main", Some(AutoWeightsOptions { spine_spread: false, ..p() })),
+        ("new", Some(p())),
         ("hip off", Some(AutoWeightsOptions { hip_crease: false, ..p() })),
         ("clav off", Some(AutoWeightsOptions { clavicle_sternum: false, ..p() })),
-        ("passes off", Some(AutoWeightsOptions { hip_crease: false, clavicle_sternum: false, face_jaw: false, ..p() })),
+        ("passes off", Some(AutoWeightsOptions { hip_crease: false, clavicle_sternum: false, face_jaw: false, spine_spread: false, ..p() })),
     ];
     v.retain(|(n, _)| all.split(',').any(|x| x == *n));
     v
@@ -1213,6 +1216,7 @@ fn body_report(b: &Body, tier: &str) {
     if std::env::var("TEE_NO_PROFILE").is_err() {
         print_profile(b, &skin_front, &refs);
     }
+    neck_table(b, &refs);
     // the skin under the top (or the torso when there is none), hlab's fold
     let skin_tris: Vec<[u32; 3]> = b.tris[..b.solve_tris].iter().filter(|t| t.iter().all(|&v| b.skin[v as usize])).copied().collect();
     let has_top = b.cloth.iter().any(|&x| x);
@@ -1270,6 +1274,64 @@ fn body_report(b: &Body, tier: &str) {
             }
         }
     }
+}
+
+/// The neck base: girdle / neck share on the skin by |x| (2 cm bins) and
+/// height under the neck joint, on the top of the shoulder (z within 3 cm
+/// of the neck joint's).
+fn neck_table(b: &Body, sets: &[(&str, &[Influences4])]) {
+    let s = &b.skel;
+    let k = scale_of(b);
+    let n = jp(s, find(s, "Neck").unwrap());
+    let g = group_of(s);
+    eprintln!("   neck base (girdle/Neck, |x| 3,5,..,15 cm; dy from the neck joint)");
+    for dy in [4i32, 2, 0, -2, -4, -6, -8] {
+        for (nm, w) in sets {
+            let mut line = format!("      dy {dy:+3} {nm:<10}");
+            for xb in 0..7 {
+                let x0 = (0.02 + 0.02 * xb as f32) * k;
+                let ids: Vec<usize> = (0..b.solve_n)
+                    .filter(|&v| {
+                        let p = b.pos[v];
+                        b.skin[v] && p[0].abs() >= x0 && p[0].abs() < x0 + 0.02 * k && (p[1] - n[1] - dy as f32 * 0.01 * k).abs() < 0.01 * k && (p[2] - n[2]).abs() < 0.03 * k
+                    })
+                    .collect();
+                if ids.is_empty() {
+                    line += "    -    ";
+                } else {
+                    let m = mean_shares(w, &g, &ids);
+                    line += &format!(" {:.2}/{:.2}", m[8], m[6]);
+                }
+            }
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// `a + (c − d)` per joint, clamped at 0, top 4, normalised: hlab's tee rows
+/// `a` moved by the change our approximation of their steps sees between
+/// two body row sets.
+fn delta_rows(a: &[Influences4], c: &[Influences4], d: &[Influences4], vs: &[usize]) -> Vec<Influences4> {
+    let mut out = a.to_vec();
+    for &v in vs {
+        let mut m: HashMap<u16, f32> = HashMap::new();
+        for k in 0..4 {
+            *m.entry(a[v].0[k]).or_default() += a[v].1[k];
+            *m.entry(c[v].0[k]).or_default() += c[v].1[k];
+            *m.entry(d[v].0[k]).or_default() -= d[v].1[k];
+        }
+        let mut r: Vec<(u16, f32)> = m.into_iter().filter(|x| x.1 > 1e-4).collect();
+        r.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+        r.truncate(4);
+        let t: f32 = r.iter().map(|x| x.1).sum();
+        let mut row: Influences4 = ([0; 4], [0.0; 4]);
+        for (q, (j, x)) in r.into_iter().enumerate() {
+            row.0[q] = j;
+            row.1[q] = x / t.max(1e-9);
+        }
+        out[v] = row;
+    }
+    out
 }
 
 /// hlab's man tee files against this uncut body: vertex match, then the
@@ -1358,6 +1420,24 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
     };
     line("MH file", &gw_mh);
     line("1ee2048 file", &gw_ours);
+    // hlab's 1ee2048 tee rows moved by our approximation's change from the
+    // 1ee rows to each set's (the approximation's own error cancels to first
+    // order); MH's estimate this way against MH's file is the check.
+    let body_rows = |w: &[Influences4]| {
+        let mut ww = w[..b.solve_n].to_vec();
+        ww.resize(gb.pos.len(), ([0; 4], [0.0; 4]));
+        tee_rows(&gb, &ww)
+    };
+    if let Some((_, w1)) = sets.iter().find(|(n, _)| *n == "1ee") {
+        let p1 = body_rows(w1);
+        for (nm, w) in sets {
+            let est = delta_rows(&gw_ours, &body_rows(w), &p1, &cv);
+            line(&format!("est({nm})"), &est);
+            if *nm == "MH" {
+                eprintln!("      est(MH) row gap to the MH file {:.3} (1ee2048 file to MH file {:.3})", row_gap(&est, &gw_mh, &cv), row_gap(&gw_ours, &gw_mh, &cv));
+            }
+        }
+    }
     for (nm, w) in sets {
         let mut ww = w[..b.solve_n].to_vec();
         ww.resize(gb.pos.len(), ([0; 4], [0.0; 4]));

@@ -56,6 +56,7 @@
 //! written, so the arms, the hands, the fingers, the head and the legs keep
 //! their weights bit for bit.
 
+use super::spine::{tune, SpineChain};
 use super::{set_row, smoothstep};
 use crate::math::{dot, length, scale, sub, Point3};
 use crate::skin::{Influence, Skeleton, SkinWeights};
@@ -128,6 +129,13 @@ const TX1: f32 = 0.9;
 /// same physical smoothing (hlab's game tier: 2 rings and 5–9 steps; the
 /// full tier: 3–4 rings and 14–24 steps).
 const RING_R: f32 = 0.24;
+/// Neck base cap (design §20.2), in clavicle lengths: the girdle keeps
+/// nothing within `NR0` of the neck joint (horizontally) and is not capped
+/// from `NR1`; the cap fades in from `NQ0` to `NQ1` over the clavicle head.
+const NR0: f32 = 0.35;
+const NR1: f32 = 0.8;
+const NQ0: f32 = 0.1;
+const NQ1: f32 = 0.35;
 const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
@@ -142,6 +150,29 @@ struct Girdle {
     la: f32,
     /// The clavicle and every joint below it.
     member: Vec<bool>,
+    /// The neck joint (the clavicles' parent's child towards the head) and
+    /// its bind position.
+    neck: Option<(u16, Point3)>,
+}
+
+/// Neck base cap (design §20.2): girdle cap at `p` by the horizontal
+/// distance from the neck joint (`R0`..`R1` clavicle lengths: none to no
+/// cap) and the height over the clavicle head (`Q0`..`Q1`: none to full),
+/// or `None` where there is none.
+fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
+    let (_, np) = gd.neck?;
+    let (r0, r1, q0, q1) = (tune("NR0", NR0), tune("NR1", NR1), tune("NQ0", NQ0), tune("NQ1", NQ1));
+    let q = (p[1] - gd.c[1]) / gd.l;
+    let up = smoothstep((q - q0) / (q1 - q0));
+    if up <= 0.0 {
+        return None;
+    }
+    let rho = ((p[0] - np[0]).powi(2) + (p[2] - np[2]).powi(2)).sqrt() / gd.l;
+    let side = smoothstep((rho - r0) / (r1 - r0));
+    if side >= 1.0 {
+        return None;
+    }
+    Some(1.0 - up * (1.0 - side))
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
@@ -215,6 +246,7 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
                 })
                 .collect();
             Some(Girdle {
+                neck: sh.neck.map(|j| (j, rig.pos[j as usize])),
                 spine: sh.spine,
                 c,
                 u: scale(d, 1.0 / l),
@@ -294,17 +326,21 @@ pub(super) fn protected_rows(
 }
 
 /// Caps the girdles' weight (see the module docs), never on `keep_out`
-/// rows. Returns which rows it changed and which rows lie in the smoothing
-/// region.
+/// rows. The excess goes to the clavicles' parent, or with `spread` to the
+/// spine chain by height; with `neck_base`, the neck base cap (design
+/// §20.2) then takes what it caps to the neck. Returns which rows it
+/// changed and which rows lie in the smoothing region.
 fn cap_rows(
     w: &mut SkinWeights,
     pos: &[Point3],
     gs: &[Girdle],
     keep_out: &[bool],
+    spread: Option<&SpineChain>,
+    neck_base: bool,
 ) -> (Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
     let mut region = vec![false; w.len()];
-    let mut buf: Vec<Influence> = Vec::with_capacity(9);
+    let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..w.len().min(pos.len()) {
         if keep_out[v] {
             continue;
@@ -312,22 +348,29 @@ fn cap_rows(
         let row = w.get(v);
         let mut keep = [1.0f32; 2];
         let mut moved = [0.0f32; 2];
+        let mut to_neck = [0.0f32; 2];
         for (i, gd) in gs.iter().enumerate() {
-            let Some((k, in_region)) = cap(pos[v], gd) else {
+            let c = cap(pos[v], gd);
+            let nc = if neck_base { neck_cap(pos[v], gd) } else { None };
+            if c.is_none() && nc.is_none() {
                 continue;
-            };
-            region[v] |= in_region;
+            }
+            region[v] |= c.is_some_and(|c| c.1) || nc.is_some();
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
                 .map(|x| x.weight)
                 .sum();
-            if g > k {
-                keep[i] = k / g;
-                moved[i] = g - k;
+            let k = c.map_or(1.0, |c| c.0);
+            let g1 = g.min(k);
+            let g2 = nc.map_or(g1, |n| g1.min(n));
+            if g2 < g && g > 0.0 {
+                keep[i] = g2 / g;
+                moved[i] = g - g1;
+                to_neck[i] = g1 - g2;
             }
         }
-        if moved.iter().all(|&m| m <= 0.0) {
+        if moved.iter().chain(&to_neck).all(|&m| m <= 0.0) {
             continue;
         }
         buf.clear();
@@ -338,12 +381,19 @@ fn cap_rows(
             }
             buf.push(y);
         }
-        for (gd, &m) in gs.iter().zip(&moved) {
-            if m > 0.0 {
-                buf.push(Influence {
-                    bone: gd.spine,
-                    weight: m,
-                });
+        for (i, gd) in gs.iter().enumerate() {
+            if moved[i] > 0.0 {
+                match spread {
+                    Some(c) => c.push(pos[v], moved[i], &mut buf),
+                    None => buf.push(Influence {
+                        bone: gd.spine,
+                        weight: moved[i],
+                    }),
+                }
+            }
+            if to_neck[i] > 0.0 {
+                let bone = gd.neck.map_or(gd.spine, |n| n.0);
+                buf.push(Influence { bone, weight: to_neck[i] });
             }
         }
         set_row(w, v, &buf);
@@ -428,6 +478,7 @@ fn trunk_band(pos: &[Point3], gs: &[Girdle], skel: &Skeleton, rig: &Rig, keep_ou
 /// The pass (see the module docs) on the body's rows: cap, masked
 /// smoothing with `stiffness`, continuous top-`k_out`. Returns the number
 /// of rows it wrote.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn clavicle_sternum_pass(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -436,6 +487,8 @@ pub(super) fn clavicle_sternum_pass(
     skel: &Skeleton,
     stiffness: &SymCsc,
     k_out: usize,
+    spread: Option<&SpineChain>,
+    extra_rows: Option<&[bool]>,
 ) -> usize {
     let gs = girdles(rig, skel);
     if gs.is_empty() {
@@ -443,7 +496,8 @@ pub(super) fn clavicle_sternum_pass(
     }
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
-    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out);
+    let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
+    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }
@@ -475,7 +529,9 @@ pub(super) fn clavicle_sternum_pass(
     }
     smooth(w, stiffness, iters, 0.5, Some(&mask));
     let band = trunk_band(pos, &gs, skel, rig, &keep_out);
-    let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
+    let rows: Vec<bool> = (0..mask.len())
+        .map(|v| mask[v] || band[v] || extra_rows.is_some_and(|x| x.get(v).copied().unwrap_or(false) && !keep_out[v]))
+        .collect();
     soft_top_k(w, &rows, k_out);
     mask.iter().filter(|&&m| m).count()
 }

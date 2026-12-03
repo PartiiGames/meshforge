@@ -540,6 +540,20 @@ pub struct AutoWeightsOptions {
     /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
     /// they are.
     pub face_jaw: bool,
+    /// Spine spread (design §20): the trunk's share that the hip crease
+    /// and clavicle passes take off the legs and the girdle goes to the
+    /// spine chain by height (each spine joint from its own height to the
+    /// next one's, blended over ±0.15 of the chain's height), not to `Hips`
+    /// and the clavicles' parent alone; and the clavicle pass also caps
+    /// the girdle beside the neck's base, where that share goes to the
+    /// neck. Default on: with it off, `Hips` holds 0.5–0.7 of the belly up
+    /// to 20 cm over the hip joint and `UpperChest` 0.6–0.9 of the chest
+    /// down to the ribs on hlab's bodies (MakeHuman's: the spine joints by
+    /// height), and hlab's tee folds over in a bow (107–175° against
+    /// MakeHuman's 15–60°) and on the chest in a reach. Needs the hip
+    /// crease or the clavicle pass on, and a rig whose clavicles' parent
+    /// hangs from a `Hips`/`Pelvis` joint.
+    pub spine_spread: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -617,6 +631,7 @@ impl Default for AutoWeightsOptions {
             hip_crease: true,
             clavicle_sternum: true,
             face_jaw: true,
+            spine_spread: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights

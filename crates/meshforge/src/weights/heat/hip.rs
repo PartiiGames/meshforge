@@ -37,6 +37,7 @@
 //! never read, so the knee, the shin, the arms and the hands keep their
 //! heat weights bit for bit.
 
+use super::spine::SpineChain;
 use super::{set_row, smoothstep};
 use crate::math::{dot, length, scale, sub, Point3};
 use crate::skin::{Influence, Skeleton, SkinWeights};
@@ -145,17 +146,21 @@ fn cap(p: Point3, leg: &Leg) -> Option<f32> {
 }
 
 /// Caps the legs' weight above the groin crease (see the module docs).
-/// Returns the number of rows changed.
+/// The excess goes to the hips joint, or with `spread` to the spine chain
+/// by height (design §20). Returns the rows changed.
 pub(super) fn hip_crease_pass(
     w: &mut SkinWeights,
     pos: &[Point3],
     rig: &Rig,
     skel: &Skeleton,
-) -> usize {
+    spread: Option<&SpineChain>,
+) -> Vec<bool> {
+    let mut changed = vec![false; w.len()];
     let Some((hips, legs)) = legs(rig, skel) else {
-        return 0;
+        return changed;
     };
-    let mut changed = 0;
+    // the spread only on a chain that starts at this hips joint
+    let spread = spread.filter(|c| c.contains(hips));
     let mut buf: Vec<Influence> = Vec::with_capacity(9);
     for v in 0..w.len().min(pos.len()) {
         let row = w.get(v);
@@ -187,12 +192,15 @@ pub(super) fn hip_crease_pass(
             }
             buf.push(y);
         }
-        buf.push(Influence {
-            bone: hips,
-            weight: excess,
-        });
+        match spread {
+            Some(c) => c.push(pos[v], excess, &mut buf),
+            None => buf.push(Influence {
+                bone: hips,
+                weight: excess,
+            }),
+        }
         set_row(w, v, &buf);
-        changed += 1;
+        changed[v] = true;
     }
     changed
 }

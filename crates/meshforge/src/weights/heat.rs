@@ -144,9 +144,29 @@ pub fn auto_weights_with(
         opts.twist_ramp,
         arm_ramp,
     );
-    if opts.hip_crease {
-        hip::hip_crease_pass(&mut body_w, &body.positions, &rig, skel);
-    }
+    // Design §20: the trunk's share from the hip crease and clavicle
+    // passes goes to the spine chain by height.
+    let chain = if opts.spine_spread {
+        rig.shoulders
+            .first()
+            .and_then(|sh| spine::SpineChain::new(&rig, skel, sh.spine))
+    } else {
+        None
+    };
+    let hip_rows = if opts.hip_crease {
+        Some(hip::hip_crease_pass(
+            &mut body_w,
+            &body.positions,
+            &rig,
+            skel,
+            chain.as_ref(),
+        ))
+    } else {
+        None
+    };
+    // The hip rows' continuous top-k runs with the clavicle pass's (a
+    // spread row holds the legs, the hips and up to three spine joints).
+    let hip_rows = hip_rows.filter(|_| chain.is_some());
     if opts.clavicle_sternum {
         clavicle::clavicle_sternum_pass(
             &mut body_w,
@@ -156,7 +176,11 @@ pub fn auto_weights_with(
             skel,
             &heat.stiffness,
             k_out,
+            chain.as_ref(),
+            hip_rows.as_deref(),
         );
+    } else if let Some(rows) = &hip_rows {
+        clavicle::soft_top_k(&mut body_w, rows, k_out);
     }
     if opts.face_jaw {
         face::face_jaw_pass(
@@ -2539,6 +2563,7 @@ fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
 mod clavicle;
 mod face;
 mod hip;
+mod spine;
 
 #[cfg(test)]
 mod tests;
