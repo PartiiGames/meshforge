@@ -175,6 +175,10 @@ required-features = ["weights"]
 name = "weights_transfer_hlab"
 required-features = ["weights", "gltf"]
 
+[[example]]
+name = "cc0_body_glb"
+required-features = ["gltf"]
+
 [[bench]]
 name = "core"
 harness = false

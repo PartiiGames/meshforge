@@ -1,0 +1,28 @@
+# Start-up and memory budgets, checked by scripts/budgets.sh (docs/budgets.md).
+# Keys are metric names from bench-results/budgets-<sha>.json; * matches any
+# prop. Sizes and memory are gated on every node. Timings (keys ending in
+# _ms / .ms) are gated only on [timing].nodes, against budget x tolerance;
+# elsewhere they are recorded as info (shared farm nodes are noisy).
+# Bytes: 1 MiB = 1048576.
+
+[timing]
+nodes = ["hatlab"]
+tolerance = 1.25
+
+[budgets]
+# wasm download size (wasm-opt -Oz, gzip -9)
+"wasm.full.gzip_bytes" = 1048576
+"wasm.weights.gzip_bytes" = 524288
+# wasm compile + instantiate + our init, node, median of fresh processes
+"wasm.full.init_ms" = 20
+"wasm.weights.init_ms" = 20
+# wasm linear memory high-water mark (it never shrinks)
+"wasm.full.prop.*.linear_memory_bytes" = 67108864
+"wasm.full.body.linear_memory_bytes" = 268435456
+"wasm.weights.body.linear_memory_bytes" = 268435456
+# native CLI: process start to exit of a one-cube apply, median
+"native.start_cube_ms" = 20
+"native.start_cube_cold_ms" = 40
+# native peak RSS
+"native.prop.*.rss_bytes" = 67108864
+"native.body.rss_bytes" = 268435456

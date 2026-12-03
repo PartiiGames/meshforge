@@ -1,0 +1,15 @@
+[
+  {"op":"create_primitive","kind":"cube","name":"blade"},
+  {"op":"transform","object":"blade","target":"object","scale":[0.08,1.2,0.02],"translate":[0,0.75,0]},
+  {"op":"select","object":"blade","select":{"faces_facing":[0,1,0]}},
+  {"op":"transform","object":"blade","scale":[0.1,1,0.5]},
+  {"op":"set_material","object":"blade","name":"steel","color":[0.7,0.72,0.75],"metallic":1,"roughness":0.3},
+  {"op":"create_primitive","kind":"cube","name":"guard"},
+  {"op":"transform","object":"guard","target":"object","scale":[0.35,0.05,0.08],"translate":[0,0.15,0]},
+  {"op":"bevel","object":"guard","select":{"sharper_than_deg":30},"width":0.01,"segments":2},
+  {"op":"create_primitive","kind":"cylinder","name":"grip","radius":0.025,"height":0.3,"segments":12,"center":[0,-0.02,0]},
+  {"op":"set_material","object":"grip","name":"leather","color":[0.3,0.15,0.08]},
+  {"op":"create_primitive","kind":"uv_sphere","name":"pommel","radius":0.045,"segments":12,"rings":8,"center":[0,-0.2,0]},
+  {"op":"join","objects":["blade","guard","grip","pommel"],"name":"sword"},
+  {"op":"uv_unwrap","object":"sword","method":"project"}
+]
