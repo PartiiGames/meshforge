@@ -148,20 +148,33 @@ const LIP_X: f32 = 0.5;
 const LIP_Y0: f32 = 0.12;
 const LIP_Y1: f32 = 0.3;
 const LIP_ZB: f32 = 0.3;
-/// Under the chin (design §19.2): the rows' place on the chain, `n + 2h`
-/// (`h` the head's share, `n` the neck chain's), may fall by at most 1
-/// over `TL·E` over the surface, between `TY0·E` and `TY1·E` below the
-/// seam; the raise fades in from `TZ0·E` in front of the neck chain's root
-/// over `TZW·E`, so the back of the neck keeps its rows.
-const TL: f32 = 1.5;
-const TY0: f32 = 0.3;
-const TY1: f32 = 3.0;
-const TZ0: f32 = -0.3;
-const TZW: f32 = 0.6;
-/// ... and from the clavicles' heads (`TC·E` above them) over `TCW·E`, so
-/// the neck's base and the trunk keep their rows.
-const TC: f32 = 0.0;
-const TCW: f32 = 0.5;
+/// Under the chin (design §19.2). Spine cap: in front of the neck (faded
+/// in from `SC_Z0·E` in front of the neck chain's root over `SC_ZW·E`), the
+/// share of the joints outside the head and the neck chain is at most
+/// `1 − smoothstep((p_y − y_c) / (M_y − SC_Y·E − y_c))`, `y_c` the
+/// clavicles' height: all of it may stay at the clavicles, none at the
+/// chin's underside, `SC_Y·E` below the seam.
+const SC_Y: f32 = 0.7;
+const SC_Z0: f32 = -0.8;
+const SC_ZW: f32 = 1.0;
+/// Inside the mouth: rows in the box `MI_Y·E` under the seam, more than
+/// `MI_BACK·E` behind it, within `MI_X·E` of the middle and `MI_ZB·E` in
+/// front of the neck chain's root, more than `MI_K·E` over the surface from
+/// the throat (seeds `MI_SEED·E` to `MI_SEED·E + E/2` under the seam,
+/// within `MI_X·E` of the middle and `MI_SEEDZ·E` behind the seam; paths
+/// stay under `MI_UP·E` above the seam), lose the neck's and the trunk's
+/// shares to the head, faded in from `MI_Z0·E` in front of the neck
+/// chain's root over `MI_ZW·E`.
+const MI_Y: f32 = 0.9;
+const MI_BACK: f32 = 0.3;
+const MI_X: f32 = 0.7;
+const MI_ZB: f32 = 0.3;
+const MI_K: f32 = 2.0;
+const MI_SEED: f32 = 1.0;
+const MI_SEEDZ: f32 = 2.5;
+const MI_UP: f32 = 0.5;
+const MI_Z0: f32 = 0.5;
+const MI_ZW: f32 = 1.0;
 
 /// Development overrides (`MF_FACE2_<NAME>`); removed before merge.
 fn tun(name: &str, v: f32) -> f32 {
@@ -704,21 +717,19 @@ pub(super) fn face_jaw_pass(
     mask.iter().filter(|&&m| m).count() + t
 }
 
-/// Under the chin (design §19.2): the rows' place on the chain from the
-/// trunk to the head, `c = n + 2h` (`h` the head's share, `n` the neck
-/// chain's), falls by at most 1 per `TL·E` over the surface, between
-/// `TY0·E` and `TY1·E` below the seam and in front of the neck: `c` is
-/// raised to `max_u c(u) − d(u, v)/(TL·E)` (a max-plus distance transform
-/// from every row). Heat ends the head's share a centimetre or two under
-/// the chin and gives the top spine bone the throat right under it
-/// (person-1113-01: Spine2 0.6 1.5 cm under the chin, `c` 2 → 0.4 over
-/// 2 cm); in a head bend the chin turns with the head and its underside
-/// folds against the throat. MakeHuman's rows run from the jaw to the
-/// neck and the spine over 5–7 cm. A raise of `c` takes the trunk's share
-/// (every joint outside the head and the neck chain) to the neck chain
-/// first, then the neck chain's to the head, split between the jaw and the
-/// rest of the head by [`jaw_fraction`]. Fades in from `TZ0·E` in front of
-/// the neck chain's root over `TZW·E`. Returns the rows written.
+/// Under the chin (design §19.2): the spine cap and the mouth's inside
+/// (see [`SC_Y`] and [`MI_Y`]). Heat ends the head's share a centimetre or
+/// two under the chin and gives the top spine bone (which ends at the neck
+/// chain's root, at the chin's height on hlab's rigs) the throat right
+/// under it: the baseline man has `Spine2` 0.5–0.75 2–4 cm under the chin,
+/// MakeHuman 0.1–0.4. The mouth's floor and the tongue are 3–7 cm behind
+/// the lips, under the neck cap's reach, and heat gives them the neck
+/// (athlete: `hl_neck02` 0.4–0.7 on the mouth's floor, MakeHuman `Head`
+/// 1.0). In a head bend both stay back while the chin turns with the head.
+/// What the trunk loses goes to the neck chain (its top joint when the row
+/// has none); what the mouth's inside loses goes to the head's joints in
+/// their proportions (`Head` when the row has none). Returns the rows
+/// written.
 fn throat_pass(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -731,125 +742,72 @@ fn throat_pass(
     let (Some(top), Some(root)) = (f.neck_top, f.neck_root) else {
         return 0;
     };
+    if rig.shoulders.is_empty() {
+        return 0;
+    }
     let e = f.e;
-    let (tl, ty0, ty1) = (tun("TL", TL), tun("TY0", TY0), tun("TY1", TY1));
-    let (tz0, tzw) = (tun("TZ0", TZ0), tun("TZW", TZW));
-    if tl <= 0.0 {
-        return 0;
-    }
     let zr = rig.pos[root as usize][2];
-    let (tc, tcw) = (tun("TC", TC), tun("TCW", TCW));
-    let yc = if rig.shoulders.is_empty() {
-        f32::MIN
-    } else {
-        rig.shoulders.iter().map(|s| rig.pos[s.clavicle as usize][1]).sum::<f32>()
-            / rig.shoulders.len() as f32
-            + tc * e
-    };
+    let yc = rig
+        .shoulders
+        .iter()
+        .map(|s| rig.pos[s.clavicle as usize][1])
+        .sum::<f32>()
+        / rig.shoulders.len() as f32;
+    let y1 = f.m[1] - SC_Y * e;
     let n = w.len().min(pos.len());
-    let rank = |row: &[Influence]| -> (f32, f32, f32, f32) {
-        let (mut h, mut nk, mut tot) = (0f32, 0f32, 0f32);
-        for x in row {
-            let j = x.bone as usize;
-            tot += x.weight;
-            if f.head_set[j] {
-                h += x.weight;
-            } else if f.neck_set[j] {
-                nk += x.weight;
-            }
-        }
-        if tot <= 0.0 {
-            return (0.0, 0.0, 0.0, 0.0);
-        }
-        let (h, nk) = (h / tot, nk / tot);
-        (nk + 2.0 * h, h, nk, 1.0 - h - nk)
-    };
-    let region: Vec<bool> = (0..pos.len())
-        .map(|v| {
-            let p = pos[v];
-            let dy = f.m[1] - p[1];
-            v < n
-                && !keep_out[v]
-                && dy > ty0 * e
-                && dy < ty1 * e
-                && p[2] > zr + tz0 * e
-                && p[1] > yc
-        })
-        .collect();
-    if !region.contains(&true) {
+    if y1 <= yc {
         return 0;
     }
-    let c0: Vec<f32> = (0..pos.len())
-        .map(|v| if v < n { rank(w.get(v)).0 } else { 0.0 })
-        .collect();
-    // Max-plus transform: the largest c(u) − d(u, v)/L reaching v through
-    // the region (sources anywhere).
-    let mut c = c0.clone();
-    let mut heap: std::collections::BinaryHeap<(u32, std::cmp::Reverse<u32>)> =
-        std::collections::BinaryHeap::new();
-    for v in 0..pos.len() {
-        if c[v] > 0.0 && adj.of(v).iter().any(|&u| region[u as usize]) {
-            heap.push((c[v].to_bits(), std::cmp::Reverse(v as u32)));
-        }
-    }
-    let l = tl * e;
-    while let Some((kb, std::cmp::Reverse(v))) = heap.pop() {
-        let cv = f32::from_bits(kb);
-        if cv < c[v as usize] {
-            continue;
-        }
-        for &u in adj.of(v as usize) {
-            let u = u as usize;
-            if !region[u] {
-                continue;
-            }
-            let cu = cv - length(sub(pos[u], pos[v as usize])) / l;
-            if cu > c[u] {
-                c[u] = cu;
-                heap.push((cu.to_bits(), std::cmp::Reverse(u as u32)));
-            }
-        }
-    }
+    let inside = mouth_inside(pos, adj, f, zr);
     let mut mask = vec![false; w.len()];
     let mut out: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..n {
-        if !region[v] {
+        if keep_out[v] {
             continue;
         }
         let p = pos[v];
-        let add = (c[v] - c0[v]).max(0.0)
-            * smoothstep((p[2] - (zr + tz0 * e)) / (tzw * e))
-            * smoothstep((p[1] - yc) / (tcw * e));
-        if add <= 1e-4 {
+        let row = w.get(v);
+        let tot: f32 = row.iter().map(|x| x.weight).sum();
+        if tot <= 0.0 {
             continue;
         }
-        let row = w.get(v).to_vec();
-        let tot: f32 = row.iter().map(|x| x.weight).sum();
-        let (_, h, nk, s) = rank(&row);
-        // Trunk → neck chain, then neck chain → head (fractions of the row).
-        let m1 = add.min(s);
-        let m2 = (add - m1).min(nk + m1);
-        let rj = jaw_fraction(p, f, 0);
-        let jaw_old: f32 = row
-            .iter()
-            .filter(|x| f.jaw_set[x.bone as usize])
-            .map(|x| x.weight / tot)
-            .sum();
-        let head_old = h - jaw_old;
-        let neck_new = nk + m1 - m2;
+        let (mut h, mut nk) = (0f32, 0f32);
+        for x in row {
+            if f.head_set[x.bone as usize] {
+                h += x.weight / tot;
+            } else if f.neck_set[x.bone as usize] {
+                nk += x.weight / tot;
+            }
+        }
+        let s = (1.0 - h - nk).max(0.0);
+        // Spine cap: trunk → neck chain.
+        let mut m1 = 0.0;
+        if p[1] > yc && s > 0.0 {
+            let cap = 1.0 - smoothstep((p[1] - yc) / (y1 - yc));
+            let fz = smoothstep((p[2] - (zr + SC_Z0 * e)) / (SC_ZW * e));
+            m1 = ((s - cap).max(0.0) * fz).min(s);
+        }
+        // Mouth's inside: neck chain and trunk → head.
+        let a = if inside[v] {
+            smoothstep((p[2] - (zr + MI_Z0 * e)) / (MI_ZW * e))
+        } else {
+            0.0
+        };
+        if m1 <= 1e-5 && (a <= 0.0 || h >= 1.0 - 1e-5) {
+            continue;
+        }
+        let nk1 = nk + m1;
+        let s1 = s - m1;
+        let to_head = a * (nk1 + s1);
+        let neck_new = nk1 * (1.0 - a);
+        let ks = if s > 0.0 { (1.0 - m1 / s) * (1.0 - a) } else { 0.0 };
         out.clear();
-        for x in &row {
+        for x in row {
             let j = x.bone as usize;
             let x0 = x.weight / tot;
-            let wv = if f.jaw_set[j] {
-                if jaw_old > 0.0 {
-                    x0 + m2 * rj * x0 / jaw_old
-                } else {
-                    x0
-                }
-            } else if f.head_set[j] {
-                if head_old > 0.0 {
-                    x0 + m2 * (1.0 - rj) * x0 / head_old
+            let wv = if f.head_set[j] {
+                if h > 0.0 {
+                    x0 * (h + to_head) / h
                 } else {
                     x0
                 }
@@ -859,25 +817,54 @@ fn throat_pass(
                 } else {
                     0.0
                 }
-            } else if s > 0.0 {
-                x0 * (1.0 - m1 / s)
             } else {
-                x0
+                x0 * ks
             };
             out.push(Influence { bone: x.bone, weight: wv });
         }
         if nk <= 0.0 && neck_new > 0.0 {
             out.push(Influence { bone: top, weight: neck_new });
         }
-        if jaw_old <= 0.0 && m2 * rj > 0.0 {
-            out.push(Influence { bone: f.jaw, weight: m2 * rj });
-        }
-        if head_old <= 0.0 && m2 * (1.0 - rj) > 0.0 {
-            out.push(Influence { bone: f.head, weight: m2 * (1.0 - rj) });
+        if h <= 0.0 && to_head > 0.0 {
+            out.push(Influence { bone: f.head, weight: to_head });
         }
         set_row(w, v, &out);
         mask[v] = true;
     }
     soft_top_k(w, &mask, k_out);
     mask.iter().filter(|&&m| m).count()
+}
+
+/// The mouth's inside (see [`MI_Y`]): far over the surface from the throat
+/// though close to it in space (the only way out is over the lips).
+fn mouth_inside(pos: &[Point3], adj: &Adj, f: &Face, zr: f32) -> Vec<bool> {
+    let (e, m) = (f.e, f.m);
+    let reach: Vec<bool> = pos.iter().map(|p| p[1] < m[1] + MI_UP * e).collect();
+    let seeds: Vec<u32> = (0..pos.len())
+        .filter(|&v| {
+            let p = pos[v];
+            let dy = m[1] - p[1];
+            dy > MI_SEED * e
+                && dy < (MI_SEED + 0.5) * e
+                && (p[0] - m[0]).abs() < MI_X * e
+                && m[2] - p[2] < MI_SEEDZ * e
+        })
+        .map(|v| v as u32)
+        .collect();
+    if seeds.is_empty() {
+        return vec![false; pos.len()];
+    }
+    let d = edge_dist(pos, adj, &reach, &seeds);
+    pos.iter()
+        .zip(&d)
+        .map(|(p, &d)| {
+            let dy = m[1] - p[1];
+            dy > 0.0
+                && dy < MI_Y * e
+                && m[2] - p[2] > MI_BACK * e
+                && (p[0] - m[0]).abs() < MI_X * e
+                && p[2] > zr + MI_ZB * e
+                && d > MI_K * e
+        })
+        .collect()
 }
