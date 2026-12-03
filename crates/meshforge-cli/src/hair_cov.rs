@@ -105,6 +105,8 @@ impl ViewCov {
     }
 }
 
+static DEBUG_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 const RED: [f32; 3] = [0.9, 0.0, 0.0];
 const GREEN: [f32; 3] = [0.0, 0.9, 0.0];
 
@@ -156,6 +158,12 @@ pub(super) fn view(cam: &Camera, sc: &Scene, xf: Option<(&BoneXf, &BoneXf)>, set
     sets.iter()
         .map(|&(h, hp)| {
             let r2 = draw(cam, sc, xf, RED, Some((h, hp)));
+            if let (Ok(dir), true) = (std::env::var("MF_COV_DEBUG"), xf.is_none()) {
+                // Debug: the render with the scalp in red, per view and set.
+                let n = DEBUG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(format!("{dir}/cov_{n:03}.png"), crate::render::png::encode_rgb(cam.width as u32, cam.height as u32, &r2));
+            }
             let r3 = draw(cam, sc, xf, GREEN, Some((h, hp)));
             let mut v = ViewCov::default();
             let mut bare = vec![false; n];
