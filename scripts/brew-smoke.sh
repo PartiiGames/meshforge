@@ -31,7 +31,7 @@ fi
 echo "HOME=$HOME (passwd home: $PHOME) prefix=$B"
 # Homebrew's own Ruby: a system Ruby with another Bundler breaks `brew test`.
 export HOMEBREW_FORCE_VENDOR_RUBY=1
-export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_ENV_HINTS=1
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
 git clone -q --depth 1 https://github.com/Homebrew/brew "$B"
 export PATH="$B/bin:$PATH"
 brew --version
