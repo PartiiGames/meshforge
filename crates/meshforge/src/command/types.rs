@@ -857,16 +857,170 @@ pub enum BevelAffect {
     Vertices,
 }
 
-/// Edges chosen by a rule (`bevel`'s `select`): exactly one key.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EdgeSelect {
+/// Edges chosen by a rule (`bevel`'s `select`). On the wire this is a flat
+/// object: `{"sharper_than_deg":30}`, `{"all":true}`, or
+/// `{"edges":"border","of":{"tag":"top"}}`,
+/// `{"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}`,
+/// `{"edges":"vertical","within_deg":10}`, `{"edges":"horizontal"}`,
+/// `{"edges":"boundary"}`. `of`, `a` and `b` are face selectors (the
+/// `select` command's keys, e.g. `{"tag":"top"}` or `{"faces_facing":[0,1,0]}`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "EdgeSelectWire", into = "EdgeSelectWire")]
+pub enum EdgeSelect {
     /// Edges whose two faces meet at more than this many degrees (0..=180).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sharper_than_deg: Option<f32>,
+    SharperThan(f32),
     /// Every edge.
+    All,
+    /// The border edges of a face region (`None`: the current face selection).
+    Border(Option<Box<Selector>>),
+    /// Edges with a face of region `a` on one side and of region `b` on the other.
+    Between(Box<Selector>, Box<Selector>),
+    /// Edges within this many degrees of the Y axis.
+    Vertical(f32),
+    /// Edges within this many degrees of the XZ plane.
+    Horizontal(f32),
+    /// Open boundary edges (one face only).
+    Boundary,
+}
+
+/// The `edges` rule of an [`EdgeSelect`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeRule {
+    /// Border of the face region `of`.
+    Border,
+    /// Between face regions `a` and `b`.
+    Between,
+    /// Near the Y axis.
+    Vertical,
+    /// Near the XZ plane.
+    Horizontal,
+    /// Open boundary edges.
+    Boundary,
+}
+
+/// Flat JSON form of [`EdgeSelect`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSelectWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all: Option<bool>,
+    sharper_than_deg: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    all: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edges: Option<EdgeRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<Box<Selector>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    a: Option<Box<Selector>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    b: Option<Box<Selector>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    within_deg: Option<f32>,
+}
+
+const EDGE_SELECT_KEYS: &str = "sharper_than_deg, all, edges";
+
+impl TryFrom<EdgeSelectWire> for EdgeSelect {
+    type Error = String;
+    fn try_from(w: EdgeSelectWire) -> Result<Self, String> {
+        let keys: Vec<&str> = [
+            ("sharper_than_deg", w.sharper_than_deg.is_some()),
+            ("all", w.all.is_some()),
+            ("edges", w.edges.is_some()),
+        ]
+        .iter()
+        .filter(|k| k.1)
+        .map(|k| k.0)
+        .collect();
+        if keys.len() != 1 {
+            return Err(format!(
+                "an edge selector needs exactly one of: {EDGE_SELECT_KEYS}; got {} \
+                 (e.g. {{\"edges\":\"border\",\"of\":{{\"tag\":\"top\"}}}})",
+                if keys.is_empty() {
+                    "none".to_string()
+                } else {
+                    keys.join(" and ")
+                }
+            ));
+        }
+        let rule = w.edges;
+        let allowed: &[&str] = match rule {
+            Some(EdgeRule::Border) => &["of"],
+            Some(EdgeRule::Between) => &["a", "b"],
+            Some(EdgeRule::Vertical) | Some(EdgeRule::Horizontal) => &["within_deg"],
+            _ => &[],
+        };
+        for (k, given) in [
+            ("of", w.of.is_some()),
+            ("a", w.a.is_some()),
+            ("b", w.b.is_some()),
+            ("within_deg", w.within_deg.is_some()),
+        ] {
+            if given && !allowed.contains(&k) {
+                return Err(format!(
+                    "{k} only applies to {}",
+                    match k {
+                        "of" => "\"edges\":\"border\"",
+                        "a" | "b" => "\"edges\":\"between\"",
+                        _ => "\"edges\":\"vertical\" or \"horizontal\"",
+                    }
+                ));
+            }
+        }
+        let within = w.within_deg.unwrap_or(10.0);
+        Ok(match (keys[0], rule) {
+            ("sharper_than_deg", _) => EdgeSelect::SharperThan(w.sharper_than_deg.unwrap_or(0.0)),
+            ("all", _) => {
+                if w.all == Some(false) {
+                    return Err("all:false selects nothing; omit it or use true".into());
+                }
+                EdgeSelect::All
+            }
+            (_, Some(EdgeRule::Border)) => EdgeSelect::Border(w.of),
+            (_, Some(EdgeRule::Between)) => match (w.a, w.b) {
+                (Some(a), Some(b)) => EdgeSelect::Between(a, b),
+                _ => {
+                    return Err(
+                        "\"edges\":\"between\" needs both a and b (face selectors, e.g. \"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"side\"})"
+                            .into(),
+                    )
+                }
+            },
+            (_, Some(EdgeRule::Vertical)) => EdgeSelect::Vertical(within),
+            (_, Some(EdgeRule::Horizontal)) => EdgeSelect::Horizontal(within),
+            _ => EdgeSelect::Boundary,
+        })
+    }
+}
+
+impl From<EdgeSelect> for EdgeSelectWire {
+    fn from(s: EdgeSelect) -> Self {
+        let mut w = EdgeSelectWire::default();
+        match s {
+            EdgeSelect::SharperThan(a) => w.sharper_than_deg = Some(a),
+            EdgeSelect::All => w.all = Some(true),
+            EdgeSelect::Border(of) => {
+                w.edges = Some(EdgeRule::Border);
+                w.of = of;
+            }
+            EdgeSelect::Between(a, b) => {
+                w.edges = Some(EdgeRule::Between);
+                w.a = Some(a);
+                w.b = Some(b);
+            }
+            EdgeSelect::Vertical(d) => {
+                w.edges = Some(EdgeRule::Vertical);
+                w.within_deg = Some(d);
+            }
+            EdgeSelect::Horizontal(d) => {
+                w.edges = Some(EdgeRule::Horizontal);
+                w.within_deg = Some(d);
+            }
+            EdgeSelect::Boundary => w.edges = Some(EdgeRule::Boundary),
+        }
+        w
+    }
 }
 
 /// Selection domain.
@@ -946,10 +1100,12 @@ pub enum Selector {
     Grow(u32),
     /// Shrink the current selection by n rings.
     Shrink(u32),
+    /// Faces carrying a tag (`top`, `extruded`, `bevel`, ...).
+    Tag(String),
 }
 
 const SELECTOR_KEYS: &str =
-    "faces_facing, in_box, faces, vertices, all, none, invert, grow, shrink";
+    "faces_facing, in_box, faces, vertices, all, none, invert, grow, shrink, tag";
 
 /// Flat JSON form of [`Selector`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -977,6 +1133,8 @@ pub struct SelectorWire {
     grow: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shrink: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
 }
 
 impl TryFrom<SelectorWire> for Selector {
@@ -999,6 +1157,7 @@ impl TryFrom<SelectorWire> for Selector {
         has!(invert);
         has!(grow);
         has!(shrink);
+        has!(tag);
         if keys.len() != 1 {
             return Err(format!(
                 "select needs exactly one of: {SELECTOR_KEYS}; got {}",
@@ -1048,6 +1207,7 @@ impl TryFrom<SelectorWire> for Selector {
                 Selector::Invert
             }
             "grow" => Selector::Grow(w.grow.unwrap_or(1)),
+            "tag" => Selector::Tag(w.tag.unwrap_or_default()),
             _ => Selector::Shrink(w.shrink.unwrap_or(1)),
         })
     }
@@ -1075,6 +1235,7 @@ impl From<Selector> for SelectorWire {
             Selector::Invert => w.invert = Some(true),
             Selector::Grow(n) => w.grow = Some(n),
             Selector::Shrink(n) => w.shrink = Some(n),
+            Selector::Tag(t) => w.tag = Some(t),
         }
         w
     }
@@ -1101,6 +1262,8 @@ pub enum QueryItem {
     /// The modifier stack (savable with `set_modifiers`), per-stage reports
     /// and the evaluated counts.
     Modifiers,
+    /// The face tags present, with face counts.
+    Tags,
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,6 +1363,9 @@ pub struct FaceInfo {
     pub area: f32,
     /// Vertex ids in loop order (CCW seen from the front).
     pub vertices: Vec<u32>,
+    /// Its tags (`top`, `extruded`, ...), if any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// One vertex, from `query`.
@@ -1396,6 +1562,9 @@ pub struct QueryOutput {
     /// Modifier stack.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modifiers: Option<ModifiersInfo>,
+    /// Face tags present on the object, with how many faces carry each.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<std::collections::BTreeMap<String, usize>>,
     /// True if `faces` or `vertices` hit `limit`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
@@ -1500,6 +1669,10 @@ pub struct CommandResult {
     pub reapplied: Vec<String>,
     /// Undo/redo depth.
     pub history: HistoryInfo,
+    /// Face tags `object` has now that it did not have before the command
+    /// (select them with `{"tag":name}`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_tags: Vec<String>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

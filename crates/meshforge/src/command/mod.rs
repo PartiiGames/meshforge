@@ -25,12 +25,15 @@ mod ops_ext;
 mod preview;
 pub mod schema;
 mod select;
+mod tags;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_tags;
 mod types;
 
 pub use budget::{
@@ -1009,9 +1012,23 @@ impl Session {
         idx: usize,
         f: impl FnOnce(&mut Mesh) -> OpResult,
     ) -> Result<CommandResult, CommandError> {
+        self.run_edit_tagged(tx, op, idx, tags::TagRule::Inherit, f)
+    }
+
+    /// [`Session::run_edit`], then tags the faces the op made per `rule`
+    /// and reports tags the object did not have before in `new_tags`.
+    fn run_edit_tagged(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        rule: tags::TagRule,
+        f: impl FnOnce(&mut Mesh) -> OpResult,
+    ) -> Result<CommandResult, CommandError> {
         let name = self.objects[idx].name.clone();
         self.save_object(tx, &name);
         let o = &mut self.objects[idx];
+        let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
         let outcome = f(&mut o.mesh)?;
         if cfg!(debug_assertions) {
@@ -1052,14 +1069,21 @@ impl Session {
                     m.is_vertex_alive(VertId::new(i))
                 });
         }
-        match outcome.select_faces {
+        let selected: Vec<u32> = match outcome.select_faces {
             Some(fs) => {
                 o.selection = Selection::new(Domain::Faces, fs.iter().map(|f| f.raw()).collect());
+                o.selection.ids.clone()
             }
-            None => o.selection.retain_alive(&o.mesh),
-        }
+            None => {
+                o.selection.retain_alive(&o.mesh);
+                Vec::new()
+            }
+        };
+        tags::apply(&mut o.mesh, rule, &new_faces, &selected);
+        let new_tags = tags::added(&tags_before, &tags::counts(&o.mesh));
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![name];
+        res.new_tags = new_tags;
         for (k, v) in [
             ("new_faces", &new_faces),
             ("new_vertices", &new_vertices),
@@ -1195,36 +1219,15 @@ impl Session {
             }
             vert_list = Some(vs);
         } else if let Some(sel) = select {
-            edge_list = match (sel.sharper_than_deg, sel.all) {
-                (Some(a), None) => {
-                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
-                        return Err(CommandError::invalid(
-                            "select.sharper_than_deg",
-                            "must be in 0..=180",
-                        ));
+            edge_list = select::evaluate_edges(m, &o.name, &o.selection, &sel, "select")?;
+            if edge_list.is_empty() {
+                warnings.push(match sel {
+                    EdgeSelect::SharperThan(a) => {
+                        format!("no edges are sharper than {a} degrees; nothing was bevelled")
                     }
-                    let e = ops::edges_by_angle(m, a);
-                    if e.is_empty() {
-                        warnings.push(format!(
-                            "no edges are sharper than {a} degrees; nothing was bevelled"
-                        ));
-                    }
-                    e
-                }
-                (None, Some(true)) => m.edges().collect(),
-                (None, Some(false)) => {
-                    return Err(CommandError::invalid(
-                        "select.all",
-                        "all:false selects nothing; omit it or use true",
-                    ))
-                }
-                _ => {
-                    return Err(CommandError::invalid(
-                        "select",
-                        "needs exactly one of sharper_than_deg or all",
-                    ))
-                }
-            };
+                    _ => "the edge selector matched no edges; nothing was bevelled".into(),
+                });
+            }
         } else if o.selection.is_empty() {
             warnings.push(
                 "nothing is selected; nothing was bevelled (pass edges, faces, vertices or select)"
@@ -1404,6 +1407,7 @@ impl Session {
                         *p = add(*p, c);
                     }
                 }
+                tags::tag_primitive(&mut mesh, kind);
                 let name = match name {
                     Some(n) => {
                         self.check_new_name(&n)?;
@@ -1415,6 +1419,7 @@ impl Session {
                 let new = self.objects.len() - 1;
                 self.objects[new].uv0_generated = true;
                 let mut res = self.base_result(op, new);
+                res.new_tags = tags::counts(&self.objects[new].mesh).into_keys().collect();
                 res.created_objects = vec![name.clone()];
                 res.changed_objects = vec![name];
                 Ok(res)
@@ -1450,8 +1455,9 @@ impl Session {
                     return Ok(res);
                 }
                 let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-                let mut res =
-                    self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))?;
+                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Extrude, |m| {
+                    edit_ops::extrude(m, &fs, distance)
+                })?;
                 if distance == 0.0 {
                     res.warnings.push(
                         "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
@@ -1526,10 +1532,13 @@ impl Session {
                 let widx = self.require(&with)?;
                 let mut other = self.objects[widx].mesh.clone();
                 cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
+                tags::mark_cutter(&mut other);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
                 let res =
-                    self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))?;
+                    self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
+                        edit_ops::boolean(m, &other, mode, limit)
+                    })?;
                 // The result carries the operand's UVs too.
                 self.objects[idx].uv0_generated &= other_generated;
                 Ok(res)
@@ -1684,7 +1693,7 @@ impl Session {
                     return Ok(res);
                 }
                 let kind = target.kind;
-                let mut res = self.run_edit(tx, op, idx, |m| {
+                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Bevel, |m| {
                     edit_ops::bevel(m, &kind, width, segments, profile, &opts)
                 })?;
                 warnings.append(&mut res.warnings);
@@ -2052,9 +2061,21 @@ impl Session {
                 let o = &self.objects[idx];
                 let sel = select::evaluate(&o.mesh, &o.name, &o.selection, &select, mode)?;
                 let empty = sel.is_empty() && select != Selector::None;
+                let tag_note = match &select {
+                    Selector::Tag(t) if empty => {
+                        let present: Vec<String> = tags::counts(&o.mesh).into_keys().collect();
+                        Some(format!(
+                            "select: no face of '{object}' has tag '{t}'; the selection is now empty. Tags here: {}",
+                            if present.is_empty() { "none".to_string() } else { present.join(", ") }
+                        ))
+                    }
+                    _ => None,
+                };
                 self.objects[idx].selection = sel;
                 let mut res = self.base_result(op, idx);
-                if empty {
+                if let Some(n) = tag_note {
+                    res.warnings.push(n);
+                } else if empty {
                     res.warnings.push(format!(
                         "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox (cage_bbox when the object has modifiers: selectors act on the cage)"
                     ));
@@ -2400,7 +2421,12 @@ impl Session {
         limit: Option<usize>,
     ) -> Result<CommandResult, CommandError> {
         let include = include.unwrap_or_else(|| match object {
-            Some(_) => vec![QueryItem::Counts, QueryItem::Bbox, QueryItem::Selection],
+            Some(_) => vec![
+                QueryItem::Counts,
+                QueryItem::Bbox,
+                QueryItem::Selection,
+                QueryItem::Tags,
+            ],
             None => vec![QueryItem::Objects],
         });
         let limit = limit.unwrap_or(256);
@@ -2440,7 +2466,7 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices, validate and modifiers need an object",
+                    "counts, bbox, selection, faces, vertices, validate, modifiers and tags need an object",
                 ));
             };
             let o = &self.objects[i];
@@ -2484,6 +2510,7 @@ impl Session {
                                     normal: m.face_normal(f),
                                     area: m.face_area(f),
                                     vertices: m.face_vertices(f).map(|v| v.raw()).collect(),
+                                    tags: tags::face_tags(m, f),
                                 }
                             })
                             .collect(),
@@ -2511,6 +2538,7 @@ impl Session {
                 }
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
+                QueryItem::Tags => q.tags = Some(tags::counts(m)),
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }

@@ -34,10 +34,12 @@ through JSON commands. The same contract works natively
   earlier result stay valid. A fresh primitive or import has ids
   `0..faces-1` and `0..vertices-1`. (If a result ever says
   `"renumbered":true`, old ids are void; query again.)
-* **You do not need ids.** Use `select` to name geometry by direction,
-  region or topology (`{"faces_facing":[0,1,0]}` = the upward-facing faces),
-  then run edit commands without `faces` / `vertices`; they act on the
-  current selection.
+* **You do not need ids.** Use `select` to name geometry by tag, direction,
+  region or topology (`{"tag":"top"}` = the faces tagged top,
+  `{"faces_facing":[0,1,0]}` = the upward-facing faces), then run edit
+  commands without `faces` / `vertices`; they act on the current selection.
+  Name edges with an edge selector instead of vertex pairs
+  (`{"edges":"border","of":{"tag":"top"}}` = the top rim). See "Tags".
 * Commands that create faces select the new ones where it makes sense
   (extrude selects the extruded caps), so the next `transform` moves them.
 * **Undo** covers every command that changes geometry or objects. `select`
@@ -94,6 +96,7 @@ through JSON commands. The same contract works natively
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
+| `new_tags` | face tags `object` has now that it did not have before (`create_primitive`: all of its tags; `extrude`: `["extrude_wall","extruded"]`) |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -143,7 +146,9 @@ segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}`
 
 A cube's faces are 0: -Z, 1: +Z, 2: -Y (bottom), 3: +Y (top), 4: -X, 5: +X.
-Rather than relying on that, select by direction.
+Rather than relying on that, select by tag: every primitive tags its faces
+(`top`, `bottom`, `side`, `cap`, `front`, `back`, `left`, `right`; see
+"Tags"), and the result lists them in `new_tags`.
 
 ### delete_object
 
@@ -166,6 +171,7 @@ Sets the object's selection. `select` holds exactly one of:
 | `invert: true` | everything not selected (same domain) |
 | `grow: n` | n more rings: faces sharing a vertex with the selection / neighbouring vertices |
 | `shrink: n` | n rings fewer |
+| `tag: name` | faces carrying the tag (see "Tags"), e.g. `{"tag":"top"}` |
 
 `mode` combines a new set with the current one: `replace` (default), `add`,
 `subtract`, `intersect` (same domain only).
@@ -186,7 +192,70 @@ Sets the object's selection. `select` holds exactly one of:
 {"op":"select","object":"box","select":{"in_box":{"min":[-2,0.9,-2],"max":[2,2,2]},"domain":"vertices"}}
 ```
 
+```json
+{"op":"select","object":"box","select":{"tag":"side"},"mode":"subtract"}
+```
+
 Result: `{"op":"select","object":"box","counts":{...},"selection":{"domain":"faces","count":1,"ids":[3]},...}`
+
+A `tag` no face carries selects nothing, with a warning listing the tags the
+object has; a name that is not a tag at all (`"tops"`) is an
+`invalid_argument` (`field` `select.tag`) whose `valid_range` lists them.
+
+### Tags
+
+Faces carry tags: names that say what a face is, so you can select it
+without ids or boxes. A face can have several. Tags follow their faces
+through every edit: faces split by `subdivide`, `loop_cut`, `bevel` or a
+boolean keep their parent's tags, `mirror`, `array`, `merge_by_distance`,
+`join` and `duplicate` keep them, and `decimate` keeps them on the faces
+that survive. Tags never change geometry or the exported file.
+
+| tag | written by |
+|---|---|
+| `top`, `bottom` | cube +Y / -Y face; cylinder, cone, capsule ends; sphere and torus faces facing up / down |
+| `side` | cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level |
+| `cap` | cylinder and cone end discs, capsule hemispheres |
+| `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front` |
+| `extruded` | `extrude`: the caps (they keep their other tags, so an extruded top is still `top`) |
+| `extrude_wall` | `extrude`: the new side walls (no other built-in tags) |
+| `inset` | `inset`: the inset faces (keeping their tags) |
+| `inset_wall` | `inset`: the ring around them (keeping position tags such as `top`) |
+| `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
+| `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags are dropped). A `union` keeps `with`'s tags. |
+
+Every reply lists tags the object did not have before in `new_tags`, and
+`query` reports `tags` (each tag present with its face count) by default
+and each face's `tags` in `faces`. Modifiers keep tags on the faces they
+copy or split but do not add op tags (a bevel modifier's strips are not
+tagged `bevel`).
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"mug","segments":24},
+  {"op":"select","object":"mug","select":{"tag":"top"}},
+  {"op":"inset","object":"mug","thickness":0.05},
+  {"op":"extrude","object":"mug","distance":-0.8},
+  {"op":"bevel","object":"mug","select":{"edges":"border","of":{"tag":"inset_wall"}},"width":0.01}
+]
+```
+
+**Edge selectors** name edges by rule wherever a command takes a `select`
+of edges (`bevel`). Exactly one of:
+
+| selector | edges |
+|---|---|
+| `{"edges":"border","of":<face selector>}` | the outline of a face region (edges with one side in it); without `of`, the current face selection's outline. `{"edges":"border","of":{"tag":"top"}}` is a cube's top rim. |
+| `{"edges":"between","a":<face selector>,"b":<face selector>}` | edges with an `a` face on one side and a `b` face on the other: `"a":{"tag":"top"},"b":{"tag":"cut_wall"}` is the rim of a drilled hole |
+| `{"edges":"vertical"}`, optional `within_deg` (10) | edges within the angle of the Y axis (a box's upright corners) |
+| `{"edges":"horizontal"}`, optional `within_deg` (10) | edges within the angle of the XZ plane |
+| `{"edges":"boundary"}` | open edges (with one face) |
+| `{"sharper_than_deg":30}` | edges whose faces meet at more than 30 degrees |
+| `{"all":true}` | every edge |
+
+`of`, `a` and `b` take any `select` key (`{"tag":"top"}`,
+`{"faces_facing":[0,1,0]}`, `{"in_box":{...}}`, `{"faces":[3]}`, ...). A bad
+key inside names its path (`field` `select.of.tag`).
 
 ### transform
 
@@ -320,8 +389,11 @@ edges meet get a patch of quads. Name the edges with exactly one of:
   (bevelling a face's outline);
 * `vertices`: vertex ids; the edges between two of them, or with
   `"affect":"vertices"` the vertices themselves are cut off;
-* `select`: `{"sharper_than_deg":30}` (edges whose faces meet at more than
-  30 degrees) or `{"all":true}`;
+* `select`: an edge selector (see "Tags"): `{"sharper_than_deg":30}`
+  (edges whose faces meet at more than 30 degrees), `{"all":true}`,
+  `{"edges":"border","of":{"tag":"top"}}` (the top rim),
+  `{"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}`,
+  `{"edges":"vertical"}`, `{"edges":"horizontal"}` or `{"edges":"boundary"}`;
 * nothing: the current selection (a face selection bevels its border).
 
 `width` is the bevel size, measured per `width_mode`: `offset` (default:
@@ -347,6 +419,10 @@ faces are selected.
 
 ```json
 {"op":"bevel","object":"chest","faces":[3],"width":0.02,"segments":2,"profile":0.25}
+```
+
+```json
+{"op":"bevel","object":"chest","select":{"edges":"border","of":{"tag":"top"}},"width":0.02,"segments":2}
 ```
 
 Result: `new_faces` (strips and corner patches), `new_vertices`,
@@ -542,7 +618,7 @@ closed; these are the object's own mesh, whose ids edits use, and for an
 object with modifiers `counts.evaluated` adds `{vertices, edges, faces,
 triangles}` of the evaluated stack, matching `bbox`), `bbox` (what export writes; for an object with modifiers the
 evaluated stack, plus `cage_bbox` for its own mesh), `selection`, `faces` (id, centroid, normal, area, vertex
-ids), `vertices` (id, position), `validate` (topology, plus
+ids, tags), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
 `self_intersections`: the number of face pairs of one connected shell that
 pass through each other (the surface crosses itself), with up to 16
@@ -552,7 +628,9 @@ overlapping in one object, normal for kitbashed props), with up to 16
 `overlapping_part_pairs` and a note in `warnings`; they leave `valid` true.
 On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
-skeleton), `modifiers` (the modifier stack, see above). Default: `["counts","bbox","selection"]`, or `["objects"]` when
+skeleton), `modifiers` (the modifier stack, see above), `tags` (each face
+tag present with its face count, `{"side":4,"top":1,...}`). `faces` entries
+also list each face's `tags`. Default: `["counts","bbox","selection","tags"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
 

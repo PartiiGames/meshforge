@@ -362,7 +362,7 @@ impl Session {
             return Ok(res);
         }
         let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-        let mut res = self.run_edit(tx, op, idx, |m| {
+        let mut res = self.run_edit_tagged(tx, op, idx, super::tags::TagRule::Inset, |m| {
             let r =
                 crate::ops::inset_faces(m, &fs, thickness, depth, individual).map_err(
                     |e| match e {

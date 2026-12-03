@@ -1,8 +1,10 @@
 //! Selections: evaluating [`Selector`]s against a mesh.
 
-use super::types::{CommandError, Domain, SelectMode, SelectionInfo, Selector, MAX_LISTED_IDS};
-use crate::math::{dot, normalize};
-use crate::{FaceId, Mesh, VertId};
+use super::types::{
+    CommandError, Domain, EdgeSelect, SelectMode, SelectionInfo, Selector, MAX_LISTED_IDS,
+};
+use crate::math::{dot, normalize, sub};
+use crate::{EdgeId, FaceId, Mesh, VertId};
 
 /// A set of face or vertex ids of one object (sorted, unique).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -235,6 +237,12 @@ pub(crate) fn evaluate(
             Selection::new(Domain::Vertices, ids.clone())
         }
         Selector::All(d) => Selection::new(*d, all_ids(m, *d)),
+        Selector::Tag(name) => {
+            let mask = super::tags::mask(m, name)
+                .ok_or_else(|| super::tags::unknown(m, object, "select.tag", name))?;
+            let ids = m.faces().map(|f| f.raw()).filter(|&f| mask[f as usize]).collect();
+            Selection::new(Domain::Faces, ids)
+        }
         Selector::None => Selection {
             domain: current.domain,
             ids: Vec::new(),
@@ -294,4 +302,135 @@ pub(crate) fn evaluate(
         SelectMode::Replace => unreachable!("handled above"),
     };
     Ok(Selection::new(new.domain, ids))
+}
+
+/// Face slots of a nested face selector (`of`, `a`, `b` of an edge
+/// selector), evaluated against the current selection.
+fn face_region(
+    m: &Mesh,
+    object: &str,
+    current: &Selection,
+    sel: &Selector,
+    field: &str,
+) -> Result<Vec<bool>, CommandError> {
+    let s = evaluate(m, object, current, sel, SelectMode::Replace).map_err(|e| match e {
+        // Name the nested key: select.of.tag, not select.tag.
+        CommandError::InvalidArgument {
+            field: f,
+            reason,
+            valid_range,
+            hint,
+        } => CommandError::InvalidArgument {
+            field: match f.strip_prefix("select.") {
+                Some(k) => format!("{field}.{k}"),
+                None => format!("{field}.{f}"),
+            },
+            reason,
+            valid_range,
+            hint,
+        },
+        e => e,
+    })?;
+    if s.domain != Domain::Faces && !s.is_empty() {
+        return Err(CommandError::invalid_with(
+            field,
+            "selects vertices; an edge selector needs a face selector here",
+            "a face selector such as {\"tag\":\"top\"} or {\"faces_facing\":[0,1,0]}",
+            "drop \"domain\":\"vertices\"",
+        ));
+    }
+    let mut mark = vec![false; m.face_slots()];
+    for &f in &s.ids {
+        mark[f as usize] = true;
+    }
+    Ok(mark)
+}
+
+/// The two faces of edge `e` (`None` on an open side).
+fn edge_faces(m: &Mesh, e: EdgeId) -> [Option<FaceId>; 2] {
+    [m.face(e.halfedge(0)), m.face(e.halfedge(1))]
+}
+
+/// Evaluates an edge selector. `field` names it in errors (`select`).
+/// `Border` without `of` uses the current face selection.
+pub(crate) fn evaluate_edges(
+    m: &Mesh,
+    object: &str,
+    current: &Selection,
+    sel: &EdgeSelect,
+    field: &str,
+) -> Result<Vec<EdgeId>, CommandError> {
+    let within = |d: f32| -> Result<f32, CommandError> {
+        if d.is_finite() && (0.0..=90.0).contains(&d) {
+            Ok(d)
+        } else {
+            Err(CommandError::invalid_with(
+                &format!("{field}.within_deg"),
+                format!("must be in 0..=90, got {d}"),
+                "0..=90",
+                "",
+            ))
+        }
+    };
+    // |cos| of the angle between an edge and the Y axis.
+    let dir_y = |e: EdgeId| {
+        let (a, b) = m.edge_vertices(e);
+        normalize(sub(m.position(b), m.position(a)))[1].abs()
+    };
+    Ok(match sel {
+        EdgeSelect::SharperThan(a) => {
+            if !(a.is_finite() && (0.0..=180.0).contains(a)) {
+                return Err(CommandError::invalid_with(
+                    &format!("{field}.sharper_than_deg"),
+                    format!("must be in 0..=180, got {a}"),
+                    "0..=180",
+                    "",
+                ));
+            }
+            crate::ops::edges_by_angle(m, *a)
+        }
+        EdgeSelect::All => m.edges().collect(),
+        EdgeSelect::Boundary => m.edges().filter(|&e| m.is_boundary_edge(e)).collect(),
+        EdgeSelect::Vertical(d) => {
+            let c = within(*d)?.to_radians().cos() - 1e-6;
+            m.edges().filter(|&e| dir_y(e) >= c).collect()
+        }
+        EdgeSelect::Horizontal(d) => {
+            let s = within(*d)?.to_radians().sin() + 1e-6;
+            m.edges().filter(|&e| dir_y(e) <= s).collect()
+        }
+        EdgeSelect::Border(of) => {
+            let region = match of {
+                Some(s) => face_region(m, object, current, s, &format!("{field}.of"))?,
+                None => {
+                    let mut mark = vec![false; m.face_slots()];
+                    if current.domain == Domain::Faces {
+                        for &f in &current.ids {
+                            mark[f as usize] = true;
+                        }
+                    }
+                    mark
+                }
+            };
+            let is = |f: Option<FaceId>| f.is_some_and(|f| region[f.index()]);
+            m.edges()
+                .filter(|&e| {
+                    let [x, y] = edge_faces(m, e);
+                    is(x) != is(y)
+                })
+                .collect()
+        }
+        EdgeSelect::Between(a, b) => {
+            let ra = face_region(m, object, current, a, &format!("{field}.a"))?;
+            let rb = face_region(m, object, current, b, &format!("{field}.b"))?;
+            m.edges()
+                .filter(|&e| match edge_faces(m, e) {
+                    [Some(x), Some(y)] => {
+                        (ra[x.index()] && rb[y.index()]) || (rb[x.index()] && ra[y.index()])
+                    }
+                    _ => false,
+                })
+                .collect()
+        }
+    })
 }

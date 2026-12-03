@@ -392,7 +392,7 @@ impl Session {
                         edges.clone(),
                         faces.clone(),
                         vertices.clone(),
-                        *select,
+                        select.clone(),
                         affect.unwrap_or_default(),
                     )
                     .ok()?;
