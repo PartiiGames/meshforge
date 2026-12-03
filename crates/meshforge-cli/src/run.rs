@@ -385,15 +385,14 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             .map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
     }
 
-    // Brief replies: asked for, or the default for a batch. `--full` wins
-    // over a replayed session's `default_reply` too.
     // Every reply is brief unless `--full` (a command's own
     // `"reply":"full"` still wins for that command). A brief reply also
-    // leaves out the session file's path (the caller named it).
+    // leaves out the session file's path (the caller named it). `--full`
+    // wins over a replayed session's `default_reply` too.
     let brief_reply = !a.full;
     if a.full {
         session.set_reply_mode(meshforge::command::ReplyMode::Full);
-    } else if brief_reply {
+    } else {
         session.set_reply_mode(meshforge::command::ReplyMode::Brief);
     }
     // The CLI writes export_glb's / export_stl's bytes itself, so it always asks for them
@@ -456,6 +455,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             } else {
                 ("stl_base64", "stl_bytes", "stl_path")
             };
+            // `paths` is per command; a collapsed brief batch drops lines,
+            // so a kept line names its command in `index`.
+            let i = r
+                .get("index")
+                .and_then(Value::as_u64)
+                .map_or(i, |n| n as usize);
             let path = paths
                 .get(i)
                 .cloned()

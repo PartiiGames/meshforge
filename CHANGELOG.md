@@ -33,6 +33,8 @@ For game code written against rc.1, the short upgrade guide is
   plus the `objects` summary; payloads such as `query`, `export_glb`'s
   `glb_path` and `undo`'s `reverted` stay). `--full` or the command's
   `"reply":"full"` gives the old full reply; `--brief` is now the default.
+  A single `query` is brief too: its lists (ids, selection, ...) are capped
+  at 32 entries with a `brief_truncated` marker; `--full` for everything.
   The Rust and JS `Session` APIs keep full replies by default.
 - CLI: brief replies leave out the `--session` path, errors included;
   `--full` keeps it.

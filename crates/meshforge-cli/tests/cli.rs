@@ -2031,6 +2031,29 @@ fn rig_ops_batch_round_trip() {
     assert_eq!(r.json()["error"]["code"], "unknown_object");
 }
 
+/// A collapsed brief batch drops lines: each export must still write its
+/// own path: a.glb from the first; the second has none (its bytes are
+/// elided) and must not overwrite a.glb.
+#[test]
+fn brief_batch_exports_keep_their_paths() {
+    let d = tmpdir("exportpaths");
+    let batch = format!(r#"[{CUBE},{{"op":"export_glb","path":"a.glb"}},{{"op":"export_glb"}}]"#);
+    let r = run_in(&d, &["apply", "-e", &batch, "-o", "b.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let lines = j["results"].as_array().unwrap();
+    assert_eq!(lines[0]["index"], 1, "{j}");
+    assert_eq!(lines[0]["glb_path"], "a.glb", "{j}");
+    assert_eq!(lines[1]["index"], 2, "{j}");
+    assert!(lines[1].get("glb_path").is_none(), "{j}");
+    let a = std::fs::read(d.join("a.glb")).unwrap();
+    assert_eq!(
+        a.len() as u64,
+        lines[0]["glb_bytes"].as_u64().unwrap(),
+        "{j}"
+    );
+}
+
 #[test]
 fn ops_index_signatures_and_several_ops() {
     let d = tmpdir("opsidx");
