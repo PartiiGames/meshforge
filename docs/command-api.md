@@ -671,10 +671,10 @@ evaluated unless `"apply_modifiers":false`. `"z_up":true` writes Z-up for
 slicers and CAD. `path` is echoed back; the CLI writes the file there.
 
 ```json
-{"op":"export_stl","objects":["bolt"],"z_up":true,"path":"out/bolt.stl"}
+{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}
 ```
 
-Result: `{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":684,"path":"out/bolt.stl","stats":{"tris":12,"vertices":8,"bbox":{...}},...}`
+Result: `{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}`
 
 ### set_limits
 

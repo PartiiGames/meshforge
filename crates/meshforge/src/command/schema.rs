@@ -704,7 +704,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("z_up", "bool", "Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y).").def("false"),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64)."),
         ],
-        example: r#"{"op":"export_stl","objects":["bolt"],"z_up":true,"path":"out/bolt.stl"}"#,
+        example: r#"{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}"#,
     },
 ];
 
