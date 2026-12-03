@@ -360,7 +360,10 @@ fn dry_run_writes_nothing_and_export_path_writes_file() {
     let r = run_in(&d, &["apply", "-e", &batch], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    let ex = &j["results"][1];
+    // The cube's line only echoed the request (counted in "applied").
+    assert_eq!(j["applied"], 2, "{j}");
+    let ex = &j["results"][0];
+    assert_eq!(ex["index"], 1);
     assert_eq!(ex["glb_path"], "e.glb");
     assert!(ex.get("glb_base64").is_none());
     assert_eq!(
@@ -373,7 +376,7 @@ fn dry_run_writes_nothing_and_export_path_writes_file() {
         &["apply", "-e", &format!(r#"[{CUBE},{{"op":"export_glb"}}]"#)],
         None,
     );
-    assert!(r.json()["results"][1]["glb_base64"]
+    assert!(r.json()["results"][0]["glb_base64"]
         .as_str()
         .unwrap()
         .starts_with("<elided"));
@@ -615,7 +618,7 @@ fn error_paths_print_fix_hints() {
 #[test]
 fn ops_lists_every_api_command() {
     let d = tmpdir("ops");
-    let r = run_in(&d, &["ops", "--json"], None);
+    let r = run_in(&d, &["ops", "--all", "--json"], None);
     assert_eq!(r.code, 0);
     let j = r.json();
     let listed: Vec<&str> = j["commands"]
@@ -694,11 +697,11 @@ fn ops_lists_every_api_command() {
         .unwrap();
     assert!(!del["summary"].as_str().unwrap().is_empty());
     // JSON is the default; --text for humans; --json still accepted.
-    let r2 = run_in(&d, &["ops"], None);
+    let r2 = run_in(&d, &["ops", "--all"], None);
     assert_eq!(r2.json()["commands"], j["commands"]);
     let r = run_in(&d, &["ops", "select"], None);
     assert!(r.json()["selector"]["exactly_one_of"].is_array());
-    let r = run_in(&d, &["ops", "--text"], None);
+    let r = run_in(&d, &["ops", "--all", "--text"], None);
     assert!(r.stdout.starts_with("meshforge command API"));
     let r = run_in(&d, &["commands", "loop_cut"], None);
     assert_eq!(r.code, 0);
@@ -1588,7 +1591,12 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
       {"op":"extrude","object":"mug","distance":-0.8},
       {"op":"bevel","object":"mug","select":{"edges":"border","of":{"tag":"inset_wall"}},"width":0.01}
     ]"#;
-    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", batch], None);
+    // --full: a brief reply drops these lines (the tags an edit always adds).
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "--full", "-e", batch],
+        None,
+    );
     assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
     let res = &r.json()["results"];
     assert_eq!(res[1]["new_tags"], json!(["inset", "inset_wall"]));
@@ -1789,12 +1797,16 @@ fn apply_batches_reply_brief_by_default() {
     let full = run_in(&d, &["apply", "--full", "-e", &batch], None);
     assert_eq!(brief.code, 0, "{}", brief.stderr);
     let j = brief.json();
-    assert_eq!(j["results"][0]["new"], serde_json::json!(["box"]));
-    assert!(j["results"][2].get("counts").is_none());
+    // Only the select line has news (its count); the others are counted.
+    assert_eq!(
+        j["results"],
+        serde_json::json!([{"op":"select","object":"box","ok":true,"selected":{"faces":1},"index":1}])
+    );
+    assert_eq!(j["applied"], 3);
     assert_eq!(j["objects"][0]["name"], "box");
     assert_eq!(j["objects"][0]["tris"], 20);
     assert_eq!(j["objects"][0]["shells"], 1);
-    assert_eq!(j["undo"], 2);
+    assert!(j.get("undo").is_none(), "{j}");
     assert!(full.json()["results"][2]["counts"].is_object());
     assert!(brief.stdout.len() * 2 < full.stdout.len());
     assert_eq!(brief.stdout.trim().lines().count(), 1, "one line");
@@ -1803,6 +1815,42 @@ fn apply_batches_reply_brief_by_default() {
     assert!(one.json()["result"]["counts"].is_object());
     let one = run_in(&d, &["apply", "--brief", "-e", CUBE], None);
     assert_eq!(one.json()["result"]["new"], serde_json::json!(["box"]));
+    // Brief replies leave out the session path; --full and single full
+    // replies keep it.
+    let s = run_in(&d, &["apply", "--session", "b.mfs", "-e", &batch], None);
+    assert_eq!(s.code, 0, "{}", s.stderr);
+    assert!(s.json().get("session").is_none(), "{}", s.stdout);
+    assert!(!s.stdout.contains("b.mfs"), "{}", s.stdout);
+    let c2 = r#"{"op":"create_primitive","kind":"cube","name":"box2"}"#;
+    let s = run_in(
+        &d,
+        &["apply", "--session", "b.mfs", "--full", "-e", c2],
+        None,
+    );
+    assert_eq!(s.json()["session"], "b.mfs");
+    let s = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "b.mfs",
+            "-e",
+            r#"{"op":"query","object":"box"}"#,
+        ],
+        None,
+    );
+    assert_eq!(s.json()["session"], "b.mfs");
+    let bad = r#"[{"op":"create_primitive","kind":"cube","name":"box3"},{"op":"extrude","object":"zz","distance":1}]"#;
+    let e = run_in(&d, &["apply", "--session", "b.mfs", "-e", bad], None);
+    assert_eq!(e.code, 1);
+    assert!(e.json().get("session").is_none(), "{}", e.stdout);
+    assert_eq!(e.json()["session_saved"], false);
+    let e = run_in(
+        &d,
+        &["apply", "--session", "b.mfs", "--full", "-e", bad],
+        None,
+    );
+    assert_eq!(e.json()["session"], "b.mfs");
     // Errors stay full; the summary of what ran comes along.
     let bad = format!(r#"[{CUBE},{{"op":"extrude","object":"zz","distance":1}}]"#);
     let e = run_in(&d, &["apply", "-e", &bad], None);
@@ -1956,4 +2004,167 @@ fn rig_ops_batch_round_trip() {
     );
     assert_eq!(r.code, 1);
     assert_eq!(r.json()["error"]["code"], "unknown_object");
+}
+
+#[test]
+fn ops_index_signatures_and_several_ops() {
+    let d = tmpdir("opsidx");
+    let all_ops = meshforge::command::ALL_OPS;
+    // Plain `ops`: a grouped index of every op name, small.
+    for args in [&["ops"][..], &["ops", "--text"][..]] {
+        let r = run_in(&d, args, None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert!(r.stdout.len() < 2_000, "{args:?}: {} bytes", r.stdout.len());
+        for op in all_ops {
+            assert!(r.stdout.contains(op), "{args:?} lacks {op}");
+        }
+    }
+    let j = run_in(&d, &["ops"], None).json();
+    let listed: usize = j["ops"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_array().unwrap().len())
+        .sum();
+    assert_eq!(listed, all_ops.len(), "each op once: {j}");
+    assert_eq!(j["aliases"]["lathe"], "revolve");
+    // Several ops in full, in the order asked; aliases resolve.
+    let r = run_in(&d, &["ops", "transform", "lathe", "boolean"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let names: Vec<&str> = j["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["transform", "revolve", "boolean"]);
+    // One op keeps its old shape (the entry itself).
+    let one = run_in(&d, &["ops", "extrude"], None).json();
+    assert_eq!(one["op"], "extrude");
+    let r = run_in(&d, &["ops", "transform", "boolean", "--text"], None);
+    assert!(r.stdout.starts_with("transform\n") && r.stdout.contains("\nboolean\n"));
+    // An unknown name anywhere fails with a suggestion.
+    let r = run_in(&d, &["ops", "transform", "extrdue"], None);
+    assert_eq!(r.code, 2);
+    assert!(r.stdout.contains("extrude"), "{}", r.stdout);
+    // Signatures: one line of fields per op plus an example line.
+    let r = run_in(
+        &d,
+        &[
+            "ops",
+            "create_primitive",
+            "transform",
+            "select",
+            "--sig",
+            "--text",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("create_primitive: kind: cube|grid|"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("size?: number = 1"), "{}", lines[0]);
+    assert!(
+        lines[1].starts_with("  e.g. {\"op\":\"create_primitive\""),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("pivot?: centroid|bbox_center|origin"),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        r.stdout.contains("select holds one of: all: bool"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.len() < 2_000, "{} bytes", r.stdout.len());
+    let j = run_in(&d, &["ops", "boolean", "--sig"], None).json();
+    assert_eq!(j["signatures"][0]["op"], "boolean");
+    assert_eq!(
+        j["signatures"][0]["sig"],
+        "object: string, with: string, mode: union|difference|intersection"
+    );
+    assert_eq!(j["signatures"][0]["example"]["op"], "boolean");
+    // --sig alone: every op; every example in it parses as a command.
+    let j = run_in(&d, &["ops", "--sig"], None).json();
+    let sigs = j["signatures"].as_array().unwrap();
+    assert_eq!(sigs.len(), all_ops.len());
+    for s in sigs {
+        let ex = &s["example"];
+        assert!(
+            serde_json::from_value::<meshforge::command::Command>(ex.clone()).is_ok(),
+            "{ex}"
+        );
+    }
+    // --format json-schema takes one op at most.
+    let r = run_in(&d, &["ops", "a", "b", "--format", "json-schema"], None);
+    assert_eq!(r.code, 2);
+}
+
+#[test]
+fn skill_md_common_ops_are_valid_commands() {
+    // The inline examples and field names of SKILL.md's and AGENTS.md's
+    // "Common ops" must match the API (an agent copies them verbatim).
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["SKILL.md", "AGENTS.md"] {
+        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+            continue; // packaged crate: the repo docs are not there
+        };
+        let block = &text[text.find("## Common ops").expect(file)..];
+        let block = &block[..block[3..].find("\n## ").map_or(block.len(), |i| i + 3)];
+        let mut n = 0;
+        let mut rest = block;
+        while let Some(i) = rest.find("{\"op\":") {
+            let s = &rest[i..];
+            let mut de = serde_json::Deserializer::from_str(s).into_iter::<Value>();
+            let v = de
+                .next()
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{file}: {e}: {s}"));
+            serde_json::from_value::<meshforge::command::Command>(v.clone())
+                .unwrap_or_else(|e| panic!("{file}: {v}: {e}"));
+            n += 1;
+            rest = &s[de.byte_offset()..];
+        }
+        assert!(n >= 2, "{file}: {n} examples");
+        // Every `field?` of a list item or table row exists in one of the
+        // ops that item names.
+        let mut items: Vec<String> = Vec::new();
+        for line in block.lines() {
+            if line.starts_with("- ") || line.starts_with("| ") {
+                items.push(line.to_string());
+            } else if let Some(last) = items.last_mut() {
+                if line.starts_with("  ") {
+                    last.push_str(line);
+                }
+            }
+        }
+        for item in &items {
+            let ops: Vec<&str> = meshforge::command::ALL_OPS
+                .iter()
+                .copied()
+                .filter(|op| item.contains(&format!("`{op}`")))
+                .collect();
+            if ops.is_empty() {
+                continue;
+            }
+            for w in item.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '?')) {
+                let Some(f) = w.strip_suffix('?').filter(|f| !f.is_empty()) else {
+                    continue;
+                };
+                let known = ops.iter().any(|op| {
+                    meshforge::command::schema::op_spec(op)
+                        .is_some_and(|spec| spec.fields.iter().any(|x| x.name == f))
+                });
+                assert!(known, "{file}: none of {ops:?} has a field '{f}': {item}");
+            }
+        }
+    }
 }

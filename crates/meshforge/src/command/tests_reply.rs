@@ -52,7 +52,7 @@ fn brief_single_command_shape() {
         r,
         json!({"ok":true,"result":{"op":"create_primitive","object":"box","ok":true,"new":["box"]},
             "objects":[{"name":"box","tris":12,"shells":1,"boundary_loops":0,
-                "bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":1})
+                "bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]})
     );
     // Deleted objects, undo labels and the redo depth.
     ok(&mut s, json!({"op":"duplicate","object":"box","name":"b2"}));
@@ -119,7 +119,9 @@ fn brief_errors_stay_full() {
     );
     assert_eq!(e["ok"], false);
     assert_eq!(e["failed_index"], 1);
-    assert_eq!(e["results"][0]["new"], json!(["a"]));
+    // The create_primitive line only echoed the request: counted, not listed.
+    assert_eq!(e["results"], json!([]));
+    assert_eq!(e["applied"], 1);
     assert_eq!(e["error"]["code"], "unknown_object");
     assert_eq!(e["objects"][0]["name"], "a");
 }
@@ -137,14 +139,13 @@ fn session_default_reply() {
             {"op":"create_primitive","kind":"cube","name":"b","reply":"full"}
         ]),
     );
-    assert!(
-        out["results"][0].get("counts").is_none(),
-        "brief by default"
-    );
-    assert!(
-        out["results"][1].get("counts").is_some(),
-        "per-request full"
-    );
+    // The brief create_primitive only echoed the request; the full result
+    // is never dropped.
+    let lines = out["results"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{out}");
+    assert_eq!(out["applied"], 2);
+    assert!(lines[0].get("counts").is_some(), "per-request full");
+    assert_eq!(lines[0]["index"], 1);
     assert_eq!(out["objects"].as_array().unwrap().len(), 2);
     s.set_reply_mode(ReplyMode::Full);
     let r = ok(
@@ -215,18 +216,19 @@ fn brief_batch_is_bounded() {
     let mut s = Session::new();
     let mut cmds = vec![json!({"op":"create_primitive","kind":"cube","name":"box"})];
     for _ in 0..499 {
-        cmds.push(
-            json!({"op":"transform","object":"box","target":"object","translate":[0.001,0,0]}),
-        );
+        // A select line carries its count, so it is never dropped as an echo.
+        cmds.push(json!({"op":"select","object":"box","select":{"all":true}}));
     }
     // A line with warnings early on is never cut.
     cmds[3] = json!({"op":"set_limits","max_total_faces":1});
     let (out, n) = run(&mut s, &brief(&Value::Array(cmds)));
     assert_eq!(out["ok"], true, "{out}");
     let lines = out["results"].as_array().unwrap();
+    // The create_primitive line is counted in `applied`, not cut.
+    assert_eq!(out["applied"], 500);
     assert_eq!(
         lines[0],
-        json!({"truncated": 449, "hint": TRUNCATED_HINT}),
+        json!({"truncated": 448, "hint": TRUNCATED_HINT}),
         "marker first"
     );
     assert_eq!(lines.len(), 1 + BRIEF_MAX_LINES + 1);
@@ -302,4 +304,105 @@ fn brief_elides_long_point_paths() {
         json!({"op":"helix","turns":4,"segments_per_turn":32,"output":"path"}),
     );
     assert_eq!(full["result"]["points"].as_array().unwrap().len(), 129);
+}
+
+#[test]
+fn brief_batch_drops_echo_lines() {
+    let mut s = Session::new();
+    let (out, n) = run(
+        &mut s,
+        &brief(&json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"transform","object":"a","target":"object","translate":[0,0.5,0]},
+            {"op":"set_material","object":"a","name":"wood","color":[0.5,0.3,0.1]},
+            {"op":"duplicate","object":"a","name":"b","translate":[2,0,0]},
+            {"op":"select","object":"a","select":{"faces_facing":[0,1,0]}},
+            {"op":"extrude","object":"a","distance":0.2},
+            {"op":"query","object":"b","include":["counts"]},
+            {"op":"delete_object","object":"b"},
+            {"op":"set_material","object":"a","name":"none","faces":[]},
+        ])),
+    );
+    // The last command fails (an empty face list); the rest stay counted.
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["failed_index"], 8);
+    assert_eq!(out["applied"], 8);
+    let lines = out["results"].as_array().unwrap();
+    let kept: Vec<(&str, u64)> = lines
+        .iter()
+        .map(|l| (l["op"].as_str().unwrap(), l["index"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(kept, [("select", 4), ("query", 6)], "{out}");
+    assert_eq!(lines[0]["selected"], json!({"faces": 1}));
+    assert_eq!(lines[1]["query"]["counts"]["faces"], 6);
+    // The summary still names every object touched, the deleted one too.
+    let objs = out["objects"].as_array().unwrap();
+    assert!(objs.iter().any(|o| o["name"] == "a" && o["shells"] == 1));
+    assert!(objs
+        .iter()
+        .any(|o| o["name"] == "b" && o["deleted"] == true));
+    assert!(out.get("undo").is_none(), "no undo depth in brief replies");
+    assert!(n < 900, "{n} bytes: {out}");
+
+    // Warnings keep a line; a batch where nothing was dropped has no
+    // `applied` and no indices.
+    let mut s = Session::new();
+    let (out, _) = run(
+        &mut s,
+        &brief(&json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"select","object":"a","select":{"none":true}},
+            {"op":"bevel","object":"a","width":0.1},
+        ])),
+    );
+    let lines = out["results"].as_array().unwrap();
+    assert!(lines.iter().all(|l| l["op"] != "create_primitive"), "{out}");
+    let bevel = lines.iter().find(|l| l["op"] == "bevel").unwrap();
+    assert!(bevel["warnings"].is_array(), "{out}");
+    assert_eq!(bevel["index"], 2);
+    let (out, _) = run(
+        &mut s,
+        &brief(&json!([
+            {"op":"select","object":"a","select":{"all":true}},
+            {"op":"query","object":"a","include":["counts"]},
+        ])),
+    );
+    assert!(out.get("applied").is_none(), "{out}");
+    assert!(out["results"][0].get("index").is_none(), "{out}");
+
+    // Full results (a per-command "reply":"full") are never dropped.
+    let (out, _) = run(
+        &mut s,
+        &json!([
+            {"op":"transform","object":"a","target":"object","translate":[1,0,0],"reply":"brief"},
+            {"op":"transform","object":"a","target":"object","translate":[1,0,0],"reply":"full"},
+        ]),
+    );
+    assert_eq!(out["applied"], 2);
+    assert_eq!(out["results"].as_array().unwrap().len(), 1);
+    assert!(out["results"][0]["history"].is_object(), "{out}");
+}
+
+#[test]
+fn echo_lines() {
+    for l in [
+        json!({"op":"create_primitive","object":"a","ok":true,"new":["a"]}),
+        json!({"op":"transform","object":"a","ok":true}),
+        json!({"op":"boolean","object":"a","ok":true,"renumbered":true,"new_tags":["cut_wall"]}),
+        json!({"op":"revolve","object":"v","ok":true,"new":["v"],"closed":true}),
+        json!({"op":"array","object":"a","ok":true,"selected":{"faces":54}}),
+        json!({"op":"set_material","object":"a","ok":true,"material":{"name":"w"},"assigned_faces":6}),
+    ] {
+        assert!(reply::is_echo(&l), "{l}");
+    }
+    for l in [
+        json!({"op":"select","object":"a","ok":true,"selected":{"faces":1}}),
+        json!({"op":"revolve","object":"v","ok":true,"new":["v"],"closed":false}),
+        json!({"op":"set_material","object":"a","ok":true,"material":{"name":"w"},"assigned_faces":0}),
+        json!({"op":"transform","object":"a","ok":true,"warnings":["moved nothing"]}),
+        json!({"op":"query","object":"a","ok":true,"query":{}}),
+        json!({"op":"undo","ok":true,"reverted":["transform a"]}),
+    ] {
+        assert!(!reply::is_echo(&l), "{l}");
+    }
 }

@@ -14,7 +14,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
-meshforge ops                                    # every command: typed fields, defaults, ranges, examples (JSON)
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)
@@ -125,13 +125,15 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   allocates (`"code":"budget_exceeded"`, imports with `--in` included); see
   "Notes".
 * **Batches reply brief by default** (a breaking change in the next
-  release; pass `--full` for the old shape): one short line per command
-  (`op`, `object`, `ok`, `new` / `deleted` names, warnings, payload) and a
-  final `"objects"` summary of every object the batch touched (`tris`,
-  `shells`, `boundary_loops`, `bbox`), see "Brief replies" in
-  `docs/command-api.md`. `--full` gives every command's full result
-  (counts, selection, stats, ids); `--brief` makes a single command brief
-  too. `--full` also overrides a session file saved with
+  release; pass `--full` for the old shape): a short line only for commands
+  with news (warnings, a payload such as `query`, a `select` count), with
+  its `index`; `"applied"` counting the commands that ran; and a final
+  `"objects"` summary of every object the batch touched (`tris`, `shells`,
+  `boundary_loops`, `bbox`), see "Brief replies" in `docs/command-api.md`.
+  A brief reply leaves out the undo depth and the `--session` path (errors
+  too). `--full` gives every command's full result (counts, selection,
+  stats, ids, `history`) and the `session` path; `--brief` makes a single
+  command brief too. `--full` also overrides a session file saved with
   `default_reply` brief. `export_glb` always gets its bytes, so the CLI can
   write `glb_path`. Errors are always full.
 * `--preview OUT.png` also renders the contact sheet with `preview`'s
@@ -156,7 +158,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},...],"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":2,"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -267,7 +269,7 @@ hint.
 
 ### ops (alias: commands)
 
-Lists every command of the API, generated from the core's schema
+Shows the commands of the API, generated from the core's schema
 (`meshforge::command::schema::ops_schema()`), which its tests check against
 the parser: every op, every field the parser accepts with its type,
 whether it is required, default, range and allowed values; the full
@@ -275,16 +277,28 @@ whether it is required, default, range and allowed values; the full
 examples come from `docs/command-api.md`.
 
 ```sh
-meshforge ops               # JSON: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
-meshforge ops extrude       # one op (JSON; "select" adds the selector schema, modifier ops the modifier types)
-meshforge ops --text        # human-readable
+meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
+meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops transform boolean revolve   # several ops in full: {"commands":[...]}, in the order asked
+meshforge ops transform boolean --sig     # signatures: one line of fields, types and defaults per op, then an example
+meshforge ops --sig         # every op as a signature (about 11 KB)
+meshforge ops --all         # the whole API: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
+meshforge ops --text        # any of the above as plain text (--all --text: the full list for humans)
 meshforge ops --format json-schema          # JSON Schema (2020-12) of one command or a batch
 meshforge ops extrude --format json-schema  # one op's schema
 meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for constrained decoding
 ```
 
+A signature reads `op: field: type, field?: type = default, ...`: `?`
+marks an optional field, an enum lists its values in place of the type
+(`mode: union|difference|intersection`), and `select` / bevel-style ops add
+one line with the selector's keys. For an agent: the index once (or the
+common ops in SKILL.md), then `--sig` for the ops it needs in one call;
+`meshforge ops OP` when a field's meaning or range matters. Op aliases
+(`lathe`, `tube`) resolve to their op.
+
 `--format json-schema` and `--format gbnf` are generated
-(`meshforge::command::schema_export`) from the same tables as the default
+(`meshforge::command::schema_export`) from the same tables as `--all`'s
 JSON, never written by hand; the core's tests check that every example in
 `docs/command-api.md` validates against both. They print the document
 itself (no `"ok"` key). The JSON Schema lists every key of every op (other
@@ -296,7 +310,7 @@ GBNF has no unordered sets; it does not check numeric ranges.
 
 Size (tokens estimated as bytes / 4): JSON Schema about 40.8 KB (about
 10,200 tokens), GBNF about 19.2 KB (about 4,800 tokens), the default
-`ops_schema` JSON about 42.6 KB (about 10,700 tokens). The largest ops are
+`ops_schema` JSON (`ops --all`, without the docs' prose) about 42.6 KB (about 10,700 tokens). The largest ops are
 `create_primitive`, `bevel` and `uv_unwrap` (about 2.3 to 2.6 KB of schema
 each); most are 300 to 1,000 bytes.
 
@@ -446,8 +460,8 @@ meshforge apply --session chair.mfs -o chair.glb
 meshforge validate chair.glb --text
 ```
 
-stderr of step 1 (with `--full`; the default brief reply prints shorter
-lines without counts or ids):
+stderr of step 1 (with `--full`; the default brief reply prints only the
+lines with news, without counts or ids):
 
 ```text
 [0] create_primitive 'chair'; created: chair; 8 verts, 12 edges, 6 faces; selection: 0 faces []

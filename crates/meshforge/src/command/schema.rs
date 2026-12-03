@@ -314,7 +314,7 @@ pub const JOINT_FIELDS: &[Field] = &[
 pub const COMMON_FIELDS: &[Field] = &[Field::opt(
     "reply",
     "string",
-    "Result form: full (default, or the session's set_limits default_reply), or brief: one short line {\"op\",\"object\",\"ok\",\"new\",\"deleted\",\"warnings\"} plus the command's own payload (query, uv, limits, export), and the reply ends with \"objects\": [{\"name\",\"tris\",\"shells\",\"boundary_loops\",\"bbox\":[min,max]}] for every object touched, and \"undo\". Errors are always full.",
+    "Result form: full (default, or the session's set_limits default_reply), or brief: one short line {\"op\",\"object\",\"ok\",\"new\",\"deleted\",\"warnings\"} plus the command's own payload (query, uv, limits, export), and the reply ends with \"objects\": [{\"name\",\"tris\",\"shells\",\"boundary_loops\",\"bbox\":[min,max]}] for every object touched; in a batch, lines that only echo the request are dropped and \"applied\" counts the commands that ran. Errors are always full.",
 )
 .enums(&["full", "brief"])];
 

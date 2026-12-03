@@ -390,9 +390,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
 
     // Brief replies: asked for, or the default for a batch. `--full` wins
     // over a replayed session's `default_reply` too.
+    // A brief reply also leaves out the session file's path (the caller
+    // named it); `--full` keeps it.
+    let brief_reply = !a.full && (a.brief || !lone);
     if a.full {
         session.set_reply_mode(meshforge::command::ReplyMode::Full);
-    } else if a.brief || !lone {
+    } else if brief_reply {
         session.set_reply_mode(meshforge::command::ReplyMode::Brief);
     }
     // The CLI writes export_glb's / export_stl's bytes itself, so it always asks for them
@@ -496,7 +499,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         // A failed batch leaves the session file as it was (and creates none).
         let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx);
         if let Some(f) = &sfile {
-            e.body.insert("session".into(), json!(f.path));
+            if !brief_reply {
+                e.body.insert("session".into(), json!(f.path));
+            }
             e.body.insert("session_saved".into(), json!(false));
         }
         return Err(e);
@@ -595,13 +600,17 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 || a.max_total_faces.is_some()
             {
                 f.save()?;
-                extra.insert("session".into(), json!(f.path));
+                if !brief_reply {
+                    extra.insert("session".into(), json!(f.path));
+                }
             } else {
                 eprintln!(
                     "note: session '{}' does not exist and nothing was logged, so it was not created (create it with a state-changing command such as create_primitive)",
                     f.path
                 );
-                extra.insert("session".into(), json!(f.path));
+                if !brief_reply {
+                    extra.insert("session".into(), json!(f.path));
+                }
                 extra.insert("session_saved".into(), json!(false));
             }
         }
@@ -611,7 +620,14 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         _ => reply.get("result").cloned().into_iter().collect(),
     };
     for (i, r) in results.iter().enumerate() {
+        if r.get("truncated").is_some() {
+            continue;
+        }
+        let i = r.get("index").and_then(Value::as_u64).unwrap_or(i as u64);
         eprintln!("[{i}] {}", summarize(r));
+    }
+    if let Some(n) = reply.get("applied").and_then(Value::as_u64) {
+        eprintln!("{n} commands applied; lines that only echo the request are left out (--full shows every line)");
     }
     if let Value::Object(m) = &mut reply {
         m.extend(extra);
@@ -760,7 +776,7 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
     }
     let mut body = Map::new();
-    for k in ["objects", "undo"] {
+    for k in ["objects", "applied", "redo"] {
         if let Some(v) = reply.get(k) {
             body.insert(k.into(), v.clone());
         }

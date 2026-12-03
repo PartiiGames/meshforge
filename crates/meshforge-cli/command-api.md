@@ -100,7 +100,7 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
-| `objects`, `undo` | brief replies only, at the top level: see "Brief replies" |
+| `objects`, `applied`, `redo` | brief replies only, at the top level: see "Brief replies" |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -125,11 +125,23 @@ for batches by default). Then:
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
   left out: select parts by tag; a `points` path over 64 points reads
   `"elided (N): reply full"` (`path_length` stays);
+* in a batch, **lines that only echo the request are left out**: a line
+  is kept only when it has news, that is `warnings`, a payload (`query`,
+  `uv`, `limits`, `checkpoints`, `import`, `points`, `text`, `font`,
+  `glb_bytes`, `path`, `stats`, `reverted`, `reapplied`, `tagged_faces`,
+  ...), the count of a `select`, `closed: false` or `assigned_faces: 0`.
+  A line carrying only `new`, `deleted`, `material`, `assigned_faces`,
+  `renumbered`, `closed: true`, `new_tags` or (for ops other than `select`)
+  `selected` is dropped. Then `"applied":n` counts the commands that ran
+  and each kept line carries its `index` in the batch. A batch where every
+  line has news keeps them all, without `applied` or indices. Results a
+  command asked in full (`"reply":"full"`) are never dropped;
 * the reply ends with **one summary per object** the command or batch
   touched, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
   modifiers evaluated; the box rounded to 4 decimals), or
-  `{"name","deleted":true}`; then `undo` (and `redo` when non-zero).
+  `{"name","deleted":true}`; then `redo` when there are steps to redo. The
+  undo depth is not in brief replies (full results carry `history`).
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. **Errors are
@@ -154,11 +166,24 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":1}`
+Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+
+A batch (a single command keeps its line):
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"box"},
+  {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}},
+  {"op":"extrude","object":"box","distance":0.5}
+]
+```
+
+Reply (the CLI's default for batches): `{"ok":true,"results":[{"op":"select","object":"box","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"box","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,642 bytes in full and 946 bytes brief (about 1,160 vs 240 tokens,
-estimated as bytes / 4).
+4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
+estimated as bytes / 4): every line only echoed its command, so the reply
+is `applied`, an empty `results` and the summary.
 
 ## Commands
 

@@ -67,7 +67,7 @@ meshforge validate "$d/crate.glb" --text
 
 # 3. AGENTS.md and SKILL.md examples, verbatim.
 run_section AGENTS.md '## A complete example (shell)'
-run_section SKILL.md '## Example: a crate with a recessed lid'
+# SKILL.md has no shell example; its JSON examples are checked by the CLI tests (skill_md_common_ops_are_valid_commands).
 
 # 4. The CLI guide's worked chair (docs/cli.md), verbatim.
 d=$(mktemp -d)

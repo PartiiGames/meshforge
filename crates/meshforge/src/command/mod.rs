@@ -643,9 +643,10 @@ impl Session {
     /// * array: `{"ok":bool,"results":[..],"error":{..},"failed_index":n}`
     ///
     /// With brief replies (a command's `"reply":"brief"`, or
-    /// [`SessionOptions::default_reply`]) each result is one short line and
-    /// the reply adds `"objects"` (a summary of every object touched) and
-    /// `"undo"`; errors stay full. See `reply.rs`.
+    /// [`SessionOptions::default_reply`]) each result is one short line, a
+    /// batch drops the lines that only echo the request (keeping a count in
+    /// `"applied"`), and the reply adds `"objects"` (a summary of every
+    /// object touched); errors stay full. See `reply.rs`.
     pub fn apply_json(&mut self, input: &str) -> String {
         let mut touched = Vec::new();
         let mut any_brief = false;
@@ -655,13 +656,20 @@ impl Session {
             }
             Ok(Value::Array(cmds)) => {
                 let mut results = Vec::with_capacity(cmds.len());
+                let mut brief = Vec::with_capacity(cmds.len());
                 let mut failure = None;
                 if self.opts.batch_undo_step {
                     self.batch_step = Some(false);
                 }
                 for (i, c) in cmds.into_iter().enumerate() {
-                    match self.apply_value(c, &mut touched, &mut any_brief) {
-                        Ok(r) => results.push(r),
+                    let mut b = false;
+                    let r = self.apply_value(c, &mut touched, &mut b);
+                    any_brief |= b;
+                    match r {
+                        Ok(r) => {
+                            results.push(r);
+                            brief.push(b);
+                        }
                         Err(e) => {
                             failure = Some((i, e));
                             break;
@@ -669,16 +677,19 @@ impl Session {
                     }
                 }
                 self.batch_step = None;
-                if any_brief {
-                    reply::cap_lines(&mut results);
-                }
-                match failure {
+                let applied = results.len();
+                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief);
+                let mut out = match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
                         "ok": false, "results": results,
                         "failed_index": i, "error": error_json(&e)
                     }),
+                };
+                if collapsed {
+                    out["applied"] = json!(applied);
                 }
+                out
             }
             Ok(v) => match self.apply_value(v, &mut touched, &mut any_brief) {
                 Ok(r) => json!({"ok": true, "result": r}),
@@ -689,7 +700,6 @@ impl Session {
             if let Value::Object(m) = &mut out {
                 m.insert("objects".into(), self.brief_summary(&touched));
                 let h = self.history();
-                m.insert("undo".into(), json!(h.undo));
                 if h.redo > 0 {
                     m.insert("redo".into(), json!(h.redo));
                 }

@@ -241,7 +241,7 @@ declare module "meshforge" {
   export function autoWeights(body: Uint8Array | ArrayBuffer, skeleton: Uint8Array | ArrayBuffer, opts?: AutoWeightsOptions): GlbReply;
   export function transferWeights(source: Uint8Array | ArrayBuffer, target: Uint8Array | ArrayBuffer, opts?: TransferWeightsOptions): GlbReply;
   export function decimate(glb: Uint8Array | ArrayBuffer, opts?: DecimateOptions): GlbReply;
-  /** The command schema (`meshforge ops --json`). */
+  /** The command schema (`meshforge ops --all`). */
   export function schema(): any;
   /** Bytes of wasm memory held: it grows and never shrinks; memory of freed sessions is reused. */
   export function memoryBytes(): number;

@@ -459,14 +459,21 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
         #[arg(long, value_name = "JSON")]
         commands: Option<String>,
     },
-    /// List every command of the JSON command API, with fields and an example. Alias: commands.
+    /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                 JSON: every op with typed fields, the selector keys, error codes\n  meshforge ops extrude         one op\n  meshforge ops --text          human-readable list\n  meshforge ops --format json-schema   JSON Schema of a command (or batch)\n  meshforge ops --format gbnf          GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops create_primitive boolean  these ops in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array --sig    one line of fields, types and defaults per op, plus an example\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
-        /// Show one op in detail.
-        op: Option<String>,
+        /// Ops to show (any number). None: an index of every op name.
+        op: Vec<String>,
+        /// Signatures only: per op, its fields with types and defaults on one
+        /// line, then an example.
+        #[arg(long, visible_alias = "signature")]
+        sig: bool,
+        /// The whole API (the full listing; with --format json, the machine-readable schema).
+        #[arg(long, conflicts_with = "sig")]
+        all: bool,
         /// Output format: json (default; the API schema with docs), json-schema
         /// (JSON Schema 2020-12 of a command or batch), or gbnf (a llama.cpp
         /// grammar for constrained decoding). The last two are generated from
@@ -722,9 +729,14 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             };
             render_preview(&file, &out, opts, object, commands, uv)
         }
-        Cmd::Ops { op, format } => match format.as_str() {
-            "json" => commands::commands(op.as_deref()),
-            f => commands::export(f, op.as_deref()),
+        Cmd::Ops {
+            op,
+            sig,
+            all,
+            format,
+        } => match format.as_str() {
+            "json" => commands::commands(&op, sig, all),
+            f => commands::export(f, &op),
         },
     }
 }
