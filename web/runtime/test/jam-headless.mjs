@@ -28,7 +28,7 @@ import { execSync } from 'node:child_process';
 import { basename, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { makeFixtures } from './fixtures.mjs';
+import { makeCffFont, makeFixtures } from './fixtures.mjs';
 import { distDir } from './dist-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -51,6 +51,11 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 const mfNode = (await import(join(dist, 'meshforge.js'))).default;
 await mfNode.init();
 const fixtures = makeFixtures(mfNode);
+// The docs' fonts: a TrueType font (Apache-2.0, testdata/fonts/syncopate)
+// and the same font made to look CFF, which load_font refuses.
+const signTtf = readFileSync(join(root, 'testdata/fonts/syncopate/Syncopate-Regular.ttf'));
+fixtures.signTtf = signTtf;
+fixtures.cffOtf = makeCffFont(signTtf);
 
 // --- shared origin: dist/partii as /_partii/, CORS * ------------------------
 const sharedHits = [];
@@ -202,10 +207,17 @@ const game = createServer(async (req, res) => {
     return send(page('<script type="module" src="/__docs.js"></script>'));
   }
   if (p === '/__docs.js') return send(docsModule().src, 'text/javascript');
-  // The docs' game assets (a prop "character", a rig, a scarf), fetched by the blocks themselves.
+  // The docs' game assets (a prop "character", a rig, a scarf, two fonts), fetched by the blocks themselves.
   if (p.startsWith('/assets/')) {
-    const f = { 'character.glb': fixtures.characterGlb, 'rig.glb': fixtures.rigGlb, 'scarf.glb': fixtures.scarfGlb }[basename(p)];
-    return f ? send(Buffer.from(f), 'model/gltf-binary') : res.writeHead(404).end();
+    const f = {
+      'character.glb': fixtures.characterGlb,
+      'rig.glb': fixtures.rigGlb,
+      'scarf.glb': fixtures.scarfGlb,
+      'sign.ttf': fixtures.signTtf,
+      'fancy-cff.otf': fixtures.cffOtf,
+    }[basename(p)];
+    const type = /\.(ttf|otf)$/.test(p) ? 'font/ttf' : 'model/gltf-binary';
+    return f ? send(Buffer.from(f), type) : res.writeHead(404).end();
   }
   if (p === '/__blank.html') return send(page(''));
   const path = normalize(join(root, p));
