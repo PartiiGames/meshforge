@@ -192,7 +192,8 @@ show their default in the description.
 
 ### create_primitive
 
-Adds an object. `kind`: `cube` (`size` 1), `grid` (`nx` 1, `ny` 1,
+Adds an object. `kind`: `cube` (`size` 1, or `[x, y, z]` for a box of
+that extent), `grid` (`nx` 1, `ny` 1,
 `size_x` 1, `size_y` 1; lies in XY facing +Z), `uv_sphere` (`radius` 0.5,
 `segments` 16, `rings` 8), `cylinder` along Y (`radius` 0.5, `height` 1,
 `segments` 16, `capped` true), `cone` along Y with the apex up (`radius`
@@ -209,6 +210,10 @@ segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 
 ```json
 {"op":"create_primitive","kind":"cube","name":"box","size":2}
+```
+
+```json
+{"op":"create_primitive","kind":"cube","name":"plank","size":[1.2,0.05,0.3],"center":[0,0.5,0]}
 ```
 
 ```json
@@ -354,8 +359,10 @@ key inside names its path (`field` `select.of.tag`).
 Scales, then rotates (Euler degrees, X then Y then Z), then translates
 vertices about a `pivot`: `centroid` (default; mean of the moved vertices),
 `bbox_center`, `origin`, or a point `[x,y,z]`. What moves: `faces` (their
-vertices) or `vertices` if given, else `target`: `selection` (default; an
-error if nothing is selected) or `object`. `scale` is a number or `[x,y,z]`;
+vertices) or `vertices` if given, else `target`: `selection` (default) or
+`object`. Without `target` and with nothing selected (a new object), the
+whole object moves and the result carries a warning saying so; an explicit
+`"target":"selection"` with nothing selected is an `empty_selection` error. `scale` is a number or `[x,y,z]`;
 a 0 on any axis is an `invalid_argument` (it would collapse faces to zero
 area; use 0.001 to flatten).
 
@@ -752,7 +759,11 @@ overlapping in one object, normal for kitbashed props), with up to 16
 On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
 skeleton), `modifiers` (the modifier stack, see above), `tags` (each face
-tag present with its face count, `{"side":4,"top":1,...}`). `faces` entries
+tag present with its face count, `{"side":4,"top":1,...}`), `volume` (or
+its synonym `area`: adds `volume`, the enclosed volume, signed so it is
+negative when the faces point inwards and meaningful only when closed;
+`area`, the surface area; and `closed`, true when there are no boundary
+edges; all of what export writes). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -768,6 +779,12 @@ the selection, else everything, up to `limit` (256).
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
 ```
+
+```json
+{"op":"query","object":"box","include":["volume"]}
+```
+
+Result for the 2 m cube: `"query":{"volume":8,"area":24,"closed":true}`.
 
 Result: `{"op":"query","object":"box","counts":{...},"query":{"counts":{"vertices":8,"edges":12,"faces":6,"triangles":12,"vertex_slots":8,"face_slots":6,"shells":1,"boundary_loops":0},"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]},"faces":[{"id":0,"centroid":[0,0,-1],"normal":[0,0,-1],"area":4,"vertices":[0,2,3,1]},...]},...}`
 

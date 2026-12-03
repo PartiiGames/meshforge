@@ -337,7 +337,7 @@ pub const OPS: &[OpSpec] = &[
             Field::req("kind", "string", "Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped), cone along Y, apex up (radius, height, segments, capped), torus around Y (radius, minor_radius, segments, rings), capsule along Y (radius, height tip to tip, segments, rings). Face counts: cube 6, grid nx*ny, uv_sphere segments*rings, cylinder segments+2, cone segments+1, torus segments*rings, capsule segments*(2*rings+1).")
                 .enums(&["cube", "grid", "uv_sphere", "cylinder", "cone", "torus", "capsule"]),
             Field::opt("name", "string", "Object name (must be new). Default: the kind, made unique (cube, cube.1, ...)."),
-            Field::opt("size", "number", "cube: edge length.").def("1").positive(),
+            Field::opt("size", "number | number[3]", "cube: edge length, or [x, y, z] for a box.").def("1").positive(),
             Field::opt("radius", "number", "uv_sphere, cylinder, cone: radius (default 0.5); torus: ring radius to the tube centre (default 0.5); capsule: radius (default 0.25).").positive(),
             Field::opt("minor_radius", "number", "torus: tube radius, below radius.").def("0.15").positive(),
             Field::opt("height", "number", "cylinder, cone: height along Y; capsule: tip to tip, at least 2*radius.").def("1").positive(),
@@ -440,7 +440,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.",
         fields: &[
             OBJECT,
-            Field::opt("target", "string", "What moves when neither faces nor vertices is given: the selection (an error if empty) or the whole object.")
+            Field::opt("target", "string", "What moves when neither faces nor vertices is given: the selection or the whole object. Omitted with nothing selected: the whole object, with a warning; \"selection\" with nothing selected is an error.")
                 .def("\"selection\"")
                 .enums(&["selection", "object"]),
             Field::opt("faces", "int[]", "Move the vertices of these faces (not with vertices)."),
@@ -607,8 +607,8 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds volume (signed: negative when faces point inwards), area and closed (no boundary edges), of what export writes.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags", "volume", "area"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),

@@ -277,8 +277,8 @@ declare module "meshforge" {
     kind: "cube" | "grid" | "uv_sphere" | "cylinder" | "cone" | "torus" | "capsule";
     /** Object name (must be new). Default: the kind, made unique (cube, cube.1, ...). */
     name?: string;
-    /** cube: edge length. Default 1. Range > 0. */
-    size?: number;
+    /** cube: edge length, or [x, y, z] for a box. Default 1. Range > 0. */
+    size?: number | Vec3;
     /** uv_sphere, cylinder, cone: radius (default 0.5); torus: ring radius to the tube centre (default 0.5); capsule: radius (default 0.25). Range > 0. */
     radius?: number;
     /** torus: tube radius, below radius. Default 0.15. Range > 0. */
@@ -406,7 +406,7 @@ declare module "meshforge" {
     op: "transform";
     /** Object name. */
     object: string;
-    /** What moves when neither faces nor vertices is given: the selection (an error if empty) or the whole object. Default "selection". */
+    /** What moves when neither faces nor vertices is given: the selection or the whole object. Omitted with nothing selected: the whole object, with a warning; "selection" with nothing selected is an error. Default "selection". */
     target?: "selection" | "object";
     /** Move the vertices of these faces (not with vertices). */
     faces?: number[];
@@ -606,8 +606,8 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags">;
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds volume (signed: negative when faces point inwards), area and closed (no boundary edges), of what export writes. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags" | "volume" | "area">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */

@@ -276,9 +276,21 @@ fn grow_and_shrink() {
 fn transform_selection_and_object() {
     let mut s = Session::new();
     cube(&mut s, "a");
-    let e = err(
+    // No target, nothing selected: the whole object moves, with a warning;
+    // an explicit "selection" target still needs a selection.
+    let r = ok(
         &mut s,
         json!({"op":"transform","object":"a","translate":[0,1,0]}),
+    );
+    assert!(
+        r["warnings"][0].as_str().unwrap().contains("whole object"),
+        "{r}"
+    );
+    assert_eq!(r["stats"]["bbox"]["min"][1], 0.5);
+    ok(&mut s, json!({"op":"undo"}));
+    let e = err(
+        &mut s,
+        json!({"op":"transform","object":"a","target":"selection","translate":[0,1,0]}),
     );
     assert_eq!(e["code"], "empty_selection");
     ok(
@@ -1181,4 +1193,75 @@ fn decimate_command() {
             assert_eq!(id, top, "face near the top lost its material");
         }
     }
+}
+
+#[test]
+fn cube_size_per_axis() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":[2,0.5,1],"center":[0,0.25,0]}),
+    );
+    assert_eq!(r["stats"]["bbox"]["size"], json!([2.0, 0.5, 1.0]));
+    assert_eq!(r["stats"]["bbox"]["min"][1], 0.0);
+    // A number is still a cube, bit for bit what it was.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":0.3}),
+    );
+    assert_eq!(
+        s.object("c").unwrap().mesh.positions(),
+        crate::Mesh::cube(0.3).positions()
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"d","size":[1,0,1]}),
+    );
+    assert_eq!(e["field"], "size");
+    let e = err(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"d","size":[1,1]}),
+    );
+    assert_eq!(e["code"], "parse");
+}
+
+#[test]
+fn query_volume_area_closed() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":[2,3,4]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"b","include":["volume"]}),
+    );
+    assert_eq!(r["query"]["volume"], 24.0);
+    assert_eq!(r["query"]["area"], 52.0);
+    assert_eq!(r["query"]["closed"], true);
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"b","include":["area"]}),
+    );
+    assert_eq!(r["query"]["area"], 52.0);
+    // Inside out: negative volume. Open: closed false.
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"b","target":"object","scale":[-1,1,1]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"b","include":["volume"]}),
+    );
+    assert_eq!(r["query"]["volume"], -24.0);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"g","include":["volume"]}),
+    );
+    assert_eq!(r["query"]["closed"], false);
+    assert_eq!(r["query"]["area"], 1.0);
 }

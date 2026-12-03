@@ -2068,7 +2068,11 @@ fn ops_index_signatures_and_several_ops() {
         "{}",
         lines[0]
     );
-    assert!(lines[0].contains("size?: number = 1"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("size?: number | number[3] = 1"),
+        "{}",
+        lines[0]
+    );
     assert!(
         lines[1].starts_with("  e.g. {\"op\":\"create_primitive\""),
         "{}",

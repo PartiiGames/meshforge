@@ -380,6 +380,38 @@ fn in_range(
     }
 }
 
+/// Signed enclosed volume and surface area of `m`, summed in f64 over its
+/// triangulation and rounded to 9 significant digits (f32 positions carry
+/// no more).
+fn volume_area(m: &Mesh) -> (f64, f64) {
+    let p = m.positions();
+    let (mut v, mut a) = (0.0f64, 0.0f64);
+    for t in m.to_triangles() {
+        let [x, y, z] = t.map(|i| p[i as usize].map(f64::from));
+        let (u, w) = (
+            [y[0] - x[0], y[1] - x[1], y[2] - x[2]],
+            [z[0] - x[0], z[1] - x[1], z[2] - x[2]],
+        );
+        let c = [
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        ];
+        a += 0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        v += (x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0])
+            + x[2] * (y[0] * z[1] - y[1] * z[0]))
+            / 6.0;
+    }
+    let r = |x: f64| {
+        if x == 0.0 || !x.is_finite() {
+            return x;
+        }
+        let k = 10f64.powi(8 - x.abs().log10().floor() as i32);
+        (x * k).round() / k
+    };
+    (r(v), r(a))
+}
+
 fn mesh_tris(m: &Mesh) -> usize {
     m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum()
 }
@@ -1603,7 +1635,28 @@ impl Session {
                     ));
                 }
                 let mut mesh = match kind {
-                    PrimitiveKind::Cube => Mesh::cube(positive("size", size, 1.0)?),
+                    PrimitiveKind::Cube => match size {
+                        Some(ScaleArg::PerAxis(s)) => {
+                            let s = finite3("size", s)?;
+                            for (i, &x) in s.iter().enumerate() {
+                                if x <= 0.0 {
+                                    return Err(CommandError::invalid_with(
+                                        "size",
+                                        format!("size[{i}] must be > 0, got {x}"),
+                                        "> 0 on every axis",
+                                        "size is the box's [x, y, z] extent; every axis must be positive",
+                                    ));
+                                }
+                            }
+                            let mut m = Mesh::cube(1.0);
+                            for p in m.positions_mut() {
+                                *p = [p[0] * s[0], p[1] * s[1], p[2] * s[2]];
+                            }
+                            m
+                        }
+                        Some(ScaleArg::Uniform(s)) => Mesh::cube(positive("size", Some(s), 1.0)?),
+                        None => Mesh::cube(1.0),
+                    },
                     PrimitiveKind::Grid => Mesh::grid(
                         in_range("nx", nx, 1, 1, MAX_GRID)?,
                         in_range("ny", ny, 1, 1, MAX_GRID)?,
@@ -2920,6 +2973,7 @@ impl Session {
         }
         let o = &self.objects[idx];
         let m = &o.mesh;
+        let mut whole_object = false;
         let verts: Vec<u32> = match (faces, vertices) {
             (Some(_), Some(_)) => {
                 return Err(CommandError::invalid(
@@ -2934,6 +2988,12 @@ impl Session {
             (None, Some(v)) => {
                 select::check_vertices(m, &o.name, &v)?;
                 Selection::new(Domain::Vertices, v).ids
+            }
+            // No target and nothing selected: the whole object, with a
+            // warning (an explicit "target":"selection" still fails).
+            (None, None) if target.is_none() && o.selection.is_empty() => {
+                whole_object = true;
+                m.vertices().map(|v| v.raw()).collect()
             }
             (None, None) => match target.unwrap_or(Target::Selection) {
                 Target::Object => m.vertices().map(|v| v.raw()).collect(),
@@ -2954,6 +3014,11 @@ impl Session {
         let s = finite3("scale", scl.map_or([1.0; 3], ScaleArg::factors))?;
         check_scale(s)?;
         let mut warnings = Vec::new();
+        if whole_object {
+            warnings.push(format!(
+                "transform: '{object}' has no selection, so the whole object moved (\"target\":\"object\" says so; \"target\":\"selection\" requires a selection)"
+            ));
+        }
         if t == [0.0; 3] && r == [0.0; 3] && s == [1.0; 3] {
             warnings.push(
                 "transform: identity (no translation, rotation or scale); nothing moved"
@@ -3054,7 +3119,7 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices, validate, modifiers and tags need an object",
+                    "counts, bbox, selection, faces, vertices, validate, modifiers, tags, volume and area need an object",
                 ));
             };
             let o = &self.objects[i];
@@ -3128,6 +3193,13 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Volume | QueryItem::Area => {
+                    let ev = o.evaluated();
+                    let (v, a) = volume_area(&ev);
+                    q.volume = Some(v);
+                    q.area = Some(a);
+                    q.closed = Some(ev.boundary_loops().is_empty());
+                }
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }

@@ -56,6 +56,13 @@ For game code written against rc.1, the short upgrade guide is
   inset, bevel, query and export_glb, so a typical prop needs no lookup.
   SKILL.md's crate example gave way to it; a CLI test checks every inline
   example and `field?` name against the schema.
+- `create_primitive` cube: `size` also takes `[x, y, z]` for a box of that
+  extent (a number is unchanged, bit for bit).
+- `query` `include` `volume` (synonym `area`): `volume` (signed), `area` and
+  `closed` of what export writes.
+- `transform` without `target`, `faces` or `vertices` on an object with
+  nothing selected moves the whole object and warns (it was an
+  `empty_selection` error); an explicit `"target":"selection"` still fails.
 
 ## [0.3.0] - unreleased (release candidate)
 
