@@ -203,19 +203,19 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/twist8", 0x3bfb1147039261c1, 0),
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
-    // native (bench-weights --det-hash under node; face pass, design §19:
-    // farm job e901def4, x86_64, simd128 on and off).
-    ("cc0/phone", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
-    ("cc0/phone/correctives", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
-    ("cc0/game", 0x00b00d83f86b6387, 0x00b00d83f86b6387),
-    ("cc0/game/correctives", 0xe7222c821e935732, 0xe7222c821e935732),
-    ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc, 0xbe03342c17c577fc),
-    ("cc0/full", 0x948115f5e3b96cb4, 0x948115f5e3b96cb4),
-    ("cc0/full/correctives", 0x094a639731034083, 0x094a639731034083),
-    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592, 0x1dc5e7a21fbd0592),
-    ("cc0/transfer/top", 0xc3b7f03aa723afa2, 0xc3b7f03aa723afa2),
-    ("cc0/transfer/shorts/garments", 0xf906e9e573ed83f2, 0),
-    ("cc0/transfer/top/garments", 0x96da426f1f23ce39, 0),
+    // native (bench-weights --det-hash under node; spine spread, design
+    // §20: farm job JOBID, x86_64, simd128 on and off).
+    ("cc0/phone", 0x5668ba3577ecfee8, 0x5668ba3577ecfee8),
+    ("cc0/phone/correctives", 0x5668ba3577ecfee8, 0x5668ba3577ecfee8),
+    ("cc0/game", 0xe2cae1ac63794573, 0xe2cae1ac63794573),
+    ("cc0/game/correctives", 0x0316c147213d444a, 0x0316c147213d444a),
+    ("cc0/game/hlab-shoulder", 0x79e1724cd95c89ae, 0x79e1724cd95c89ae),
+    ("cc0/full", 0x6733e1929a324430, 0x6733e1929a324430),
+    ("cc0/full/correctives", 0x0a0e82bc0cb14d47, 0x0a0e82bc0cb14d47),
+    ("cc0/transfer/shorts", 0x0cbb5c18f300f669, 0x0cbb5c18f300f669),
+    ("cc0/transfer/top", 0x0d4626d2692b65e3, 0x0d4626d2692b65e3),
+    ("cc0/transfer/shorts/garments", 0xe728f372c3c87bfb, 0),
+    ("cc0/transfer/top/garments", 0x018c12129b9cb275, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -261,18 +261,18 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// and since the hip crease pass (design §16) and the clavicle sternum pass
 /// (design §18) and its second pass (§18.4: the ramp ceiling, the arm
 /// fade and the trunk band's continuous top-4), and the face pass (§19:
-/// the jaw off the upper face, the neck off the face), the deliberate
-/// changes. The face pass left the two transfer cases' hashes as they
-/// were.
+/// the jaw off the upper face, the neck off the face) and the spine spread
+/// (§20: the passes' trunk share to the spine chain by height), the
+/// deliberate changes.
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0x2c377fa2aa72e5e5),
-    ("cc0/game", 0x00b00d83f86b6387),
-    ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc),
-    ("cc0/full", 0x948115f5e3b96cb4),
-    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592),
-    ("cc0/transfer/top", 0xc3b7f03aa723afa2),
+    ("cc0/phone", 0x5668ba3577ecfee8),
+    ("cc0/game", 0xe2cae1ac63794573),
+    ("cc0/game/hlab-shoulder", 0x79e1724cd95c89ae),
+    ("cc0/full", 0x6733e1929a324430),
+    ("cc0/transfer/shorts", 0x0cbb5c18f300f669),
+    ("cc0/transfer/top", 0x0d4626d2692b65e3),
 ];
 
 #[test]
