@@ -199,7 +199,7 @@ The within-tolerance verdicts compare surface accuracy against the reference and
 
 Speed: these rows' times come from the same runs, but the quality runs are on boat.dev VMs (shared hardware), so their speed numbers are indicative only; the published speed-ups need quiet same-machine timing on the farm.
 
-### Results: quality (2026-12-03, boat.dev xlarge run, sandbox bx_4ktt663j, 16 vCPU, branch `bench-new-ops` at a5987ad)
+### Results: quality (2026-12-03, boat.dev xlarge run, sandbox bx_3xpt8khh, 16 vCPU, branch `bench-new-ops` at d0cd601; same numbers as the earlier run bx_4ktt663j at a5987ad)
 
 Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--threads 16`, warm-up 1 + 5 repeats. Speed: pending quiet same-machine farm timing (boat VMs are shared hardware).
 
@@ -208,11 +208,13 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 | revolve_vase | **match** | H 2.5e-6 %, vol Δ 2e-15 | H 4.8e-4 % / 4.8e-4 % | identical vertices; both closed |
 | loft_circle_square | **match** | H 3.1e-6 % | H 0.081 % / 0.082 % (the quad-diagonal error, same for both) | both closed |
 | sweep_pipe_knot | within tolerance | H 0.002 % (ring phase) | H 0.004 % / 0.004 %, normal mean 1.96° / 1.96° | both closed; no clamping |
-| helix_spring | within tolerance | H 0.002 % | H 0.108 % / 0.108 % (the 64-per-turn path's chord error) | Blender's caps are not welded: 192 open edges; ours closed |
-| text_ttf | within tolerance | H 0.084 % | H 0.003 % / 0.085 %, normal mean 0.27° / 1.88° | Blender's caps are not welded to the walls: 10,012 open edges; ours closed. The reference is our own 64-piece build (see above) |
+| helix_spring | within tolerance | H 0.002 % | H 0.108 % / 0.108 % (the 64-per-turn path's chord error) | surface accuracy is a tie; the verdict's edge over Blender is topology only: Blender's caps are not welded (192 open edges), ours are closed |
+| text_ttf | unjudged (own reference) | H 0.084 % | H 0.003 % / 0.085 %, normal mean 0.27° / 1.88° | reference is our own 64-piece build, so not judged; the difference to Blender (face counts 7,454 / 7,481, a few faces up to 164° apart) is not yet explained (curve flattening or kerning are the candidates). Topology: Blender's caps are not welded to the walls (10,012 open edges), ours closed |
 | array_linear, array_linear_merge, array_radial | **match** | identical faces and vertex order (max Δ 0 / 0 / 7e-7) | equal | 2,079 seam vertices welded by both |
 | stl_export | **match** | both files: every corner an input vertex, 261,120 triangles, 0 flipped, facet normals within 7e-6°, 13.06 MB each | – | |
 | stl_import | **match** | identical faces and vertex order | H 1.9e-6 % both | same input file (sha256 c1da9634...) |
+
+Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
 ## Quality check (`bench-quality`, every case)
 
