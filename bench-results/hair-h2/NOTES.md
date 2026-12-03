@@ -407,3 +407,29 @@ taper-aware cover, C7 no baby cards.
 | c-head>root | 27 | 34 | 34 | 26 |
 | od mean | 6.96 | 6.72 | 5.75 | 9.1 |
 | coherence p10 (true roots) | - | 0.09 | 0.04 | 0.64 (hairstruct) |
+
+### Loop C, round 3 (C15-C16)
+
+- hairstruct now takes the true root of every card from the tile-start
+  end of its UVs (v = rect[1]), for our cards and the bake alike. This
+  matches row 0 for our cards (C14: mean 0.69, p10 0.04 both ways). The
+  bake re-measured: mean 0.85, p10 0.64.
+- Crown-only parting gap (6 mm, from 60 mm behind the front of the
+  scalp): coherence p10 -0.12 -> 0.28 (C15n -> C15), still-image holes
+  2.65 -> 3.28.
+- A final push-out after the sink and front clamp (sunk roots kept):
+  c-head>root 34 -> 21. Card-card crossings rose from 955 (C14) to about
+  1290: the push moves rows into neighbours.
+- The front clamp now covers only the forehead (+-40 mm), which removes
+  the temple slivers. The temples are cut instead. Root corners at the
+  temples still reach 1596-1602 mm against the bake's 1612-1621.
+
+| man game | C14 | C16 | bake |
+|---|---|---|---|
+| holes stills | 3.35 | 3.20 | 0.31 |
+| holes run | 2.77 | 1.09 | 2.56 |
+| cc pairs | 955 | 1293 | 866 |
+| c-head>root | 34 | 21 | 26 |
+| od mean | 5.75 | 6.19 | 9.1 |
+| coherence mean / p10 | 0.69 / 0.04 | 0.82 / 0.31 | 0.85 / 0.64 |
+| front away-from-parting p10 | -0.9 | 0.29 | 0.15 |
