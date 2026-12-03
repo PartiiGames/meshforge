@@ -2223,7 +2223,8 @@ fn face_jaw_probes() {
                     low += 1;
                     if low <= 3 {
                         let p = b.pos[v];
-                        eprintln!("    below the clavicles: v{v} [{:.1},{:.1},{:.1}] skin {}", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, b.skin[v]);
+                        let r = |w: &Influences4| (0..4).filter(|&k| w.1[k] > 0.0).map(|k| format!("{} {:.5}", b.skel.bones[w.0[k] as usize].name.rsplit(':').next().unwrap_or(""), w.1[k])).collect::<Vec<_>>().join(" ");
+                        eprintln!("    below the clavicles: v{v} [{:.1},{:.1},{:.1}] skin {} | off {} | on {}", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, b.skin[v], r(&off[v]), r(&on[v]));
                     }
                 }
             }
