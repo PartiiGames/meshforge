@@ -506,7 +506,11 @@ impl Session {
             | Command::Redo { .. }
             | Command::SetLimits { .. }
             | Command::Displace { .. }
-            | Command::SetMaterial { .. } => None,
+            | Command::SetMaterial { .. }
+            | Command::Place { .. }
+            | Command::Ground { .. }
+            | Command::Distribute { .. }
+            | Command::Clearance { .. } => None,
         }
     }
 

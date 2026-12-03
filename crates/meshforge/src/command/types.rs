@@ -570,6 +570,83 @@ pub enum Command {
         /// `union`, `difference` (object minus with) or `intersection`.
         mode: BooleanMode,
     },
+    /// Moves `object` as a whole relative to `target`: rests it on top
+    /// (`on`), against a side (`against`), centred in it (`inside`) or
+    /// aligned to it (`align`). See docs/command-api.md "place".
+    Place {
+        /// The object that moves.
+        object: String,
+        /// The object it is placed relative to (unchanged).
+        target: String,
+        /// How.
+        mode: PlaceMode,
+        /// `against`: the side of `target` the object ends up on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
+        /// `on`: world `[x, z]` of the object's box centre (default: the
+        /// target's box centre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<[f32; 2]>,
+        /// `on` / `against`: centre the object on the target across the
+        /// contact axis (default true); false keeps its position there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<bool>,
+        /// `on` / `against`: contact with the real surface (`mesh`, default)
+        /// or the bounding boxes (`bbox`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<PlaceSurface>,
+        /// `on` / `against`: space left between them along the contact axis
+        /// (default 0; negative sinks in).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<f32>,
+        /// `align`: the axes to align, e.g. `"xz"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axes: Option<String>,
+        /// `align`: which part of the boxes to align (default `center`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<Anchor>,
+        /// Extra translation added after placing (any mode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<[f32; 3]>,
+    },
+    /// Moves an object straight up or down so its lowest point is at y = 0.
+    Ground {
+        /// The object.
+        object: String,
+        /// More objects moved by the same amount (a multi-part model); the
+        /// lowest point of them all goes to y = 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<Vec<String>>,
+    },
+    /// Spaces objects along an axis, in the order given. Exactly one of
+    /// `gap`, `step`, `between`.
+    Distribute {
+        /// Objects (at least 2).
+        objects: Vec<String>,
+        /// The axis.
+        axis: Axis,
+        /// Equal space between neighbouring bounding boxes; the first object
+        /// stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<f32>,
+        /// Centre-to-centre distance; the first object stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f32>,
+        /// Centres evenly from the first value to the second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        between: Option<[f32; 2]>,
+    },
+    /// Read-only: the distance between two objects' surfaces with the
+    /// closest points, or how deep they overlap and how to separate them.
+    Clearance {
+        /// First object.
+        object: String,
+        /// Second object.
+        with: String,
+        /// Distances at or below this count as touching (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epsilon: Option<f32>,
+    },
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -609,6 +686,10 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "place",
+    "ground",
+    "distribute",
+    "clearance",
 ];
 
 impl Command {
@@ -649,6 +730,10 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::Place { .. } => "place",
+            Command::Ground { .. } => "ground",
+            Command::Distribute { .. } => "distribute",
+            Command::Clearance { .. } => "clearance",
         }
     }
 }
@@ -1492,6 +1577,12 @@ pub struct CommandResult {
     /// `set_material`: faces assigned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assigned_faces: Option<usize>,
+    /// `place`, `ground`, `distribute`: how each object moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementInfo>,
+    /// `clearance` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<ClearanceInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -1880,4 +1971,115 @@ pub enum BooleanMode {
     Difference,
     /// Everything in both.
     Intersection,
+}
+
+/// `place` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceMode {
+    /// Rest on top of the target: lowest contact on its top surface.
+    On,
+    /// Touch the target from `side`.
+    Against,
+    /// Centre in the target's bounding box.
+    Inside,
+    /// Align bounding-box `anchor`s on `axes`.
+    Align,
+}
+
+/// A side of an object: the direction from it to the placed object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    /// +X.
+    #[serde(rename = "+x")]
+    PosX,
+    /// -X.
+    #[serde(rename = "-x")]
+    NegX,
+    /// +Y (on top).
+    #[serde(rename = "+y")]
+    PosY,
+    /// -Y (below).
+    #[serde(rename = "-y")]
+    NegY,
+    /// +Z.
+    #[serde(rename = "+z")]
+    PosZ,
+    /// -Z.
+    #[serde(rename = "-z")]
+    NegZ,
+}
+
+impl Side {
+    /// Axis index and sign.
+    pub fn axis_sign(self) -> (usize, f32) {
+        match self {
+            Side::PosX => (0, 1.0),
+            Side::NegX => (0, -1.0),
+            Side::PosY => (1, 1.0),
+            Side::NegY => (1, -1.0),
+            Side::PosZ => (2, 1.0),
+            Side::NegZ => (2, -1.0),
+        }
+    }
+}
+
+/// What `place` makes touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceSurface {
+    /// The real surfaces (exact contact through the BVH).
+    Mesh,
+    /// The bounding boxes.
+    Bbox,
+}
+
+/// Which part of a bounding box `align` matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    /// Box minimum.
+    Min,
+    /// Box centre.
+    Center,
+    /// Box maximum.
+    Max,
+}
+
+/// How `place`, `ground` and `distribute` moved objects.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct PlacementInfo {
+    /// Translation applied to each moved object.
+    pub moved: std::collections::BTreeMap<String, [f32; 3]>,
+    /// `place` with `surface: mesh`: where the surfaces touch (world).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<[f32; 3]>,
+}
+
+/// Output of `clearance`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ClearanceInfo {
+    /// Gap between the surfaces (0 when touching or overlapping).
+    pub distance: f32,
+    /// Within `epsilon` of each other without overlapping.
+    pub touching: bool,
+    /// The solids (or, for open meshes, the surfaces) overlap.
+    pub overlap: bool,
+    /// Closest point on `object` (not overlapping).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point_a: Option<[f32; 3]>,
+    /// Closest point on `with` (not overlapping).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point_b: Option<[f32; 3]>,
+    /// Overlapping: how far `object` must move to stop overlapping.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f32>,
+    /// Overlapping: the translation of `object` (depth x direction) that
+    /// separates them, ready for `transform`'s `translate`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separate_by: Option<[f32; 3]>,
+    /// Overlapping: one point where the surfaces cross (absent when one
+    /// is wholly inside the other).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crossing_point: Option<[f32; 3]>,
 }

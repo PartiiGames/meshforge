@@ -212,6 +212,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int", "non-negative integer"),
     ("bool", "true or false"),
     ("number[3]", "[x, y, z] array of 3 numbers"),
+    ("number[2]", "array of 2 numbers"),
     ("int[]", "array of non-negative integer ids"),
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
@@ -678,6 +679,61 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["union", "difference", "intersection"]),
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
+    },
+    OpSpec {
+        op: "place",
+        summary: "Moves object (whole) relative to target: on rests it on target's top surface (exact contact, not just the box), against touches target from side, inside centres it in target's box, align lines up box min/center/max on chosen axes. result.placement.moved gives the translation.",
+        fields: &[
+            Field::req("object", "string", "The object that moves."),
+            Field::req("target", "string", "The object it is placed relative to (unchanged)."),
+            Field::req("mode", "string", "on, against, inside or align.")
+                .enums(&["on", "against", "inside", "align"]),
+            Field::opt("side", "string", "against (required): the side of target the object ends up on; +y = on top, -y = underneath.")
+                .enums(&["+x", "-x", "+y", "-y", "+z", "-z"]),
+            Field::opt("at", "number[2]", "on: world [x, z] of the object's box centre. Default: target's box centre (or the object's own with center false)."),
+            Field::opt("center", "bool", "on / against: centre the object on target across the contact axis; false keeps its position there.").def("true"),
+            Field::opt("surface", "string", "on / against: touch the real surface (mesh) or the bounding box (bbox).")
+                .def("\"mesh\"")
+                .enums(&["mesh", "bbox"]),
+            Field::opt("gap", "number", "on / against: space left between them along the contact axis; negative sinks in.").def("0"),
+            Field::opt("axes", "string", "align (required): the axes to align, letters of xyz, e.g. \"xz\"."),
+            Field::opt("anchor", "string", "align: which part of the boxes to line up.")
+                .def("\"center\"")
+                .enums(&["min", "center", "max"]),
+            Field::opt("offset", "number[3]", "Extra translation added after placing (any mode)."),
+        ],
+        example: r#"{"op":"place","object":"lid","target":"crate","mode":"on"}"#,
+    },
+    OpSpec {
+        op: "ground",
+        summary: "Moves an object straight up or down so its lowest point is at y = 0 (feet, legs and bases touch the ground).",
+        fields: &[
+            OBJECT,
+            Field::opt("group", "string[]", "More objects moved by the same amount (a model in parts); the lowest point of them all goes to y = 0."),
+        ],
+        example: r#"{"op":"ground","object":"seat","group":["leg1","leg2","leg3","leg4"]}"#,
+    },
+    OpSpec {
+        op: "distribute",
+        summary: "Spaces objects along an axis in the order given; give exactly one of gap (between boxes), step (centre to centre) or between (first and last centre). Other axes are unchanged.",
+        fields: &[
+            Field::req("objects", "string[]", "Objects (at least 2), in order."),
+            Field::req("axis", "string", "The axis.").enums(&["x", "y", "z"]),
+            Field::opt("gap", "number", "Equal space between neighbouring bounding boxes; the first object stays."),
+            Field::opt("step", "number", "Centre-to-centre distance; the first object stays."),
+            Field::opt("between", "number[2]", "Centres evenly from the first value to the second."),
+        ],
+        example: r#"{"op":"distribute","objects":["post1","post2","post3"],"axis":"x","gap":0.5}"#,
+    },
+    OpSpec {
+        op: "clearance",
+        summary: "Read-only: the gap between two objects' surfaces with the closest points, or, when they overlap, how deep and the translation (separate_by) that pulls object out. Exact distances; changes nothing.",
+        fields: &[
+            Field::req("object", "string", "First object."),
+            Field::req("with", "string", "Second object."),
+            Field::opt("epsilon", "number", "Gaps at or below this count as touching.").def("0.0001").positive(),
+        ],
+        example: r#"{"op":"clearance","object":"lid","with":"crate"}"#,
     },
 ];
 
@@ -1234,6 +1290,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "int" => int(v),
         "bool" => v.is_boolean(),
         "number[3]" => arr(v, Some(3), &num),
+        "number[2]" => arr(v, Some(2), &num),
         "number[3|4]" => arr(v, None, &num),
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
@@ -1369,6 +1426,7 @@ mod tests {
             "int" => json!(1),
             "bool" => json!(true),
             "number[3]" => json!([0.0, 1.0, 0.0]),
+            "number[2]" => json!([0.0, 1.0]),
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),

@@ -261,6 +261,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn place_and_clearance_work_through_wasm() {
+        let mut s = Session::new();
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"crate","center":[0,0.5,0]}"#);
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"lid","size":0.5,"center":[3,0,0]}"#);
+        let r: serde_json::Value = serde_json::from_str(
+            &s.apply_json(r#"{"op":"place","object":"lid","target":"crate","mode":"on"}"#),
+        )
+        .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let t = &r["result"]["placement"]["moved"]["lid"];
+        assert!((t[1].as_f64().unwrap() - 1.25).abs() < 1e-5, "{r}");
+        let c: serde_json::Value = serde_json::from_str(
+            &s.apply_json(r#"{"op":"clearance","object":"lid","with":"crate"}"#),
+        )
+        .unwrap();
+        assert_eq!(c["result"]["clearance"]["touching"], true, "{c}");
+    }
+
+    #[test]
     fn session_roundtrip() {
         let mut s = Session::new();
         let r = s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"a"}"#);

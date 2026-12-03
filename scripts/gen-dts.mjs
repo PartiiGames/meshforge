@@ -36,6 +36,7 @@ function tsType(f, indent) {
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
+    case 'number[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'number | number[3]': return 'number | Vec3';
@@ -224,6 +225,10 @@ const API = `declare module "meshforge" {
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
+    /** place, ground, distribute: the translation of each moved object. */
+    placement?: { moved: Record<string, Vec3>; contact?: Vec3 };
+    /** clearance: gap and closest points, or overlap depth and the move that separates. */
+    clearance?: { distance: number; touching: boolean; overlap: boolean; point_a?: Vec3; point_b?: Vec3; depth?: number; separate_by?: Vec3; crossing_point?: Vec3 };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

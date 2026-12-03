@@ -18,7 +18,7 @@ pub const FORMAT: &str = "meshforge-session";
 pub const VERSION: u64 = 1;
 
 /// Ops that never change session state (skipped in the log).
-const READ_ONLY: &[&str] = &["query", "export_glb"];
+const READ_ONLY: &[&str] = &["query", "export_glb", "clearance"];
 
 pub struct SessionFile {
     pub path: String,

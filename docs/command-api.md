@@ -91,6 +91,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
+| `placement` | `place`, `ground`, `distribute`: `{moved: {object: [dx,dy,dz]}, contact}` |
+| `clearance` | `clearance`: distance, closest points, or overlap depth |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -789,6 +791,117 @@ is open (has boundary edges), with a hint: `merge_by_distance` welds
 cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
+
+### place
+
+Moves `object` (all of it) relative to `target`, so you never work out
+bounding-box arithmetic yourself. `target` does not move. `mode`:
+
+| mode | what happens | fields |
+|---|---|---|
+| `on` | rests `object` on top of `target`: it drops straight down onto `target`'s real surface and stops at the first contact (a box over the low end of an L-shaped shelf lands on the low end, not at the box top) | `at` `[x, z]` of `object`'s box centre (default: `target`'s box centre), `center`, `surface`, `gap` |
+| `against` | the same, from any `side` of `target` (`"+x"`, `"-x"`, `"+y"` = on top, `"-y"` = underneath, `"+z"`, `"-z"`): `object` ends up on that side, touching | `side` (required), `center`, `surface`, `gap` |
+| `inside` | centres `object`'s box in `target`'s box (a warning if it sticks out) | |
+| `align` | lines up the boxes' `anchor` (`min`, `center` (default) or `max`) on `axes` (`"xz"`, `"y"`, ...) | `axes` (required), `anchor` |
+
+* `center` (default true): `on` / `against` centre `object` on `target`
+  across the contact axis; `false` keeps `object` where it is there (a
+  chair leg under one corner of the seat).
+* `surface`: `mesh` (default) finds the exact first contact of the two
+  surfaces (vertex against face both ways, edge against edge); `bbox`
+  touches the bounding boxes instead.
+* `gap` (default 0): space left along the contact axis; negative sinks
+  `object` in.
+* `offset` `[x, y, z]`, any mode: an extra translation after placing.
+
+Fields that do not apply to the mode are errors. With `surface` `mesh`,
+if `object` would pass `target` without touching it (over a hole, or off
+its edge), the command fails with `invalid_argument` naming `at` (or
+`center`), `target`'s extent, and the `"surface":"bbox"` alternative.
+Modifier stacks: placement uses the evaluated meshes and moves the cage;
+an object whose stack depends on position (a `mirror` modifier mirrors
+about the origin) gets a warning.
+
+```json
+{"op":"create_primitive","kind":"cube","name":"chest","size":1,"center":[0,0.5,4]}
+```
+
+```json
+{"op":"create_primitive","kind":"cube","name":"chest_lid","size":1.1}
+```
+
+```json
+{"op":"transform","object":"chest_lid","target":"object","scale":[1,0.1,1]}
+```
+
+```json
+{"op":"place","object":"chest_lid","target":"chest","mode":"on"}
+```
+
+Result: `placement.moved` is the translation of each moved object, and
+`placement.contact` the point where the surfaces touch:
+`{"op":"place","object":"chest_lid","changed_objects":["chest_lid"],"placement":{"moved":{"chest_lid":[0,1.055,4]},"contact":[-0.5,1,3.5]},"stats":{...},...}`
+
+```json
+{"op":"create_primitive","kind":"cube","name":"guard","size":0.2}
+```
+
+```json
+{"op":"place","object":"guard","target":"chest","mode":"against","side":"+x","gap":0.05}
+```
+
+```json
+{"op":"place","object":"guard","target":"chest","mode":"align","axes":"y","anchor":"min"}
+```
+
+### ground
+
+Moves an object straight up or down so its lowest point is at y = 0.
+`group` lists more objects moved by the same amount (a model in parts:
+the lowest point of them all goes to y = 0, so a chair's legs touch the
+ground and the seat stays on them).
+
+```json
+{"op":"ground","object":"chest","group":["chest_lid","guard"]}
+```
+
+### distribute
+
+Spaces `objects` (at least 2) along `axis` in the order given. Give
+exactly one of `gap` (equal space between neighbouring bounding boxes;
+the first object stays), `step` (centre to centre; the first object
+stays) or `between` (`[first, last]` centre positions, evenly in between).
+Other axes are unchanged.
+
+```json
+{"op":"distribute","objects":["chest","chest_lid","guard"],"axis":"x","gap":0.5}
+```
+
+### clearance
+
+Read-only (not recorded for undo): how far apart two objects' surfaces
+are, or how deep they overlap. Distances are exact (vertex against face
+both ways and edge against edge, through the BVH).
+
+```json
+{"op":"clearance","object":"chest","with":"guard"}
+```
+
+Result `clearance`:
+
+| field | meaning |
+|---|---|
+| `distance` | gap between the surfaces; 0 when touching or overlapping |
+| `touching` | within `epsilon` (default 0.0001) without overlapping |
+| `overlap` | the solids overlap (a part sunk into another, or one wholly inside the other); open meshes count crossing surfaces |
+| `point_a`, `point_b` | not overlapping: the closest points on `object` and on `with` |
+| `depth` | overlapping: how far `object` must move to come free |
+| `separate_by` | overlapping: that move as a vector, ready for `transform`'s `translate` |
+| `crossing_point` | overlapping: a point where the surfaces cross (absent when one is inside the other) |
+
+`depth` is the shortest push-out among the 26 axis, edge and corner
+directions and the line between the box centres: exact for boxes and
+spheres, an upper bound in general.
 
 ## Batches
 

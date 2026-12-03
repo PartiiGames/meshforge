@@ -1447,3 +1447,66 @@ fn validate_reports_self_intersection_with_a_fix() {
         "{j}"
     );
 }
+
+#[test]
+fn place_and_clearance_round_trip_through_a_session() {
+    let d = tmpdir("place");
+    let setup = r#"[{"op":"create_primitive","kind":"cube","name":"crate","center":[0,0.5,0]},
+        {"op":"create_primitive","kind":"cube","name":"lid","center":[4,-3,1]},
+        {"op":"transform","object":"lid","target":"object","scale":[1.1,0.1,1.1]},
+        {"op":"place","object":"lid","target":"crate","mode":"on"}]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", setup], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let moved = &j["results"][3]["placement"]["moved"]["lid"];
+    assert!((moved[0].as_f64().unwrap() + 4.0).abs() < 1e-5, "{j}");
+    // A later call (fresh process, replayed session) measures the fit.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"clearance","object":"lid","with":"crate"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let c = &r.json()["result"]["clearance"];
+    assert_eq!(c["touching"], true, "{c}");
+    assert_eq!(c["overlap"], false);
+    // clearance is read-only: not logged in the session file.
+    let log = std::fs::read_to_string(d.join("s.mfs")).unwrap();
+    assert!(!log.contains("clearance"), "{log}");
+    assert!(log.contains("\"place\""));
+    // ground moves the stack to y = 0.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"[{"op":"transform","object":"crate","target":"object","translate":[0,2,0]},{"op":"ground","object":"crate","group":["lid"]},{"op":"query","object":"crate","include":["bbox"]}]"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let min_y = j["results"][2]["query"]["bbox"]["min"][1].as_f64().unwrap();
+    assert!(min_y.abs() < 1e-6, "{j}");
+    // A bad mode field fails with a fix hint.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"place","object":"lid","target":"crate","mode":"against"}"#,
+        ],
+        None,
+    );
+    assert_fixable(&r, 1);
+}

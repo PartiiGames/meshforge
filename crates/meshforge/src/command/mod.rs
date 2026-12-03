@@ -22,15 +22,19 @@ mod budget;
 mod edit_ops;
 pub mod hints;
 mod ops_ext;
+mod place;
 mod preview;
 pub mod schema;
 mod select;
+mod spatial;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_place;
 mod types;
 
 pub use budget::{
@@ -2279,6 +2283,20 @@ impl Session {
                 name,
                 keep_sources,
             } => self.join(tx, op, objects, name, keep_sources),
+            c @ Command::Place { .. } => self.place(tx, op, c),
+            Command::Ground { object, group } => self.ground(tx, op, object, group),
+            Command::Distribute {
+                objects,
+                axis,
+                gap,
+                step,
+                between,
+            } => self.distribute(tx, op, objects, axis, gap, step, between),
+            Command::Clearance {
+                object,
+                with,
+                epsilon,
+            } => self.clearance(op, object, with, epsilon),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2567,12 +2585,16 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::Duplicate { object, .. }
-        | Command::Boolean { object, .. } => Some(object),
+        | Command::Boolean { object, .. }
+        | Command::Place { object, .. }
+        | Command::Ground { object, .. } => Some(object),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
         Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
         Command::Query { .. }
+        | Command::Distribute { .. }
+        | Command::Clearance { .. }
         | Command::ExportGlb { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }
