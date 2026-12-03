@@ -1942,7 +1942,34 @@ fn tee_older() {
     let sb = Body { name: "older hero skin".into(), solve_n: n, solve_tris: tris.len(), pos, tris, weights, skel: f.skel.clone(), skin: vec![true; n], cloth: vec![false; n], cloth_tris: Vec::new(), corr: None };
     // the tee: the garment part holding hlab's vertices
     let near: Vec<Point3> = ids.iter().filter(|&&v| f.cloth[v]).map(|&v| f.pos[v]).collect();
-    let (geo, ttris) = tee_part(&f.pos, &f.cloth_tris, &near);
+    // the garment component (welded by position) holding hlab's vertices
+    let key = |p: Point3| p.map(|x| (x * 1e5).round() as i32);
+    let mut wid: HashMap<[i32; 3], usize> = HashMap::new();
+    let wv: Vec<usize> = (0..f.pos.len()).map(|v| { let k = wid.len(); *wid.entry(key(f.pos[v])).or_insert(k) }).collect();
+    let mut par: Vec<usize> = (0..wid.len()).collect();
+    fn root(par: &mut [usize], mut x: usize) -> usize {
+        while par[x] != x {
+            par[x] = par[par[x]];
+            x = par[x];
+        }
+        x
+    }
+    for t in &f.cloth_tris {
+        for q in 1..3 {
+            let (a, c) = (root(&mut par, wv[t[0] as usize]), root(&mut par, wv[t[q] as usize]));
+            par[a] = c;
+        }
+    }
+    let roots: Vec<usize> = ids.iter().filter(|&&v| f.cloth[v]).map(|&v| root(&mut par, wv[v])).collect();
+    let mut gmap: HashMap<u32, u32> = HashMap::new();
+    let mut geo: Vec<Point3> = Vec::new();
+    let mut ttris: Vec<[u32; 3]> = Vec::new();
+    for t in &f.cloth_tris {
+        if roots.contains(&root(&mut par, wv[t[0] as usize])) {
+            ttris.push(t.map(|v| *gmap.entry(v).or_insert_with(|| { geo.push(f.pos[v as usize]); geo.len() as u32 - 1 })));
+        }
+    }
+    let _ = &near;
     let bf = with_cloth(&sb, &geo, &ttris);
     eprintln!("== older hero: {} skin verts / {} tris, tee {} verts / {} tris; hlab vertices on the tee {} of {}", n, sb.solve_tris, geo.len(), ttris.len(), near.len(), ids.len());
     let e = panel_edges(&bf, &bf.cloth_tris, |_| true);
