@@ -315,7 +315,7 @@ pub(crate) fn place_units(
 /// below it ends the card there, and the centreline is resampled. Cards
 /// left shorter than 10 mm are dropped. Returns the number of cards cut.
 pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, band: f32, margin: f32) -> u32 {
-    let fl = FrontLine::new(scalp, band);
+    let fl = FrontLine::new(scalp, band, f32::INFINITY);
     let (zf, line) = (fl.zf, |x: f32| fl.at(x));
     let mut cut = 0;
     units.retain_mut(|u| {
@@ -372,7 +372,7 @@ pub(crate) struct FrontLine {
 impl FrontLine {
     const X0: f32 = -0.1;
     const BW: f32 = 0.02;
-    pub(crate) fn new(scalp: &Scalp, band: f32) -> FrontLine {
+    pub(crate) fn new(scalp: &Scalp, band: f32, half: f32) -> FrontLine {
         let pos = &scalp.positions;
         let zmax = pos.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
         let zf = zmax - band;
@@ -385,7 +385,7 @@ impl FrontLine {
             }
         }
         let (lo, hi) = pos.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
-        FrontLine { zf, edge, xc: 0.5 * (lo + hi), half: 0.04 }
+        FrontLine { zf, edge, xc: 0.5 * (lo + hi), half }
     }
     /// The line's height at `x` (linear between bin centres; -inf where
     /// there is no groomed scalp).
@@ -412,7 +412,7 @@ impl FrontLine {
 /// the hairline otherwise poke a root corner down onto the forehead.
 /// Returns the vertices moved.
 pub(crate) fn clamp_front(out: &mut super::HairCards, scalp: &Scalp, band: f32, margin: f32) -> u32 {
-    let fl = FrontLine::new(scalp, band);
+    let fl = FrontLine::new(scalp, band, 0.04);
     let mut moved = 0;
     for c in &out.cards {
         if c.kind != super::CardKind::Guide {
