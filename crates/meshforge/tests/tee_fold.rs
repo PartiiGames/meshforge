@@ -135,8 +135,16 @@ fn load_correctives(bytes: &[u8], imported: &[Point3]) -> Option<correctives::Co
     let mut seen: Vec<std::collections::HashSet<u32>> = vec![Default::default(); names.len()];
     let (mut hit, mut miss) = (0usize, 0usize);
     for pi in 0..mesh["primitives"].as_array()?.len() {
-        let prim = meshforge::io::gltf::read_primitive(bytes, 0, pi).ok()?;
-        let gpos = prim.attribute("POSITION")?;
+        // a primitive that does not decode (the game files' hair) is
+        // skipped, not the whole file's correctives
+        let prim = match meshforge::io::gltf::read_primitive(bytes, 0, pi) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("  correctives: primitive {pi} not read ({e:?}); skipped");
+                continue;
+            }
+        };
+        let Some(gpos) = prim.attribute("POSITION") else { continue };
         let gmap: Vec<Option<u32>> = gpos.chunks(3).map(|c| of.get(&key([c[0], c[1], c[2]])).copied()).collect();
         hit += gmap.iter().filter(|x| x.is_some()).count();
         miss += gmap.iter().filter(|x| x.is_none()).count();
@@ -1601,7 +1609,8 @@ fn tee_glb_solve() {
 
 /// The full-resolution tee (hlab skins the `.mhclo` mesh, then the tier cuts
 /// it): the components of `cand` (triangles over `pos`) whose median
-/// distance to `near` (the tier's tee) is under 1 cm, as their own mesh.
+/// vertex distance to `near` (the tier's tee, decimated) is under 3 cm, as
+/// their own mesh.
 fn tee_part(pos: &[Point3], cand: &[[u32; 3]], near: &[Point3]) -> (Vec<Point3>, Vec<[u32; 3]>) {
     let g = Grid::new(near, 0..near.len(), 0.02);
     // components over triangles, positions welded
@@ -1639,7 +1648,7 @@ fn tee_part(pos: &[Point3], cand: &[[u32; 3]], near: &[Point3]) -> (Vec<Point3>,
     for fs in comp.values() {
         let mut d: Vec<f32> = fs.iter().map(|&f| g.knn(near, pos[cand[f][0] as usize], 1)[0].0).collect();
         d.sort_by(f32::total_cmp);
-        if d[d.len() / 2] < 0.01 {
+        if d[d.len() / 2] < 0.03 {
             fs.iter().for_each(|&f| keep[f] = true);
         }
     }
@@ -1737,7 +1746,9 @@ fn tee_collar() {
         for (lab, f) in &ship {
             let e = panel_edges(f, &f.cloth_tris, |_| true);
             let fs = pose_folds_c(f, &f.weights, &e, true);
-            eprintln!("   file {lab:<9} on its tee: {}   big shrug @{}", fs.iter().map(|x| format!("{:5.1}", x.0)).collect::<Vec<_>>().join(" "), cm(fs[8].1));
+            let fl = pose_folds(f, &f.weights, &e);
+            eprintln!("   file {lab:<9} on its tee: {}   big shrug @{}   ({} corrective rules; LBS alone {})", fs.iter().map(|x| format!("{:5.1}", x.0)).collect::<Vec<_>>().join(" "), cm(fs[8].1), f.corr.as_ref().map_or(0, |c| c.rules.len()), fl.iter().map(|x| format!("{:.0}", x.0)).collect::<Vec<_>>().join(" "));
+            eprintln!("        worst @ {}", fs.iter().map(|x| cm(x.1)).collect::<Vec<_>>().join(" "));
         }
         let probe = [-0.077 * k / 1.04, 1.565 * k / 1.04, 0.022 * k / 1.04];
         for (lab, opts) in variants() {
