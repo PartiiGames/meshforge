@@ -74,7 +74,7 @@ use crate::math::{length, sub, Point3};
 use crate::skin::{Influence, Skeleton, SkinWeights};
 use crate::weights::api::JointRole;
 use crate::weights::post::smooth;
-use crate::weights::skeleton_roles::Rig;
+use crate::weights::skeleton_roles::{base_name, Rig};
 use crate::weights::sparse::SymCsc;
 
 /// Seam hint: this many interocular distances `E` below the eyes (hlab's
@@ -120,10 +120,18 @@ const T1: f32 = 0.6;
 const A0: f32 = 0.6;
 const AB0: f32 = 0.0;
 const AB1: f32 = 0.15;
+/// Spine share under the jaw (in `E` below the seam): all of it goes to
+/// the neck down to `SP0`, none from `SP1`.
+const SP0: f32 = 1.0;
+const SP1: f32 = 1.6;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
 const SMOOTH_R: f32 = 0.2;
+
+fn tune(name: &str, d: f32) -> f32 {
+    std::env::var(format!("MF_FACE_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
 
 struct Face {
     /// Joints at or under `Head` (deforming), and those at or under `Jaw`.
@@ -131,6 +139,10 @@ struct Face {
     jaw_set: Vec<bool>,
     head: u16,
     jaw: u16,
+    /// The neck chain under `Head` (joints named `*neck*` from the head's
+    /// parent down), and its top joint.
+    neck_set: Vec<bool>,
+    neck_top: Option<u16>,
     /// Interocular distance and the seam.
     e: f32,
     m: Point3,
@@ -294,6 +306,17 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
     let head_set: Vec<bool> = (0..skel.len()).map(|j| head_all[j] && deform(j)).collect();
     let jaw_all = subtree(skel, jaw);
     let jaw_set: Vec<bool> = (0..skel.len()).map(|j| jaw_all[j] && deform(j)).collect();
+    let mut neck_set = vec![false; skel.len()];
+    let mut neck_top = None;
+    let mut x = skel.bones[head].parent.map(|p| p as usize);
+    while let Some(j) = x.filter(|&j| j < skel.len()) {
+        if !base_name(&skel.bones[j].name).to_ascii_lowercase().contains("neck") || !deform(j) {
+            break;
+        }
+        neck_set[j] = true;
+        neck_top.get_or_insert(j as u16);
+        x = skel.bones[j].parent.map(|p| p as usize);
+    }
     let mx = 0.5 * (a[0] + b[0]);
     let my = 0.5 * (a[1] + b[1]) - SEAM_Y * e;
     let m = seam(pos, tris, (mx, my), e);
@@ -302,13 +325,16 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
         jaw_set,
         head: head as u16,
         jaw: jaw as u16,
+        neck_set,
+        neck_top,
         e,
         m,
     })
 }
 
 /// New row for `p` (see the module docs), or `None` where it does not change.
-fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -> bool {
+fn face_row(row0: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -> bool {
+    let row = row0;
     let t: f32 = row
         .iter()
         .filter(|x| f.head_set[x.bone as usize])
@@ -326,6 +352,42 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
         // jaw's heat share there is small).
         return false;
     }
+    // Under the jaw: the spine's share (heat reaches the throat from the
+    // top of the spine bone, which ends at the neck's root) goes to the
+    // neck chain, fading out down the neck.
+    let sp = q * smoothstep((p[1] - f.m[1] + tune("SP1", SP1) * e) / ((tune("SP1", SP1) - tune("SP0", SP0)) * e));
+    let mut moved: Vec<Influence>;
+    let row: &[Influence] = match f.neck_top {
+        Some(top) if sp > 0.0 => {
+            let other = |j: usize| !f.head_set[j] && !f.neck_set[j];
+            let s: f32 = row.iter().filter(|x| other(x.bone as usize)).map(|x| x.weight).sum();
+            if s <= 0.0 {
+                row
+            } else {
+                let nk: f32 = row.iter().filter(|x| f.neck_set[x.bone as usize]).map(|x| x.weight).sum();
+                let give = s * sp;
+                moved = row
+                    .iter()
+                    .map(|x| {
+                        let j = x.bone as usize;
+                        let w = if other(j) {
+                            x.weight * (1.0 - sp)
+                        } else if f.neck_set[j] {
+                            x.weight + give * x.weight / nk
+                        } else {
+                            x.weight
+                        };
+                        Influence { bone: x.bone, weight: w }
+                    })
+                    .collect();
+                if nk <= 0.0 {
+                    moved.push(Influence { bone: top, weight: give });
+                }
+                &moved
+            }
+        }
+        _ => row,
+    };
     let total: f32 = row.iter().map(|x| x.weight).sum();
     let nk = total - t;
     // Neck: off on the lips and above them, and wherever the head holds
@@ -378,10 +440,10 @@ fn face_row(row: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) ->
     if head_old <= 0.0 && head_new > 0.0 {
         out.push(Influence { bone: f.head, weight: head_new });
     }
-    out.len() != row.len()
+    out.len() != row0.len()
         || out
             .iter()
-            .zip(row)
+            .zip(row0)
             .any(|(a, b)| a.bone != b.bone || (a.weight - b.weight).abs() > 1e-6)
 }
 
