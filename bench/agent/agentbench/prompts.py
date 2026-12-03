@@ -90,11 +90,12 @@ def sizes(blender_version="5.0.1"):
 # Blender: the call step + a short guide of the same size + Python introspection inside `call`.
 SUB2 = os.path.join(SUB, "v2")
 DISCOVERY = {
-    "meshforge": ("To look up commands, use meshforge's own discovery, `meshforge ops` (each lookup is a tool call; "
-                  "the same {max_chars}-character cut applies):\n\n"
-                  "```bash\npython3 {tool} --run {run_dir} ops extrude --text\n```\n\n"
-                  "`ops OP` shows one command's typed fields, defaults, ranges and examples (`--text` for plain text, "
-                  "default JSON); `ops select` gives the selector; `ops --text` with no OP lists every command."),
+    "meshforge": ("To look up ops that SKILL.md does not cover, use meshforge's own discovery, `meshforge ops` "
+                  "(each lookup is a tool call; the same {max_chars}-character cut applies):\n\n"
+                  "```bash\npython3 {tool} --run {run_dir} ops inset bevel --sig\n```\n\n"
+                  "`ops` alone lists every op name; `ops OP [OP...]` shows those ops in full (typed fields, defaults, "
+                  "ranges, examples); `--sig` gives one line of fields per op plus an example; `--all` prints the "
+                  "whole API (long); `--text` for plain text instead of JSON."),
     "blender": ("To look up the API, use Python introspection inside a `call` (Blender's own discovery; it is a "
                 "tool call like any other), for example:\n\n"
                 "```python\nprint(bpy.ops.mesh.primitive_cylinder_add.__doc__)\n"

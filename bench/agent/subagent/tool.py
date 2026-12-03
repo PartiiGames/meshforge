@@ -106,7 +106,7 @@ def preload(cfg, run_dir):
 
 
 def cmd_ops(a, cfg, log):
-    """meshforge's own discovery (`meshforge ops [OP] [--text]`), output capped like a call.
+    """meshforge's own discovery (`meshforge ops [OP...] [--sig|--all] [--text]`), output capped like a call.
     Counts against max_calls, as Blender's discovery (introspection inside a `call`) does."""
     import subprocess
     calls = sum(1 for e in log if e["kind"] in ("call", "ops", "weights"))
@@ -117,12 +117,13 @@ def cmd_ops(a, cfg, log):
         print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
         return 2, {"kind": "ops", "refused": True}
     from agentbench.surfaces import truncate
-    argv = [cfg["meshforge_bin"], "ops"] + ([a.op] if a.op else []) + (["--text"] if a.text else [])
+    args = list(a.op) + [f for f, on in (("--sig", a.sig), ("--all", a.all), ("--text", a.text)) if on]
+    argv = [cfg["meshforge_bin"], "ops"] + args
     p = subprocess.run(argv, text=True, capture_output=True, timeout=60)
     out = truncate(p.stdout.strip() or p.stderr.strip() or f"(no output, exit {p.returncode})", cfg["max_chars"])
     print(out)
     return (0 if p.returncode == 0 else 1), {"kind": "ops", "n": calls + 1, "ok": p.returncode == 0,
-                                             "args": ([a.op] if a.op else []) + (["--text"] if a.text else []), "output_chars": len(out)}
+                                             "args": args, "output_chars": len(out)}
 
 
 def cmd_weights(a, cfg, log):
@@ -212,8 +213,10 @@ def main():
     e = sub.add_parser("export")
     e.add_argument("--out", required=True)
     o = sub.add_parser("ops")
-    o.add_argument("op", nargs="?")
+    o.add_argument("op", nargs="*")
     o.add_argument("--text", action="store_true")
+    o.add_argument("--sig", action="store_true")
+    o.add_argument("--all", action="store_true")
     i = sub.add_parser("init")
     i.add_argument("--run", dest="run_init", required=True)
     i.add_argument("--surface", required=True, choices=["meshforge", "blender"])
