@@ -257,6 +257,9 @@ pub(crate) fn place_units(
             covered[v as usize] = true;
             for i in 0..=ncov.min(NS - 1) {
                 let q = center[i];
+                // The card narrows to the tip (as `ribbon` tapers it).
+                let t = i as f32 / (NS - 1) as f32;
+                let r = r * (1.0 + (opts.tip_taper - 1.0) * t.powf(1.2)).max(0.05);
                 let Some(h) = ss.closest(q, &mut buf) else { continue };
                 if dist(h.point, q) > lift {
                     continue;
