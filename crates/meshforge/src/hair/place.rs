@@ -206,7 +206,7 @@ pub(crate) fn place_units(
                 for &k in buf.iter() {
                     let o = &st[main[k as usize] as usize];
                     let d = dist(o.samples[0], p);
-                    if d > comb || (!inner && o.kind != s.kind) || (side != 0 && o.side != 0 && o.side != side) {
+                    if d > comb || (!inner && o.kind != s.kind) || (inner && opts.place_inner_by_clump && o.kind != SKind::Clump) || (side != 0 && o.side != 0 && o.side != side) {
                         continue;
                     }
                     let wt = 1.0 - d / comb;
@@ -236,6 +236,17 @@ pub(crate) fn place_units(
                     let n = ss.normal_at(h.tri, h.bary);
                     let t = (i as f32 / (NS - 1) as f32).min(0.3) / 0.3;
                     *q = [h.point[0] + n[0] * off * t, h.point[1] + n[1] * off * t, h.point[2] + n[2] * off * t];
+                }
+            }
+            // Near the parting, a card points away from it.
+            if let (Some(pl), true) = (scalp.plane, side != 0) {
+                if p[2] > pl.from_z && (p[0] - pl.x).abs() < opts.place_part_zone {
+                    let dx: f32 = center.iter().map(|q| q[0] - p[0]).sum();
+                    if dx * (side as f32) < 0.0 {
+                        for q in &mut center {
+                            q[0] = 2.0 * p[0] - q[0];
+                        }
+                    }
                 }
             }
             if side != 0 {
@@ -289,4 +300,60 @@ pub(crate) fn place_units(
     stats.covered = covered.iter().filter(|&&c| c).count() as u32;
     stats.cards = units.len() as u32;
     (units, stats)
+}
+
+/// Cuts cards where they leave the groomed scalp at the front: from the
+/// first sample (past the root) whose closest scalp point is on a forward
+/// facing part of the scalp with coverage under 0.35, the rest of the card
+/// goes, and the centreline is resampled. Cards left shorter than 10 mm
+/// are dropped. Returns the number of cards cut.
+pub(crate) fn trim_front(units: &mut Vec<Unit>, scalp: &Scalp, ss: &Surface, min_facing: f32) -> u32 {
+    let mut buf = Vec::new();
+    let mut cut = 0;
+    units.retain_mut(|u| {
+        let mut end = NS;
+        for i in 1..NS {
+            let q = u.center[i];
+            let Some(h) = ss.closest(q, &mut buf) else { continue };
+            let n = ss.normal_at(h.tri, h.bary);
+            if n[2] < min_facing {
+                continue;
+            }
+            let t = scalp.triangles[h.tri as usize];
+            let c: f32 = (0..3).map(|k| h.bary[k] * scalp.coverage_at(t[k] as usize)).sum();
+            if c < 0.35 {
+                end = i;
+                break;
+            }
+        }
+        if end == NS {
+            return true;
+        }
+        cut += 1;
+        let kept: Vec<Point3> = u.center[..end].to_vec();
+        let len: f32 = kept.windows(2).map(|w| dist(w[0], w[1])).sum();
+        if kept.len() < 2 || len < 0.01 {
+            return false;
+        }
+        // Resample to NS samples along the kept part.
+        let mut cum = vec![0.0f32];
+        for w in kept.windows(2) {
+            cum.push(cum.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+        }
+        let mut out = Vec::with_capacity(NS);
+        let mut j = 0;
+        for i in 0..NS {
+            let s = len * i as f32 / (NS - 1) as f32;
+            while j + 2 < cum.len() && cum[j + 1] < s {
+                j += 1;
+            }
+            let seg = (cum[j + 1] - cum[j]).max(1e-9);
+            let t = ((s - cum[j]) / seg).clamp(0.0, 1.0);
+            let (a, b) = (kept[j], kept[j + 1]);
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+        }
+        u.center = out;
+        true
+    });
+    cut
 }

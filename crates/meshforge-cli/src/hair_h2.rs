@@ -778,9 +778,12 @@ fn place_opts(o: &mut CardOptions, style: &str) {
     o.place_comb = num("COMB", 0.03);
     o.place_inner_cards = num("INNER", 100.0) as u32;
     o.place_inner_off = num("INNEROFF", 0.004);
+    o.place_inner_by_clump = num("INNERCLUMP", 1.0) > 0.0;
+    o.place_part_zone = num("PARTZONE", 0.02);
+    o.place_trim_front = num("TRIM", 1.0) > 0.0;
     o.cards = Some(num("CARDS", cards as f32) as u32);
     o.fill_gaps = num("FILL", 0.0) > 0.0;
-    o.band.baby_cards = num("BABY", o.band.baby_cards as f32) as u32;
+    o.band.baby_cards = num("BABY", 0.0) as u32;
 }
 
 fn lb_off(what: &str) -> bool {

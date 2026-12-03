@@ -529,6 +529,12 @@ pub struct CardOptions {
     pub place_inner_cards: u32,
     /// Inner layer lift off the scalp, metres.
     pub place_inner_off: f32,
+    /// Inner layer combed by clump strands only.
+    pub place_inner_by_clump: bool,
+    /// Cards rooted this near the parting point away from it, metres.
+    pub place_part_zone: f32,
+    /// Cut cards where they leave the groomed scalp at the front.
+    pub place_trim_front: bool,
 }
 
 impl Default for CardOptions {
@@ -569,6 +575,9 @@ impl Default for CardOptions {
             place_comb: 0.0,
             place_inner_cards: 0,
             place_inner_off: 0.004,
+            place_inner_by_clump: false,
+            place_part_zone: 0.0,
+            place_trim_front: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
