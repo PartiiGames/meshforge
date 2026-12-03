@@ -40,7 +40,7 @@ renderer.setAnimationLoop(() => renderer.render(scene, camera));
 // The whole session lives in a Worker, so heavy ops (boolean, bevel) never
 // stall a frame. Every call is async; `await` works the same on the
 // main-thread API (meshforge.session()), so this code would run there too.
-const info = await meshforge.init(); // info.version: the release, e.g. "0.2.0-rc.2"
+const info = await meshforge.init(); // info.version: the release, e.g. "0.3.0"
 const mf = await meshforge.worker();
 const s = await mf.session({ maxFaces: 5000, maxTotalFaces: 20000 }); // phone budgets
 let block = null; // the THREE.Mesh showing object "block"

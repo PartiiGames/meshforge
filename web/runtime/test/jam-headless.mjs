@@ -4,7 +4,7 @@
 // window. Needs Playwright + Chromium (see web/test/page-headless.mjs) and
 // network for three.js from jsdelivr.
 //
-//   scripts/partii-release.sh 0.2.0-rc.1
+//   scripts/partii-release.sh 0.3.0
 //   node web/runtime/test/jam-headless.mjs [shot.png]
 //
 // 1. Block Builder (examples/partii-jam): click to extrude, shift-click to
@@ -177,6 +177,7 @@ function docsModule() {
   const blocks = [...md.matchAll(/```js\n([\s\S]*?)```/g)].map((m) => m[1]);
   const imports = new Set();
   const expectFail = [];
+  let claimLines = 0;
   const body = blocks
     .map((b, i) => {
       if (/fails on purpose/.test(b)) expectFail.push(i + 1);
@@ -185,13 +186,14 @@ function docsModule() {
         .replace(/^(\s*)console\.log\((.*)\);\s*\/\/\s*(.+)$/gm, (l, pad, args, comment) =>
           /^e\.g\./.test(comment.trim())
             ? l
-            : `${pad}{ const __a = [${args}]; console.log(...__a); __claim(${JSON.stringify(l.trim())}, ${JSON.stringify(comment.trim())}, __a); }`,
+            : (claimLines++, `${pad}{ const __a = [${args}]; console.log(...__a); __claim(${JSON.stringify(l.trim())}, ${JSON.stringify(comment.trim())}, __a); }`),
         );
       return `// --- block ${i + 1}\n__block = ${i + 1};\n${code}`;
     })
     .join('\n');
   return {
     count: blocks.length,
+    claimLines,
     expectFail,
     src: `${[...imports].join('\n')}\n${DOCS_PRELUDE}\n${body}\nwindow.__docs = { ok: true, fails: __fails, claims: __claims };\n`,
   };
@@ -324,13 +326,16 @@ try {
     const docs = await pg.evaluate(() => window.__docs ?? null);
     assert.deepEqual(errors, [], 'docs blocks ran without errors (a ReferenceError means a block uses a name it did not declare)');
     assert.ok(docs?.ok, 'docs blocks finished');
-    const { count, expectFail } = docsModule();
+    const { count, claimLines, expectFail } = docsModule();
     const unexpected = docs.fails.filter((f) => !expectFail.includes(f.block));
     assert.deepEqual(unexpected, [], 'no ok:false replies outside blocks marked "fails on purpose"');
     for (const b of expectFail) assert.ok(docs.fails.some((f) => f.block === b), `block ${b} is marked "fails on purpose" but nothing failed`);
+    // Every commented console.log in the guide must have run: a line skipped
+    // by an early return or a throw caught in a block would drop its check.
+    assert.equal(docs.claims.length, claimLines, `checked ${docs.claims.length} of the ${claimLines} commented console.log lines in docs/partii-runtime.md`);
     const bad = docs.claims.filter((c) => c.error);
     assert.deepEqual(bad, [], 'console.log comments match the logged values');
-    console.log(`ok docs: ${count} js blocks of docs/partii-runtime.md ran (${logs.length} console.log lines); ${docs.claims.length} commented values checked; ${docs.fails.length} expected failures in blocks ${expectFail.join(', ')}; no undeclared inputs`);
+    console.log(`ok docs: ${count} js blocks of docs/partii-runtime.md ran (${logs.length} console.log lines); ${docs.claims.length} of ${claimLines} commented console.log lines checked; ${docs.fails.length} expected failures in blocks ${expectFail.join(', ')}; no undeclared inputs`);
     await ctx.close();
   }
 

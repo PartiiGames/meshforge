@@ -75,7 +75,7 @@ For game code written against rc.1, the short upgrade guide is
   boundary loops) and, when closed, `volume` (signed; shells summed) of
   what export writes.
 
-## [0.3.0] - unreleased (release candidate)
+## [0.3.0] - 2026-12-03
 
 The agent-surface release: tags and named selectors, patterns, profile
 solids (sweep, revolve, loft), 3D text, brief replies, checkpoints and a
@@ -144,7 +144,7 @@ machine-readable schema. Release notes: [docs/releases/0.3.0.md](docs/releases/0
 
 - Workspace version 0.3.0 (crates, npm package and runtime folder).
 
-## [0.2.0] - unreleased (release candidate)
+## [0.2.0] - 2026-12-03
 
 The first "try it" release: the crates, the CLI, the wasm runtime and an npm
 package with the same version. Release notes: [docs/releases/0.2.0.md](docs/releases/0.2.0.md).
