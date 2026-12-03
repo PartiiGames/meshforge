@@ -13,6 +13,12 @@ shift || true
 cd "$(git rev-parse --show-toplevel)/fuzz"
 echo "== head $(git rev-parse HEAD), $(nproc) CPUs, ${DUR}s per target"
 
+# Own rustup + nightly in $HOME (the image's /usr/local toolchain is stable-only).
+export RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+export PATH=$CARGO_HOME/bin:$PATH
+if ! rustup +nightly --version >/dev/null 2>&1; then
+  curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none --no-modify-path
+fi
 rustup toolchain install nightly --profile minimal -c llvm-tools-preview >/dev/null
 command -v cargo-fuzz >/dev/null || cargo +nightly install cargo-fuzz --locked -q
 cargo +nightly run -q --example seeds
