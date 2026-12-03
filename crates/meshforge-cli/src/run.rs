@@ -570,14 +570,15 @@ fn join_strs(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// `run --out`: .glb (everything, triangles) or .obj (polygons kept, no skin).
+/// `run --out`: .glb (everything, triangles), .obj (polygons kept, no
+/// skin) or .stl (binary, triangles only).
 pub fn check_out_path(p: &str) -> CliResult<()> {
     let l = p.to_ascii_lowercase();
-    if l.ends_with(".glb") || l.ends_with(".obj") {
+    if l.ends_with(".glb") || l.ends_with(".obj") || l.ends_with(".stl") {
         Ok(())
     } else {
         Err(CliError::usage(format!("--out '{p}': unsupported output type"))
-            .hint(format!("use .glb (binary glTF; triangles, skins) or .obj (keeps quads for further editing), e.g. --out {}.glb", load::stem(p))))
+            .hint(format!("use .glb (binary glTF; triangles, skins), .obj (keeps quads for further editing) or .stl (binary STL for printing/CAD), e.g. --out {}.glb", load::stem(p))))
     }
 }
 
