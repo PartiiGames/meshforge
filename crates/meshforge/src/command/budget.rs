@@ -435,15 +435,30 @@ impl Session {
                         .hint("lower segments or bevel fewer edges"),
                 )
             }
-            Command::Array { object, count, .. } => {
+            Command::Array {
+                object,
+                count,
+                count2,
+                count3,
+                ..
+            } => {
                 let m = mesh(object)?;
+                let grid = count2.is_some() || count3.is_some();
+                let copies = (*count as u64)
+                    .saturating_mul(count2.unwrap_or(1) as u64)
+                    .saturating_mul(count3.unwrap_or(1) as u64);
                 Some(
-                    Prediction::grow(
-                        m,
-                        crate::modifiers::predict_array_faces(m.num_faces(), *count) as u64,
-                    )
-                    .field("count")
-                    .hint("lower count"),
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_mul(copies))
+                        .field(match (count2, count3) {
+                            (_, Some(c3)) if *c3 > 1 && count2.unwrap_or(1) <= *c3 => "count3",
+                            (Some(_), _) => "count2",
+                            _ => "count",
+                        })
+                        .hint(if grid {
+                            "lower count, count2 or count3"
+                        } else {
+                            "lower count"
+                        }),
                 )
             }
             Command::Solidify {
@@ -512,7 +527,55 @@ impl Session {
             }
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
-            Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
+            Command::Helix {
+                turns,
+                segments_per_turn,
+                tube_segments,
+                capped,
+                output,
+                ..
+            } => {
+                if *output == Some(super::types::HelixOutput::Path) {
+                    return None;
+                }
+                let o = crate::helix::HelixOptions {
+                    turns: turns.unwrap_or(3.0),
+                    segments_per_turn: segments_per_turn.unwrap_or(32),
+                    ..Default::default()
+                };
+                Some(
+                    Prediction::new_object(crate::helix::predict_helix_tube_faces(
+                        &o,
+                        tube_segments.unwrap_or(8),
+                        capped.unwrap_or(true),
+                    ))
+                    .field("turns")
+                    .hint("lower turns, segments_per_turn or tube_segments"),
+                )
+            }
+            Command::Thread {
+                length,
+                pitch,
+                segments,
+                rows_per_pitch,
+                ..
+            } => {
+                let o = crate::helix::ThreadOptions {
+                    length: length.unwrap_or(1.0),
+                    pitch: pitch.unwrap_or(0.1),
+                    segments: segments.unwrap_or(32),
+                    rows_per_pitch: rows_per_pitch.unwrap_or(12),
+                    ..Default::default()
+                };
+                Some(
+                    Prediction::new_object(crate::helix::predict_thread_faces(&o))
+                        .field("rows_per_pitch")
+                        .hint("lower rows_per_pitch or segments, or raise pitch"),
+                )
+            }
+            Command::ImportGltf { .. } | Command::ImportObj { .. } | Command::ImportStl { .. } => {
+                None
+            }
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -526,6 +589,7 @@ impl Session {
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }
+            | Command::ExportStl { .. }
             | Command::Undo { .. }
             | Command::Redo { .. }
             | Command::SetLimits { .. }
@@ -609,7 +673,10 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
-            | Command::ImportObj { .. } => 0,
+            | Command::ImportObj { .. }
+            | Command::ImportStl { .. }
+            | Command::Helix { .. }
+            | Command::Thread { .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,

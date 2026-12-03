@@ -45,6 +45,7 @@ pub mod face;
 pub mod hair;
 mod handles;
 pub(crate) mod hash;
+pub mod helix;
 pub mod io;
 pub mod math;
 pub mod mesh;

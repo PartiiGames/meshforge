@@ -200,6 +200,72 @@ fn bevel_noops_warn_and_errors_keep_format() {
 }
 
 #[test]
+fn array_grid_and_upright() {
+    let mut s = Session::new();
+    cube(&mut s, "tile");
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"tile","count":4,"offset":[1.5,0,0],"count2":3,"offset2":[0,0,1.5],"count3":2,"offset3":[0,1.5,0]}),
+    );
+    assert_eq!(faces(&r), 6 * 24);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"center":[0.25,0,0]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false}),
+    );
+    assert_eq!(faces(&r), 4 * 18);
+    // Upright copies: every leg is still a vertical cylinder of radius 0.04.
+    let bb = mesh_bb(&s, "leg");
+    assert!(
+        (bb.max[0] - 0.29).abs() < 1e-4 && (bb.min[0] + 0.29).abs() < 1e-4,
+        "{bb:?}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"leg","count":2,"offset":[1,0,0],"rotate_copies":false}),
+    );
+    assert_eq!(e["field"], "rotate_copies");
+    assert!(e["message"].as_str().unwrap().contains("give axis"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"tile","count":2,"count2":3}),
+    );
+    assert_eq!(e["field"], "offset2");
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"tile","count":2,"offset3":[0,1,0]}),
+    );
+    assert_eq!(e["field"], "count3");
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"array","object":"c","count":200,"count2":100,"offset2":[0,1,0]}),
+    );
+    assert_eq!(e["field"], "count2");
+    assert!(e["message"].as_str().unwrap().contains("20000"), "{e}");
+    // Modifier form evaluates the same grid.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"m"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"m","modifier":{"type":"array","count":2,"offset":[2,0,0],"count2":2,"offset2":[0,2,0]}}),
+    );
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], 24, "{r}");
+}
+
+fn mesh_bb(s: &Session, name: &str) -> crate::Aabb {
+    s.object(name).unwrap().mesh.bounding_box().unwrap()
+}
+
+#[test]
 fn array_and_solidify_commands() {
     let mut s = Session::new();
     cube(&mut s, "a");
@@ -529,5 +595,163 @@ fn face_budget_covers_new_ops() {
             &serde_json::from_value(json!({"op":"array","object":"a","count":3})).unwrap()
         ),
         Some(18)
+    );
+}
+
+#[test]
+fn stl_import_export_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"rod","segments":12}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"export_stl","objects":["rod"],"z_up":true,"path":"rod.stl"}),
+    );
+    // 12 side quads + two 12-gons = 24 + 20 triangles.
+    assert_eq!(r["stats"]["tris"], 44);
+    assert_eq!(r["stl_bytes"], 84 + 50 * 44);
+    assert_eq!(r["path"], "rod.stl");
+    let data = r["stl_base64"].as_str().unwrap().to_string();
+    let r = ok(
+        &mut s,
+        json!({"op":"import_stl","data":data,"name":"back","z_up":true}),
+    );
+    assert_eq!(r["import"]["format"], "binary");
+    assert_eq!(r["import"]["watertight"], true, "{r}");
+    assert_eq!(r["counts"]["vertices"], 24);
+    assert_eq!(r["counts"]["faces"], 44);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let (a, b) = (mesh_bb(&s, "rod"), mesh_bb(&s, "back"));
+    for k in 0..3 {
+        assert!((a.min[k] - b.min[k]).abs() < 1e-6 && (a.max[k] - b.max[k]).abs() < 1e-6);
+    }
+    // A watertight import works with booleans.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"block","size":0.8}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"block","with":"back","mode":"difference"}),
+    );
+    // Open input is imported and reported.
+    let tri = "c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK";
+    let r = ok(&mut s, json!({"op":"import_stl","data":tri}));
+    assert_eq!(r["object"], "stl");
+    assert_eq!(r["import"]["boundary_edges"], 3);
+    assert_eq!(r["import"]["watertight"], false);
+    assert!(warnings(&r).contains("not watertight"), "{r}");
+    // Errors say what to fix.
+    let e = err(&mut s, json!({"op":"import_stl","data":"AAAA"}));
+    assert_eq!(e["code"], "import");
+    assert!(e["message"].as_str().unwrap().contains("bytes"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"import_stl","data":tri,"weld_distance":-1}),
+    );
+    assert_eq!(e["field"], "weld_distance");
+    let e = err(&mut s, json!({"op":"export_stl","objects":["nope"]}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // Budget: a file over max_faces is refused before decoding.
+    ok(&mut s, json!({"op":"set_limits","max_faces":10}));
+    let e = err(&mut s, json!({"op":"import_stl","data":data}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // Undo removes the import.
+    ok(&mut s, json!({"op":"set_limits","max_faces":200000}));
+    ok(&mut s, json!({"op":"undo"}));
+}
+
+#[test]
+fn helix_and_thread_commands() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}),
+    );
+    // 6 turns x 32 segments x 8 around + 2 caps.
+    assert_eq!(faces(&r), 6 * 32 * 8 + 2);
+    assert!(r["path_length"].as_f64().unwrap() > 11.0);
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"spring","include":["validate"]}),
+    );
+    assert_eq!(q["query"]["validate"]["valid"], true, "{q}");
+    assert!(s.object("spring").unwrap().mesh.boundary_loops().is_empty());
+    // Path only: points, no object.
+    let r = ok(
+        &mut s,
+        json!({"op":"helix","radius":0.5,"pitch":0.2,"turns":2,"segments_per_turn":16,"output":"path","center":[0,1,0]}),
+    );
+    assert_eq!(r["points"].as_array().unwrap().len(), 33);
+    assert_eq!(r["points"][0], json!([0.5, 1.0, 0.0]));
+    assert!(r.get("created_objects").is_none());
+    assert_eq!(s.objects().len(), 1);
+    let e = err(
+        &mut s,
+        json!({"op":"helix","output":"path","tube_radius":0.1}),
+    );
+    assert_eq!(e["field"], "tube_radius");
+    // Overlapping coils are refused with a fix.
+    let e = err(&mut s, json!({"op":"helix","pitch":0.05}));
+    assert_eq!(e["field"], "tube_radius");
+    assert!(
+        e["message"].as_str().unwrap().contains("raise pitch"),
+        "{e}"
+    );
+    let e = err(&mut s, json!({"op":"helix","handedness":"sideways"}));
+    assert_eq!(e["code"], "parse", "{e}");
+    // Budget.
+    let e = err(
+        &mut s,
+        json!({"op":"helix","turns":1000,"segments_per_turn":256,"tube_segments":64,"pitch":1}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // Thread: closed manifold bolt shaft; a boolean accepts it.
+    let r = ok(
+        &mut s,
+        json!({"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}),
+    );
+    assert_eq!(faces(&r), 12 * 12 * 32 + 2);
+    let bolt = &s.object("bolt").unwrap().mesh;
+    bolt.validate().unwrap();
+    assert!(bolt.boundary_loops().is_empty());
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"head","radius":0.18,"height":0.1,"segments":6,"center":[0,0.34,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"bolt","with":"head","mode":"union"}),
+    );
+    assert!(s.object("bolt").unwrap().mesh.boundary_loops().is_empty());
+    // Tags: helix side / cap_start / cap_end, thread side / top / bottom.
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"spring","select":{"tag":"cap_end"}}),
+    );
+    assert_eq!(r["selection"]["count"], 1, "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"spring","select":{"tag":"side"}}),
+    );
+    assert_eq!(r["selection"]["count"], 6 * 32 * 8);
+    ok(
+        &mut s,
+        json!({"op":"thread","name":"rod","radius":0.1,"length":0.6,"pitch":0.05}),
+    );
+    for (tag, n) in [("top", 1), ("bottom", 1), ("cap", 2), ("side", 12 * 12 * 32)] {
+        let r = ok(
+            &mut s,
+            json!({"op":"select","object":"rod","select":{"tag":tag}}),
+        );
+        assert_eq!(r["selection"]["count"], n, "{tag}: {r}");
+    }
+    let e = err(&mut s, json!({"op":"thread","radius":0.1,"depth":0.2}));
+    assert_eq!(e["field"], "depth");
+    assert!(
+        e["message"].as_str().unwrap().contains("lower depth"),
+        "{e}"
     );
 }

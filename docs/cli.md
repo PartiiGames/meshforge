@@ -73,7 +73,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ### apply (alias: run)
 
 ```
-meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
+meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection]]
                 [--keep-base64]
@@ -88,7 +88,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
-  its node names. `.glb`, `.gltf` (with its `.bin`) and `.obj` are read.
+  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj` and `.stl`
+  (binary or ASCII, through `import_stl` with its defaults: corners welded
+  within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
   the session's only object if there is exactly one. (Asked from the API's
   deserializer, so this works for new ops too.)
@@ -96,14 +98,16 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   defaults: `normals` `auto`, hard edges above 30 degrees) and adds
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
-  which keeps quads (no skins or materials), and reports `out_path`,
+  which keeps quads (no skins or materials); `-o out.stl` writes binary STL
+  (`export_stl` with its defaults: evaluated stacks, axes kept). Both report `out_path`,
   `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
   evaluated modifier stacks (what the file holds); OBJ holds each object's
   own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
   is the cages'.
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
-  elided unless `--keep-base64`.
+  elided unless `--keep-base64`. `export_stl` with a `path` works the same
+  way, reporting `stl_path` and `stl_bytes`.
 * `--dry-run` applies everything in memory and adds
   `"dry_run":{"objects":[{"name","counts","bbox"}]}` (plus `cage_bbox`, and
   `counts.evaluated` with the evaluated stack's counts, for objects with
@@ -130,6 +134,7 @@ meshforge apply crate.json --dry-run
 cat steps.json | meshforge apply - --session crate.mfs
 meshforge apply --session crate.mfs -e '{"op":"extrude","object":"crate","distance":0.1}'
 meshforge apply --in model.obj -o model.glb       # convert, no commands
+meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 ```
 
 Reply (abridged):

@@ -245,7 +245,9 @@ pub enum Command {
         harden_normals: Option<bool>,
     },
     /// Repeats the object: linear (`offset` between copies) or radial
-    /// (`axis`, total `angle_deg`, `center`). Copy 0 keeps the ids.
+    /// (`axis`, total `angle_deg`, `center`), optionally repeated again as
+    /// a 2D/3D grid (`count2`/`offset2`, `count3`/`offset3`). Copy 0 keeps
+    /// the ids.
     Array {
         /// Object name.
         object: String,
@@ -267,6 +269,22 @@ pub enum Command {
         /// Weld coincident vertices of neighbouring copies (default 0 = off).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_distance: Option<f32>,
+        /// Grid: repeat the whole row this many times along `offset2`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count2: Option<u32>,
+        /// Grid: translation between rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset2: Option<[f32; 3]>,
+        /// Grid: repeat all rows this many times along `offset3`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count3: Option<u32>,
+        /// Grid: translation between layers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset3: Option<[f32; 3]>,
+        /// Radial: turn each copy with its position (default true); false
+        /// keeps copies upright, only moving them around the axis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_copies: Option<bool>,
     },
     /// Gives the surface thickness: an inner shell plus rim quads along
     /// open boundaries.
@@ -569,6 +587,115 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         steps: Option<u32>,
     },
+    /// Imports STL bytes (base64; binary or ASCII) as one object, welding
+    /// coincident corners into a half-edge mesh. Non-manifold input is
+    /// repaired and reported in `import` and `warnings`.
+    ImportStl {
+        /// Base64 bytes (a `data:...;base64,` prefix is accepted).
+        data: String,
+        /// Object name (default `stl`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Weld corners closer than this (default 1e-5; 0 = exact matches only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weld_distance: Option<f32>,
+        /// The file is Z-up (3D printing, CAD): turn it to meshforge's Y-up
+        /// (default false: coordinates kept as they are).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+    },
+    /// Exports objects (default all) as one binary STL (triangulated),
+    /// returned base64 in `stl_base64`.
+    ExportStl {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Export the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+        /// Write Z-up (turn meshforge's Y-up to Z-up; default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+        /// Where the caller should write the file. Echoed in the result; the
+        /// core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// A helix along +Y: by default a tube swept along it (a spring, a
+    /// coil) as a new object; with `"output":"path"` only its points (a path
+    /// for sweeps), and no object.
+    Helix {
+        /// Object name (default `helix`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Start radius (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Rise per turn (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<f32>,
+        /// Turns (default 3; fractions allowed).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<f32>,
+        /// End radius as a fraction of `radius` (default 1; 0.5 = cone-like).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper: Option<f32>,
+        /// `right` (default) or `left`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handedness: Option<Handedness>,
+        /// Path segments per turn (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments_per_turn: Option<u32>,
+        /// Translation of the result (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Tube radius (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tube_radius: Option<f32>,
+        /// Segments around the tube (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tube_segments: Option<u32>,
+        /// Close the tube ends (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capped: Option<bool>,
+        /// `tube` (default: a new object) or `path` (points only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<HelixOutput>,
+    },
+    /// A threaded rod along Y (a bolt shaft), centred: a closed manifold
+    /// shell with a trapezoid screw thread.
+    Thread {
+        /// Object name (default `thread`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Major (crest) radius (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Rod length (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Crest to crest (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<f32>,
+        /// Thread depth, crest to root (default 0.6 x pitch; below radius).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f32>,
+        /// Vertices around (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Vertex rows per pitch (default 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows_per_pitch: Option<u32>,
+        /// `right` (default) or `left`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handedness: Option<Handedness>,
+        /// Fade the thread out over one pitch at each end (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runout: Option<bool>,
+        /// Translation of the result (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+    },
     /// Replaces `object` by `object <mode> with`. Both must be closed; `with`
     /// is left unchanged.
     Boolean {
@@ -640,6 +767,10 @@ pub const ALL_OPS: &[&str] = &[
     "boolean",
     "tag",
     "untag",
+    "import_stl",
+    "export_stl",
+    "helix",
+    "thread",
 ];
 
 impl Command {
@@ -682,8 +813,32 @@ impl Command {
             Command::Boolean { .. } => "boolean",
             Command::Tag { .. } => "tag",
             Command::Untag { .. } => "untag",
+            Command::ImportStl { .. } => "import_stl",
+            Command::ExportStl { .. } => "export_stl",
+            Command::Helix { .. } => "helix",
+            Command::Thread { .. } => "thread",
         }
     }
+}
+
+/// Helix / thread handedness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handedness {
+    /// Counter-clockwise seen from above while rising (standard screws).
+    Right,
+    /// Clockwise seen from above while rising.
+    Left,
+}
+
+/// What `helix` produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelixOutput {
+    /// A tube object.
+    Tube,
+    /// Only the path points, in the result.
+    Path,
 }
 
 /// `uv_unwrap` chart method.
@@ -1603,6 +1758,27 @@ pub struct QueryOutput {
     pub truncated: bool,
 }
 
+/// What an import read and repaired (`import_stl`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ImportInfo {
+    /// `binary` or `ascii`.
+    pub format: String,
+    /// Triangles in the file.
+    pub triangles: usize,
+    /// Vertices after welding.
+    pub vertices: usize,
+    /// True when the result is a closed shell that needed no repair.
+    pub watertight: bool,
+    /// Degenerate triangles dropped.
+    pub degenerate: usize,
+    /// Edges used by 3+ triangles or with flipped winding (cut).
+    pub nonmanifold_edges: usize,
+    /// Vertices split where shells touch at a point.
+    pub split_vertices: usize,
+    /// Open boundary edges.
+    pub boundary_edges: usize,
+}
+
 /// Undo/redo stack depths after a command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct HistoryInfo {
@@ -1672,6 +1848,21 @@ pub struct CommandResult {
     /// `uv_unwrap` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `import_stl`: what was read and repaired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportInfo>,
+    /// `helix` with `"output":"path"`: the path points, start to end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 3]>>,
+    /// `helix`: the path length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_length: Option<f32>,
+    /// `export_stl`: the binary STL, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl_base64: Option<String>,
+    /// `export_stl`: size of the STL in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl_bytes: Option<usize>,
     /// `export_glb` output, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_base64: Option<String>,
@@ -1846,7 +2037,7 @@ pub enum CommandError {
     },
     /// Import failed.
     Import {
-        /// `gltf` or `obj`.
+        /// `gltf`, `obj` or `stl`.
         format: String,
         /// Decoder message.
         reason: String,

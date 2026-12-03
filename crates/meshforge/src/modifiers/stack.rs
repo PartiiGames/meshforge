@@ -232,6 +232,37 @@ pub enum ModifierKind {
         /// Weld coincident vertices of neighbouring copies (default 0 = off).
         #[cfg_attr(feature = "command", serde(default))]
         merge_distance: f32,
+        /// Grid: repeat the whole row this many times along `offset2`.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        count2: Option<u32>,
+        /// Grid: translation between rows.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        offset2: Option<Vec3>,
+        /// Grid: repeat the whole layer this many times along `offset3`.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        count3: Option<u32>,
+        /// Grid: translation between layers.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        offset3: Option<Vec3>,
+        /// Radial: turn each copy with its position (default true); false
+        /// keeps the copies upright and only moves them around the axis.
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        rotate_copies: Option<bool>,
     },
     /// Thickness: an inner shell plus rim quads along boundaries.
     Solidify {
@@ -369,17 +400,53 @@ impl ModifierKind {
             angle_deg,
             center,
             merge_distance,
+            count2,
+            offset2,
+            count3,
+            offset3,
+            rotate_copies,
         } = *self
         else {
             return Err(bad("type", "not an array modifier"));
         };
-        array_options(count, offset, axis, angle_deg, center, merge_distance)
+        array_options(
+            count,
+            offset,
+            axis,
+            angle_deg,
+            center,
+            merge_distance,
+            ArrayExtra {
+                count2,
+                offset2,
+                count3,
+                offset3,
+                rotate_copies,
+            },
+        )
     }
+}
+
+/// The optional array arguments beyond the row: grid repetition and the
+/// radial `rotate_copies` switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ArrayExtra {
+    /// Rows (repeats of the whole row along `offset2`).
+    pub count2: Option<u32>,
+    /// Translation between rows.
+    pub offset2: Option<Vec3>,
+    /// Layers (repeats of all rows along `offset3`).
+    pub count3: Option<u32>,
+    /// Translation between layers.
+    pub offset3: Option<Vec3>,
+    /// Radial only: turn copies with their position (default true).
+    pub rotate_copies: Option<bool>,
 }
 
 /// Builds and checks array options from wire arguments: `axis` selects a
 /// radial array (with `angle_deg`, default 360, and `center`, default
-/// origin), otherwise `offset` (default `[1, 0, 0]`) a linear one.
+/// origin), otherwise `offset` (default `[1, 0, 0]`) a linear one. `extra`
+/// adds grid rows/layers and the radial `rotate_copies`.
 pub fn array_options(
     count: u32,
     offset: Option<Vec3>,
@@ -387,6 +454,7 @@ pub fn array_options(
     angle_deg: Option<f32>,
     center: Option<Vec3>,
     merge_distance: f32,
+    extra: ArrayExtra,
 ) -> Result<ArrayOptions, ModifierParamError> {
     if !(1..=super::MAX_ARRAY_COUNT).contains(&count) {
         return Err(bad(
@@ -420,6 +488,7 @@ pub fn array_options(
                 axis: v,
                 angle_deg: angle,
                 centre: c,
+                rotate_copies: extra.rotate_copies.unwrap_or(true),
             }
         }
         None => {
@@ -432,16 +501,69 @@ pub fn array_options(
             if center.is_some() {
                 return Err(bad("center", "only applies to a radial array (give axis)"));
             }
+            if extra.rotate_copies.is_some() {
+                return Err(bad(
+                    "rotate_copies",
+                    "only applies to a radial array (give axis)",
+                ));
+            }
             let o = offset.unwrap_or([1.0, 0.0, 0.0]);
             finite3("offset", o)?;
             ArrayMode::Linear { offset: o }
         }
     };
-    Ok(ArrayOptions {
+    let mut grid = super::array::NO_GRID;
+    for (k, (cf, of, c, o)) in [
+        ("count2", "offset2", extra.count2, extra.offset2),
+        ("count3", "offset3", extra.count3, extra.offset3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match (c, o) {
+            (None, None) => {}
+            (Some(_), None) => {
+                return Err(bad(
+                    of,
+                    format!("{cf} needs {of}, the translation between repeats, e.g. [0,0,1]"),
+                ))
+            }
+            (None, Some(_)) => {
+                return Err(bad(
+                    cf,
+                    format!("{of} needs {cf}, the number of repeats (>= 1)"),
+                ))
+            }
+            (Some(n), Some(v)) => {
+                if n == 0 {
+                    return Err(bad(cf, "must be >= 1"));
+                }
+                finite3(of, v)?;
+                grid[k] = (n, v);
+            }
+        }
+    }
+    let opts = ArrayOptions {
         count,
         mode,
         merge_distance,
-    })
+        grid,
+    };
+    let total = opts.total_copies();
+    if total > super::MAX_ARRAY_COUNT as u64 {
+        return Err(bad(
+            if extra.count2.is_some() || extra.count3.is_some() {
+                "count2"
+            } else {
+                "count"
+            },
+            format!(
+                "count * count2 * count3 = {total} copies is over {}; lower the counts",
+                super::MAX_ARRAY_COUNT
+            ),
+        ));
+    }
+    Ok(opts)
 }
 
 /// Reverses every face (vertex and face ids kept; corner layers follow
@@ -550,7 +672,10 @@ impl Modifier for ModifierKind {
                 };
                 Some(ops::predict_bevel_edge_faces(f, e, *segments))
             }
-            ModifierKind::Array { count, .. } => Some(super::predict_array_faces(f, *count)),
+            ModifierKind::Array { .. } => {
+                let n = self.array_options().map_or(1, |o| o.total_copies());
+                Some(f.saturating_mul(n.min(u32::MAX as u64) as usize))
+            }
             ModifierKind::Solidify { fill_rim, .. } => {
                 let b: usize = mesh.boundary_loops().iter().map(|l| l.len()).sum();
                 Some(super::predict_solidify_faces(f, b, *fill_rim))
@@ -663,7 +788,7 @@ impl Modifier for ModifierKind {
                 let o = self.array_options().map_err(|e| e.reason)?;
                 let r = array(mesh, &o).map_err(|e| e.to_string())?;
                 out.renumbered = r.remap.is_some() || r.merged > 0;
-                if o.count == 1 {
+                if o.total_copies() == 1 {
                     out.warnings.push("count is 1; nothing to copy".into());
                 }
             }

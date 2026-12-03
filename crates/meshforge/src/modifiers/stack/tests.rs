@@ -21,6 +21,11 @@ fn arr(count: u32, offset: Vec3) -> ModifierKind {
         angle_deg: None,
         center: None,
         merge_distance: 0.0,
+        count2: None,
+        offset2: None,
+        count3: None,
+        offset3: None,
+        rotate_copies: None,
     }
 }
 
@@ -188,6 +193,11 @@ fn validate_names_fields() {
         angle_deg: None,
         center: None,
         merge_distance: 0.0,
+        count2: None,
+        offset2: None,
+        count3: None,
+        offset3: None,
+        rotate_copies: None,
     };
     assert_eq!(a.validate().unwrap_err().field, "offset");
     assert_eq!(
@@ -211,6 +221,11 @@ fn json_roundtrip() {
         angle_deg: Some(360.0),
         center: Some([0.0, 0.0, 1.0]),
         merge_distance: 0.0,
+        count2: None,
+        offset2: None,
+        count3: None,
+        offset3: None,
+        rotate_copies: None,
     });
     st.push(ModifierKind::Mirror {
         axis: ModAxis::Z,

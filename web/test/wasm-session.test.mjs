@@ -125,3 +125,39 @@ test('tree batch, face budget and warnings through wasm', () => {
   const w = run(s, { op: 'extrude', object: 'box', distance: 0.2 });
   assert.match(w.result.warnings[0], /whole closed surface/);
 });
+
+test('patterns through the wasm build: grid and upright radial arrays', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'tile', size: 0.9 });
+  let r = run(s, { op: 'array', object: 'tile', count: 4, offset: [1, 0, 0], count2: 3, offset2: [0, 0, 1] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 72);
+  run(s, { op: 'create_primitive', kind: 'cylinder', name: 'leg', radius: 0.04, height: 0.6, segments: 8, center: [0.25, 0, 0] });
+  r = run(s, { op: 'array', object: 'leg', count: 4, axis: 'y', rotate_copies: false });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 40);
+});
+
+test('STL export and import through the wasm build', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  let r = run(s, { op: 'export_stl' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.stl_bytes, 84 + 50 * 12);
+  r = run(s, { op: 'import_stl', data: r.result.stl_base64, name: 'back' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.import.watertight, true);
+  assert.equal(r.result.counts.vertices, 8);
+});
+
+test('helix and thread through the wasm build', () => {
+  const s = new Session();
+  let r = run(s, { op: 'helix', name: 'spring', radius: 0.3, pitch: 0.15, turns: 2, tube_radius: 0.03 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 2 * 32 * 8 + 2);
+  r = run(s, { op: 'helix', turns: 1, segments_per_turn: 8, output: 'path' });
+  assert.equal(r.result.points.length, 9);
+  r = run(s, { op: 'thread', name: 'bolt', radius: 0.1, length: 0.6, pitch: 0.05 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 12 * 12 * 32 + 2);
+});

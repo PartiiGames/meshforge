@@ -977,6 +977,32 @@ impl Session {
         }
     }
 
+    /// Adds a generated mesh (with generated `uv0`) as a new object named
+    /// `name` (checked) or `base` made unique.
+    fn add_generated(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        name: Option<String>,
+        base: &str,
+        mesh: Mesh,
+    ) -> Result<CommandResult, CommandError> {
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name(base),
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let new = self.objects.len() - 1;
+        self.objects[new].uv0_generated = true;
+        let mut res = self.base_result(op, new);
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
     fn insert_object(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1830,6 +1856,11 @@ impl Session {
                 angle_deg,
                 center,
                 merge_distance,
+                count2,
+                offset2,
+                count3,
+                offset3,
+                rotate_copies,
             } => {
                 let idx = self.require(&object)?;
                 let opts = crate::modifiers::array_options(
@@ -1839,9 +1870,16 @@ impl Session {
                     angle_deg,
                     center,
                     merge_distance.unwrap_or(0.0),
+                    crate::modifiers::ArrayExtra {
+                        count2,
+                        offset2,
+                        count3,
+                        offset3,
+                        rotate_copies,
+                    },
                 )
                 .map_err(|e| CommandError::invalid(e.field, e.reason))?;
-                if count == 1 {
+                if opts.total_copies() == 1 {
                     let mut res = self.base_result(op, idx);
                     res.warnings.push("count is 1; nothing was copied".into());
                     return Ok(res);
@@ -2346,6 +2384,190 @@ impl Session {
                 res.changed_objects = vec![name];
                 Ok(res)
             }
+            Command::ImportStl {
+                data,
+                name,
+                weld_distance,
+                z_up,
+            } => {
+                let bytes = decode_b64("data", &data)?;
+                let weld = weld_distance.unwrap_or(crate::io::stl::DEFAULT_WELD_DISTANCE);
+                if !(weld.is_finite() && weld >= 0.0) {
+                    return Err(CommandError::invalid_with(
+                        "weld_distance",
+                        format!("must be a finite number >= 0, got {weld}"),
+                        ">= 0",
+                        "1e-5 welds float noise; 0 joins only identical corners",
+                    ));
+                }
+                let import_err = |e: crate::io::stl::StlError| CommandError::Import {
+                    format: "stl".into(),
+                    reason: e.to_string(),
+                };
+                let (_, tris) = crate::io::stl::stl_triangle_count(&bytes).map_err(import_err)?;
+                self.check_budget_faces(
+                    op,
+                    tris,
+                    Some("data"),
+                    "the file is too large for this session; decimate it first or raise max_faces",
+                )?;
+                let opts = crate::io::stl::StlOptions {
+                    weld_distance: weld,
+                    z_up: z_up.unwrap_or(false),
+                    ..Default::default()
+                };
+                let (mesh, rep) = crate::io::stl::import_stl(&bytes, &opts).map_err(import_err)?;
+                let name = match name {
+                    Some(n) => {
+                        self.check_new_name(&n)?;
+                        n
+                    }
+                    None => self.unique_name("stl"),
+                };
+                self.insert_object(tx, name.clone(), mesh, None);
+                let mut res = self.base_result(op, self.objects.len() - 1);
+                if let Some(p) = rep.problems() {
+                    res.warnings.push(format!(
+                        "input is not a clean closed mesh: {p}; booleans need a closed shell (try a larger weld_distance, or merge_by_distance)"
+                    ));
+                }
+                res.import = Some(ImportInfo {
+                    format: rep.format.into(),
+                    triangles: rep.triangles,
+                    vertices: rep.vertices,
+                    watertight: rep.is_watertight(),
+                    degenerate: rep.degenerate,
+                    nonmanifold_edges: rep.nonmanifold_edges,
+                    split_vertices: rep.split_vertices,
+                    boundary_edges: rep.boundary_edges,
+                });
+                res.created_objects = vec![name.clone()];
+                res.changed_objects = vec![name];
+                Ok(res)
+            }
+            Command::Helix {
+                name,
+                radius,
+                pitch,
+                turns,
+                taper,
+                handedness,
+                segments_per_turn,
+                center,
+                tube_radius,
+                tube_segments,
+                capped,
+                output,
+            } => {
+                let o = crate::helix::HelixOptions {
+                    radius: radius.unwrap_or(0.5),
+                    pitch: pitch.unwrap_or(0.25),
+                    turns: turns.unwrap_or(3.0),
+                    taper: taper.unwrap_or(1.0),
+                    left_handed: handedness == Some(Handedness::Left),
+                    segments_per_turn: segments_per_turn.unwrap_or(32),
+                };
+                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+                let helix_err =
+                    |e: crate::helix::HelixError| CommandError::invalid(e.field, e.reason);
+                if output == Some(HelixOutput::Path) {
+                    for (f, given) in [
+                        ("name", name.is_some()),
+                        ("tube_radius", tube_radius.is_some()),
+                        ("tube_segments", tube_segments.is_some()),
+                        ("capped", capped.is_some()),
+                    ] {
+                        if given {
+                            return Err(CommandError::invalid(
+                                f,
+                                format!("output \"path\" makes no object, so {f} does not apply; drop it or use output \"tube\""),
+                            ));
+                        }
+                    }
+                    let pts: Vec<[f32; 3]> = crate::helix::helix_points(&o)
+                        .map_err(helix_err)?
+                        .into_iter()
+                        .map(|p| add(p, c))
+                        .collect();
+                    return Ok(CommandResult {
+                        op: op.into(),
+                        path_length: Some(crate::helix::polyline_length(&pts)),
+                        points: Some(pts),
+                        ..Default::default()
+                    });
+                }
+                let (mut mesh, len) = crate::helix::helix_tube_with_length(
+                    &o,
+                    tube_radius.unwrap_or(0.05),
+                    tube_segments.unwrap_or(8),
+                    capped.unwrap_or(true),
+                )
+                .map_err(helix_err)?;
+                for p in mesh.positions_mut() {
+                    *p = add(*p, c);
+                }
+                tags::tag_generated(
+                    &mut mesh,
+                    tags::Generated::HelixTube {
+                        capped: capped.unwrap_or(true),
+                    },
+                );
+                let mut res = self.add_generated(tx, op, name, "helix", mesh)?;
+                res.path_length = Some(len);
+                Ok(res)
+            }
+            Command::Thread {
+                name,
+                radius,
+                length,
+                pitch,
+                depth,
+                segments,
+                rows_per_pitch,
+                handedness,
+                runout,
+                center,
+            } => {
+                let pitch = pitch.unwrap_or(0.1);
+                let o = crate::helix::ThreadOptions {
+                    radius: radius.unwrap_or(0.25),
+                    length: length.unwrap_or(1.0),
+                    pitch,
+                    depth: depth.unwrap_or(0.6 * pitch),
+                    segments: segments.unwrap_or(32),
+                    rows_per_pitch: rows_per_pitch.unwrap_or(12),
+                    left_handed: handedness == Some(Handedness::Left),
+                    runout: runout.unwrap_or(true),
+                };
+                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+                let mut mesh = crate::helix::screw_thread(&o).map_err(|e| {
+                    let mut reason = e.reason;
+                    if e.field == "depth" && depth.is_none() {
+                        reason.push_str(&format!(
+                            " (depth was not given: the default is 0.6 x pitch = {}; give a smaller depth or pitch)",
+                            0.6 * pitch
+                        ));
+                    }
+                    CommandError::invalid(e.field, reason)
+                })?;
+                for p in mesh.positions_mut() {
+                    *p = add(*p, c);
+                }
+                tags::tag_generated(&mut mesh, tags::Generated::Thread);
+                self.add_generated(tx, op, name, "thread", mesh)
+            }
+            Command::ExportStl {
+                objects,
+                apply_modifiers,
+                z_up,
+                path,
+            } => self.export_stl(
+                op,
+                objects,
+                apply_modifiers.unwrap_or(true),
+                z_up.unwrap_or(false),
+                path,
+            ),
             Command::ExportGlb {
                 objects,
                 apply_modifiers,
@@ -2748,9 +2970,14 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
-        Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
+        Command::ImportGltf { name, .. }
+        | Command::ImportObj { name, .. }
+        | Command::ImportStl { name, .. }
+        | Command::Helix { name, .. }
+        | Command::Thread { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }
+        | Command::ExportStl { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }
         | Command::Redo { .. } => None,

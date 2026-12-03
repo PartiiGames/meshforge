@@ -323,6 +323,89 @@ impl Session {
         })
     }
 
+    /// `export_stl`: one binary STL of the objects (default all).
+    pub(super) fn export_stl(
+        &self,
+        op: &str,
+        objects: Option<Vec<String>>,
+        apply_modifiers: bool,
+        z_up: bool,
+        path: Option<String>,
+    ) -> Result<CommandResult, CommandError> {
+        let idxs: Vec<usize> = match objects {
+            Some(names) => {
+                if names.is_empty() {
+                    return Err(CommandError::invalid(
+                        "objects",
+                        "must not be empty; omit it to export everything",
+                    ));
+                }
+                names
+                    .iter()
+                    .map(|n| self.require(n))
+                    .collect::<Result<_, _>>()?
+            }
+            None => (0..self.objects.len()).collect(),
+        };
+        if idxs.is_empty() {
+            return Err(CommandError::Export {
+                reason: "the session has no objects".into(),
+            });
+        }
+        if let Some(p) = &path {
+            if p.trim().is_empty() {
+                return Err(CommandError::invalid(
+                    "path",
+                    "must not be empty; omit it to only return the bytes",
+                ));
+            }
+        }
+        let meshes: Vec<std::sync::Arc<Mesh>> = idxs
+            .iter()
+            .map(|&i| {
+                let o = &self.objects[i];
+                if apply_modifiers {
+                    o.evaluated()
+                } else {
+                    std::sync::Arc::new(o.mesh.clone())
+                }
+            })
+            .collect();
+        let refs: Vec<&Mesh> = meshes.iter().map(|m| &**m).collect();
+        let stl = crate::io::stl::export_stl(&refs, z_up).map_err(|e| CommandError::Export {
+            reason: format!("{e}; export fewer objects or decimate them"),
+        })?;
+        let tris = (stl.len() - 84) / 50;
+        let mut bbox: Option<crate::Aabb> = None;
+        let mut vertices = 0;
+        for m in &refs {
+            vertices += m.num_vertices();
+            if let Some(b) = m.bounding_box() {
+                bbox = Some(match bbox {
+                    None => b,
+                    Some(a) => crate::Aabb {
+                        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                    },
+                });
+            }
+        }
+        Ok(CommandResult {
+            op: op.into(),
+            stl_bytes: Some(stl.len()),
+            stl_base64: Some(base64::encode(&stl)),
+            path,
+            stats: Some(Stats {
+                tris,
+                vertices,
+                faces: None,
+                bbox: bbox.map(bbox_info),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn inset(
         &mut self,

@@ -380,6 +380,111 @@ fn dry_run_writes_nothing_and_export_path_writes_file() {
 }
 
 #[test]
+fn array_grid_and_upright_radial_cli() {
+    let d = tmpdir("array-grid");
+    let cmds = r#"[{"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"segments":8,"center":[0.25,0,0]},
+{"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false},
+{"op":"create_primitive","kind":"cube","name":"tile","size":0.9},
+{"op":"array","object":"tile","count":4,"offset":[1,0,0],"count2":3,"offset2":[0,0,1]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][1]["counts"]["faces"], 40);
+    assert_eq!(j["results"][3]["counts"]["faces"], 72);
+    let r = run_in(&d, &["info", "props.obj", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["totals"]["faces"], 112);
+}
+
+#[test]
+fn stl_round_trip_cli() {
+    let d = tmpdir("stl");
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"create_primitive","kind":"torus","name":"ring","segments":16,"rings":8}"#,
+            "-o",
+            "ring.stl",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["out_path"], "ring.stl");
+    assert_eq!(j["out_bytes"], 84 + 50 * 256);
+    assert_eq!(j["triangles"], 256);
+    // STL in: welded back to 128 vertices, closed; export with a path.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--in",
+            "ring.stl",
+            "-e",
+            r#"{"op":"export_stl","path":"again.stl","z_up":true}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["stl_path"], "again.stl", "{j}");
+    assert!(j["result"].get("stl_base64").is_none());
+    assert_eq!(
+        std::fs::metadata(d.join("again.stl")).unwrap().len(),
+        84 + 50 * 256
+    );
+    let r = run_in(&d, &["info", "ring.stl", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["totals"]["faces"], 256);
+    // A broken file gets a fix hint.
+    std::fs::write(d.join("bad.stl"), b"solid x\nvertex 1 2 3\n").unwrap();
+    let r = run_in(&d, &["apply", "--in", "bad.stl", "-o", "x.glb"], None);
+    assert_ne!(r.code, 0);
+    assert!(
+        r.stderr.contains("STL") || r.stdout.contains("STL"),
+        "{} {}",
+        r.stdout,
+        r.stderr
+    );
+}
+
+#[test]
+fn helix_and_thread_to_stl_cli() {
+    let d = tmpdir("helix");
+    let cmds = r#"[{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":4,"tube_radius":0.03,"segments_per_turn":16,"tube_segments":6},
+{"op":"thread","name":"bolt","radius":0.1,"length":0.4,"pitch":0.05,"segments":16,"rows_per_pitch":8,"center":[1,0,0]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "parts.stl"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][0]["counts"]["faces"], 4 * 16 * 6 + 2);
+    assert_eq!(j["results"][1]["counts"]["faces"], 8 * 8 * 16 + 2);
+    let r = run_in(&d, &["info", "parts.stl", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--in",
+            "parts.stl",
+            "-e",
+            r#"{"op":"query","object":"parts","include":["validate"]}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.json()["result"]["query"]["validate"]["valid"],
+        true,
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
 fn obj_output_keeps_quads() {
     let d = tmpdir("obj");
     let r = run_in(&d, &["apply", "-e", CUBE, "-o", "box.obj"], None);
