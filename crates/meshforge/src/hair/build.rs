@@ -469,9 +469,6 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     clock.lap("ribbons", &mut timings);
 
-    if opts.place && opts.place_trim_front {
-        place::clamp_front(&mut out, scalp, 0.045, 0.006);
-    }
     // Cleanup: shell clamp, then head push-out, then fill cards.
     let shell = GuideShell::new(&st, opts.shell_offset);
     // Push-out can lift rows off the shell and the clamp can pull them
@@ -523,6 +520,10 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     if opts.root_sink[1] > 0.0 {
         cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink, opts.root_sink_back);
+    }
+    if opts.place && opts.place_trim_front {
+        // Last, after the sink (which moves front roots down the forehead).
+        place::clamp_front(&mut out, scalp, 0.045, 0.004);
     }
     clock.lap("fill", &mut timings);
 
