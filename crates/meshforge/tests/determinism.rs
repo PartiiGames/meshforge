@@ -204,7 +204,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native (bench-weights --det-hash under node; face pass, design §19:
-    // see the design doc for the farm job, x86_64, simd128 on and off).
+    // farm job 7e742ce1, x86_64, simd128 on and off).
     ("cc0/phone", 0xb1f29006c38b23ea, 0xb1f29006c38b23ea),
     ("cc0/phone/correctives", 0xb1f29006c38b23ea, 0xb1f29006c38b23ea),
     ("cc0/game", 0x1fc0673d5d5a35ec, 0x1fc0673d5d5a35ec),

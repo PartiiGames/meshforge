@@ -527,14 +527,15 @@ pub struct AutoWeightsOptions {
     /// [`super::skeleton_roles::Shoulder`]) are left as they are.
     pub clavicle_sternum: bool,
     /// Face pass (design §19): the jaw takes the lower lip, the chin and
-    /// the jaw line (0.85 of the head's share, rising from the mouth
-    /// corners down the cheek) and nothing above the lip seam; the neck's
-    /// share is taken off the face where the head already holds most of a
-    /// row. Default on: heat alone gives hlab's `Jaw` (a stub in the middle
-    /// of the head) 0.1–0.25 of the nose, the upper lip and the cheeks and
-    /// 0–0.1 of the chin (MakeHuman's: 0 and 0.8–0.9), and leaves 0.1–0.3
-    /// neck weight up to the eyes, which folds the face when the head bends
-    /// (hlab's athlete, head down forward: 87° against MakeHuman's 33°).
+    /// the jaw line (0.9 of the head's share, rising from the mouth corners
+    /// down the cheek) and nothing above the lip seam; the neck's share is
+    /// taken off the lips and everything above them, and wherever the head
+    /// already holds most of a row. Default on: heat alone gives hlab's
+    /// `Jaw` (a stub in the middle of the head) 0.1–0.3 of the nose, the
+    /// upper lip and the cheeks and 0–0.3 of the chin (MakeHuman's: 0 and
+    /// 0.7–0.9), and leaves 0.2–0.3 neck weight up to the eyes, which folds
+    /// the face when the head bends (hlab's athlete, head down forward: the
+    /// eye corner, 107° re-solved on the cut game mesh, 65° with the pass).
     /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
     /// they are.
     pub face_jaw: bool,
