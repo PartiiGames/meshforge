@@ -503,6 +503,52 @@ impl Session {
             }
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
+            Command::Helix {
+                turns,
+                segments_per_turn,
+                tube_segments,
+                capped,
+                output,
+                ..
+            } => {
+                if *output == Some(super::types::HelixOutput::Path) {
+                    return None;
+                }
+                let o = crate::helix::HelixOptions {
+                    turns: turns.unwrap_or(3.0),
+                    segments_per_turn: segments_per_turn.unwrap_or(32),
+                    ..Default::default()
+                };
+                Some(
+                    Prediction::new_object(crate::helix::predict_helix_tube_faces(
+                        &o,
+                        tube_segments.unwrap_or(8),
+                        capped.unwrap_or(true),
+                    ))
+                    .field("turns")
+                    .hint("lower turns, segments_per_turn or tube_segments"),
+                )
+            }
+            Command::Thread {
+                length,
+                pitch,
+                segments,
+                rows_per_pitch,
+                ..
+            } => {
+                let o = crate::helix::ThreadOptions {
+                    length: length.unwrap_or(1.0),
+                    pitch: pitch.unwrap_or(0.1),
+                    segments: segments.unwrap_or(32),
+                    rows_per_pitch: rows_per_pitch.unwrap_or(12),
+                    ..Default::default()
+                };
+                Some(
+                    Prediction::new_object(crate::helix::predict_thread_faces(&o))
+                        .field("rows_per_pitch")
+                        .hint("lower rows_per_pitch or segments, or raise pitch"),
+                )
+            }
             Command::ImportGltf { .. } | Command::ImportObj { .. } | Command::ImportStl { .. } => {
                 None
             }
@@ -604,7 +650,9 @@ impl Session {
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }
-            | Command::ImportStl { .. } => 0,
+            | Command::ImportStl { .. }
+            | Command::Helix { .. }
+            | Command::Thread { .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,

@@ -452,6 +452,28 @@ fn stl_round_trip_cli() {
 }
 
 #[test]
+fn helix_and_thread_to_stl_cli() {
+    let d = tmpdir("helix");
+    let cmds = r#"[{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":4,"tube_radius":0.03,"segments_per_turn":16,"tube_segments":6},
+{"op":"thread","name":"bolt","radius":0.1,"length":0.4,"pitch":0.05,"segments":16,"rows_per_pitch":8,"center":[1,0,0]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "parts.stl"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][0]["counts"]["faces"], 4 * 16 * 6 + 2);
+    assert_eq!(j["results"][1]["counts"]["faces"], 8 * 8 * 16 + 2);
+    let r = run_in(&d, &["info", "parts.stl", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &["apply", "--in", "parts.stl", "-e", r#"{"op":"query","include":["validate"]}"#],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["result"]["query"]["validate"]["valid"], true, "{}", r.stdout);
+}
+
+#[test]
 fn obj_output_keeps_quads() {
     let d = tmpdir("obj");
     let r = run_in(&d, &["apply", "-e", CUBE, "-o", "box.obj"], None);

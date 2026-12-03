@@ -662,3 +662,68 @@ fn stl_import_export_commands() {
     ok(&mut s, json!({"op":"set_limits","max_faces":200000}));
     ok(&mut s, json!({"op":"undo"}));
 }
+
+#[test]
+fn helix_and_thread_commands() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}),
+    );
+    // 6 turns x 32 segments x 8 around + 2 caps.
+    assert_eq!(faces(&r), 6 * 32 * 8 + 2);
+    assert!(r["path_length"].as_f64().unwrap() > 11.0);
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"spring","include":["validate"]}),
+    );
+    assert_eq!(q["query"]["validate"]["valid"], true, "{q}");
+    assert!(s.object("spring").unwrap().mesh.boundary_loops().is_empty());
+    // Path only: points, no object.
+    let r = ok(
+        &mut s,
+        json!({"op":"helix","radius":0.5,"pitch":0.2,"turns":2,"segments_per_turn":16,"output":"path","center":[0,1,0]}),
+    );
+    assert_eq!(r["points"].as_array().unwrap().len(), 33);
+    assert_eq!(r["points"][0], json!([0.5, 1.0, 0.0]));
+    assert!(r.get("created_objects").is_none());
+    assert_eq!(s.objects().len(), 1);
+    let e = err(
+        &mut s,
+        json!({"op":"helix","output":"path","tube_radius":0.1}),
+    );
+    assert_eq!(e["field"], "tube_radius");
+    // Overlapping coils are refused with a fix.
+    let e = err(&mut s, json!({"op":"helix","pitch":0.05}));
+    assert_eq!(e["field"], "tube_radius");
+    assert!(e["message"].as_str().unwrap().contains("raise pitch"), "{e}");
+    let e = err(&mut s, json!({"op":"helix","handedness":"sideways"}));
+    assert_eq!(e["code"], "parse", "{e}");
+    // Budget.
+    let e = err(
+        &mut s,
+        json!({"op":"helix","turns":1000,"segments_per_turn":256,"tube_segments":64,"pitch":1}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // Thread: closed manifold bolt shaft; a boolean accepts it.
+    let r = ok(
+        &mut s,
+        json!({"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}),
+    );
+    assert_eq!(faces(&r), 12 * 12 * 32 + 2);
+    let bolt = &s.object("bolt").unwrap().mesh;
+    bolt.validate().unwrap();
+    assert!(bolt.boundary_loops().is_empty());
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"head","radius":0.18,"height":0.1,"segments":6,"center":[0,0.34,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"bolt","with":"head","mode":"union"}),
+    );
+    assert!(s.object("bolt").unwrap().mesh.boundary_loops().is_empty());
+    let e = err(&mut s, json!({"op":"thread","radius":0.1,"depth":0.2}));
+    assert_eq!(e["field"], "depth");
+    assert!(e["message"].as_str().unwrap().contains("lower depth"), "{e}");
+}

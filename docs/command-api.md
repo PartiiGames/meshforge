@@ -641,6 +641,55 @@ material, with PBR `baseColorFactor`, `metallicFactor` and
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
+### helix
+
+A helix rising along +Y, starting at `(radius, 0, 0)`: `turns` turns of
+`pitch` rise each (default 3 of 0.25 at radius 0.5), the radius scaled
+linearly to `radius * taper` at the end (default 1). `handedness` `right`
+(default) turns counter-clockwise seen from above while rising, like a
+standard screw; `left` the other way. `segments_per_turn` (default 32) sets
+the path resolution.
+
+By default a tube of `tube_radius` (0.05) with `tube_segments` (8) is swept
+along the helix (rotation-minimising frames, so it does not twist) and
+closed with flat caps (`capped`, default true): a spring, a coil, a spiral
+handle. The tube must stay clear of the axis (`tube_radius` below the
+smallest helix radius) and of the next turn (`2 * tube_radius` below
+`pitch`); otherwise the command fails and says which to change. The result
+also has `path_length`.
+
+```json
+{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}
+```
+
+With `"output":"path"` no object is made: the result holds the path as
+`points` (`[[x,y,z],...]`, start to end, `center` added) and `path_length`,
+ready to pass to a sweep as its path. (This tube is a minimal built-in
+sweep; it will share the general sweep op's code once that lands.)
+
+```json
+{"op":"helix","radius":0.5,"pitch":0.2,"turns":2,"segments_per_turn":16,"output":"path"}
+```
+
+### thread
+
+A threaded rod along Y, centred on the origin (a bolt shaft): a closed,
+manifold shell whose surface follows a trapezoid screw thread between the
+root radius `radius - depth` and the crest `radius` (default 0.25), with
+`pitch` (0.1) between crests over `length` (1). `depth` defaults to 0.6 x
+pitch. `runout` (default true) fades the thread out over one pitch at each
+end, so the ends are plain discs. `segments` (32) vertices around and
+`rows_per_pitch` (12) rows per pitch set the resolution; `handedness`
+`right` (default) or `left`. Join a head on top for a bolt:
+
+```json
+[
+  {"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05},
+  {"op":"create_primitive","kind":"cylinder","name":"head","radius":0.18,"height":0.1,"segments":6,"center":[0,0.35,0]},
+  {"op":"join","objects":["bolt","head"]}
+]
+```
+
 ### import_stl
 
 Imports an STL file (binary or ASCII) given as base64, as one object

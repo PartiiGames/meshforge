@@ -612,6 +612,81 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// A helix along +Y: by default a tube swept along it (a spring, a
+    /// coil) as a new object; with `"output":"path"` only its points (a path
+    /// for sweeps), and no object.
+    Helix {
+        /// Object name (default `helix`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Start radius (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Rise per turn (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<f32>,
+        /// Turns (default 3; fractions allowed).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<f32>,
+        /// End radius as a fraction of `radius` (default 1; 0.5 = cone-like).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper: Option<f32>,
+        /// `right` (default) or `left`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handedness: Option<Handedness>,
+        /// Path segments per turn (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments_per_turn: Option<u32>,
+        /// Translation of the result (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Tube radius (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tube_radius: Option<f32>,
+        /// Segments around the tube (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tube_segments: Option<u32>,
+        /// Close the tube ends (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capped: Option<bool>,
+        /// `tube` (default: a new object) or `path` (points only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<HelixOutput>,
+    },
+    /// A threaded rod along Y (a bolt shaft), centred: a closed manifold
+    /// shell with a trapezoid screw thread.
+    Thread {
+        /// Object name (default `thread`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Major (crest) radius (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Rod length (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Crest to crest (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<f32>,
+        /// Thread depth, crest to root (default 0.6 x pitch; below radius).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f32>,
+        /// Vertices around (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Vertex rows per pitch (default 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows_per_pitch: Option<u32>,
+        /// `right` (default) or `left`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handedness: Option<Handedness>,
+        /// Fade the thread out over one pitch at each end (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runout: Option<bool>,
+        /// Translation of the result (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+    },
     /// Replaces `object` by `object <mode> with`. Both must be closed; `with`
     /// is left unchanged.
     Boolean {
@@ -663,6 +738,8 @@ pub const ALL_OPS: &[&str] = &[
     "boolean",
     "import_stl",
     "export_stl",
+    "helix",
+    "thread",
 ];
 
 impl Command {
@@ -705,8 +782,30 @@ impl Command {
             Command::Boolean { .. } => "boolean",
             Command::ImportStl { .. } => "import_stl",
             Command::ExportStl { .. } => "export_stl",
+            Command::Helix { .. } => "helix",
+            Command::Thread { .. } => "thread",
         }
     }
+}
+
+/// Helix / thread handedness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handedness {
+    /// Counter-clockwise seen from above while rising (standard screws).
+    Right,
+    /// Clockwise seen from above while rising.
+    Left,
+}
+
+/// What `helix` produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelixOutput {
+    /// A tube object.
+    Tube,
+    /// Only the path points, in the result.
+    Path,
 }
 
 /// `uv_unwrap` chart method.
@@ -1550,6 +1649,12 @@ pub struct CommandResult {
     /// `import_stl`: what was read and repaired.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import: Option<ImportInfo>,
+    /// `helix` with `"output":"path"`: the path points, start to end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 3]>>,
+    /// `helix`: the path length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_length: Option<f32>,
     /// `export_stl`: the binary STL, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stl_base64: Option<String>,

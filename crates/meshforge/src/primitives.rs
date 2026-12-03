@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 
 /// Assigns per-corner UVs given in input-corner order (valid for clean
 /// builder output, where face `f`'s loop starts at its first input corner).
-fn assign_uvs(m: &mut Mesh, uvs: &[[f32; 2]]) {
+pub(crate) fn assign_uvs(m: &mut Mesh, uvs: &[[f32; 2]]) {
     let order: Vec<usize> = m
         .faces()
         .flat_map(|f| m.face_halfedges(f).map(|h| h.index()))

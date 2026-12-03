@@ -149,3 +149,15 @@ test('STL export and import through the wasm build', () => {
   assert.equal(r.result.import.watertight, true);
   assert.equal(r.result.counts.vertices, 8);
 });
+
+test('helix and thread through the wasm build', () => {
+  const s = new Session();
+  let r = run(s, { op: 'helix', name: 'spring', radius: 0.3, pitch: 0.15, turns: 2, tube_radius: 0.03 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 2 * 32 * 8 + 2);
+  r = run(s, { op: 'helix', turns: 1, segments_per_turn: 8, output: 'path' });
+  assert.equal(r.result.points.length, 9);
+  r = run(s, { op: 'thread', name: 'bolt', radius: 0.1, length: 0.6, pitch: 0.05 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 12 * 12 * 32 + 2);
+});

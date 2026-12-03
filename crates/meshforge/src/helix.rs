@@ -1,0 +1,596 @@
+//! Helices and screw threads, Y-up.
+//!
+//! - [`helix_points`]: a helix as a polyline (a path for sweeps, cables,
+//!   springs): `turns` turns of `pitch` rise each, starting at `(radius, 0, 0)`
+//!   and rising along +Y, the radius scaled linearly to `radius * taper` at
+//!   the end. A right-handed helix turns counter-clockwise seen from above
+//!   (+Y towards -Y): from +X towards -Z.
+//! - [`helix_tube`]: a circle swept along that path (a spring, a coil),
+//!   closed with flat caps. The circle is carried with rotation-minimising
+//!   frames (double reflection, Wang, Jüttler, Zheng and Liu, "Computation of
+//!   rotation minimizing frames", ACM TOG 2008), so the tube does not twist.
+//!   This is a minimal stand-alone sweep; it is meant to be unified with the
+//!   general sweep op later.
+//! - [`screw_thread`]: a bolt-style threaded rod: a closed shell whose
+//!   radius at height `y` and angle `θ` follows a trapezoid thread profile in
+//!   the phase `y / pitch - θ / 2π`. Every vertex row is a full circle, so the
+//!   shell is a clean closed 2-manifold whatever the parameters.
+//!
+//! All outputs carry a corner `uv0` layer like the primitives.
+
+use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
+use crate::mesh::Mesh;
+use std::f32::consts::TAU;
+
+/// Most polyline points / rings a helix may have.
+pub const MAX_HELIX_POINTS: usize = 1 << 20;
+
+/// Helix path parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HelixOptions {
+    /// Start radius (> 0).
+    pub radius: f32,
+    /// Rise per turn (> 0).
+    pub pitch: f32,
+    /// Number of turns (> 0; fractions allowed).
+    pub turns: f32,
+    /// End radius as a fraction of `radius` (>= 0; 1 = cylinder, < 1 cone).
+    pub taper: f32,
+    /// Left-handed (clockwise seen from above) instead of right-handed.
+    pub left_handed: bool,
+    /// Polyline segments per turn (>= 3).
+    pub segments_per_turn: u32,
+}
+
+impl Default for HelixOptions {
+    fn default() -> Self {
+        HelixOptions {
+            radius: 0.5,
+            pitch: 0.25,
+            turns: 3.0,
+            taper: 1.0,
+            left_handed: false,
+            segments_per_turn: 32,
+        }
+    }
+}
+
+/// Why a helix or thread could not be built. The message says how to fix it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HelixError {
+    /// The offending parameter.
+    pub field: &'static str,
+    /// What is wrong and what to change.
+    pub reason: String,
+}
+
+impl std::fmt::Display for HelixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+impl std::error::Error for HelixError {}
+
+fn bad(field: &'static str, reason: impl Into<String>) -> HelixError {
+    HelixError {
+        field,
+        reason: reason.into(),
+    }
+}
+
+fn positive(field: &'static str, v: f32) -> Result<(), HelixError> {
+    if v.is_finite() && v > 0.0 {
+        Ok(())
+    } else {
+        Err(bad(field, format!("must be a finite number > 0, got {v}")))
+    }
+}
+
+/// Number of polyline segments of a helix (validated options).
+pub fn helix_segments(o: &HelixOptions) -> usize {
+    let n = (o.turns as f64 * o.segments_per_turn as f64).ceil();
+    if n.is_finite() {
+        (n as usize).max(1)
+    } else {
+        usize::MAX
+    }
+}
+
+fn check_helix(o: &HelixOptions) -> Result<usize, HelixError> {
+    positive("radius", o.radius)?;
+    positive("pitch", o.pitch)?;
+    positive("turns", o.turns)?;
+    if !(o.taper.is_finite() && o.taper >= 0.0) {
+        return Err(bad(
+            "taper",
+            format!("must be >= 0 (1 = straight coil, 0.5 = ends at half the radius), got {}", o.taper),
+        ));
+    }
+    if !(3..=4096).contains(&o.segments_per_turn) {
+        return Err(bad(
+            "segments_per_turn",
+            format!("must be in 3..=4096, got {}", o.segments_per_turn),
+        ));
+    }
+    let n = helix_segments(o);
+    if n >= MAX_HELIX_POINTS {
+        return Err(bad(
+            "turns",
+            format!(
+                "turns * segments_per_turn = {n} is over {MAX_HELIX_POINTS} points; lower turns or segments_per_turn"
+            ),
+        ));
+    }
+    Ok(n)
+}
+
+fn helix_at(o: &HelixOptions, s: f32) -> Point3 {
+    // s in [0, 1] along the whole helix.
+    let theta = TAU * o.turns * s;
+    let r = o.radius * (1.0 + (o.taper - 1.0) * s);
+    let z = if o.left_handed { 1.0 } else { -1.0 };
+    [r * theta.cos(), o.pitch * o.turns * s, z * r * theta.sin()]
+}
+
+/// The helix as `helix_segments + 1` points, start to end.
+pub fn helix_points(o: &HelixOptions) -> Result<Vec<Point3>, HelixError> {
+    let n = check_helix(o)?;
+    Ok((0..=n).map(|i| helix_at(o, i as f32 / n as f32)).collect())
+}
+
+/// Faces of [`helix_tube`] (side quads plus two caps when `capped`).
+pub fn predict_helix_tube_faces(o: &HelixOptions, tube_segments: u32, capped: bool) -> u64 {
+    let n = (o.turns.max(0.0) as f64 * o.segments_per_turn as f64).ceil();
+    let n = if n.is_finite() { n.max(1.0) as u64 } else { u64::MAX };
+    n.saturating_mul(tube_segments as u64)
+        .saturating_add(2 * capped as u64)
+}
+
+/// Rotation-minimising normals along a polyline with unit tangents
+/// (double reflection), starting from `n0` (made orthogonal to the first
+/// tangent).
+pub fn rotation_minimizing_normals(pts: &[Point3], tangents: &[Vec3], n0: Vec3) -> Vec<Vec3> {
+    let mut out = Vec::with_capacity(pts.len());
+    if pts.is_empty() {
+        return out;
+    }
+    let t0 = tangents[0];
+    let mut r = normalize(sub(n0, scale(t0, dot(n0, t0))));
+    out.push(r);
+    for i in 0..pts.len() - 1 {
+        let v1 = sub(pts[i + 1], pts[i]);
+        let c1 = dot(v1, v1);
+        if c1 <= 1e-30 {
+            out.push(r);
+            continue;
+        }
+        let rl = sub(r, scale(v1, 2.0 / c1 * dot(v1, r)));
+        let tl = sub(tangents[i], scale(v1, 2.0 / c1 * dot(v1, tangents[i])));
+        let v2 = sub(tangents[i + 1], tl);
+        let c2 = dot(v2, v2);
+        r = if c2 <= 1e-30 {
+            rl
+        } else {
+            sub(rl, scale(v2, 2.0 / c2 * dot(v2, rl)))
+        };
+        // Re-orthogonalise against drift.
+        let t = tangents[i + 1];
+        r = normalize(sub(r, scale(t, dot(r, t))));
+        out.push(r);
+    }
+    out
+}
+
+/// Builds a mesh from polygons, turning every face over if the shell's
+/// signed volume is negative (so closed shells face outwards).
+fn build_outward(p: &[Point3], faces: &mut [Vec<u32>], uvs: &mut [Vec<[f32; 2]>]) -> Mesh {
+    let mut vol = 0.0f64;
+    for f in faces.iter() {
+        let a = p[f[0] as usize];
+        for k in 1..f.len() - 1 {
+            let (b, c) = (p[f[k] as usize], p[f[k + 1] as usize]);
+            vol += dot(a, cross(b, c)) as f64;
+        }
+    }
+    if vol < 0.0 {
+        for (f, u) in faces.iter_mut().zip(uvs.iter_mut()) {
+            f.reverse();
+            u.reverse();
+        }
+    }
+    let mut m = Mesh::from_polygons(p, faces).expect("valid generated shell");
+    let flat: Vec<[f32; 2]> = uvs.iter().flatten().copied().collect();
+    crate::primitives::assign_uvs(&mut m, &flat);
+    m
+}
+
+/// A tube of `tube_radius` swept along the helix: `tube_segments` (>= 3)
+/// around, one ring per helix point, flat n-gon caps when `capped`.
+/// Refuses parameters that would make the tube cut into itself.
+pub fn helix_tube(
+    o: &HelixOptions,
+    tube_radius: f32,
+    tube_segments: u32,
+    capped: bool,
+) -> Result<Mesh, HelixError> {
+    let pts = helix_points(o)?;
+    positive("tube_radius", tube_radius)?;
+    if !(3..=1024).contains(&tube_segments) {
+        return Err(bad(
+            "tube_segments",
+            format!("must be in 3..=1024, got {tube_segments}"),
+        ));
+    }
+    let r_min = o.radius * o.taper.min(1.0);
+    if tube_radius >= r_min {
+        return Err(bad(
+            "tube_radius",
+            format!(
+                "{tube_radius} must be below the smallest helix radius {r_min} (radius x min(taper, 1)), or the tube crosses the axis; lower tube_radius or raise radius/taper"
+            ),
+        ));
+    }
+    if o.turns > 1.0 && 2.0 * tube_radius >= o.pitch {
+        return Err(bad(
+            "tube_radius",
+            format!(
+                "2 x tube_radius ({}) must be below pitch ({}) or neighbouring turns overlap; lower tube_radius or raise pitch",
+                2.0 * tube_radius,
+                o.pitch
+            ),
+        ));
+    }
+    let n = pts.len();
+    if (n as u64).saturating_mul(tube_segments as u64) >= u32::MAX as u64 / 4 {
+        return Err(bad("turns", "too many vertices; lower turns or segments"));
+    }
+    let tangents: Vec<Vec3> = (0..n)
+        .map(|i| {
+            let a = pts[i.saturating_sub(1)];
+            let b = pts[(i + 1).min(n - 1)];
+            normalize(sub(b, a))
+        })
+        .collect();
+    // Start with the normal pointing away from the axis.
+    let n0 = [pts[0][0], 0.0, pts[0][2]];
+    let normals = rotation_minimizing_normals(&pts, &tangents, n0);
+    let ts = tube_segments as usize;
+    let mut p: Vec<Point3> = Vec::with_capacity(n * ts);
+    for i in 0..n {
+        let nn = normals[i];
+        let bb = cross(tangents[i], nn);
+        for k in 0..ts {
+            let a = TAU * k as f32 / ts as f32;
+            let d = add(scale(nn, a.cos()), scale(bb, a.sin()));
+            p.push(add(pts[i], scale(d, tube_radius)));
+        }
+    }
+    let id = |i: usize, k: usize| (i * ts + k % ts) as u32;
+    let mut faces = Vec::with_capacity((n - 1) * ts + 2);
+    let mut uvs = Vec::with_capacity(faces.capacity());
+    for i in 0..n - 1 {
+        let (u0, u1) = (i as f32 / (n - 1) as f32, (i + 1) as f32 / (n - 1) as f32);
+        for k in 0..ts {
+            let (v0, v1) = (k as f32 / ts as f32, (k + 1) as f32 / ts as f32);
+            faces.push(vec![id(i, k), id(i + 1, k), id(i + 1, k + 1), id(i, k + 1)]);
+            uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+        }
+    }
+    if capped {
+        let cap_uv = |k: usize| {
+            let a = TAU * k as f32 / ts as f32;
+            [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]
+        };
+        faces.push((0..ts).rev().map(|k| id(0, k)).collect());
+        uvs.push((0..ts).rev().map(cap_uv).collect());
+        faces.push((0..ts).map(|k| id(n - 1, k)).collect());
+        uvs.push((0..ts).map(cap_uv).collect());
+    }
+    if !capped {
+        return Ok(build_open_tube(&p, &faces, &uvs, &pts));
+    }
+    Ok(build_outward(&p, &mut faces, &mut uvs))
+}
+
+/// Open tube: orient by the first quad (outward = away from the path).
+fn build_open_tube(
+    p: &[Point3],
+    faces: &[Vec<u32>],
+    uvs: &[Vec<[f32; 2]>],
+    path: &[Point3],
+) -> Mesh {
+    let f = &faces[0];
+    let (a, b, c) = (p[f[0] as usize], p[f[1] as usize], p[f[2] as usize]);
+    let fnrm = cross(sub(b, a), sub(c, a));
+    let out = sub(a, path[0]);
+    let mut faces = faces.to_vec();
+    let mut uvs = uvs.to_vec();
+    if dot(fnrm, out) < 0.0 {
+        for (f, u) in faces.iter_mut().zip(uvs.iter_mut()) {
+            f.reverse();
+            u.reverse();
+        }
+    }
+    let mut m = Mesh::from_polygons(p, &faces).expect("valid generated tube");
+    let flat: Vec<[f32; 2]> = uvs.iter().flatten().copied().collect();
+    crate::primitives::assign_uvs(&mut m, &flat);
+    m
+}
+
+/// Screw thread parameters (a threaded rod along Y, centred at the origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThreadOptions {
+    /// Major (outer, crest) radius (> 0).
+    pub radius: f32,
+    /// Rod length along Y (> 0).
+    pub length: f32,
+    /// Distance between neighbouring crests (> 0).
+    pub pitch: f32,
+    /// Crest to root, radially (0 < depth < radius).
+    pub depth: f32,
+    /// Vertices around (>= 8).
+    pub segments: u32,
+    /// Vertex rows per pitch (>= 4); more = sharper crests.
+    pub rows_per_pitch: u32,
+    /// Left-handed thread.
+    pub left_handed: bool,
+    /// Fade the thread out over one pitch at both ends (true), so the
+    /// end caps are plain circles of the root radius.
+    pub runout: bool,
+}
+
+impl Default for ThreadOptions {
+    fn default() -> Self {
+        ThreadOptions {
+            radius: 0.25,
+            length: 1.0,
+            pitch: 0.1,
+            depth: 0.06,
+            segments: 32,
+            rows_per_pitch: 12,
+            left_handed: false,
+            runout: true,
+        }
+    }
+}
+
+/// Rows of vertices along the rod (validated options).
+fn thread_rows(o: &ThreadOptions) -> u64 {
+    let r = (o.length as f64 / o.pitch as f64 * o.rows_per_pitch as f64).ceil();
+    if r.is_finite() {
+        (r as u64).max(1)
+    } else {
+        u64::MAX
+    }
+}
+
+/// Faces of [`screw_thread`]: side quads plus two caps.
+pub fn predict_thread_faces(o: &ThreadOptions) -> u64 {
+    if !(o.length.is_finite() && o.pitch.is_finite() && o.pitch > 0.0 && o.length > 0.0) {
+        return 0;
+    }
+    thread_rows(o)
+        .saturating_mul(o.segments as u64)
+        .saturating_add(2)
+}
+
+/// The trapezoid profile in [0, 1] at phase `u` (1 = crest): flat crest and
+/// root of 1/4 pitch each, straight flanks between.
+fn profile(u: f32) -> f32 {
+    let d = (u - u.round()).abs(); // 0 at a crest, 0.5 at a root
+    ((0.375 - d) / 0.25).clamp(0.0, 1.0)
+}
+
+/// A threaded rod along Y from `-length/2` to `length/2`: a closed,
+/// outward-facing 2-manifold (side quads and two n-gon caps).
+pub fn screw_thread(o: &ThreadOptions) -> Result<Mesh, HelixError> {
+    positive("radius", o.radius)?;
+    positive("length", o.length)?;
+    positive("pitch", o.pitch)?;
+    positive("depth", o.depth)?;
+    if o.depth >= o.radius {
+        return Err(bad(
+            "depth",
+            format!(
+                "{} must be below radius {} (the root radius is radius - depth); lower depth",
+                o.depth, o.radius
+            ),
+        ));
+    }
+    if !(8..=1024).contains(&o.segments) {
+        return Err(bad(
+            "segments",
+            format!("must be in 8..=1024, got {}", o.segments),
+        ));
+    }
+    if !(4..=256).contains(&o.rows_per_pitch) {
+        return Err(bad(
+            "rows_per_pitch",
+            format!("must be in 4..=256, got {}", o.rows_per_pitch),
+        ));
+    }
+    let rows = thread_rows(o);
+    if rows.saturating_mul(o.segments as u64) >= MAX_HELIX_POINTS as u64 * 4 {
+        return Err(bad(
+            "length",
+            format!(
+                "length / pitch x rows_per_pitch x segments is over {} vertices; raise pitch or lower length, rows_per_pitch or segments",
+                MAX_HELIX_POINTS * 4
+            ),
+        ));
+    }
+    let rows = rows as usize;
+    let s = o.segments as usize;
+    let minor = o.radius - o.depth;
+    let (y0, y1) = (-0.5 * o.length, 0.5 * o.length);
+    let hand = if o.left_handed { -1.0 } else { 1.0 };
+    let mut p: Vec<Point3> = Vec::with_capacity((rows + 1) * s);
+    for j in 0..=rows {
+        let y = y0 + o.length * j as f32 / rows as f32;
+        let fade = if o.runout {
+            ((y - y0).min(y1 - y) / o.pitch).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        for i in 0..s {
+            let th = TAU * i as f32 / s as f32;
+            let u = (y - y0) / o.pitch - hand * th / TAU;
+            let r = minor + o.depth * profile(u) * fade;
+            p.push([r * th.cos(), y, -r * th.sin()]);
+        }
+    }
+    let id = |j: usize, i: usize| (j * s + i % s) as u32;
+    let mut faces = Vec::with_capacity(rows * s + 2);
+    let mut uvs = Vec::with_capacity(faces.capacity());
+    for j in 0..rows {
+        let (v0, v1) = (1.0 - j as f32 / rows as f32, 1.0 - (j + 1) as f32 / rows as f32);
+        for i in 0..s {
+            let (u0, u1) = (i as f32 / s as f32, (i + 1) as f32 / s as f32);
+            faces.push(vec![id(j, i), id(j, i + 1), id(j + 1, i + 1), id(j + 1, i)]);
+            uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+        }
+    }
+    let cap_uv = |i: usize| {
+        let a = TAU * i as f32 / s as f32;
+        [0.5 + 0.5 * a.cos(), 0.5 - 0.5 * a.sin()]
+    };
+    faces.push((0..s).map(|i| id(rows, i)).collect());
+    uvs.push((0..s).map(cap_uv).collect());
+    faces.push((0..s).rev().map(|i| id(0, i)).collect());
+    uvs.push((0..s).rev().map(cap_uv).collect());
+    Ok(build_outward(&p, &mut faces, &mut uvs))
+}
+
+/// Length of a polyline.
+pub fn polyline_length(pts: &[Point3]) -> f32 {
+    pts.windows(2).map(|w| length(sub(w[1], w[0]))).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signed_volume(m: &Mesh) -> f64 {
+        m.to_triangles()
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| m.positions()[v as usize]);
+                dot(a, cross(b, c)) as f64 / 6.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn helix_path_shape_and_handedness() {
+        let o = HelixOptions {
+            radius: 1.0,
+            pitch: 0.5,
+            turns: 2.0,
+            segments_per_turn: 16,
+            ..Default::default()
+        };
+        let p = helix_points(&o).unwrap();
+        assert_eq!(p.len(), 33);
+        assert!((p[0][0] - 1.0).abs() < 1e-6 && p[0][1] == 0.0);
+        assert!((p[32][1] - 1.0).abs() < 1e-5);
+        // Right-handed: a quarter turn goes from +X to -Z.
+        assert!((p[4][2] + 1.0).abs() < 1e-5, "{:?}", p[4]);
+        let l = helix_points(&HelixOptions {
+            left_handed: true,
+            ..o
+        })
+        .unwrap();
+        assert!((l[4][2] - 1.0).abs() < 1e-5);
+        // Length ~ turns * sqrt((2 pi r)^2 + pitch^2).
+        let want = 2.0 * ((TAU).powi(2) + 0.25f32).sqrt();
+        assert!((polyline_length(&p) - want).abs() / want < 0.01);
+        // Taper: the end radius is radius * taper.
+        let t = helix_points(&HelixOptions { taper: 0.5, ..o }).unwrap();
+        let e = t[32];
+        assert!(((e[0] * e[0] + e[2] * e[2]).sqrt() - 0.5).abs() < 1e-5);
+        assert_eq!(helix_points(&HelixOptions { pitch: 0.0, ..o }).unwrap_err().field, "pitch");
+        assert_eq!(
+            helix_points(&HelixOptions { turns: 1e9, ..o }).unwrap_err().field,
+            "turns"
+        );
+    }
+
+    #[test]
+    fn helix_tube_is_closed_and_outward() {
+        let o = HelixOptions::default();
+        let m = helix_tube(&o, 0.05, 8, true).unwrap();
+        m.validate().unwrap();
+        assert!(m.boundary_loops().is_empty());
+        assert_eq!(m.num_faces() as u64, predict_helix_tube_faces(&o, 8, true));
+        let v = signed_volume(&m);
+        // ~ pi r^2 * length.
+        let want = std::f64::consts::PI * 0.05f64.powi(2) * polyline_length(&helix_points(&o).unwrap()) as f64;
+        assert!(v > 0.0 && (v - want).abs() / want < 0.05, "{v} vs {want}");
+        // Every ring is a circle of tube_radius around its path point (no twist
+        // collapse): check ring 40.
+        let pts = helix_points(&o).unwrap();
+        for k in 0..8 {
+            let d = length(sub(m.positions()[40 * 8 + k], pts[40]));
+            assert!((d - 0.05).abs() < 1e-4, "{d}");
+        }
+        let open = helix_tube(&o, 0.05, 8, false).unwrap();
+        open.validate().unwrap();
+        assert_eq!(open.boundary_loops().len(), 2);
+        // Overlapping turns and axis crossing are refused with a fix.
+        let e = helix_tube(&o, 0.2, 8, true).unwrap_err();
+        assert_eq!(e.field, "tube_radius");
+        assert!(e.reason.contains("pitch"), "{e}");
+        let e = helix_tube(
+            &HelixOptions {
+                taper: 0.05,
+                ..o
+            },
+            0.05,
+            8,
+            true,
+        )
+        .unwrap_err();
+        assert!(e.reason.contains("axis"), "{e}");
+    }
+
+    #[test]
+    fn screw_thread_is_closed_manifold() {
+        let o = ThreadOptions::default();
+        let m = screw_thread(&o).unwrap();
+        m.validate().unwrap();
+        assert!(m.boundary_loops().is_empty());
+        assert_eq!(m.num_faces() as u64, predict_thread_faces(&o));
+        let bb = m.bounding_box().unwrap();
+        assert!((bb.max[1] - 0.5).abs() < 1e-6 && (bb.min[1] + 0.5).abs() < 1e-6);
+        assert!(bb.max[0] <= 0.25 + 1e-6 && bb.max[0] > 0.24, "{bb:?}");
+        // Volume between the root and crest cylinders.
+        let v = signed_volume(&m);
+        let pi = std::f64::consts::PI;
+        let (lo, hi) = (pi * 0.19f64.powi(2), pi * 0.25f64.powi(2));
+        assert!(v > lo && v < hi, "{v} not in ({lo}, {hi})");
+        // Without runout the caps reach the crest somewhere.
+        let full = screw_thread(&ThreadOptions {
+            runout: false,
+            ..o
+        })
+        .unwrap();
+        full.validate().unwrap();
+        assert!(signed_volume(&full) > v);
+        // Handedness flips the phase: mirror images, same volume.
+        let l = screw_thread(&ThreadOptions {
+            left_handed: true,
+            ..o
+        })
+        .unwrap();
+        assert!((signed_volume(&l) - v).abs() / v < 1e-3);
+        assert_ne!(l.positions(), m.positions());
+        let e = screw_thread(&ThreadOptions { depth: 0.3, ..o }).unwrap_err();
+        assert_eq!(e.field, "depth");
+        let e = screw_thread(&ThreadOptions {
+            length: 1e6,
+            ..o
+        })
+        .unwrap_err();
+        assert_eq!(e.field, "length");
+    }
+}

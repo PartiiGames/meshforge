@@ -974,6 +974,32 @@ impl Session {
         }
     }
 
+    /// Adds a generated mesh (with generated `uv0`) as a new object named
+    /// `name` (checked) or `base` made unique.
+    fn add_generated(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        name: Option<String>,
+        base: &str,
+        mesh: Mesh,
+    ) -> Result<CommandResult, CommandError> {
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name(base),
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let new = self.objects.len() - 1;
+        self.objects[new].uv0_generated = true;
+        let mut res = self.base_result(op, new);
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
     fn insert_object(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -2257,6 +2283,105 @@ impl Session {
                 res.changed_objects = vec![name];
                 Ok(res)
             }
+            Command::Helix {
+                name,
+                radius,
+                pitch,
+                turns,
+                taper,
+                handedness,
+                segments_per_turn,
+                center,
+                tube_radius,
+                tube_segments,
+                capped,
+                output,
+            } => {
+                let o = crate::helix::HelixOptions {
+                    radius: radius.unwrap_or(0.5),
+                    pitch: pitch.unwrap_or(0.25),
+                    turns: turns.unwrap_or(3.0),
+                    taper: taper.unwrap_or(1.0),
+                    left_handed: handedness == Some(Handedness::Left),
+                    segments_per_turn: segments_per_turn.unwrap_or(32),
+                };
+                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+                let helix_err =
+                    |e: crate::helix::HelixError| CommandError::invalid(e.field, e.reason);
+                if output == Some(HelixOutput::Path) {
+                    for (f, given) in [
+                        ("name", name.is_some()),
+                        ("tube_radius", tube_radius.is_some()),
+                        ("tube_segments", tube_segments.is_some()),
+                        ("capped", capped.is_some()),
+                    ] {
+                        if given {
+                            return Err(CommandError::invalid(
+                                f,
+                                format!("output \"path\" makes no object, so {f} does not apply; drop it or use output \"tube\""),
+                            ));
+                        }
+                    }
+                    let pts: Vec<[f32; 3]> = crate::helix::helix_points(&o)
+                        .map_err(helix_err)?
+                        .into_iter()
+                        .map(|p| add(p, c))
+                        .collect();
+                    return Ok(CommandResult {
+                        op: op.into(),
+                        path_length: Some(crate::helix::polyline_length(&pts)),
+                        points: Some(pts),
+                        ..Default::default()
+                    });
+                }
+                let mut mesh = crate::helix::helix_tube(
+                    &o,
+                    tube_radius.unwrap_or(0.05),
+                    tube_segments.unwrap_or(8),
+                    capped.unwrap_or(true),
+                )
+                .map_err(helix_err)?;
+                for p in mesh.positions_mut() {
+                    *p = add(*p, c);
+                }
+                let len = crate::helix::helix_points(&o)
+                    .map(|p| crate::helix::polyline_length(&p))
+                    .ok();
+                let mut res = self.add_generated(tx, op, name, "helix", mesh)?;
+                res.path_length = len;
+                Ok(res)
+            }
+            Command::Thread {
+                name,
+                radius,
+                length,
+                pitch,
+                depth,
+                segments,
+                rows_per_pitch,
+                handedness,
+                runout,
+                center,
+            } => {
+                let pitch = pitch.unwrap_or(0.1);
+                let o = crate::helix::ThreadOptions {
+                    radius: radius.unwrap_or(0.25),
+                    length: length.unwrap_or(1.0),
+                    pitch,
+                    depth: depth.unwrap_or(0.6 * pitch),
+                    segments: segments.unwrap_or(32),
+                    rows_per_pitch: rows_per_pitch.unwrap_or(12),
+                    left_handed: handedness == Some(Handedness::Left),
+                    runout: runout.unwrap_or(true),
+                };
+                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+                let mut mesh = crate::helix::screw_thread(&o)
+                    .map_err(|e| CommandError::invalid(e.field, e.reason))?;
+                for p in mesh.positions_mut() {
+                    *p = add(*p, c);
+                }
+                self.add_generated(tx, op, name, "thread", mesh)
+            }
             Command::ExportStl {
                 objects,
                 apply_modifiers,
@@ -2658,7 +2783,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         }
         Command::ImportGltf { name, .. }
         | Command::ImportObj { name, .. }
-        | Command::ImportStl { name, .. } => name.as_deref(),
+        | Command::ImportStl { name, .. }
+        | Command::Helix { name, .. }
+        | Command::Thread { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }

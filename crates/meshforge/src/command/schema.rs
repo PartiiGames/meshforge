@@ -706,6 +706,42 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}"#,
     },
+    OpSpec {
+        op: "helix",
+        summary: "A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output \"path\" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.",
+        fields: &[
+            Field::opt("name", "string", "Object name (must be new). Default: helix, made unique."),
+            Field::opt("radius", "number", "Start radius (axis to path).").def("0.5").positive(),
+            Field::opt("pitch", "number", "Rise per turn.").def("0.25").positive(),
+            Field::opt("turns", "number", "Number of turns (fractions allowed).").def("3").positive(),
+            Field::opt("taper", "number", "End radius as a fraction of radius (1 straight, 0.5 narrowing).").def("1").at_least(0.0),
+            Field::opt("handedness", "string", "right: counter-clockwise seen from above while rising (standard); left: clockwise.").def("\"right\"").enums(&["right", "left"]),
+            Field::opt("segments_per_turn", "int", "Path segments per turn.").def("32").range(3.0, 4096.0),
+            Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
+            Field::opt("tube_radius", "number", "Tube radius: below the smallest helix radius, and 2*tube_radius below pitch when turns > 1.").def("0.05").positive(),
+            Field::opt("tube_segments", "int", "Segments around the tube.").def("8").range(3.0, 1024.0),
+            Field::opt("capped", "bool", "Close the tube ends.").def("true"),
+            Field::opt("output", "string", "tube: a new object; path: only the points (no object).").def("\"tube\"").enums(&["tube", "path"]),
+        ],
+        example: r#"{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}"#,
+    },
+    OpSpec {
+        op: "thread",
+        summary: "A threaded rod along Y (a bolt shaft), centred on the origin: a closed manifold shell with a trapezoid screw thread between radius - depth and radius. Join a cylinder or cube on top for the head.",
+        fields: &[
+            Field::opt("name", "string", "Object name (must be new). Default: thread, made unique."),
+            Field::opt("radius", "number", "Major (crest) radius.").def("0.25").positive(),
+            Field::opt("length", "number", "Rod length along Y.").def("1").positive(),
+            Field::opt("pitch", "number", "Crest to crest along Y.").def("0.1").positive(),
+            Field::opt("depth", "number", "Thread depth, crest to root; below radius. Default 0.6 x pitch.").positive(),
+            Field::opt("segments", "int", "Vertices around.").def("32").range(8.0, 1024.0),
+            Field::opt("rows_per_pitch", "int", "Vertex rows per pitch (more = sharper crests).").def("12").range(4.0, 256.0),
+            Field::opt("handedness", "string", "right (standard screws) or left.").def("\"right\"").enums(&["right", "left"]),
+            Field::opt("runout", "bool", "Fade the thread out over one pitch at each end (plain round ends).").def("true"),
+            Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
+        ],
+        example: r#"{"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}"#,
+    },
 ];
 
 /// One key of the `select` selector.
