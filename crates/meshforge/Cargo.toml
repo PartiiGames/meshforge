@@ -128,6 +128,10 @@ name = "face_hlab"
 required-features = ["gltf", "face"]
 
 [[test]]
+name = "snarl_gum"
+required-features = ["gltf", "face"]
+
+[[test]]
 name = "face_cc0"
 required-features = ["face"]
 

@@ -2114,8 +2114,9 @@ fn face_jaw_probes() {
                     }
                 }
             }
+            let (um, ux, lm, _, _) = lip_seam(b, &f, w);
             line += &format!(
-                " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm (mean), face fold {jfold:.1} @[{:.1},{:.1},{:.1}] || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}]",
+                " || jaw open: chin follows {follow:.2}, upper face moves {still:.1} mm (mean), face fold {jfold:.1} @[{:.1},{:.1},{:.1}] || head_down skin {hd:.1} @[{:.1},{:.1},{:.1}] || seam rows: upper jaw {um:.2} (max {ux:.2}) lower jaw {lm:.2}",
                 jat[0] * 100.0, jat[1] * 100.0, jat[2] * 100.0, at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
             );
             eprintln!("{line}");
@@ -2194,4 +2195,152 @@ fn face_jaw_probes() {
         }
     }
     assert!(fails.is_empty(), "face jaw: {fails:#?}");
+}
+
+/// The lips' seam rows (design §19.1): skin vertices within 0.1 E of the
+/// seam's height, 0.2 E of the middle and 0.15 E of the lips' front, each
+/// on the upper or the lower lip by its distance over the (welded) surface
+/// to the two lips' anchors (front vertices 0.12–0.3 E over and under the
+/// seam). Returns (upper rows' mean and max jaw share, lower rows' mean jaw
+/// share, rows on each side).
+fn lip_seam(b: &Body, f: &FaceRef, w: &[Influences4]) -> (f32, f32, f32, usize, usize) {
+    let e = f.e;
+    let idx = common::flat(&b.tris[..b.solve_tris]);
+    let wd = weld(&TriMeshRef::new(&b.pos[..b.solve_n], &idx), 1e-5);
+    let nw = wd.positions.len();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); nw];
+    for t in &wd.tris {
+        for k in 0..3 {
+            let (a, c) = (t[k], t[(k + 1) % 3]);
+            if a != c {
+                nb[a as usize].push(c);
+                nb[c as usize].push(a);
+            }
+        }
+    }
+    let m = [f.cx, f.seam_y, f.seam_z];
+    let inside: Vec<bool> = wd.positions.iter().map(|p| length(sub(*p, m)) < 0.6 * e).collect();
+    let anchor = |p: Point3, up: bool| {
+        let dy = if up { p[1] - f.seam_y } else { f.seam_y - p[1] };
+        (p[0] - f.cx).abs() < 0.18 * e && f.seam_z - p[2] < 0.3 * e && dy >= 0.12 * e && dy <= 0.3 * e
+    };
+    let dist = |up: bool| {
+        let mut d = vec![f32::INFINITY; nw];
+        let mut heap = std::collections::BinaryHeap::new();
+        for v in 0..nw {
+            if inside[v] && anchor(wd.positions[v], up) {
+                d[v] = 0.0;
+                heap.push((std::cmp::Reverse(0u32), v));
+            }
+        }
+        while let Some((std::cmp::Reverse(kb), v)) = heap.pop() {
+            let dv = f32::from_bits(kb);
+            if dv > d[v] {
+                continue;
+            }
+            for &u in &nb[v] {
+                let u = u as usize;
+                let du = dv + length(sub(wd.positions[u], wd.positions[v]));
+                if inside[u] && du < d[u] {
+                    d[u] = du;
+                    heap.push((std::cmp::Reverse(du.to_bits()), u));
+                }
+            }
+        }
+        d
+    };
+    let (du, dl) = (dist(true), dist(false));
+    let (mut su, mut mu, mut nu, mut sl, mut nl) = (0f32, 0f32, 0usize, 0f32, 0usize);
+    for v in 0..b.solve_n {
+        let p = b.pos[v];
+        if !b.skin[v] || (p[0] - f.cx).abs() > 0.2 * e || (p[1] - f.seam_y).abs() > 0.1 * e || f.seam_z - p[2] > 0.15 * e {
+            continue;
+        }
+        let x = wd.vert_map[v] as usize;
+        if !du[x].is_finite() && !dl[x].is_finite() {
+            continue;
+        }
+        let j = wsum(&w[v], |k| k == f.jaw);
+        if du[x] < dl[x] {
+            su += j;
+            mu = mu.max(j);
+            nu += 1;
+        } else {
+            sl += j;
+            nl += 1;
+        }
+    }
+    (su / nu.max(1) as f32, mu, sl / nl.max(1) as f32, nu, nl)
+}
+
+/// hlab's shipped game files for the face pass's follow-up (design §19.1,
+/// §19.2; `FACE2_DIR/<who>-game-{makehuman,4eb161b}.glb`, hlab data, never
+/// committed): hero man, athlete, heavy and person-1113-01, each with
+/// MakeHuman's rows and with meshforge 4eb161b's (hlab's uncut solve, cut
+/// and reduced to the game tier by hlab). Per body: "head down forward"
+/// (the skin fold over hlab's panel, as `face_jaw_probes`), the lips' seam
+/// rows ([`lip_seam`]) and jaw open, for MakeHuman's file, MakeHuman's rows
+/// on the 4eb161b file's mesh (nearest vertex: the reduction keeps
+/// different vertices for different weights, so the two files' meshes
+/// differ), the 4eb161b file's own rows, and the rows re-solved on the
+/// 4eb161b file's cut skin with the face pass off and on. Gate (re-solved,
+/// pass on, against MakeHuman's rows on the same mesh): head down no more
+/// than 3° over, or under 50°; the upper lip's seam rows' mean jaw share no
+/// more than MakeHuman's + 0.05; the lower lip's at least MakeHuman's − 0.15.
+#[test]
+fn face2_shipped() {
+    let Some(dir) = std::env::var_os("FACE2_DIR").map(PathBuf::from) else {
+        eprintln!("face2_shipped: FACE2_DIR unset; skipped");
+        return;
+    };
+    let mut fails = Vec::new();
+    for who in ["hero-man", "athlete", "heavy", "person-1113-01"] {
+        let read = |t: &str| std::fs::read(dir.join(format!("{who}-game-{t}.glb"))).ok();
+        let (Some(mh), Some(mf)) = (read("makehuman"), read("4eb161b")) else {
+            fails.push(format!("{who}: missing files"));
+            continue;
+        };
+        let bm = load(&format!("{who} makehuman"), &mh);
+        let bf = load(&format!("{who} 4eb161b"), &mf);
+        let all = vec![true; bm.pos.len()];
+        let mh_on_f: Vec<Influences4> = (0..bf.pos.len())
+            .map(|v| nearest(&bm.pos, &all, bf.pos[v]).map_or(([0; 4], [0.0; 4]), |(u, _)| bm.weights[u]))
+            .collect();
+        let off = solve(&bf, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let on = solve(&bf, &AutoWeightsOptions::default());
+        let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
+        let row = |label: &str, b: &Body, w: &[Influences4]| -> Option<(f32, f32, f32)> {
+            let f = face_ref(b, &b.weights)?;
+            let pose = hlab_pose(&b.skel, Some((15.0, 30.0)), &turns);
+            let q = skin_lbs(&b.pos, w, &b.skel, &pose);
+            let (hd, at, _) = fold_edge(&b.pos, &q, &hlab_panel(b, &b.skin));
+            let (um, ux, lm, nu, nl) = lip_seam(b, &f, w);
+            let bands = face_bands(b, &f);
+            let (follow, still, jf, _) = jaw_open_metrics(b, &f, &bands, w);
+            eprintln!(
+                "face2 {who} {label:<16} head_down {hd:.1} @[{:.1},{:.1},{:.1}] | seam rows: upper jaw {um:.2} (max {ux:.2}, {nu}) lower jaw {lm:.2} ({nl}) | jaw open: chin {follow:.2} upper face {still:.1} mm fold {jf:.0}",
+                at[0] * 100.0, at[1] * 100.0, at[2] * 100.0
+            );
+            Some((hd, um, lm))
+        };
+        let _ = row("makehuman", &bm, &bm.weights);
+        let r = row("mh rows on 4eb", &bf, &mh_on_f);
+        let _ = row("4eb161b shipped", &bf, &bf.weights);
+        let _ = row("solve pass off", &bf, &off);
+        let x = row("solve default", &bf, &on);
+        if let (Some(r), Some(x)) = (r, x) {
+            if x.0 > r.0 + 3.0 && x.0 > 50.0 {
+                fails.push(format!("{who}: head down {:.1} (MakeHuman's rows {:.1})", x.0, r.0));
+            }
+            if x.1 > r.1 + 0.05 {
+                fails.push(format!("{who}: upper lip seam jaw {:.2} (MakeHuman's {:.2})", x.1, r.1));
+            }
+            if x.2 < r.2 - 0.15 {
+                fails.push(format!("{who}: lower lip seam jaw {:.2} (MakeHuman's {:.2})", x.2, r.2));
+            }
+        } else {
+            fails.push(format!("{who}: no seam"));
+        }
+    }
+    assert!(fails.is_empty(), "face2: {fails:#?}");
 }

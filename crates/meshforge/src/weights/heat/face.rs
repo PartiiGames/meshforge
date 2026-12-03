@@ -138,6 +138,34 @@ const ST1: f32 = 0.4;
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
 const SMOOTH_R: f32 = 0.2;
+/// Lip sides (design §19.1): within `LIP_R·E` of the seam, each vertex is
+/// on the upper or the lower lip by its distance over the surface to the
+/// two lips' anchors: front vertices (less than `LIP_ZB·E` behind the
+/// seam) within `LIP_X` of the mouth's half-width of the middle, `LIP_Y0`
+/// to `LIP_Y1` (in `E`) over and under the seam.
+const LIP_R: f32 = 0.6;
+const LIP_X: f32 = 0.5;
+const LIP_Y0: f32 = 0.12;
+const LIP_Y1: f32 = 0.3;
+const LIP_ZB: f32 = 0.3;
+/// Under the chin (design §19.2): the rows' place on the chain, `n + 2h`
+/// (`h` the head's share, `n` the neck chain's), may fall by at most 1
+/// over `TL·E` over the surface, between `TY0·E` and `TY1·E` below the
+/// seam; the raise fades in from `TZ0·E` in front of the neck chain's root
+/// over `TZW·E`, so the back of the neck keeps its rows.
+const TL: f32 = 1.5;
+const TY0: f32 = 0.3;
+const TY1: f32 = 3.0;
+const TZ0: f32 = -0.3;
+const TZW: f32 = 0.6;
+
+/// Development overrides (`MF_FACE2_<NAME>`); removed before merge.
+fn tun(name: &str, v: f32) -> f32 {
+    std::env::var(format!("MF_FACE2_{name}"))
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(v)
+}
 
 struct Face {
     /// Joints at or under `Head` (deforming), and those at or under `Jaw`.
@@ -149,9 +177,14 @@ struct Face {
     /// parent down), and its top joint.
     neck_set: Vec<bool>,
     neck_top: Option<u16>,
+    /// The neck chain's lowest joint.
+    neck_root: Option<u16>,
     /// Interocular distance and the seam.
     e: f32,
     m: Point3,
+    /// Per vertex: 1 on the upper lip, -1 on the lower, 0 unknown or away
+    /// from the mouth (see [`lip_sides`]).
+    side: Vec<i8>,
 }
 
 fn subtree(skel: &Skeleton, root: usize) -> Vec<bool> {
@@ -290,7 +323,142 @@ fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> Point
     [hx, (s[1] / k as f64) as f32, (s[2] / k as f64) as f32]
 }
 
-fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option<Face> {
+/// Vertex adjacency over the triangles (sorted, no duplicates).
+struct Adj {
+    start: Vec<u32>,
+    nb: Vec<u32>,
+}
+
+impl Adj {
+    fn new(n: usize, tris: &[[u32; 3]]) -> Adj {
+        let mut e: Vec<(u32, u32)> = Vec::with_capacity(tris.len() * 6);
+        for t in tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if a != b && (a as usize) < n && (b as usize) < n {
+                    e.push((a, b));
+                    e.push((b, a));
+                }
+            }
+        }
+        e.sort_unstable();
+        e.dedup();
+        let mut start = vec![0u32; n + 1];
+        for &(a, _) in &e {
+            start[a as usize + 1] += 1;
+        }
+        for v in 0..n {
+            start[v + 1] += start[v];
+        }
+        Adj {
+            start,
+            nb: e.into_iter().map(|x| x.1).collect(),
+        }
+    }
+    fn of(&self, v: usize) -> &[u32] {
+        &self.nb[self.start[v] as usize..self.start[v + 1] as usize]
+    }
+}
+
+/// Surface distance (over the edges, within `inside`) from `sources`.
+fn edge_dist(pos: &[Point3], adj: &Adj, inside: &[bool], sources: &[u32]) -> Vec<f32> {
+    let mut d = vec![f32::INFINITY; pos.len()];
+    let mut heap: std::collections::BinaryHeap<(std::cmp::Reverse<u32>, std::cmp::Reverse<u32>)> =
+        std::collections::BinaryHeap::new();
+    for &s in sources {
+        d[s as usize] = 0.0;
+        heap.push((std::cmp::Reverse(0f32.to_bits()), std::cmp::Reverse(s)));
+    }
+    while let Some((std::cmp::Reverse(kb), std::cmp::Reverse(v))) = heap.pop() {
+        let dv = f32::from_bits(kb);
+        if dv > d[v as usize] {
+            continue;
+        }
+        for &u in adj.of(v as usize) {
+            if !inside[u as usize] {
+                continue;
+            }
+            let du = dv + length(sub(pos[u as usize], pos[v as usize]));
+            if du < d[u as usize] {
+                d[u as usize] = du;
+                heap.push((std::cmp::Reverse(du.to_bits()), std::cmp::Reverse(u)));
+            }
+        }
+    }
+    d
+}
+
+/// Upper (1) or lower (-1) lip, per vertex within `LIP_R·E` of the seam
+/// `m` (0 elsewhere, or where neither lip's anchors are reached). The lips
+/// touch at a closed mouth, so height alone cannot tell the two rows of
+/// seam vertices apart (the upper lip's middle hangs below the seam's mean
+/// height); over the surface they are a lip's height apart, joined only at
+/// the corners and inside the mouth.
+fn lip_sides(pos: &[Point3], adj: &Adj, m: Point3, e: f32) -> Vec<i8> {
+    let n = pos.len();
+    let mut side = vec![0i8; n];
+    let (r, hx) = (tun("LIP_R", LIP_R) * e, tun("LIP_X", LIP_X) * H * e);
+    let (y0, y1, zb) = (LIP_Y0 * e, LIP_Y1 * e, LIP_ZB * e);
+    let inside: Vec<bool> = pos.iter().map(|p| length(sub(*p, m)) < r).collect();
+    let (mut up, mut lo) = (Vec::new(), Vec::new());
+    for v in 0..n {
+        let p = pos[v];
+        if !inside[v] || (p[0] - m[0]).abs() > hx || m[2] - p[2] > zb {
+            continue;
+        }
+        let dy = p[1] - m[1];
+        if dy >= y0 && dy <= y1 {
+            up.push(v as u32);
+        } else if -dy >= y0 && -dy <= y1 {
+            lo.push(v as u32);
+        }
+    }
+    if up.is_empty() || lo.is_empty() {
+        return side;
+    }
+    let du = edge_dist(pos, adj, &inside, &up);
+    let dl = edge_dist(pos, adj, &inside, &lo);
+    for v in 0..n {
+        if inside[v] && (du[v].is_finite() || dl[v].is_finite()) {
+            side[v] = if du[v] < dl[v] { 1 } else { -1 };
+        }
+    }
+    side
+}
+
+/// The jaw's fraction of the head's share at `p` (see the module docs);
+/// `side` from [`lip_sides`] replaces the height step on the lips' front.
+fn jaw_fraction(p: Point3, f: &Face, side: i8) -> f32 {
+    let e = f.e;
+    let back = f.m[2] - p[2];
+    let q = 1.0 - smoothstep((back - Z0 * e) / ((Z1 - Z0) * e));
+    if q <= 0.0 {
+        return 0.0;
+    }
+    let dx = (p[0] - f.m[0]).abs();
+    let hw = H * e;
+    let lat = (dx - hw).max(0.0);
+    let a = (1.0 - smoothstep((dx / hw - A0) / (1.0 - A0)))
+        * (1.0 - smoothstep((back - AB0 * e) / (AB1 * e)));
+    let b = (f.m[1] - p[1]) - S * lat;
+    let l1 = L1 * e + KL * lat;
+    let ramp = if b > 0.0 { smoothstep(b / l1) } else { 0.0 };
+    let step = match side {
+        1 => 0.0,
+        -1 => 1.0,
+        _ if b > 0.0 => smoothstep(b / (L0 * e)),
+        _ => 0.0,
+    };
+    R * q * (a * step + (1.0 - a) * ramp)
+}
+
+fn face(
+    rig: &Rig,
+    skel: &Skeleton,
+    pos: &[Point3],
+    tris: &[[u32; 3]],
+    adj: &Adj,
+) -> Option<Face> {
     let head = rig.head? as usize;
     let jaw = rig.jaw? as usize;
     if rig.roles[head] != JointRole::Deform || rig.roles[jaw] != JointRole::Deform {
@@ -314,18 +482,24 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
     let jaw_set: Vec<bool> = (0..skel.len()).map(|j| jaw_all[j] && deform(j)).collect();
     let mut neck_set = vec![false; skel.len()];
     let mut neck_top = None;
+    let mut neck_root = None;
     let mut x = skel.bones[head].parent.map(|p| p as usize);
     while let Some(j) = x.filter(|&j| j < skel.len()) {
-        if !base_name(&skel.bones[j].name).to_ascii_lowercase().contains("neck") || !deform(j) {
+        if neck_set[j]
+            || !base_name(&skel.bones[j].name).to_ascii_lowercase().contains("neck")
+            || !deform(j)
+        {
             break;
         }
         neck_set[j] = true;
         neck_top.get_or_insert(j as u16);
+        neck_root = Some(j as u16);
         x = skel.bones[j].parent.map(|p| p as usize);
     }
     let mx = 0.5 * (a[0] + b[0]);
     let my = 0.5 * (a[1] + b[1]) - SEAM_Y * e;
     let m = seam(pos, tris, (mx, my), e);
+    let side = lip_sides(pos, adj, m, e);
     Some(Face {
         head_set,
         jaw_set,
@@ -333,13 +507,21 @@ fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]]) -> Option
         jaw: jaw as u16,
         neck_set,
         neck_top,
+        neck_root,
         e,
         m,
+        side,
     })
 }
 
 /// New row for `p` (see the module docs), or `None` where it does not change.
-fn face_row(row0: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -> bool {
+fn face_row(
+    row0: &[Influence],
+    p: Point3,
+    side: i8,
+    f: &Face,
+    out: &mut Vec<Influence>,
+) -> bool {
     let row = row0;
     let t: f32 = row
         .iter()
@@ -406,22 +588,10 @@ fn face_row(row0: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -
     let keep_n = 1.0 - q * geo.max(by_t);
     let n_new = nk * keep_n;
     let t_new = t + (nk - n_new);
-    // Jaw fraction: a step at the lips (the seam is a slit there), fading
-    // out towards the corners, and a long ramp down the cheek.
-    let dx = (p[0] - f.m[0]).abs();
-    let hw = H * e;
-    let lat = (dx - hw).max(0.0);
-    let a0 = A0;
-    let a = (1.0 - smoothstep((dx / hw - a0) / (1.0 - a0)))
-        * (1.0 - smoothstep((back - AB0 * e) / (AB1 * e)));
-    let b = (f.m[1] - p[1]) - S * lat;
-    let l0 = L0 * e;
-    let l1 = L1 * e + KL * lat;
-    let r = if b > 0.0 {
-        R * q * (a * smoothstep(b / l0) + (1.0 - a) * smoothstep(b / l1))
-    } else {
-        0.0
-    };
+    // Jaw fraction: a step at the lips (the lower lip's rows; the seam is
+    // a slit there), fading out towards the corners, and a long ramp down
+    // the cheek.
+    let r = jaw_fraction(p, f, side);
     let jaw_old: f32 = row
         .iter()
         .filter(|x| f.jaw_set[x.bone as usize])
@@ -464,7 +634,8 @@ pub(super) fn face_jaw_pass(
     stiffness: &SymCsc,
     k_out: usize,
 ) -> usize {
-    let Some(f) = face(rig, skel, pos, tris) else {
+    let adj = Adj::new(pos.len(), tris);
+    let Some(f) = face(rig, skel, pos, tris, &adj) else {
         return 0;
     };
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
@@ -484,14 +655,15 @@ pub(super) fn face_jaw_pass(
             continue;
         }
         let row = w.get(v).to_vec();
-        if face_row(&row, pos[v], &f, &mut buf) {
+        if face_row(&row, pos[v], f.side.get(v).copied().unwrap_or(0), &f, &mut buf) {
             let b = buf.clone();
             set_row(w, v, &b);
             mask[v] = true;
         }
     }
     if !mask.contains(&true) || stiffness.n() != mask.len() {
-        return mask.iter().filter(|&&m| m).count();
+        let t = throat_pass(w, pos, &adj, &f, rig, &keep_out, k_out);
+        return mask.iter().filter(|&&m| m).count() + t;
     }
     let (mut el, mut ne) = (0f64, 0usize);
     for t in tris {
@@ -519,6 +691,170 @@ pub(super) fn face_jaw_pass(
     }
     if iters > 0 {
         smooth(w, stiffness, iters, 0.5, Some(&mask));
+    }
+    soft_top_k(w, &mask, k_out);
+    let t = throat_pass(w, pos, &adj, &f, rig, &keep_out, k_out);
+    mask.iter().filter(|&&m| m).count() + t
+}
+
+/// Under the chin (design §19.2): the rows' place on the chain from the
+/// trunk to the head, `c = n + 2h` (`h` the head's share, `n` the neck
+/// chain's), falls by at most 1 per `TL·E` over the surface, between
+/// `TY0·E` and `TY1·E` below the seam and in front of the neck: `c` is
+/// raised to `max_u c(u) − d(u, v)/(TL·E)` (a max-plus distance transform
+/// from every row). Heat ends the head's share a centimetre or two under
+/// the chin and gives the top spine bone the throat right under it
+/// (person-1113-01: Spine2 0.6 1.5 cm under the chin, `c` 2 → 0.4 over
+/// 2 cm); in a head bend the chin turns with the head and its underside
+/// folds against the throat. MakeHuman's rows run from the jaw to the
+/// neck and the spine over 5–7 cm. A raise of `c` takes the trunk's share
+/// (every joint outside the head and the neck chain) to the neck chain
+/// first, then the neck chain's to the head, split between the jaw and the
+/// rest of the head by [`jaw_fraction`]. Fades in from `TZ0·E` in front of
+/// the neck chain's root over `TZW·E`. Returns the rows written.
+fn throat_pass(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    adj: &Adj,
+    f: &Face,
+    rig: &Rig,
+    keep_out: &[bool],
+    k_out: usize,
+) -> usize {
+    let (Some(top), Some(root)) = (f.neck_top, f.neck_root) else {
+        return 0;
+    };
+    let e = f.e;
+    let (tl, ty0, ty1) = (tun("TL", TL), tun("TY0", TY0), tun("TY1", TY1));
+    let (tz0, tzw) = (tun("TZ0", TZ0), tun("TZW", TZW));
+    if tl <= 0.0 {
+        return 0;
+    }
+    let zr = rig.pos[root as usize][2];
+    let n = w.len().min(pos.len());
+    let rank = |row: &[Influence]| -> (f32, f32, f32, f32) {
+        let (mut h, mut nk, mut tot) = (0f32, 0f32, 0f32);
+        for x in row {
+            let j = x.bone as usize;
+            tot += x.weight;
+            if f.head_set[j] {
+                h += x.weight;
+            } else if f.neck_set[j] {
+                nk += x.weight;
+            }
+        }
+        if tot <= 0.0 {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let (h, nk) = (h / tot, nk / tot);
+        (nk + 2.0 * h, h, nk, 1.0 - h - nk)
+    };
+    let region: Vec<bool> = (0..pos.len())
+        .map(|v| {
+            let p = pos[v];
+            let dy = f.m[1] - p[1];
+            v < n && !keep_out[v] && dy > ty0 * e && dy < ty1 * e && p[2] > zr + tz0 * e
+        })
+        .collect();
+    if !region.contains(&true) {
+        return 0;
+    }
+    let c0: Vec<f32> = (0..pos.len())
+        .map(|v| if v < n { rank(w.get(v)).0 } else { 0.0 })
+        .collect();
+    // Max-plus transform: the largest c(u) − d(u, v)/L reaching v through
+    // the region (sources anywhere).
+    let mut c = c0.clone();
+    let mut heap: std::collections::BinaryHeap<(u32, std::cmp::Reverse<u32>)> =
+        std::collections::BinaryHeap::new();
+    for v in 0..pos.len() {
+        if c[v] > 0.0 && adj.of(v).iter().any(|&u| region[u as usize]) {
+            heap.push((c[v].to_bits(), std::cmp::Reverse(v as u32)));
+        }
+    }
+    let l = tl * e;
+    while let Some((kb, std::cmp::Reverse(v))) = heap.pop() {
+        let cv = f32::from_bits(kb);
+        if cv < c[v as usize] {
+            continue;
+        }
+        for &u in adj.of(v as usize) {
+            let u = u as usize;
+            if !region[u] {
+                continue;
+            }
+            let cu = cv - length(sub(pos[u], pos[v as usize])) / l;
+            if cu > c[u] {
+                c[u] = cu;
+                heap.push((cu.to_bits(), std::cmp::Reverse(u as u32)));
+            }
+        }
+    }
+    let mut mask = vec![false; w.len()];
+    let mut out: Vec<Influence> = Vec::with_capacity(12);
+    for v in 0..n {
+        if !region[v] {
+            continue;
+        }
+        let p = pos[v];
+        let add = (c[v] - c0[v]).max(0.0) * smoothstep((p[2] - (zr + tz0 * e)) / (tzw * e));
+        if add <= 1e-4 {
+            continue;
+        }
+        let row = w.get(v).to_vec();
+        let tot: f32 = row.iter().map(|x| x.weight).sum();
+        let (_, h, nk, s) = rank(&row);
+        // Trunk → neck chain, then neck chain → head (fractions of the row).
+        let m1 = add.min(s);
+        let m2 = (add - m1).min(nk + m1);
+        let rj = jaw_fraction(p, f, 0);
+        let jaw_old: f32 = row
+            .iter()
+            .filter(|x| f.jaw_set[x.bone as usize])
+            .map(|x| x.weight / tot)
+            .sum();
+        let head_old = h - jaw_old;
+        let neck_new = nk + m1 - m2;
+        out.clear();
+        for x in &row {
+            let j = x.bone as usize;
+            let x0 = x.weight / tot;
+            let wv = if f.jaw_set[j] {
+                if jaw_old > 0.0 {
+                    x0 + m2 * rj * x0 / jaw_old
+                } else {
+                    x0
+                }
+            } else if f.head_set[j] {
+                if head_old > 0.0 {
+                    x0 + m2 * (1.0 - rj) * x0 / head_old
+                } else {
+                    x0
+                }
+            } else if f.neck_set[j] {
+                if nk > 0.0 {
+                    x0 * neck_new / nk
+                } else {
+                    0.0
+                }
+            } else if s > 0.0 {
+                x0 * (1.0 - m1 / s)
+            } else {
+                x0
+            };
+            out.push(Influence { bone: x.bone, weight: wv });
+        }
+        if nk <= 0.0 && neck_new > 0.0 {
+            out.push(Influence { bone: top, weight: neck_new });
+        }
+        if jaw_old <= 0.0 && m2 * rj > 0.0 {
+            out.push(Influence { bone: f.jaw, weight: m2 * rj });
+        }
+        if head_old <= 0.0 && m2 * (1.0 - rj) > 0.0 {
+            out.push(Influence { bone: f.head, weight: m2 * (1.0 - rj) });
+        }
+        set_row(w, v, &out);
+        mask[v] = true;
     }
     soft_top_k(w, &mask, k_out);
     mask.iter().filter(|&&m| m).count()
