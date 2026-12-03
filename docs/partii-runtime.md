@@ -343,7 +343,7 @@ const lamp = [
 const full = check(p.apply(lamp));
 check(p.undo());
 const brief = check(p.apply(lamp.map((c) => ({ ...c, reply: "brief" }))));
-console.log(brief.results.map((x) => x.op), brief.objects[0].shells, brief.objects[0].bbox); // ["create_primitive", "select", "extrude"] 1 [[4.95, 0, -0.05], [5.05, 0.7, 0.05]]
+console.log(brief.objects[0].name, brief.objects[0].shells, brief.objects[0].bbox); // "lamp" 1 [[4.95, 0, -0.05], [5.05, 0.7, 0.05]]
 console.log(JSON.stringify(brief).length * 4 < JSON.stringify(full).length); // true
 ```
 
