@@ -1671,7 +1671,14 @@ on every body) but not all: the man's collar cells (shoulders forward down
 34.8 vs 135.9), the heavy and older bow (98 vs 34.3, 148 vs 107.4) and some
 of MakeHuman's heavy cells (48–100 vs 20–41). hlab's cell corners lie
 2.4–6.6 mm from the files' vertices, so their meshes or panel may differ
-from the shipped files (jobs 29d9ea29, ad6eefae, 6384ae64). Our
+from the shipped files (jobs 29d9ea29, ad6eefae, 6384ae64). On the hero
+files (their clothes material is `garments`) every listed cell is within
+20°, most within 3°: man shoulders forward down 130.9 / 162.6 against
+hlab's 150.9 / 162.9 (MakeHuman / 1ee2048), head down 128.9 / 157.3
+against 129.2 / 161.0, twist 134.5 / 145.3 against 134.7 / 156.6, bow
+57.2 / 167.8 against 60.0 / 166.6; heavy bow 16.2 / 167.3 against 16.8 /
+174.7 (job 59ca6f73); older bow 58.9 / 164.4 against 53.3 / 171.5
+(job a7949e0b). Our
 approximation of hlab's body-to-tee steps (`tee_rows`) is further off (row
 gap 0.11–0.19 to the files' tee rows), so the gate below is the skin fold
 under the tee (skin within 4 cm of the tee, off the head and hands), as
