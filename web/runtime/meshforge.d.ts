@@ -107,6 +107,7 @@ declare module "meshforge" {
     renumbered?: boolean;
     /** sweep / pipe: face id ranges [first, count] by part. */
     face_groups?: { side: [number, number]; inner?: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
+    closed?: boolean;
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -911,6 +912,84 @@ declare module "meshforge" {
     /** Where the radius is larger than the path's turn radius: clamp shrinks it there so the surface does not fold; warn keeps the size. Both warn. Default "clamp". */
     tight_turns?: "clamp" | "warn";
   }
+  /** Spins a 2D profile of [r, y] points around an axis into a new object (lathe; "op":"lathe" also works): vases, mugs, lamp posts, pawns, barrels. r = 0 ends become poles, other open ends get caps; faces are tagged side, inner, cap_bottom (bottom + cap), cap_top (top + cap): select them with {"tag":"cap_top"}.
+   *  @example {"name":"vase","op":"revolve","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24} */
+  export interface RevolveCommand {
+    op: "revolve";
+    /** Outline as [r, y] points, r = distance from the axis (>= 0), y = height along it. Only the first and last point may have r = 0. Direction does not matter. */
+    profile: Array<[number, number]>;
+    /** Object name. Default: revolve, made unique. */
+    name?: string;
+    /** Steps around. Default 24. Range >= 1, <= 4096. */
+    segments?: number;
+    /** Sweep angle; below 360 the two ends stay open. Default 360. Range >= 0.01, <= 360. */
+    angle_deg?: number;
+    /** Axis the profile's y runs along. Default "y". */
+    axis?: "x" | "y" | "z";
+    /** The profile is a closed loop (a ring, or a solid closed along one axis segment). Default false. */
+    closed?: boolean;
+    /** Cap open ends that are off the axis (full turns only). Default true. */
+    caps?: boolean;
+    /** Profile point indices with a hard crease; stores normals (export_glb with normals keep uses them; auto picks creases by angle). */
+    sharp?: number[];
+    /** Translation applied after construction. Default [0,0,0]. */
+    center?: Vec3;
+  }
+  /** Skins two or more closed cross-sections into a new object: sword blades, tree trunks, bottles, table legs. Sections with fewer points are resampled to match (corners kept); faces are tagged side, cap_start and cap_end (both also cap): select them with {"tag":"cap_end"}.
+   *  @example {"name":"blade","op":"loft","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"scale":0.8,"y":0.7},{"scale":0.05,"y":0.85}]} */
+  export interface LoftCommand {
+    op: "loft";
+    /** At least 2 sections in order, each {points?, y?, offset?, scale?, rotate_deg?}: points = closed [x, z] outline (default: the previous section's; the first must give it), y = height (default the index), offset = [x,y,z] added, scale = number or [sx, sz] (default 1, != 0), rotate_deg = twist around Y in degrees, or [rx,ry,rz] Euler degrees to tilt. */
+    sections: Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>;
+    /** Object name. Default: loft, made unique. */
+    name?: string;
+    /** Close both ends with flat polygons. Default true. */
+    caps?: boolean;
+  }
+  /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
+   *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
+  export interface CreateTextCommand {
+    op: "create_text";
+    /** The text; \n starts a new line. Missing characters are left out with a warning. At most 10000 characters. */
+    text: string;
+    /** Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique. */
+    name?: string;
+    /** Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline. Default 1. Range > 0. */
+    size?: number;
+    /** Extrusion depth along Z; the text spans z = -depth/2 .. depth/2. Default 0.2. Range > 0. */
+    depth?: number;
+    /** Each line about x = 0: left (starts at 0), center, right (ends at 0). Default "center". */
+    align?: "left" | "center" | "right";
+    /** The block about y = 0: baseline (first baseline at 0), top (first cap top), center (first cap top to last baseline, centred), bottom (last baseline). Default "center". */
+    valign?: "baseline" | "top" | "center" | "bottom";
+    /** Extra space between letters as a fraction of size; negative tightens (below -1/7 letters can touch). Default 0. Range >= -1, <= 10. */
+    letter_spacing?: number;
+    /** Baseline distance as a multiple of the font's line height. Default 1. Range > 0. */
+    line_spacing?: number;
+    /** One object per glyph (name/0, name/1, ...) instead of one object. Default false. */
+    per_glyph?: boolean;
+    /** Moves the text here after layout. Default [0,0,0]. */
+    center?: Vec3;
+    /** builtin, or the name given to load_font. Default "builtin". */
+    font?: string;
+    /** Bevel width on the front and back edges (0 = sharp); at most 0.45 x depth, narrowed per glyph where strokes are too thin (text.bevel_reduced). Bevel faces are tagged bevel. Default 0. Range >= 0. */
+    bevel?: number;
+    /** Rings across the bevel: 1 = flat chamfer, more = rounder. Default 2. Range >= 1, <= 16. */
+    bevel_segments?: number;
+    /** Straight pieces per curve of a loaded font's outlines. Default 8. Range >= 1, <= 64. */
+    curve_segments?: number;
+  }
+  /** Loads a TrueType font (.ttf, or .otf with TrueType outlines; CFF outlines are refused) for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.
+   *  @example {"name":"sign","op":"load_font","path":"fonts/MyFont.ttf"} */
+  export interface LoadFontCommand {
+    op: "load_font";
+    /** Name for create_text's font (not builtin); loading the same name again replaces it. Default "font". */
+    name?: string;
+    /** The font file's bytes. Required unless path is given to the CLI. */
+    data?: string;
+    /** Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path). */
+    path?: string;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -954,7 +1033,11 @@ declare module "meshforge" {
     | HelixCommand
     | ThreadCommand
     | SweepCommand
-    | PipeCommand;
+    | PipeCommand
+    | RevolveCommand
+    | LoftCommand
+    | CreateTextCommand
+    | LoadFontCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
