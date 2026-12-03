@@ -1815,3 +1815,71 @@ fn apply_batches_reply_brief_by_default() {
         .contains("does not exist"));
     assert_eq!(j["objects"][0]["name"], "box");
 }
+
+#[test]
+fn session_checkpoint_restore_round_trip() {
+    let d = tmpdir("checkpoints");
+    let apply = |cmd: &str| {
+        let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", cmd], None);
+        assert_eq!(r.code, 0, "{cmd}: {}", r.stderr);
+        r.json()
+    };
+    apply(CUBE);
+    apply(r#"{"op":"checkpoint","name":"before"}"#);
+    apply(r#"{"op":"subdivide","object":"box","levels":2}"#);
+    // The checkpoint survives between invocations (the session replays).
+    let l = apply(r#"{"op":"list_checkpoints"}"#);
+    assert_eq!(l["result"]["checkpoints"]["list"][0]["name"], "before");
+    let r = apply(r#"{"op":"restore","name":"before"}"#);
+    assert_eq!(r["result"]["changed_objects"], serde_json::json!(["box"]));
+    let q = apply(r#"{"op":"query","object":"box","include":["counts"]}"#);
+    assert_eq!(q["result"]["query"]["counts"]["faces"], 6);
+    let u = apply(r#"{"op":"undo"}"#);
+    assert_eq!(
+        u["result"]["reverted"],
+        serde_json::json!(["restore before"])
+    );
+    let q = apply(r#"{"op":"query","object":"box","include":["counts"]}"#);
+    assert_eq!(q["result"]["query"]["counts"]["faces"], 96);
+    // Errors carry a fix.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"restore","name":"befor"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1);
+    assert_eq!(r.json()["error"]["code"], "unknown_checkpoint");
+    assert!(r.stderr.contains("did you mean 'before'"), "{}", r.stderr);
+    // list_checkpoints is read-only: not logged in the session file.
+    let log = std::fs::read_to_string(d.join("s.mfs")).unwrap();
+    assert!(!log.contains("list_checkpoints"));
+    assert!(log.contains("\"checkpoint\""));
+}
+
+#[test]
+fn ops_exports_json_schema_and_gbnf() {
+    let d = tmpdir("opsfmt");
+    let r = run_in(&d, &["ops", "--format", "json-schema"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert!(j.get("ok").is_none(), "the schema itself, no ok key");
+    assert_eq!(j["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    let ops = j["$defs"]["command"]["oneOf"].as_array().unwrap();
+    assert!(ops
+        .iter()
+        .any(|o| o["properties"]["op"]["const"] == "checkpoint"));
+    let r = run_in(&d, &["ops", "extrude", "--format", "json-schema"], None);
+    assert_eq!(r.json()["properties"]["op"]["const"], "extrude");
+    let r = run_in(&d, &["ops", "--format", "gbnf"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("root ::= "));
+    assert!(r.stdout.contains("cmd-checkpoint ::= "));
+    let r = run_in(&d, &["ops", "--format", "yaml"], None);
+    assert_eq!(r.code, 2);
+}

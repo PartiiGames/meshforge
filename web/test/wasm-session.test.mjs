@@ -146,6 +146,22 @@ test('brief replies through the wasm build', () => {
   assert.deepEqual(e.error.available, ['seat']);
 });
 
+test('checkpoints through the wasm build', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  let r = run(s, { op: 'checkpoint', name: 'cp' });
+  assert.equal(r.result.checkpoints.list[0].name, 'cp');
+  run(s, { op: 'subdivide', object: 'box', levels: 2 });
+  r = run(s, { op: 'restore', name: 'cp' });
+  assert.deepEqual(r.result.changed_objects, ['box']);
+  assert.equal(run(s, { op: 'query', object: 'box', include: ['counts'] }).result.query.counts.faces, 6);
+  r = run(s, { op: 'undo' });
+  assert.deepEqual(r.result.reverted, ['restore cp']);
+  r = run(s, { op: 'restore', name: 'nope' });
+  assert.equal(r.error.code, 'unknown_checkpoint');
+  assert.deepEqual(r.error.available, ['cp']);
+});
+
 test('patterns through the wasm build: grid and upright radial arrays', () => {
   const s = new Session();
   run(s, { op: 'create_primitive', kind: 'cube', name: 'tile', size: 0.9 });

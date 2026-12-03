@@ -741,7 +741,12 @@ fn helix_and_thread_commands() {
         &mut s,
         json!({"op":"thread","name":"rod","radius":0.1,"length":0.6,"pitch":0.05}),
     );
-    for (tag, n) in [("top", 1), ("bottom", 1), ("cap", 2), ("side", 12 * 12 * 32)] {
+    for (tag, n) in [
+        ("top", 1),
+        ("bottom", 1),
+        ("cap", 2),
+        ("side", 12 * 12 * 32),
+    ] {
         let r = ok(
             &mut s,
             json!({"op":"select","object":"rod","select":{"tag":tag}}),

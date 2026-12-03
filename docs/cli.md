@@ -278,7 +278,27 @@ examples come from `docs/command-api.md`.
 meshforge ops               # JSON: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
 meshforge ops extrude       # one op (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops --text        # human-readable
+meshforge ops --format json-schema          # JSON Schema (2020-12) of one command or a batch
+meshforge ops extrude --format json-schema  # one op's schema
+meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for constrained decoding
 ```
+
+`--format json-schema` and `--format gbnf` are generated
+(`meshforge::command::schema_export`) from the same tables as the default
+JSON, never written by hand; the core's tests check that every example in
+`docs/command-api.md` validates against both. They print the document
+itself (no `"ok"` key). The JSON Schema lists every key of every op (other
+keys are invalid), types, enums, defaults, numeric ranges, the modifier and
+selector objects, and the `reply` key every command takes. The grammar has
+the same keys and types but expects each object's keys in schema order
+(`op`, then the fields as `meshforge ops` lists them, then `reply`), as
+GBNF has no unordered sets; it does not check numeric ranges.
+
+Size (tokens estimated as bytes / 4): JSON Schema about 40.8 KB (about
+10,200 tokens), GBNF about 19.2 KB (about 4,800 tokens), the default
+`ops_schema` JSON about 42.6 KB (about 10,700 tokens). The largest ops are
+`create_primitive`, `bevel` and `uv_unwrap` (about 2.3 to 2.6 KB of schema
+each); most are 300 to 1,000 bytes.
 
 One entry:
 

@@ -1040,6 +1040,15 @@ impl ModifierStack {
         self.entries.insert(to, e);
     }
 
+    /// The meshes the cache holds now, one per cached stage (for memory
+    /// accounting).
+    pub fn cached_meshes(&self) -> Vec<Arc<Mesh>> {
+        self.cache
+            .lock()
+            .map(|c| c.iter().map(|x| x.mesh.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// Drops every cached stage.
     pub fn clear_cache(&self) {
         if let Ok(mut c) = self.cache.lock() {

@@ -193,6 +193,38 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
         ),
         "import" => env.import(),
         "export" => env.export(),
+        "unknown_checkpoint" => {
+            let name = err["name"].as_str().unwrap_or("");
+            let avail: Vec<&str> = err["available"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if avail.is_empty() {
+                format!(
+                    "make one first with {{\"op\":\"checkpoint\",\"name\":{}}}; checkpoints live only as long as the session",
+                    js(if name.is_empty() { "NAME" } else { name })
+                )
+            } else {
+                let near = nearest(name, avail.iter().copied(), 3);
+                let mut s = String::new();
+                if !near.is_empty() {
+                    s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
+                }
+                s.push_str("{\"op\":\"list_checkpoints\"} lists them");
+                s
+            }
+        }
+        "checkpoint_limit" => {
+            let big = err["checkpoints"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|c| c["name"].as_str())
+                .unwrap_or("NAME");
+            format!(
+                "drop a checkpoint you no longer need, e.g. {{\"op\":\"drop_checkpoint\",\"name\":{}}} (the largest), then checkpoint again; {{\"op\":\"list_checkpoints\"}} shows what each holds",
+                js(big)
+            )
+        }
         "nothing_to_undo" | "nothing_to_redo" => "the history is empty in that direction; each result's \"history\" field shows how many undo/redo steps exist".into(),
         "internal" => "this is a meshforge bug; the command was rolled back. Please report it with the commands that triggered it".into(),
         _ => format!("see {}", env.ops_ref(op)),

@@ -671,6 +671,12 @@ impl Session {
             | Command::Undo { .. }
             | Command::Redo { .. }
             | Command::SetLimits { .. }
+            // Checkpoints never add faces (restore returns to a state that
+            // was within the limits when it was saved).
+            | Command::Checkpoint { .. }
+            | Command::Restore { .. }
+            | Command::ListCheckpoints {}
+            | Command::DropCheckpoint { .. }
             | Command::Displace { .. }
             | Command::SetMaterial { .. } => None,
         }

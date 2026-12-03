@@ -4,7 +4,9 @@
 use super::budget::region_border_edges;
 use super::edit_ops::{failed, OpOutcome};
 use super::types::*;
-use super::{bbox_info, has_normals, select, strip_normals, Saved, Selection, Session};
+use super::{
+    bbox_info, has_normals, select, strip_normals, Saved, Selection, Session, SessionObject,
+};
 use crate::attr::{AttrData, AttrDomain, MATERIAL};
 use crate::io::{base64, gltf};
 use crate::math::{length, sub};
@@ -563,7 +565,7 @@ impl Session {
             gain: gain as f64,
         };
         let ids: Vec<VertId> = verts.iter().map(|&v| VertId::new(v)).collect();
-        let mesh = &mut self.objects[idx].mesh;
+        let mesh = &mut self.obj_mut(idx).mesh;
         crate::ops::displace(mesh, &params, Some(&ids));
         strip_normals(mesh);
         let mut res = self.base_result(op, idx);
@@ -659,7 +661,7 @@ impl Session {
             }
         };
         self.save_object(tx, &object);
-        let mesh = &mut self.objects[idx].mesh;
+        let mesh = &mut self.obj_mut(idx).mesh;
         if mesh.attr(AttrDomain::Face, MATERIAL).is_none() {
             let n = mesh.face_slots();
             let _ = mesh.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![-1; n]));
@@ -703,11 +705,11 @@ impl Session {
             }
             None => self.unique_name(&object),
         };
-        let src = self.objects[idx].clone();
+        let src = SessionObject::clone(&self.objects[idx]);
         self.insert_object(tx, name.clone(), src.mesh, src.skeleton);
         let new = self.objects.len() - 1;
-        self.objects[new].selection = src.selection;
-        self.objects[new].uv0_generated = src.uv0_generated;
+        self.obj_mut(new).selection = src.selection;
+        self.obj_mut(new).uv0_generated = src.uv0_generated;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -809,7 +811,7 @@ impl Session {
         }
         self.insert_object(tx, name.clone(), mesh, skel);
         let new = self.objects.len() - 1;
-        self.objects[new].uv0_generated = generated;
+        self.obj_mut(new).uv0_generated = generated;
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

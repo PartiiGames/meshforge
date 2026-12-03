@@ -5,7 +5,7 @@
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
-//!   (`query`, `uv`, `limits`, export fields, `reverted` / `reapplied`).
+//!   (`query`, `uv`, `limits`, `checkpoints`, export fields, `reverted` / `reapplied`).
 //! * The reply ends with one summary per object the command (or batch)
 //!   touched, as it is now: `{"name","tris","shells","boundary_loops",
 //!   "bbox"}` (of what export writes), or `{"name","deleted":true}`; and the
@@ -59,6 +59,7 @@ const PAYLOAD: &[&str] = &[
     "query",
     "uv",
     "limits",
+    "checkpoints",
     "glb_bytes",
     "path",
     "reverted",

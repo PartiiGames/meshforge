@@ -250,3 +250,47 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
     );
     Ok(Out { json: j, text: t })
 }
+
+/// `meshforge ops --format json-schema|gbnf`: the generated exports, printed
+/// as they are (text output; no `ok` key is added).
+pub fn export(format: &str, op: Option<&str>) -> CliResult<Out> {
+    use meshforge::command::schema_export as ex;
+    let unknown = |name: &str| {
+        CliError::usage(format!("unknown op '{name}'"))
+            .hint(format!("valid ops: {}", ALL_OPS.join(", ")))
+    };
+    let (json, text) = match (format, op) {
+        ("json-schema", None) => {
+            let v = ex::json_schema();
+            let t = serde_json::to_string_pretty(&v).unwrap_or_default();
+            (v, t)
+        }
+        ("json-schema", Some(name)) => {
+            let spec = ex::available_ops()
+                .find(|s| s.op == name)
+                .ok_or_else(|| unknown(name))?;
+            let v = ex::op_json_schema(spec);
+            let t = serde_json::to_string_pretty(&v).unwrap_or_default();
+            (v, t)
+        }
+        ("gbnf", None) => (Value::Null, ex::gbnf()),
+        ("gbnf", Some(name)) => {
+            return Err(CliError::usage(format!(
+                "--format gbnf prints the whole grammar; drop the op '{name}'"
+            ))
+            .hint(format!(
+                "the rule for it is {} in 'meshforge ops --format gbnf'",
+                ex::gbnf_op_rule(name)
+            )))
+        }
+        (f, _) => {
+            return Err(CliError::usage(format!("unknown format '{f}'"))
+                .hint("use json, json-schema or gbnf"))
+        }
+    };
+    let mut text = text;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(Out { json, text })
+}

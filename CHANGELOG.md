@@ -19,6 +19,8 @@ For game code written against rc.1, the short upgrade guide is
   replies are one short line per command plus a final per-object summary
   (`shells`, `boundary_loops`, `tris`, `bbox`); see "Brief replies" in
   docs/command-api.md.
+- Rust API: `Session::objects()` returns `&[Arc<SessionObject>]` (objects are
+  shared copy-on-write so checkpoints and undo copy only what changed).
 
 ### Added
 
@@ -41,6 +43,11 @@ For game code written against rc.1, the short upgrade guide is
   `{"tag":"cap_top"}` select its parts. Replies carry `closed`.
 - `loft` command: skins 2+ closed cross-sections (resampled to match) into a
   closed, tagged solid (sword blades, tree trunks).
+- Named checkpoints: `checkpoint`, `restore` (undoable), `list_checkpoints`,
+  `drop_checkpoint`; bounded by `checkpoint_memory_cap` and `max_checkpoints`
+  with a `checkpoint_limit` error, never silent eviction.
+- `meshforge ops --format json-schema|gbnf`: the command schema as JSON Schema
+  2020-12 or a llama.cpp GBNF grammar, generated from `ops_schema()`.
 - `"reply":"brief"` on any command, `set_limits` `default_reply`, and the
   CLI's `--brief` / `--full`. Brief replies are bounded (last 50 lines,
   32 object summaries, 32 entries per `query` list) and elide `glb_base64` / `stl_base64`.
