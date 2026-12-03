@@ -2297,6 +2297,16 @@ impl Session {
                 with,
                 epsilon,
             } => self.clearance(op, object, with, epsilon),
+            Command::Section {
+                object,
+                plane,
+                max_points,
+            } => self.section(op, object, plane, max_points),
+            Command::Contacts {
+                objects,
+                epsilon,
+                ground,
+            } => self.contacts(op, objects, epsilon, ground),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2595,6 +2605,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Query { .. }
         | Command::Distribute { .. }
         | Command::Clearance { .. }
+        | Command::Section { .. }
+        | Command::Contacts { .. }
         | Command::ExportGlb { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }

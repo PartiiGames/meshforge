@@ -229,6 +229,10 @@ const API = `declare module "meshforge" {
     placement?: { moved: Record<string, Vec3>; contact?: Vec3 };
     /** clearance: gap and closest points, or overlap depth and the move that separates. */
     clearance?: { distance: number; touching: boolean; overlap: boolean; point_a?: Vec3; point_b?: Vec3; depth?: number; separate_by?: Vec3; crossing_point?: Vec3 };
+    /** section: the cut as polylines; area = outer loops minus holes. */
+    section?: { point: Vec3; normal: Vec3; closed_count: number; open_count: number; area: number; polylines: Array<{ closed: boolean; area?: number; hole?: boolean; length: number; point_count: number; points: Vec3[]; simplified?: boolean }> };
+    /** contacts: touching / overlapping pairs and floating (isolated) objects. */
+    contacts?: { pairs: Array<{ a: string; b: string; kind: "touching" | "overlapping"; depth?: number; separate_by?: Vec3 }>; isolated: string[]; grounded?: string[]; below_ground?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

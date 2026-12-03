@@ -425,3 +425,142 @@ fn clearance_is_read_only() {
     assert_eq!(r["history"]["undo"], h);
     assert!(r.get("changed_objects").is_none());
 }
+
+fn section(s: &mut Session, o: &str, plane: Value) -> Value {
+    ok(s, json!({"op":"section","object":o,"plane":plane}))["section"].clone()
+}
+
+#[test]
+fn section_of_a_cube_is_its_square() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":2}),
+    );
+    for (plane, area) in [
+        (json!({"axis":"y","offset":0.3}), 4.0),
+        (json!({"axis":"x","offset":-0.9}), 4.0),
+        // Through two opposite edges: a 2 x 2.828 rectangle.
+        (json!({"normal":[1,1,0]}), 4.0 * 2f64.sqrt()),
+        // On the top face itself (vertices on the plane count as above it).
+        (json!({"axis":"y","offset":1.0}), 4.0),
+    ] {
+        let r = section(&mut s, "c", plane.clone());
+        assert_eq!(r["closed_count"], 1, "{plane}: {r}");
+        assert_eq!(r["open_count"], 0);
+        let p = &r["polylines"][0];
+        assert_eq!(p["closed"], true);
+        assert!(p.get("hole").is_none());
+        assert_near(p["area"].as_f64().unwrap(), area, 1e-5);
+        assert_near(r["area"].as_f64().unwrap(), area, 1e-5);
+        assert_eq!(p["point_count"], 4, "{plane}: {p}");
+    }
+    let r = section(&mut s, "c", json!({"axis":"y","offset":0.3}));
+    assert_near(r["polylines"][0]["length"].as_f64().unwrap(), 8.0, 1e-5);
+    for p in r["polylines"][0]["points"].as_array().unwrap() {
+        assert_near(p[1].as_f64().unwrap(), 0.3, 1e-6);
+    }
+    // A miss warns.
+    let r = ok(
+        &mut s,
+        json!({"op":"section","object":"c","plane":{"axis":"y","offset":5}}),
+    );
+    assert_eq!(r["section"]["polylines"], json!([]));
+    assert!(r["warnings"][0].as_str().unwrap().contains("misses"));
+    // Bad planes.
+    let e = err(
+        &mut s,
+        json!({"op":"section","object":"c","plane":{"axis":"y","normal":[0,1,0]}}),
+    );
+    assert_eq!(e["field"], "plane");
+    let e = err(
+        &mut s,
+        json!({"op":"section","object":"c","plane":{"normal":[0,0,0]}}),
+    );
+    assert_eq!(e["field"], "plane.normal");
+}
+
+#[test]
+fn section_of_a_tube_has_a_hole_and_an_open_sheet_is_open() {
+    let mut s = Session::new();
+    boxed(&mut s, "outer", [2.0, 1.0, 2.0], [0.0, 0.0, 0.0]);
+    boxed(&mut s, "inner", [1.0, 2.0, 1.0], [0.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"outer","with":"inner","mode":"difference"}),
+    );
+    let r = section(&mut s, "outer", json!({"axis":"y","offset":0.1}));
+    assert_eq!(r["closed_count"], 2, "{r}");
+    let p = r["polylines"].as_array().unwrap();
+    assert_eq!(p[0]["hole"].as_bool().unwrap_or(false), false);
+    assert_eq!(p[1]["hole"], true);
+    assert_near(p[0]["area"].as_f64().unwrap(), 4.0, 1e-5);
+    assert_near(p[1]["area"].as_f64().unwrap(), 1.0, 1e-5);
+    assert_near(r["area"].as_f64().unwrap(), 3.0, 1e-5);
+    // A grid (open sheet) in XY cut by x = 0.1: one open line.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4}),
+    );
+    let r = section(&mut s, "g", json!({"axis":"x","offset":0.1}));
+    assert_eq!(r["open_count"], 1, "{r}");
+    let p = &r["polylines"][0];
+    assert_eq!(p["closed"], false);
+    assert!(p.get("area").is_none());
+    assert_near(p["length"].as_f64().unwrap(), 1.0, 1e-5);
+    // Thinning keeps the measures.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":1,"segments":64,"rings":32}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"section","object":"ball","plane":{"axis":"y"},"max_points":16}),
+    )["section"]
+        .clone();
+    let p = &r["polylines"][0];
+    assert_eq!(p["point_count"], 64);
+    assert_eq!(p["simplified"], true);
+    assert_eq!(p["points"].as_array().unwrap().len(), 16);
+    // A regular 64-gon of circumradius 1.
+    let a = 32.0 * (2.0 * std::f64::consts::PI / 64.0).sin();
+    assert_near(p["area"].as_f64().unwrap(), a, 1e-4);
+}
+
+#[test]
+fn contacts_find_touching_overlapping_and_floating_parts() {
+    let mut s = Session::new();
+    boxed(&mut s, "crate", [1.0, 1.0, 1.0], [0.0, 0.5, 0.0]);
+    boxed(&mut s, "lid", [1.0, 0.1, 1.0], [0.0, 5.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"place","object":"lid","target":"crate","mode":"on"}),
+    );
+    boxed(&mut s, "nail", [0.02, 0.3, 0.02], [0.0, 1.0, 0.0]);
+    boxed(&mut s, "balloon", [0.2, 0.2, 0.2], [3.0, 2.0, 0.0]);
+    boxed(&mut s, "stake", [0.1, 1.0, 0.1], [-2.0, 0.2, 0.0]);
+    let r = ok(&mut s, json!({"op":"contacts","ground":true}));
+    let c = &r["contacts"];
+    let pairs = c["pairs"].as_array().unwrap();
+    let find = |a: &str, b: &str| {
+        pairs
+            .iter()
+            .find(|p| p["a"] == a && p["b"] == b)
+            .unwrap_or_else(|| panic!("no pair {a}-{b}: {c}"))
+    };
+    assert_eq!(find("crate", "lid")["kind"], "touching");
+    let n = find("crate", "nail");
+    assert_eq!(n["kind"], "overlapping");
+    assert_eq!(find("lid", "nail")["kind"], "overlapping");
+    assert_eq!(pairs.len(), 3, "{c}");
+    assert_eq!(c["isolated"], json!(["balloon"]));
+    assert_eq!(c["grounded"], json!(["crate"]));
+    assert_eq!(c["below_ground"], json!(["stake"]));
+    // Without ground, the stake floats too; a subset only checks those.
+    let r = ok(
+        &mut s,
+        json!({"op":"contacts","objects":["crate","lid","stake"]}),
+    );
+    assert_eq!(r["contacts"]["isolated"], json!(["stake"]));
+    assert!(r["contacts"].get("grounded").is_none());
+}

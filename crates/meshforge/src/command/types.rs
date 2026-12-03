@@ -647,6 +647,50 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epsilon: Option<f32>,
     },
+    /// Read-only: the cross-section of an object by a plane, as polylines
+    /// with their areas and closed flags.
+    Section {
+        /// The object.
+        object: String,
+        /// The cutting plane.
+        plane: PlaneArg,
+        /// Most points listed over all polylines (default 512); longer
+        /// lines are thinned evenly (areas and lengths stay exact).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_points: Option<usize>,
+    },
+    /// Read-only: which objects touch or overlap, and which touch nothing.
+    Contacts {
+        /// Objects to check (default: every object).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Gaps at or below this count as touching (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epsilon: Option<f32>,
+        /// Also report objects resting on (or sunk below) the ground plane
+        /// y = 0 (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ground: bool,
+    },
+}
+
+/// A plane: `axis` + `offset` (`{"axis":"y","offset":0.5}` is y = 0.5), or
+/// `normal` through `point` (default origin).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneArg {
+    /// Plane normal to this axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    /// With `axis`: the plane's coordinate on it (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f32>,
+    /// Normal of the plane (any length > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<[f32; 3]>,
+    /// With `normal`: a point on the plane (default origin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f32; 3]>,
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -690,6 +734,8 @@ pub const ALL_OPS: &[&str] = &[
     "ground",
     "distribute",
     "clearance",
+    "section",
+    "contacts",
 ];
 
 impl Command {
@@ -734,6 +780,8 @@ impl Command {
             Command::Ground { .. } => "ground",
             Command::Distribute { .. } => "distribute",
             Command::Clearance { .. } => "clearance",
+            Command::Section { .. } => "section",
+            Command::Contacts { .. } => "contacts",
         }
     }
 }
@@ -1583,6 +1631,12 @@ pub struct CommandResult {
     /// `clearance` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearance: Option<ClearanceInfo>,
+    /// `section` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionInfo>,
+    /// `contacts` output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<ContactsInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -2082,4 +2136,77 @@ pub struct ClearanceInfo {
     /// is wholly inside the other).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crossing_point: Option<[f32; 3]>,
+}
+
+/// One polyline of a `section`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SectionPolyline {
+    /// Closed loop (the last point joins the first; not repeated).
+    pub closed: bool,
+    /// Closed lines: the area enclosed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// Closed lines of a closed mesh: a hole in the section (it winds the
+    /// other way round).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hole: bool,
+    /// Length (perimeter of a closed line).
+    pub length: f64,
+    /// Number of points of the full line.
+    pub point_count: usize,
+    /// Points (world), thinned evenly when `simplified`.
+    pub points: Vec<[f32; 3]>,
+    /// `points` lists only some of the line's points (`max_points`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub simplified: bool,
+}
+
+/// Output of `section`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SectionInfo {
+    /// The plane used: a point on it and its unit normal.
+    pub point: [f32; 3],
+    /// Unit normal.
+    pub normal: [f32; 3],
+    /// Closed loops.
+    pub closed_count: usize,
+    /// Open polylines (the mesh has boundary edges where they end).
+    pub open_count: usize,
+    /// Area of the solid's cut: outer loops minus holes.
+    pub area: f64,
+    /// The polylines, longest first.
+    pub polylines: Vec<SectionPolyline>,
+}
+
+/// Two objects that touch or overlap.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ContactPair {
+    /// First object.
+    pub a: String,
+    /// Second object.
+    pub b: String,
+    /// `touching` or `overlapping`.
+    pub kind: String,
+    /// Overlapping: how far `a` must move to come free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f32>,
+    /// Overlapping: the move of `a` that separates them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separate_by: Option<[f32; 3]>,
+}
+
+/// Output of `contacts`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ContactsInfo {
+    /// Pairs that touch or overlap.
+    pub pairs: Vec<ContactPair>,
+    /// Objects that touch nothing (with `ground`, not the ground either):
+    /// floating parts.
+    pub isolated: Vec<String>,
+    /// With `ground`: objects whose lowest point is at y = 0 (within epsilon).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grounded: Option<Vec<String>>,
+    /// With `ground`: objects reaching below y = 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below_ground: Option<Vec<String>>,
 }

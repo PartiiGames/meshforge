@@ -411,3 +411,145 @@ pub(crate) fn penetration(a: &Geo, b: &Geo) -> Option<(f32, Point3)> {
     }
     best.map(|(s, d)| (s as f32, f3(d)))
 }
+
+/// One cross-section polyline.
+pub(crate) struct SectionLine {
+    /// Points in order (a closed line does not repeat its first point).
+    pub points: Vec<Point3>,
+    pub closed: bool,
+    /// Closed lines: area enclosed, signed: positive for an outer boundary
+    /// of a closed outward-facing mesh (counter-clockwise seen from the
+    /// plane normal's side), negative for a hole.
+    pub signed_area: f64,
+    /// Length along the line (closing segment included).
+    pub length: f64,
+}
+
+/// Cuts the mesh's triangles with the plane through `point` with unit
+/// normal `n` and chains the pieces into polylines. Vertices exactly on
+/// the plane count as being on its positive side, so every crossing point
+/// lies on one mesh edge and lines chain exactly (by edge) with no welding
+/// tolerance.
+pub(crate) fn section(m: &Mesh, point: Point3, n: Vec3) -> Vec<SectionLine> {
+    use std::collections::BTreeMap;
+    let pos = m.positions();
+    let (o, n) = (d3(point), d3(n));
+    let side = |v: u32| dot(sub(d3(pos[v as usize]), o), n);
+    let cut = |i: u32, j: u32| -> V {
+        let (i, j) = if i < j { (i, j) } else { (j, i) };
+        let (si, sj) = (side(i), side(j));
+        let (pi, pj) = (d3(pos[i as usize]), d3(pos[j as usize]));
+        add(pi, mul(sub(pj, pi), si / (si - sj)))
+    };
+    let key = |i: u32, j: u32| if i < j { (i, j) } else { (j, i) };
+    // Segment per crossed triangle, from where its boundary leaves the
+    // positive side to where it enters (keyed by those edges).
+    let mut next: BTreeMap<(u32, u32), ((u32, u32), V)> = BTreeMap::new();
+    let mut ends: std::collections::BTreeSet<(u32, u32)> = Default::default();
+    for t in m.to_triangles() {
+        let pos_side = t.map(|v| side(v) >= 0.0);
+        if pos_side.iter().all(|&s| s) || pos_side.iter().all(|&s| !s) {
+            continue;
+        }
+        let (mut exit, mut enter) = (None, None);
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            match (pos_side[k], pos_side[(k + 1) % 3]) {
+                (true, false) => exit = Some((a, b)),
+                (false, true) => enter = Some((a, b)),
+                _ => {}
+            }
+        }
+        let (Some(x), Some(e)) = (exit, enter) else {
+            continue;
+        };
+        let (kx, ke) = (key(x.0, x.1), key(e.0, e.1));
+        next.insert(kx, (ke, cut(x.0, x.1)));
+        ends.insert(ke);
+    }
+    // Basis of the plane with u x v = n, for areas.
+    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = {
+        let c = cross(helper, n);
+        mul(c, 1.0 / len(c))
+    };
+    let v = cross(n, u);
+    let mut out = Vec::new();
+    let mut used: std::collections::BTreeSet<(u32, u32)> = Default::default();
+    // Open lines first (starting where no segment ends), then cycles.
+    let starts: Vec<(u32, u32)> = next
+        .keys()
+        .filter(|k| !ends.contains(k))
+        .chain(next.keys())
+        .copied()
+        .collect();
+    for s in starts {
+        if used.contains(&s) {
+            continue;
+        }
+        let mut pts: Vec<V> = Vec::new();
+        let mut k = s;
+        let mut closed = false;
+        loop {
+            if !used.insert(k) {
+                closed = k == s;
+                break;
+            }
+            match next.get(&k) {
+                Some(&(nk, p)) => {
+                    pts.push(p);
+                    k = nk;
+                }
+                None => {
+                    // The last point: the edge the previous segment entered.
+                    let (i, j) = k;
+                    pts.push(cut(i, j));
+                    break;
+                }
+            }
+        }
+        // Drop repeated points, and points where the line runs straight on (where it crosses a
+        // quad's triangulation diagonal, or a vertex mid-way along a flat
+        // face): they carry no shape.
+        let straight = |a: V, b: V, c: V| {
+            let (d1, d2) = (sub(b, a), sub(c, b));
+            // A repeat of the previous point (the plane through a vertex
+            // cuts several of its edges there) goes too.
+            len(d1) <= 1e-9 * (1.0 + len(a))
+                || (dot(d1, d2) > 0.0 && len(cross(d1, d2)) <= 1e-6 * len(d1) * len(d2))
+        };
+        let mut i = 0;
+        while pts.len() > 3 && i < pts.len() {
+            let np = pts.len();
+            if !closed && (i == 0 || i == np - 1) {
+                i += 1;
+                continue;
+            }
+            let (a, c) = (pts[(i + np - 1) % np], pts[(i + 1) % np]);
+            if straight(a, pts[i], c) {
+                pts.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let mut length = 0.0;
+        let mut area2 = 0.0;
+        let np = pts.len();
+        let segs = if closed { np } else { np.saturating_sub(1) };
+        for i in 0..segs {
+            let (a, b) = (pts[i], pts[(i + 1) % np]);
+            length += len(sub(b, a));
+            if closed {
+                let (pa, pb) = (sub(a, o), sub(b, o));
+                area2 += dot(pa, u) * dot(pb, v) - dot(pb, u) * dot(pa, v);
+            }
+        }
+        out.push(SectionLine {
+            points: pts.into_iter().map(f3).collect(),
+            closed,
+            signed_area: area2 / 2.0,
+            length,
+        });
+    }
+    out
+}

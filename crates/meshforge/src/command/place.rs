@@ -476,6 +476,182 @@ impl Session {
     }
 }
 
+impl Session {
+    pub(super) fn section(
+        &self,
+        op: &str,
+        object: String,
+        plane: PlaneArg,
+        max_points: Option<usize>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let plane_hint = "give {\"axis\":\"y\",\"offset\":0.5} or {\"normal\":[0,1,0],\"point\":[0,0.5,0]}";
+        let (point, normal) = match (plane.axis, plane.normal) {
+            (Some(a), None) => {
+                if plane.point.is_some() {
+                    return Err(CommandError::invalid_with("plane.point", "goes with normal, not axis", "omit it", plane_hint));
+                }
+                let off = plane.offset.unwrap_or(0.0);
+                finite("plane.offset", &[off])?;
+                let k = match a {
+                    Axis::X => 0,
+                    Axis::Y => 1,
+                    Axis::Z => 2,
+                };
+                let mut p = [0.0f32; 3];
+                let mut n = [0.0f32; 3];
+                p[k] = off;
+                n[k] = 1.0;
+                (p, n)
+            }
+            (None, Some(n)) => {
+                if plane.offset.is_some() {
+                    return Err(CommandError::invalid_with("plane.offset", "goes with axis, not normal", "omit it", plane_hint));
+                }
+                finite("plane.normal", &n)?;
+                let l = crate::math::length(n);
+                if l <= 1e-12 {
+                    return Err(CommandError::invalid_with("plane.normal", "has zero length", "a non-zero vector", plane_hint));
+                }
+                let p = plane.point.unwrap_or([0.0; 3]);
+                finite("plane.point", &p)?;
+                (p, n.map(|x| x / l))
+            }
+            _ => {
+                return Err(CommandError::invalid_with(
+                    "plane",
+                    "give exactly one of axis or normal",
+                    "axis (+ offset) or normal (+ point)",
+                    plane_hint,
+                ))
+            }
+        };
+        let limit = max_points.unwrap_or(512).max(1);
+        let ev = self.objects[idx].evaluated();
+        let mut lines = spatial::section(&ev, point, normal);
+        lines.sort_by(|a, b| b.length.total_cmp(&a.length));
+        let total: usize = lines.iter().map(|l| l.points.len()).sum();
+        let stride = total.div_ceil(limit).max(1);
+        let mut info = SectionInfo {
+            point,
+            normal,
+            ..Default::default()
+        };
+        let closed_mesh = ev.boundary_loops().is_empty();
+        for l in lines {
+            if l.closed {
+                info.closed_count += 1;
+                info.area += l.signed_area;
+            } else {
+                info.open_count += 1;
+            }
+            let n = l.points.len();
+            let pts: Vec<[f32; 3]> = if stride > 1 {
+                l.points.iter().step_by(stride).copied().collect()
+            } else {
+                l.points
+            };
+            info.polylines.push(SectionPolyline {
+                closed: l.closed,
+                area: l.closed.then_some(l.signed_area.abs()),
+                hole: l.closed && closed_mesh && l.signed_area < 0.0,
+                length: l.length,
+                point_count: n,
+                simplified: pts.len() < n,
+                points: pts,
+            });
+        }
+        let mut res = CommandResult {
+            op: op.into(),
+            object: Some(object),
+            section: Some(info),
+            ..Default::default()
+        };
+        if res.section.as_ref().is_some_and(|s| s.polylines.is_empty()) {
+            let b = ev.bounding_box();
+            res.warnings.push(match b {
+                Some(b) => format!(
+                    "the plane misses the object (its box is {} to {}); move the plane inside it",
+                    r4(b.min),
+                    r4(b.max)
+                ),
+                None => "the object has no geometry".into(),
+            });
+        }
+        Ok(res)
+    }
+
+    pub(super) fn contacts(
+        &self,
+        op: &str,
+        objects: Option<Vec<String>>,
+        epsilon: Option<f32>,
+        ground: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let names: Vec<String> = match objects {
+            Some(n) => n,
+            None => self.objects.iter().map(|o| o.name.clone()).collect(),
+        };
+        let idxs = self.require_all("objects", &names)?;
+        let eps = super::positive("epsilon", epsilon, 1e-4)?;
+        let geos: Vec<Option<Geo>> = idxs.iter().map(|&i| Geo::new(&self.objects[i].evaluated())).collect();
+        let mut info = ContactsInfo::default();
+        let mut touched = vec![false; idxs.len()];
+        for i in 0..idxs.len() {
+            for j in i + 1..idxs.len() {
+                let (Some(a), Some(b)) = (&geos[i], &geos[j]) else {
+                    continue;
+                };
+                let apart = (0..3).any(|k| {
+                    a.bbox.min[k] > b.bbox.max[k] + eps || b.bbox.min[k] > a.bbox.max[k] + eps
+                });
+                if apart {
+                    continue;
+                }
+                let c = clearance_info(a, b, eps);
+                if c.overlap || c.touching {
+                    touched[i] = true;
+                    touched[j] = true;
+                    info.pairs.push(ContactPair {
+                        a: names[i].clone(),
+                        b: names[j].clone(),
+                        kind: if c.overlap { "overlapping" } else { "touching" }.into(),
+                        depth: c.depth,
+                        separate_by: c.separate_by,
+                    });
+                }
+            }
+        }
+        if ground {
+            let (mut on, mut below) = (Vec::new(), Vec::new());
+            for (i, g) in geos.iter().enumerate() {
+                let Some(g) = g else { continue };
+                let y = g.bbox.min[1];
+                if y < -eps {
+                    below.push(names[i].clone());
+                    touched[i] = true;
+                } else if y <= eps {
+                    on.push(names[i].clone());
+                    touched[i] = true;
+                }
+            }
+            info.grounded = Some(on);
+            info.below_ground = Some(below);
+        }
+        info.isolated = names
+            .iter()
+            .zip(&touched)
+            .filter(|(_, &t)| !t)
+            .map(|(n, _)| n.clone())
+            .collect();
+        Ok(CommandResult {
+            op: op.into(),
+            contacts: Some(info),
+            ..Default::default()
+        })
+    }
+}
+
 /// Clearance between two meshes (see [`ClearanceInfo`]).
 pub(crate) fn clearance_info(a: &Geo, b: &Geo, eps: f32) -> ClearanceInfo {
     let (dist, pa, pb) = spatial::closest(a, b);

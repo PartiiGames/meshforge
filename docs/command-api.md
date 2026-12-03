@@ -93,6 +93,7 @@ through JSON commands. The same contract works natively
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `placement` | `place`, `ground`, `distribute`: `{moved: {object: [dx,dy,dz]}, contact}` |
 | `clearance` | `clearance`: distance, closest points, or overlap depth |
+| `section`, `contacts` | output of `section` / `contacts` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -902,6 +903,45 @@ Result `clearance`:
 `depth` is the shortest push-out among the 26 axis, edge and corner
 directions and the line between the box centres: exact for boxes and
 spheres, an upper bound in general.
+
+### section
+
+Read-only: cuts an object with a plane and returns the cut as polylines.
+`plane` is `{"axis":"y","offset":0.5}` (the plane y = 0.5) or
+`{"normal":[1,1,0],"point":[0,0,0]}` (`point` defaults to the origin).
+Vertices exactly on the plane count as above it, so a plane through a face
+gives that face's outline. Points where the line runs straight on (a
+quad's triangulation diagonal) are left out.
+
+```json
+{"op":"section","object":"toybox","plane":{"axis":"y","offset":0.5}}
+```
+
+Result `section`: `point` and unit `normal` of the plane, `closed_count`,
+`open_count`, `area` (the solid's cut: outer loops minus holes) and
+`polylines`, longest first, each `{closed, area (closed only), hole (a
+hole in a closed mesh's cut), length, point_count, points, simplified}`.
+`max_points` (default 512) caps the points listed over all lines; longer
+lines are thinned evenly and say `"simplified":true` (areas and lengths
+stay exact). An open line means the mesh has boundary edges there. A plane
+that misses the object gives no polylines and a warning with the object's
+box.
+
+### contacts
+
+Read-only: which objects touch or overlap, and which touch nothing
+(floating parts). `objects` (default every object), `epsilon` (default
+0.0001), `ground` (default false: also check the ground plane y = 0;
+resting on it counts as touching).
+
+```json
+{"op":"contacts","ground":true}
+```
+
+Result `contacts`: `pairs` `[{a, b, kind: "touching" | "overlapping",
+depth, separate_by}]` (`separate_by` moves `a`), `isolated` (objects
+touching nothing), and with `ground` `grounded` (lowest point at y = 0)
+and `below_ground`.
 
 ## Batches
 

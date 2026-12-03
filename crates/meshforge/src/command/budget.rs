@@ -510,7 +510,9 @@ impl Session {
             | Command::Place { .. }
             | Command::Ground { .. }
             | Command::Distribute { .. }
-            | Command::Clearance { .. } => None,
+            | Command::Clearance { .. }
+            | Command::Section { .. }
+            | Command::Contacts { .. } => None,
         }
     }
 

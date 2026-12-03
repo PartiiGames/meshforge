@@ -735,6 +735,31 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"clearance","object":"lid","with":"crate"}"#,
     },
+    OpSpec {
+        op: "section",
+        summary: "Read-only: cuts an object with a plane and returns the cut as polylines (points, closed flag, area, length) plus the solid's cut area (outer loops minus holes). Changes nothing.",
+        fields: &[
+            OBJECT,
+            Field::req("plane", "object", "The plane: axis (+ offset), or normal (+ point).").children(&[
+                Field::opt("axis", "string", "Plane normal to this axis.").enums(&["x", "y", "z"]),
+                Field::opt("offset", "number", "With axis: the plane's coordinate on it.").def("0"),
+                Field::opt("normal", "number[3]", "Plane normal (any non-zero length)."),
+                Field::opt("point", "number[3]", "With normal: a point on the plane. Default: origin."),
+            ]),
+            Field::opt("max_points", "int", "Most points listed over all polylines; longer lines are thinned evenly (areas and lengths stay exact).").def("512").at_least(1.0),
+        ],
+        example: r#"{"op":"section","object":"crate","plane":{"axis":"y","offset":0.5}}"#,
+    },
+    OpSpec {
+        op: "contacts",
+        summary: "Read-only: which objects touch or overlap (with depth and the move that separates), and which touch nothing (floating parts). Changes nothing.",
+        fields: &[
+            Field::opt("objects", "string[]", "Objects to check. Default: every object."),
+            Field::opt("epsilon", "number", "Gaps at or below this count as touching.").def("0.0001").positive(),
+            Field::opt("ground", "bool", "Also report objects resting on (grounded) or sunk below (below_ground) y = 0; resting on the ground counts as touching.").def("false"),
+        ],
+        example: r#"{"op":"contacts","ground":true}"#,
+    },
 ];
 
 /// One key of the `select` selector.

@@ -1496,6 +1496,25 @@ fn place_and_clearance_round_trip_through_a_session() {
     let j = r.json();
     let min_y = j["results"][2]["query"]["bbox"]["min"][1].as_f64().unwrap();
     assert!(min_y.abs() < 1e-6, "{j}");
+    // section and contacts are read-only too.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"[{"op":"section","object":"crate","plane":{"axis":"y","offset":0.5}},{"op":"contacts","ground":true}]"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert!((j["results"][0]["section"]["area"].as_f64().unwrap() - 1.0).abs() < 1e-5, "{j}");
+    assert_eq!(j["results"][1]["contacts"]["pairs"][0]["kind"], "touching", "{j}");
+    assert_eq!(j["results"][1]["contacts"]["grounded"], serde_json::json!(["crate"]));
+    let log = std::fs::read_to_string(d.join("s.mfs")).unwrap();
+    assert!(!log.contains("contacts") && !log.contains("\"section\""), "{log}");
     // A bad mode field fails with a fix hint.
     let r = run_in(
         &d,
