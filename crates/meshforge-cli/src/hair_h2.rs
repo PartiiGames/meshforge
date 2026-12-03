@@ -1014,7 +1014,7 @@ pub fn coverage(a: &CovArgs) -> CliResult<Out> {
         v["source"] = json!(source);
         res.insert(tn.clone(), v);
     }
-    let j = json!({"style": inp.style, "measure": "render coverage v2 (head skin under the scalp recoloured)", "tiers": res});
+    let j = json!({"style": inp.style, "measure": "render coverage v3 (head skin under the scalp recoloured; holes ringed by hair)", "tiers": res});
     if let Some(o) = &a.out {
         write_file(o, serde_json::to_string_pretty(&j).unwrap_or_default().as_bytes())?;
     }

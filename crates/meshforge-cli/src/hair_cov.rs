@@ -97,11 +97,17 @@ pub(super) struct ViewCov {
     pub bare_px: u32,
     pub spots: u32,
     pub largest: u32,
+    /// Holes: bare blobs (3+ px) ringed by hair (at least 75 % of their
+    /// border is hair): scalp seen between cards, as opposed to bare scalp
+    /// at the edge of the hair (a parting, a fade, a soft hairline).
+    pub holes: u32,
+    /// Pixels in holes, % of the scalp pixels.
+    pub hole_pct: f32,
 }
 
 impl ViewCov {
     fn json(&self) -> Value {
-        json!({"scalp_px": self.scalp_px, "bare_pct": (self.bare_pct * 100.0).round() / 100.0, "bare_px": self.bare_px, "spots": self.spots, "largest": self.largest})
+        json!({"scalp_px": self.scalp_px, "bare_pct": (self.bare_pct * 100.0).round() / 100.0, "bare_px": self.bare_px, "spots": self.spots, "largest": self.largest, "holes": self.holes, "hole_pct": (self.hole_pct * 100.0).round() / 100.0})
     }
 }
 
@@ -182,18 +188,23 @@ pub(super) fn view(cam: &Camera, sc: &Scene, xf: Option<(&BoneXf, &BoneXf)>, set
                 }
             }
             v.bare_pct = if v.scalp_px > 0 { (100.0 * sum / v.scalp_px as f64) as f32 } else { 0.0 };
-            let (spots, largest) = blobs(&bare, cam.width, cam.height, 3);
+            // Hair: pixels the hair changed (against the hairless render).
+            let hair: Vec<bool> = (0..n).map(|i| diff(&r2, &r0, i) > 12.0).collect();
+            let (spots, largest, holes, hole_px) = blobs(&bare, &hair, cam.width, cam.height, 3);
             v.spots = spots;
             v.largest = largest;
+            v.holes = holes;
+            v.hole_pct = if v.scalp_px > 0 { 100.0 * hole_px as f32 / v.scalp_px as f32 } else { 0.0 };
             v
         })
         .collect()
 }
 
-/// 4-connected components of `m` with at least `min` pixels: (count, largest).
-fn blobs(m: &[bool], w: usize, h: usize, min: u32) -> (u32, u32) {
+/// 4-connected components of `m` with at least `min` pixels: (count,
+/// largest, holes, hole pixels). A hole's border is at least 75 % `ring`.
+fn blobs(m: &[bool], ring: &[bool], w: usize, h: usize, min: u32) -> (u32, u32, u32, u32) {
     let mut seen = vec![false; m.len()];
-    let (mut count, mut largest) = (0u32, 0u32);
+    let (mut count, mut largest, mut holes, mut hole_px) = (0u32, 0u32, 0u32, 0u32);
     let mut stack = Vec::new();
     for s in 0..m.len() {
         if !m[s] || seen[s] {
@@ -201,35 +212,44 @@ fn blobs(m: &[bool], w: usize, h: usize, min: u32) -> (u32, u32) {
         }
         seen[s] = true;
         stack.push(s);
-        let mut size = 0u32;
+        let (mut size, mut border, mut ringed) = (0u32, 0u32, 0u32);
         while let Some(i) = stack.pop() {
             size += 1;
             let (x, y) = (i % w, i / w);
-            let mut push = |j: usize| {
-                if m[j] && !seen[j] {
-                    seen[j] = true;
-                    stack.push(j);
+            let nb = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then(|| i + w),
+            ];
+            for j in nb {
+                match j {
+                    Some(j) if m[j] => {
+                        if !seen[j] {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    }
+                    Some(j) => {
+                        border += 1;
+                        if ring[j] {
+                            ringed += 1;
+                        }
+                    }
+                    None => border += 1,
                 }
-            };
-            if x > 0 {
-                push(i - 1);
-            }
-            if x + 1 < w {
-                push(i + 1);
-            }
-            if y > 0 {
-                push(i - w);
-            }
-            if y + 1 < h {
-                push(i + w);
             }
         }
         if size >= min {
             count += 1;
             largest = largest.max(size);
+            if border > 0 && ringed * 4 >= border * 3 {
+                holes += 1;
+                hole_px += size;
+            }
         }
     }
-    (count, largest)
+    (count, largest, holes, hole_px)
 }
 
 /// The sheet stills views plus the top: (name, direction from the target).
@@ -287,12 +307,16 @@ pub(super) fn measure_sets(
     let mut stills: Vec<serde_json::Map<String, Value>> = vec![serde_json::Map::new(); sets.len()];
     let mut still_mean = vec![0.0f32; sets.len()];
     let mut still_spots = vec![0u32; sets.len()];
+    let mut still_holes = vec![0.0f32; sets.len()];
     for (name, d) in VIEWS {
         let cam = still_cam(hc, top, d);
         let pv: Vec<(&CardSet, &[Point3])> = sets.iter().map(|s| (*s, s.pos.as_slice())).collect();
         for (k, v) in view(&cam, sc, None, &pv).into_iter().enumerate() {
             still_mean[k] += v.bare_pct / VIEWS.len() as f32;
             still_spots[k] += v.spots;
+            if name != "top" {
+                still_holes[k] += v.hole_pct / 3.0;
+            }
             stills[k].insert(name.to_string(), v.json());
         }
     }
@@ -301,6 +325,7 @@ pub(super) fn measure_sets(
     let mut strip: Vec<Vec<Value>> = vec![Vec::new(); sets.len()];
     let mut strip_mean = vec![0.0f32; sets.len()];
     let mut strip_spots = vec![0u32; sets.len()];
+    let mut strip_holes = vec![0.0f32; sets.len()];
     let mut rv: Vec<Vec<(f32, u32, f32)>> = vec![vec![(0.0, 0, 0.0); VIEWS.len()]; sets.len()];
     for i in 0..n {
         let f = kept[0][i].0;
@@ -309,6 +334,7 @@ pub(super) fn measure_sets(
         for (k, v) in view(&cam, sc, Some((&hx, &bx)), &pv).into_iter().enumerate() {
             strip_mean[k] += v.bare_pct / n as f32;
             strip_spots[k] += v.spots;
+            strip_holes[k] += v.hole_pct / n as f32;
             let mut j = v.json();
             j["frame"] = json!(f);
             strip[k].push(j);
@@ -327,10 +353,12 @@ pub(super) fn measure_sets(
         out[k].insert("stills".into(), Value::Object(stills[k].clone()));
         out[k].insert("stills_mean_bare_pct".into(), json!((still_mean[k] * 100.0).round() / 100.0));
         out[k].insert("stills_spots".into(), json!(still_spots[k]));
+        out[k].insert("stills_sheet_hole_pct".into(), json!((still_holes[k] * 100.0).round() / 100.0));
         if n > 0 {
             out[k].insert("run_strip".into(), Value::Array(strip[k].clone()));
             out[k].insert("run_strip_mean_bare_pct".into(), json!((strip_mean[k] * 100.0).round() / 100.0));
             out[k].insert("run_strip_spots".into(), json!(strip_spots[k]));
+            out[k].insert("run_strip_hole_pct".into(), json!((strip_holes[k] * 100.0).round() / 100.0));
             let mut m = serde_json::Map::new();
             for (vi, (name, _)) in VIEWS.iter().enumerate() {
                 let e = rv[k][vi];
