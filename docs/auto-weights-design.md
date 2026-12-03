@@ -1808,6 +1808,62 @@ library code; job 7bb59ed4): `chest_fold` with `face_jaw_probes` and
 `hlab_probe_cells`, `thumb_band`, `hand_shape`, `hip_crease`,
 `auto_weights_cc0`, `cc0_shoulder_style`.
 
+### 20.5 Back cap: the tee's back panel stays on the spine (hlab gate, 2026-12-03)
+
+hlab's own tee gate on 96332dd (their pipeline, face identity on) has one
+game cell over its 80° limit: the man's **reach to camera**, 89° against
+MakeHuman's 48, at the back of the tee (0, 140, -9 cm). The tee there
+takes the skin beside the spine: 1ee2048's tee rows hold UpperChest 0.37,
+RightShoulder 0.22, RightUpperArm 0.21, Chest 0.20 at (-11, 142, -9);
+MakeHuman's hold UpperChest 0.76, Chest 0.13 and 0.11 of arm. This is
+cause 4 of §20.1 on the man: the girdle and the arm reach the back beside
+the spine, and with the shoulders forward and the arms ahead they pull the
+back panel round.
+
+**Fix: the back cap** (part of `spine_spread`, with the neck base cap in
+the clavicle pass). Behind the neck joint (fading in over 0.3 clavicle
+lengths), within 0.6..1.0 of the shoulders' half span from the midline
+(full cap to none), from the clavicle head's height down to 1.0..1.5
+clavicle lengths under it, and fading out over the neck base (0..0.2 over
+the clavicle head, where the neck base cap takes over), the girdle's share
+(clavicle and every joint under it) is capped towards 0; what it loses goes
+to the spine chain by height, as the clavicle cap's excess does.
+
+Through the body-to-tee port (`tee_collar`, hlab's crew steps on the hero
+tee carried to the shipped game tee; a guide, not a gate: §20.6), the back
+panel rows move to MakeHuman's (job 0f3024c1):
+
+| (cm) | MakeHuman file | 96332dd port | this port |
+|---|---|---|---|
+| (-11, 142, -9) | UC 0.76, Chest 0.13, arm 0.11 | UC 0.39, RS 0.23, Chest 0.20, arm 0.18 | UC 0.62, Chest 0.24, arm 0.08, RS 0.07 |
+| (11, 142, -9) | UC 0.65, Chest 0.24, arm 0.11 | UC 0.36, Chest 0.27, LS 0.18, arm 0.18 | UC 0.54, Chest 0.33, arm 0.08, LS 0.05 |
+
+and the port's reach-to-camera fold on the man's game tee goes 57.9 →
+44.0, with shoulders forward-down 62.5 → 59.6, head down forward 63.2 →
+54.2, hunch 28.5 → 25.2, arms raised 42.8 → 42.8, big shrug 54.8 → 51.3.
+The narrower region (0.45..0.85) gives 42.4 there but leaves 0.14 + 0.14
+of girdle and arm on those rows; a floor on the cap (0.15 / 0.25 kept,
+jobs b3a3ab14) moves the rows less and the folds no lower.
+
+Skin under the tee (job 5f2ff7fe, a stand-in): game and full rows move by
+under 2° except the man full bow (42.2 → 30.2) and the woman full arms
+raised (39.0 → 76.0; MakeHuman 69.9; hlab's hero run judges it). The tall
+phone arms raised goes 17.5 → 20.9 (MakeHuman 18.1): reported, not gated,
+since hlab's phone and crowd tiers ship MakeHuman's weights in every
+build; the tall gate in `tee_body` now covers game and full.
+
+### 20.6 The body-to-tee port is a guide, not a gate
+
+hlab's fixed tee measure agrees with ours on their shipped files (1ee2048
+man game shoulders forward-down 34.9 against our 34.8, MakeHuman 28.6
+against 28.7). Our port of their body-to-tee steps (`tee_collar`) matches
+their tee rows to a mean 0.03–0.05 per vertex on the panel, but not their
+folds: the collar's rib triangles turn a 0.05 row difference into 30–90°
+(jobs 8e00a16e, 061d6e32 at game; b787ea52 at hero, where the port's rows
+land on hlab's exact vertices and still miss: man shoulders forward-down
+98 against the file's 131 for MakeHuman, 51 against 163 for 1ee2048). The
+gate is hlab's pipeline on each candidate commit.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

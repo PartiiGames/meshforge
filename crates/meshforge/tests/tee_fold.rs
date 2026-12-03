@@ -1331,8 +1331,10 @@ fn body_report(b: &Body, tier: &str) {
     eprintln!("   hlab fold, {tier}: {}", names.join(" "));
     eprint!("{rows}");
     // design §20.4: on hlab's tall body the skin under the tee folds no
-    // more than MakeHuman's in arms raised and big shrug
-    if b.name.contains("tall") {
+    // more than MakeHuman's in arms raised and big shrug (game and full:
+    // hlab's phone and crowd tiers ship MakeHuman's weights in every build,
+    // so the phone row is reported, not gated)
+    if b.name.contains("tall") && tier != "phone" {
         let get = |n: &str| skin_folds.iter().find(|x| x.0 == n).map(|x| &x.1);
         if let (Some(mh), Some(new)) = (get("MH"), get("new")) {
             for p in ["arms raised", "big shrug"] {

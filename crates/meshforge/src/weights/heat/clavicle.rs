@@ -149,8 +149,8 @@ const NT1: f32 = 0.5;
 const NK: f32 = 0.15;
 /// Back cap (design §20.5), see [`back_cap`].
 const BZ: f32 = 0.3;
-const BX0: f32 = 0.45;
-const BX1: f32 = 0.85;
+const BX0: f32 = 0.6;
+const BX1: f32 = 1.0;
 const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
 const BU0: f32 = 0.0;
@@ -200,10 +200,6 @@ fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     Some(1.0 - up * top * (1.0 - side) * (1.0 - NK))
 }
 
-fn tv(name: &str, d: f32) -> f32 {
-    std::env::var(format!("MF_BACK_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
-}
-
 /// Back cap (design §20.5): girdle cap at `p` on the back beside the spine,
 /// or `None` where there is none. Behind the neck joint (fading in over
 /// `BZ` clavicle lengths), within `BX0`..`BX1` of the shoulders' half span
@@ -217,22 +213,22 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     if hx <= 0.0 {
         return None;
     }
-    let back = smoothstep((np[2] - p[2]) / gd.l / tv("BZ", BZ));
+    let back = smoothstep((np[2] - p[2]) / gd.l / BZ);
     if back <= 0.0 {
         return None;
     }
-    let side = smoothstep(((p[0] - np[0]).abs() / hx - tv("BX0", BX0)) / (tv("BX1", BX1) - tv("BX0", BX0)));
+    let side = smoothstep(((p[0] - np[0]).abs() / hx - BX0) / (BX1 - BX0));
     if side >= 1.0 {
         return None;
     }
     let below = (gd.c[1] - p[1]) / gd.l;
-    let low = 1.0 - smoothstep((below - tv("BD0", BD0)) / (tv("BD1", BD1) - tv("BD0", BD0)));
-    let top = 1.0 - smoothstep((-below - tv("BU0", BU0)) / (tv("BU1", BU1) - tv("BU0", BU0)));
-    let g = back * (1.0 - side) * low * top * tv("K", 1.0);
+    let low = 1.0 - smoothstep((below - BD0) / (BD1 - BD0));
+    let top = 1.0 - smoothstep((-below - BU0) / (BU1 - BU0));
+    let g = back * (1.0 - side) * low * top;
     if g <= 0.0 {
         return None;
     }
-    Some(1.0 - g * (1.0 - tv("FL", 0.0)))
+    Some(1.0 - g)
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
@@ -412,7 +408,7 @@ fn cap_rows(
         for (i, gd) in gs.iter().enumerate() {
             let c = cap(pos[v], gd);
             let nc = if neck_base { neck_cap(pos[v], gd) } else { None };
-            let bc = if neck_base && tv("ON", 1.0) > 0.0 { back_cap(pos[v], gd) } else { None };
+            let bc = if neck_base { back_cap(pos[v], gd) } else { None };
             if c.is_none() && nc.is_none() && bc.is_none() {
                 continue;
             }
