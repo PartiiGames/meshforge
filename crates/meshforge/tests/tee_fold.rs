@@ -812,8 +812,13 @@ fn print_profile(b: &Body, mask: &[bool], sets: &[(&str, &[Influences4])]) {
 }
 
 /// hlab's cell spots (cm, the bodies named): (body, label, point).
-const SPOTS: [(&str, &str, [f32; 3]); 9] = [
+const SPOTS: [(&str, &str, [f32; 3]); 12] = [
     ("man", "collar", [-7.7, 156.5, 2.2]),
+    // hlab's worst hero edges on eda9df1: shoulders back (back armpit) and
+    // bow (front armpit)
+    ("man", "armpit back L", [14.0, 137.0, -7.0]),
+    ("man", "armpit front R", [-15.0, 134.0, 11.0]),
+    ("woman", "armpit back R", [-12.8, 127.1, -4.0]),
     ("man", "collar L", [7.7, 156.5, 2.2]),
     ("athlete", "armpit front", [16.0, 142.9, 12.9]),
     ("heavy", "chest", [-10.4, 129.7, 14.8]),
@@ -1264,7 +1269,7 @@ fn body_report(b: &Body, tier: &str) {
     let refs: Vec<(&str, &[Influences4])> = sets.iter().map(|(n, w)| (*n, &w[..])).collect();
     // the cell spots (the man's; hlab's man is the hero-man preset)
     for (sb, label, c) in SPOTS {
-        if !(sb == "man" && b.name.contains("hero-man")) && !(label == "belt front" && sb == "heavy") && !(sb == "tall" && b.name.contains("tall")) {
+        if !(sb == "man" && b.name.contains("hero-man")) && !(sb == "woman" && b.name.contains("hero-woman")) && !(label == "belt front" && sb == "heavy") && !(sb == "tall" && b.name.contains("tall")) {
             continue;
         }
         let c = c.map(|x| x / 100.0);
