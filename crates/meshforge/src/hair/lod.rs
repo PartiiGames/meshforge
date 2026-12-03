@@ -3,6 +3,7 @@
 //! is at or under the budget. Every choice breaks ties by index, so the
 //! same input always gives the same cards.
 
+use super::build::SKind;
 use super::geom::dist;
 use crate::math::Point3;
 
@@ -76,8 +77,11 @@ pub(crate) fn natural_segments(u: &Unit, tol: f32) -> usize {
     (k.len() - 1).clamp(1, cap.max(1))
 }
 
-fn merge_cost(a: &Unit, b: &Unit) -> f32 {
+fn merge_cost(a: &Unit, b: &Unit, by_layer: bool) -> f32 {
     if a.side != 0 && b.side != 0 && a.side != b.side {
+        return f32::INFINITY;
+    }
+    if by_layer && (a.kind == SKind::Dense) != (b.kind == SKind::Dense) {
         return f32::INFINITY;
     }
     const S: [usize; 5] = [0, 4, 8, 12, NS - 1];
@@ -110,7 +114,7 @@ fn merge(a: &Unit, b: &Unit) -> Unit {
 }
 
 /// Merges units, nearest pairs first, until `k` remain.
-pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize) -> Vec<Unit> {
+pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize, by_layer: bool) -> Vec<Unit> {
     let n = units.len();
     if n <= k.max(1) {
         return units;
@@ -121,7 +125,7 @@ pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize) -> Vec<Unit> {
         let mut best = (f32::INFINITY, usize::MAX);
         for j in 0..units.len() {
             if j != i && alive[j] {
-                let c = merge_cost(&units[i], &units[j]);
+                let c = merge_cost(&units[i], &units[j], by_layer);
                 if c < best.0 {
                     best = (c, j);
                 }
@@ -159,7 +163,7 @@ pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize) -> Vec<Unit> {
             if nn[x].1 == lo || nn[x].1 == hi {
                 nn[x] = scan(x, &units, &alive);
             } else {
-                let c = merge_cost(&units[x], &units[lo]);
+                let c = merge_cost(&units[x], &units[lo], by_layer);
                 if c < nn[x].0 || (c == nn[x].0 && lo < nn[x].1) {
                     nn[x] = (c, lo);
                 }
@@ -281,8 +285,8 @@ mod tests {
                 side: 0,
             })
             .collect();
-        let a = merge_to(units.clone(), 6);
-        let b = merge_to(units, 6);
+        let a = merge_to(units.clone(), 6, false);
+        let b = merge_to(units, 6, false);
         assert_eq!(a.len(), 6);
         let ma: Vec<_> = a.iter().map(|u| u.members.clone()).collect();
         let mb: Vec<_> = b.iter().map(|u| u.members.clone()).collect();

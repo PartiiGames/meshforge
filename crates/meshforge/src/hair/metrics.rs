@@ -236,7 +236,18 @@ pub struct IntersectionReport {
     pub card_head_tris: u32,
     /// Cards with a triangle crossing the head.
     pub card_head_cards: u32,
+    /// Card triangles crossing the head away from the card's root: a
+    /// triangle with a vertex within [`ROOT_ZONE`] of the card's deepest
+    /// vertex (its root, sunk up to 8 mm by design) does not count.
+    pub card_head_tris_above: u32,
+    /// Cards with such a triangle.
+    pub card_head_cards_above: u32,
 }
+
+/// Radius around a card's deepest vertex where crossing the head is the
+/// root going in, not a fault (metres): the deepest root sink, 8 mm, plus
+/// 4 mm.
+pub const ROOT_ZONE: f32 = 0.012;
 
 /// Card-card and card-head crossings (edges through triangles).
 pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&TriSurface>) -> IntersectionReport {
@@ -281,7 +292,21 @@ pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&
             .map(|t| bbox(t.map(|v| h.positions[v as usize])))
             .collect();
         let hg = Grid::build(&hb, 0.0);
+        let hs = Surface::new(&h.positions, &h.triangles);
+        // Each card's deepest vertex (most inside the head).
+        let mut deep: Vec<(f32, Point3)> = vec![(f32::INFINITY, [0.0; 3]); n as usize];
+        for (i, t) in card_tris.iter().enumerate() {
+            for &v in t {
+                let p = card_pos[v as usize];
+                let d = hs.signed(p, &mut buf).map_or(f32::INFINITY, |x| x.0);
+                let e = &mut deep[ids[i] as usize];
+                if d < e.0 {
+                    *e = (d, p);
+                }
+            }
+        }
         let mut hit = vec![false; n as usize];
+        let mut hit_above = vec![false; n as usize];
         for i in 0..card_tris.len() {
             hg.query(boxes[i].0, boxes[i].1, &mut buf);
             let ti = tri(i);
@@ -291,9 +316,15 @@ pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&
             }) {
                 rep.card_head_tris += 1;
                 hit[ids[i] as usize] = true;
+                let root = deep[ids[i] as usize].1;
+                if ti.iter().all(|&p| super::geom::dist(p, root) > ROOT_ZONE) {
+                    rep.card_head_tris_above += 1;
+                    hit_above[ids[i] as usize] = true;
+                }
             }
         }
         rep.card_head_cards = hit.iter().filter(|&&c| c).count() as u32;
+        rep.card_head_cards_above = hit_above.iter().filter(|&&c| c).count() as u32;
     }
     rep
 }

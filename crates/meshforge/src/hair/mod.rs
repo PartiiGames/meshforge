@@ -462,6 +462,22 @@ pub struct CardOptions {
     /// (metres, from..to: each card gets a depth in the range), so no root
     /// line shows where the cards leave the scalp. 0: roots on the scalp.
     pub root_sink: [f32; 2],
+    /// With `root_sink`: the root also moves back along the card's start
+    /// by this many times its depth, so a sunk card keeps its angle off
+    /// the scalp instead of standing up.
+    pub root_sink_back: f32,
+    /// Clump and dense strands shorter than this (metres) get no card.
+    pub min_strand_length: f32,
+    /// Card width as a multiple of the strand width for clump, edge and
+    /// other non-dense, non-fly cards (the guides' width is the hair
+    /// bundle's, the card spans the clump around it).
+    pub clump_width_scale: f32,
+    /// Budget merges never mix dense (inner layer) and outer cards, so the
+    /// dense layer survives at low tiers.
+    pub merge_by_layer: bool,
+    /// Fill and baby cards take their direction from the clump and dense
+    /// strands around them (the main flow), not from baby or fly strands.
+    pub main_flow: bool,
 }
 
 impl Default for CardOptions {
@@ -479,6 +495,11 @@ impl Default for CardOptions {
             fill_views: false,
             fill_sample: 0.0,
             root_sink: [0.0; 2],
+            root_sink_back: 0.0,
+            min_strand_length: 0.0,
+            clump_width_scale: 1.0,
+            merge_by_layer: false,
+            main_flow: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

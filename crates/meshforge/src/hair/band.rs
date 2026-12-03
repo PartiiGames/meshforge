@@ -211,6 +211,33 @@ fn flow(st: &[Prepared], grid: &Grid, p: Point3, r: f32, side: i8, buf: &mut Vec
     None
 }
 
+/// Mean initial direction of the clump and dense strands rooted within
+/// `r` of `p` (widening up to 4 times), weighted by closeness, or `None`.
+fn main_flow(st: &[Prepared], grid: &Grid, p: Point3, r: f32, buf: &mut Vec<u32>) -> Option<Vec3> {
+    let mut rr = r;
+    for _ in 0..3 {
+        grid.query(sub(p, [rr; 3]), add(p, [rr; 3]), buf);
+        let mut acc = [0.0f32; 3];
+        for &i in buf.iter() {
+            let s = &st[i as usize];
+            if !matches!(s.kind, SKind::Clump | SKind::Dense) {
+                continue;
+            }
+            let d = dist(s.samples[0], p);
+            if d > rr {
+                continue;
+            }
+            let dir = normalize(sub(s.samples[2.min(s.samples.len() - 1)], s.samples[0]));
+            acc = add(acc, scale(dir, 1.0 / (d + 0.004)));
+        }
+        if length(acc) > 1e-9 {
+            return Some(normalize(acc));
+        }
+        rr *= 2.0;
+    }
+    None
+}
+
 /// Builds the band cards (hairline and parting) as a standalone card set;
 /// [`append`] adds them to the output.
 pub(crate) fn band_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prepared], opts: &CardOptions) -> HairCards {
@@ -405,21 +432,27 @@ pub(crate) fn baby_cards(scalp: &Scalp, ss: &Surface, head: &Surface, st: &[Prep
     let picked = space_out(&seeds, r);
     let bboxes: Vec<(Point3, Point3)> = babies.iter().map(|&i| (st[i].samples[0], st[i].samples[0])).collect();
     let bgrid = Grid::build(&bboxes, r.max(0.004));
+    let mboxes: Vec<(Point3, Point3)> = st.iter().map(|s| (s.samples[0], s.samples[0])).collect();
+    let mgrid = Grid::build(&mboxes, 0.01);
     let mut buf = Vec::new();
     let mut nb = Vec::new();
     let [w, l] = opts.band.baby_size;
     let rows = baby_rows(opts);
     for (si, seed) in picked.iter().enumerate() {
-        // Flow: the mean root direction of the baby strands within r.
-        bgrid.query(sub(seed.p, [r; 3]), add(seed.p, [r; 3]), &mut nb);
-        let mut acc = [0.0f32; 3];
-        for &k in nb.iter() {
-            let s = &st[babies[k as usize]];
-            if dist(s.samples[0], seed.p) > r {
-                continue;
+        // Flow: the main strands' around the seed (main_flow), else the
+        // mean root direction of the baby strands within r.
+        let main = if opts.main_flow { main_flow(st, &mgrid, seed.p, 0.012, &mut nb) } else { None };
+        let mut acc = main.unwrap_or([0.0f32; 3]);
+        if main.is_none() {
+            bgrid.query(sub(seed.p, [r; 3]), add(seed.p, [r; 3]), &mut nb);
+            for &k in nb.iter() {
+                let s = &st[babies[k as usize]];
+                if dist(s.samples[0], seed.p) > r {
+                    continue;
+                }
+                let dir = normalize(sub(s.samples[2.min(s.samples.len() - 1)], s.samples[0]));
+                acc = add(acc, dir);
             }
-            let dir = normalize(sub(s.samples[2.min(s.samples.len() - 1)], s.samples[0]));
-            acc = add(acc, dir);
         }
         let Some(h) = ss.closest(seed.p, &mut buf) else { continue };
         let n0 = ss.normal_at(h.tri, h.bary);

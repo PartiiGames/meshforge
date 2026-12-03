@@ -576,7 +576,8 @@ fn measure(
         "stray_guides": {"8mm": {"stray_cards": st8.stray_cards, "max_off_mm": r2(st8.max_off_mm)}, "15mm": {"stray_cards": st15.stray_cards, "max_off_mm": r2(st15.max_off_mm)}},
         "stray_mass": {"8mm": m8.stray_cards, "15mm": m15.stray_cards, "max_off_mm": r2(m8.max_off_mm)},
         "intersections": {"card_card_pairs": ix.card_card_pairs, "cards_crossing": ix.cards_crossing, "card_card_tri_pairs": ix.card_card_tri_pairs,
-            "card_head_tris": ix.card_head_tris, "card_head_cards": ix.card_head_cards},
+            "card_head_tris": ix.card_head_tris, "card_head_cards": ix.card_head_cards,
+            "card_head_tris_above": ix.card_head_tris_above, "card_head_cards_above": ix.card_head_cards_above},
         "overdraw": {"mean": r2(od.mean), "p95_max": od.views.iter().map(|v| v.p95).max().unwrap_or(0), "views": od.views.iter().map(|v| json!({"view": v.view, "mean": r2(v.mean), "p95": v.p95})).collect::<Vec<_>>()},
     });
     let mut rr = None;
@@ -752,6 +753,17 @@ fn la_off(what: &str) -> bool {
     std::env::var("MF_LA_OFF").is_ok_and(|v| v.split(',').any(|x| x.trim() == what))
 }
 
+/// Loop B attribution: `MF_LB_OFF=width,merge,flow,short,back` turns
+/// single loop B changes off.
+fn lb_off(what: &str) -> bool {
+    std::env::var("MF_LB_OFF").is_ok_and(|v| v.split(',').any(|x| x.trim() == what))
+}
+
+/// A loop B number from the environment (`MF_LB_<NAME>`), else `default`.
+fn lb_num(name: &str, default: f32) -> f32 {
+    std::env::var(format!("MF_LB_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
     let game = tier == Tier::Game;
     let lod = tier != Tier::Hero;
@@ -759,9 +771,23 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
     // sunk into the head, as the bake has them (structure study S7).
     let la = h2 && !hairline_bands();
     let bands = h2 && (!la || la_off("bands"));
+    // Loop B: hlab's structure, one card per guide strand at the bake's
+    // widths (clump cards span ~3-4x the strand's bundle width, dense
+    // cards their own), the dense inner layer kept apart in budget merges,
+    // the sub-10 mm strands dropped (the bake drops them too), fill and
+    // baby cards combed with the main flow (S7, LB).
+    let lb = la;
+    let width = lb && !lb_off("width");
     CardOptions {
         tier,
         head: Some(head),
+        max_card_width: if width { lb_num("MAXW", 0.05) } else { 0.022 },
+        dense_max_width: if width { lb_num("DENSEW", 0.06) } else { 0.03 },
+        clump_width_scale: if width { lb_num("SCALE", 3.5) } else { 1.0 },
+        merge_by_layer: lb && !lb_off("merge"),
+        main_flow: lb && !lb_off("flow"),
+        min_strand_length: if lb && !lb_off("short") { 0.010 } else { 0.0 },
+        root_sink_back: if lb && !lb_off("back") { lb_num("BACK", 1.5) } else { 0.0 },
         root_sink: match (la && !la_off("sink"), tier) {
             (true, Tier::Hero) => [0.004, 0.008],
             (true, _) => [0.002, 0.006],

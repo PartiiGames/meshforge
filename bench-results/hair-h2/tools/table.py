@@ -17,7 +17,7 @@ cols=[
  ('stray8 g',lambda m:g(m,'stray_guides','8mm','stray_cards')),
  ('stray15 g',lambda m:g(m,'stray_guides','15mm','stray_cards')),
  ('stray8 m',lambda m:g(m,'stray_mass','8mm')),('stray15 m',lambda m:g(m,'stray_mass','15mm')),
- ('cc pairs',lambda m:g(m,'intersections','card_card_pairs')),('c-head',lambda m:g(m,'intersections','card_head_cards')),
+ ('cc pairs',lambda m:g(m,'intersections','card_card_pairs')),('c-head',lambda m:g(m,'intersections','card_head_cards')),('c-head>root',lambda m:g(m,'intersections','card_head_cards_above')),
  ('od mean',lambda m:g(m,'overdraw','mean')),
  ('stretch%',lambda m:g(m,'physics','max_stretch_pct')),('jit mm',lambda m:g(m,'physics','jitter_mm')),('stable',lambda m:g(m,'physics','stable')),
  ('flare p95',lambda m:g(m,'flare','p95_mm')),('flare max',lambda m:g(m,'flare','max_mm')),('flared',lambda m:g(m,'flare','flared_cards')),('moving',lambda m:g(m,'flare','cards')),

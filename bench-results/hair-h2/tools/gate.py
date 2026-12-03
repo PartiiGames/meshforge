@@ -3,7 +3,7 @@ spec=importlib.util.spec_from_file_location('t',os.path.join(os.path.dirname(__f
 # reuse cols without running the table loop
 src=open(os.path.join(os.path.dirname(__file__),'table.py')).read().split('for f in sys.argv')[0]
 ns={}; exec(src,ns); cols=ns['cols']
-lower=['bare% a','see%','part bare% a','part speck','hl bare% a','hl see%','hl speck','bare% g','stray8 g','stray15 g','stray8 m','stray15 m','cc pairs','c-head','od mean','flare p95','flare max','flared','stretch%','jit mm']
+lower=['bare% a','see%','part bare% a','part speck','hl bare% a','hl see%','hl speck','bare% g','stray8 g','stray15 g','stray8 m','stray15 m','cc pairs','c-head>root','od mean','flare p95','flare max','flared','stretch%','jit mm']
 for f in sys.argv[1:]:
     d=json.load(open(f))
     for r in d['rows']:

@@ -1,7 +1,7 @@
 //! Card cleanup: the groom shell (guide envelope) clamp, head push-out and
 //! scalp coverage fill cards.
 
-use super::build::{push_strip_tris, Prepared};
+use super::build::{push_strip_tris, Prepared, SKind};
 use super::geom::{bbox, closest_on_seg, dist, lerp3, ray_tri, Grid, Surface};
 use super::{Card, CardKind, CardOptions, HairCards, Scalp, StrandRoot};
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
@@ -100,7 +100,7 @@ fn is_root_row(c: &Card, v: u32) -> bool {
 /// normal at its root, each card `range[0]..range[1]` deep (a fixed hash
 /// of its index), so the cards grow out of the scalp with no root line.
 /// Returns how many cards moved.
-pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2]) -> u32 {
+pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2], back: f32) -> u32 {
     let mut n = 0;
     for (ci, c) in out.cards.iter().enumerate() {
         if c.kind != CardKind::Guide || c.rows < 2 {
@@ -109,9 +109,16 @@ pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2]) 
         let nrm = scalp.normal_at(c.root.tri, c.root.bary);
         let h = ((ci as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32;
         let depth = range[0] + (range[1] - range[0]) * h;
+        // Back along the card's start (in the scalp's plane).
+        let f = c.first_vertex as usize;
+        let r0 = lerp3(out.positions[f], out.positions[f + 1], 0.5);
+        let r1 = lerp3(out.positions[f + 2], out.positions[f + 3], 0.5);
+        let t = sub(r1, r0);
+        let t = normalize(sub(t, scale(nrm, dot(t, nrm))));
+        let mv = add(scale(nrm, depth), scale(t, back * depth));
         for v in c.first_vertex..c.first_vertex + 2 {
             let p = &mut out.positions[v as usize];
-            *p = sub(*p, scale(nrm, depth));
+            *p = sub(*p, mv);
         }
         n += 1;
     }
@@ -403,6 +410,7 @@ pub(crate) fn fill_gaps(
     let rgrid = Grid::build(&rboxes, 0.01);
     let mut buf = Vec::new();
     let mut made = 0u32;
+    let main_flow = opts.main_flow;
     for &gi in &order {
         if made as usize >= max_cards {
             break;
@@ -429,6 +437,7 @@ pub(crate) fn fill_gaps(
             rgrid.query(sub(p, [rr; 3]), add(p, [rr; 3]), &mut buf);
             let best = buf
                 .iter()
+                .filter(|&&i| !main_flow || !matches!(st[i as usize].kind, SKind::Baby | SKind::Fly))
                 .map(|&i| (dist(st[i as usize].points[0], p), i))
                 .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
             if let Some((_, i)) = best {

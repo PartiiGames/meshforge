@@ -331,7 +331,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
                 fly_i += 1;
                 keep_share(fly_i, opts.fly_share)
             }
-            _ => true,
+            SKind::Clump | SKind::Dense | SKind::Other => s.length >= opts.min_strand_length,
         })
         .collect();
     let (mut us, nclumps) = units(&st, &use_strand, opts.max_card_width, opts.dense_max_width);
@@ -372,7 +372,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     let mut rounds = 0;
     loop {
         if k < us.len() {
-            us = lod::merge_to(us, k);
+            us = lod::merge_to(us, k, opts.merge_by_layer);
         }
         mins = us
             .iter()
@@ -471,7 +471,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         cleanup::tuck_strays(&mut out, opts.tuck, &eligible);
     }
     if opts.root_sink[1] > 0.0 {
-        cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink);
+        cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink, opts.root_sink_back);
     }
     clock.lap("fill", &mut timings);
 
@@ -667,10 +667,11 @@ fn ribbon(
         // Width across the card: the members' spread along `side`.
         let ks = keep[j];
         let mut half = 0.0f32;
+        let ws = if matches!(u.kind, SKind::Dense | SKind::Fly) { 1.0 } else { opts.clump_width_scale.max(0.0) };
         for &m in &u.members {
             let s = &st[m as usize];
             let d = dot(sub(s.samples[ks], u.center[ks]), side).abs();
-            half = half.max(d + 0.5 * s.width[ks]);
+            half = half.max(d + 0.5 * ws * s.width[ks]);
         }
         let taper = 1.0 + (opts.tip_taper - 1.0) * t.powf(1.2);
         let w = (2.0 * half).clamp(opts.min_card_width, max_w) * taper.max(0.05);
