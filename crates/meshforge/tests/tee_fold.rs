@@ -33,6 +33,10 @@
 #![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::too_many_arguments)]
 
 mod common;
+#[path = "support/correctives.rs"]
+mod correctives;
+#[path = "support/gltf_anim.rs"]
+mod gltf_anim;
 
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::math::{cross, dot, length, mat4_mul, normalize, sub, Mat4};
@@ -59,6 +63,8 @@ struct Body {
     /// Vertices and triangles the weight solve sees.
     solve_n: usize,
     solve_tris: usize,
+    /// hlab's corrective shapes and their runtime rules (shipped files).
+    corr: Option<correctives::Correctives>,
 }
 
 fn import(bytes: &[u8]) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<Influences4>, Skeleton, Vec<i32>) {
@@ -97,7 +103,8 @@ fn load_shipped(name: &str, bytes: &[u8]) -> Body {
             cloth_tris.push(*t);
         }
     }
-    Body { name: name.into(), solve_n: pos.len(), solve_tris: tris.len(), pos, tris, weights, skel, skin, cloth, cloth_tris }
+    let corr = gltf_anim::Glb::parse(bytes).and_then(|g| correctives::Correctives::load_all_prims(&g, &pos)).filter(|c| !c.rules.is_empty());
+    Body { name: name.into(), solve_n: pos.len(), solve_tris: tris.len(), pos, tris, weights, skel, skin, cloth, cloth_tris, corr }
 }
 
 /// hlab's uncut baseline body (skin first, then the fused base layer; see
@@ -119,6 +126,7 @@ fn load_baseline(name: &str, bytes: &[u8], top: Option<&[u8]>) -> Body {
         weights,
         skel,
         skin,
+        corr: None,
     };
     if let Some(g) = top {
         let (gp, gt, gw, gs, _) = import(g);
@@ -460,13 +468,23 @@ fn tee_fold(rest: &[Point3], posed: &[Point3], edges: &[([u32; 3], [u32; 3])]) -
     best
 }
 
-/// Fold per probe pose: (fold, where).
+/// Fold per probe pose: (fold, where). Plain LBS.
 fn pose_folds(b: &Body, w: &[Influences4], edges: &[([u32; 3], [u32; 3])]) -> Vec<(f32, Point3)> {
+    pose_folds_c(b, w, edges, false)
+}
+
+/// [`pose_folds`], with hlab's correctives keyed by their runtime rules
+/// (added in bind space before skinning) when `keyed` and the file has them.
+fn pose_folds_c(b: &Body, w: &[Influences4], edges: &[([u32; 3], [u32; 3])], keyed: bool) -> Vec<(f32, Point3)> {
     POSES
         .iter()
         .map(|(_, arms, turns)| {
             let pose = hlab_pose(&b.skel, *arms, turns);
-            let q = skin_lbs(&b.pos, w, &b.skel, &pose);
+            let src = match (&b.corr, keyed) {
+                (Some(c), true) => c.rules_only(&b.skel, &pose, &b.pos),
+                _ => b.pos.clone(),
+            };
+            let q = skin_lbs(&src, w, &b.skel, &pose);
             let (f, at, _) = tee_fold(&b.pos, &q, edges);
             (f, at)
         })
@@ -630,7 +648,8 @@ fn tee_cells() {
                 eprintln!("  near {} {lab}: {} panel edges; face counts of edges of tris near (0..4+) {hist:?}", cm(c), near.len());
                 for (pname, arms, turns) in POSES.iter().take(3) {
                     let pose = hlab_pose(&f.skel, *arms, turns);
-                    let q = skin_lbs(&f.pos, &f.weights, &f.skel, &pose);
+                    let src = f.corr.as_ref().map_or_else(|| f.pos.clone(), |c| c.rules_only(&f.skel, &pose, &f.pos));
+                    let q = skin_lbs(&src, &f.weights, &f.skel, &pose);
                     let mut g: Vec<(f32, [u32; 3], [u32; 3])> = near.iter().map(|&(a, b)| (tee_fold(&f.pos, &q, &[(a, b)]).0, a, b)).collect();
                     g.sort_by(|x, y| y.0.total_cmp(&x.0));
                     for (d, a, b) in g.iter().take(3) {
@@ -642,18 +661,23 @@ fn tee_cells() {
         }
         let f_mh = pose_folds(&mh, &mh.weights, &e_mh);
         let f_ours = pose_folds(&ours, &ours.weights, &e_ours);
+        let k_mh = pose_folds_c(&mh, &mh.weights, &e_mh, true);
+        let k_ours = pose_folds_c(&ours, &ours.weights, &e_ours, true);
+        eprintln!("  correctives: MH {} rules, 1ee2048 {} rules", mh.corr.as_ref().map_or(0, |c| c.rules.len()), ours.corr.as_ref().map_or(0, |c| c.rules.len()));
         for (i, (pname, _, _)) in POSES.iter().enumerate() {
             let h = cells.get(&(body.clone(), tier.clone(), pname.to_string()));
             let hs = h.map_or(String::from("(not a listed cell)"), |(a, b)| format!("hlab {a:5.1} -> {b:5.1}"));
             if let Some((a, b)) = h {
-                worst_gap = worst_gap.max((a - f_mh[i].0).abs()).max((b - f_ours[i].0).abs());
+                worst_gap = worst_gap.max((a - k_mh[i].0).abs()).max((b - k_ours[i].0).abs());
             }
             eprintln!(
-                "  {pname:<22} ours-measure MH {:5.1} @{} -> 1ee2048 {:5.1} @{}   {hs}",
+                "  {pname:<22} LBS MH {:5.1} -> 1ee2048 {:5.1} | keyed MH {:5.1} @{} -> 1ee2048 {:5.1} @{}   {hs}",
                 f_mh[i].0,
-                cm(f_mh[i].1),
                 f_ours[i].0,
-                cm(f_ours[i].1)
+                k_mh[i].0,
+                cm(k_mh[i].1),
+                k_ours[i].0,
+                cm(k_ours[i].1)
             );
         }
     }
@@ -1277,6 +1301,7 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
         cloth_tris: ctris,
         solve_n: b.solve_n,
         solve_tris: b.solve_tris,
+        corr: None,
     };
     let e = panel_edges(&gb, &gb.cloth_tris, |_| true);
     let cv: Vec<usize> = (b.solve_n..gb.pos.len()).collect();
