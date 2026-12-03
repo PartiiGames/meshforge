@@ -251,7 +251,18 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
     if rl <= 0.0 {
         return None;
     }
-    let f = r[2] / rl;
+    // Below the chest the offset points down, so its cosine to the front
+    // shrinks even on the front of the trunk: there the front is read in
+    // the floor plane (design §20.7).
+    let drop0 = (-r[1]).max(0.0) / gd.l;
+    let fl = (r[0] * r[0] + r[2] * r[2]).sqrt();
+    let fh = if fl > 0.0 { r[2] / fl } else { 0.0 };
+    static FH: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    let &(fh0, fh1) = FH.get_or_init(|| {
+        let g = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        (g("MF_FH0", 9.0), g("MF_FH1", 10.0))
+    });
+    let f = (r[2] / rl).max(fh * smoothstep((drop0 - fh0) / (fh1 - fh0)));
     if f <= F0 {
         return None;
     }
