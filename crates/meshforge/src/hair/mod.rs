@@ -494,6 +494,9 @@ pub struct CardOptions {
     /// Share of `dense` strands that get a card (0..1; the bake keeps
     /// about half).
     pub dense_share: f32,
+    /// Budget cuts keep an even spread of whole cards (widened a little)
+    /// instead of merging neighbours into averaged ones.
+    pub lod_subsample: bool,
 }
 
 impl Default for CardOptions {
@@ -521,6 +524,7 @@ impl Default for CardOptions {
             max_clear_segments: 0,
             merge_turn: 0.0,
             dense_share: 1.0,
+            lod_subsample: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

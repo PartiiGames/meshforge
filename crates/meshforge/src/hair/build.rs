@@ -177,6 +177,7 @@ fn unit_of(members: Vec<u32>, st: &[Prepared]) -> Unit {
         center,
         kind,
         side,
+        boost: 1.0,
     }
 }
 
@@ -388,7 +389,11 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     let mut rounds = 0;
     loop {
         if k < us.len() {
-            us = lod::merge_to(us, k, opts.merge_by_layer, opts.merge_turn);
+            us = if opts.lod_subsample {
+                lod::subsample_to(us, k)
+            } else {
+                lod::merge_to(us, k, opts.merge_by_layer, opts.merge_turn)
+            };
         }
         mins = us
             .iter()
@@ -701,7 +706,7 @@ fn ribbon(
                 cs
             };
             let d = dot(sub(s.samples[ks], u.center[ks]), side).abs();
-            half = half.max(d + 0.5 * ws * s.width[ks]);
+            half = half.max(d + 0.5 * ws * u.boost * s.width[ks]);
         }
         let taper = 1.0 + (opts.tip_taper - 1.0) * t.powf(1.2);
         let w = (2.0 * half).clamp(opts.min_card_width, max_w) * taper.max(0.05);

@@ -25,6 +25,8 @@ pub(crate) struct Unit {
     pub kind: super::build::SKind,
     /// Parting side (-1, 0, +1): units on opposite sides never merge.
     pub side: i8,
+    /// Width factor for a unit kept by [`subsample_to`] (1 otherwise).
+    pub boost: f32,
 }
 
 /// Greedy refinement of a polyline: keeps the end points, then inserts the
@@ -117,7 +119,62 @@ fn merge(a: &Unit, b: &Unit) -> Unit {
         npts: a.npts.max(b.npts),
         kind: if na >= nb { a.kind } else { b.kind },
         side: if a.side != 0 { a.side } else { b.side },
+        boost: a.boost.max(b.boost),
     }
+}
+
+/// Keeps `k` units spread evenly over the scalp instead of merging (the
+/// kept cards keep their strands' own shapes): farthest-point sampling on
+/// the roots, per layer (dense, other) in proportion. Each kept unit is
+/// widened by `(n / k)^0.25` of its layer.
+pub(crate) fn subsample_to(units: Vec<Unit>, k: usize) -> Vec<Unit> {
+    let n = units.len();
+    if n <= k.max(1) {
+        return units;
+    }
+    let dense: Vec<usize> = (0..n).filter(|&i| units[i].kind == SKind::Dense).collect();
+    let other: Vec<usize> = (0..n).filter(|&i| units[i].kind != SKind::Dense).collect();
+    let kd = if dense.is_empty() { 0 } else { ((k * dense.len()) as f64 / n as f64).round().max(1.0) as usize };
+    let ko = k.saturating_sub(kd).max(if other.is_empty() { 0 } else { 1 });
+    let mut keep = Vec::new();
+    for (set, kk) in [(dense, kd), (other, ko)] {
+        if set.is_empty() || kk == 0 {
+            continue;
+        }
+        let kk = kk.min(set.len());
+        let boost = ((set.len() as f32 / kk as f32).powf(0.25)).clamp(1.0, 2.5);
+        let mut md = vec![f32::INFINITY; set.len()];
+        let mut cur = 0usize;
+        for _ in 0..kk {
+            keep.push((set[cur], boost));
+            md[cur] = -1.0;
+            let p = units[set[cur]].center[0];
+            for (j, &u) in set.iter().enumerate() {
+                if md[j] >= 0.0 {
+                    md[j] = md[j].min(dist(units[u].center[0], p));
+                }
+            }
+            let mut best = (-1.0f32, usize::MAX);
+            for (j, &d) in md.iter().enumerate() {
+                if d > best.0 {
+                    best = (d, j);
+                }
+            }
+            if best.1 == usize::MAX {
+                break;
+            }
+            cur = best.1;
+        }
+    }
+    keep.sort_unstable_by_key(|x| x.0);
+    let mut units = units;
+    keep.into_iter()
+        .map(|(i, b)| {
+            let mut u = std::mem::replace(&mut units[i], Unit { members: Vec::new(), center: Vec::new(), clump: 0, npts: 2, kind: SKind::Other, side: 0, boost: 1.0 });
+            u.boost = b;
+            u
+        })
+        .collect()
 }
 
 /// Merges units, nearest pairs first, until `k` remain.
@@ -293,6 +350,7 @@ mod tests {
                 clump: i,
                 npts: 10,
                 kind: super::super::build::SKind::Other,
+                boost: 1.0,
                 side: 0,
             })
             .collect();
