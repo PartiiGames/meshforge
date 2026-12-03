@@ -530,7 +530,8 @@ pub struct AutoWeightsOptions {
     /// the jaw line (0.9 of the head's share, rising from the mouth corners
     /// down the cheek) and nothing above the lip seam; the neck's share is
     /// taken off the lips and everything above them, and wherever the head
-    /// already holds most of a row. Default on: heat alone gives hlab's
+    /// already holds most of a row; under the jaw the spine's share moves to
+    /// the neck where the head holds part of the row. Default on: heat alone gives hlab's
     /// `Jaw` (a stub in the middle of the head) 0.1–0.3 of the nose, the
     /// upper lip and the cheeks and 0–0.3 of the chin (MakeHuman's: 0 and
     /// 0.7–0.9), and leaves 0.2–0.3 neck weight up to the eyes, which folds

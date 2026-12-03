@@ -37,6 +37,16 @@
 //! `q = 1 − smoothstep((back − Z0·E) / ((Z1 − Z0)·E))` fades the pass out
 //! towards the ears, so the back of the head and the nape keep their heat
 //! rows (rows with `q = 0` are not written).
+//! - Spine under the jaw: the share of joints outside the head and the
+//!   neck chain (the joints named `*neck*` under `Head`) moves to the neck
+//!   chain by `q·smoothstep((T − ST0) / (ST1 − ST0))`. The top spine bone
+//!   ends at the neck's root, so heat gives it 0.2–0.5 on the throat under
+//!   the chin on some bodies (person-1113-01, the baseline man), and in a
+//!   head bend that row stays with the chest while its neighbours turn with
+//!   the head. Fading by the head's share instead of by height keeps the
+//!   change where the head's own heat already is: rows without head weight
+//!   (the neck's root, the chest) are never read. Rows without a neck chain
+//!   joint take it on the chain's top joint.
 //! - Neck: `N` is scaled by `1 − q·max(g, h)`, where
 //!   `g = smoothstep((p_y − M_y + GD·E) / (GW·E))` takes it off the lips and
 //!   everything above them (the mouth's inside too), and
@@ -128,10 +138,6 @@ const ST1: f32 = 0.4;
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
 const SMOOTH_R: f32 = 0.2;
-
-fn tune(name: &str, d: f32) -> f32 {
-    std::env::var(format!("MF_FACE_{name}")).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
-}
 
 struct Face {
     /// Joints at or under `Head` (deforming), and those at or under `Jaw`.
@@ -356,7 +362,7 @@ fn face_row(row0: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -
     // top of the spine bone, which ends at the neck's root) goes to the
     // neck chain, fading out down the neck.
     let total0: f32 = row.iter().map(|x| x.weight).sum();
-    let sp = q * smoothstep((t / total0 - tune("ST0", ST0)) / (tune("ST1", ST1) - tune("ST0", ST0)));
+    let sp = q * smoothstep((t / total0 - ST0) / (ST1 - ST0));
     let mut moved: Vec<Influence>;
     let row: &[Influence] = match f.neck_top {
         Some(top) if sp > 0.0 => {
