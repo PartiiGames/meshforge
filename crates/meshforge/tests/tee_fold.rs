@@ -1795,9 +1795,12 @@ fn tee_collar() {
         n += 1;
         let k = scale_of(&b);
         let neck = jp(&b.skel, find(&b.skel, "Neck").unwrap());
+        // TEE_TIER=hero: measure on hlab's hero files (not decimated: the
+        // port's rows land on the same vertices)
+        let tier = std::env::var("TEE_TIER").unwrap_or_else(|_| "game".into());
         let ship: Vec<(String, Body)> = ["makehuman", "1ee2048"]
             .iter()
-            .filter_map(|v| std::fs::read(dir.join(format!("{who}-tee-game-{v}.glb"))).ok().map(|x| (v.to_string(), load_shipped(v, &x))))
+            .filter_map(|v| std::fs::read(dir.join(format!("{who}-tee-{tier}-{v}.glb"))).ok().map(|x| (v.to_string(), load_shipped(v, &x))))
             .collect();
         eprintln!("== {who}: game tee {} verts, full tee {} verts / {} tris; shipped files {}", near.len(), geo.len(), tris.len(), ship.len());
         let bf = with_cloth(&b, &geo, &tris);
