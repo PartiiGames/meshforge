@@ -221,6 +221,14 @@ pub fn stl_triangle_count(bytes: &[u8]) -> Result<(StlFormat, u64), StlError> {
             return Ok((StlFormat::Binary, n));
         }
     }
+    // ASCII STL never contains a NUL byte; binary triangle data nearly
+    // always does. A `solid` header with NULs and room for its triangles
+    // (plus padding) is binary.
+    if let Some(n) = binary_count(bytes) {
+        if starts_with_solid(bytes) && 84 + 50 * n <= bytes.len() as u64 && bytes.contains(&0) {
+            return Ok((StlFormat::Binary, n));
+        }
+    }
     if starts_with_solid(bytes) {
         let n = bytes
             .split(|b| b.is_ascii_whitespace())
@@ -253,7 +261,7 @@ fn f32_at(b: &[u8], o: usize) -> f32 {
 fn read_polygons(
     bytes: &[u8],
     opts: &StlOptions,
-) -> Result<(StlFormat, Vec<Point3>, Vec<u32>), StlError> {
+) -> Result<(StlFormat, Vec<Point3>, Vec<u32>, usize), StlError> {
     let (format, n) = stl_triangle_count(bytes)?;
     if n > opts.max_triangles as u64 {
         return Err(StlError::TooLarge {
@@ -280,16 +288,20 @@ fn read_polygons(
                 }
             }
             let offsets = (0..=n as u32).map(|i| 3 * i).collect();
-            Ok((format, pts, offsets))
+            Ok((format, pts, offsets, 0))
         }
         StlFormat::Ascii => {
-            let (p, o) = parse_ascii(bytes, opts.max_triangles)?;
-            Ok((format, p, o))
+            let (p, o, d) = parse_ascii(bytes, opts.max_triangles)?;
+            Ok((format, p, o, d))
         }
     }
 }
 
-fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>), StlError> {
+/// Most vertices one ASCII facet loop may have (the budget counts facets).
+pub const MAX_LOOP_VERTICES: usize = 64;
+
+fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>, usize), StlError> {
+    let mut degenerate = 0usize;
     let mut pts: Vec<Point3> = Vec::new();
     let mut offsets: Vec<u32> = vec![0];
     let mut in_loop = false;
@@ -335,6 +347,11 @@ fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>), StlE
                         triangle: offsets.len() - 1,
                     });
                 }
+                if pts.len() - loop_start >= MAX_LOOP_VERTICES {
+                    return Err(err(format!(
+                        "a facet loop has more than {MAX_LOOP_VERTICES} vertices; STL facets are triangles (split the polygon)"
+                    )));
+                }
                 pts.push(p);
             }
             b"endloop" => {
@@ -345,6 +362,7 @@ fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>), StlE
                 if pts.len() - loop_start < 3 {
                     // Fewer than 3 vertices: a degenerate facet, dropped.
                     pts.truncate(loop_start);
+                    degenerate += 1;
                     continue;
                 }
                 if offsets.len() > max {
@@ -373,7 +391,7 @@ fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>), StlE
         });
     }
     pts.truncate(*offsets.last().unwrap() as usize);
-    Ok((pts, offsets))
+    Ok((pts, offsets, degenerate))
 }
 
 /// Welds `pts` within `eps` (0: exact bit match, with -0 = 0). Returns the
@@ -394,11 +412,27 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
         }
         return (out, idx);
     }
-    let cell = |c: f32| (c / eps).floor() as i64;
+    // Cells in f64. Beyond 2^52 cells from the origin the f32 spacing is
+    // far above eps, so such points only weld with identical ones: they are
+    // keyed on their exact bits instead (a saturating cell index would pile
+    // them into a few cells and make the scan quadratic).
+    const HUGE: f64 = (1u64 << 52) as f64;
+    let e = eps as f64;
     let e2 = eps * eps;
     let mut map: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+    let mut exact: HashMap<[u32; 3], u32> = HashMap::new();
     for p in pts {
-        let k = p.map(cell);
+        let q = p.map(|c| c as f64 / e);
+        if q.iter().any(|x| x.abs() > HUGE) {
+            let key = p.map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+            let i = *exact.entry(key).or_insert_with(|| {
+                out.push(*p);
+                out.len() as u32 - 1
+            });
+            idx.push(i);
+            continue;
+        }
+        let k = q.map(|x| x.floor() as i64);
         let mut best: Option<u32> = None;
         for dx in -1..=1i64 {
             for dy in -1..=1i64 {
@@ -441,7 +475,7 @@ pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), 
     if !(opts.weld_distance.is_finite() && opts.weld_distance >= 0.0) {
         return Err(StlError::BadWeldDistance);
     }
-    let (format, mut pts, offsets) = read_polygons(bytes, opts)?;
+    let (format, mut pts, offsets, short_loops) = read_polygons(bytes, opts)?;
     if offsets.len() < 2 {
         return Err(StlError::Empty);
     }
@@ -455,9 +489,9 @@ pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), 
     let boundary_edges = mesh.boundary_loops().iter().map(|l| l.len()).sum();
     let report = StlReport {
         format: format.as_str(),
-        triangles: offsets.len() - 1,
+        triangles: offsets.len() - 1 + short_loops,
         vertices: pos.len(),
-        degenerate: rep.dropped_faces.len(),
+        degenerate: rep.dropped_faces.len() + short_loops,
         nonmanifold_edges: rep.nonmanifold_edges,
         split_vertices: rep.split_vertices,
         boundary_edges,
@@ -476,15 +510,21 @@ pub fn stl_size(triangles: usize) -> usize {
 /// Writes meshes as one binary STL (every face triangulated, facet normals
 /// from the triangles; zero-area triangles get a zero normal). With `z_up`
 /// the Y-up meshes are turned to Z-up (`(x, y, z) -> (x, -z, y)`).
-pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Vec<u8> {
+pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
     let tris: Vec<Vec<[u32; 3]>> = meshes.iter().map(|m| m.to_triangles()).collect();
     let n: usize = tris.iter().map(Vec::len).sum();
+    if n > u32::MAX as usize {
+        return Err(StlError::TooLarge {
+            triangles: n as u64,
+            max: u32::MAX as usize,
+        });
+    }
     let mut out = Vec::with_capacity(stl_size(n));
     let mut header = [b' '; 80];
     let h = b"meshforge binary STL";
     header[..h.len()].copy_from_slice(h);
     out.extend_from_slice(&header);
-    out.extend_from_slice(&(n.min(u32::MAX as usize) as u32).to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
     let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
     for (m, ts) in meshes.iter().zip(&tris) {
         let pos = m.positions();
@@ -505,12 +545,16 @@ pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Vec<u8> {
             out.extend_from_slice(&[0, 0]);
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn export_stl_ok(m: &[&Mesh], z_up: bool) -> Vec<u8> {
+        export_stl(m, z_up).unwrap()
+    }
 
     fn ascii_tetra() -> String {
         let p = [
@@ -536,7 +580,7 @@ mod tests {
     #[test]
     fn binary_round_trip_cube_is_watertight() {
         let cube = Mesh::cube(2.0);
-        let b = export_stl(&[&cube], false);
+        let b = export_stl_ok(&[&cube], false);
         assert_eq!(b.len(), stl_size(12));
         assert_eq!(stl_triangle_count(&b).unwrap(), (StlFormat::Binary, 12));
         let (m, r) = import_stl(&b, &StlOptions::default()).unwrap();
@@ -556,7 +600,7 @@ mod tests {
         .unwrap();
         assert_eq!(m0.num_vertices(), 8);
         // Z-up round trip is the identity, and the file itself is Z-up.
-        let bz = export_stl(&[&Mesh::cylinder(0.5, 3.0, 8, true)], true);
+        let bz = export_stl_ok(&[&Mesh::cylinder(0.5, 3.0, 8, true)], true);
         let o = StlOptions {
             z_up: true,
             ..Default::default()
@@ -693,6 +737,62 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn review_cases() {
+        let o = StlOptions::default();
+        // Binary with a `solid` header and trailing padding stays binary.
+        let mut b = export_stl_ok(&[&Mesh::cube(1.0)], false);
+        b[..5].copy_from_slice(b"solid");
+        b.extend_from_slice(&[0u8; 7]);
+        let (m, r) = import_stl(&b, &o).unwrap();
+        assert_eq!((r.format, m.num_faces()), ("binary", 12));
+        // A NaN in binary data is refused.
+        let mut b = export_stl_ok(&[&Mesh::cube(1.0)], false);
+        b[84 + 12..84 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(matches!(
+            import_stl(&b, &o),
+            Err(StlError::NonFinite { triangle: 0 })
+        ));
+        // An oversized ASCII loop is refused (the budget counts facets).
+        let mut s = String::from("solid big\nfacet normal 0 0 1\nouter loop\n");
+        for i in 0..65 {
+            let a = i as f32 * 0.1;
+            s.push_str(&format!("vertex {} {} 0\n", a.cos(), a.sin()));
+        }
+        s.push_str("endloop\nendfacet\nendsolid\n");
+        let e = import_stl(s.as_bytes(), &o).unwrap_err();
+        assert!(e.to_string().contains("more than 64"), "{e}");
+        // A loop with 2 vertices counts as a degenerate facet.
+        let s = format!(
+            "{}facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nendloop\nendfacet\nendsolid\n",
+            ascii_tetra().trim_end_matches("endsolid tet\n")
+        );
+        let (_, r) = import_stl(s.as_bytes(), &o).unwrap();
+        assert_eq!((r.triangles, r.degenerate), (5, 1), "{r:?}");
+    }
+
+    /// Hostile coordinates far beyond the weld grid's range (|c / eps| >
+    /// 2^52) must not pile into a few cells: 100k distinct points near 1e35
+    /// weld in well under 2 s.
+    #[test]
+    fn huge_coordinates_weld_fast() {
+        let pts: Vec<Point3> = (0..100_000u32)
+            .map(|i| {
+                let x = f32::from_bits(1e35f32.to_bits() + i);
+                [x, -x, 1.0]
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let (out, idx) = weld(&pts, 1e-5);
+        let dt = t.elapsed().as_secs_f64();
+        assert_eq!(out.len(), 100_000);
+        assert_eq!(idx[99_999], 99_999);
+        assert!(dt < 2.0, "weld took {dt} s");
+        // Identical huge points still weld.
+        let (out, _) = weld(&[pts[0], pts[0], pts[1]], 1e-5);
+        assert_eq!(out.len(), 2);
+    }
+
     /// Arbitrary bytes (and mutated valid files) never panic and give a
     /// valid mesh or an error. The fuzz target `import_bytes` covers the
     /// same on a nightly toolchain.
@@ -705,7 +805,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let bin = export_stl(&[&Mesh::uv_sphere(1.0, 6, 4)], false);
+        let bin = export_stl_ok(&[&Mesh::uv_sphere(1.0, 6, 4)], false);
         let asc = ascii_tetra().into_bytes();
         for i in 0..3000 {
             let mut b: Vec<u8> = match i % 3 {

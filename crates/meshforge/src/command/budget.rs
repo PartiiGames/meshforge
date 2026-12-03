@@ -425,7 +425,11 @@ impl Session {
                     .saturating_mul(count3.unwrap_or(1) as u64);
                 Some(
                     Prediction::grow(m, (m.num_faces() as u64).saturating_mul(copies))
-                        .field(if grid { "count2" } else { "count" })
+                        .field(match (count2, count3) {
+                            (_, Some(c3)) if *c3 > 1 && count2.unwrap_or(1) <= *c3 => "count3",
+                            (Some(_), _) => "count2",
+                            _ => "count",
+                        })
                         .hint(if grid {
                             "lower count, count2 or count3"
                         } else {

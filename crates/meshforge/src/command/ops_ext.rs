@@ -372,7 +372,9 @@ impl Session {
             })
             .collect();
         let refs: Vec<&Mesh> = meshes.iter().map(|m| &**m).collect();
-        let stl = crate::io::stl::export_stl(&refs, z_up);
+        let stl = crate::io::stl::export_stl(&refs, z_up).map_err(|e| CommandError::Export {
+            reason: format!("{e}; export fewer objects or decimate them"),
+        })?;
         let tris = (stl.len() - 84) / 50;
         let mut bbox: Option<crate::Aabb> = None;
         let mut vertices = 0;
