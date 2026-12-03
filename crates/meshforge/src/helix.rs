@@ -86,14 +86,21 @@ fn positive(field: &'static str, v: f32) -> Result<(), HelixError> {
     }
 }
 
+/// `ceil(x)`, but values within 1e-4 of an integer round to it (so
+/// `0.6 / 0.05 * 12` is 144, not 145 from f32 noise); at least 1,
+/// saturating.
+fn count_ceil(x: f64) -> u64 {
+    if !x.is_finite() {
+        return if x > 0.0 { u64::MAX } else { 1 };
+    }
+    let r = x.round();
+    let c = if (x - r).abs() < 1e-4 { r } else { x.ceil() };
+    c.max(1.0) as u64
+}
+
 /// Number of polyline segments of a helix (validated options).
 pub fn helix_segments(o: &HelixOptions) -> usize {
-    let n = (o.turns as f64 * o.segments_per_turn as f64).ceil();
-    if n.is_finite() {
-        (n as usize).max(1)
-    } else {
-        usize::MAX
-    }
+    count_ceil(o.turns as f64 * o.segments_per_turn as f64).min(usize::MAX as u64) as usize
 }
 
 fn check_helix(o: &HelixOptions) -> Result<usize, HelixError> {
@@ -140,9 +147,8 @@ pub fn helix_points(o: &HelixOptions) -> Result<Vec<Point3>, HelixError> {
 
 /// Faces of [`helix_tube`] (side quads plus two caps when `capped`).
 pub fn predict_helix_tube_faces(o: &HelixOptions, tube_segments: u32, capped: bool) -> u64 {
-    let n = (o.turns.max(0.0) as f64 * o.segments_per_turn as f64).ceil();
-    let n = if n.is_finite() { n.max(1.0) as u64 } else { u64::MAX };
-    n.saturating_mul(tube_segments as u64)
+    count_ceil(o.turns.max(0.0) as f64 * o.segments_per_turn as f64)
+        .saturating_mul(tube_segments as u64)
         .saturating_add(2 * capped as u64)
 }
 
@@ -356,12 +362,7 @@ impl Default for ThreadOptions {
 
 /// Rows of vertices along the rod (validated options).
 fn thread_rows(o: &ThreadOptions) -> u64 {
-    let r = (o.length as f64 / o.pitch as f64 * o.rows_per_pitch as f64).ceil();
-    if r.is_finite() {
-        (r as u64).max(1)
-    } else {
-        u64::MAX
-    }
+    count_ceil(o.length as f64 / o.pitch as f64 * o.rows_per_pitch as f64)
 }
 
 /// Faces of [`screw_thread`]: side quads plus two caps.
@@ -523,8 +524,9 @@ mod tests {
         assert!(m.boundary_loops().is_empty());
         assert_eq!(m.num_faces() as u64, predict_helix_tube_faces(&o, 8, true));
         let v = signed_volume(&m);
-        // ~ pi r^2 * length.
-        let want = std::f64::consts::PI * 0.05f64.powi(2) * polyline_length(&helix_points(&o).unwrap()) as f64;
+        // ~ octagon area x length.
+        let oct = 0.5 * 8.0 * (std::f64::consts::TAU / 8.0).sin() * 0.05f64.powi(2);
+        let want = oct * polyline_length(&helix_points(&o).unwrap()) as f64;
         assert!(v > 0.0 && (v - want).abs() / want < 0.05, "{v} vs {want}");
         // Every ring is a circle of tube_radius around its path point (no twist
         // collapse): check ring 40.
