@@ -497,6 +497,11 @@ pub struct CardOptions {
     /// Budget cuts keep an even spread of whole cards (widened a little)
     /// instead of merging neighbours into averaged ones.
     pub lod_subsample: bool,
+    /// Keep every unit (one card per guide strand) while each can have at
+    /// least `keep_units` segments, spreading the budget over them, instead
+    /// of fewer cards with more segments (the bake's long hero cards have
+    /// ~6). 0: off.
+    pub keep_units: u32,
 }
 
 impl Default for CardOptions {
@@ -525,6 +530,7 @@ impl Default for CardOptions {
             merge_turn: 0.0,
             dense_share: 1.0,
             lod_subsample: false,
+            keep_units: 0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

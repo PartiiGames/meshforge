@@ -789,6 +789,7 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         // B4: the bake keeps about half the dense strands; untwisted cards
         // lie parallel to their neighbours instead of crossing them.
         lod_subsample: lb && lb_num("SUB", 0.0) > 0.0,
+        keep_units: if lb && !lod && !lb_off("keep") { lb_num("KEEP", 5.0) as u32 } else { 0 },
         dense_share: if lb && !lb_off("dense") { lb_num("DENSESHARE", 0.55) } else { 1.0 },
         twist_deg: if lb && !lb_off("twist") { lb_num("TWIST", 0.0) } else { 12.0 },
         // The bake's game cards have 3-4 segments: more, shorter-segmented

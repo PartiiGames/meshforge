@@ -383,6 +383,9 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
     let mut k = lod::plan_cards(&nat, guide_segments, max_cards, opts.seg_pref as usize);
+    if opts.keep_units > 0 && us.len() * opts.keep_units as usize <= guide_segments {
+        k = k.max(us.len().min(max_cards));
+    }
     let mut buf = Vec::new();
     let mut nat;
     let mut mins;
