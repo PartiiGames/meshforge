@@ -69,21 +69,28 @@ struct Body {
 
 fn import(bytes: &[u8]) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<Influences4>, Skeleton, Vec<i32>) {
     let (scene, _) = import_with(bytes, &ImportOptions::default(), None).unwrap();
-    let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).unwrap();
-    let skel = scene.skeletons[o.skeleton.unwrap()].clone();
-    let m = &o.mesh;
-    let (j, w) = m.skin_weights().unwrap().to_fixed4();
-    let layer = m.attr(meshforge::AttrDomain::Face, "material").and_then(|a| a.as_i32());
-    let mut tris = Vec::new();
-    let mut tri_mat = Vec::new();
-    for f in m.faces() {
-        let vs: Vec<u32> = m.face_vertices(f).map(|v| v.index() as u32).collect();
-        for t in 1..vs.len() - 1 {
-            tris.push([vs[0], vs[t], vs[t + 1]]);
-            tri_mat.push(layer.map(|l| l[f.index()]).unwrap_or(0));
+    // Every skinned object on the first skinned object's skeleton, merged
+    // (game files hold one mesh; hero files split the body and the clothes).
+    let first = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).unwrap();
+    let sk = first.skeleton.unwrap();
+    let skel = scene.skeletons[sk].clone();
+    let (mut pos, mut tris, mut weights, mut tri_mat) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for o in scene.objects.iter().filter(|o| o.skeleton == Some(sk) && o.mesh.skin_weights().is_some()) {
+        let m = &o.mesh;
+        let off = pos.len() as u32;
+        let (j, w) = m.skin_weights().unwrap().to_fixed4();
+        let layer = m.attr(meshforge::AttrDomain::Face, "material").and_then(|a| a.as_i32());
+        for f in m.faces() {
+            let vs: Vec<u32> = m.face_vertices(f).map(|v| v.index() as u32 + off).collect();
+            for t in 1..vs.len() - 1 {
+                tris.push([vs[0], vs[t], vs[t + 1]]);
+                tri_mat.push(layer.map(|l| l[f.index()]).unwrap_or(0));
+            }
         }
+        pos.extend_from_slice(m.positions());
+        weights.extend(j.into_iter().zip(w));
     }
-    (m.positions().to_vec(), tris, j.into_iter().zip(w).collect(), skel, tri_mat)
+    (pos, tris, weights, skel, tri_mat)
 }
 
 /// A shipped tier file: `skin`, `clothes` and `hair` materials.
