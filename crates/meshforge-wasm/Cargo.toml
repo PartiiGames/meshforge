@@ -2,7 +2,6 @@
 name = "meshforge-wasm"
 description = "wasm-bindgen bindings for meshforge: the JSON command API, fast three.js preview buffers, skin weights and decimation in the browser."
 readme = "README.md"
-homepage = "https://github.com/PartiiGames/meshforge"
 documentation = "https://github.com/PartiiGames/meshforge/blob/main/crates/meshforge-wasm/README.md"
 keywords = ["mesh", "3d", "wasm", "gltf", "threejs"]
 categories = ["graphics", "wasm", "game-development"]
