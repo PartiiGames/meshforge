@@ -385,7 +385,8 @@ pub(super) fn protected_rows(
 /// rows. The excess goes to the clavicles' parent, or with `spread` to the
 /// spine chain by height; with `neck_base`, the neck base cap (design
 /// §20.2) then takes what it caps to the neck. Returns which rows it
-/// changed and which rows lie in the smoothing region.
+/// changed, which rows lie in the smoothing region, and the rows where a
+/// cap applies (below 1), whether or not it changed them.
 fn cap_rows(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -393,9 +394,10 @@ fn cap_rows(
     keep_out: &[bool],
     spread: Option<&SpineChain>,
     neck_base: bool,
-) -> (Vec<bool>, Vec<bool>) {
+) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
     let mut region = vec![false; w.len()];
+    let mut applies = vec![false; w.len()];
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..w.len().min(pos.len()) {
         if keep_out[v] {
@@ -413,6 +415,7 @@ fn cap_rows(
                 continue;
             }
             region[v] |= c.is_some_and(|c| c.1) || nc.is_some() || bc.is_some();
+            applies[v] |= c.is_some_and(|c| c.0 < 1.0) || nc.is_some_and(|n| n < 1.0) || bc.is_some_and(|b| b < 1.0);
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
@@ -456,7 +459,7 @@ fn cap_rows(
         set_row(w, v, &buf);
         changed[v] = true;
     }
-    (changed, region)
+    (changed, region, applies)
 }
 
 /// Continuous top-`k` on `rows`: where a row has more than `k` influences,
@@ -553,7 +556,15 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    let (mut mask, region, applies) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    // The smoothing grows from every region row where a cap applies, not
+    // only the rows it changed: grown from those, the smoothed set would
+    // depend on how much girdle reached the caps (`ShoulderStyle::Heat` on
+    // the CC0 body smoothed the lower chest, `Hlab` did not: 0.05 apart on
+    // the spine split there; design §20.5).
+    for v in 0..mask.len() {
+        mask[v] |= applies[v] && region[v];
+    }
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }

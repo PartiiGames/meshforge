@@ -453,7 +453,6 @@ fn cc0_shoulder_style() {
                     "far v{v} {:?} d {d:.4} pass {pass}\n  heat {:?}\n  hlab {:?}\n  heat_nc {:?}\n  hlab_nc {:?}\n  heat_ns {:?}\n  hlab_ns {:?}",
                     b.positions[v], heat[v], hlab[v], heat_nc[v], hlab_nc[v], heat_ns[v], hlab_ns[v]
                 );
-                continue;
             }
             assert!(
                 by_pass && girdle_delta(&heat[v], &hlab[v]) < 0.02 && d < 0.03,
