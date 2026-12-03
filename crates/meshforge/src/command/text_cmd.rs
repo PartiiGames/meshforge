@@ -351,7 +351,7 @@ impl Session {
         if data.len() / 4 * 3 > MAX_FONT_BYTES + 3 {
             return Err(CommandError::invalid_with(
                 "data",
-                format!("decodes to about {} MB", data.len() / 4 * 3 >> 20),
+                format!("decodes to about {} MB", (data.len() / 4 * 3) >> 20),
                 format!("at most {} MB", MAX_FONT_BYTES >> 20),
                 "subset the font to the characters you need (e.g. with a font subsetter)",
             ));

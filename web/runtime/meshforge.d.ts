@@ -769,6 +769,50 @@ declare module "meshforge" {
     /** Face ids (non-empty). Default: the object's current face selection. */
     faces?: number[];
   }
+  /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
+   *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
+  export interface CreateTextCommand {
+    op: "create_text";
+    /** The text; \n starts a new line. Missing characters are left out with a warning. At most 10000 characters. */
+    text: string;
+    /** Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique. */
+    name?: string;
+    /** Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline. Default 1. Range > 0. */
+    size?: number;
+    /** Extrusion depth along Z; the text spans z = -depth/2 .. depth/2. Default 0.2. Range > 0. */
+    depth?: number;
+    /** Each line about x = 0: left (starts at 0), center, right (ends at 0). Default "center". */
+    align?: "left" | "center" | "right";
+    /** The block about y = 0: baseline (first baseline at 0), top (first cap top), center (first cap top to last baseline, centred), bottom (last baseline). Default "center". */
+    valign?: "baseline" | "top" | "center" | "bottom";
+    /** Extra space between letters as a fraction of size; negative tightens (below -1/7 letters can touch). Default 0. Range >= -1, <= 10. */
+    letter_spacing?: number;
+    /** Baseline distance as a multiple of the font's line height. Default 1. Range > 0. */
+    line_spacing?: number;
+    /** One object per glyph (name/0, name/1, ...) instead of one object. Default false. */
+    per_glyph?: boolean;
+    /** Moves the text here after layout. Default [0,0,0]. */
+    center?: Vec3;
+    /** builtin, or the name given to load_font. Default "builtin". */
+    font?: string;
+    /** Bevel width on the front and back edges (0 = sharp); at most 0.45 x depth, narrowed per glyph where strokes are too thin (text.bevel_reduced). Bevel faces are tagged bevel. Default 0. Range >= 0. */
+    bevel?: number;
+    /** Rings across the bevel: 1 = flat chamfer, more = rounder. Default 2. Range >= 1, <= 16. */
+    bevel_segments?: number;
+    /** Straight pieces per curve of a loaded font's outlines. Default 8. Range >= 1, <= 64. */
+    curve_segments?: number;
+  }
+  /** Loads a TrueType (.ttf) or OpenType (.otf) font for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.
+   *  @example {"name":"sign","op":"load_font","path":"fonts/MyFont.ttf"} */
+  export interface LoadFontCommand {
+    op: "load_font";
+    /** Name for create_text's font (not builtin); loading the same name again replaces it. Default "font". */
+    name?: string;
+    /** The font file's bytes. Required unless path is given to the CLI. */
+    data?: string;
+    /** Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path). */
+    path?: string;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -806,7 +850,9 @@ declare module "meshforge" {
     | JoinCommand
     | BooleanCommand
     | TagCommand
-    | UntagCommand;
+    | UntagCommand
+    | CreateTextCommand
+    | LoadFontCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

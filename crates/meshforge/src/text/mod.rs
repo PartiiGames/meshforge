@@ -32,6 +32,7 @@ use crate::attr::{AttrData, AttrDomain, UV0};
 use crate::math::Point3;
 use crate::Mesh;
 use geom::IP;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 /// Face layer (`I32`) holding the built-in face tags as bits: the command
@@ -667,15 +668,15 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
                 ' ' => space,
                 '\t' => 4.0 * space,
                 _ => {
-                    if !srcs.contains_key(&c) {
-                        let g = if font.has(c) {
+                    let src = match srcs.entry(c) {
+                        Entry::Occupied(e) => e.into_mut(),
+                        Entry::Vacant(e) => e.insert(if font.has(c) {
                             font.glyph(c, o.curve_segments)?
                         } else {
                             None
-                        };
-                        srcs.insert(c, g);
-                    }
-                    let a = srcs[&c].as_ref().map(|g| g.advance * scale);
+                        }),
+                    };
+                    let a = src.as_ref().map(|g| g.advance * scale);
                     match a {
                         Some(a) => {
                             if let Some(p) = prev {
@@ -735,18 +736,20 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
                 let cell = size / builtin::CAP_CELLS as f64;
                 add_glyph(target, rows, x0 + pen, baseline, cell, o.depth as f64, size);
             } else {
-                if !geoms.contains_key(&c) {
-                    let Some(src) = srcs.get(&c).and_then(|s| s.as_ref()) else {
-                        continue; // not drawable (never laid out)
-                    };
-                    let g = glyph_geom(src, inset, &mut work);
-                    if work.over() {
-                        return Err(TextError::TooMuchWork { ch: c });
+                let g = match geoms.entry(c) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let Some(src) = srcs.get(&c).and_then(|s| s.as_ref()) else {
+                            continue; // not drawable (never laid out)
+                        };
+                        let g = glyph_geom(src, inset, &mut work);
+                        if work.over() {
+                            return Err(TextError::TooMuchWork { ch: c });
+                        }
+                        forced += g.forced;
+                        e.insert(g)
                     }
-                    forced += g.forced;
-                    geoms.insert(c, g);
-                }
-                let g = &geoms[&c];
+                };
                 if g.reduced && !reduced.contains(&c) {
                     reduced.push(c);
                 }
