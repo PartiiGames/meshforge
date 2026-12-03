@@ -97,15 +97,16 @@ fn import(bytes: &[u8]) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<Influences4>, Skelet
 fn load_shipped(name: &str, bytes: &[u8]) -> Body {
     let (pos, tris, weights, skel, tri_mat) = import(bytes);
     let mats = meshforge::io::gltf::read_materials(bytes).unwrap_or_default();
-    let idx = |n: &str| mats.iter().position(|x| x.name == n).map(|i| i as i32);
-    let (ks, kc) = (idx("skin"), idx("clothes"));
+    // game files: `skin`, `clothes`, `hair`; hero files: `skin` (twice),
+    // `garments`, `eyes`, `groom`
+    let is = |m: i32, names: &[&str]| mats.get(m as usize).is_some_and(|x| names.contains(&x.name.as_str()));
     let mut skin = vec![false; pos.len()];
     let mut cloth = vec![false; pos.len()];
     let mut cloth_tris = Vec::new();
     for (t, &m) in tris.iter().zip(&tri_mat) {
-        if Some(m) == ks {
+        if is(m, &["skin"]) {
             t.iter().for_each(|&v| skin[v as usize] = true);
-        } else if Some(m) == kc {
+        } else if is(m, &["clothes", "garments"]) {
             t.iter().for_each(|&v| cloth[v as usize] = true);
             cloth_tris.push(*t);
         }
