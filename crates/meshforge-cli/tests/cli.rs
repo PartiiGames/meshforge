@@ -5,7 +5,7 @@
 use meshforge::io::gltf;
 use meshforge::math::MAT4_IDENTITY;
 use meshforge::{Mesh, Scene, Skeleton, SkinWeights};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1010,21 +1010,16 @@ fn preview_is_deterministic_and_draws_the_mesh() {
 #[test]
 fn docs_worked_chair_example() {
     let doc = include_str!("../../../docs/cli.md");
-    let start = doc.find("`legs.json`:").expect("legs.json in docs");
+    let start = doc.find("`chair.json`:").expect("chair.json in docs");
     let block = &doc[start..];
     let json = &block[block.find("```json").unwrap() + 7..];
     let json = &json[..json.find("```").unwrap()];
     let d = tmpdir("chair");
-    std::fs::write(d.join("legs.json"), json).unwrap();
-    let seat = r#"[{"op":"create_primitive","kind":"cube","name":"chair"},{"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}]"#;
-    assert_eq!(
-        run_in(&d, &["apply", "--session", "chair.mfs", "-e", seat], None).code,
-        0
-    );
-    let r = run_in(&d, &["apply", "legs.json", "--session", "chair.mfs"], None);
+    std::fs::write(d.join("chair.json"), json).unwrap();
+    let r = run_in(&d, &["apply", "chair.json", "--session", "chair.mfs"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    assert_eq!(j["results"][8]["counts"]["faces"], 54);
+    assert_eq!(j["results"][9]["counts"]["faces"], 54);
     let r = run_in(
         &d,
         &[
@@ -1446,4 +1441,66 @@ fn validate_reports_self_intersection_with_a_fix() {
         !probs.iter().any(|p| p["kind"] == "self_intersection"),
         "{j}"
     );
+}
+
+#[test]
+fn tags_and_edge_selectors_round_trip_through_a_session() {
+    let d = tmpdir("tags");
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"create_primitive","kind":"cylinder","name":"mug","segments":12}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // Primitive positional tags are documented, not listed in the reply.
+    assert!(r.json()["result"].get("new_tags").is_none(), "{}", r.stdout);
+    // Select by tag, extrude, bevel the new rim: no ids anywhere.
+    let batch = r#"[
+      {"op":"select","object":"mug","select":{"tag":"top"}},
+      {"op":"inset","object":"mug","thickness":0.05},
+      {"op":"extrude","object":"mug","distance":-0.8},
+      {"op":"bevel","object":"mug","select":{"edges":"border","of":{"tag":"inset_wall"}},"width":0.01}
+    ]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", batch], None);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let res = &r.json()["results"];
+    assert_eq!(res[1]["new_tags"], json!(["inset", "inset_wall"]));
+    assert_eq!(res[2]["new_tags"], json!(["extrude_wall", "extruded"]));
+    assert_eq!(res[3]["new_tags"], json!(["bevel"]));
+    // The session replays to the same tags.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"query","object":"mug","include":["tags"]}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let t = &r.json()["result"]["query"]["tags"];
+    assert_eq!(t["extrude_wall"], 12, "{t}");
+    assert_eq!(t["inset"], 1, "{t}");
+    // A misspelled tag is an error with a fix.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"select","object":"mug","select":{"tag":"rim"}}"#,
+        ],
+        None,
+    );
+    let e = assert_fixable(&r, 1);
+    assert_eq!(e["error"]["field"], "select.tag");
 }

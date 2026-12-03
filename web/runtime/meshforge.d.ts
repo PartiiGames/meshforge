@@ -338,14 +338,16 @@ declare module "meshforge" {
     /** Restrict to these vertex ids. Default: the current selection's vertices, or all vertices when nothing is selected. */
     vertices?: number[];
   }
-  /** Inserts edge loops across the ring of quads through an edge, named by two vertex ids consecutive in a face (query faces lists them).
+  /** Inserts edge loops across the ring of quads through an edge: name it by two vertex ids consecutive in a face (query faces lists them), or give select (edges by rule; every ring they lie on is cut once).
    *  @example {"cuts":2,"edge":[0,2],"object":"box","op":"loop_cut"} */
   export interface LoopCutCommand {
     op: "loop_cut";
     /** Object name. */
     object: string;
-    /** The edge as its two vertex ids. */
-    edge: [number, number];
+    /** The edge as its two vertex ids. Give edge or select. */
+    edge?: [number, number];
+    /** Edges by rule, e.g. {"edges":"vertical"} (cuts across every ring of vertical edges: horizontal loops) or {"edges":"between","a":{"tag":"top"},"b":{"tag":"front"}}; see "edge_selector". */
+    select?: EdgeSelector;
     /** Number of loops. Default 1. Range >= 1, <= 64. */
     cuts?: number;
   }
@@ -382,6 +384,8 @@ declare module "meshforge" {
     lock_boundary?: boolean;
     /** Never remove a small shell entirely. Default false. */
     keep_shells?: boolean;
+    /** Keep UV seams in place; false lets them move like any edge (lower shape error, UVs near seams may stretch). Default true. */
+    preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
    *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
@@ -416,13 +420,8 @@ declare module "meshforge" {
     faces?: number[];
     /** With affect vertices: cut these off; otherwise bevel the edges between two of them. */
     vertices?: number[];
-    /** Edges by rule: exactly one key. */
-    select?: {
-        /** Edges whose faces meet at more than this many degrees. Range >= 0, <= 180. */
-        sharper_than_deg?: number;
-        /** Every edge (must be true). */
-        all?: boolean;
-      };
+    /** Edges by rule, e.g. {"edges":"border","of":{"tag":"top"}} (the top rim) or {"sharper_than_deg":30}; see "edge_selector". */
+    select?: EdgeSelector;
     /** Bevel edges, or cut off vertices. Default "edges". */
     affect?: "edges" | "vertices";
     /** Bevel size, measured per width_mode (0 = no-op with a warning). Range >= 0. */
@@ -548,6 +547,8 @@ declare module "meshforge" {
     method?: "auto" | "seams" | "project";
     /** Edges to cut, each as two vertex ids. */
     seams?: Array<[number, number]>;
+    /** More edges to cut, by rule, e.g. {"edges":"border","of":{"tag":"top"}}; see "edge_selector". */
+    seams_select?: EdgeSelector;
     /** Also keep the seams already in layer. Default false. */
     keep_seams?: boolean;
     /** Gap between charts and to the border, in UV units. Default 0.005. Range >= 0, <= 0.2. */
@@ -582,8 +583,8 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers">;
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -746,6 +747,28 @@ declare module "meshforge" {
     /** union, difference (object minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
+  /** Adds a tag to faces (default: the face selection), so {"tag":name} selects them later; tags follow their faces through edits. Your own names (handle, seat) or a built-in one.
+   *  @example {"name":"handle","object":"mug","op":"tag"} */
+  export interface TagCommand {
+    op: "tag";
+    /** Object name. */
+    object: string;
+    /** Tag name: 1-32 of a-z, 0-9, _ and -, starting with a letter. */
+    name: string;
+    /** Face ids (non-empty). Default: the object's current face selection. */
+    faces?: number[];
+  }
+  /** Removes a tag from faces (default: the face selection; select {"tag":name} first to remove it everywhere).
+   *  @example {"faces":[3],"name":"handle","object":"mug","op":"untag"} */
+  export interface UntagCommand {
+    op: "untag";
+    /** Object name. */
+    object: string;
+    /** Tag name. */
+    name: string;
+    /** Face ids (non-empty). Default: the object's current face selection. */
+    faces?: number[];
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -781,7 +804,9 @@ declare module "meshforge" {
     | SetMaterialCommand
     | DuplicateCommand
     | JoinCommand
-    | BooleanCommand;
+    | BooleanCommand
+    | TagCommand
+    | UntagCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
@@ -904,7 +929,17 @@ declare module "meshforge" {
     /** These face ids. */
     | { faces: number[]; }
     /** These vertex ids (a vertex selection). */
-    | { vertices: number[]; };
+    | { vertices: number[]; }
+    /** Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has. */
+    | { tag: string; };
+  /** Edges named by rule (bevel's "select"): exactly one key plus that key's options. */
+  export type EdgeSelector =
+    /** Edges whose two faces meet at more than this many degrees (0..=180). */
+    | { sharper_than_deg: number; }
+    /** Every edge. Must be true. */
+    | { all: boolean; }
+    /** A rule: border (edges with exactly one side in the face region of, a face selector, open boundary edges of the region included; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other, the two sides differing), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face). */
+    | { edges: "border" | "between" | "vertical" | "horizontal" | "boundary"; of?: Selector; a?: Selector; b?: Selector; within_deg?: number; };
   /** Error codes: replies' error.code, and MeshforgeError.code. */
   export type ErrorCode =
     /** not JSON, unknown op, unknown or missing field, or a wrong type; detail names it, field gives the key's full path (noise.seed) and expected its type, when they can be told (with the field's bound when a number breaks it: "int, count >= 1") */

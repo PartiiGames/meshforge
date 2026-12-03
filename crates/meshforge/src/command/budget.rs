@@ -283,7 +283,28 @@ impl Session {
                         .hint("inset fewer faces, or inset them as one region (individual: false)"),
                 )
             }
-            Command::LoopCut { object, edge, cuts } => {
+            Command::LoopCut {
+                object,
+                edge: None,
+                select: Some(sel),
+                cuts,
+            } => {
+                let idx = self.find(object)?;
+                let m = mesh(object)?;
+                let reps = self.loop_cut_rings(idx, sel).ok()?.0;
+                let f = predict_loop_cuts(m, &reps, cuts.unwrap_or(1));
+                Some(
+                    Prediction::grow(m, f)
+                        .field("cuts")
+                        .hint("use fewer cuts, or a narrower select (each ring it touches is cut)"),
+                )
+            }
+            Command::LoopCut {
+                object,
+                edge: Some(edge),
+                cuts,
+                ..
+            } => {
                 let m = mesh(object)?;
                 let alive = |v: u32| m.is_vertex_alive(VertId::new(v));
                 if !alive(edge[0]) || !alive(edge[1]) {
@@ -300,6 +321,9 @@ impl Session {
                     .saturating_add(quads.saturating_mul(cuts.unwrap_or(1) as u64));
                 Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
             }
+            // Neither or both: an argument error when run.
+            Command::LoopCut { .. } => None,
+            Command::Tag { .. } | Command::Untag { .. } => None,
             Command::Mirror { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -392,7 +416,7 @@ impl Session {
                         edges.clone(),
                         faces.clone(),
                         vertices.clone(),
-                        *select,
+                        select.clone(),
                         affect.unwrap_or_default(),
                     )
                     .ok()?;
@@ -657,4 +681,43 @@ fn stack_prediction(m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Pred
     Prediction::grow(m, f)
         .field("modifier")
         .hint("lower the modifier's segments/count/levels, or disable it")
+}
+
+/// Faces after cutting `cuts` loops through each ring of `reps` (one edge
+/// per ring, rings disjoint): a quad crossed by rings in both directions
+/// ends up as `(cuts+1)^2` faces, in one direction as `cuts+1`.
+pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> u64 {
+    use crate::HalfEdgeId;
+    // Per face slot: crossed in direction 0 / 1 (edge parity in the loop).
+    let mut dir = vec![[false; 2]; m.face_slots()];
+    for &e in reps {
+        let (ring, _) = crate::ops::edge_ring(m, e.halfedge(0).raw());
+        let mut hits: Vec<(u32, usize)> = Vec::new();
+        for &h in &ring {
+            for h in [h, h ^ 1] {
+                let Some(f) = m.face(HalfEdgeId::new(h)) else {
+                    continue;
+                };
+                if m.face_degree(f) != 4 {
+                    continue;
+                }
+                let pos = m.face_halfedges(f).position(|x| x.raw() == h).unwrap_or(0);
+                hits.push((f.raw(), pos % 2));
+            }
+        }
+        hits.sort_unstable();
+        // A quad is crossed when two ring edges lie on it.
+        for w in hits.windows(2) {
+            if w[0] == w[1] {
+                dir[w[0].0 as usize][w[0].1] = true;
+            }
+        }
+    }
+    let c = cuts as u64;
+    m.faces()
+        .map(|f| {
+            let [a, b] = dir[f.index()];
+            (1 + c * a as u64).saturating_mul(1 + c * b as u64)
+        })
+        .fold(0u64, u64::saturating_add)
 }

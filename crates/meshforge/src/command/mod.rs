@@ -25,12 +25,15 @@ mod ops_ext;
 mod preview;
 pub mod schema;
 mod select;
+mod tags;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_tags;
 mod types;
 
 pub use budget::{
@@ -1009,9 +1012,23 @@ impl Session {
         idx: usize,
         f: impl FnOnce(&mut Mesh) -> OpResult,
     ) -> Result<CommandResult, CommandError> {
+        self.run_edit_tagged(tx, op, idx, tags::TagRule::Inherit, f)
+    }
+
+    /// [`Session::run_edit`], then tags the faces the op made per `rule`
+    /// and reports tags the object did not have before in `new_tags`.
+    fn run_edit_tagged(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        rule: tags::TagRule,
+        f: impl FnOnce(&mut Mesh) -> OpResult,
+    ) -> Result<CommandResult, CommandError> {
         let name = self.objects[idx].name.clone();
         self.save_object(tx, &name);
         let o = &mut self.objects[idx];
+        let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
         let outcome = f(&mut o.mesh)?;
         if cfg!(debug_assertions) {
@@ -1052,14 +1069,21 @@ impl Session {
                     m.is_vertex_alive(VertId::new(i))
                 });
         }
-        match outcome.select_faces {
+        let selected: Vec<u32> = match outcome.select_faces {
             Some(fs) => {
                 o.selection = Selection::new(Domain::Faces, fs.iter().map(|f| f.raw()).collect());
+                o.selection.ids.clone()
             }
-            None => o.selection.retain_alive(&o.mesh),
-        }
+            None => {
+                o.selection.retain_alive(&o.mesh);
+                Vec::new()
+            }
+        };
+        tags::apply(&mut o.mesh, rule, &new_faces, &selected);
+        let new_tags = tags::added(&tags_before, &tags::counts(&o.mesh));
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![name];
+        res.new_tags = new_tags;
         for (k, v) in [
             ("new_faces", &new_faces),
             ("new_vertices", &new_vertices),
@@ -1195,36 +1219,15 @@ impl Session {
             }
             vert_list = Some(vs);
         } else if let Some(sel) = select {
-            edge_list = match (sel.sharper_than_deg, sel.all) {
-                (Some(a), None) => {
-                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
-                        return Err(CommandError::invalid(
-                            "select.sharper_than_deg",
-                            "must be in 0..=180",
-                        ));
+            edge_list = select::evaluate_edges(m, &o.name, &o.selection, &sel, "select")?;
+            if edge_list.is_empty() {
+                warnings.push(match sel {
+                    EdgeSelect::SharperThan(a) => {
+                        format!("no edges are sharper than {a} degrees; nothing was bevelled")
                     }
-                    let e = ops::edges_by_angle(m, a);
-                    if e.is_empty() {
-                        warnings.push(format!(
-                            "no edges are sharper than {a} degrees; nothing was bevelled"
-                        ));
-                    }
-                    e
-                }
-                (None, Some(true)) => m.edges().collect(),
-                (None, Some(false)) => {
-                    return Err(CommandError::invalid(
-                        "select.all",
-                        "all:false selects nothing; omit it or use true",
-                    ))
-                }
-                _ => {
-                    return Err(CommandError::invalid(
-                        "select",
-                        "needs exactly one of sharper_than_deg or all",
-                    ))
-                }
-            };
+                    _ => "the edge selector matched no edges; nothing was bevelled".into(),
+                });
+            }
         } else if o.selection.is_empty() {
             warnings.push(
                 "nothing is selected; nothing was bevelled (pass edges, faces, vertices or select)"
@@ -1276,6 +1279,89 @@ impl Session {
             }
         };
         Ok(edit_ops::BevelTargetSpec { kind, warnings })
+    }
+
+    /// One edge per quad ring that `sel`'s edges lie on (rings are
+    /// disjoint), plus notes when that is none.
+    pub(crate) fn loop_cut_rings(
+        &self,
+        idx: usize,
+        sel: &EdgeSelect,
+    ) -> Result<(Vec<crate::EdgeId>, Vec<String>), CommandError> {
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        let edges = select::evaluate_edges(m, &o.name, &o.selection, sel, "select")?;
+        let mut seen = vec![false; m.halfedge_slots() / 2];
+        let mut reps = Vec::new();
+        for e in &edges {
+            if seen[e.index()] {
+                continue;
+            }
+            let (ring, _) = crate::ops::edge_ring(m, e.halfedge(0).raw());
+            for &h in &ring {
+                seen[(h >> 1) as usize] = true;
+            }
+            let crosses_quad = ring.iter().any(|&h| {
+                [h, h ^ 1].iter().any(|&x| {
+                    m.face(crate::HalfEdgeId::new(x))
+                        .is_some_and(|f| m.face_degree(f) == 4)
+                })
+            });
+            if crosses_quad {
+                reps.push(*e);
+            }
+        }
+        let mut warnings = Vec::new();
+        if edges.is_empty() {
+            warnings.push("the edge selector matched no edges; nothing was cut".into());
+        } else if reps.is_empty() {
+            warnings
+                .push("none of the selected edges lies on a ring of quads; nothing was cut".into());
+        }
+        Ok((reps, warnings))
+    }
+
+    /// `tag` (`on`) / `untag`.
+    fn tag(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        name: String,
+        faces: Option<Vec<u32>>,
+        on: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        if on {
+            tags::check_name(&name)?;
+            if let Some(e) = tags::check_room(&self.objects[idx].mesh, &object, &name) {
+                return Err(e);
+            }
+        } else if tags::mask(&self.objects[idx].mesh, &name).is_none() {
+            return Err(tags::unknown(
+                &self.objects[idx].mesh,
+                &object,
+                "name",
+                &name,
+            ));
+        }
+        let faces = self.resolve_faces(idx, faces)?;
+        self.save_object(tx, &object);
+        let m = &mut self.objects[idx].mesh;
+        let before = tags::counts(m);
+        let n = tags::set(m, &faces, &name, on);
+        let new_tags = tags::added(&before, &tags::counts(m));
+        let mut res = self.base_result(op, idx);
+        res.new_tags = new_tags;
+        res.tagged_faces = Some(n);
+        if n == 0 {
+            res.warnings.push(if on {
+                format!("every given face already has tag '{name}'; nothing changed")
+            } else {
+                format!("no given face has tag '{name}'; nothing changed")
+            });
+        }
+        Ok(res)
     }
 
     // ----- dispatch -------------------------------------------------------
@@ -1404,6 +1490,7 @@ impl Session {
                         *p = add(*p, c);
                     }
                 }
+                tags::tag_primitive(&mut mesh, kind);
                 let name = match name {
                     Some(n) => {
                         self.check_new_name(&n)?;
@@ -1415,6 +1502,8 @@ impl Session {
                 let new = self.objects.len() - 1;
                 self.objects[new].uv0_generated = true;
                 let mut res = self.base_result(op, new);
+                // The positional tags every primitive gets are documented,
+                // not listed: replies stay short.
                 res.created_objects = vec![name.clone()];
                 res.changed_objects = vec![name];
                 Ok(res)
@@ -1450,8 +1539,9 @@ impl Session {
                     return Ok(res);
                 }
                 let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-                let mut res =
-                    self.run_edit(tx, op, idx, |m| edit_ops::extrude(m, &fs, distance))?;
+                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Extrude, |m| {
+                    edit_ops::extrude(m, &fs, distance)
+                })?;
                 if distance == 0.0 {
                     res.warnings.push(
                         "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
@@ -1474,7 +1564,9 @@ impl Session {
                 if !d.is_finite() || d < 0.0 {
                     return Err(CommandError::invalid("merge_distance", "must be >= 0"));
                 }
-                self.run_edit(tx, op, idx, |m| edit_ops::mirror(m, axis, d))
+                self.run_edit_tagged(tx, op, idx, tags::TagRule::Mirror(axis), |m| {
+                    edit_ops::mirror(m, axis, d)
+                })
             }
             Command::MergeByDistance {
                 object,
@@ -1502,9 +1594,46 @@ impl Session {
                     edit_ops::merge_by_distance(m, distance, vs.as_deref())
                 })
             }
-            Command::LoopCut { object, edge, cuts } => {
+            Command::LoopCut {
+                object,
+                edge,
+                select,
+                cuts,
+            } => {
                 let idx = self.require(&object)?;
                 let cuts = in_range("cuts", cuts, 1, 1, 64)?;
+                let edge = match (edge, select) {
+                    (Some(e), None) => e,
+                    (None, Some(sel)) => {
+                        let (reps, warnings) = self.loop_cut_rings(idx, &sel)?;
+                        if reps.is_empty() {
+                            let mut res = self.base_result(op, idx);
+                            res.warnings = warnings;
+                            return Ok(res);
+                        }
+                        let mut res = self.run_edit(tx, op, idx, |m| {
+                            for &e in &reps {
+                                crate::ops::loop_cut(m, e, cuts, 0.5)
+                                    .map_err(|e| edit_ops::failed("loop_cut", e))?;
+                            }
+                            Ok(Default::default())
+                        })?;
+                        res.warnings.extend(warnings);
+                        return Ok(res);
+                    }
+                    (e, _) => {
+                        return Err(CommandError::invalid_with(
+                            "edge",
+                            if e.is_some() {
+                                "give edge or select, not both"
+                            } else {
+                                "give edge (two vertex ids) or select (edges by rule)"
+                            },
+                            "edge or select",
+                            "e.g. \"select\":{\"edges\":\"vertical\"} cuts across every vertical edge's ring",
+                        ))
+                    }
+                };
                 let o = &self.objects[idx];
                 select::check_vertices(&o.mesh, &o.name, &edge)?;
                 let h = o
@@ -1526,10 +1655,12 @@ impl Session {
                 let widx = self.require(&with)?;
                 let mut other = self.objects[widx].mesh.clone();
                 cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
+                tags::mark_cutter(&mut other, mode);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
-                let res =
-                    self.run_edit(tx, op, idx, |m| edit_ops::boolean(m, &other, mode, limit))?;
+                let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
+                    edit_ops::boolean(m, &other, mode, limit)
+                })?;
                 // The result carries the operand's UVs too.
                 self.objects[idx].uv0_generated &= other_generated;
                 Ok(res)
@@ -1684,7 +1815,7 @@ impl Session {
                     return Ok(res);
                 }
                 let kind = target.kind;
-                let mut res = self.run_edit(tx, op, idx, |m| {
+                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Bevel, |m| {
                     edit_ops::bevel(m, &kind, width, segments, profile, &opts)
                 })?;
                 warnings.append(&mut res.warnings);
@@ -1941,6 +2072,7 @@ impl Session {
                 object,
                 method,
                 seams,
+                seams_select,
                 keep_seams,
                 margin,
                 layer,
@@ -1970,6 +2102,23 @@ impl Session {
                             edge: pair,
                         })?;
                     opts.seams.push(h.edge());
+                }
+                let mut seam_warning = None;
+                if let Some(sel) = seams_select {
+                    let es = select::evaluate_edges(
+                        &o.mesh,
+                        &o.name,
+                        &o.selection,
+                        &sel,
+                        "seams_select",
+                    )?;
+                    if es.is_empty() {
+                        seam_warning = Some(
+                            "seams_select matched no edges; no seams were added from it"
+                                .to_string(),
+                        );
+                    }
+                    opts.seams.extend(es);
                 }
                 opts.keep_existing_seams = keep_seams.unwrap_or(false);
                 if let Some(mg) = margin {
@@ -2036,8 +2185,9 @@ impl Session {
                 }
                 // Replacing a primitive's generated uv0 is expected: no warning.
                 let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
-                let res =
+                let mut res =
                     self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
+                res.warnings.extend(seam_warning);
                 if opts.layer == crate::attr::UV0 {
                     self.objects[idx].uv0_generated = false;
                 }
@@ -2052,9 +2202,21 @@ impl Session {
                 let o = &self.objects[idx];
                 let sel = select::evaluate(&o.mesh, &o.name, &o.selection, &select, mode)?;
                 let empty = sel.is_empty() && select != Selector::None;
+                let tag_note = match &select {
+                    Selector::Tag(t) if empty => {
+                        let present: Vec<String> = tags::counts(&o.mesh).into_keys().collect();
+                        Some(format!(
+                            "select: no face of '{object}' has tag '{t}'; the selection is now empty. Tags here: {}",
+                            if present.is_empty() { "none".to_string() } else { present.join(", ") }
+                        ))
+                    }
+                    _ => None,
+                };
                 self.objects[idx].selection = sel;
                 let mut res = self.base_result(op, idx);
-                if empty {
+                if let Some(n) = tag_note {
+                    res.warnings.push(n);
+                } else if empty {
                     res.warnings.push(format!(
                         "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox (cage_bbox when the object has modifiers: selectors act on the cage)"
                     ));
@@ -2279,6 +2441,16 @@ impl Session {
                 name,
                 keep_sources,
             } => self.join(tx, op, objects, name, keep_sources),
+            Command::Tag {
+                object,
+                name,
+                faces,
+            } => self.tag(tx, op, object, name, faces, true),
+            Command::Untag {
+                object,
+                name,
+                faces,
+            } => self.tag(tx, op, object, name, faces, false),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2440,7 +2612,7 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices, validate and modifiers need an object",
+                    "counts, bbox, selection, faces, vertices, validate, modifiers and tags need an object",
                 ));
             };
             let o = &self.objects[i];
@@ -2473,6 +2645,7 @@ impl Session {
                         None => m.faces().map(|f| f.raw()).collect(),
                     };
                     q.truncated |= ids.len() > limit;
+                    let users = tags::user_names(m);
                     q.faces = Some(
                         ids.iter()
                             .take(limit)
@@ -2484,6 +2657,7 @@ impl Session {
                                     normal: m.face_normal(f),
                                     area: m.face_area(f),
                                     vertices: m.face_vertices(f).map(|v| v.raw()).collect(),
+                                    tags: tags::face_tags(m, f, &users),
                                 }
                             })
                             .collect(),
@@ -2511,6 +2685,7 @@ impl Session {
                 }
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
+                QueryItem::Tags => q.tags = Some(tags::counts(m)),
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }
@@ -2567,7 +2742,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::Duplicate { object, .. }
-        | Command::Boolean { object, .. } => Some(object),
+        | Command::Boolean { object, .. }
+        | Command::Tag { object, .. }
+        | Command::Untag { object, .. } => Some(object),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }

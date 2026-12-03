@@ -68,6 +68,12 @@ fn op_entry(op: &str, docs: Option<&apidoc::OpDoc>, detail: bool) -> Value {
     if op == "select" {
         v["selector"] = schema::selector_schema();
     }
+    if v["fields"]
+        .as_array()
+        .is_some_and(|f| f.iter().any(|f| f["type"] == "edge_selector"))
+    {
+        v["edge_selector"] = schema::edge_selector_schema();
+    }
     let uses_modifiers = v["fields"].as_array().is_some_and(|f| {
         f.iter().any(|f| {
             f["type"]
@@ -176,8 +182,17 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
         }
         let j = op_entry(name, doc_of(name), true);
         let mut t = op_text(&j, true);
-        if let Some(sel) = j["selector"].as_object() {
-            t.push_str("\n  selector (\"select\" holds exactly one key):\n");
+        for (key, title) in [
+            ("selector", "selector (\"select\" holds exactly one key)"),
+            (
+                "edge_selector",
+                "edge selector (\"select\" holds exactly one key)",
+            ),
+        ] {
+            let Some(sel) = j[key].as_object() else {
+                continue;
+            };
+            t.push_str(&format!("\n  {title}:\n"));
             for k in sel["exactly_one_of"].as_array().into_iter().flatten() {
                 t.push_str(&format!(
                     "    {}: {} — {}\n",
@@ -206,6 +221,7 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
         "version": env!("CARGO_PKG_VERSION"),
         "commands": list,
         "selector": core["selector"],
+        "edge_selector": core["edge_selector"],
         "modifier": core["modifier"],
         "types": core["types"],
         "batch_example": apidoc::batch_example(),

@@ -159,6 +159,7 @@ pub fn summarize(r: &Value) -> String {
         ("deleted_objects", "deleted"),
         ("reverted", "reverted"),
         ("reapplied", "reapplied"),
+        ("new_tags", "new tags"),
     ] {
         if let Some(l) = list(k) {
             parts.push(format!("{label}: {l}"));

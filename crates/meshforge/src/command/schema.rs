@@ -249,6 +249,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "selector",
         "an object with exactly one selector key; see \"selector\"",
     ),
+    (
+        "edge_selector",
+        "an object naming edges by rule (one of sharper_than_deg, all, edges); see \"edge_selector\"",
+    ),
 ];
 
 const OBJECT: Field = Field::req("object", "string", "Object name.");
@@ -332,10 +336,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "loop_cut",
-        summary: "Inserts edge loops across the ring of quads through an edge, named by two vertex ids consecutive in a face (query faces lists them).",
+        summary: "Inserts edge loops across the ring of quads through an edge: name it by two vertex ids consecutive in a face (query faces lists them), or give select (edges by rule; every ring they lie on is cut once).",
         fields: &[
             OBJECT,
-            Field::req("edge", "int[2]", "The edge as its two vertex ids."),
+            Field::opt("edge", "int[2]", "The edge as its two vertex ids. Give edge or select."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"vertical\"} (cuts across every ring of vertical edges: horizontal loops) or {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"front\"}}; see \"edge_selector\"."),
             Field::opt("cuts", "int", "Number of loops.").def("1").range(1.0, 64.0),
         ],
         example: r#"{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}"#,
@@ -394,10 +399,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
             Field::opt("faces", "int[]", "Bevel the border edges of this face region."),
             Field::opt("vertices", "int[]", "With affect vertices: cut these off; otherwise bevel the edges between two of them."),
-            Field::opt("select", "object", "Edges by rule: exactly one key.").children(&[
-                Field::opt("sharper_than_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
-                Field::opt("all", "bool", "Every edge (must be true)."),
-            ]),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}} (the top rim) or {\"sharper_than_deg\":30}; see \"edge_selector\"."),
             Field::opt("affect", "string", "Bevel edges, or cut off vertices.")
                 .def("\"edges\"")
                 .enums(&["edges", "vertices"]),
@@ -504,6 +506,7 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"auto\"")
                 .enums(&["auto", "seams", "project"]),
             Field::opt("seams", "int[2][]", "Edges to cut, each as two vertex ids."),
+            Field::opt("seams_select", "edge_selector", "More edges to cut, by rule, e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}}; see \"edge_selector\"."),
             Field::opt("keep_seams", "bool", "Also keep the seams already in layer.").def("false"),
             Field::opt("margin", "number", "Gap between charts and to the border, in UV units.").def("0.005").range(0.0, 0.2),
             Field::opt("layer", "string", "Corner layer to write (uv0, uv1, ...).").def("\"uv0\""),
@@ -536,8 +539,8 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -679,6 +682,26 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
     },
+    OpSpec {
+        op: "tag",
+        summary: "Adds a tag to faces (default: the face selection), so {\"tag\":name} selects them later; tags follow their faces through edits. Your own names (handle, seat) or a built-in one.",
+        fields: &[
+            OBJECT,
+            Field::req("name", "string", "Tag name: 1-32 of a-z, 0-9, _ and -, starting with a letter."),
+            FACES_SEL,
+        ],
+        example: r#"{"op":"tag","object":"mug","name":"handle"}"#,
+    },
+    OpSpec {
+        op: "untag",
+        summary: "Removes a tag from faces (default: the face selection; select {\"tag\":name} first to remove it everywhere).",
+        fields: &[
+            OBJECT,
+            Field::req("name", "string", "Tag name."),
+            FACES_SEL,
+        ],
+        example: r#"{"op":"untag","object":"mug","name":"handle","faces":[3]}"#,
+    },
 ];
 
 /// One key of the `select` selector.
@@ -768,7 +791,52 @@ pub const SELECTOR_KEYS: &[SelectorKey] = &[
         options: &[],
         example: r#"{"vertices":[0,1,2]}"#,
     },
+    SelectorKey {
+        key: "tag",
+        ty: "string",
+        doc: "Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has.",
+        options: &[],
+        example: r#"{"tag":"top"}"#,
+    },
 ];
+
+const WITHIN_DEG: Field = Field::opt("within_deg", "number", "Tolerance in degrees.")
+    .def("10")
+    .range(0.0, 90.0);
+
+/// The keys of an edge selector (`bevel`'s `select`): give exactly one of
+/// `sharper_than_deg`, `all` or `edges` (plus that rule's options).
+pub const EDGE_SELECTOR_KEYS: &[SelectorKey] = &[
+    SelectorKey {
+        key: "sharper_than_deg",
+        ty: "number",
+        doc: "Edges whose two faces meet at more than this many degrees (0..=180).",
+        options: &[],
+        example: r#"{"sharper_than_deg":30}"#,
+    },
+    SelectorKey {
+        key: "all",
+        ty: "bool",
+        doc: "Every edge. Must be true.",
+        options: &[],
+        example: r#"{"all":true}"#,
+    },
+    SelectorKey {
+        key: "edges",
+        ty: "string",
+        doc: "A rule: border (edges with exactly one side in the face region of, a face selector, open boundary edges of the region included; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other, the two sides differing), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face).",
+        options: &[
+            Field::opt("of", "selector", "border: the face region (a selector, e.g. {\"tag\":\"top\"}). Default: the current face selection."),
+            Field::opt("a", "selector", "between: one side's faces."),
+            Field::opt("b", "selector", "between: the other side's faces."),
+            WITHIN_DEG,
+        ],
+        example: r#"{"edges":"border","of":{"tag":"top"}}"#,
+    },
+];
+
+/// The values of an edge selector's `edges` key.
+pub const EDGE_RULES: &[&str] = &["border", "between", "vertical", "horizontal", "boundary"];
 
 /// One modifier type of the stack (`add_modifier` etc.).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1054,10 +1122,32 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
         let rest = rest.strip_prefix('`')?;
         Some(rest[..rest.find('`')?].to_string())
     };
-    // Selector keys are listed in SELECTOR_KEYS, not as fields.
-    if let (Some(k), Some(Value::Object(sel))) = (named("unknown field "), obj.get("select")) {
-        if sel.contains_key(&k) && spec.fields.iter().any(|f| f.ty == "selector") {
-            return (Some(format!("select.{k}")), Some("selector".into()));
+    // Selector keys are listed in SELECTOR_KEYS / EDGE_SELECTOR_KEYS, not
+    // as fields.
+    if let Some(k) = named("unknown field ") {
+        for f in spec
+            .fields
+            .iter()
+            .filter(|f| matches!(f.ty, "selector" | "edge_selector"))
+        {
+            let Some(Value::Object(sel)) = obj.get(f.name) else {
+                continue;
+            };
+            if sel.contains_key(&k) {
+                return (Some(format!("{}.{k}", f.name)), Some(f.ty.into()));
+            }
+            // A bad key inside a nested face selector (of, a, b).
+            if f.ty == "edge_selector" {
+                for n in ["of", "a", "b"] {
+                    if sel
+                        .get(n)
+                        .and_then(Value::as_object)
+                        .is_some_and(|o| o.contains_key(&k))
+                    {
+                        return (Some(format!("{}.{n}.{k}", f.name)), Some("selector".into()));
+                    }
+                }
+            }
         }
     }
     let found = if let Some(k) = named("unknown variant ") {
@@ -1091,7 +1181,15 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
     };
     match found.or_else(|| find_mismatch(spec.fields, obj, "")) {
         Some((p, ty)) => (Some(p), ty),
-        None => (None, None),
+        // A selector's own check failed (e.g. no key, or two): name it.
+        None => match spec
+            .fields
+            .iter()
+            .find(|f| matches!(f.ty, "selector" | "edge_selector") && obj.contains_key(f.name))
+        {
+            Some(f) => (Some(f.name.to_string()), Some(f.ty.to_string())),
+            None => (None, None),
+        },
     }
 }
 
@@ -1241,16 +1339,14 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
-        "object" | "modifier" | "selector" | "modifier keys" => v.is_object(),
+        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
         "modifier[]" => arr(v, None, &|x: &Value| x.is_object()),
         _ => true,
     }
 }
 
-/// The `select` selector schema.
-pub fn selector_schema() -> Value {
-    let keys: Vec<Value> = SELECTOR_KEYS
-        .iter()
+fn selector_keys_json(list: &[SelectorKey]) -> Vec<Value> {
+    list.iter()
         .map(|k| {
             let mut m = Map::new();
             m.insert("key".into(), json!(k.key));
@@ -1266,7 +1362,28 @@ pub fn selector_schema() -> Value {
             );
             Value::Object(m)
         })
-        .collect();
+        .collect()
+}
+
+/// The edge selector schema (`bevel`'s `select`).
+pub fn edge_selector_schema() -> Value {
+    json!({
+        "doc": "Names edges without vertex ids: an object with exactly one of these keys, plus that key's options. Used by bevel's and loop_cut's \"select\" and uv_unwrap's \"seams_select\".",
+        "exactly_one_of": selector_keys_json(EDGE_SELECTOR_KEYS),
+        "edges_rules": EDGE_RULES,
+        "examples": [
+            {"edges":"border","of":{"tag":"top"}},
+            {"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}},
+            {"edges":"vertical","within_deg":10},
+            {"edges":"boundary"},
+            {"sharper_than_deg":30}
+        ],
+    })
+}
+
+/// The `select` selector schema.
+pub fn selector_schema() -> Value {
+    let keys = selector_keys_json(SELECTOR_KEYS);
     json!({
         "doc": "The value of select's \"select\" field: an object with exactly one of these keys, plus that key's options. Combine with the current selection through select's \"mode\".",
         "exactly_one_of": keys,
@@ -1313,6 +1430,7 @@ pub fn ops_schema() -> Value {
             .map(op_json)
             .collect::<Vec<_>>(),
         "selector": selector_schema(),
+        "edge_selector": edge_selector_schema(),
         "modifier": modifier_schema(),
         "error_codes": error_codes(),
         "types": types,
@@ -1382,6 +1500,7 @@ mod tests {
             "object" => json!({}),
             "modifier keys" => json!({"enabled": true}),
             "selector" => json!({"all": true}),
+            "edge_selector" => json!({"edges": "boundary"}),
             t => panic!("type {t:?} is not in TYPES' sample list"),
         }
     }
@@ -1640,6 +1759,41 @@ mod tests {
     }
 
     #[test]
+    fn edge_selector_keys_match_the_parser() {
+        let e = serde_json::from_value::<EdgeSelectWire>(json!({"__schema_probe__": 0}))
+            .expect_err("unknown key rejected")
+            .to_string();
+        let parser = expected_names(&e);
+        let mut declared = BTreeSet::new();
+        for k in EDGE_SELECTOR_KEYS {
+            declared.insert(k.key.to_string());
+            for o in k.options {
+                declared.insert(o.name.to_string());
+            }
+            let v: Value = serde_json::from_str(k.example).unwrap();
+            serde_json::from_value::<EdgeSelect>(v.clone())
+                .unwrap_or_else(|e| panic!("edge selector {}: example: {e}", k.key));
+            parse(&json!({"op":"bevel","object":"a","width":0.1,"select":v})).unwrap();
+        }
+        assert_eq!(
+            declared, parser,
+            "edge selector keys differ from the parser"
+        );
+        let e = serde_json::from_value::<EdgeSelect>(json!({"edges": "__bogus__"}))
+            .expect_err("unknown rule rejected")
+            .to_string();
+        let rules: BTreeSet<String> = EDGE_RULES.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            expected_names(&e),
+            rules,
+            "edges rules differ from the parser"
+        );
+        for ex in edge_selector_schema()["examples"].as_array().unwrap() {
+            serde_json::from_value::<EdgeSelect>(ex.clone()).unwrap();
+        }
+    }
+
+    #[test]
     fn error_codes_are_unique_and_complete() {
         let codes = error_codes();
         let list = codes.as_array().unwrap();
@@ -1679,6 +1833,16 @@ mod tests {
             .unwrap();
         assert_eq!(ex["fields"][2]["name"], "distance");
         assert_eq!(ex["fields"][2]["required"], true);
-        assert_eq!(s["selector"]["exactly_one_of"].as_array().unwrap().len(), 9);
+        assert_eq!(
+            s["selector"]["exactly_one_of"].as_array().unwrap().len(),
+            10
+        );
+        assert_eq!(
+            s["edge_selector"]["exactly_one_of"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 }

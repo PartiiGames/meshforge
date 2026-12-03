@@ -45,6 +45,7 @@ function tsType(f, indent) {
     case 'modifier[]': return 'Modifier[]';
     case 'modifier keys': return 'ModifierKeys';
     case 'selector': return 'Selector';
+    case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);
   }
   const m = /^\{(.*)\}$/.exec(f.type);
@@ -157,6 +158,12 @@ function render(s) {
     sels.push(`    /** ${k.doc} */\n    | { ${ident(k.key)}: ${tsType({ type: k.type, name: k.key }, 3)};${k.options.map((o) => ` ${ident(o.name)}?: ${tsType(o, 3)};`).join('')} }`);
   }
   t += `  /** The value of select's "select": exactly one key plus that key's options. */\n  export type Selector =\n${sels.join('\n')};\n`;
+  const esels = [];
+  for (const k of s.edge_selector.exactly_one_of) {
+    const ty = k.key === 'edges' ? s.edge_selector.edges_rules.map(lit).join(' | ') : tsType({ type: k.type, name: k.key }, 3);
+    esels.push(`    /** ${k.doc} */\n    | { ${ident(k.key)}: ${ty};${k.options.map((o) => ` ${ident(o.name)}?: ${tsType(o, 3)};`).join('')} }`);
+  }
+  t += `  /** Edges named by rule (bevel's "select"): exactly one key plus that key's options. */\n  export type EdgeSelector =\n${esels.join('\n')};\n`;
   const codes = [...s.error_codes.map((e) => [e.code, e.meaning]), ...RUNTIME_CODES.filter(([c]) => !s.error_codes.some((e) => e.code === c))];
   t += `  /** Error codes: replies' error.code, and MeshforgeError.code. */\n  export type ErrorCode =\n${codes.map(([c, m]) => `    /** ${m.replace(/\*\//g, '*\\/')} */\n    | ${lit(c)}`).join('\n')};\n`;
   return HEADER + API.replace('    //@@ERROR_FIELDS@@\n', errorInfo(s.error_codes)).replace('  //@@COMMANDS@@\n', t) + WEIGHTS;
