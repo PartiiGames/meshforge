@@ -20,8 +20,11 @@ fn cube(s: &mut Session, name: &str) {
     );
 }
 
+/// Name, positions (bits), face count and selection of one object.
+type ObjectState = (String, Vec<[u32; 3]>, usize, Vec<u32>);
+
 /// Every object's mesh, positions bitwise (to compare whole states).
-fn state(s: &Session) -> Vec<(String, Vec<[u32; 3]>, usize, Vec<u32>)> {
+fn state(s: &Session) -> Vec<ObjectState> {
     s.objects()
         .iter()
         .map(|o| {

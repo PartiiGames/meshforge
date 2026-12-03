@@ -325,12 +325,14 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("command 1 (delete_faces) failed: "));
-        assert!(r["error"]["hint"].as_str().unwrap().contains("Nothing changed"));
+        assert!(r["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing changed"));
         assert_eq!(s.object_names(), vec!["a".to_string()]);
-        let r: serde_json::Value = serde_json::from_str(&s.apply_json(
-            r#"{"op":"subdivide","object":"a","health":true}"#,
-        ))
-        .unwrap();
+        let r: serde_json::Value =
+            serde_json::from_str(&s.apply_json(r#"{"op":"subdivide","object":"a","health":true}"#))
+                .unwrap();
         assert_eq!(r["result"]["health"]["a"]["closed"], true, "{r}");
     }
 }

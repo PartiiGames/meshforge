@@ -230,10 +230,13 @@ fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))
 }
 
+/// Commands, lone flag and batch-object flags (see [`gather`]).
+type Gathered = (Vec<Value>, bool, Option<Map<String, Value>>);
+
 /// Gathers commands from the positional source and `-e` expressions.
 /// Returns the list, whether it was one lone command object, and the flags
 /// of a batch object (`{"batch":[..],"atomic":true,..}` minus `batch`).
-fn gather(a: &RunArgs) -> CliResult<(Vec<Value>, bool, Option<Map<String, Value>>)> {
+fn gather(a: &RunArgs) -> CliResult<Gathered> {
     let mut sources: Vec<(String, String)> = Vec::new();
     if let Some(src) = &a.commands {
         sources.push(read_commands(src)?);

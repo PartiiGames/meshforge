@@ -1496,7 +1496,7 @@ fn health_atomic_and_strict_round_trip() {
         "{j}"
     );
     // A successful atomic batch is saved as one undo step.
-    let batch = r#"{"batch":[{"op":"extrude","faces":[0],"distance":0.2},{"op":"query","include":["counts"]},{"op":"transform","target":"object","translate":[0,1,0]}],"atomic":true,"strict":"closed","health":true}"#;
+    let batch = r#"{"batch":[{"op":"extrude","faces":[0],"distance":0.2},{"op":"query","object":"box","include":["counts"]},{"op":"transform","target":"object","translate":[0,1,0]}],"atomic":true,"strict":"closed","health":true}"#;
     let r = run_in(&d, &["apply", "--session", "s.mfs", "-"], Some(batch));
     assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
     let j = r.json();
