@@ -45,8 +45,9 @@ package with the same version. Release notes: [docs/releases/0.2.0.md](docs/rele
   `preview` (CPU 4-view PNG with materials, depth cue, back-face hatching, UV
   layouts), `info`, `validate`, `ops` (schema from the core), `weights`,
   `transfer`. Publishable now (`cargo install meshforge-cli`).
-- **npm package `meshforge`**: the wasm runtime for browsers and node, plus the
-  CLI compiled to `wasm32-wasip1` and run by Node's WASI (`npx meshforge`).
+- **npm package `meshforge`** (coming soon: built and tested, not published
+  yet): the wasm runtime for browsers and node, plus the CLI compiled to
+  `wasm32-wasip1` and run by Node's WASI (`npx meshforge`).
 - The three.js preview page ships inside the runtime release folder
   (`index.html`), with relative paths only.
 - `AGENTS.md`, `SKILL.md` and `llms.txt` for agents; a new README with a

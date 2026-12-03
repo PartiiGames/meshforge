@@ -1,7 +1,6 @@
-//! Per-part rules applied after the transfer (design §4.6 step 6 and hlab's
-//! answer 5): bracers and armour rigid to a joint, chains and pendants keep
+//! Per-part rules applied after the transfer (design §4.6 step 6): bracers and armour rigid to a joint, chains and pendants keep
 //! the nearby skin weights, mantles smoothed with the arm share capped,
-//! helmets blended into the head. hlab picks a mode per part and call.
+//! helmets blended into the head. The caller picks a mode per part and call.
 
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 use crate::weights::api::PartMode;

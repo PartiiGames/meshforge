@@ -51,15 +51,15 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | UVs | unwrap (LSCM + ARAP charts, or fast planar projection) and packing |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | glTF | glTF 2.0 import and export (.glb, .gltf), OBJ import, `EXT_meshopt_compression` decoding |
-| Rigging | `auto_weights` (bone heat, with the `for_correctives_runtime` preset), `transfer_weights` (robust weight inpainting) |
+| Rigging | `auto_weights` (bone heat; `AutoWeightsOptions::for_correctives_runtime()` for runtimes that apply corrective shapes), `transfer_weights` (robust weight inpainting) |
 | CLI | `apply`, session files, `preview` (4-view PNG), `info`, `validate`, `ops`, `weights`, `transfer` |
 | wasm | `meshforge-wasm` (wasm-bindgen) and the ES-module runtime in `web/runtime/` |
 
-**Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`), and garment fitting. These serve one character pipeline today and are not part of the stable API.
+**Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`, on by default), and garment fitting. They are not part of the stable API.
 
 ## Benchmarks against Blender
 
-Same machine, same thread count, headless Blender 5.0.1 (`blender -b`) running our own scripts through its public Python API. Every row's speed and quality come from the same farm job; the harness, the cases and every raw number are in [bench-blender/README.md](bench-blender/README.md). Speed-up is Blender's median time divided by ours (above 1 = meshforge is faster). Synthetic and CC0 inputs only.
+Same machine, same thread count, headless Blender 5.0.1 (`blender -b`) running our own scripts through its public Python API. Each row's speed and quality come from one farm job (listed per row); the harness, the cases and every raw number are in [bench-blender/README.md](bench-blender/README.md). Speed-up is Blender's median time divided by ours (above 1 = meshforge is faster). Synthetic and CC0 inputs only.
 
 | op | speed-up vs Blender | quality, ours vs Blender | verdict | job, machine |
 |---|---:|---|---|---|

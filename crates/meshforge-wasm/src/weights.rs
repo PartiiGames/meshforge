@@ -68,8 +68,8 @@ fn to_skin(w: &[Influences4]) -> SkinWeights {
 /// The skeleton comes from `skeleton_glb` (a glb with a skinned mesh bound to
 /// the armature) or, when that is empty, from `body` itself. `options_json`:
 /// `{"skin": 0}` picks which glTF skin is the skeleton (default 0);
-/// `{"shoulder_style": "hlab"}` weights the shoulders like hlab's bodies,
-/// for bodies that ship hlab's shoulder correctives (default `"heat"`).
+/// `{"shoulder_style": "correctives"}` uses a wider shoulder falloff, for
+/// bodies that ship shoulder corrective shapes (default `"heat"`).
 /// Returns the meshes of `body` skinned to that skeleton, as a glb.
 #[wasm_bindgen]
 pub fn auto_weights_glb(body: &[u8], skeleton_glb: &[u8], options_json: &str) -> GlbResult {
@@ -84,12 +84,12 @@ fn auto_weights_impl(
     let opts = options(options_json, &["skin", "shoulder_style"])?;
     let shoulder_style = match opts.get("shoulder_style").map(|v| v.as_str()) {
         None | Some(Some("heat")) => ShoulderStyle::Heat,
-        Some(Some("hlab")) => ShoulderStyle::Hlab,
+        Some(Some("correctives" | "hlab")) => ShoulderStyle::Correctives,
         _ => {
             return Err(fail(
                 "invalid_argument",
-                "shoulder_style must be \"heat\" or \"hlab\"",
-                "e.g. {\"shoulder_style\":\"hlab\"}",
+                "shoulder_style must be \"heat\" or \"correctives\"",
+                "e.g. {\"shoulder_style\":\"correctives\"}",
             ))
         }
     };

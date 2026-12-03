@@ -152,7 +152,7 @@ Examples:
   meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
 
 Poses: jawOpen at 0.5 and 0.8, the --preset expression and smile (from
-/meshes/0/extras/hlab_expressions, when present). Per pose: corner opening angle
+the file's expression presets in /meshes/0/extras, when present). Per pose: corner opening angle
 (pinched V small, round U towards 180), RMS deviation from the target quarter
 ellipse, and the corner patch's min angle and flipped triangles. Compare a build
 with its own unrounded build: no flips or min-angle loss, smile corner within 0.2 mm.")]
@@ -287,10 +287,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
-    /// Render-based bare scalp and holes of a hair-card bake (hlab style folder), per view and run frame.
-    #[command(hide = true, after_help = "Examples:\n  meshforge hair-coverage styles/woman-bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/woman-bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
+    /// Render-based bare scalp and holes of a hair-card bake (hair style folder), per view and run frame.
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-coverage styles/bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
     HairCoverage {
-        /// hlab style folder.
+        /// Hair style folder.
         dir: String,
         /// Tiers (hero, game).
         #[arg(long, default_value = "hero,game")]
@@ -338,9 +338,13 @@ All meshes of the first file are weighted together. The skeleton is the first gl
         /// Which skin of that file (default 0).
         #[arg(long, default_value_t = 0)]
         skin: usize,
-        /// Shoulder weighting: heat (default) or hlab (hlab's falloff, for
-        /// bodies that ship hlab's shoulder correctives).
-        #[arg(long, value_name = "STYLE", default_value = "heat", value_parser = ["heat", "hlab"])]
+        /// Shoulder weighting: heat (default) or correctives (a wider
+        /// falloff, for bodies that ship shoulder corrective shapes).
+        #[arg(long, value_name = "STYLE", default_value = "heat", value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("heat"),
+            clap::builder::PossibleValue::new("correctives"),
+            clap::builder::PossibleValue::new("hlab").hide(true),
+        ]))]
         shoulder_style: String,
         /// Write the skinned result here.
         #[arg(long, short = 'o', value_name = "OUT.glb")]

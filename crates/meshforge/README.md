@@ -62,7 +62,7 @@ whole kernel. For a smaller build (wasm especially), turn defaults off and
 pick what you need:
 
 ```toml
-# auto skin weights, weight transfer and glTF only (what hlab's wasm uses)
+# auto skin weights, weight transfer and glTF only (the weights-only wasm build)
 meshforge = { version = "0.2", default-features = false, features = ["gltf", "weights"] }
 ```
 
@@ -76,7 +76,7 @@ meshforge = { version = "0.2", default-features = false, features = ["gltf", "we
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
-| `face` | off | **experimental**: face refinement for hlab-style heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
+| `face` | off | **experimental**: face refinement for stylised heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
 

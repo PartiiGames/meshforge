@@ -17,7 +17,7 @@ name = "meshforge"
 path = "src/main.rs"
 
 # `parallel`: multithreaded kernels (rayon). `experimental`: the hidden
-# face-corner-metrics and hair-* subcommands (hlab pipeline tools; not part of
+# face-corner-metrics and hair-* subcommands (character pipeline tools; not part of
 # the stable CLI, see docs/cli.md). The npm/WASI build turns both off.
 [features]
 default = ["parallel", "experimental"]

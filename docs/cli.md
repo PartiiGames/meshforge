@@ -8,8 +8,8 @@ unchanged in the browser.
 Install it with `cargo install meshforge-cli` (or build it from the
 repository with `cargo build --release -p meshforge-cli`; the binary is
 `target/release/meshforge`). It is pure Rust with no C dependencies. The npm
-package runs the same CLI as WebAssembly (`npx meshforge ...`, single-threaded,
-without the experimental subcommands).
+package (coming soon) will run the same CLI as WebAssembly (`npx meshforge ...`,
+single-threaded, without the experimental subcommands).
 
 ## Quickstart
 

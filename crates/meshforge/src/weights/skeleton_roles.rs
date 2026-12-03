@@ -1,6 +1,6 @@
 //! Joint roles and bone geometry for `auto_weights` (design §4.1, §10).
 //!
-//! [`role_from_name`] is the built-in Mixamo/hlab name table. [`Rig`] turns a
+//! [`role_from_name`] is the built-in joint name table (Mixamo and humanoid/VRM names). [`Rig`] turns a
 //! skeleton plus roles into what the heat solve and the passes need: one
 //! segment per weighted joint (joint → primary child), in-chain twist groups,
 //! finger chains, hair chains, the tongue chain, eyes, `Head` and `Jaw`.
@@ -15,7 +15,7 @@ pub fn base_name(name: &str) -> &str {
 }
 
 /// Finger names: Mixamo's (`LeftHandPinky1`) and the humanoid / VRM style
-/// hlab also uses (`LeftLittleProximal`).
+/// (`LeftLittleProximal`).
 const FINGERS: [&str; 6] = ["thumb", "index", "middle", "ring", "pinky", "little"];
 
 /// True for joints that only mark a tip (`HeadTop_End`, `LeftToe_End`,
@@ -29,7 +29,7 @@ pub fn is_tip_name(name: &str) -> bool {
     b.contains("hand") && FINGERS.iter().any(|f| b.contains(f)) && b.ends_with('4')
 }
 
-/// Role of a joint from its name: the Mixamo/hlab table of design §1 and §10.
+/// Role of a joint from its name: the Mixamo and humanoid table of design §1 and §10.
 ///
 /// - `NonDeform`: `Root`, `ik_*`, `socket_*`, anything with `weapon`, tip
 ///   markers ([`is_tip_name`]).
@@ -468,7 +468,7 @@ impl Rig {
     /// Refits every leaf bone (one whose segment ends at no joint: a leaf
     /// extension) to the surface in `bvh`: the segment keeps its direction
     /// and ends at `frac` of the distance from the joint to the first surface
-    /// hit along it. Leaf extensions are guesses (hlab's toes, thumbs, head
+    /// hit along it. Leaf extensions are guesses (on many rigs the toes, thumbs, head
     /// and jaw have no tip joint): too long, they leave the body (a toe bone
     /// through the toe tip makes the toe vertices see no bone); too short,
     /// they leave a region far from every bone (the cranium). Bones whose

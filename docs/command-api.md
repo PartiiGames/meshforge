@@ -284,7 +284,7 @@ lower shape error, UVs next to a seam may stretch). A `warnings` entry says
 if the target could not be reached.
 
 Every collapse is bounded by a measured Hausdorff guard, so the maximum
-error stays below Blender's on the hlab characters. The guard runs at roughly
+error stays below Blender's on character meshes. The guard runs at roughly
 Blender's speed (0.8-0.9x on the bench sphere on the latest farm node) and is
 meant for offline LOD builds; the library's `hausdorff_guard: false`
 (quadric only, 4-6x Blender) is the speed path (see
@@ -294,7 +294,7 @@ meant for offline LOD builds; the library's `hausdorff_guard: false`
 {"op":"decimate","object":"box","ratio":0.5,"feature_angle":40}
 ```
 
-For an hlab phone tier: `{"op":"decimate","object":"body","triangles":7700}`.
+For a phone tier: `{"op":"decimate","object":"body","triangles":7700}`.
 
 ### delete_faces
 

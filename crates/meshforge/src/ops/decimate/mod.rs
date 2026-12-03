@@ -98,13 +98,13 @@ use engine::{Input, Params, Work, NONE};
 use std::fmt;
 
 /// Weight of the quadric cost next to the squared Hausdorff estimate in a
-/// collapse's cost (tuned on the hlab characters: 1 and 1/4 gave higher
+/// collapse's cost (tuned on our character test meshes: 1 and 1/4 gave higher
 /// mean and max error, 1/64 and less about the same max with a slightly
 /// lower mean on some tiers and higher on others).
 const QUADRIC_WEIGHT: f64 = 1.0 / 16.0;
 
 /// Tracked input points kept per triangle by the Hausdorff guard (its
-/// farthest ones; 3 raised the hlab error by up to 80 %, 64 is effectively
+/// farthest ones; 3 raised the error on character meshes by up to 80 %, 64 is effectively
 /// all of them while bounding pathological pile-ups).
 const MAX_POINTS: usize = 64;
 
@@ -135,13 +135,13 @@ pub struct DecimateOptions {
     /// quadric. Positions are measured relative to the bounding-box diagonal,
     /// UVs in texture units. Default `0.1`: it steers collapses away from UV
     /// distortion and gives the merged wedges quadric-optimal UVs, at little
-    /// cost in shape (at `1.0` the hlab hero's game tier had 3x the
+    /// cost in shape (at `1.0` a test character's game tier had 3x the
     /// Hausdorff error for no measurable gain in UV stretch). `0` still
     /// interpolates UVs, linearly along the collapsed edge.
     pub uv_weight: f32,
     /// Weight of `normal` corner layers. Default `0`: normals are then
     /// interpolated along the collapsed edge and renormalised. Measured on
-    /// the hlab hero, even `0.005` made both the shape *and* the normal
+    /// a test character, even `0.005` made both the shape *and* the normal
     /// deviation worse (geometry already follows curvature; authored normals
     /// are noisier than the surface).
     pub normal_weight: f32,
@@ -168,8 +168,8 @@ pub struct DecimateOptions {
     /// Bound each collapse by its measured one-sided Hausdorff distance (see
     /// the module docs). Default `true`. `false` uses the quadric cost alone:
     /// several times faster, but thin parts, garment edges and small shells
-    /// can drift far from the input (worse maximum error than Blender on the
-    /// hlab characters). The guard runs at roughly Blender's speed (0.8-1.5x
+    /// can drift far from the input (worse maximum error than Blender on
+    /// character meshes). The guard runs at roughly Blender's speed (0.8-1.5x
     /// on the bench sphere, by node) and is meant for offline LOD builds;
     /// quadric-only (4-6x Blender) is the speed path (see
     /// `bench-blender/README.md`).

@@ -1,4 +1,4 @@
-//! `auto_weights`: bone heat diffusion with visibility, then the hlab passes
+//! `auto_weights`: bone heat diffusion with visibility, then the character passes
 //! (design §4, milestone W2).
 //!
 //! Method: I. Baran, J. Popović, *Automatic Rigging and Animation of 3D
@@ -134,7 +134,7 @@ pub fn auto_weights_with(
     let mut body_w = heat.weights;
 
     // 5. Passes on the body.
-    let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Hlab)
+    let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Correctives)
         .then(|| shoulder_hlab_pass(&mut body_w, &body.positions, &rig));
     let arm_ramp = shoulder_mask.is_some().then_some(HLAB_ARM_TWIST_RAMP);
     twist_pass(
@@ -1120,14 +1120,14 @@ const FINGER_DENSE_RINGS: f32 = 3.0;
 
 // ---------------------------------------------------------------- twist pass
 
-/// Upper-arm twist ramp of [`ShoulderStyle::Hlab`], as measured on hlab's
+/// Upper-arm twist ramp of [`ShoulderStyle::Correctives`], as measured on reference character
 /// weights (design §12.2).
 /// Masked smoothing iterations after [`shoulder_hlab_pass`].
 const HLAB_SHOULDER_SMOOTH: usize = 4;
 
 const HLAB_ARM_TWIST_RAMP: (f32, f32) = (-0.05, 0.5);
 
-/// [`ShoulderStyle::Hlab`] (design §12.2): hlab's shoulder falloff, built
+/// [`ShoulderStyle::Correctives`] (design §12.2): the wider shoulder falloff, built
 /// from the rig's shoulder joints. Per arm, with L the upper-arm length,
 /// s the position along the upper arm from the shoulder joint in units of
 /// L and the side around the arm axis (glTF +Y up, +Z front): the clavicle

@@ -127,7 +127,7 @@ pub fn weights(
     out: Option<&str>,
 ) -> CliResult<Out> {
     let shoulder_style = match shoulder_style {
-        "hlab" => ShoulderStyle::Hlab,
+        "correctives" | "hlab" => ShoulderStyle::Correctives,
         _ => ShoulderStyle::Heat,
     };
     if let Some(o) = out {

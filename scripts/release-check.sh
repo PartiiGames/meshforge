@@ -83,7 +83,7 @@ publish_dry_run() {
 }
 
 publish_dry_run_single() {
-  # The order partii-backend runs, one crate at a time. Until meshforge 0.2.0
+  # The order the maintainer runs, one crate at a time. Until meshforge 0.2.0
   # is on crates.io the dependents' dry runs cannot resolve it: reported, not failed.
   set -uo pipefail
   cargo publish --dry-run --locked -p meshforge || exit 1
