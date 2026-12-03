@@ -387,13 +387,20 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     if opts.place {
         let fly: Vec<Unit> = us.iter().filter(|u| u.kind == SKind::Fly).cloned().collect();
         let room = max_cards.saturating_sub(fly.len()).max(1);
-        let (mut p, ps) = place::place_units(&st, &use_strand, scalp, &scalp_s, opts, room);
+        let (mut p, ps) = place::place_units(&st, &use_strand, scalp, &scalp_s, opts, room, false);
         p.extend(fly);
         if opts.place_trim_front {
             place::trim_front(&mut p, scalp, 0.045, 0.006);
         }
         us = p;
         placed = Some(ps);
+    } else if opts.place_hybrid_inner > 0 {
+        // Merging builder plus a flat inner layer laid first from the
+        // crown (it never merges: fixed width).
+        let n = (opts.place_hybrid_inner as usize).min(max_cards / 3);
+        let (mut p, _) = place::place_units(&st, &use_strand, scalp, &scalp_s, opts, n, true);
+        p.append(&mut us);
+        us = p;
     }
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
     let mut k = lod::plan_cards(&nat, guide_segments, max_cards, opts.seg_pref as usize);

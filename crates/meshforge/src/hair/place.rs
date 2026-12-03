@@ -68,6 +68,7 @@ pub(crate) fn place_units(
     ss: &Surface,
     opts: &CardOptions,
     max_cards: usize,
+    inner_only: bool,
 ) -> (Vec<Unit>, PlaceStats) {
     let nv = scalp.positions.len();
     let pos = &scalp.positions;
@@ -177,9 +178,9 @@ pub(crate) fn place_units(
     // Two passes, each with its own coverage: a flat inner layer of wide
     // dense cards (the bake's inner layer hides the scalp), then the clump
     // layer on top for volume.
-    let inner_cap = if opts.place_inner_cards > 0 { (opts.place_inner_cards as usize).min(max_cards / 2) } else { 0 };
+    let inner_cap = if opts.place_inner_cards > 0 { (opts.place_inner_cards as usize).min(if inner_only { max_cards } else { max_cards / 2 }) } else { 0 };
     let mut covered_all = vec![false; nsp];
-    for pass in 0..2 {
+    for pass in 0..if inner_only { 1 } else { 2 } {
         let inner = pass == 0;
         let cap = if inner { inner_cap } else { max_cards };
         if units.len() >= cap {

@@ -1233,6 +1233,26 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         if game_like && h2 && std::env::var("MF_PLACE").is_ok_and(|v| v == "1") {
             place_opts(&mut o, &inp.style);
         }
+        if let Some(n) = std::env::var("MF_HYBRID").ok().and_then(|v| v.parse::<u32>().ok()).filter(|&n| game_like && h2 && n > 0) {
+            // Merging builder plus a flat inner layer (placement's first pass).
+            let keep = o.clone();
+            place_opts(&mut o, &inp.style);
+            let mut h = keep;
+            h.place_width = o.place_width;
+            h.place_jitter = o.place_jitter;
+            h.place_lift = o.place_lift;
+            h.place_reach = o.place_reach;
+            h.place_step = o.place_step;
+            h.place_radius = o.place_radius;
+            h.place_comb = o.place_comb;
+            h.place_inner_off = o.place_inner_off;
+            h.place_inner_by_clump = o.place_inner_by_clump;
+            h.place_part_gap = o.place_part_gap;
+            h.place_gap_front = o.place_gap_front;
+            h.place_inner_cards = n;
+            h.place_hybrid_inner = n;
+            o = h;
+        }
         rig_smooth(&mut o, &a.rig_smooth)?;
         if game_like {
             rig_smooth(&mut o, &a.rig_smooth_lod)?;

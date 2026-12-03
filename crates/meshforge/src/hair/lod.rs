@@ -82,6 +82,9 @@ pub(crate) fn natural_segments(u: &Unit, tol: f32) -> usize {
 }
 
 fn merge_cost(a: &Unit, b: &Unit, by_layer: bool, turn: f32) -> f32 {
+    if a.fixed_w > 0.0 || b.fixed_w > 0.0 {
+        return f32::INFINITY;
+    }
     if a.side != 0 && b.side != 0 && a.side != b.side {
         return f32::INFINITY;
     }
