@@ -404,6 +404,7 @@ fn cap_rows(
         let row = w.get(v);
         let mut keep = [1.0f32; 2];
         let mut moved = [0.0f32; 2];
+        let mut moved_back = [0.0f32; 2];
         let mut to_neck = [0.0f32; 2];
         for (i, gd) in gs.iter().enumerate() {
             let c = cap(pos[v], gd);
@@ -418,16 +419,17 @@ fn cap_rows(
                 .filter(|x| gd.member[x.bone as usize])
                 .map(|x| x.weight)
                 .sum();
-            let k = c.map_or(1.0, |c| c.0).min(bc.unwrap_or(1.0));
-            let g1 = g.min(k);
+            let g0 = g.min(c.map_or(1.0, |c| c.0));
+            let g1 = g0.min(bc.unwrap_or(1.0));
             let g2 = nc.map_or(g1, |n| g1.min(n));
             if g2 < g && g > 0.0 {
                 keep[i] = g2 / g;
-                moved[i] = g - g1;
+                moved[i] = g - g0;
+                moved_back[i] = g0 - g1;
                 to_neck[i] = g1 - g2;
             }
         }
-        if moved.iter().chain(&to_neck).all(|&m| m <= 0.0) {
+        if moved.iter().chain(&moved_back).chain(&to_neck).all(|&m| m <= 0.0) {
             continue;
         }
         buf.clear();
@@ -445,6 +447,19 @@ fn cap_rows(
                     None => buf.push(Influence {
                         bone: gd.spine,
                         weight: moved[i],
+                    }),
+                }
+            }
+            // The back cap's share goes to the row's own spine split (it
+            // sits beside the spine, whose rows already hold it), so the
+            // girdle's share there does not change how the spine joints
+            // split the row (design §20.5).
+            if moved_back[i] > 0.0 {
+                match spread {
+                    Some(c) => c.push_like(pos[v], row, moved_back[i], &mut buf),
+                    None => buf.push(Influence {
+                        bone: gd.spine,
+                        weight: moved_back[i],
                     }),
                 }
             }

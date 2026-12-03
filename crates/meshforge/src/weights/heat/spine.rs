@@ -99,6 +99,22 @@ impl SpineChain {
         self.joints.contains(&j)
     }
 
+    /// Adds `weight` to `out` in proportion to the chain joints' shares in
+    /// `row` (the row's own split of the spine), or by height at `p` when
+    /// `row` holds none of them.
+    pub(super) fn push_like(&self, p: Point3, row: &[Influence], weight: f32, out: &mut Vec<Influence>) {
+        if weight <= 0.0 {
+            return;
+        }
+        let s: f32 = row.iter().filter(|x| self.contains(x.bone)).map(|x| x.weight).sum();
+        if s <= 1e-6 {
+            return self.push(p, weight, out);
+        }
+        for x in row.iter().filter(|x| self.contains(x.bone) && x.weight > 0.0) {
+            out.push(Influence { bone: x.bone, weight: weight * x.weight / s });
+        }
+    }
+
     /// Adds `weight` at `p` to `out`, split over the chain by height.
     pub(super) fn push(&self, p: Point3, weight: f32, out: &mut Vec<Influence>) {
         if weight <= 0.0 {
