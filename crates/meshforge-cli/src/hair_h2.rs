@@ -865,6 +865,7 @@ fn render_coverage(
     hlab_runs: &BTreeMap<String, motion::RunResult>,
     rc: &RunCtx,
     scalp_c: &Scalp,
+    closeups: Option<&str>,
 ) -> CliResult<Value> {
     let layer = cov::ScalpLayer::new(scalp_c);
     let (hc, top) = cov::anchors(inp);
@@ -882,6 +883,25 @@ fn render_coverage(
         let none: Vec<(usize, Vec<Point3>)> = Vec::new();
         let ok = our_runs.get(tn).map_or(&none, |r| &r.kept);
         let hk = hlab_runs.get(tn).map_or(&none, |r| &r.kept);
+        if let Some(dir) = closeups {
+            // Close-ups (not for judges: named by source): the front
+            // hairline and the crown from above.
+            let (hlo, hhi) = bbox(&inp.head.positions);
+            let front = [hc[0], top - 0.045, hhi[2] - 0.035];
+            let crown = [hc[0], top - 0.01, hc[2] - 0.01];
+            let _ = hlo;
+            let cams = [
+                ("hairline", Camera { eye: add(front, [0.0, 0.06, 0.42]), target: front, up: [0.0, 1.0, 0.0], fov_deg: 18.0, width: 800, height: 800 }),
+                ("crown", Camera { eye: add(crown, [0.0, 0.45, -0.04]), target: crown, up: [0.0, 0.0, -1.0], fov_deg: 22.0, width: 800, height: 800 }),
+            ];
+            std::fs::create_dir_all(dir).map_err(|e| cerr(e.to_string()))?;
+            for (vn, cam) in &cams {
+                for (who, set) in [("ours", &ours), ("bake", hl)] {
+                    let img = shot(cam, &body, set, tex, tint, extra.as_ref(), None, None);
+                    write_file(&format!("{dir}/{}_{tn}_{vn}_{who}.png", inp.style), &encode_rgb(cam.width as u32, cam.height as u32, &img))?;
+                }
+            }
+        }
         let t0 = Instant::now();
         let v = cov::measure_sets(&sc, rc, hc, top, &[&ours, hl], &[ok.as_slice(), hk.as_slice()]);
         eprintln!("[{}] render coverage {tn}: {:.1} s", inp.style, t0.elapsed().as_secs_f32());
@@ -1197,6 +1217,30 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
                 "weights": c.weights.iter().map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>()).collect::<Vec<_>>(),
             });
             write_file(&format!("{}/{}.{}.cards.json", a.out, inp.style, tn), cj.to_string().as_bytes())?;
+            // For structure studies: hlab's bake of this tier (cast frame,
+            // the same units), the tier's atlas tiles, and once the cast head
+            // and hlab's scalp carried onto it. hlab data: never commit.
+            let mm = |v: &[Point3]| v.iter().map(|p| [r2(p[0] * 1e3), r2(p[1] * 1e3), r2(p[2] * 1e3)]).collect::<Vec<_>>();
+            if let Some(h) = match tier {
+                Tier::Hero => Some(&inp.hero_hair),
+                Tier::Game => Some(&inp.game_hair),
+                _ => None,
+            } {
+                let hj = json!({
+                    "positions": mm(&h.pos), "triangles": h.tris,
+                    "uvs": h.uvs.iter().map(|u| [(u[0] as f64 * 1e5).round() / 1e5, (u[1] as f64 * 1e5).round() / 1e5]).collect::<Vec<_>>(),
+                    "tiles": o.tiles.iter().map(|t| json!({"kind": format!("{:?}", t.kind), "rect": t.rect, "width_mm": r2(t.width * 1e3), "length_mm": r2(t.length * 1e3)})).collect::<Vec<_>>(),
+                });
+                write_file(&format!("{}/{}.{}.hlab.cards.json", a.out, inp.style, tn), hj.to_string().as_bytes())?;
+            }
+            let head_path = format!("{}/{}.head.json", a.out, inp.style);
+            if !std::path::Path::new(&head_path).exists() {
+                let hj = json!({
+                    "head": {"positions": mm(&inp.head.positions), "triangles": inp.head.triangles},
+                    "scalp": {"positions": mm(&scalp_c.positions), "triangles": scalp_c.triangles, "coverage": scalp_c.coverage},
+                });
+                write_file(&head_path, hj.to_string().as_bytes())?;
+            }
         }
         let tex = if game_like { inp.game_tex.as_ref() } else { inp.hero_tex.as_ref() };
         let budget = Some((o.triangles.unwrap_or(tier.triangle_budget()), o.cards.unwrap_or(tier.max_cards())));
@@ -1265,7 +1309,7 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
     if a.render {
         let key = render_sheets(a, &inp, &built, &our_runs, &hlab_runs, &run_ctx)?;
         j["sheets"] = key;
-        j["render_coverage"] = render_coverage(&inp, &built, &our_runs, &hlab_runs, &run_ctx, &scalp_c)?;
+        j["render_coverage"] = render_coverage(&inp, &built, &our_runs, &hlab_runs, &run_ctx, &scalp_c, a.dump_cards.then(|| format!("{}/closeups", a.out)).as_deref())?;
     }
     j["total_ms"] = json!(t_all.elapsed().as_millis() as u64);
     let path = format!("{}/{}.h2.json", a.out, inp.style);
