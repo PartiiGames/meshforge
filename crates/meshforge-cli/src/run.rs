@@ -331,6 +331,21 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             inject_object(c, d);
         }
     }
+    // load_font "path": the CLI reads the file and sends its bytes as "data"
+    // (the library never touches the filesystem).
+    for c in cmds.iter_mut() {
+        if c.get("op").and_then(Value::as_str) != Some("load_font") {
+            continue;
+        }
+        if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
+            let bytes = read_file(&p).map_err(|e| {
+                e.hint(format!(
+                    "load_font \"path\" must name a readable .ttf or .otf file, got '{p}'"
+                ))
+            })?;
+            c["data"] = json!(b64::encode(&bytes));
+        }
+    }
     // export_glb "path": the core echoes it in the result; the CLI writes the file.
     let mut paths: Vec<Option<String>> = vec![None; cmds.len()];
     for (i, c) in cmds.iter().enumerate() {

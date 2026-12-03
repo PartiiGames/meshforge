@@ -1643,13 +1643,24 @@ fn sweep_and_pipe_round_trip() {
     let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    assert_eq!(j["results"][0]["face_groups"]["cap_end"], serde_json::json!([65, 1]));
+    assert_eq!(
+        j["results"][0]["face_groups"]["cap_end"],
+        serde_json::json!([65, 1])
+    );
     assert_eq!(j["results"][1]["op"], "pipe");
     assert!(d.join("props.glb").exists());
-    let r = run_in(&d, &["apply", "-", "--in", "props.glb"], Some(r#"{"op":"query","include":["objects"]}"#));
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "props.glb"],
+        Some(r#"{"op":"query","include":["objects"]}"#),
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     // A degenerate path fails with a fix hint.
-    let r = run_in(&d, &["apply", "-"], Some(r#"{"op":"pipe","path":[[0,0,0]],"radius":0.1}"#));
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"pipe","path":[[0,0,0]],"radius":0.1}"#),
+    );
     let j = assert_fixable(&r, r.code.max(1));
     assert_eq!(j["error"]["field"], "path");
 }
@@ -1705,4 +1716,49 @@ fn revolve_and_lathe_round_trip() {
     );
     let j = assert_fixable(&r, 1);
     assert_eq!(j["error"]["field"], "sections[0].points", "{j}");
+}
+
+#[test]
+fn create_text_round_trip() {
+    let d = tmpdir("text");
+    let cmds = r#"[{"op":"create_text","text":"OPEN\nDaily","name":"sign","size":0.3,"depth":0.05},{"op":"select","object":"sign","select":{"tag":"front"}},{"op":"set_material","object":"sign","name":"paint","color":[0.9,0.2,0.1],"target":"selection"}]"#;
+    let r = run_in(&d, &["apply", "-", "-o", "sign.glb"], Some(cmds));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(true), "{j}");
+    assert_eq!(j["results"][0]["text"]["glyphs"], 9);
+    assert_eq!(j["results"][0]["text"]["lines"], 2);
+    assert!(j["results"][1]["selection"]["count"].as_u64().unwrap() > 0);
+    // The written file re-imports as one closed object.
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "sign.glb"],
+        Some(
+            r#"[{"op":"merge_by_distance","object":"sign","distance":1e-5},{"op":"query","object":"sign","include":["counts","validate"]}]"#,
+        ),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let q = &r.json()["results"][1]["query"];
+    assert_eq!(q["validate"]["valid"], Value::Bool(true), "{q}");
+    assert_eq!(q["counts"]["boundary_loops"], 0, "{q}");
+}
+
+#[test]
+fn load_font_from_a_path() {
+    let d = tmpdir("font");
+    std::fs::write(d.join("tiny.ttf"), meshforge::text::fixture::font()).unwrap();
+    let cmds = r#"[{"op":"load_font","name":"tiny","path":"tiny.ttf"},{"op":"create_text","text":"HOI","font":"tiny","name":"t","bevel":0.01}]"#;
+    let r = run_in(&d, &["apply", "-"], Some(cmds));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(true), "{j}");
+    assert_eq!(j["results"][0]["font"]["glyphs"], 4);
+    assert_eq!(j["results"][1]["text"]["glyphs"], 3);
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"load_font","path":"missing.ttf"}"#),
+    );
+    assert_ne!(r.code, 0);
+    assert!(r.stdout.contains("missing.ttf") || r.stderr.contains("missing.ttf"));
 }

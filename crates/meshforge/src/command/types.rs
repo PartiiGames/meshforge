@@ -842,6 +842,145 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
+    /// Adds 3D text: the string extruded along Z into closed solids (one
+    /// object, or one per glyph), faces tagged `front` / `back` / `side`.
+    CreateText {
+        /// The text; `\n` starts a new line.
+        text: String,
+        /// Object name (or the prefix `name/0`, `name/1`, ... with
+        /// `per_glyph`). Default: `text`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Height of a capital letter (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f32>,
+        /// Extrusion depth along Z (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f32>,
+        /// Horizontal alignment of each line about x = 0 (default center).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<TextAlign>,
+        /// Vertical placement about y = 0 (default center).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        valign: Option<TextVAlign>,
+        /// Extra space between letters as a fraction of `size` (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter_spacing: Option<f32>,
+        /// Line distance as a multiple of the font's (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_spacing: Option<f32>,
+        /// One object per glyph (default false: one object).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per_glyph: Option<bool>,
+        /// Translation applied after layout (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Font: `builtin` (default) or the name of a `load_font`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        /// Bevel width on the front and back edges (default 0 = sharp).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel: Option<f32>,
+        /// Rings across the bevel: 1 = chamfer, more = rounder (default 2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel_segments: Option<u32>,
+        /// Straight pieces per outline curve of a loaded font (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curve_segments: Option<u32>,
+    },
+    /// Loads a TrueType / OpenType font for `create_text`. Fonts live in
+    /// the session (not in the undo history).
+    LoadFont {
+        /// Name to use in `create_text`'s `font` (default `font`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The `.ttf` / `.otf` bytes, base64.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+        /// A file path: read by the meshforge CLI, which sends `data`
+        /// instead (the library and wasm need `data`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+/// `load_font` output.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FontInfo {
+    /// The name `create_text` uses.
+    pub name: String,
+    /// Family name from the font's `name` table (may be empty).
+    pub family: String,
+    /// Glyphs in the font.
+    pub glyphs: u32,
+    /// Units per em.
+    pub units_per_em: f32,
+    /// Cap height as a fraction of the em.
+    pub cap_height_em: f32,
+    /// File size.
+    pub bytes: usize,
+    /// Fonts loaded in the session now.
+    pub loaded: Vec<String>,
+}
+
+/// `create_text` horizontal alignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    /// Lines start at x = 0.
+    Left,
+    /// Lines are centred on x = 0.
+    Center,
+    /// Lines end at x = 0.
+    Right,
+}
+
+/// `create_text` vertical placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextVAlign {
+    /// First baseline at y = 0.
+    Baseline,
+    /// First cap top at y = 0.
+    Top,
+    /// The block (first cap top to last baseline) centred on y = 0.
+    Center,
+    /// Last baseline at y = 0.
+    Bottom,
+}
+
+/// `create_text` output.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TextInfo {
+    /// Glyphs drawn (whitespace and missing characters excluded).
+    pub glyphs: usize,
+    /// Lines.
+    pub lines: usize,
+    /// Width of the widest line (advance-based).
+    pub width: f32,
+    /// First cap top to last baseline.
+    pub height: f32,
+    /// The drawn characters in order (with `per_glyph`, object `name/i`
+    /// holds the i-th of them); sent only when it differs from the text
+    /// without whitespace (some characters missing or blank).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub drawn: String,
+    /// Characters the font lacks (left out, advancing like a space).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub missing: String,
+    /// The font used (`builtin`, or the loaded font's name).
+    pub font: String,
+    /// The bevel width used (0 without a bevel; less than asked where
+    /// `bevel_reduced` lists glyphs).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub bevel: f32,
+    /// Glyphs whose bevel was narrowed or dropped (strokes too thin).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bevel_reduced: String,
+}
+
+fn is_zero_f32(x: &f32) -> bool {
+    *x == 0.0
 }
 
 /// One `loft` cross-section.
@@ -934,6 +1073,8 @@ pub const ALL_OPS: &[&str] = &[
     "pipe",
     "revolve",
     "loft",
+    "create_text",
+    "load_font",
 ];
 
 impl Command {
@@ -984,6 +1125,8 @@ impl Command {
             Command::Pipe { .. } => "pipe",
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
+            Command::CreateText { .. } => "create_text",
+            Command::LoadFont { .. } => "load_font",
         }
     }
 }
@@ -2084,6 +2227,12 @@ pub struct CommandResult {
     /// `tag` / `untag`: faces that gained / lost the tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tagged_faces: Option<usize>,
+    /// `create_text`: glyphs, lines and size of the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextInfo>,
+    /// `load_font`: the font loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<FontInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -2266,6 +2415,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("boolean", "boolean"),
     ("uv_unwrap", "uv"),
     ("decimate", "decimate"),
+    ("load_font", "ttf"),
 ];
 
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
@@ -2273,6 +2423,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
+    cfg!(feature = "ttf"),
 ];
 
 /// The cargo feature `op` needs if this build was compiled without it

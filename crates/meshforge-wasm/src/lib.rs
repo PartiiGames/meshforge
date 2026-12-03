@@ -83,6 +83,7 @@ pub fn build_info() -> String {
             "modifiers",
             cfg!(feature = "modifiers") || cfg!(feature = "command"),
         ),
+        ("ttf", cfg!(feature = "ttf")),
     ]
     .into_iter()
     .filter_map(|(n, on)| on.then_some(n))
