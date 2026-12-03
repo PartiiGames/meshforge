@@ -545,6 +545,8 @@ pub struct CardOptions {
     pub place_final_clear: f32,
     /// Narrow root rows that reach below the front hairline.
     pub place_narrow_roots: bool,
+    /// Rig the inner layer as lying (fill) cards.
+    pub place_inner_lying: bool,
 }
 
 impl Default for CardOptions {
@@ -593,6 +595,7 @@ impl Default for CardOptions {
             place_gap_front: 0.0,
             place_final_clear: 0.0,
             place_narrow_roots: false,
+            place_inner_lying: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

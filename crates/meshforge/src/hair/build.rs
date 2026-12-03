@@ -468,6 +468,13 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         ribbon(&mut out, u, &keeps[ui], &st, scalp, &scalp_s, center, w, strip_of[ui], ui as u32, opts, &mut buf);
     }
     clock.lap("ribbons", &mut timings);
+    // The inner layer lies on the scalp: rig it as lying cards (fill), not
+    // on chains from the strands it was combed from (those swing it off).
+    if let (Some(ps), true) = (placed, opts.place_inner_lying) {
+        for c in out.cards.iter_mut().take(ps.inner as usize) {
+            c.kind = CardKind::Fill;
+        }
+    }
     // Clump cards rooted on the inner layer start on top of it (lifted,
     // not sunk), so their roots do not come up through it.
     let mut rest = vec![false; out.cards.len()];

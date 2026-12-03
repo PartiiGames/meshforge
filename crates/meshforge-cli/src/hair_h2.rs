@@ -784,8 +784,9 @@ fn place_opts(o: &mut CardOptions, style: &str) {
     o.place_part_gap = num("PARTGAP", 0.006);
     o.place_rest_on_inner = num("REST", 1.0) > 0.0;
     o.place_gap_front = num("GAPFRONT", 0.06);
-    o.place_final_clear = num("FINALCLEAR", o.head_clearance);
-    o.place_narrow_roots = num("NARROW", 0.0) > 0.0;
+    o.place_final_clear = num("FINALCLEAR", 0.0005);
+    o.place_narrow_roots = num("NARROW", 1.0) > 0.0;
+    o.place_inner_lying = num("INNERLYING", 1.0) > 0.0;
     o.cards = Some(num("CARDS", cards as f32) as u32);
     o.fill_gaps = num("FILL", 0.0) > 0.0;
     o.band.baby_cards = num("BABY", 0.0) as u32;
