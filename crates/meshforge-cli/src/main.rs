@@ -342,6 +342,9 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Crown hold `<full mm>,<free mm>[,<strength>]` below the top root: held above full, free below free.
         #[arg(long, default_value = "")]
         crown_hold: String,
+        /// Chain field width, mm: mix the 8 nearest chains by a Gaussian in distance.
+        #[arg(long)]
+        chain_sigma: Option<f32>,
     },
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
     #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
@@ -681,7 +684,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
-        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance, root_pin, lod_fill, lod_band, dump_cards, band_uv, rigid_length, rig_smooth_lod, chain_blend, lod_uv_skip, hero_uv_skip, skull_hold, hero_fill, head_shift, fill_views, root_bind, crown_hold } => hair_h2::run(&hair_h2::H2Args {
+        Cmd::HairH2 { dir, out, tiers, repeat, res, render, variant, template, seed, hero_budget, rig_smooth, lod_tolerance, root_pin, lod_fill, lod_band, dump_cards, band_uv, rigid_length, rig_smooth_lod, chain_blend, lod_uv_skip, hero_uv_skip, skull_hold, hero_fill, head_shift, fill_views, root_bind, crown_hold, chain_sigma } => hair_h2::run(&hair_h2::H2Args {
             dir,
             out,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
@@ -710,6 +713,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             fill_views,
             root_bind,
             crown_hold,
+            chain_sigma,
         }),
         Cmd::Weights {
             body,

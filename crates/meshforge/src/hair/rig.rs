@@ -143,7 +143,7 @@ pub(crate) fn rig(
                 _ => 1.0,
             }
         };
-        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, opts.root_bind, &mut w);
+        blend(out, &lines, head, opts.rigid_length, opts.root_pin, k, soft, &hold, opts.head_shift, opts.root_bind, opts.chain_sigma, &mut w);
         smooth_across(out, &mut w, opts.smooth_radius, opts.smooth_passes, opts.smooth_all_cards, opts.smooth_movers_only);
         if opts.crown_hold[1] > opts.crown_hold[0] {
             let top = st.iter().filter_map(|g| g.samples.first()).map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
@@ -285,6 +285,7 @@ fn blend(
     hold: &dyn Fn(Point3, &mut Vec<u32>) -> f32,
     head_shift: f32,
     root_bind: [f32; 2],
+    sigma: f32,
     w: &mut Weights,
 ) {
     let mut buf = Vec::new();
@@ -341,6 +342,18 @@ fn blend(
             // one of the two nearest, so weights stay continuous across the
             // groom (neighbouring cards move together, no clump flares out).
             let mix = |d: &[(f32, usize)]| -> Vec<(usize, f32)> {
+                if sigma > 0.0 {
+                    // A smooth field over every chain (Gaussian in the
+                    // distance): no chain drops out of the mix abruptly, so
+                    // neighbouring cards see nearly the same chains.
+                    let mut g: Vec<(usize, f32)> = d.iter().take(8).map(|x| (x.1, (-(x.0 / sigma).powi(2)).exp())).collect();
+                    let tot: f32 = g.iter().map(|x| x.1).sum();
+                    if tot <= 1e-12 {
+                        return vec![(d[0].1, 1.0)];
+                    }
+                    g.iter_mut().for_each(|x| x.1 /= tot);
+                    return g;
+                }
                 let take = d.len().min(k_near.max(1));
                 let floor = d.get(take).map_or(0.0, |x| 1.0 / (x.0 + soft).powi(2));
                 let mut inv: Vec<f32> = d[..take].iter().map(|x| 1.0 / (x.0 + soft).powi(2) - floor).collect();

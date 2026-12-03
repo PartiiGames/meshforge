@@ -87,6 +87,8 @@ pub struct H2Args {
     pub root_bind: String,
     /// Crown hold `<full mm>,<free mm>[,<strength>]` below the top root (empty: the variant's own).
     pub crown_hold: String,
+    /// Chain field width, mm (None: the variant's own).
+    pub chain_sigma: Option<f32>,
 }
 
 type W4 = ([u16; 4], [f32; 4]);
@@ -932,6 +934,9 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         }
         if a.fill_views {
             o.fill_views = true;
+        }
+        if let Some(sg) = a.chain_sigma {
+            o.rig.chain_sigma = sg * 1e-3;
         }
         if !a.crown_hold.is_empty() {
             let v: Vec<f32> = a.crown_hold.split(',').filter_map(|x| x.trim().parse().ok()).collect();

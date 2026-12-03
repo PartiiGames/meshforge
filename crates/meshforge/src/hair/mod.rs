@@ -266,6 +266,9 @@ pub struct RigOptions {
     /// hair follows the head only), easing to free motion by `free`.
     /// `free <= full`: off.
     pub crown_hold: [f32; 3],
+    /// Chain field width (metres): > 0 mixes the 8 nearest chains by
+    /// exp(-(d/sigma)^2) instead of the k-nearest blend.
+    pub chain_sigma: f32,
 }
 
 impl Default for RigOptions {
@@ -288,6 +291,7 @@ impl Default for RigOptions {
             head_shift: 0.0,
             root_bind: [0.0; 2],
             crown_hold: [0.0; 3],
+            chain_sigma: 0.0,
         }
     }
 }
