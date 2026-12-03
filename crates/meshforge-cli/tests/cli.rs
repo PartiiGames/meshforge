@@ -466,11 +466,22 @@ fn helix_and_thread_to_stl_cli() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     let r = run_in(
         &d,
-        &["apply", "--in", "parts.stl", "-e", r#"{"op":"query","include":["validate"]}"#],
+        &[
+            "apply",
+            "--in",
+            "parts.stl",
+            "-e",
+            r#"{"op":"query","include":["validate"]}"#,
+        ],
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(r.json()["result"]["query"]["validate"]["valid"], true, "{}", r.stdout);
+    assert_eq!(
+        r.json()["result"]["query"]["validate"]["valid"],
+        true,
+        "{}",
+        r.stdout
+    );
 }
 
 #[test]

@@ -696,7 +696,10 @@ fn helix_and_thread_commands() {
     // Overlapping coils are refused with a fix.
     let e = err(&mut s, json!({"op":"helix","pitch":0.05}));
     assert_eq!(e["field"], "tube_radius");
-    assert!(e["message"].as_str().unwrap().contains("raise pitch"), "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("raise pitch"),
+        "{e}"
+    );
     let e = err(&mut s, json!({"op":"helix","handedness":"sideways"}));
     assert_eq!(e["code"], "parse", "{e}");
     // Budget.
@@ -725,5 +728,8 @@ fn helix_and_thread_commands() {
     assert!(s.object("bolt").unwrap().mesh.boundary_loops().is_empty());
     let e = err(&mut s, json!({"op":"thread","radius":0.1,"depth":0.2}));
     assert_eq!(e["field"], "depth");
-    assert!(e["message"].as_str().unwrap().contains("lower depth"), "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("lower depth"),
+        "{e}"
+    );
 }

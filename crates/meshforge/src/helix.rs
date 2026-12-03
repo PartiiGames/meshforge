@@ -110,7 +110,10 @@ fn check_helix(o: &HelixOptions) -> Result<usize, HelixError> {
     if !(o.taper.is_finite() && o.taper >= 0.0) {
         return Err(bad(
             "taper",
-            format!("must be >= 0 (1 = straight coil, 0.5 = ends at half the radius), got {}", o.taper),
+            format!(
+                "must be >= 0 (1 = straight coil, 0.5 = ends at half the radius), got {}",
+                o.taper
+            ),
         ));
     }
     if !(3..=4096).contains(&o.segments_per_turn) {
@@ -287,10 +290,12 @@ pub fn helix_tube(
             let a = TAU * k as f32 / ts as f32;
             [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]
         };
-        faces.push((0..ts).rev().map(|k| id(0, k)).collect());
-        uvs.push((0..ts).rev().map(cap_uv).collect());
-        faces.push((0..ts).map(|k| id(n - 1, k)).collect());
+        // Ring 0's quads use its edges k+1 -> k, ring n-1's k -> k+1: the
+        // caps take the opposite directions.
+        faces.push((0..ts).map(|k| id(0, k)).collect());
         uvs.push((0..ts).map(cap_uv).collect());
+        faces.push((0..ts).rev().map(|k| id(n - 1, k)).collect());
+        uvs.push((0..ts).rev().map(cap_uv).collect());
     }
     if !capped {
         return Ok(build_open_tube(&p, &faces, &uvs, &pts));
@@ -444,7 +449,10 @@ pub fn screw_thread(o: &ThreadOptions) -> Result<Mesh, HelixError> {
     let mut faces = Vec::with_capacity(rows * s + 2);
     let mut uvs = Vec::with_capacity(faces.capacity());
     for j in 0..rows {
-        let (v0, v1) = (1.0 - j as f32 / rows as f32, 1.0 - (j + 1) as f32 / rows as f32);
+        let (v0, v1) = (
+            1.0 - j as f32 / rows as f32,
+            1.0 - (j + 1) as f32 / rows as f32,
+        );
         for i in 0..s {
             let (u0, u1) = (i as f32 / s as f32, (i + 1) as f32 / s as f32);
             faces.push(vec![id(j, i), id(j, i + 1), id(j + 1, i + 1), id(j + 1, i)]);
@@ -509,9 +517,16 @@ mod tests {
         let t = helix_points(&HelixOptions { taper: 0.5, ..o }).unwrap();
         let e = t[32];
         assert!(((e[0] * e[0] + e[2] * e[2]).sqrt() - 0.5).abs() < 1e-5);
-        assert_eq!(helix_points(&HelixOptions { pitch: 0.0, ..o }).unwrap_err().field, "pitch");
         assert_eq!(
-            helix_points(&HelixOptions { turns: 1e9, ..o }).unwrap_err().field,
+            helix_points(&HelixOptions { pitch: 0.0, ..o })
+                .unwrap_err()
+                .field,
+            "pitch"
+        );
+        assert_eq!(
+            helix_points(&HelixOptions { turns: 1e9, ..o })
+                .unwrap_err()
+                .field,
             "turns"
         );
     }
@@ -542,16 +557,7 @@ mod tests {
         let e = helix_tube(&o, 0.2, 8, true).unwrap_err();
         assert_eq!(e.field, "tube_radius");
         assert!(e.reason.contains("pitch"), "{e}");
-        let e = helix_tube(
-            &HelixOptions {
-                taper: 0.05,
-                ..o
-            },
-            0.05,
-            8,
-            true,
-        )
-        .unwrap_err();
+        let e = helix_tube(&HelixOptions { taper: 0.05, ..o }, 0.05, 8, true).unwrap_err();
         assert!(e.reason.contains("axis"), "{e}");
     }
 
@@ -571,11 +577,7 @@ mod tests {
         let (lo, hi) = (pi * 0.19f64.powi(2), pi * 0.25f64.powi(2));
         assert!(v > lo && v < hi, "{v} not in ({lo}, {hi})");
         // Without runout the caps reach the crest somewhere.
-        let full = screw_thread(&ThreadOptions {
-            runout: false,
-            ..o
-        })
-        .unwrap();
+        let full = screw_thread(&ThreadOptions { runout: false, ..o }).unwrap();
         full.validate().unwrap();
         assert!(signed_volume(&full) > v);
         // Handedness flips the phase: mirror images, same volume.
@@ -588,11 +590,7 @@ mod tests {
         assert_ne!(l.positions(), m.positions());
         let e = screw_thread(&ThreadOptions { depth: 0.3, ..o }).unwrap_err();
         assert_eq!(e.field, "depth");
-        let e = screw_thread(&ThreadOptions {
-            length: 1e6,
-            ..o
-        })
-        .unwrap_err();
+        let e = screw_thread(&ThreadOptions { length: 1e6, ..o }).unwrap_err();
         assert_eq!(e.field, "length");
     }
 }
