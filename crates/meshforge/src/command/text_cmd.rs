@@ -245,7 +245,7 @@ impl Session {
             }
             self.insert_object(tx, n.clone(), mesh, None);
             let i = self.objects.len() - 1;
-            self.objects[i].uv0_generated = true;
+            self.obj_mut(i).uv0_generated = true;
         }
         let mut res = self.base_result("create_text", first);
         // Clients redraw created objects too, so per-glyph names are sent

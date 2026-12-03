@@ -127,7 +127,7 @@ impl Session {
         }
         self.insert_object(tx, name.clone(), mesh, None);
         let new = self.objects.len() - 1;
-        self.objects[new].uv0_generated = true;
+        self.obj_mut(new).uv0_generated = true;
         let mut res = self.base_result(op, new);
         res.created_objects = vec![name.clone()];
         res.changed_objects = vec![name];

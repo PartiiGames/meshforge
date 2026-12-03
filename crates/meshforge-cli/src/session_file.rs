@@ -7,7 +7,7 @@
 //! `import_obj` commands with their data), and loading replays it through
 //! `Session::apply_json`. The kernel is deterministic, so replay rebuilds the
 //! exact state: polygons (quads stay quads), names, face/vertex ids, selections
-//! and the undo/redo history. `query` and `export_glb` are not logged (they
+//! and the undo/redo history. `query`, `export_glb` and `list_checkpoints` are not logged (they
 //! change nothing, and replaying an export would rewrite files).
 
 use crate::error::{read_file, CliError, CliResult};
@@ -18,7 +18,7 @@ pub const FORMAT: &str = "meshforge-session";
 pub const VERSION: u64 = 1;
 
 /// Ops that never change session state (skipped in the log).
-const READ_ONLY: &[&str] = &["query", "export_glb"];
+const READ_ONLY: &[&str] = &["query", "export_glb", "list_checkpoints"];
 
 pub struct SessionFile {
     pub path: String,

@@ -709,6 +709,25 @@ pub enum Command {
         /// `union`, `difference` (object minus with) or `intersection`.
         mode: BooleanMode,
     },
+    /// Saves the whole scene (objects, selections, modifiers, skeletons,
+    /// materials) under a name. Unchanged objects are shared, not copied.
+    Checkpoint {
+        /// Checkpoint name; an existing one is replaced.
+        name: String,
+    },
+    /// Puts the scene back to a checkpoint (one undo step; the checkpoint
+    /// is kept).
+    Restore {
+        /// Checkpoint name.
+        name: String,
+    },
+    /// Lists the checkpoints with their memory.
+    ListCheckpoints {},
+    /// Deletes a checkpoint (frees its memory; not undoable).
+    DropCheckpoint {
+        /// Checkpoint name.
+        name: String,
+    },
     /// Adds a tag (your own name, e.g. `handle`, or a built-in one) to faces.
     Tag {
         /// Object name.
@@ -1066,6 +1085,10 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "checkpoint",
+    "restore",
+    "list_checkpoints",
+    "drop_checkpoint",
     "tag",
     "untag",
     "import_stl",
@@ -1118,6 +1141,10 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::Checkpoint { .. } => "checkpoint",
+            Command::Restore { .. } => "restore",
+            Command::ListCheckpoints {} => "list_checkpoints",
+            Command::DropCheckpoint { .. } => "drop_checkpoint",
             Command::Tag { .. } => "tag",
             Command::Untag { .. } => "untag",
             Command::ImportStl { .. } => "import_stl",
@@ -2100,6 +2127,32 @@ pub struct QueryOutput {
     pub truncated: bool,
 }
 
+/// One named checkpoint.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CheckpointInfo {
+    /// Name.
+    pub name: String,
+    /// Objects it holds.
+    pub objects: usize,
+    /// Approximate bytes only this checkpoint holds (objects it shares with
+    /// another checkpoint are not counted): what `drop_checkpoint` frees.
+    pub bytes: usize,
+}
+
+/// The checkpoint store (`checkpoint`, `restore`, `list_checkpoints`,
+/// `drop_checkpoint`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CheckpointsInfo {
+    /// Checkpoints, oldest first.
+    pub list: Vec<CheckpointInfo>,
+    /// Approximate bytes held by all checkpoints (shared objects once).
+    pub bytes: usize,
+    /// The memory cap (`SessionOptions::checkpoint_memory_cap`).
+    pub memory_cap: usize,
+    /// The most checkpoints kept (`SessionOptions::max_checkpoints`).
+    pub max_checkpoints: usize,
+}
+
 /// What an import read and repaired (`import_stl`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ImportInfo {
@@ -2227,6 +2280,9 @@ pub struct CommandResult {
     /// `set_material`: faces assigned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assigned_faces: Option<usize>,
+    /// Checkpoint commands: the checkpoints after the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoints: Option<CheckpointsInfo>,
     /// `tag` / `untag`: faces that gained / lost the tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tagged_faces: Option<usize>,
@@ -2401,6 +2457,27 @@ pub enum CommandError {
     Export {
         /// Encoder message.
         reason: String,
+    },
+    /// No checkpoint has this name.
+    UnknownCheckpoint {
+        /// Requested name.
+        name: String,
+        /// Existing checkpoint names.
+        available: Vec<String>,
+    },
+    /// A new checkpoint would go over the checkpoint memory cap or count.
+    /// Named checkpoints are never dropped automatically; nothing changed.
+    CheckpointLimit {
+        /// The checkpoint that was asked for.
+        name: String,
+        /// `"memory"` (bytes) or `"count"` (checkpoints).
+        limit_kind: String,
+        /// Bytes (or checkpoints) the store would hold with it.
+        would_hold: usize,
+        /// The cap.
+        limit: usize,
+        /// Existing checkpoints, largest first, to pick one to drop.
+        checkpoints: Vec<CheckpointInfo>,
     },
     /// `undo` with an empty undo history.
     NothingToUndo,
@@ -2616,6 +2693,47 @@ impl fmt::Display for CommandError {
                 write!(f, "{format} import failed: {reason}")
             }
             CommandError::Export { reason } => write!(f, "export failed: {reason}"),
+            CommandError::UnknownCheckpoint { name, available } => {
+                if available.is_empty() {
+                    write!(f, "checkpoint '{name}' does not exist; there are no checkpoints (make one with {{\"op\":\"checkpoint\",\"name\":\"{name}\"}})")
+                } else {
+                    write!(
+                        f,
+                        "checkpoint '{name}' does not exist; checkpoints: {}",
+                        available.join(", ")
+                    )
+                }
+            }
+            CommandError::CheckpointLimit {
+                name,
+                limit_kind,
+                would_hold,
+                limit,
+                checkpoints,
+            } => {
+                let names: Vec<String> = checkpoints
+                    .iter()
+                    .take(4)
+                    .map(|c| format!("'{}' ({} KB)", c.name, c.bytes / 1024))
+                    .collect();
+                let what = if limit_kind == "count" {
+                    format!("the session would hold {would_hold} checkpoints, over the limit of {limit}")
+                } else {
+                    format!(
+                        "checkpoints would hold about {} KB, over the cap of {} KB",
+                        would_hold / 1024,
+                        limit / 1024
+                    )
+                };
+                write!(
+                    f,
+                    "checkpoint '{name}' was not made: {what}; named checkpoints are never dropped automatically, so free room with {{\"op\":\"drop_checkpoint\",\"name\":...}}"
+                )?;
+                if !names.is_empty() {
+                    write!(f, " (largest: {})", names.join(", "))?;
+                }
+                Ok(())
+            }
             CommandError::NothingToUndo => write!(f, "nothing to undo"),
             CommandError::NothingToRedo => write!(f, "nothing to redo"),
             CommandError::Internal { reason } => write!(

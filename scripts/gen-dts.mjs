@@ -104,8 +104,10 @@ const ERROR_FIELDS = {
   current: ['"faces" | "vertices"', 'The domain of the current selection.'],
   op: ['string', 'The op at fault.'],
   estimated_faces: ['number', 'Faces the command would have made (predicted before allocating).'],
-  limit: ['number', 'The face limit it would break.'],
-  limit_kind: ['"object" | "total"', '"object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces).'],
+  limit: ['number', 'The limit it would break: faces (budget_exceeded), or checkpoint bytes or count (checkpoint_limit).'],
+  limit_kind: ['"object" | "total" | "memory" | "count"', '"object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); checkpoint_limit: "memory" (bytes) or "count" (checkpoints).'],
+  would_hold: ['number', 'Bytes (limit_kind "memory") or checkpoints ("count") the store would hold with the new checkpoint.'],
+  checkpoints: ['{ name: string; objects: number; bytes: number }[]', 'Existing checkpoints, largest first: drop one with drop_checkpoint.'],
   feature: ['string', 'The cargo feature the op needs.'],
   format: ['string', 'The file format being decoded.'],
 };
@@ -238,6 +240,8 @@ const API = `declare module "meshforge" {
     /** sweep / pipe: face id ranges [first, count] by part. */
     face_groups?: { side: [number, number]; inner?: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
     closed?: boolean;
+    /** checkpoint, restore, list_checkpoints, drop_checkpoint: the checkpoint store after the command. */
+    checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

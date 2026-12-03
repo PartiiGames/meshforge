@@ -522,7 +522,8 @@ fn tags_do_not_change_exports_and_undo_with_the_geometry() {
     let glb = |s: &mut Session| ok(s, json!({"op":"export_glb"}))["glb_base64"].clone();
     let with_tags = glb(&mut s);
     let i = s.find("box").unwrap();
-    assert!(s.objects[i]
+    assert!(s
+        .obj_mut(i)
         .mesh
         .remove_attr(AttrDomain::Face, tags::TAG_LAYER)
         .is_some());

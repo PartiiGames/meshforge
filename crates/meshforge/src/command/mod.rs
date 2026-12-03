@@ -19,18 +19,22 @@
 //! the single integration point for them.
 
 mod budget;
+mod checkpoints;
 mod edit_ops;
 pub mod hints;
 mod ops_ext;
 mod preview;
 mod reply;
 pub mod schema;
+pub mod schema_export;
 mod select;
 mod shapes;
 mod sweep_cmd;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_checkpoints;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -98,6 +102,13 @@ pub struct SessionOptions {
     /// Result form when a command has no `"reply"` key (default
     /// [`ReplyMode::Full`]; `set_limits` `default_reply` changes it).
     pub default_reply: ReplyMode,
+    /// Approximate bytes all named checkpoints may hold together (objects
+    /// shared between checkpoints count once; default 512 MiB). A
+    /// `checkpoint` over it fails with `checkpoint_limit`; checkpoints are
+    /// never dropped automatically.
+    pub checkpoint_memory_cap: usize,
+    /// Most named checkpoints kept (default 64).
+    pub max_checkpoints: usize,
 }
 
 impl Default for SessionOptions {
@@ -109,6 +120,8 @@ impl Default for SessionOptions {
             max_total_faces: DEFAULT_MAX_TOTAL_FACES,
             batch_undo_step: false,
             default_reply: ReplyMode::Full,
+            checkpoint_memory_cap: 512 << 20,
+            max_checkpoints: 64,
         }
     }
 }
@@ -167,7 +180,7 @@ enum Saved {
     Object {
         name: String,
         index: usize,
-        state: Option<Box<SessionObject>>,
+        state: Option<Arc<SessionObject>>,
     },
     /// Positions and selection only (topology unchanged).
     Positions {
@@ -188,6 +201,14 @@ enum Saved {
     },
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
+    /// The whole scene (`restore`): objects are shared, so this costs one
+    /// pointer per object. `bytes`: objects not shared with the live scene.
+    Scene {
+        objects: Vec<Arc<SessionObject>>,
+        skeletons: Vec<NamedSkeleton>,
+        materials: Vec<MaterialInfo>,
+        bytes: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -203,7 +224,10 @@ struct UndoEntry {
 /// and a bounded undo/redo history.
 #[derive(Debug, Default)]
 pub struct Session {
-    objects: Vec<SessionObject>,
+    /// Shared with undo entries and checkpoints: an edit copies an object
+    /// only when something else still holds it (copy on write through
+    /// [`Session::obj_mut`]).
+    objects: Vec<Arc<SessionObject>>,
     skeletons: Vec<NamedSkeleton>,
     undo: VecDeque<UndoEntry>,
     redo: Vec<UndoEntry>,
@@ -215,6 +239,8 @@ pub struct Session {
     batch_step: Option<bool>,
     /// Fonts from `load_font`, by name (not part of the undo history).
     fonts: Vec<(String, crate::text::Font)>,
+    /// Named checkpoints, oldest first.
+    checkpoints: Vec<checkpoints::Checkpoint>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -252,6 +278,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
+        Saved::Scene { bytes, .. } => *bytes,
     }
 }
 
@@ -552,13 +579,13 @@ impl Session {
     }
 
     /// Objects in creation order.
-    pub fn objects(&self) -> &[SessionObject] {
+    pub fn objects(&self) -> &[Arc<SessionObject>] {
         &self.objects
     }
 
     /// The object called `name`.
     pub fn object(&self, name: &str) -> Option<&SessionObject> {
-        self.objects.iter().find(|o| o.name == name)
+        self.objects.iter().find(|o| o.name == name).map(|o| &**o)
     }
 
     /// The skeleton called `name`.
@@ -748,6 +775,20 @@ impl Session {
 
     // ----- undo machinery ---------------------------------------------
 
+    /// Object `idx` for writing: copied first if an undo entry or a
+    /// checkpoint still shares it.
+    fn obj_mut(&mut self, idx: usize) -> &mut SessionObject {
+        // Copy on write. A fresh copy starts with an empty modifier cache:
+        // the edit about to happen makes the old stages stale, and the
+        // checkpoint or undo step holding the original keeps its own.
+        let shared = Arc::strong_count(&self.objects[idx]) > 1;
+        let o = Arc::make_mut(&mut self.objects[idx]);
+        if shared {
+            o.modifiers.clear_cache();
+        }
+        o
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.objects.iter().position(|o| o.name == name)
     }
@@ -769,7 +810,7 @@ impl Session {
         tx.push(Saved::Object {
             name: name.into(),
             index: idx.unwrap_or(self.objects.len()),
-            state: idx.map(|i| Box::new(self.objects[i].clone())),
+            state: idx.map(|i| Arc::clone(&self.objects[i])),
         });
     }
 
@@ -787,10 +828,10 @@ impl Session {
         match item {
             Saved::Object { name, index, state } => {
                 let cur_idx = self.find(&name);
-                let cur = cur_idx.map(|i| Box::new(self.objects.remove(i)));
+                let cur = cur_idx.map(|i| self.objects.remove(i));
                 if let Some(o) = state {
                     let at = index.min(self.objects.len());
-                    self.objects.insert(at, *o);
+                    self.objects.insert(at, o);
                 }
                 Saved::Object {
                     name,
@@ -804,7 +845,7 @@ impl Session {
                 selection,
             } => {
                 let i = self.find(&name).expect("history is linear: object exists");
-                let o = &mut self.objects[i];
+                let o = self.obj_mut(i);
                 debug_assert_eq!(o.mesh.pos.len(), positions.len());
                 let p = std::mem::replace(&mut o.mesh.pos, positions);
                 let s = std::mem::replace(&mut o.selection, selection);
@@ -816,10 +857,27 @@ impl Session {
             }
             Saved::Modifiers { name, entries } => {
                 let i = self.find(&name).expect("history is linear: object exists");
-                let cur = std::mem::replace(self.objects[i].modifiers.entries_mut(), entries);
+                let cur = std::mem::replace(self.obj_mut(i).modifiers.entries_mut(), entries);
                 Saved::Modifiers { name, entries: cur }
             }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
+            Saved::Scene {
+                objects,
+                skeletons,
+                materials,
+                ..
+            } => {
+                let objects = std::mem::replace(&mut self.objects, objects);
+                let skeletons = std::mem::replace(&mut self.skeletons, skeletons);
+                let materials = std::mem::replace(&mut self.materials, materials);
+                let bytes = checkpoints::unshared_bytes(&objects, &self.objects);
+                Saved::Scene {
+                    objects,
+                    skeletons,
+                    materials,
+                    bytes,
+                }
+            }
             Saved::Skeleton { name, index, state } => {
                 let cur_idx = self.find_skeleton(&name);
                 let cur = cur_idx.map(|i| self.skeletons.remove(i).skeleton);
@@ -944,14 +1002,15 @@ impl Session {
                 items.reverse();
             }
             for item in items {
-                let name = match &item {
+                let names = match &item {
                     Saved::Object { name, .. }
                     | Saved::Positions { name, .. }
-                    | Saved::Modifiers { name, .. } => Some(name.clone()),
-                    Saved::Skeleton { .. } | Saved::Materials(_) => None,
+                    | Saved::Modifiers { name, .. } => vec![name.clone()],
+                    Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
+                    Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
                 };
                 back.push(self.swap(item));
-                if let Some(n) = name {
+                for n in names {
                     if !res.changed_objects.contains(&n) {
                         res.changed_objects.push(n);
                     }
@@ -1078,7 +1137,7 @@ impl Session {
         };
         self.insert_object(tx, name.clone(), mesh, None);
         let new = self.objects.len() - 1;
-        self.objects[new].uv0_generated = true;
+        self.obj_mut(new).uv0_generated = true;
         let mut res = self.base_result(op, new);
         res.created_objects = vec![name.clone()];
         res.changed_objects = vec![name];
@@ -1093,14 +1152,14 @@ impl Session {
         skeleton: Option<String>,
     ) {
         self.save_object(tx, &name);
-        self.objects.push(SessionObject {
+        self.objects.push(Arc::new(SessionObject {
             name,
             mesh,
             skeleton,
             selection: Selection::empty(),
             modifiers: ModifierStack::new(),
             uv0_generated: false,
-        });
+        }));
     }
 
     fn save_modifiers(&self, tx: &mut Vec<Saved>, idx: usize) {
@@ -1135,7 +1194,7 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let name = self.objects[idx].name.clone();
         self.save_object(tx, &name);
-        let o = &mut self.objects[idx];
+        let o = self.obj_mut(idx);
         let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
         let outcome = f(&mut o.mesh)?;
@@ -1455,7 +1514,7 @@ impl Session {
         }
         let faces = self.resolve_faces(idx, faces)?;
         self.save_object(tx, &object);
-        let m = &mut self.objects[idx].mesh;
+        let m = &mut self.obj_mut(idx).mesh;
         let before = tags::counts(m);
         let n = tags::set(m, &faces, &name, on);
         let new_tags = tags::added(&before, &tags::counts(m));
@@ -1608,7 +1667,7 @@ impl Session {
                 };
                 self.insert_object(tx, name.clone(), mesh, None);
                 let new = self.objects.len() - 1;
-                self.objects[new].uv0_generated = true;
+                self.obj_mut(new).uv0_generated = true;
                 let mut res = self.base_result(op, new);
                 // The positional tags every primitive gets are documented,
                 // not listed: replies stay short.
@@ -1797,7 +1856,7 @@ impl Session {
                     edit_ops::boolean(m, &other, mode, limit)
                 })?;
                 // The result carries the operand's UVs too.
-                self.objects[idx].uv0_generated &= other_generated;
+                self.obj_mut(idx).uv0_generated &= other_generated;
                 Ok(res)
             }
             Command::DeleteFaces {
@@ -2047,7 +2106,7 @@ impl Session {
                     ));
                 }
                 self.save_modifiers(tx, idx);
-                self.objects[idx]
+                self.obj_mut(idx)
                     .modifiers
                     .entries_mut()
                     .insert(at, modifier);
@@ -2103,7 +2162,7 @@ impl Session {
                     })?;
                 }
                 self.save_modifiers(tx, idx);
-                let e = &mut self.objects[idx].modifiers.entries_mut()[index];
+                let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
                 if let Some(m) = modifier {
                     *e = m;
                 }
@@ -2116,7 +2175,7 @@ impl Session {
                 let idx = self.require(&object)?;
                 self.check_modifier_index("index", idx, index)?;
                 self.save_modifiers(tx, idx);
-                self.objects[idx].modifiers.entries_mut().remove(index);
+                self.obj_mut(idx).modifiers.entries_mut().remove(index);
                 Ok(self.modifier_result(op, idx))
             }
             Command::MoveModifier { object, from, to } => {
@@ -2124,7 +2183,7 @@ impl Session {
                 self.check_modifier_index("from", idx, from)?;
                 self.check_modifier_index("to", idx, to)?;
                 self.save_modifiers(tx, idx);
-                self.objects[idx].modifiers.move_entry(from, to);
+                self.obj_mut(idx).modifiers.move_entry(from, to);
                 Ok(self.modifier_result(op, idx))
             }
             Command::SetModifiers { object, modifiers } => {
@@ -2146,7 +2205,7 @@ impl Session {
                     })?;
                 }
                 self.save_modifiers(tx, idx);
-                *self.objects[idx].modifiers.entries_mut() = modifiers;
+                *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
                 Ok(self.modifier_result(op, idx))
             }
             Command::ApplyModifier { object, index, all } => {
@@ -2197,7 +2256,7 @@ impl Session {
                         ..Default::default()
                     })
                 })?;
-                let o = &mut self.objects[idx];
+                let o = self.obj_mut(idx);
                 *o.modifiers.entries_mut() = stack.entries().to_vec();
                 if renumbered {
                     o.selection = Selection::empty();
@@ -2336,7 +2395,7 @@ impl Session {
                     self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
                 res.warnings.extend(seam_warning);
                 if opts.layer == crate::attr::UV0 {
-                    self.objects[idx].uv0_generated = false;
+                    self.obj_mut(idx).uv0_generated = false;
                 }
                 Ok(res)
             }
@@ -2359,7 +2418,7 @@ impl Session {
                     }
                     _ => None,
                 };
-                self.objects[idx].selection = sel;
+                self.obj_mut(idx).selection = sel;
                 let mut res = self.base_result(op, idx);
                 if let Some(n) = tag_note {
                     res.warnings.push(n);
@@ -2776,6 +2835,10 @@ impl Session {
                 name,
                 keep_sources,
             } => self.join(tx, op, objects, name, keep_sources),
+            Command::Checkpoint { name } => self.checkpoint(op, name),
+            Command::Restore { name } => self.restore(tx, op, name),
+            Command::ListCheckpoints {} => Ok(self.checkpoints_result(op)),
+            Command::DropCheckpoint { name } => self.drop_checkpoint(op, name),
             Command::Tag {
                 object,
                 name,
@@ -2888,7 +2951,7 @@ impl Session {
         } else {
             self.save_positions(tx, idx);
         }
-        let mesh = &mut self.objects[idx].mesh;
+        let mesh = &mut self.obj_mut(idx).mesh;
         let pos = mesh.positions_mut();
         for &v in &verts {
             let d = sub(pos[v as usize], pv);
@@ -3107,7 +3170,11 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::ExportStl { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }
-        | Command::Redo { .. } => None,
+        | Command::Redo { .. }
+        | Command::ListCheckpoints {} => None,
+        Command::Checkpoint { name }
+        | Command::Restore { name }
+        | Command::DropCheckpoint { name } => Some(name),
     }
 }
 

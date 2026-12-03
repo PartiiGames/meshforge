@@ -118,7 +118,7 @@ for batches by default). Then:
   `{"faces":4}`, when the selection is not empty), `new_tags` (when
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
-  exists for: `query`, `uv`, `limits`, `import`, `points`, `path_length`,
+  exists for: `query`, `uv`, `limits`, `checkpoints`, `import`, `points`, `path_length`,
   `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
@@ -1050,6 +1050,66 @@ cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
 
+### checkpoint / restore / list_checkpoints / drop_checkpoint
+
+Named save points for trying things: `checkpoint` saves the whole scene
+(every object with its selection and modifier stack, skeletons,
+materials) under `name`; `restore` puts it back. Use them instead of
+counting undo steps: checkpoint, try an edit, look, then keep it or
+restore.
+
+* **Cheap.** Objects are shared, not copied: making a checkpoint copies
+  one pointer per object, and the first edit of an object afterwards
+  copies only that object. `restore` costs nothing for objects that did not
+  change since the checkpoint. (100k-triangle numbers: see the cost note
+  below.)
+* **`restore` is undoable**: it is one undo step, and `undo` returns to
+  the scene before the restore. The checkpoint is kept, so you can restore
+  it again. If the scene already matches, `restore` changes nothing and
+  warns.
+* `checkpoint` with an existing name replaces it (with a warning). Making
+  and dropping checkpoints is not an undo step.
+* **Bounded, never silently evicted.** All checkpoints together may hold
+  about 512 MB and at most
+  64 checkpoints (`SessionOptions::checkpoint_memory_cap`,
+  `max_checkpoints`). Going over fails with `checkpoint_limit` and nothing
+  changes; drop one with `drop_checkpoint` and try again.
+  The cap counts the **whole scene** each checkpoint holds (geometry,
+  attributes, selections and cached modifier outputs), not only what
+  changed: an object shared between checkpoints, or still unchanged in the
+  live scene, counts once. So a checkpoint of a 100k-triangle scene counts
+  about 6 MB even though making it copied nothing.
+* `restore` warns when the restored scene is over `max_total_faces`.
+* Checkpoints live in the session (and replay from a CLI `.mfs` session
+  file); they are not written to exported files.
+
+```json
+{"op":"checkpoint","name":"before_bevel"}
+```
+
+```json
+{"op":"restore","name":"before_bevel"}
+```
+
+```json
+{"op":"list_checkpoints"}
+```
+
+```json
+{"op":"drop_checkpoint","name":"before_bevel"}
+```
+
+Result (all four): `checkpoints`:
+`{"list":[{"name":"before_bevel","objects":3,"bytes":5120}],"bytes":5120,"memory_cap":536870912,"max_checkpoints":64}`,
+where a checkpoint's `bytes` is what only it holds (what `drop_checkpoint`
+frees). `restore` also lists `changed_objects`, `created_objects` (objects
+the checkpoint has and the scene had lost) and `deleted_objects` (objects
+made after the checkpoint).
+
+Errors: `unknown_checkpoint` (`name`, `available`); `checkpoint_limit`
+(`limit_kind` `"memory"` or `"count"`, `would_hold`, `limit`, and
+`checkpoints` largest first, to pick one to drop).
+
 ### tag
 
 Adds a tag to faces (`faces`, default: the face selection), so
@@ -1442,5 +1502,7 @@ these codes with their fields, generated from the parser.
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
+| `unknown_checkpoint` | no checkpoint has that name; `available` lists them |
+| `checkpoint_limit` | a new checkpoint would go over the checkpoint memory cap (`"limit_kind":"memory"`) or count (`"count"`); `would_hold`, `limit`, `checkpoints` (largest first); nothing changed, drop one with `drop_checkpoint` |
 | `nothing_to_undo`, `nothing_to_redo` | the undo / redo history is empty |
 | `internal` | a kernel bug; the command was rolled back |

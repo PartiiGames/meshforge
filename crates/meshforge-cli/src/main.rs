@@ -462,11 +462,18 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
     /// List every command of the JSON command API, with fields and an example. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                 JSON: every op with typed fields, the selector keys, error codes\n  meshforge ops extrude         one op\n  meshforge ops --text          human-readable list"
+        after_help = "Examples:\n  meshforge ops                 JSON: every op with typed fields, the selector keys, error codes\n  meshforge ops extrude         one op\n  meshforge ops --text          human-readable list\n  meshforge ops --format json-schema   JSON Schema of a command (or batch)\n  meshforge ops --format gbnf          GBNF grammar for constrained decoding"
     )]
     Ops {
         /// Show one op in detail.
         op: Option<String>,
+        /// Output format: json (default; the API schema with docs), json-schema
+        /// (JSON Schema 2020-12 of a command or batch), or gbnf (a llama.cpp
+        /// grammar for constrained decoding). The last two are generated from
+        /// the same tables as json.
+        #[arg(long, value_name = "FORMAT", default_value = "json",
+              value_parser = ["json", "json-schema", "gbnf"])]
+        format: String,
     },
 }
 
@@ -715,7 +722,10 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             };
             render_preview(&file, &out, opts, object, commands, uv)
         }
-        Cmd::Ops { op } => commands::commands(op.as_deref()),
+        Cmd::Ops { op, format } => match format.as_str() {
+            "json" => commands::commands(op.as_deref()),
+            f => commands::export(f, op.as_deref()),
+        },
     }
 }
 
@@ -781,6 +791,8 @@ fn main() -> ExitCode {
     };
     let json_mode = match cli.cmd {
         Cmd::Apply { .. } => true,
+        // json-schema / gbnf print the document itself (no "ok" key).
+        Cmd::Ops { ref format, .. } if format != "json" => false,
         Cmd::Info { .. } | Cmd::Validate { .. } | Cmd::Ops { .. } => !cli.text,
         _ => cli.json,
     };

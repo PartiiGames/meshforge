@@ -21,10 +21,15 @@ fn err(s: &mut Session, cmd: Value) -> Value {
 }
 
 fn closed_and_valid(s: &mut Session, name: &str) {
-    let q = ok(s, json!({"op":"query","object":name,"include":["counts","validate"]}));
+    let q = ok(
+        s,
+        json!({"op":"query","object":name,"include":["counts","validate"]}),
+    );
     assert_eq!(q["query"]["counts"]["boundary_loops"], 0, "{q}");
     assert!(
-        q["query"]["validate"]["errors"].as_array().is_none_or(|a| a.is_empty()),
+        q["query"]["validate"]["errors"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
         "{q}"
     );
 }
@@ -44,7 +49,10 @@ fn sweep_railing_reports_groups_and_is_closed() {
     assert_eq!(r["face_groups"]["cap_end"], json!([65, 1]));
     closed_and_valid(&mut s, "rail");
     // The end cap can be extruded straight away by id.
-    ok(&mut s, json!({"op":"extrude","object":"rail","faces":[65],"distance":0.1}));
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"rail","faces":[65],"distance":0.1}),
+    );
     // Undo removes the object.
     ok(&mut s, json!({"op":"undo","steps":2}));
     assert!(err(&mut s, json!({"op":"query","object":"rail"}))["code"] == "unknown_object");
@@ -88,20 +96,38 @@ fn horn_with_taper_and_twist() {
 #[test]
 fn errors_say_how_to_fix() {
     let mut s = Session::new();
-    let e = err(&mut s, json!({"op":"sweep","profile":[[0,0],[1,0]],"path":[[0,0,0],[1,0,0]]}));
+    let e = err(
+        &mut s,
+        json!({"op":"sweep","profile":[[0,0],[1,0]],"path":[[0,0,0],[1,0,0]]}),
+    );
     assert_eq!(e["code"], "invalid_argument");
     assert_eq!(e["field"], "profile");
     assert!(e["hint"].as_str().unwrap().contains("square"));
-    let e = err(&mut s, json!({"op":"pipe","path":[[0,0,0],[0,0,0]],"radius":0.1}));
+    let e = err(
+        &mut s,
+        json!({"op":"pipe","path":[[0,0,0],[0,0,0]],"radius":0.1}),
+    );
     assert_eq!(e["field"], "path");
-    let e = err(&mut s, json!({"op":"pipe","path":[[0,0,0],[1,0,0],[0,0,0.001]],"radius":0.1}));
+    let e = err(
+        &mut s,
+        json!({"op":"pipe","path":[[0,0,0],[1,0,0],[0,0,0.001]],"radius":0.1}),
+    );
     assert_eq!(e["field"], "path");
     assert!(e["reason"].as_str().unwrap().contains("point 1"), "{e}");
-    let e = err(&mut s, json!({"op":"pipe","path":[[0,0,0],[1,0,0]],"radius":0.1,"inner_radius":0.2}));
+    let e = err(
+        &mut s,
+        json!({"op":"pipe","path":[[0,0,0],[1,0,0]],"radius":0.1,"inner_radius":0.2}),
+    );
     assert_eq!(e["field"], "inner_radius");
-    let e = err(&mut s, json!({"op":"pipe","path":[[0,0,0],[1,0,0]],"radius":-1}));
+    let e = err(
+        &mut s,
+        json!({"op":"pipe","path":[[0,0,0],[1,0,0]],"radius":-1}),
+    );
     assert_eq!(e["field"], "radius");
-    let e = err(&mut s, json!({"op":"sweep","profile":[[0,0],[1,0],[0,1]],"path":[[0,0,0],[1,0,0],[1,1,0]],"closed":true,"scale":[1,2]}));
+    let e = err(
+        &mut s,
+        json!({"op":"sweep","profile":[[0,0],[1,0],[0,1]],"path":[[0,0,0],[1,0,0],[1,1,0]],"closed":true,"scale":[1,2]}),
+    );
     assert_eq!(e["field"], "scale");
     // Nothing was created by the failures.
     assert!(s.objects.is_empty());
@@ -129,7 +155,10 @@ fn budget_is_checked_before_building() {
     let mut s = Session::new();
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     let path: Vec<[f32; 3]> = (0..200).map(|i| [i as f32 * 0.1, 0.0, 0.0]).collect();
-    let e = err(&mut s, json!({"op":"pipe","path":path,"radius":0.05,"segments":16,"smooth":4}));
+    let e = err(
+        &mut s,
+        json!({"op":"pipe","path":path,"radius":0.05,"segments":16,"smooth":4}),
+    );
     assert_eq!(e["code"], "budget_exceeded");
     assert_eq!(e["field"], "segments");
     let e = err(
@@ -141,16 +170,25 @@ fn budget_is_checked_before_building() {
     let p = s
         .predict_faces(&serde_json::from_value(json!({"op":"pipe","path":[[0,0,0],[0,1,0],[1,1,0]],"radius":0.1,"segments":8,"smooth":3})).unwrap())
         .unwrap();
-    let r = ok(&mut s, json!({"op":"pipe","path":[[0,0,0],[0,1,0],[1,1,0]],"radius":0.1,"segments":8,"smooth":3}));
+    let r = ok(
+        &mut s,
+        json!({"op":"pipe","path":[[0,0,0],[0,1,0],[1,1,0]],"radius":0.1,"segments":8,"smooth":3}),
+    );
     assert_eq!(r["counts"]["faces"].as_u64().unwrap(), p);
 }
 
 #[test]
 fn export_carries_uvs() {
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"pipe","name":"bar","path":[[0,0,0],[0,1,0]],"radius":0.05}));
+    ok(
+        &mut s,
+        json!({"op":"pipe","name":"bar","path":[[0,0,0],[0,1,0]],"radius":0.05}),
+    );
     let o = &s.objects[0];
-    assert!(o.mesh.attr(crate::attr::AttrDomain::Corner, crate::attr::UV0).is_some());
+    assert!(o
+        .mesh
+        .attr(crate::attr::AttrDomain::Corner, crate::attr::UV0)
+        .is_some());
     let r = ok(&mut s, json!({"op":"export_glb"}));
     assert!(r["glb_bytes"].as_u64().unwrap() > 0);
 }
@@ -196,14 +234,20 @@ fn sweep_and_pipe_faces_are_tagged() {
         &mut s,
         json!({"op":"pipe","name":"p","path":[[0,0,0],[0,1,0],[1,2,0]],"radius":0.1,"inner_radius":0.05,"segments":8,"smooth":2}),
     );
-    let q = ok(&mut s, json!({"op":"query","object":"p","include":["tags"]}));
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"p","include":["tags"]}),
+    );
     let t = &q["query"]["tags"];
     assert_eq!(t["side"], 4 * 8, "{t}");
     assert_eq!(t["inner"], 4 * 8, "{t}");
     assert_eq!(t["cap"], 16, "{t}");
     assert_eq!(t["cap_start"], 8, "{t}");
     assert_eq!(t["cap_end"], 8, "{t}");
-    let r = ok(&mut s, json!({"op":"select","object":"p","select":{"tag":"cap_end"}}));
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"p","select":{"tag":"cap_end"}}),
+    );
     assert_eq!(r["selection"]["ids"][0], 4 * 8 * 2 + 8);
     // The end cap extrudes straight from the tag.
     ok(&mut s, json!({"op":"extrude","object":"p","distance":0.05}));
@@ -211,7 +255,10 @@ fn sweep_and_pipe_faces_are_tagged() {
         &mut s,
         json!({"op":"sweep","name":"r","profile":[[0,0],[0.1,0],[0,0.1]],"path":[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],"closed":true}),
     );
-    let q = ok(&mut s, json!({"op":"query","object":"r","include":["tags"]}));
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"r","include":["tags"]}),
+    );
     assert_eq!(q["query"]["tags"]["side"], 12);
     assert!(q["query"]["tags"].get("cap").is_none());
 }

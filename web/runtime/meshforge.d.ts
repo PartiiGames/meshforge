@@ -38,9 +38,9 @@ declare module "meshforge" {
     reason?: string;
     /** What to do instead, often with an example command. Read it first. The runtime adds one to every failed reply (the same text as the CLI), and MeshforgeError carries one. */
     hint?: string;
-    /** The object name given. On: unknown_object, object_exists. */
+    /** The object name given. On: unknown_object, object_exists, unknown_checkpoint, checkpoint_limit. */
     name?: string;
-    /** The object names that exist. On: unknown_object. */
+    /** The object names that exist. On: unknown_object, unknown_checkpoint. */
     available?: string[];
     /** The object the command acted on. On: face_not_found, vertex_not_found, edge_not_found, empty_selection. */
     object?: string;
@@ -66,10 +66,14 @@ declare module "meshforge" {
     op?: string;
     /** Faces the command would have made (predicted before allocating). On: budget_exceeded. */
     estimated_faces?: number;
-    /** The face limit it would break. On: budget_exceeded. */
+    /** The limit it would break: faces (budget_exceeded), or checkpoint bytes or count (checkpoint_limit). On: budget_exceeded, checkpoint_limit. */
     limit?: number;
-    /** "object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces). On: budget_exceeded. */
-    limit_kind?: "object" | "total";
+    /** "object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); checkpoint_limit: "memory" (bytes) or "count" (checkpoints). On: budget_exceeded, checkpoint_limit. */
+    limit_kind?: "object" | "total" | "memory" | "count";
+    /** Bytes (limit_kind "memory") or checkpoints ("count") the store would hold with the new checkpoint. On: checkpoint_limit. */
+    would_hold?: number;
+    /** Existing checkpoints, largest first: drop one with drop_checkpoint. On: checkpoint_limit. */
+    checkpoints?: { name: string; objects: number; bytes: number }[];
     /** The cargo feature the op needs. On: unsupported_op. */
     feature?: string;
     /** The file format being decoded. On: import. */
@@ -108,6 +112,8 @@ declare module "meshforge" {
     /** sweep / pipe: face id ranges [first, count] by part. */
     face_groups?: { side: [number, number]; inner?: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
     closed?: boolean;
+    /** checkpoint, restore, list_checkpoints, drop_checkpoint: the checkpoint store after the command. */
+    checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -762,6 +768,32 @@ declare module "meshforge" {
     /** union, difference (object minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
+  /** Saves the whole scene (objects, selections, modifiers, skeletons, materials) under a name, to restore later; an existing name is replaced. Cheap: unchanged objects are shared, not copied. Not an undo step. Checkpoints are bounded (512 MB, 64 by default) and never dropped automatically: over the cap fails with checkpoint_limit.
+   *  @example {"name":"before_bevel","op":"checkpoint"} */
+  export interface CheckpointCommand {
+    op: "checkpoint";
+    /** Checkpoint name, e.g. before_bevel. */
+    name: string;
+  }
+  /** Puts the whole scene back to a checkpoint as one undo step (undo returns to the state before restore). The checkpoint is kept, so you can restore it again. Objects unchanged since the checkpoint cost nothing.
+   *  @example {"name":"before_bevel","op":"restore"} */
+  export interface RestoreCommand {
+    op: "restore";
+    /** Checkpoint name. */
+    name: string;
+  }
+  /** Lists the checkpoints (name, objects, bytes only that checkpoint holds) with the store's total bytes and caps.
+   *  @example {"op":"list_checkpoints"} */
+  export interface ListCheckpointsCommand {
+    op: "list_checkpoints";
+  }
+  /** Deletes a checkpoint and frees what only it holds. Not undoable.
+   *  @example {"name":"before_bevel","op":"drop_checkpoint"} */
+  export interface DropCheckpointCommand {
+    op: "drop_checkpoint";
+    /** Checkpoint name. */
+    name: string;
+  }
   /** Adds a tag to faces (default: the face selection), so {"tag":name} selects them later; tags follow their faces through edits. Your own names (handle, seat) or a built-in one.
    *  @example {"name":"handle","object":"mug","op":"tag"} */
   export interface TagCommand {
@@ -1028,6 +1060,10 @@ declare module "meshforge" {
     | DuplicateCommand
     | JoinCommand
     | BooleanCommand
+    | CheckpointCommand
+    | RestoreCommand
+    | ListCheckpointsCommand
+    | DropCheckpointCommand
     | TagCommand
     | UntagCommand
     | ImportStlCommand
@@ -1213,6 +1249,10 @@ declare module "meshforge" {
     | "import"
     /** encoding the export failed (e.g. no objects) */
     | "export"
+    /** no checkpoint has that name; available lists the names (list_checkpoints) */
+    | "unknown_checkpoint"
+    /** the checkpoint would go over the checkpoint memory cap (limit_kind "memory", bytes) or count ("count"); nothing changed; checkpoints (largest first) shows what drop_checkpoint would free */
+    | "checkpoint_limit"
     /** undo with an empty undo history (see history.undo in any result) */
     | "nothing_to_undo"
     /** redo with an empty redo history (see history.redo in any result) */

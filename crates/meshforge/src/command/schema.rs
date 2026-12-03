@@ -262,6 +262,32 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The keys of one loft section (the `section[]` type), in the order the
+/// GBNF grammar writes them.
+pub const LOFT_SECTION_FIELDS: &[Field] = &[
+    Field::opt(
+        "points",
+        "number[2][]",
+        "Closed [x, z] outline; default: the previous section's (the first must give it).",
+    ),
+    Field::opt("y", "number", "Height; default: the section's index."),
+    Field::opt(
+        "offset",
+        "number[3]",
+        "Translation [x, y, z] added after y.",
+    ),
+    Field::opt(
+        "scale",
+        "number | number[2]",
+        "A number or [sx, sz] (default 1, != 0).",
+    ),
+    Field::opt(
+        "rotate_deg",
+        "number | number[3]",
+        "A twist around Y in degrees, or [rx, ry, rz] Euler degrees.",
+    ),
+];
+
 /// Keys every command accepts besides its own fields (taken off before the
 /// command is parsed).
 pub const COMMON_FIELDS: &[Field] = &[Field::opt(
@@ -704,6 +730,30 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["union", "difference", "intersection"]),
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
+    },
+    OpSpec {
+        op: "checkpoint",
+        summary: "Saves the whole scene (objects, selections, modifiers, skeletons, materials) under a name, to restore later; an existing name is replaced. Cheap: unchanged objects are shared, not copied. Not an undo step. Checkpoints are bounded (512 MB, 64 by default) and never dropped automatically: over the cap fails with checkpoint_limit.",
+        fields: &[Field::req("name", "string", "Checkpoint name, e.g. before_bevel.")],
+        example: r#"{"op":"checkpoint","name":"before_bevel"}"#,
+    },
+    OpSpec {
+        op: "restore",
+        summary: "Puts the whole scene back to a checkpoint as one undo step (undo returns to the state before restore). The checkpoint is kept, so you can restore it again. Objects unchanged since the checkpoint cost nothing.",
+        fields: &[Field::req("name", "string", "Checkpoint name.")],
+        example: r#"{"op":"restore","name":"before_bevel"}"#,
+    },
+    OpSpec {
+        op: "list_checkpoints",
+        summary: "Lists the checkpoints (name, objects, bytes only that checkpoint holds) with the store's total bytes and caps.",
+        fields: &[],
+        example: r#"{"op":"list_checkpoints"}"#,
+    },
+    OpSpec {
+        op: "drop_checkpoint",
+        summary: "Deletes a checkpoint and frees what only it holds. Not undoable.",
+        fields: &[Field::req("name", "string", "Checkpoint name.")],
+        example: r#"{"op":"drop_checkpoint","name":"before_bevel"}"#,
     },
     OpSpec {
         op: "tag",
@@ -1228,6 +1278,10 @@ errors! {
         "decoding an imported file failed";
     Export { reason: String::new() } =>
         "encoding the export failed (e.g. no objects)";
+    UnknownCheckpoint { name: String::new(), available: Vec::new() } =>
+        "no checkpoint has that name; available lists the names (list_checkpoints)";
+    CheckpointLimit { name: String::new(), limit_kind: String::new(), would_hold: 0, limit: 0, checkpoints: Vec::new() } =>
+        "the checkpoint would go over the checkpoint memory cap (limit_kind \"memory\", bytes) or count (\"count\"); nothing changed; checkpoints (largest first) shows what drop_checkpoint would free";
     NothingToUndo => "undo with an empty undo history (see history.undo in any result)";
     NothingToRedo => "redo with an empty redo history (see history.redo in any result)";
     Internal { reason: String::new() } =>

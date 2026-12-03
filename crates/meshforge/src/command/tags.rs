@@ -330,7 +330,9 @@ pub(crate) fn tag_generated(m: &mut Mesh, g: Generated) {
     let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
     let n = faces.len();
     let (caps, a, b) = match g {
-        Generated::HelixTube { capped } => (if capped { 2 } else { 0 }, CAP | CAP_START, CAP | CAP_END),
+        Generated::HelixTube { capped } => {
+            (if capped { 2 } else { 0 }, CAP | CAP_START, CAP | CAP_END)
+        }
         Generated::Thread => (2, TOP | CAP, BOTTOM | CAP),
     };
     let l = layer_mut(m);
