@@ -32,11 +32,11 @@ CLI details: [docs/cli.md](docs/cli.md).
    and commands that create faces select them (extrude selects the caps, so the
    next `transform` moves them).
 4. **Read every reply.** Check `ok`, then `warnings` (a no-op, an empty
-   selection, a clamped width: "this did less than you think"). CLI batches
-   reply brief by default: a line only for commands with news (a payload such
-   as `query`, a `select` count, `warnings`), `applied` (how many
-   commands ran) and a final `objects` summary (`tris`, `shells`,
-   `boundary_loops`, `bbox`) of every object touched. Pass `--full` (or
+   selection, a clamped width: "this did less than you think"). CLI replies
+   are brief by default: a line only for commands with news (a payload such
+   as `query`, a `select` count, `warnings`; a single command keeps its
+   line), `applied` (how many commands ran) and a final `objects` summary
+   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object touched. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
    and iso views into one PNG. Back faces are hatched magenta; the reply's

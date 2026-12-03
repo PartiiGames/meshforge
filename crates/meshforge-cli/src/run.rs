@@ -29,10 +29,9 @@ pub struct RunArgs {
     /// `--preview` without `--no-materials`.
     pub preview_materials: bool,
     pub keep_base64: bool,
-    /// `--brief`: brief replies (the core's `"reply":"brief"`) for every
-    /// command.
+    /// `--brief`: brief replies (the default; kept for compatibility).
     pub brief: bool,
-    /// `--full`: full replies for batches too (brief is their default).
+    /// `--full`: full replies (brief is the default for every command).
     pub full: bool,
 }
 
@@ -390,9 +389,10 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
 
     // Brief replies: asked for, or the default for a batch. `--full` wins
     // over a replayed session's `default_reply` too.
-    // A brief reply also leaves out the session file's path (the caller
-    // named it); `--full` keeps it.
-    let brief_reply = !a.full && (a.brief || !lone);
+    // Every reply is brief unless `--full` (a command's own
+    // `"reply":"full"` still wins for that command). A brief reply also
+    // leaves out the session file's path (the caller named it).
+    let brief_reply = !a.full;
     if a.full {
         session.set_reply_mode(meshforge::command::ReplyMode::Full);
     } else if brief_reply {

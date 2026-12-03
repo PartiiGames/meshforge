@@ -124,17 +124,20 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   in the session file. The check itself is done by the core before each op
   allocates (`"code":"budget_exceeded"`, imports with `--in` included); see
   "Notes".
-* **Batches reply brief by default** (a breaking change in the next
-  release; pass `--full` for the old shape): a short line only for commands
-  with news (warnings, a payload such as `query`, a `select` count), with
-  its `index`; `"applied"` counting the commands that ran; and a final
-  `"objects"` summary of every object the batch touched (`tris`, `shells`,
-  `boundary_loops`, `bbox`), see "Brief replies" in `docs/command-api.md`.
-  A brief reply leaves out the undo depth and the `--session` path (errors
-  too). `--full` gives every command's full result (counts, selection,
-  stats, ids, `history`) and the `session` path; `--brief` makes a single
-  command brief too. `--full` also overrides a session file saved with
-  `default_reply` brief. `export_glb` always gets its bytes, so the CLI can
+* **Every reply is brief by default** (batches since 0.3.0, a single
+  command since the next release; pass `--full` for the old shape): in a
+  batch, a short line only for commands with news (warnings, a payload
+  such as `query`, a `select` count), with its `index`, and `"applied"`
+  counting the commands that ran; a single command keeps its one short
+  line (`result`); then a final `"objects"` summary of every object
+  touched (`tris`, `shells`, `boundary_loops`, `bbox`), see "Brief
+  replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
+  at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
+  `reverted`. A brief reply leaves out the undo depth and the `--session`
+  path (errors too). `--full` (or `"reply":"full"` on one command) gives
+  every field: counts, selection, stats, ids, `history`, and the `session`
+  path. `--brief` is the default and kept for compatibility. `--full` also
+  overrides a session file saved with `default_reply` brief. `export_glb` always gets its bytes, so the CLI can
   write `glb_path`. Errors are always full.
 * `--preview OUT.png` also renders the contact sheet with `preview`'s
   defaults: material colours, export shading, depth cue, no wireframe and no

@@ -111,7 +111,8 @@ Full results repeat counts, selection, stats and history for every
 command, which adds up in a batch. For agent loops, add `"reply":"brief"`
 to a command (or set it for the session with
 `{"op":"set_limits","default_reply":"brief"}`; the CLI uses brief replies
-for batches by default). Then:
+for every command by default, `--full` or a command's `"reply":"full"`
+opting out; the Rust and JS `Session` APIs stay full by default). Then:
 
 * each command's result is **one short line**: `op`, `object`, `"ok":true`,
   `new` / `deleted` (object names), `selected` (a count only, such as
@@ -179,7 +180,7 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default for batches): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
 4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,

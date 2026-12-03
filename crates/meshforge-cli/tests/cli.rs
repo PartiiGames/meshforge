@@ -141,6 +141,7 @@ fn session_keeps_quads_ids_and_history() {
             "apply",
             "--session",
             "s.mfs",
+            "--full",
             "-e",
             r#"{"op":"loop_cut","edge":[0,1],"cuts":1}"#,
         ],
@@ -170,6 +171,7 @@ fn session_keeps_quads_ids_and_history() {
             "apply",
             "--session",
             "s.mfs",
+            "--full",
             "-e",
             r#"{"op":"query","object":"box","include":["selection"]}"#,
         ],
@@ -1723,7 +1725,7 @@ fn revolve_and_lathe_round_trip() {
     // loft: blade.
     let r = run_in(
         &d,
-        &["apply", "-", "-o", "blade.glb"],
+        &["apply", "-", "-o", "blade.glb", "--full"],
         Some(
             r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
         ),
@@ -1810,13 +1812,31 @@ fn apply_batches_reply_brief_by_default() {
     assert!(full.json()["results"][2]["counts"].is_object());
     assert!(brief.stdout.len() * 2 < full.stdout.len());
     assert_eq!(brief.stdout.trim().lines().count(), 1, "one line");
-    // A single command replies in full unless --brief.
+    // A single command replies brief too (its line is kept); --full or
+    // "reply":"full" for every field.
     let one = run_in(&d, &["apply", "-e", CUBE], None);
+    assert_eq!(
+        one.json()["result"],
+        serde_json::json!({"op":"create_primitive","object":"box","ok":true,"new":["box"]})
+    );
+    assert_eq!(one.json()["objects"][0]["tris"], 12);
+    let one = run_in(&d, &["apply", "--full", "-e", CUBE], None);
     assert!(one.json()["result"]["counts"].is_object());
+    let one = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"create_primitive","kind":"cube","name":"box","reply":"full"}"#,
+        ],
+        None,
+    );
+    assert!(one.json()["result"]["counts"].is_object());
+    assert!(one.json().get("objects").is_none());
     let one = run_in(&d, &["apply", "--brief", "-e", CUBE], None);
     assert_eq!(one.json()["result"]["new"], serde_json::json!(["box"]));
-    // Brief replies leave out the session path; --full and single full
-    // replies keep it.
+    // Brief replies (single commands too) leave out the session path;
+    // --full keeps it.
     let s = run_in(&d, &["apply", "--session", "b.mfs", "-e", &batch], None);
     assert_eq!(s.code, 0, "{}", s.stderr);
     assert!(s.json().get("session").is_none(), "{}", s.stdout);
@@ -1839,7 +1859,8 @@ fn apply_batches_reply_brief_by_default() {
         ],
         None,
     );
-    assert_eq!(s.json()["session"], "b.mfs");
+    assert!(s.json().get("session").is_none(), "{}", s.stdout);
+    assert_eq!(s.json()["result"]["query"]["counts"]["faces"], 10);
     let bad = r#"[{"op":"create_primitive","kind":"cube","name":"box3"},{"op":"extrude","object":"zz","distance":1}]"#;
     let e = run_in(&d, &["apply", "--session", "b.mfs", "-e", bad], None);
     assert_eq!(e.code, 1);
@@ -1879,7 +1900,7 @@ fn session_checkpoint_restore_round_trip() {
     let l = apply(r#"{"op":"list_checkpoints"}"#);
     assert_eq!(l["result"]["checkpoints"]["list"][0]["name"], "before");
     let r = apply(r#"{"op":"restore","name":"before"}"#);
-    assert_eq!(r["result"]["changed_objects"], serde_json::json!(["box"]));
+    assert_eq!(r["objects"][0]["name"], "box", "{r}");
     let q = apply(r#"{"op":"query","object":"box","include":["counts"]}"#);
     assert_eq!(q["result"]["query"]["counts"]["faces"], 6);
     let u = apply(r#"{"op":"undo"}"#);

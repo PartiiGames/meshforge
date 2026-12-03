@@ -29,9 +29,13 @@ For game code written against rc.1, the short upgrade guide is
   `empty_selection` error); an explicit `"target":"selection"` still fails.
 - Brief replies no longer carry the undo depth (`undo`; `redo` stays when
   non-zero). Full results keep `history`.
-- CLI: brief replies (batches by default, `--brief`) leave out the
-  `--session` path, errors included; `--full` and single full replies keep
-  it.
+- CLI: a single command replies brief by default too (its one short line
+  plus the `objects` summary; payloads such as `query`, `export_glb`'s
+  `glb_path` and `undo`'s `reverted` stay). `--full` or the command's
+  `"reply":"full"` gives the old full reply; `--brief` is now the default.
+  The Rust and JS `Session` APIs keep full replies by default.
+- CLI: brief replies leave out the `--session` path, errors included;
+  `--full` keeps it.
 - CLI: plain `meshforge ops` prints a grouped index of op names (about
   0.9 KB) instead of the whole schema (95 KB of JSON, 23 KB as text); the
   old listing is `meshforge ops --all` (`--all --text` for the text form).
