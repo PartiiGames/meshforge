@@ -1048,12 +1048,19 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
             blend(&rr.iter().zip(&ws).map(|(r, x)| (r, x / t)).collect::<Vec<_>>())
         })
         .collect();
-    smooth(&nbr, &mut rows, 8, &|_| true);
-    top4(&mut rows);
+    // TEE_PORT_STOP (test diagnostics): 0 the binding blend only, 1 + the
+    // smoothing, 2 + the armpits, 3 + the collar, 4 (default) + the neck glue
+    let stop: u32 = std::env::var("TEE_PORT_STOP").ok().and_then(|x| x.parse().ok()).unwrap_or(4);
+    if stop >= 1 {
+        smooth(&nbr, &mut rows, 8, &|_| true);
+        top4(&mut rows);
+    }
     let arms: Vec<Point3> = ["LeftUpperArm", "RightUpperArm"].iter().filter_map(|n| find(s, n)).map(|j| jp(s, j)).collect();
     let pit = |p: Point3| arms.iter().any(|a| length(sub(p, [a[0], a[1] - 0.08 * k, a[2]])) < 0.10 * k);
-    smooth(&nbr, &mut rows, 80, &|i| pit(geo[i]));
-    top4(&mut rows);
+    if stop >= 2 {
+        smooth(&nbr, &mut rows, 80, &|i| pit(geo[i]));
+        top4(&mut rows);
+    }
     let neck = jp(s, find(s, "Neck").unwrap());
     // collar_rigid: the zone's mean, all of it inside 0.6 of the reach
     let r = 0.15 * k;
@@ -1070,7 +1077,7 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
         }
     }
     let tot: f32 = acc.values().sum();
-    if tot > 0.0 {
+    if tot > 0.0 && stop >= 3 {
         let mut mean: Row = acc.into_iter().map(|(j, x)| (j, x / tot)).collect();
         mean.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         for (i, &p) in geo.iter().enumerate() {
@@ -1083,8 +1090,10 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
             }
         }
     }
-    smooth(&nbr, &mut rows, 40, &|i| length(sub(geo[i], neck)) < r);
-    top4(&mut rows);
+    if stop >= 3 {
+        smooth(&nbr, &mut rows, 40, &|i| length(sub(geo[i], neck)) < r);
+        top4(&mut rows);
+    }
     // neck_glue
     let gr = 0.19 * k;
     let ginner = 0.7 * gr;
@@ -1094,7 +1103,7 @@ fn tee_rows(b: &Body, w: &[Influences4]) -> Vec<Influences4> {
     let mut under: Vec<Option<Row>> = vec![None; geo.len()];
     for (i, &p) in geo.iter().enumerate() {
         let zone = 1.0 - smoothstep01((length(sub(p, neck)) - ginner) / (gr - ginner));
-        if zone <= 0.0 {
+        if zone <= 0.0 || stop < 4 {
             continue;
         }
         let nn = skin_grid.knn(&b.pos, p, 1);
@@ -1701,6 +1710,16 @@ fn carry_rows(src: &Body, rows: &[Influences4], dst: &Body, r: f32) -> Vec<Influ
     out
 }
 
+/// The worst panel edge of pose `i`: (fold, the two faces).
+fn worst_edge(b: &Body, w: &[Influences4], edges: &[([u32; 3], [u32; 3])], i: usize) -> (f32, Option<([u32; 3], [u32; 3])>) {
+    let (_, arms, turns) = POSES[i];
+    let pose = hlab_pose(&b.skel, arms, turns);
+    let src = b.corr.as_ref().map_or_else(|| b.pos.clone(), |c| c.rules_only(&b.skel, &pose, &b.pos));
+    let q = skin_lbs(&src, w, &b.skel, &pose);
+    let (f, _, e) = tee_fold(&b.pos, &q, edges);
+    (f, e)
+}
+
 /// hlab's crew-collar steps (`collar_rigid`, 40 collar rounds, `neck_glue`,
 /// through [`tee_rows`]) run on the full-resolution tee over a body's
 /// rows, carried to the tier's tee, and measured with hlab's fold, against
@@ -1716,8 +1735,10 @@ fn tee_collar() {
     let mut n = 0;
     for who in whos.split(',') {
         let base = if who == "man" { "hero-man" } else { who };
-        let (Ok(body), Ok(top)) = (std::fs::read(bl.join(base).join("game/body.glb")), std::fs::read(bl.join(base).join("game/garment_mh_tee-crew-crowd.glb"))) else { continue };
-        let b = load_baseline(&format!("baseline {base} game"), &body, Some(&top));
+        // TEE_BODY_FULL: the body's rows from the uncut full body (before the tier's cut)
+        let bpath = if std::env::var("TEE_BODY_FULL").is_ok() { "body_full.glb" } else { "game/body.glb" };
+        let (Ok(body), Ok(top)) = (std::fs::read(bl.join(base).join(bpath)), std::fs::read(bl.join(base).join("game/garment_mh_tee-crew-crowd.glb"))) else { continue };
+        let b = load_baseline(&format!("baseline {base} {bpath}"), &body, Some(&top));
         let near: Vec<Point3> = (0..b.pos.len()).filter(|&v| b.cloth[v]).map(|v| b.pos[v]).collect();
         // the full tee: hlab's hero file (man) or the full body's fused tee (tall)
         let (geo, tris) = if let Ok(h) = std::fs::read(dir.join(format!("{who}-tee-hero-makehuman.glb"))) {
@@ -1770,6 +1791,30 @@ fn tee_collar() {
                 let fs = pose_folds_c(f, &wf2, &e, true);
                 let collar: Vec<usize> = (0..f.pos.len()).filter(|&v| f.cloth[v] && length(sub(f.pos[v], neck)) < 0.15 * k).collect();
                 let v = collar.iter().copied().min_by(|&a, &c| length(sub(f.pos[a], probe)).total_cmp(&length(sub(f.pos[c], probe))));
+                if std::env::var("TEE_DIAG").is_ok() && ((lab == "MH" && flab == "makehuman") || (lab == "1ee" && flab == "1ee2048")) {
+                    // where the port's rows differ from the file's on the panel, and the worst edges
+                    let panel: std::collections::HashSet<u32> = e.iter().flat_map(|(a, c)| a.iter().chain(c.iter()).copied()).collect();
+                    let mut gaps: Vec<(f32, u32)> = panel.iter().map(|&v| (row_gap(&wf2, &f.weights, &[v as usize]), v)).collect();
+                    gaps.sort_by(|a, c| c.0.total_cmp(&a.0));
+                    let mean = gaps.iter().map(|x| x.0).sum::<f32>() / gaps.len().max(1) as f32;
+                    let over = |t: f32| gaps.iter().filter(|x| x.0 > t).count();
+                    eprintln!("      panel row gap: mean {mean:.3}, over 0.1 {}, over 0.2 {}, over 0.3 {} of {}", over(0.1), over(0.2), over(0.3), gaps.len());
+                    for (g, v) in gaps.iter().take(8) {
+                        eprintln!("        gap {g:.2} at {}: port {} | file {}", cm(f.pos[*v as usize]), row_names(&f.skel, &wf2[*v as usize]), row_names(&f.skel, &f.weights[*v as usize]));
+                    }
+                    for i in [0usize, 2, 8] {
+                        let (fd, ed) = worst_edge(f, &wf2, &e, i);
+                        if let Some((a, c)) = ed {
+                            let mut vs: Vec<u32> = a.iter().chain(c.iter()).copied().collect();
+                            vs.sort_unstable();
+                            vs.dedup();
+                            eprintln!("      {} port worst {fd:.1}:", POSES[i].0);
+                            for v in vs {
+                                eprintln!("        v{v} {}: port {} | file {}", cm(f.pos[v as usize]), row_names(&f.skel, &wf2[v as usize]), row_names(&f.skel, &f.weights[v as usize]));
+                            }
+                        }
+                    }
+                }
                 eprintln!(
                     "   {lab:<9} port, {flab:<9} tee: {}   big shrug @{}; collar row gap to the file {:.3}; at {}: port {} | file {}",
                     fs.iter().map(|x| format!("{:5.1}", x.0)).collect::<Vec<_>>().join(" "),
