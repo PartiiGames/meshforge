@@ -110,7 +110,10 @@ fn create_skeleton_adds_tips_and_is_undoable() {
         &mut s,
         json!({"op":"create_skeleton","name":"r2","joints":[{"name":"root","head":[0,0,0]},{"name":"a","parent":"root","head":[0,1,0]}]}),
     );
-    assert!(r["warnings"][0].as_str().unwrap().contains("root"), "{r}");
+    // (Helper names come from the weights' role table.)
+    if cfg!(feature = "weights") {
+        assert!(r["warnings"][0].as_str().unwrap().contains("root"), "{r}");
+    }
     ok(&mut s, json!({"op":"undo"}));
     ok(&mut s, json!({"op":"undo"}));
     assert!(s.skeleton("arm_rig").is_none());
@@ -164,6 +167,88 @@ fn create_skeleton_errors_say_how_to_fix() {
         "{e}"
     );
     assert!(s.skeleton("r").is_some());
+    // Zero-length bones, a self-parent and too many joints.
+    let e = err(
+        &mut s,
+        json!({"op":"create_skeleton","name":"z","joints":[{"name":"a","head":[0,0,0],"tail":[0,0,0]}]}),
+    );
+    assert!(e["reason"].as_str().unwrap().contains("zero-length"), "{e}");
+    assert_eq!(e["field"], "joints");
+    let e = err(
+        &mut s,
+        json!({"op":"create_skeleton","name":"z","joints":[{"name":"a","head":[0,0,0]},{"name":"b","parent":"a","head":[0,0,0]}]}),
+    );
+    assert!(e["reason"].as_str().unwrap().contains("zero-length"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"create_skeleton","name":"z","joints":[{"name":"a","parent":"a","head":[0,0,0]}]}),
+    );
+    assert!(
+        e["reason"].as_str().unwrap().contains("its own parent"),
+        "{e}"
+    );
+    let many: Vec<Value> = (0..=rig_cmd::MAX_JOINTS)
+        .map(|i| json!({"name":format!("j{i}"),"head":[0,i,0]}))
+        .collect();
+    let e = err(
+        &mut s,
+        json!({"op":"create_skeleton","name":"z","joints":many}),
+    );
+    assert!(e["reason"].as_str().unwrap().contains("over 1024"), "{e}");
+    assert!(s.skeleton("z").is_none());
+}
+
+#[cfg(feature = "weights")]
+#[test]
+fn tip_named_joints_warn() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"r","joints":[{"name":"hip","head":[0,1,0]},{"name":"legend","parent":"hip","head":[0,0,0]}]}),
+    );
+    let w = r["warnings"][0].as_str().unwrap();
+    assert!(w.contains("legend") && w.contains("tip"), "{r}");
+    // Our own <name>_end tips are not reported.
+    let r = ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"q","joints":joints()}),
+    );
+    assert!(r.get("warnings").is_none(), "{r}");
+}
+
+#[cfg(feature = "weights")]
+#[test]
+fn weights_work_is_budgeted() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":300,"ny":300}),
+    );
+    let chain: Vec<Value> = (0..1000)
+        .map(|i| {
+            let mut j = json!({"name":format!("j{i}"),"head":[0,0,i]});
+            if i > 0 {
+                j["parent"] = json!(format!("j{}", i - 1));
+            }
+            j
+        })
+        .collect();
+    let e = err(
+        &mut s,
+        json!({"op":"auto_weights","objects":["g"],"joints":chain}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "weights");
+    assert_eq!(e["limit"], rig_cmd::MAX_WEIGHTS_WORK);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("vertices x deforming joints"),
+        "{e}"
+    );
+    assert!(s.skeleton("skeleton").is_none());
+    assert!(s.object("g").unwrap().mesh.skin_weights().is_none());
 }
 
 #[cfg(feature = "weights")]
@@ -458,6 +543,10 @@ fn skin_bytes(glb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// FNV-1a 64 of [`skin_bytes`] for [`rig_hash_batch`].
+#[cfg(feature = "weights")]
+const RIG_SKIN_FNV: &str = "86adef3cbb73bcd0";
+
 /// The skinned glb's skin data is the same on every run; the gate compares
 /// the printed hash with the wasm build's (`RIG_SKIN_FNV`).
 #[cfg(feature = "weights")]
@@ -483,6 +572,9 @@ fn rig_skin_hash_is_stable() {
     let h = hash();
     assert_eq!(h, hash());
     eprintln!("RIG_SKIN_FNV {h:016x}");
+    // Measured equal on x86_64 native and the wasm build (boat gate at
+    // db80a9a); web/test/wasm-session.test.mjs pins the same value.
+    assert_eq!(format!("{h:016x}"), RIG_SKIN_FNV, "skin data changed");
     if let Ok(want) = std::env::var("RIG_SKIN_FNV") {
         assert_eq!(format!("{h:016x}"), want.trim());
     }
@@ -494,4 +586,14 @@ fn weights_ops_answer_unsupported() {
     let mut s = Session::new();
     let e = err(&mut s, json!({"op":"auto_weights","objects":["a"]}));
     assert_eq!(e["code"], "unsupported_op");
+    let e = err(
+        &mut s,
+        json!({"op":"transfer_weights","object":"a","from":"b"}),
+    );
+    assert_eq!(e["code"], "unsupported_op");
+    // create_skeleton needs no weights.
+    ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"r","joints":joints()}),
+    );
 }

@@ -2840,6 +2840,10 @@ impl fmt::Display for CommandError {
                 hint,
                 ..
             } => match limit_kind.as_deref() {
+                Some("weights") => write!(
+                    f,
+                    "{op} would solve about {estimated_faces} vertex-joint weights (vertices x deforming joints), over the limit of {limit}; nothing was changed; {hint}"
+                ),
                 Some("total") => write!(
                     f,
                     "{op} would bring the session to about {estimated_faces} faces in all objects, over the session limit of {limit} (max_total_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"

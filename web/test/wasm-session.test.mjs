@@ -224,6 +224,9 @@ const SWEEP_HASH_BATCH = [
 ];
 const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
 
+// Pinned in tests_rig.rs too (native); measured equal on both.
+const RIG_SKIN_FNV = '86adef3cbb73bcd0';
+
 // Rigging through wasm: the same batch as `rig_skin_hash_is_stable` in
 // crates/meshforge/src/command/tests_rig.rs. The gate passes the native
 // hash in RIG_SKIN_FNV, so native and wasm must write the same skin data
@@ -266,6 +269,7 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   const hex = h.toString(16).padStart(16, '0');
   console.log(`RIG_SKIN_FNV ${hex}`);
   if (process.env.RIG_SKIN_FNV) assert.equal(hex, process.env.RIG_SKIN_FNV.trim());
+  assert.equal(hex, RIG_SKIN_FNV);
   // Brief replies keep the counts and drop the detail; errors carry a hint.
   const b = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'nope', reply: 'brief' });
   assert.equal(b.ok, false);

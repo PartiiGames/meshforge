@@ -16,6 +16,7 @@ use crate::math::Point3;
 #[cfg(feature = "weights")]
 use crate::Mesh;
 use crate::Skeleton;
+use std::collections::HashMap;
 
 /// Most joints `create_skeleton` accepts (tips included).
 pub const MAX_JOINTS: usize = 1024;
@@ -42,8 +43,13 @@ pub(super) fn skeleton_from_joints(
             &format!("e.g. [{JOINT_EXAMPLE}]"),
         ));
     }
-    let mut skel = Skeleton::new();
-    let mut has_child = vec![false; joints.len()];
+    if joints.len() > MAX_JOINTS {
+        return Err(bad(
+            format!("{} joints is over {MAX_JOINTS}", joints.len()),
+            "use fewer joints",
+        ));
+    }
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(joints.len());
     for (i, j) in joints.iter().enumerate() {
         if j.name.trim().is_empty() {
             return Err(bad(
@@ -51,12 +57,16 @@ pub(super) fn skeleton_from_joints(
                 "give every joint a unique name",
             ));
         }
-        if joints[..i].iter().any(|k| k.name == j.name) {
+        if index.insert(j.name.as_str(), i).is_some() {
             return Err(bad(
                 format!("joint name '{}' is used twice", j.name),
                 "give every joint a unique name",
             ));
         }
+    }
+    let mut skel = Skeleton::new();
+    let mut has_child = vec![false; joints.len()];
+    for (i, j) in joints.iter().enumerate() {
         let finite = |p: &[f32; 3]| p.iter().all(|x| x.is_finite());
         if !finite(&j.head) || j.tail.as_ref().is_some_and(|t| !finite(t)) {
             return Err(bad(
@@ -64,14 +74,38 @@ pub(super) fn skeleton_from_joints(
                 "positions are [x, y, z] numbers",
             ));
         }
+        if j.tail == Some(j.head) {
+            return Err(bad(
+                format!(
+                    "joint '{}' has its tail at its head (a zero-length bone)",
+                    j.name
+                ),
+                "put the tail where the bone ends, or omit it",
+            ));
+        }
         let parent = match &j.parent {
             None => None,
-            Some(p) => match joints[..i].iter().position(|k| &k.name == p) {
-                Some(k) => {
+            Some(p) => match index.get(p.as_str()).copied() {
+                Some(k) if k == i => {
+                    return Err(bad(
+                        format!("joint '{p}' is its own parent"),
+                        "parent names another joint, listed earlier; omit it for a root",
+                    ))
+                }
+                Some(k) if k < i => {
+                    if joints[k].head == j.head {
+                        return Err(bad(
+                            format!(
+                                "joint '{}' sits at its parent '{p}''s head (a zero-length bone)",
+                                j.name
+                            ),
+                            "move the child's head to where the parent bone ends",
+                        ));
+                    }
                     has_child[k] = true;
                     Some(k as u16)
                 }
-                None if joints.iter().any(|k| &k.name == p) => {
+                Some(_) => {
                     return Err(bad(
                         format!(
                             "joint '{}' has parent '{p}', which is listed after it",
@@ -95,7 +129,7 @@ pub(super) fn skeleton_from_joints(
     let mut tips = Vec::new();
     for (i, j) in joints.iter().enumerate() {
         let Some(t) = j.tail else { continue };
-        if has_child[i] || t == j.head || j.name.to_ascii_lowercase().ends_with("_end") {
+        if has_child[i] || j.name.to_ascii_lowercase().ends_with("_end") {
             continue;
         }
         let tip = format!("{}_end", j.name);
@@ -116,10 +150,32 @@ pub(super) fn skeleton_from_joints(
     if skel.len() > MAX_JOINTS {
         return Err(bad(
             format!("{} joints (with tips) is over {MAX_JOINTS}", skel.len()),
-            "use fewer joints",
+            "use fewer joints, or drop some tails",
         ));
     }
     Ok((skel, tips))
+}
+
+/// Largest `auto_weights` / `transfer_weights` job: live vertices times
+/// joints that can take weight (the heat solve does one sparse solve per
+/// such joint). About 500k vertices with 130 joints, or 65k with 1024.
+pub const MAX_WEIGHTS_WORK: u64 = 1 << 26;
+
+/// Joints of `skel` that can take weight (all of them without the weights
+/// feature, where the op is refused anyway).
+#[cfg(feature = "weights")]
+fn deforming_joints(skel: &Skeleton) -> u64 {
+    use crate::weights::skeleton_roles::role_from_name;
+    use crate::weights::JointRole;
+    skel.bones
+        .iter()
+        .filter(|b| role_from_name(&b.name) != JointRole::NonDeform)
+        .count() as u64
+}
+
+#[cfg(not(feature = "weights"))]
+fn deforming_joints(skel: &Skeleton) -> u64 {
+    skel.len() as u64
 }
 
 /// Joints whose names mark them as helpers that never take weight (`root`,
@@ -138,6 +194,33 @@ fn helper_joints(skel: &Skeleton) -> Vec<String> {
 #[cfg(not(feature = "weights"))]
 fn helper_joints(_: &Skeleton) -> Vec<String> {
     Vec::new()
+}
+
+/// User joints whose names read as tip markers (`*_end`, `*end`,
+/// `*Hand*Index4`): the weights treat them as tips, so they take no weight.
+/// Tips `create_skeleton` added itself are not listed.
+#[cfg(feature = "weights")]
+fn tip_named_joints(joints: &[JointArg]) -> Vec<String> {
+    use crate::weights::skeleton_roles::is_tip_name;
+    joints
+        .iter()
+        .filter(|j| is_tip_name(&j.name))
+        .map(|j| j.name.clone())
+        .collect()
+}
+
+#[cfg(not(feature = "weights"))]
+fn tip_named_joints(_: &[JointArg]) -> Vec<String> {
+    Vec::new()
+}
+
+fn tip_warning(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "joint(s) {} are named like tip markers (ending in end, or a hand finger 4) and take no weight; rename them (e.g. without \"end\") if they should move the mesh",
+            names.join(", ")
+        )
+    })
 }
 
 fn helper_warning(names: &[String]) -> Option<String> {
@@ -170,7 +253,10 @@ fn live_soup(m: &Mesh) -> (Vec<Point3>, Vec<u32>, Vec<u32>) {
 
 /// Skin weights for every slot of `m` from rows of its live vertices.
 #[cfg(feature = "weights")]
-fn to_skin(map: &[u32], rows: &[crate::weights::Influences4]) -> crate::SkinWeights {
+fn to_skin(
+    map: &[u32],
+    rows: &[crate::weights::Influences4],
+) -> Result<crate::SkinWeights, CommandError> {
     let mut j = vec![[0u16; 4]; map.len()];
     let mut w = vec![[0f32; 4]; map.len()];
     for (s, &r) in map.iter().enumerate() {
@@ -179,7 +265,9 @@ fn to_skin(map: &[u32], rows: &[crate::weights::Influences4]) -> crate::SkinWeig
             w[s] = row.1;
         }
     }
-    crate::SkinWeights::from_fixed(&j, &w).unwrap_or_default()
+    crate::SkinWeights::from_fixed(&j, &w).map_err(|e| CommandError::Internal {
+        reason: format!("the solved weights do not fit the mesh: {e}"),
+    })
 }
 
 /// Counts over the live vertices of `meshes` (all bound to `skel`).
@@ -268,6 +356,65 @@ fn weights_err(op: &str, e: crate::weights::WeightsError) -> CommandError {
 }
 
 impl Session {
+    /// The weights budget (from [`super::budget`]'s check, before
+    /// dispatch): live vertices x deforming joints over [`MAX_WEIGHTS_WORK`]
+    /// is `budget_exceeded` with `limit_kind` `"weights"`. Unknown names
+    /// and bad joints are left to dispatch, which reports them.
+    pub(super) fn check_weights_work(&self, cmd: &Command) -> Result<(), CommandError> {
+        let (verts, joints): (u64, u64) = match cmd {
+            Command::AutoWeights {
+                objects,
+                skeleton,
+                joints,
+                ..
+            } => {
+                let v = objects
+                    .iter()
+                    .filter_map(|n| self.object(n))
+                    .map(|o| o.mesh.num_vertices() as u64)
+                    .sum();
+                let j = match (joints, skeleton) {
+                    (Some(j), _) => match skeleton_from_joints("joints", j) {
+                        Ok((s, _)) => deforming_joints(&s),
+                        Err(_) => return Ok(()),
+                    },
+                    (None, Some(n)) => self.skeleton(n).map_or(0, deforming_joints),
+                    (None, None) if self.skeletons.len() == 1 => {
+                        deforming_joints(&self.skeletons[0].skeleton)
+                    }
+                    (None, None) => 0,
+                };
+                (v, j)
+            }
+            Command::TransferWeights { object, from, .. } => {
+                let v = self
+                    .object(object)
+                    .map_or(0, |o| o.mesh.num_vertices() as u64);
+                let j = self
+                    .object(from)
+                    .and_then(|o| o.skeleton.as_deref())
+                    .and_then(|n| self.skeleton(n))
+                    .map_or(0, deforming_joints);
+                (v, j)
+            }
+            _ => return Ok(()),
+        };
+        let work = verts.saturating_mul(joints);
+        if work <= MAX_WEIGHTS_WORK {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: cmd.op_name().into(),
+            estimated_faces: work,
+            limit: MAX_WEIGHTS_WORK,
+            limit_kind: Some("weights".into()),
+            field: Some("objects".into()),
+            hint: format!(
+                "{verts} vertices x {joints} deforming joints is too much work for one call; decimate the mesh (decimate) or weight against a rig with fewer joints"
+            ),
+        })
+    }
+
     /// Adds a skeleton (undoable). `name` is checked by the caller.
     fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
         tx.push(Saved::Skeleton {
@@ -325,6 +472,7 @@ impl Session {
             ..Default::default()
         };
         res.warnings.extend(helper_warning(&helper_joints(&skel)));
+        res.warnings.extend(tip_warning(&tip_named_joints(&joints)));
         self.add_skeleton(tx, &name, skel);
         Ok(res)
     }
@@ -385,6 +533,7 @@ impl Session {
                     tips,
                 });
                 res.warnings.extend(helper_warning(&helper_joints(&s)));
+                res.warnings.extend(tip_warning(&tip_named_joints(&j)));
                 (name, s, true)
             }
             (None, Some(name)) => match self.skeleton(&name) {
@@ -411,6 +560,14 @@ impl Session {
                 ))
             }
         };
+        if skel.len() > MAX_JOINTS {
+            return Err(CommandError::invalid_with(
+                "skeleton",
+                format!("'{skel_name}' has {} joints, over {MAX_JOINTS}", skel.len()),
+                format!("at most {MAX_JOINTS} joints"),
+                "weight against a smaller rig (drop helper and tip joints before import)",
+            ));
+        }
         let mut opts = match profile.unwrap_or(WeightsProfile::Default) {
             WeightsProfile::Default => AutoWeightsOptions::default(),
             WeightsProfile::CorrectivesRuntime => AutoWeightsOptions::for_correctives_runtime(),
@@ -437,7 +594,7 @@ impl Session {
             let name = self.objects[i].name.clone();
             self.save_object(tx, &name);
             let rows = &out.weights[*off..];
-            let w = to_skin(map, rows);
+            let w = to_skin(map, rows)?;
             let o = self.obj_mut(i);
             if o.mesh.set_skin_weights(w).is_err() {
                 return Err(CommandError::Internal {
@@ -558,7 +715,7 @@ impl Session {
         let (out, st) = transfer_weights_prepared(&prep, &TriMeshRef::new(&dpos, &dtri), &opts)
             .map_err(|e| weights_err(op, e))?;
         self.save_object(tx, &object);
-        let w = to_skin(&dmap, &out.weights);
+        let w = to_skin(&dmap, &out.weights)?;
         let o = self.obj_mut(di);
         if o.mesh.set_skin_weights(w).is_err() {
             return Err(CommandError::Internal {

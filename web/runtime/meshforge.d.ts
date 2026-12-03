@@ -64,12 +64,12 @@ declare module "meshforge" {
     current?: "faces" | "vertices";
     /** The op at fault. On: budget_exceeded, not_implemented, unsupported_op, op_failed. */
     op?: string;
-    /** Faces the command would have made (predicted before allocating). On: budget_exceeded. */
+    /** Faces the command would have made (predicted before allocating); with limit_kind "weights": vertices x deforming joints. On: budget_exceeded. */
     estimated_faces?: number;
     /** The limit it would break: faces (budget_exceeded), or checkpoint bytes or count (checkpoint_limit). On: budget_exceeded, checkpoint_limit. */
     limit?: number;
-    /** "object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); checkpoint_limit: "memory" (bytes) or "count" (checkpoints). On: budget_exceeded, checkpoint_limit. */
-    limit_kind?: "object" | "total" | "memory" | "count";
+    /** "object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); "weights": auto_weights / transfer_weights work (vertices x deforming joints); checkpoint_limit: "memory" (bytes) or "count" (checkpoints). On: budget_exceeded, checkpoint_limit. */
+    limit_kind?: "object" | "total" | "memory" | "count" | "weights";
     /** Bytes (limit_kind "memory") or checkpoints ("count") the store would hold with the new checkpoint. On: checkpoint_limit. */
     would_hold?: number;
     /** Existing checkpoints, largest first: drop one with drop_checkpoint. On: checkpoint_limit. */
@@ -1279,7 +1279,7 @@ declare module "meshforge" {
     | "empty_selection"
     /** a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: "count >= 1") and hint (when present) what is accepted */
     | "invalid_argument"
-    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits */
+    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind "weights": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints */
     | "budget_exceeded"
     /** the op is part of the API but not in this build yet */
     | "not_implemented"

@@ -1319,7 +1319,7 @@ errors! {
     InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
         "a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: \"count >= 1\") and hint (when present) what is accepted";
     BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, limit_kind: Some(String::new()), field: Some(String::new()), hint: String::new() } =>
-        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits";
+        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind \"weights\": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     UnsupportedOp { op: String::new(), feature: String::new(), hint: String::new() } =>

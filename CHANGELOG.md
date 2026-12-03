@@ -23,6 +23,8 @@ For game code written against rc.1, the short upgrade guide is
   `exclude_joints`). Replies carry `skin` counts (`weighted`, `unweighted`,
   `max_influences`, `joints_used`) and, in full replies, per-joint and
   per-object detail; `export_glb` writes the skin. New schema type `joint[]`.
+  Work is capped (live vertices x deforming joints, `budget_exceeded` with
+  `"limit_kind":"weights"`) and skeletons at 1024 joints.
 
 ## [0.3.0] - unreleased (release candidate)
 

@@ -654,7 +654,8 @@ impl Session {
             // counts against max_faces too.
             Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
             Command::LoadFont { .. } => None,
-            // Skeletons and skin weights never add faces.
+            // Skeletons and skin weights never add faces; their work is
+            // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }
             | Command::AutoWeights { .. }
             | Command::TransferWeights { .. } => None,
@@ -834,6 +835,7 @@ impl Session {
 
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
+        self.check_weights_work(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),
