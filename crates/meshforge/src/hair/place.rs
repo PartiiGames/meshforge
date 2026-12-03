@@ -151,7 +151,8 @@ pub(crate) fn place_units(
                 let z = 1.0 - u - w;
                 let p = [a[0] * z + b[0] * u + c[0] * w, a[1] * z + b[1] * u + c[1] * w, a[2] * z + b[2] * u + c[2] * w];
                 let cv = cov(t[0] as usize) * z + cov(t[1] as usize) * u + cov(t[2] as usize) * w;
-                if cv < 0.35 || near_root(p, reach, 0, &mut buf).is_none() {
+                let in_gap = scalp.plane.is_some_and(|pl| p[2] > pl.from_z && (p[0] - pl.x).abs() < opts.place_part_gap);
+                if in_gap || cv < 0.35 || near_root(p, reach, 0, &mut buf).is_none() {
                     continue;
                 }
                 sp.push(p);

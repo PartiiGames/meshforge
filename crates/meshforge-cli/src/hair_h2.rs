@@ -781,6 +781,7 @@ fn place_opts(o: &mut CardOptions, style: &str) {
     o.place_inner_by_clump = num("INNERCLUMP", 1.0) > 0.0;
     o.place_part_zone = num("PARTZONE", 0.02);
     o.place_trim_front = num("TRIM", 1.0) > 0.0;
+    o.place_part_gap = num("PARTGAP", 0.005);
     o.cards = Some(num("CARDS", cards as f32) as u32);
     o.fill_gaps = num("FILL", 0.0) > 0.0;
     o.band.baby_cards = num("BABY", 0.0) as u32;
