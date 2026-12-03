@@ -1949,7 +1949,7 @@ bows). A row diff of the default weights against eda9df1 on every body and
 tier we hold (25 files: hlab's older, hero man and woman baselines at
 phone / game / full, the rc samples at every tier, the athlete and heavy
 game files; boat sandboxes bx_ydxruwtn, bx_5n22gjr6, bx_pk2k26qp,
-bx_*) found two causes, neither in the belly:
+bx_vs9y5jmk) found two causes, neither in the belly:
 
 - **The smoothing seed (d04843a, §20.5).** Seeding the clavicle pass's
   smoothing from every region row where any cap applies smoothed far more
