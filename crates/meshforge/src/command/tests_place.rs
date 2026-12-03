@@ -564,3 +564,51 @@ fn contacts_find_touching_overlapping_and_floating_parts() {
     assert_eq!(r["contacts"]["isolated"], json!(["stake"]));
     assert!(r["contacts"].get("grounded").is_none());
 }
+
+#[test]
+fn clearance_matches_box_formula_on_random_pairs() {
+    // Axis-aligned boxes: distance = |per-axis gaps|; overlap depth = the
+    // smallest per-axis push-out. A fixed LCG keeps it reproducible.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as f64 / (1u64 << 31) as f64) as f32
+    };
+    for case in 0..40 {
+        let mut s = Session::new();
+        let sa = [0.2 + rnd(), 0.2 + rnd(), 0.2 + rnd()];
+        let sb = [0.2 + rnd(), 0.2 + rnd(), 0.2 + rnd()];
+        let cb = [3.0 * rnd() - 1.5, 3.0 * rnd() - 1.5, 3.0 * rnd() - 1.5];
+        boxed(&mut s, "a", sa, [0.0; 3]);
+        boxed(&mut s, "b", sb, cb);
+        let mut gap2 = 0.0f64;
+        let mut push = f64::INFINITY;
+        for k in 0..3 {
+            let (amin, amax) = (-sa[k] as f64 / 2.0, sa[k] as f64 / 2.0);
+            let (bmin, bmax) = (
+                cb[k] as f64 - sb[k] as f64 / 2.0,
+                cb[k] as f64 + sb[k] as f64 / 2.0,
+            );
+            let g = (bmin - amax).max(amin - bmax).max(0.0);
+            gap2 += g * g;
+            push = push.min((bmax - amin).min(amax - bmin));
+        }
+        let c = clearance(&mut s, "a", "b");
+        if gap2 > 1e-8 {
+            assert_eq!(c["overlap"], false, "case {case}: {c}");
+            assert_near(c["distance"].as_f64().unwrap(), gap2.sqrt(), 2e-5);
+        } else if push > 1e-4 {
+            assert_eq!(c["overlap"], true, "case {case}: {c}");
+            assert_near(c["depth"].as_f64().unwrap(), push, 2e-5);
+        }
+        // Rest a on b: then they touch.
+        ok(
+            &mut s,
+            json!({"op":"place","object":"a","target":"b","mode":"on"}),
+        );
+        let c = clearance(&mut s, "a", "b");
+        assert_eq!(c["touching"], true, "case {case}: {c}");
+        let (lo, _) = bbox(&mut s, "a");
+        assert_near(lo[1], cb[1] as f64 + sb[1] as f64 / 2.0, 2e-5);
+    }
+}
