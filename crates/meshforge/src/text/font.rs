@@ -119,6 +119,12 @@ impl TtfFont {
 /// too complex ([`TextError::GlyphTooComplex`]).
 pub const MAX_GLYPH_POINTS: usize = 50_000;
 
+/// Most drawing steps (numbers and operators read, subroutine calls
+/// included) one CFF glyph may take ([`TextError::GlyphTooComplex`] past
+/// it). Ordinary glyphs take a few hundred.
+#[cfg(feature = "ttf")]
+pub const MAX_CFF_STEPS: u64 = 200_000;
+
 /// Collects flattened contours from `ttf-parser`, at most
 /// [`MAX_GLYPH_POINTS`] points (it keeps counting past that, storing none).
 #[cfg(feature = "ttf")]
@@ -327,6 +333,25 @@ impl Font {
                         });
                     }
                 }
+                // A CFF glyph can call subroutines from subroutines without
+                // limit: count its drawing steps first.
+                if let Some(cff) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"CFF ")) {
+                    match super::cff_scan::glyph_steps(cff, gid.0, MAX_CFF_STEPS) {
+                        Some(n) if n > MAX_CFF_STEPS => {
+                            return Err(TextError::GlyphTooComplex {
+                                ch: c,
+                                points: n.min(usize::MAX as u64) as usize,
+                            });
+                        }
+                        Some(_) => {}
+                        None => {
+                            return Err(TextError::BadOutline {
+                                ch: c,
+                                reason: "its CFF charstring cannot be read".into(),
+                            })
+                        }
+                    }
+                }
                 let mut sink = Sink {
                     segments: curve_segments,
                     ..Sink::default()
@@ -448,7 +473,9 @@ fn glyf_points(face: &ttf_parser::Face<'_>, gid: u16) -> Option<u64> {
                 if i + 4 > d.len() {
                     break;
                 }
-                total = total.saturating_add(count(data, child, depth + 1, memo));
+                // Every part costs at least 1, so a fan-out of empty parts
+                // still counts (ttf-parser visits each one).
+                total = total.saturating_add(1 + count(data, child, depth + 1, memo));
                 if total > MAX_GLYPH_POINTS as u64 {
                     break;
                 }

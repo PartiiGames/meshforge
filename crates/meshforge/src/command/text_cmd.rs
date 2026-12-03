@@ -138,7 +138,7 @@ pub(super) const MAX_FONT_BYTES: usize = 32 << 20;
 pub(super) const MAX_FONTS: usize = 8;
 
 /// A [`text::TextError`] as a command error with a way out.
-fn text_error(e: text::TextError) -> CommandError {
+pub(super) fn text_error(e: text::TextError) -> CommandError {
     use text::TextError as E;
     let (field, hint) = match &e {
         E::GlyphTooComplex { .. } | E::TooMuchWork { .. } => (
@@ -277,7 +277,7 @@ impl Session {
         let reduced: String = built.bevel_reduced.iter().collect();
         if !reduced.is_empty() {
             warnings.push(format!(
-                "bevel narrowed (or dropped) on {reduced:?}: their strokes are too thin for it; lower bevel or raise size"
+                "bevel narrowed (or dropped) on {reduced:?}: their strokes are too thin for it; lower bevel or raise size (only the full-width bevel ring is checked; the rings between are not validated)"
             ));
         }
         if built.forced_triangles > 0 {

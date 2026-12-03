@@ -652,16 +652,7 @@ impl Session {
             // are worked out once per distinct character, nothing
             // proportional to the output. With per_glyph the whole text
             // counts against max_faces too.
-            Command::CreateText { text, font, .. } => {
-                let args = super::text_cmd::TextArgs::of(cmd)?;
-                let o = super::text_cmd::text_options(&args).ok()?;
-                let f = self.text_font(font.as_deref()).ok()?;
-                Some(
-                    Prediction::new_object(crate::text::predict_faces(text, f, &o).ok()?)
-                        .field("text")
-                        .hint("shorten the text, lower bevel_segments / curve_segments, or split it over several create_text commands"),
-                )
-            }
+            Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
             Command::LoadFont { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
@@ -807,8 +798,38 @@ impl Session {
         self.check_prediction(op, p, 0)
     }
 
+    /// The `create_text` prediction: `Ok(None)` when the arguments are bad
+    /// (the command reports that), an error when the font's outlines are
+    /// too complex (reported here, before anything else runs).
+    fn text_prediction(&self, cmd: &Command) -> Result<Option<Prediction>, CommandError> {
+        let Command::CreateText { text, font, .. } = cmd else {
+            return Ok(None);
+        };
+        let Some(args) = super::text_cmd::TextArgs::of(cmd) else {
+            return Ok(None);
+        };
+        let (Ok(o), Ok(f)) = (
+            super::text_cmd::text_options(&args),
+            self.text_font(font.as_deref()),
+        ) else {
+            return Ok(None);
+        };
+        let faces = crate::text::predict_faces(text, f, &o).map_err(super::text_cmd::text_error)?;
+        Ok(Some(
+            Prediction::new_object(faces)
+                .field("text")
+                .hint("shorten the text, lower bevel_segments / curve_segments, or split it over several create_text commands"),
+        ))
+    }
+
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
+        if matches!(cmd, Command::CreateText { .. }) {
+            return match self.text_prediction(cmd)? {
+                Some(p) => self.check_prediction(cmd.op_name(), p, 0),
+                None => Ok(()),
+            };
+        }
         match self.predict(cmd) {
             Some(p) => self.check_prediction(cmd.op_name(), p, self.replaced_faces(cmd)),
             None => Ok(()),
