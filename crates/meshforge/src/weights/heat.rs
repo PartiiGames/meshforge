@@ -164,9 +164,14 @@ pub fn auto_weights_with(
     } else {
         None
     };
-    // The hip rows' continuous top-k runs with the clavicle pass's (a
-    // spread row holds the legs, the hips and up to three spine joints).
-    let hip_rows = hip_rows.filter(|_| chain.is_some());
+    // A spread row holds the legs, the hips and up to two spine joints:
+    // the continuous top-k (§18.1) on the rows the hip pass wrote, so the
+    // output's top-k cut does not swap joints between neighbouring rows.
+    if chain.is_some() {
+        if let Some(rows) = &hip_rows {
+            clavicle::soft_top_k(&mut body_w, rows, k_out);
+        }
+    }
     if opts.clavicle_sternum {
         clavicle::clavicle_sternum_pass(
             &mut body_w,
@@ -177,10 +182,7 @@ pub fn auto_weights_with(
             &heat.stiffness,
             k_out,
             chain.as_ref(),
-            hip_rows.as_deref(),
         );
-    } else if let Some(rows) = &hip_rows {
-        clavicle::soft_top_k(&mut body_w, rows, k_out);
     }
     if opts.face_jaw {
         face::face_jaw_pass(

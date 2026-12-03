@@ -492,7 +492,6 @@ pub(super) fn clavicle_sternum_pass(
     stiffness: &SymCsc,
     k_out: usize,
     spread: Option<&SpineChain>,
-    extra_rows: Option<&[bool]>,
 ) -> usize {
     let gs = girdles(rig, skel);
     if gs.is_empty() {
@@ -533,9 +532,7 @@ pub(super) fn clavicle_sternum_pass(
     }
     smooth(w, stiffness, iters, 0.5, Some(&mask));
     let band = trunk_band(pos, &gs, skel, rig, &keep_out);
-    let rows: Vec<bool> = (0..mask.len())
-        .map(|v| mask[v] || band[v] || extra_rows.is_some_and(|x| x.get(v).copied().unwrap_or(false) && !keep_out[v]))
-        .collect();
+    let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
     soft_top_k(w, &rows, k_out);
     mask.iter().filter(|&&m| m).count()
 }
