@@ -437,3 +437,19 @@ pub(crate) fn run_frames(rc: &RunCtx, set: &CardSet) -> (Vec<(usize, Vec<Point3>
     let r = motion::run_cards(&rc.rig, rc.nbones, &set.pos, &set.tris, &set.w, &rc.cols, &rc.clip, &rc.popts, rc.clip.run_window(), 2, &keep);
     (r.kept, r.excursion)
 }
+
+/// A plain picture of a hair set (no scalp recolouring when `sc.scalp`
+/// flags nothing) from a sheet still view (`d`: direction from the target).
+pub(crate) fn still_picture(sc: &Scene, hc: Point3, top: f32, d: Point3, set: &CardSet, pos: &[Point3]) -> (Camera, Vec<u8>) {
+    let cam = still_cam(hc, top, d);
+    let img = draw(&cam, sc, None, RED, Some((set, pos)));
+    (cam, img)
+}
+
+/// A plain picture of a hair set in run frame `f` (`pos`: its skinned
+/// positions there), from the run strip camera.
+pub(crate) fn strip_picture(sc: &Scene, rc: &RunCtx, hc: Point3, top: f32, f: usize, set: &CardSet, pos: &[Point3]) -> (Camera, Vec<u8>) {
+    let (cam, hx, bx) = strip_cam(rc, hc, top, f);
+    let img = draw(&cam, sc, Some((&hx, &bx)), RED, Some((set, pos)));
+    (cam, img)
+}

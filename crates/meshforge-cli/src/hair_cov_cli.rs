@@ -36,8 +36,8 @@ fn cerr(m: impl Into<String>) -> CliError {
 // ---------------------------------------------------------------- GLB --
 
 pub(crate) struct Glb {
-    json: Value,
-    bytes: Vec<u8>,
+    pub(crate) json: Value,
+    pub(crate) bytes: Vec<u8>,
     bin: (usize, usize),
 }
 
@@ -73,11 +73,11 @@ impl Glb {
         v
     }
 
-    fn prim(&self, material: &str, nth: usize) -> Option<(usize, usize)> {
+    pub(crate) fn prim(&self, material: &str, nth: usize) -> Option<(usize, usize)> {
         self.prims().into_iter().filter(|p| p.2 == material).nth(nth).map(|p| (p.0, p.1))
     }
 
-    fn parts(&self, mp: (usize, usize)) -> BTreeMap<String, (usize, usize)> {
+    pub(crate) fn parts(&self, mp: (usize, usize)) -> BTreeMap<String, (usize, usize)> {
         let mut m = BTreeMap::new();
         if let Some(o) = self.json["meshes"][mp.0]["primitives"][mp.1]["extras"]["hlab_parts"].as_object() {
             for (k, v) in o {
@@ -134,7 +134,7 @@ impl Glb {
     }
 
     /// Skin joint names in joint order (skin 0).
-    fn joint_names(&self) -> Vec<String> {
+    pub(crate) fn joint_names(&self) -> Vec<String> {
         self.json["skins"][0]["joints"]
             .as_array()
             .into_iter()
@@ -163,6 +163,14 @@ pub(crate) struct CardSet {
     pub tris: Vec<[u32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub w: Vec<W4>,
+    /// Root (0) to tip (1) along the card (hlab's vertex colour B); empty
+    /// when the source has no vertex colours.
+    pub along: Vec<f32>,
+    /// Card kind per vertex from hlab's vertex colour A (dense 1, clump 2,
+    /// fly 3, baby 4); empty without vertex colours.
+    pub kind: Vec<u8>,
+    /// Each vertex's index in the source primitive.
+    pub src: Vec<u32>,
 }
 
 /// Vertices of `raw` passing `keep_v` and triangles (wholly of those)
@@ -172,6 +180,8 @@ fn extract(raw: &RawPrimitive, keep_v: &dyn Fn(usize) -> bool, keep_t: &dyn Fn([
     let uv: Vec<[f32; 2]> = attr(raw, "TEXCOORD_0").chunks_exact(2).map(|c| [c[0], c[1]]).collect();
     let j = attr(raw, "JOINTS_0");
     let w = attr(raw, "WEIGHTS_0");
+    let col = attr(raw, "COLOR_0");
+    let ncol = if p.is_empty() { 0 } else { col.len() / p.len() };
     let mut map = vec![u32::MAX; p.len()];
     let mut out = CardSet::default();
     for t in tris_of(raw) {
@@ -186,6 +196,13 @@ fn extract(raw: &RawPrimitive, keep_v: &dyn Fn(usize) -> bool, keep_t: &dyn Fn([
                 map[v] = out.pos.len() as u32;
                 out.pos.push(p[v]);
                 out.uvs.push(uv.get(v).copied().unwrap_or([0.0; 2]));
+                out.src.push(v as u32);
+                if ncol >= 3 {
+                    out.along.push(col[v * ncol + 2]);
+                }
+                if ncol >= 4 {
+                    out.kind.push((col[v * ncol + 3] * 4.0).round().clamp(0.0, 255.0) as u8);
+                }
                 let mut jj = [0u16; 4];
                 let mut ww = [0.0f32; 4];
                 for c in 0..4 {
@@ -253,21 +270,21 @@ pub(crate) struct GameTier {
 
 pub(crate) struct Inputs {
     pub style: String,
-    scalp: Scalp,
-    spec: Value,
-    eyes: Option<Point3>,
-    t_head: TriSurface,
+    pub(crate) scalp: Scalp,
+    pub(crate) spec: Value,
+    pub(crate) eyes: Option<Point3>,
+    pub(crate) t_head: TriSurface,
     // Cast person.
-    sk: Skeleton,
-    head_bone: String,
+    pub(crate) sk: Skeleton,
+    pub(crate) head_bone: String,
     pub head: TriSurface,
-    body: TriSurface,
-    hero: Glb,
-    jmap_hero: Vec<u16>,
-    hero_hair: CardSet,
-    hero_tex: Option<Texture>,
-    hero_tint: [f32; 3],
-    game: Option<GameTier>,
+    pub(crate) body: TriSurface,
+    pub(crate) hero: Glb,
+    pub(crate) jmap_hero: Vec<u16>,
+    pub(crate) hero_hair: CardSet,
+    pub(crate) hero_tex: Option<Texture>,
+    pub(crate) hero_tint: [f32; 3],
+    pub(crate) game: Option<GameTier>,
 }
 
 fn jmap(names: &[String], sk: &Skeleton) -> Vec<u16> {
@@ -293,7 +310,7 @@ fn forge_eyes(log: &str) -> Option<Point3> {
     (v.len() == 3).then(|| [v[0], v[1], v[2]])
 }
 
-fn load_inputs(dir: &str, with_game: bool) -> CliResult<Inputs> {
+pub(crate) fn load_inputs(dir: &str, with_game: bool) -> CliResult<Inputs> {
     let f = |n: &str| format!("{dir}/{n}");
     let scalp = hair::json::read_scalp(&read_file(&f("scalp.json"))?).map_err(|e| cerr(e.to_string()))?;
     let spec: Value = std::fs::read(f("cast.spec.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
@@ -426,7 +443,7 @@ pub(crate) struct RunCtx {
 
 /// hlab's scalp carried onto the cast head (affine head fit, then snapped
 /// to the skin) and the run context.
-fn cast_setup(inp: &Inputs) -> (Scalp, RunCtx) {
+pub(crate) fn cast_setup(inp: &Inputs) -> (Scalp, RunCtx) {
     let height_t = bbox(&inp.t_head.positions).1[1];
     let (blo, bhi) = bbox(&inp.body.positions);
     let height_c = bbox(&inp.head.positions).1[1].max(bhi[1]) - blo[1].min(0.0);
@@ -500,7 +517,7 @@ fn head_weights(raw: &RawPrimitive, jm: &[u16], rig: &ChainRig) -> Vec<f32> {
         .collect()
 }
 
-fn body_pieces(inp: &Inputs, game: Option<&GameTier>, rig: &ChainRig) -> CliResult<Vec<Piece>> {
+pub(crate) fn body_pieces(inp: &Inputs, game: Option<&GameTier>, rig: &ChainRig) -> CliResult<Vec<Piece>> {
     let skin = inp.spec["skin"]["color"].as_str().and_then(hr::hex_lin).unwrap_or([0.6, 0.45, 0.35]);
     let mut out = Vec::new();
     match game {
@@ -590,7 +607,7 @@ pub(crate) struct Extra {
     pub tint: [f32; 3],
 }
 
-fn extras(inp: &Inputs, game: Option<&GameTier>) -> CliResult<Option<Extra>> {
+pub(crate) fn extras(inp: &Inputs, game: Option<&GameTier>) -> CliResult<Option<Extra>> {
     if let Some(gt) = game {
         let hp = gt.glb.prim("hair", 0).ok_or_else(|| cerr("game.glb: no `hair` primitive"))?;
         let set = extract(&gt.glb.raw(hp)?, &|_| true, &|t| !in_groom_tile(t), &gt.jmap);
@@ -676,7 +693,7 @@ fn read_cards(path: &str, nbones: usize) -> CliResult<(CardSet, bool)> {
             vec![([0u16; 4], [1.0, 0.0, 0.0, 0.0]); pos.len()]
         }
     };
-    Ok((CardSet { pos, tris, uvs, w }, runnable))
+    Ok((CardSet { pos, tris, uvs, w, ..Default::default() }, runnable))
 }
 
 fn r2(x: f32) -> Value {

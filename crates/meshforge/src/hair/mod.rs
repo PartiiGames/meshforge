@@ -27,6 +27,7 @@ mod lod;
 pub mod metrics;
 pub mod motion;
 pub mod physics;
+pub mod strays;
 pub(crate) mod raster;
 mod rig;
 pub mod synth;

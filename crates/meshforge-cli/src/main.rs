@@ -16,6 +16,7 @@ mod hair;
 mod hair_cov;
 mod hair_cov_cli;
 mod hair_render;
+mod hair_strays_cli;
 mod hints;
 mod inspect;
 mod limits;
@@ -287,6 +288,42 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Write debug renders of the stills here (cov_NNN.png: scalp in red; holes_NNN.png: holes in magenta).
         #[arg(long, value_name = "DIR")]
         debug_dir: Option<String>,
+    },
+    /// Stray clump cards on hlab's baked hair (front/side, rest and run) and the post-process that lays them back onto the hair mass, with sanity gates against the bake.
+    #[command(after_help = "Examples:\n  meshforge hair-strays people/R2 --measure-only\n  meshforge hair-strays people/R2 --out R2.strays.json --report R2.report.json --sheets sheets/R2\n\nThe folder holds hero.glb (the cast person with hlab's bake), scalp.json and template_head.glb\n(for the coverage gate), and optionally forge.log and cast.spec.json. See docs/hair-strays.md.")]
+    HairStrays {
+        /// Person folder (hero.glb, scalp.json, template_head.glb).
+        dir: String,
+        /// Write the moved groom vertices here (hlab-facing JSON).
+        #[arg(long, value_name = "FILE")]
+        out: Option<String>,
+        /// Write the fixed cards here in `hair-coverage --cards` form.
+        #[arg(long, value_name = "FILE")]
+        cards: Option<String>,
+        /// Write the full JSON report here.
+        #[arg(long, value_name = "FILE")]
+        report: Option<String>,
+        /// Write before/after pictures here (stills.png, run.png).
+        #[arg(long, value_name = "DIR")]
+        sheets: Option<String>,
+        /// Measure only: no post-process, no gates.
+        #[arg(long)]
+        measure_only: bool,
+        /// Stray threshold: mm outside the other cards' silhouette.
+        #[arg(long, default_value_t = 15.0)]
+        outside_mm: f32,
+        /// How close to the mass a stray card's rows are laid, mm.
+        #[arg(long, default_value_t = 5.0)]
+        target_mm: f32,
+        /// Least clearance kept outside head, body and garments, mm.
+        #[arg(long, default_value_t = 4.0)]
+        clearance_mm: f32,
+        /// Measure-and-fix passes.
+        #[arg(long, default_value_t = 3)]
+        passes: u32,
+        /// Moved rows take the skin weights of the mass vertex they settle by.
+        #[arg(long)]
+        reweight: bool,
     },
     /// Counts, bounding box, skins, morph targets, attributes and manifold stats of a file or session.
     #[command(
@@ -610,6 +647,11 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        Cmd::HairStrays { dir, out, cards, report, sheets, measure_only, outside_mm, target_mm, clearance_mm, passes, reweight } => {
+            let mut fix = meshforge::hair::strays::FixOptions { target: target_mm * 1e-3, clearance: clearance_mm * 1e-3, passes, reweight, ..Default::default() };
+            fix.stray.outside = outside_mm * 1e-3;
+            hair_strays_cli::hair_strays(&hair_strays_cli::StraysArgs { dir, out, cards, report, sheets, measure_only, fix })
+        }
         Cmd::HairCoverage { dir, tiers, cards, out, debug_dir } => hair_cov_cli::coverage(&hair_cov_cli::CovArgs {
             dir,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
