@@ -1949,8 +1949,17 @@ fn tee_older() {
     }
     let tris: Vec<[u32; 3]> = f.tris.iter().filter(|t| t.iter().all(|&v| f.skin[v as usize])).map(|t| t.map(|v| map[v as usize])).collect();
     let weights: Vec<Influences4> = (0..f.pos.len()).filter(|&v| f.skin[v]).map(|v| f.weights[v]).collect();
-    let n = pos.len();
-    let sb = Body { name: "older hero skin".into(), solve_n: n, solve_tris: tris.len(), pos, tris, weights, skel: f.skel.clone(), skin: vec![true; n], cloth: vec![false; n], cloth_tris: Vec::new(), corr: None };
+    // TEE_OLDER_BODY: the uncut body (hlab's body_full.glb: the whole skin,
+    // the chinos fused), since the hero file culls the skin under the tee
+    let sb = match std::env::var_os("TEE_OLDER_BODY") {
+        Some(p) => load_baseline("older body_full", &std::fs::read(p).unwrap(), None),
+        None => {
+            let n = pos.len();
+            Body { name: "older hero skin".into(), solve_n: n, solve_tris: tris.len(), pos, tris, weights, skel: f.skel.clone(), skin: vec![true; n], cloth: vec![false; n], cloth_tris: Vec::new(), corr: None }
+        }
+    };
+    let n = sb.solve_n;
+    assert!(sb.skel.bones.iter().zip(&f.skel.bones).all(|(a, c)| a.name == c.name), "body and hero file skeletons differ");
     // the tee: the garment part holding hlab's vertices
     let near: Vec<Point3> = ids.iter().filter(|&&v| f.cloth[v]).map(|&v| f.pos[v]).collect();
     // the garment component (welded by position) holding hlab's vertices
@@ -1988,7 +1997,7 @@ fn tee_older() {
     eprintln!("== older hero: {} skin verts / {} tris, tee {} verts / {} tris; hlab vertices on the tee {} of {}", n, sb.solve_tris, geo.len(), ttris.len(), near.len(), ids.len());
     let e = panel_edges(&bf, &bf.cloth_tris, |_| true);
     let bow = POSES.iter().position(|p| p.0 == "bow").unwrap();
-    let skin_grid = Grid::new(&sb.pos, 0..n, 0.02);
+    let skin_grid = Grid::new(&sb.pos, (0..n).filter(|&v| sb.skin[v]), 0.02);
     for (lab, opts) in variants() {
         let w = match &opts {
             None => sb.weights.clone(),
