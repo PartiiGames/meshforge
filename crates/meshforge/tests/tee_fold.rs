@@ -1230,7 +1230,7 @@ fn body_report(b: &Body, tier: &str) {
     let refs: Vec<(&str, &[Influences4])> = sets.iter().map(|(n, w)| (*n, &w[..])).collect();
     // the cell spots (the man's; hlab's man is the hero-man preset)
     for (sb, label, c) in SPOTS {
-        if !(sb == "man" && b.name.contains("hero-man")) && !(label == "belt front" && sb == "heavy") {
+        if !(sb == "man" && b.name.contains("hero-man")) && !(label == "belt front" && sb == "heavy") && !(sb == "tall" && b.name.contains("tall")) {
             continue;
         }
         let c = c.map(|x| x / 100.0);
