@@ -336,10 +336,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "loop_cut",
-        summary: "Inserts edge loops across the ring of quads through an edge, named by two vertex ids consecutive in a face (query faces lists them).",
+        summary: "Inserts edge loops across the ring of quads through an edge: name it by two vertex ids consecutive in a face (query faces lists them), or give select (edges by rule; every ring they lie on is cut once).",
         fields: &[
             OBJECT,
-            Field::req("edge", "int[2]", "The edge as its two vertex ids."),
+            Field::opt("edge", "int[2]", "The edge as its two vertex ids. Give edge or select."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"vertical\"} (cuts across every ring of vertical edges: horizontal loops) or {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"front\"}}; see \"edge_selector\"."),
             Field::opt("cuts", "int", "Number of loops.").def("1").range(1.0, 64.0),
         ],
         example: r#"{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}"#,
@@ -505,6 +506,7 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"auto\"")
                 .enums(&["auto", "seams", "project"]),
             Field::opt("seams", "int[2][]", "Edges to cut, each as two vertex ids."),
+            Field::opt("seams_select", "edge_selector", "More edges to cut, by rule, e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}}; see \"edge_selector\"."),
             Field::opt("keep_seams", "bool", "Also keep the seams already in layer.").def("false"),
             Field::opt("margin", "number", "Gap between charts and to the border, in UV units.").def("0.005").range(0.0, 0.2),
             Field::opt("layer", "string", "Corner layer to write (uv0, uv1, ...).").def("\"uv0\""),
@@ -679,6 +681,26 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["union", "difference", "intersection"]),
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
+    },
+    OpSpec {
+        op: "tag",
+        summary: "Adds a tag to faces (default: the face selection), so {\"tag\":name} selects them later; tags follow their faces through edits. Your own names (handle, seat) or a built-in one.",
+        fields: &[
+            OBJECT,
+            Field::req("name", "string", "Tag name: 1-32 of a-z, 0-9, _ and -, starting with a letter."),
+            FACES_SEL,
+        ],
+        example: r#"{"op":"tag","object":"mug","name":"handle"}"#,
+    },
+    OpSpec {
+        op: "untag",
+        summary: "Removes a tag from faces (default: the face selection; select {\"tag\":name} first to remove it everywhere).",
+        fields: &[
+            OBJECT,
+            Field::req("name", "string", "Tag name."),
+            FACES_SEL,
+        ],
+        example: r#"{"op":"untag","object":"mug","name":"handle","faces":[3]}"#,
     },
 ];
 
@@ -1102,20 +1124,30 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
     };
     // Selector keys are listed in SELECTOR_KEYS / EDGE_SELECTOR_KEYS, not
     // as fields.
-    if let (Some(k), Some(Value::Object(sel))) = (named("unknown field "), obj.get("select")) {
-        if let Some(f) = spec
+    if let Some(k) = named("unknown field ") {
+        for f in spec
             .fields
             .iter()
-            .find(|f| f.name == "select" && matches!(f.ty, "selector" | "edge_selector"))
+            .filter(|f| matches!(f.ty, "selector" | "edge_selector"))
         {
+            let Some(Value::Object(sel)) = obj.get(f.name) else {
+                continue;
+            };
             if sel.contains_key(&k) {
-                return (Some(format!("select.{k}")), Some(f.ty.into()));
+                return (Some(format!("{}.{k}", f.name)), Some(f.ty.into()));
             }
             // A bad key inside a nested face selector (of, a, b).
             if f.ty == "edge_selector" {
                 for n in ["of", "a", "b"] {
-                    if sel.get(n).and_then(Value::as_object).is_some_and(|o| o.contains_key(&k)) {
-                        return (Some(format!("select.{n}.{k}")), Some("selector".into()));
+                    if sel
+                        .get(n)
+                        .and_then(Value::as_object)
+                        .is_some_and(|o| o.contains_key(&k))
+                    {
+                        return (
+                            Some(format!("{}.{n}.{k}", f.name)),
+                            Some("selector".into()),
+                        );
                     }
                 }
             }
@@ -1337,7 +1369,7 @@ fn selector_keys_json(list: &[SelectorKey]) -> Vec<Value> {
 /// The edge selector schema (`bevel`'s `select`).
 pub fn edge_selector_schema() -> Value {
     json!({
-        "doc": "Names edges without vertex ids: an object with exactly one of these keys, plus that key's options. Used by bevel's \"select\".",
+        "doc": "Names edges without vertex ids: an object with exactly one of these keys, plus that key's options. Used by bevel's and loop_cut's \"select\" and uv_unwrap's \"seams_select\".",
         "exactly_one_of": selector_keys_json(EDGE_SELECTOR_KEYS),
         "edges_rules": EDGE_RULES,
         "examples": [

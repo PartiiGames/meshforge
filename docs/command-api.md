@@ -193,7 +193,7 @@ Sets the object's selection. `select` holds exactly one of:
 ```
 
 ```json
-{"op":"select","object":"box","select":{"tag":"side"},"mode":"subtract"}
+{"op":"select","object":"box","select":{"tag":"side"}}
 ```
 
 Result: `{"op":"select","object":"box","counts":{...},"selection":{"domain":"faces","count":1,"ids":[3]},...}`
@@ -224,7 +224,8 @@ that survive. Tags never change geometry or the exported file.
 | `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
 | `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags are dropped). A `union` keeps `with`'s tags. |
 
-Every reply lists tags the object did not have before in `new_tags`, and
+Add your own with `tag` / `untag` (e.g. `handle`). Every reply lists tags
+the object did not have before in `new_tags`, and
 `query` reports `tags` (each tag present with its face count) by default
 and each face's `tags` in `faces`. Modifiers keep tags on the faces they
 copy or split but do not add op tags (a bevel modifier's strips are not
@@ -240,8 +241,9 @@ tagged `bevel`).
 ]
 ```
 
-**Edge selectors** name edges by rule wherever a command takes a `select`
-of edges (`bevel`). Exactly one of:
+**Edge selectors** name edges by rule wherever a command takes edges:
+`bevel` and `loop_cut` (`select`) and `uv_unwrap` (`seams_select`).
+Exactly one of:
 
 | selector | edges |
 |---|---|
@@ -299,10 +301,19 @@ Result: `new_faces` (caps and sides), `new_vertices`, `selection` = caps.
 
 Inserts `cuts` (default 1, up to 64) edge loops across the ring of quads
 through an edge. Name the edge by two vertex ids that are consecutive in a
-face (`query` with `"include":["faces"]` lists each face's vertices).
+face (`query` with `"include":["faces"]` lists each face's vertices), or
+give `select`, an edge selector (see "Tags"): every ring of quads its edges
+lie on is cut once, so `{"edges":"horizontal"}` on a box cuts both
+horizontal rings (a 3 x 3 top with `"cuts":2`) and `{"edges":"vertical"}`
+adds horizontal loops around the sides. Give `edge` or `select`. A selector
+that matches no edge on a quad ring is a no-op with a warning.
 
 ```json
 {"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}
+```
+
+```json
+{"op":"loop_cut","object":"box","select":{"edges":"vertical"},"cuts":1}
 ```
 
 ### subdivide
@@ -318,7 +329,8 @@ Each level multiplies the face count by about 4.
 
 Mirrors across the plane through the origin normal to `axis` (`x`, `y`,
 `z`) and joins the halves, welding vertices on the plane within
-`merge_distance` (default 0.0001).
+`merge_distance` (default 0.0001). The mirrored faces swap their `left` /
+`right` tags (`x`), `top` / `bottom` (`y`) or `front` / `back` (`z`).
 
 ```json
 {"op":"mirror","object":"box","axis":"x","merge_distance":0.001}
@@ -578,6 +590,8 @@ not change.
   (no solve: several times faster than `auto`, with a little more stretch
   and more charts; like Blender's Smart UV Project, but with less stretch).
 * `seams`: edges to cut, each as two vertex ids (`[[0,2],[2,3]]`).
+* `seams_select`: more edges to cut, by an edge selector (see "Tags"):
+  `{"edges":"border","of":{"tag":"cap"}}` cuts a cylinder's rims.
 * `keep_seams`: also keep the seams already in `layer` (default false).
 * `margin`: gap between charts and to the border, UV units (default 0.005, max 0.2).
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
@@ -867,6 +881,32 @@ is open (has boundary edges), with a hint: `merge_by_distance` welds
 cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
+
+### tag
+
+Adds a tag to faces (`faces`, default: the face selection), so
+`{"tag":name}` selects them later. Use your own names (`handle`, `seat`,
+`left_leg`: 1 to 32 of a-z, 0-9, `_` and `-`, starting with a letter) or a
+built-in one. Your tags follow their faces like the built-in ones (extrude
+walls, subdivided and boolean pieces keep them; `join` keeps each part's).
+Result: `tagged_faces` (how many faces gained it) and `new_tags`.
+
+```json
+[
+  {"op":"select","object":"plate","select":{"tag":"cut_wall"}},
+  {"op":"tag","object":"plate","name":"hole"}
+]
+```
+
+### untag
+
+Removes a tag from faces (`faces`, default: the face selection). To remove
+it everywhere, select `{"tag":name}` first. `tagged_faces` says how many
+faces lost it; a name no face carries is an `invalid_argument`.
+
+```json
+{"op":"untag","object":"plate","name":"hole"}
+```
 
 ## Batches
 

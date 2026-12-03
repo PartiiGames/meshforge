@@ -725,7 +725,8 @@ fn command_json_roundtrip() {
         },
         Command::LoopCut {
             object: "p".into(),
-            edge: [0, 1],
+            edge: Some([0, 1]),
+            select: None,
             cuts: Some(2),
         },
         Command::Undo { steps: None },

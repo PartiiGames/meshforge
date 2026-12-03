@@ -371,3 +371,221 @@ fn tags_do_not_change_exports_and_undo_with_the_geometry() {
     ok(&mut s, json!({"op":"undo"}));
     assert!(tags_of(&mut s, "box").get("extruded").is_none());
 }
+
+#[test]
+fn user_tags_follow_faces_and_untag() {
+    let mut s = Session::new();
+    cube(&mut s, "mug");
+    ok(&mut s, json!({"op":"select","object":"mug","select":{"tag":"right"}}));
+    let r = ok(&mut s, json!({"op":"tag","object":"mug","name":"handle"}));
+    assert_eq!((r["new_tags"].clone(), r["tagged_faces"].clone()), (json!(["handle"]), json!(1)));
+    let r = ok(&mut s, json!({"op":"tag","object":"mug","name":"handle"}));
+    assert_eq!(r["tagged_faces"], 0);
+    assert!(r["warnings"][0].as_str().unwrap().contains("already"), "{r}");
+    // Extrude the handle face: cap and walls stay "handle".
+    ok(&mut s, json!({"op":"extrude","object":"mug","distance":0.3}));
+    assert_eq!(tags_of(&mut s, "mug")["handle"], 5);
+    ok(&mut s, json!({"op":"subdivide","object":"mug"}));
+    assert_eq!(tags_of(&mut s, "mug")["handle"], 20);
+    ok(&mut s, json!({"op":"select","object":"mug","select":{"all":true}}));
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"mug","include":["faces"],"limit":400}),
+    );
+    let n = q["query"]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["tags"].as_array().unwrap().contains(&json!("handle")))
+        .count();
+    assert_eq!(n, 20);
+    // Built-in names can be set and cleared too.
+    ok(&mut s, json!({"op":"select","object":"mug","select":{"tag":"handle"}}));
+    ok(&mut s, json!({"op":"tag","object":"mug","name":"bevel"}));
+    assert_eq!(tags_of(&mut s, "mug")["bevel"], 20);
+    ok(&mut s, json!({"op":"untag","object":"mug","name":"bevel"}));
+    let r = ok(&mut s, json!({"op":"untag","object":"mug","name":"handle"}));
+    assert_eq!(r["tagged_faces"], 20);
+    let t = tags_of(&mut s, "mug");
+    assert!(t.get("handle").is_none() && t.get("bevel").is_none(), "{t}");
+    // Errors.
+    let e = err(&mut s, json!({"op":"tag","object":"mug","name":"Handle"}));
+    assert_eq!(e["field"], "name");
+    let e = err(&mut s, json!({"op":"untag","object":"mug","name":"lid","faces":[0]}));
+    assert_eq!(e["field"], "name");
+    ok(&mut s, json!({"op":"select","object":"mug","select":{"none":true}}));
+    let e = err(&mut s, json!({"op":"tag","object":"mug","name":"lid"}));
+    assert_eq!(e["code"], "empty_selection");
+    // Undo brings the tag back; join keeps per-part user tags.
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    assert_eq!(tags_of(&mut s, "mug")["handle"], 20);
+    cube(&mut s, "lid");
+    ok(&mut s, json!({"op":"tag","object":"lid","name":"lid","faces":[3]}));
+    ok(&mut s, json!({"op":"join","objects":["mug","lid"],"name":"set"}));
+    let t = tags_of(&mut s, "set");
+    assert_eq!((t["handle"].clone(), t["lid"].clone()), (json!(20), json!(1)));
+}
+
+#[test]
+fn mirror_swaps_sides() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"half","center":[0.5,0,0]}),
+    );
+    ok(&mut s, json!({"op":"select","object":"half","select":{"tag":"left"}}));
+    ok(&mut s, json!({"op":"delete_faces","object":"half"}));
+    ok(
+        &mut s,
+        json!({"op":"mirror","object":"half","axis":"x","merge_distance":0.001}),
+    );
+    let t = tags_of(&mut s, "half");
+    assert_eq!((t["left"].clone(), t["right"].clone(), t["top"].clone()), (json!(1), json!(1), json!(2)), "{t}");
+    let r = ok(&mut s, json!({"op":"select","object":"half","select":{"tag":"left"}}));
+    let id = r["selection"]["ids"][0].as_u64().unwrap();
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"half","include":["faces"],"faces":[id]}),
+    );
+    assert!(q["query"]["faces"][0]["normal"][0].as_f64().unwrap() < -0.9, "{q}");
+}
+
+#[test]
+fn loop_cut_by_edge_selector() {
+    // Both horizontal rings of a slab in one command: a 3x3 top.
+    let mut s = Session::new();
+    cube(&mut s, "seat");
+    let r = ok(
+        &mut s,
+        json!({"op":"loop_cut","object":"seat","select":{"edges":"horizontal"},"cuts":2}),
+    );
+    assert_eq!(tags_of(&mut s, "seat")["top"], 9, "{r}");
+    assert_eq!(r["counts"]["faces"], 9 * 2 + 3 * 4);
+    // The prediction matches what was made.
+    let mut s2 = Session::new();
+    cube(&mut s2, "seat");
+    let cmd: Command = serde_json::from_value(
+        json!({"op":"loop_cut","object":"seat","select":{"edges":"horizontal"},"cuts":2}),
+    )
+    .unwrap();
+    assert_eq!(s2.predict_faces(&cmd), Some(30));
+    // One ring by naming an edge between two tagged regions.
+    let mut s = Session::new();
+    cube(&mut s, "b");
+    ok(
+        &mut s,
+        json!({"op":"loop_cut","object":"b","select":{"edges":"between","a":{"tag":"top"},"b":{"tag":"front"}},"cuts":1}),
+    );
+    let t = tags_of(&mut s, "b");
+    assert_eq!((t["top"].clone(), t["left"].clone()), (json!(2), json!(1)), "{t}");
+    // Errors and no-ops.
+    let e = err(&mut s, json!({"op":"loop_cut","object":"b"}));
+    assert_eq!(e["field"], "edge");
+    let e = err(
+        &mut s,
+        json!({"op":"loop_cut","object":"b","edge":[0,1],"select":{"edges":"vertical"}}),
+    );
+    assert_eq!(e["field"], "edge");
+    let r = ok(
+        &mut s,
+        json!({"op":"loop_cut","object":"b","select":{"edges":"boundary"}}),
+    );
+    assert!(r["warnings"][0].as_str().unwrap().contains("matched no edges"), "{r}");
+    // A budget the rings would break.
+    ok(&mut s, json!({"op":"set_limits","max_faces":20}));
+    let e = err(
+        &mut s,
+        json!({"op":"loop_cut","object":"b","select":{"edges":"horizontal"},"cuts":3}),
+    );
+    assert_eq!(e["code"], "budget_exceeded");
+}
+
+#[cfg(feature = "uv")]
+#[test]
+fn uv_seams_by_selector() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"can","segments":12}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","method":"seams","seams_select":{"edges":"border","of":{"tag":"cap"}}}),
+    );
+    // The two rims cut the caps off; the open tube is cut further so it
+    // flattens (charts that are not disks are cut).
+    assert!(r["uv"]["charts"].as_u64().unwrap() >= 3, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","seams_select":{"edges":"border","of":{"tags":"cap"}}}),
+    );
+    assert_eq!(e["field"], "seams_select.of.tags", "{e}");
+}
+
+/// docs/cli.md's chair: the id-based version (with its query round trip)
+/// and the tag version build the same chair.
+#[test]
+fn chair_example_with_tags_matches_the_id_version() {
+    let step1 = r#"[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}
+]"#;
+    let query = r#"{"op":"query","object":"chair","include":["faces"]}"#;
+    let legs = r#"[
+  {"op":"loop_cut","object":"chair","edge":[0,1],"cuts":2},
+  {"op":"loop_cut","object":"chair","edge":[0,4],"cuts":2},
+  {"op":"select","object":"chair","select":{"faces_facing":[0,-1,0]}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-0.17,-1,-1],"max":[0.17,1,1]}},"mode":"subtract"},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-0.17],"max":[1,1,0.17]}},"mode":"subtract"},
+  {"op":"extrude","object":"chair","distance":0.8},
+  {"op":"select","object":"chair","select":{"faces_facing":[0,1,0]}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-1],"max":[1,1,-0.17]}},"mode":"intersect"},
+  {"op":"extrude","object":"chair","distance":0.9}
+]"#;
+    let tagged = r#"[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]},
+  {"op":"loop_cut","object":"chair","select":{"edges":"horizontal"},"cuts":2},
+  {"op":"select","object":"chair","select":{"tag":"bottom"}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-0.17,-1,-1],"max":[0.17,1,1]}},"mode":"subtract"},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-0.17],"max":[1,1,0.17]}},"mode":"subtract"},
+  {"op":"extrude","object":"chair","distance":0.8},
+  {"op":"select","object":"chair","select":{"tag":"top"}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-1],"max":[1,1,-0.17]}},"mode":"intersect"},
+  {"op":"extrude","object":"chair","distance":0.9}
+]"#;
+    let mut a = Session::new();
+    let mut reply_bytes = 0;
+    for c in [step1, query, legs] {
+        let r = a.apply_json(c);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        reply_bytes += r.len();
+    }
+    let mut b = Session::new();
+    let r = b.apply_json(tagged);
+    assert!(r.contains(r#""ok":true"#), "{r}");
+    let (ma, mb) = (&a.object("chair").unwrap().mesh, &b.object("chair").unwrap().mesh);
+    assert_eq!(
+        (ma.num_vertices(), ma.num_edges(), ma.num_faces()),
+        (mb.num_vertices(), mb.num_edges(), mb.num_faces())
+    );
+    assert_eq!(ma.bounding_box(), mb.bounding_box());
+    let sorted = |m: &Mesh| {
+        let mut c: Vec<[i64; 3]> = m
+            .faces()
+            .map(|f| m.face_centroid(f).map(|x| (x * 1e4).round() as i64))
+            .collect();
+        c.sort_unstable();
+        c
+    };
+    assert_eq!(sorted(ma), sorted(mb), "same faces in the same places");
+    if std::env::var_os("MESHFORGE_PRINT_BYTES").is_some() {
+        println!(
+            "chair: ids {} bytes in 3 calls ({} bytes of replies), tags {} bytes in 1 call ({} bytes of reply)",
+            step1.len() + query.len() + legs.len(),
+            reply_bytes,
+            tagged.len(),
+            r.len()
+        );
+    }
+}

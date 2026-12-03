@@ -370,59 +370,53 @@ bound to the source's skeleton. `--exclude-joints` takes joint-name prefixes
 
 ## Worked example: a chair from a cube
 
-Every step below is a real command run against meshforge 0.1.0.
+Every step below is a real command run against meshforge 0.1.0. No vertex
+or face ids are needed: the cube's faces are tagged (`top`, `bottom`,
+`front`, ...; see "Tags" in `docs/command-api.md`), and edges are named by
+rule.
 
-```sh
-# 1. A cube, flattened into a seat (1 x 0.15 x 1).
-meshforge apply --session chair.mfs -e '[
-  {"op":"create_primitive","kind":"cube","name":"chair"},
-  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}
-]'
-
-# 2. Look up the vertex ids of the bottom face (the cube's face 2: vertices 0,1,5,4).
-meshforge apply --session chair.mfs -e '{"op":"query","object":"chair","include":["faces"]}'
-```
-
-`legs.json`:
+`chair.json`:
 
 ```json
 [
-  {"op":"loop_cut","object":"chair","edge":[0,1],"cuts":2},
-  {"op":"loop_cut","object":"chair","edge":[0,4],"cuts":2},
-  {"op":"select","object":"chair","select":{"faces_facing":[0,-1,0]}},
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]},
+  {"op":"loop_cut","object":"chair","select":{"edges":"horizontal"},"cuts":2},
+  {"op":"select","object":"chair","select":{"tag":"bottom"}},
   {"op":"select","object":"chair","select":{"in_box":{"min":[-0.17,-1,-1],"max":[0.17,1,1]}},"mode":"subtract"},
   {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-0.17],"max":[1,1,0.17]}},"mode":"subtract"},
   {"op":"extrude","object":"chair","distance":0.8},
-  {"op":"select","object":"chair","select":{"faces_facing":[0,1,0]}},
+  {"op":"select","object":"chair","select":{"tag":"top"}},
   {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-1],"max":[1,1,-0.17]}},"mode":"intersect"},
   {"op":"extrude","object":"chair","distance":0.9}
 ]
 ```
 
 ```sh
-# 3. Two loop cuts split the seat into a 3x3 grid; the four bottom corner
-#    cells are extruded down into legs, the back row of the top up into a backrest.
-meshforge apply legs.json --session chair.mfs
+# 1. A cube flattened into a seat (1 x 0.15 x 1); one loop_cut with
+#    "edges":"horizontal" cuts both horizontal rings, so the seat is a 3x3
+#    grid; the four bottom corner cells are extruded down into legs, the
+#    back row of the top up into a backrest.
+meshforge apply chair.json --session chair.mfs
 
-# 4. Look at it, then write the asset.
+# 2. Look at it, then write the asset.
 meshforge preview chair.mfs -o chair.png --wireframe
 meshforge apply --session chair.mfs -o chair.glb
 meshforge validate chair.glb --text
 ```
 
-stderr of step 3:
+stderr of step 1:
 
 ```text
-[0] loop_cut 'chair'; new faces: 8; new vertices: 8; 16 verts, 28 edges, 14 faces; selection: 0 faces []
-[1] loop_cut 'chair'; new faces: 16; new vertices: 16; 32 verts, 60 edges, 30 faces; selection: 0 faces []
-[2] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 9 faces [2,12,13,14,15,16,17,18,19]
-[3] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 6 faces [2,12,14,15,18,19]
-[4] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 4 faces [2,12,14,18]
-[5] extrude 'chair'; new faces: 16; new vertices: 16; 48 verts, 92 edges, 46 faces; selection: 4 faces [2,12,14,18]
-[6] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 9 faces [3,8,9,22,23,24,25,26,27]
-[7] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 3 faces [22,24,26]
-[8] extrude 'chair'; new faces: 8; new vertices: 8; 56 verts, 108 edges, 54 faces; selection: 3 faces [22,24,26]
+@@CHAIR_LOG@@
 ```
+
+Before tags this took three calls: create and flatten the cube, `query`
+its faces to look up vertex ids, then two loop cuts named by vertex pairs
+(`"edge":[0,1]`, `"edge":[0,4]`) and the rest of the batch. The commands
+shrink from 892 to 778 bytes and the replies the agent reads from 5585 to
+4237 bytes, in one call instead of three, for the same chair (the test
+`chair_example_with_tags_matches_the_id_version` checks it).
 
 If something goes wrong, `{"op":"undo"}` (or `{"op":"undo","steps":3}`)
 against the same session steps back.

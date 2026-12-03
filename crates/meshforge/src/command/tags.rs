@@ -22,6 +22,12 @@ use std::collections::BTreeMap;
 /// Face layer holding the built-in tags as bits (`I32`).
 pub const TAG_LAYER: &str = "tags";
 
+/// Prefix of the face layer of a user tag (`tag:handle`, `I32` 0 or 1).
+pub const USER_TAG_PREFIX: &str = "tag:";
+
+/// Longest user tag name.
+const MAX_NAME: usize = 32;
+
 /// Built-in tags, in bit order (bit `i` = `BUILTIN[i]`).
 pub const BUILTIN: [&str; 14] = [
     "top",
@@ -98,20 +104,112 @@ fn update(m: &mut Mesh, faces: &[u32], clear: u32, set: u32) {
     }
 }
 
+fn user_layer<'a>(m: &'a Mesh, name: &str) -> Option<&'a [i32]> {
+    m.attr(AttrDomain::Face, &format!("{USER_TAG_PREFIX}{name}"))
+        .and_then(AttrData::as_i32)
+}
+
+/// User tag names with a layer on `m`, in layer order.
+fn user_names(m: &Mesh) -> Vec<String> {
+    m.attr_names(AttrDomain::Face)
+        .filter_map(|n| n.strip_prefix(USER_TAG_PREFIX))
+        .filter(|n| user_layer(m, n).is_some())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Per face slot: does the face carry tag `name`? `None` if `name` is not
 /// a built-in tag and no face layer holds it.
 pub(crate) fn mask(m: &Mesh, name: &str) -> Option<Vec<bool>> {
-    let bit = builtin_bit(name)?;
     let n = m.face_slots();
+    if let Some(l) = user_layer(m, name) {
+        return Some((0..n).map(|i| l[i] != 0).collect());
+    }
+    let bit = builtin_bit(name)?;
     Some(match layer(m) {
         Some(l) => (0..n).map(|i| l[i] as u32 & bit != 0).collect(),
         None => vec![false; n],
     })
 }
 
+/// Checks a user tag name: 1..=32 of `a-z`, `0-9`, `_`, `-`, starting
+/// with a letter.
+pub(crate) fn check_name(name: &str) -> Result<(), CommandError> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_with(
+            "name",
+            format!("'{name}' is not a valid tag name"),
+            "1 to 32 characters of a-z, 0-9, _ and -, starting with a letter",
+            "e.g. \"handle\", \"seat\" or \"left_leg\"",
+        ))
+    }
+}
+
+/// Sets (`on`) or clears tag `name` on `faces`; returns how many faces
+/// changed. A built-in name sets its bit; any other name its own layer
+/// (made on first use, dropped when no face carries it any more).
+pub(crate) fn set(m: &mut Mesh, faces: &[u32], name: &str, on: bool) -> usize {
+    if let Some(bit) = builtin_bit(name) {
+        let before = mask(m, name).unwrap_or_default();
+        let changed = faces.iter().filter(|&&f| before[f as usize] != on).count();
+        if on {
+            update(m, faces, 0, bit);
+        } else if layer(m).is_some() {
+            update(m, faces, bit, 0);
+        }
+        return changed;
+    }
+    let key = format!("{USER_TAG_PREFIX}{name}");
+    if user_layer(m, name).is_none() {
+        if !on {
+            return 0;
+        }
+        m.remove_attr(AttrDomain::Face, &key);
+        let n = m.face_slots();
+        let _ = m.set_attr(AttrDomain::Face, &key, AttrData::I32(vec![0; n]));
+    }
+    let l = m
+        .attr_mut(AttrDomain::Face, &key)
+        .and_then(AttrData::as_i32_mut)
+        .expect("made above");
+    let mut changed = 0;
+    for &f in faces {
+        let x = &mut l[f as usize];
+        if (*x != 0) != on {
+            *x = on as i32;
+            changed += 1;
+        }
+    }
+    if !on && !m.faces().any(|f| l_get(m, &key, f)) {
+        m.remove_attr(AttrDomain::Face, &key);
+    }
+    changed
+}
+
+fn l_get(m: &Mesh, key: &str, f: FaceId) -> bool {
+    m.attr(AttrDomain::Face, key)
+        .and_then(AttrData::as_i32)
+        .is_some_and(|l| l[f.index()] != 0)
+}
+
 /// Tags present on live faces, with how many faces carry each.
 pub(crate) fn counts(m: &Mesh) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
+    for n in user_names(m) {
+        let l = user_layer(m, &n).expect("listed");
+        let c = m.faces().filter(|f| l[f.index()] != 0).count();
+        if c > 0 {
+            out.insert(n, c);
+        }
+    }
     let Some(l) = layer(m) else {
         return out;
     };
@@ -136,12 +234,18 @@ pub(crate) fn counts(m: &Mesh) -> BTreeMap<String, usize> {
 /// Tag names of one face.
 pub(crate) fn face_tags(m: &Mesh, f: FaceId) -> Vec<String> {
     let x = layer(m).map_or(0, |l| l[f.index()] as u32);
-    BUILTIN
+    let mut out: Vec<String> = BUILTIN
         .iter()
         .enumerate()
         .filter(|(i, _)| x >> i & 1 != 0)
         .map(|(_, n)| n.to_string())
-        .collect()
+        .collect();
+    for n in user_names(m) {
+        if user_layer(m, &n).is_some_and(|l| l[f.index()] != 0) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 /// Names in `after` that are not in `before`.
@@ -241,6 +345,9 @@ pub(crate) enum TagRule {
     /// The new strips and corner patches (the new selection) lose every
     /// built-in tag and get `bevel`.
     Bevel,
+    /// New faces (mirrored copies) swap `left`/`right` (X), `top`/`bottom`
+    /// (Y) or `front`/`back` (Z).
+    Mirror(super::types::Axis),
     /// Faces from the cutter (marked with [`CUTTER_MARK`] before the op):
     /// for difference and intersection they lose every built-in tag and get
     /// `cut_wall`; a union keeps the other object's tags.
@@ -261,6 +368,25 @@ pub(crate) fn apply(m: &mut Mesh, rule: TagRule, new_faces: &[u32], selected: &[
             update(m, new_faces, OP_TAGS, INSET_WALL);
         }
         TagRule::Bevel => update(m, selected, ALL_BUILTIN, BEVEL),
+        TagRule::Mirror(axis) => {
+            use super::types::Axis;
+            let (a, b) = match axis {
+                Axis::X => (LEFT, RIGHT),
+                Axis::Y => (TOP, BOTTOM),
+                Axis::Z => (FRONT, BACK),
+            };
+            if new_faces.is_empty() || layer(m).is_none() {
+                return;
+            }
+            let l = layer_mut(m);
+            for &f in new_faces {
+                let x = l[f as usize] as u32;
+                let swapped = (x & !(a | b))
+                    | if x & a != 0 { b } else { 0 }
+                    | if x & b != 0 { a } else { 0 };
+                l[f as usize] = swapped as i32;
+            }
+        }
         TagRule::Boolean(mode) => {
             let Some(l) = layer(m) else { return };
             let cut: Vec<u32> = m

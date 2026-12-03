@@ -106,12 +106,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertices: Option<Vec<u32>>,
     },
-    /// Inserts edge loops across the quad ring through an edge.
+    /// Inserts edge loops across the quad ring through an edge, or through
+    /// each ring the edges of `select` lie on.
     LoopCut {
         /// Object name.
         object: String,
-        /// The edge, named by its two vertex ids.
-        edge: [u32; 2],
+        /// The edge, named by its two vertex ids. Give this or `select`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<[u32; 2]>,
+        /// Edges by rule (e.g. `{"edges":"vertical"}`): every quad ring
+        /// they lie on is cut once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
         /// Number of loops (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cuts: Option<u32>,
@@ -356,6 +362,9 @@ pub enum Command {
         /// Extra seam edges, each named by its two vertex ids.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seams: Option<Vec<[u32; 2]>>,
+        /// Extra seam edges by rule, e.g. `{"edges":"border","of":{"tag":"top"}}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seams_select: Option<EdgeSelect>,
         /// Keep the seams already present in `layer` (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keep_seams: Option<bool>,
@@ -570,6 +579,26 @@ pub enum Command {
         /// `union`, `difference` (object minus with) or `intersection`.
         mode: BooleanMode,
     },
+    /// Adds a tag (your own name, e.g. `handle`, or a built-in one) to faces.
+    Tag {
+        /// Object name.
+        object: String,
+        /// Tag name: 1-32 of a-z, 0-9, `_`, `-`, starting with a letter.
+        name: String,
+        /// Face ids; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+    },
+    /// Removes a tag from faces.
+    Untag {
+        /// Object name.
+        object: String,
+        /// Tag name.
+        name: String,
+        /// Face ids; default: current face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+    },
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -609,6 +638,8 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "tag",
+    "untag",
 ];
 
 impl Command {
@@ -649,6 +680,8 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::Tag { .. } => "tag",
+            Command::Untag { .. } => "untag",
         }
     }
 }
@@ -1661,6 +1694,9 @@ pub struct CommandResult {
     /// `set_material`: faces assigned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assigned_faces: Option<usize>,
+    /// `tag` / `untag`: faces that gained / lost the tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tagged_faces: Option<usize>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,

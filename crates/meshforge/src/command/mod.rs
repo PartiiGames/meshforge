@@ -1281,6 +1281,87 @@ impl Session {
         Ok(edit_ops::BevelTargetSpec { kind, warnings })
     }
 
+    /// One edge per quad ring that `sel`'s edges lie on (rings are
+    /// disjoint), plus notes when that is none.
+    pub(crate) fn loop_cut_rings(
+        &self,
+        idx: usize,
+        sel: &EdgeSelect,
+    ) -> Result<(Vec<crate::EdgeId>, Vec<String>), CommandError> {
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        let edges = select::evaluate_edges(m, &o.name, &o.selection, sel, "select")?;
+        let mut seen = vec![false; m.halfedge_slots() / 2];
+        let mut reps = Vec::new();
+        for e in &edges {
+            if seen[e.index()] {
+                continue;
+            }
+            let (ring, _) = crate::ops::edge_ring(m, e.halfedge(0).raw());
+            for &h in &ring {
+                seen[(h >> 1) as usize] = true;
+            }
+            let crosses_quad = ring.iter().any(|&h| {
+                [h, h ^ 1].iter().any(|&x| {
+                    m.face(crate::HalfEdgeId::new(x))
+                        .is_some_and(|f| m.face_degree(f) == 4)
+                })
+            });
+            if crosses_quad {
+                reps.push(*e);
+            }
+        }
+        let mut warnings = Vec::new();
+        if edges.is_empty() {
+            warnings.push("the edge selector matched no edges; nothing was cut".into());
+        } else if reps.is_empty() {
+            warnings.push(
+                "none of the selected edges lies on a ring of quads; nothing was cut".into(),
+            );
+        }
+        Ok((reps, warnings))
+    }
+
+    /// `tag` (`on`) / `untag`.
+    fn tag(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        name: String,
+        faces: Option<Vec<u32>>,
+        on: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        if on {
+            tags::check_name(&name)?;
+        } else if tags::mask(&self.objects[idx].mesh, &name).is_none() {
+            return Err(tags::unknown(
+                &self.objects[idx].mesh,
+                &object,
+                "name",
+                &name,
+            ));
+        }
+        let faces = self.resolve_faces(idx, faces)?;
+        self.save_object(tx, &object);
+        let m = &mut self.objects[idx].mesh;
+        let before = tags::counts(m);
+        let n = tags::set(m, &faces, &name, on);
+        let new_tags = tags::added(&before, &tags::counts(m));
+        let mut res = self.base_result(op, idx);
+        res.new_tags = new_tags;
+        res.tagged_faces = Some(n);
+        if n == 0 {
+            res.warnings.push(if on {
+                format!("every given face already has tag '{name}'; nothing changed")
+            } else {
+                format!("no given face has tag '{name}'; nothing changed")
+            });
+        }
+        Ok(res)
+    }
+
     // ----- dispatch -------------------------------------------------------
 
     fn dispatch(
@@ -1480,7 +1561,9 @@ impl Session {
                 if !d.is_finite() || d < 0.0 {
                     return Err(CommandError::invalid("merge_distance", "must be >= 0"));
                 }
-                self.run_edit(tx, op, idx, |m| edit_ops::mirror(m, axis, d))
+                self.run_edit_tagged(tx, op, idx, tags::TagRule::Mirror(axis), |m| {
+                    edit_ops::mirror(m, axis, d)
+                })
             }
             Command::MergeByDistance {
                 object,
@@ -1508,9 +1591,46 @@ impl Session {
                     edit_ops::merge_by_distance(m, distance, vs.as_deref())
                 })
             }
-            Command::LoopCut { object, edge, cuts } => {
+            Command::LoopCut {
+                object,
+                edge,
+                select,
+                cuts,
+            } => {
                 let idx = self.require(&object)?;
                 let cuts = in_range("cuts", cuts, 1, 1, 64)?;
+                let edge = match (edge, select) {
+                    (Some(e), None) => e,
+                    (None, Some(sel)) => {
+                        let (reps, warnings) = self.loop_cut_rings(idx, &sel)?;
+                        if reps.is_empty() {
+                            let mut res = self.base_result(op, idx);
+                            res.warnings = warnings;
+                            return Ok(res);
+                        }
+                        let mut res = self.run_edit(tx, op, idx, |m| {
+                            for &e in &reps {
+                                crate::ops::loop_cut(m, e, cuts, 0.5)
+                                    .map_err(|e| edit_ops::failed("loop_cut", e))?;
+                            }
+                            Ok(Default::default())
+                        })?;
+                        res.warnings.extend(warnings);
+                        return Ok(res);
+                    }
+                    (e, _) => {
+                        return Err(CommandError::invalid_with(
+                            "edge",
+                            if e.is_some() {
+                                "give edge or select, not both"
+                            } else {
+                                "give edge (two vertex ids) or select (edges by rule)"
+                            },
+                            "edge or select",
+                            "e.g. \"select\":{\"edges\":\"vertical\"} cuts across every vertical edge's ring",
+                        ))
+                    }
+                };
                 let o = &self.objects[idx];
                 select::check_vertices(&o.mesh, &o.name, &edge)?;
                 let h = o
@@ -1950,6 +2070,7 @@ impl Session {
                 object,
                 method,
                 seams,
+                seams_select,
                 keep_seams,
                 margin,
                 layer,
@@ -1979,6 +2100,15 @@ impl Session {
                             edge: pair,
                         })?;
                     opts.seams.push(h.edge());
+                }
+                if let Some(sel) = seams_select {
+                    opts.seams.extend(select::evaluate_edges(
+                        &o.mesh,
+                        &o.name,
+                        &o.selection,
+                        &sel,
+                        "seams_select",
+                    )?);
                 }
                 opts.keep_existing_seams = keep_seams.unwrap_or(false);
                 if let Some(mg) = margin {
@@ -2300,6 +2430,16 @@ impl Session {
                 name,
                 keep_sources,
             } => self.join(tx, op, objects, name, keep_sources),
+            Command::Tag {
+                object,
+                name,
+                faces,
+            } => self.tag(tx, op, object, name, faces, true),
+            Command::Untag {
+                object,
+                name,
+                faces,
+            } => self.tag(tx, op, object, name, faces, false),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2595,7 +2735,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::Duplicate { object, .. }
-        | Command::Boolean { object, .. } => Some(object),
+        | Command::Boolean { object, .. }
+        | Command::Tag { object, .. }
+        | Command::Untag { object, .. } => Some(object),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
