@@ -1941,6 +1941,26 @@ by more than 1e-6. Each check also prints the largest difference it saw
 outside its region, counted or not, so growing noise shows. The counts
 themselves were not loosened: any changed row outside the region still fails.
 
+### 20.9 Back of the armpit: depth behind the shoulder joint (draft, branch `armpit-back`)
+
+§20.7 measured the back cap's side fade from the midline only, and no
+setting worked: wide enough to bind hlab's worst shoulders-back rows (the
+man's (14, 137, -7), the woman's (-13, 127, -4): 0.74 / 0.81 of the half
+span) it also reached the arm's root beside the joint and creased the back
+in shoulders back 20°. The two kinds of rows differ in depth, not only in
+`x`: the back of the armpit lies behind the shoulder joint, the arm's root
+lies beside it (z within 1–4 cm of the joint).
+
+The draft reads the depth behind the shoulder joint along the body's back
+axis (−Z, in clavicle lengths): from `BB0` to `BB1` behind the joint's
+back plane the side fade's start moves from `BX0` = 0.6 out to `BXB`, while
+its end stays at the joint (`BX1` = 1.0). Rows beside the joint keep the
+plain fade, so the §20.7 leak (rows past the joint) cannot return; rows
+well behind it, inside the joint's `x`, take the full back cap.
+Starting values `BB0` = 0.15, `BB1` = 0.4, `BXB` = 0.85, to be swept on
+boat (chest_fold locality and shoulders-back ridge, tee_fold's armpit
+spots and shoulders-back folds) before any of it reaches the candidate.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

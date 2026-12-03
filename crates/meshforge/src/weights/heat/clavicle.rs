@@ -162,6 +162,14 @@ const BX0: f32 = 0.6;
 const BX1: f32 = 1.0;
 const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
+/// Back of the armpit (design §20.9): behind the shoulder joint's back
+/// plane, from `BB0` to `BB1` clavicle lengths along the body's back axis,
+/// the side fade's start moves out from `BX0` to `BXB`; its end stays at
+/// the joint (`BX1`), so the arm's root, beside the joint rather than
+/// behind it, keeps the plain fade.
+const BB0: f32 = 0.15;
+const BB1: f32 = 0.4;
+const BXB: f32 = 0.85;
 const BU0: f32 = 0.0;
 const BU1: f32 = 0.2;
 const SMOOTH_R: f32 = 0.27;
@@ -226,7 +234,15 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     if back <= 0.0 {
         return None;
     }
-    let side = smoothstep(((p[0] - np[0]).abs() / hx - BX0) / (BX1 - BX0));
+    // SWEEP hooks (armpit-back branch only, not for merge): MF_BB0, MF_BB1, MF_BXB.
+    static BB: std::sync::OnceLock<(f32, f32, f32)> = std::sync::OnceLock::new();
+    let &(bb0, bb1, bxb) = BB.get_or_init(|| {
+        let f = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        (f("MF_BB0", BB0), f("MF_BB1", BB1), f("MF_BXB", BXB))
+    });
+    let behind = smoothstep(((gd.arm.0[2] - p[2]) / gd.l - bb0) / (bb1 - bb0));
+    let bx0 = BX0 + (bxb - BX0) * behind;
+    let side = smoothstep(((p[0] - np[0]).abs() / hx - bx0) / (BX1 - bx0));
     if side >= 1.0 {
         return None;
     }
