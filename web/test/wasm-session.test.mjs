@@ -224,10 +224,11 @@ const SWEEP_HASH_BATCH = [
 ];
 const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
 
-// Rigging through wasm: the same batch as `rig_glb_hash_is_stable` in
+// Rigging through wasm: the same batch as `rig_skin_hash_is_stable` in
 // crates/meshforge/src/command/tests_rig.rs. The gate passes the native
-// hash in RIG_GLB_FNV, so native and wasm must write the same skinned glb.
-test('rigging ops through wasm: auto_weights, transfer_weights, native-identical glb', () => {
+// hash in RIG_SKIN_FNV, so native and wasm must write the same skin data
+// (inverse binds, positions, joints, weights, indices; normals left out).
+test('rigging ops through wasm: auto_weights, transfer_weights, native-identical skin', () => {
   const s = new Session();
   const obj = readFileSync(new URL('../../testdata/synth/arm.obj', import.meta.url));
   const joints = [
@@ -251,11 +252,20 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   assert.equal(r.results[3].skin.skeleton, 'arm_rig');
   const glb = Buffer.from(r.results[4].glb_base64, 'base64');
   if (process.env.RIG_GLB_OUT) writeFileSync(process.env.RIG_GLB_OUT, glb);
+  const jl = glb.readUInt32LE(12);
+  const doc = JSON.parse(glb.subarray(20, 20 + jl));
+  const bin = glb.subarray(20 + jl + 8);
+  const view = (i) => { const bv = doc.bufferViews[doc.accessors[i].bufferView]; const o = bv.byteOffset ?? 0; return bin.subarray(o, o + bv.byteLength); };
+  const parts = [...(doc.skins ?? []).map((sk) => view(sk.inverseBindMatrices))];
+  for (const m of doc.meshes) for (const p of m.primitives) {
+    for (const k of ['POSITION', 'JOINTS_0', 'WEIGHTS_0']) parts.push(view(p.attributes[k]));
+    parts.push(view(p.indices));
+  }
   let h = 0xcbf29ce484222325n;
-  for (const b of glb) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  for (const part of parts) for (const b of part) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
   const hex = h.toString(16).padStart(16, '0');
-  console.log(`RIG_GLB_FNV ${hex}`);
-  if (process.env.RIG_GLB_FNV) assert.equal(hex, process.env.RIG_GLB_FNV.trim());
+  console.log(`RIG_SKIN_FNV ${hex}`);
+  if (process.env.RIG_SKIN_FNV) assert.equal(hex, process.env.RIG_SKIN_FNV.trim());
   // Brief replies keep the counts and drop the detail; errors carry a hint.
   const b = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'nope', reply: 'brief' });
   assert.equal(b.ok, false);

@@ -428,11 +428,41 @@ fn fnv(bytes: &[u8]) -> u64 {
     h
 }
 
-/// The skinned glb is the same on every run; the gate compares the
-/// printed hash with the wasm build's (`RIG_GLB_FNV`).
+/// The glb's skin data in a fixed order: each skin's inverse bind
+/// matrices, then per mesh primitive POSITION, JOINTS_0, WEIGHTS_0 and the
+/// indices. Normals are left out: `export_glb`'s normals may differ in the
+/// last bit between native and wasm (an export matter, not the weights).
+fn skin_bytes(glb: &[u8]) -> Vec<u8> {
+    let u32le = |o: usize| u32::from_le_bytes(glb[o..o + 4].try_into().unwrap()) as usize;
+    let jl = u32le(12);
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    let bin = &glb[20 + jl + 8..];
+    let view = |acc: &Value| -> &[u8] {
+        let a = &doc["accessors"][acc.as_u64().expect("accessor index") as usize];
+        let bv = &doc["bufferViews"][a["bufferView"].as_u64().expect("buffer view") as usize];
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+        &bin[off..off + bv["byteLength"].as_u64().unwrap() as usize]
+    };
+    let mut out = Vec::new();
+    for sk in doc["skins"].as_array().into_iter().flatten() {
+        out.extend_from_slice(view(&sk["inverseBindMatrices"]));
+    }
+    for m in doc["meshes"].as_array().into_iter().flatten() {
+        for p in m["primitives"].as_array().into_iter().flatten() {
+            for k in ["POSITION", "JOINTS_0", "WEIGHTS_0"] {
+                out.extend_from_slice(view(&p["attributes"][k]));
+            }
+            out.extend_from_slice(view(&p["indices"]));
+        }
+    }
+    out
+}
+
+/// The skinned glb's skin data is the same on every run; the gate compares
+/// the printed hash with the wasm build's (`RIG_SKIN_FNV`).
 #[cfg(feature = "weights")]
 #[test]
-fn rig_glb_hash_is_stable() {
+fn rig_skin_hash_is_stable() {
     let hash = || {
         let mut s = Session::new();
         let out: Value =
@@ -446,12 +476,14 @@ fn rig_glb_hash_is_stable() {
         if let Ok(p) = std::env::var("RIG_GLB_OUT") {
             std::fs::write(p, &glb).unwrap();
         }
-        fnv(&glb)
+        let b = skin_bytes(&glb);
+        assert!(b.len() > 20_000, "{} bytes", b.len());
+        fnv(&b)
     };
     let h = hash();
     assert_eq!(h, hash());
-    eprintln!("RIG_GLB_FNV {h:016x}");
-    if let Ok(want) = std::env::var("RIG_GLB_FNV") {
+    eprintln!("RIG_SKIN_FNV {h:016x}");
+    if let Ok(want) = std::env::var("RIG_SKIN_FNV") {
         assert_eq!(format!("{h:016x}"), want.trim());
     }
 }
