@@ -1270,9 +1270,10 @@ That renders fine; for one clean solid (e.g. for 3D printing), use
   `bevel_segments` (2, 1..=16): rings across it, 1 = a flat chamfer.
 * `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
   font's outlines (flat curves get 1). A glyph may have at most 50000
-  points once flattened (composite glyphs count every part they use), and
-  a text's outlines at most a fixed amount of work (about a second of
-  CPU); past either, the command fails (field `curve_segments`, "too
+  points once flattened (composite glyphs count every part they use), a
+  text's distinct glyphs at most 1000000 points together, and its outlines
+  at most a fixed amount of work (about a second of CPU); past any of
+  these, the command fails (field `curve_segments`, "too
   complex"), so a damaged or hostile font cannot stall a session.
 
 Every face carries one built-in tag (see "Tags"): `front`, `back`,
@@ -1328,9 +1329,10 @@ not undo steps; a session holds at most 8 fonts of at most 32 MB each
 one whose licence lets you use it in your game.
 
 CFF fonts with heavy subroutine reuse can be slow to load; prefer
-TrueType (glyf) fonts. (Glyphs past the point cap still fail with "too
-complex", but a CFF glyph's subroutines are only counted while it is
-drawn, whereas TrueType composites are counted before.)
+TrueType (glyf) fonts. (A CFF glyph's drawing steps, subroutine calls
+included, are counted before it is drawn, at most 200000; a TrueType
+composite's parts are counted the same way. Past either, `create_text`
+fails with "too complex".)
 
 A server that hosts sessions for others must keep refusing `path` (the
 library does): only a local tool such as the CLI should turn a path into

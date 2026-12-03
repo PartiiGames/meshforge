@@ -524,7 +524,7 @@ fn cff_font_glyphs_are_closed_with_holes() {
 fn hostile_glyphs_are_refused_in_bounded_time() {
     let font = Font::Ttf(TtfFont::parse(fixture::stress_font()).expect("parses"));
     let t0 = std::time::Instant::now();
-    for (c, segs) in [('P', 8), ('C', 8), ('N', 8), ('W', 8), ('W', 64)] {
+    for (c, segs) in [('P', 8), ('C', 8), ('N', 8), ('E', 8), ('W', 8), ('W', 64)] {
         let o = TextOptions {
             curve_segments: segs,
             ..opts()
@@ -558,6 +558,28 @@ fn hostile_glyphs_are_refused_in_bounded_time() {
         "{e}"
     );
     check_solid(&bt("I", &cff, &opts()).meshes[0], "CFF I");
+    // CFF subroutines fanning out 30 ways per level: refused by the step
+    // count before drawing.
+    let fan = Font::Ttf(TtfFont::parse(fixture::cff_fanout_font()).expect("parses"));
+    let e = build_text("F", &fan, &opts()).unwrap_err();
+    assert!(
+        matches!(e, TextError::GlyphTooComplex { ch: 'F', .. }),
+        "{e}"
+    );
+    assert_eq!(predict_faces("F", &fan, &opts()).unwrap_err(), e);
+    check_solid(&bt("I", &fan, &opts()).meshes[0], "fan-out font I");
+    // Many distinct glyphs: the points loaded per call are capped, so the
+    // memory stays bounded. Map 10 000 characters to one big glyph.
+    let big = Font::Ttf(TtfFont::parse(fixture::many_big_glyphs_font()).expect("parses"));
+    let text: String = (0..3000u32)
+        .filter_map(|k| char::from_u32(0x4E00 + k))
+        .collect();
+    let e = build_text(&text, &big, &opts()).unwrap_err();
+    assert!(matches!(e, TextError::TooMuchWork { .. }), "{e}");
+    assert!(matches!(
+        predict_faces(&text, &big, &opts()),
+        Err(TextError::TooMuchWork { .. })
+    ));
     let secs = t0.elapsed().as_secs_f64();
     // Generous for debug builds and slow machines; the release build takes
     // a fraction of this.

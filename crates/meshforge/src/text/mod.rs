@@ -19,6 +19,8 @@
 
 pub mod builtin;
 #[cfg(feature = "ttf")]
+mod cff_scan;
+#[cfg(feature = "ttf")]
 #[doc(hidden)]
 pub mod fixture;
 pub mod font;
@@ -58,6 +60,32 @@ pub const MAX_CHARS: usize = 10_000;
 /// [`TextError::TooMuchWork`].
 pub const MAX_WORK: u64 = 200_000_000;
 
+/// Outline points [`build_text`] and [`predict_faces`] may load per call,
+/// all distinct glyphs together (each glyph is also capped at
+/// [`MAX_GLYPH_POINTS`]); bounds memory. Past it they fail with
+/// [`TextError::TooMuchWork`].
+pub const MAX_TEXT_POINTS: usize = 1_000_000;
+
+/// Reads glyph `c`'s outline and charges its points to `loaded` (at most
+/// [`MAX_TEXT_POINTS`]) and to `work`.
+fn load_glyph(
+    font: &Font,
+    c: char,
+    o: &TextOptions,
+    loaded: &mut usize,
+    work: &mut geom::Work,
+) -> Result<Option<font::GlyphSrc>, TextError> {
+    let g = font.glyph(c, o.curve_segments)?;
+    if let Some(src) = &g {
+        let n: usize = src.polys.iter().map(Vec::len).sum();
+        *loaded = loaded.saturating_add(n);
+        if *loaded > MAX_TEXT_POINTS || !work.spend(n as u64) {
+            return Err(TextError::TooMuchWork { ch: c });
+        }
+    }
+    Ok(g)
+}
+
 /// Why a text could not be built (all from a loaded font's outlines; the
 /// built-in font never fails).
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +122,7 @@ impl std::fmt::Display for TextError {
         match self {
             TextError::GlyphTooComplex { ch, points } => write!(
                 f,
-                "glyph {ch:?} is too complex: {points} points after flattening curves (at most {MAX_GLYPH_POINTS})"
+                "glyph {ch:?} is too complex: {points} points (after flattening curves) or drawing steps; at most {MAX_GLYPH_POINTS} points"
             ),
             TextError::TooMuchWork { ch } => write!(
                 f,
@@ -269,6 +297,7 @@ pub fn predict_faces(text: &str, font: &Font, o: &TextOptions) -> Result<u64, Te
     let cells = cell_path(font, o);
     let rings = ring_count(o) as u64;
     let mut work = geom::Work::new(MAX_WORK);
+    let mut loaded = 0usize;
     let mut n = 0u64;
     for c in text.chars() {
         if c.is_whitespace() {
@@ -279,7 +308,7 @@ pub fn predict_faces(text: &str, font: &Font, o: &TextOptions) -> Result<u64, Te
             None => {
                 let f = if cells {
                     builtin::glyph(c).map_or(0, glyph_faces)
-                } else if let Some(src) = font.glyph(c, o.curve_segments)? {
+                } else if let Some(src) = load_glyph(font, c, o, &mut loaded, &mut work)? {
                     let shapes = geom::union_nonzero(&src.polys, &mut work);
                     if work.over() {
                         return Err(TextError::TooMuchWork { ch: c });
@@ -650,8 +679,11 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
     };
     let inset = (o.bevel as f64).min(0.45 * o.depth as f64).max(0.0) / scale;
     let mut missing: Vec<char> = Vec::new();
-    // Each distinct character's outline, read once (None = not drawable).
+    // Each distinct character's outline, read once (None = not drawable),
+    // its points charged to the call's allowance.
     let mut srcs: HashMap<char, Option<font::GlyphSrc>> = HashMap::new();
+    let mut work = geom::Work::new(MAX_WORK);
+    let mut loaded = 0usize;
     // Per line: (char, pen x) of the drawn glyphs, and the line width.
     let mut lines: Vec<LineLayout> = Vec::new();
     for line in text.split('\n') {
@@ -671,7 +703,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
                     let src = match srcs.entry(c) {
                         Entry::Occupied(e) => e.into_mut(),
                         Entry::Vacant(e) => e.insert(if font.has(c) {
-                            font.glyph(c, o.curve_segments)?
+                            load_glyph(font, c, o, &mut loaded, &mut work)?
                         } else {
                             None
                         }),
@@ -710,7 +742,6 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
         VAlign::Bottom => height,
     };
     let mut geoms: HashMap<char, GlyphGeom> = HashMap::new();
-    let mut work = geom::Work::new(MAX_WORK);
     let mut glyphs = Vec::new();
     let mut soups: Vec<Soup> = Vec::new();
     let mut one = Soup::default();

@@ -9,6 +9,8 @@
 //! * [`stress_font`]: TrueType with hostile glyphs for the complexity caps.
 //! * [`cff_stress_font`]: OpenType (CFF) with a glyph built from one
 //!   subroutine called thousands of times.
+//! * [`cff_fanout_font`]: OpenType (CFF) with subroutines calling
+//!   subroutines 30 times each, 9 levels deep.
 
 fn be16(v: &mut Vec<u8>, x: u16) {
     v.extend_from_slice(&x.to_be_bytes());
@@ -243,6 +245,8 @@ pub fn font() -> Vec<u8> {
 /// * 'C': a composite of 20 000 copies of a 4-point rectangle;
 /// * 'N': composites nested 12 deep, each using the level below 4 times
 ///   (4^12 rectangles if drawn);
+/// * 'E': composites nested 31 deep, 4 parts each, over an empty glyph
+///   (4^31 parts and no points);
 /// * 'I': an ordinary rectangle.
 pub fn stress_font() -> Vec<u8> {
     let mut glyphs: Vec<Vec<u8>> = vec![Vec::new(), glyph(&[rect(0, 0, 100, 700)])];
@@ -287,11 +291,52 @@ pub fn stress_font() -> Vec<u8> {
         ]));
     }
     let top = glyphs.len() as u32 - 1;
+    // 'E': 31 levels, each using the level below 4 times, over an EMPTY
+    // leaf glyph: no points at all, but 4^31 parts to visit.
+    let empty = glyphs.len() as u16;
+    glyphs.push(Vec::new());
+    for level in 0..31u16 {
+        let child = if level == 0 { empty } else { empty + level };
+        glyphs.push(composite(&[
+            (child, 0, 0),
+            (child, 1, 0),
+            (child, 2, 0),
+            (child, 3, 0),
+        ]));
+    }
+    let e_top = glyphs.len() as u32 - 1;
     let advances = vec![500u16; glyphs.len()];
     let mut t = common_tables(
         &advances,
-        &[('I', 1), ('P', 2), ('W', 3), ('C', 4), ('N', top)],
+        &[
+            ('I', 1),
+            ('P', 2),
+            ('W', 3),
+            ('C', 4),
+            ('N', top),
+            ('E', e_top),
+        ],
     );
+    t.extend(glyf_tables(&glyphs));
+    sfnt(0x0001_0000, t)
+}
+
+/// A TrueType font mapping the 3000 characters from U+4E00 all to one
+/// glyph of 20 002 points (under the per-glyph cap): a long text of them
+/// would load 60 million points without the per-call cap.
+pub fn many_big_glyphs_font() -> Vec<u8> {
+    let n = 20_000i16;
+    let mut zig: Vec<(i16, i16, bool)> = (0..n)
+        .map(|k| (k, if k % 2 == 0 { 0 } else { 10 }, true))
+        .collect();
+    zig.push((n - 1, -10, true));
+    zig.push((0, -10, true));
+    let glyphs = vec![Vec::new(), glyph(&[zig])];
+    let groups: Vec<(char, u32)> = (0..3000u32)
+        .filter_map(|k| char::from_u32(0x4E00 + k))
+        .map(|c| (c, 1))
+        .collect();
+    let mut t = common_tables(&[500, 500], &groups);
     t.extend(glyf_tables(&glyphs));
     sfnt(0x0001_0000, t)
 }
@@ -403,6 +448,48 @@ pub fn cff_stress_font() -> Vec<u8> {
         &[subr],
         &[500, 200, 700],
         &[('I', 1), ('S', 2)],
+    )
+}
+
+/// An OpenType (CFF) font whose glyph 'F' calls global subroutine 0, which
+/// calls subroutine 1 thirty times, and so on 9 levels down (30^8 calls,
+/// each final one drawing a line): a few hundred bytes, unbounded work for
+/// a plain interpreter. And an ordinary 'I'.
+pub fn cff_fanout_font() -> Vec<u8> {
+    const RMOVETO: u8 = 21;
+    const RLINETO: u8 = 5;
+    const CALLGSUBR: u8 = 29;
+    const RETURN: u8 = 11;
+    let levels = 9i16;
+    let mut subrs = Vec::new();
+    for k in 0..levels {
+        let mut sub = Vec::new();
+        if k + 1 < levels {
+            for _ in 0..30 {
+                cs_num(&mut sub, k + 1 - 107);
+                sub.push(CALLGSUBR);
+            }
+        } else {
+            cs_num(&mut sub, 1);
+            cs_num(&mut sub, 0);
+            sub.push(RLINETO);
+        }
+        sub.push(RETURN);
+        subrs.push(sub);
+    }
+    let i = charstring(&[(&[0, 0], RMOVETO), (&[100, 0, 0, 700, -100, 0], RLINETO)]);
+    let mut f = Vec::new();
+    cs_num(&mut f, 0);
+    cs_num(&mut f, 0);
+    f.push(RMOVETO);
+    cs_num(&mut f, -107);
+    f.push(CALLGSUBR);
+    f.push(14);
+    otf(
+        &[charstring(&[]), i, f],
+        &subrs,
+        &[500, 200, 700],
+        &[('I', 1), ('F', 2)],
     )
 }
 

@@ -9,12 +9,14 @@
 
 use std::collections::BTreeMap;
 
-/// A point on the integer grid. Callers keep coordinates within
-/// [`GRID_LIMIT`], so differences and cross products fit (`i128`).
+/// A point on the integer grid. Outlines stay within `GRID_LIMIT` (insets
+/// within about 7 x that), so differences and cross products fit `i128`.
 pub(crate) type IP = [i64; 2];
 
-/// Largest absolute grid coordinate the geometry accepts (2^40): pairwise
-/// differences stay below 2^42 and cross products below 2^85.
+/// Largest absolute outline coordinate on the grid (2^40). Bevel insets
+/// move points by at most the miter limit (3) times an inset no wider than
+/// the glyph (2^41), so inset points stay within about 7 x 2^40 < 2^43:
+/// differences below 2^44 and cross products below 2^89 fit `i128`.
 #[cfg(feature = "ttf")]
 pub(crate) const GRID_LIMIT: i64 = 1 << 40;
 
