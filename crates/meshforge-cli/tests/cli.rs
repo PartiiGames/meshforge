@@ -1656,7 +1656,11 @@ fn sweep_and_pipe_round_trip() {
     let cmds = r#"[{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8},
 {"op":"tube","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"inner_radius":0.03,"segments":12,"smooth":6}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb", "--full"], None);
+    let r = run_in(
+        &d,
+        &["apply", "cmds.json", "-o", "props.glb", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(
@@ -1686,7 +1690,11 @@ fn revolve_and_lathe_round_trip() {
     let d = tmpdir("revolve");
     let cmds = r#"[{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24},{"op":"lathe","name":"mug","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":16,"center":[1,0,0]}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "vase.glb", "--full"], None);
+    let r = run_in(
+        &d,
+        &["apply", "cmds.json", "-o", "vase.glb", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["results"][0]["counts"]["faces"], 97, "{j}");

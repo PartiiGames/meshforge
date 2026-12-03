@@ -238,6 +238,13 @@ pub struct TextBuild {
     /// Glyphs whose bevel was made narrower (or dropped) to keep their
     /// outline valid, each once.
     pub bevel_reduced: Vec<char>,
+    /// Glyphs whose bevel was left out because it is narrower than one grid
+    /// step (see [`MIN_BEVEL_STEP`]), each once.
+    pub bevel_dropped: Vec<char>,
+    /// Bevel rings actually used: the lowest over the bevelled glyphs, below
+    /// `bevel_segments` where a narrow bevel needed fewer rings to keep each
+    /// ring step on the grid. `None` when no glyph has a bevel.
+    pub bevel_segments_used: Option<u32>,
     /// Cap triangles taken without the ear test (0 for clean outlines; more
     /// means a self-touching outline the triangulator had to force).
     pub forced_triangles: usize,
@@ -347,6 +354,8 @@ struct GlyphGeom {
     /// Bevel inset in grid units actually used.
     inset: f64,
     reduced: bool,
+    /// A bevel was asked for but is narrower than [`MIN_BEVEL_STEP`].
+    dropped: bool,
     forced: usize,
 }
 
@@ -354,7 +363,8 @@ const MITER_LIMIT: f64 = 3.0;
 /// Smallest step, in grid units, between two bevel rings. Ring points are
 /// rounded to the grid, so a smaller step can round to no step at all: the
 /// rings coincide in x and y and a bevel face stands vertical. Bevels
-/// narrower than one grid unit (under 1/7000 of the cap height) are
+/// narrower than one grid unit (under 1/7168 of the cap height in the
+/// built-in font) are
 /// dropped, and the ring count drops until every step is a grid unit.
 const MIN_BEVEL_STEP: f64 = 1.0;
 
@@ -463,6 +473,7 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
             w = 0.0;
         }
     }
+    let dropped = w > 0.0 && w < MIN_BEVEL_STEP;
     if w < MIN_BEVEL_STEP {
         w = 0.0;
     }
@@ -490,6 +501,7 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
         shapes: sg,
         inset: w,
         reduced,
+        dropped,
         forced,
     }
 }
@@ -771,6 +783,8 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
     let mut one = Soup::default();
     let mut max_w = 0.0f64;
     let mut reduced: Vec<char> = Vec::new();
+    let mut dropped: Vec<char> = Vec::new();
+    let mut segs_used: Option<u32> = None;
     let mut forced = 0;
     for (li, (items, width)) in lines.iter().enumerate() {
         max_w = max_w.max(*width);
@@ -808,6 +822,13 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
                 if g.reduced && !reduced.contains(&c) {
                     reduced.push(c);
                 }
+                if g.dropped && !dropped.contains(&c) {
+                    dropped.push(c);
+                }
+                if g.inset > 0.0 {
+                    let n = bevel_segments_for(g.inset, o.bevel_segments) as u32;
+                    segs_used = Some(segs_used.map_or(n, |m| m.min(n)));
+                }
                 add_glyph_geom(target, g, x0 + pen, baseline, scale, o);
             }
             if target.faces.len() == before {
@@ -833,6 +854,8 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
         width: max_w as f32,
         height: height as f32,
         bevel_reduced: reduced,
+        bevel_dropped: dropped,
+        bevel_segments_used: segs_used,
         forced_triangles: forced,
     })
 }

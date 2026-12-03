@@ -509,7 +509,10 @@ fn replayable_config() -> proptest::prelude::ProptestConfig {
         .unwrap_or(48);
     let seed = std::env::var("PROPTEST_RNG_SEED")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("PROPTEST_RNG_SEED={v:?} is not a u64"))
+        })
         .unwrap_or_else(|| {
             std::collections::hash_map::RandomState::new()
                 .build_hasher()

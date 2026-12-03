@@ -1387,7 +1387,8 @@ That renders fine; for one clean solid (e.g. for 3D printing), use
   Text is built on a fine grid (7168 steps per cap height in the built-in
   font, 16 per font unit in a loaded one): a
   bevel narrower than one step is left out, and a narrow bevel gets fewer
-  rings, so that no two rings fall on the same grid point.
+  rings, so that no two rings fall on the same grid point. Each warns
+  (`bevel ... left out on ...`, `bevel_segments N lowered to M`).
 * `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
   font's outlines (flat curves get 1). A glyph may have at most 50000
   points once flattened (composite glyphs count every part they use), a

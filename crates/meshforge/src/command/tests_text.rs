@@ -286,6 +286,49 @@ fn create_text_bevel_on_builtin() {
     assert_eq!(e["field"], "bevel_segments");
 }
 
+/// Bevels too narrow for the text grid are not silent: a dropped bevel and
+/// a lowered ring count each warn.
+#[test]
+fn create_text_narrow_bevel_warnings() {
+    let mut s = Session::new();
+    // 0.0001 of a 1-unit cap is under one grid step (1/7168): left out.
+    let r = ok(
+        &mut s,
+        json!({"op":"create_text","text":"HI","name":"thin","size":1,"depth":0.1,"bevel":0.0001,"bevel_segments":3}),
+    );
+    let w: Vec<&str> = r["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(w.iter().any(|m| m.contains("left out on \"HI\"")), "{r}");
+    assert!(!w.iter().any(|m| m.contains("lowered")), "{r}");
+    // 0.002 is ~14 grid steps: too narrow for 16 rings, so fewer are used.
+    let r = ok(
+        &mut s,
+        json!({"op":"create_text","text":"H","name":"narrow","size":1,"depth":0.1,"bevel":0.002,"bevel_segments":16}),
+    );
+    let w: Vec<&str> = r["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        w.iter()
+            .any(|m| m.starts_with("bevel_segments 16 lowered to 4: bevel too narrow")),
+        "{r}"
+    );
+    assert!(!w.iter().any(|m| m.contains("left out")), "{r}");
+    // A bevel wide enough for every ring: no warning.
+    let r = ok(
+        &mut s,
+        json!({"op":"create_text","text":"H","name":"wide","size":1,"depth":0.1,"bevel":0.03,"bevel_segments":16}),
+    );
+    assert!(r.get("warnings").is_none(), "{r}");
+}
+
 #[cfg(feature = "ttf")]
 #[test]
 fn load_font_limits_and_hostile_fonts() {
