@@ -433,3 +433,30 @@ taper-aware cover, C7 no baby cards.
 | od mean | 5.75 | 6.19 | 9.1 |
 | coherence mean / p10 | 0.69 / 0.04 | 0.82 / 0.31 | 0.85 / 0.64 |
 | front away-from-parting p10 | -0.9 | 0.29 | 0.15 |
+
+### Loop C, round 4 (C17-C18): where the three-quarter holes are; man game stops here
+
+- `MF_COV_DEBUG=<dir>` now also writes `holes_NNN.png`, the hole pixels in
+  magenta over each still (for each view, ours then the bake).
+- In the three-quarter view (C17e, `covdbg/holes_005.png`), the holes are
+  many small gaps between the clump cards across the top and side, not one
+  region. The bake (`holes_007.png`) shows a smooth swept layer with no
+  holes; its bare scalp is outside the hair, above the ear, so it isn't
+  counted as holes.
+- An inner layer of 62 cards plus 62 clump cards (C18i) still shows the
+  top through the cards. Rigging the inner layer as lying cards (C18)
+  smooths the look but leaves holes at 3.36 and makes card-head
+  crossings worse (38), so it is off by default.
+- Temple root narrowing plus a 0.5 mm last push-out (C17x): front bins
+  1-6 are at or above the bake, bin 7 is 5 mm under; cc 1234.
+
+| man game | C16 | C17x | C18 | bake |
+|---|---|---|---|---|
+| holes stills | 3.20 | 3.51 | 3.36 | 0.31 |
+| holes run | 1.09 | 1.15 | 1.87 | 2.56 |
+| cc pairs | 1293 | 1234 | 932 | 866 |
+| c-head>root | 21 | 20 | 38 | 26 |
+| coherence p10 | 0.31 | 0.31 | 0.12 | 0.64 |
+
+Still-image holes did not drop below 2.0 in two runs after C16, so man
+game stops here (the coordinator's rule) and bob game is next.
