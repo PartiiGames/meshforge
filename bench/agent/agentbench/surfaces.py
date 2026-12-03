@@ -169,7 +169,7 @@ class FarmBlenderSurface(BlenderSurface):
 
     MAX_SCRIPT = 60000
 
-    def __init__(self, cache="agentbench", run_key="run", blender_version="5.0.1", timeout_s=900):
+    def __init__(self, cache="agentbench", run_key="run", blender_version="5.0.1", timeout_s=570):
         super().__init__("blender", timeout_s)
         self.cache = cache
         self.run_key = run_key
@@ -180,12 +180,22 @@ class FarmBlenderSurface(BlenderSurface):
         cmd = ("set -u; C=\"$K2_JOB_CACHE\"; B=\"$C/blender-%s-linux-x64/blender\"; R=\"$C/agentbench/%s\"; mkdir -p \"$R\"; "
                "if [ ! -x \"$B\" ]; then echo '<<<AB_RESULT>>>'; echo; echo '<<<AB_NOBLENDER>>>'; exit 3; fi; %s"
                % (self.blender_version, self.run_key, body))
-        p = subprocess.run(["k2", "compute", "run", "--no-source", "--cache", self.cache, "--cache-required",
-                            "--cpus", "2", "--mem", "4G", "--stall-timeout", "off", "--wait", "--max-wait", "14m",
-                            "--", "bash", "-c", cmd], text=True, capture_output=True, timeout=self.timeout_s)
-        out = p.stdout
-        if "<<<AB_RESULT>>>" not in out:
-            return None, (out[-1200:] + p.stderr[-800:]).strip()
+        import re
+        try:
+            p = subprocess.run(["k2", "compute", "run", "--no-source", "--cache", self.cache, "--cache-required",
+                                "--cpus", "2", "--mem", "4G", "--stall-timeout", "off", "--wait", "--max-wait", "9m",
+                                "--", "bash", "-c", cmd], text=True, capture_output=True, timeout=self.timeout_s)
+            out, err = p.stdout, p.stderr
+        except subprocess.TimeoutExpired as e:
+            out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+            err = "timed out"
+        if "<<<AB_END>>>" not in out:
+            # never let a late job change the scene after the agent was told the call failed
+            m = re.search(r"job ([0-9a-f]{8})", out + err)
+            if m:
+                subprocess.run(["k2", "compute", "cancel", m.group(1)], capture_output=True, timeout=60)
+            return None, ("the farm job did not finish within 9 minutes and was cancelled; nothing changed. "
+                          + (out[-600:] + err[-400:]).strip())
         payload = out.split("<<<AB_RESULT>>>", 1)[1].split("<<<AB_END>>>", 1)[0]
         if "<<<AB_NOBLENDER>>>" in payload:
             return None, "Blender is not installed in the farm cache (run the setup job first)"
@@ -215,10 +225,7 @@ class FarmBlenderSurface(BlenderSurface):
                 f"\"$B\" -b --factory-startup --python-exit-code 1 $S --python \"$R/wrapper.py\" -- \"$R/call_{n}.py\" \"$R/scene.blend\" \"$R/call_{n}.json\" > \"$R/call_{n}.log\" 2>&1; "
                 f"echo '<<<AB_RESULT>>>'; [ -f \"$R/call_{n}.json\" ] && base64 -w0 \"$R/call_{n}.json\"; echo; "
                 f"echo '<<<AB_LOG>>>'; tail -c 1500 \"$R/call_{n}.log\" | base64 -w0; echo; echo '<<<AB_END>>>'")
-        try:
-            data, log = self._job(body)
-        except subprocess.TimeoutExpired:
-            return "exit: error\nthe farm job did not finish in time; nothing changed", False
+        data, log = self._job(body)
         if data is None:
             return truncate(f"exit: error\nBlender did not finish the script:\n{log}", limit), False
         r = json.loads(data)
