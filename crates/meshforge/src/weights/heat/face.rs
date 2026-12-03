@@ -753,12 +753,17 @@ fn throat_pass(
         .map(|s| rig.pos[s.clavicle as usize][1])
         .sum::<f32>()
         / rig.shoulders.len() as f32;
-    let y1 = f.m[1] - SC_Y * e;
+    let (sc_y, sc_z0, sc_zw) = (tun("SC_Y", SC_Y), tun("SC_Z0", SC_Z0), tun("SC_ZW", SC_ZW));
+    let y1 = f.m[1] - sc_y * e;
     let n = w.len().min(pos.len());
     if y1 <= yc {
         return 0;
     }
-    let inside = mouth_inside(pos, adj, f, zr);
+    let inside = if tun("MI", 1.0) == 0.0 {
+        vec![false; pos.len()]
+    } else {
+        mouth_inside(pos, adj, f, zr)
+    };
     let mut mask = vec![false; w.len()];
     let mut out: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..n {
@@ -784,7 +789,7 @@ fn throat_pass(
         let mut m1 = 0.0;
         if p[1] > yc && s > 0.0 {
             let cap = 1.0 - smoothstep((p[1] - yc) / (y1 - yc));
-            let fz = smoothstep((p[2] - (zr + SC_Z0 * e)) / (SC_ZW * e));
+            let fz = smoothstep((p[2] - (zr + sc_z0 * e)) / (sc_zw * e));
             m1 = ((s - cap).max(0.0) * fz).min(s);
         }
         // Mouth's inside: neck chain and trunk → head.

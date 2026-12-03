@@ -1656,6 +1656,41 @@ fn hlab_pose(s: &Skeleton, arms: Option<(f32, f32)>, turns: &[(&str, [f32; 3], f
 /// hlab's fold measure: welded edges with every vertex of both faces at
 /// |x| < 0.85 of the upper arm joint's |x| and y above the hips + 0.14 m
 /// (1.75 m body), no upper limit; over the vertices in `mask`.
+/// Teeth, gums and tongue in hlab's files: vertices whose `COLOR_0` alpha
+/// is under 255 (hlab marks them 253 and 254). hlab writes their rows
+/// itself (one joint each, or the tongue chain), so a re-solve of a cut
+/// file (where our shell classifier may miss the teeth) copies the file's
+/// rows there, as hlab's export does.
+fn hlab_marked(b: &Body) -> Vec<bool> {
+    let key = |p: [f32; 3]| [(p[0] * 1e5).round() as i64, (p[1] * 1e5).round() as i64, (p[2] * 1e5).round() as i64];
+    let mut set = std::collections::HashSet::new();
+    for pi in 0.. {
+        let Ok(raw) = meshforge::io::gltf::read_primitive(&b.glb, 0, pi) else {
+            break;
+        };
+        let (Some(pos), Some(col)) = (raw.attribute("POSITION"), raw.attribute("COLOR_0")) else {
+            continue;
+        };
+        for (p, c) in pos.chunks_exact(3).zip(col.chunks_exact(4)) {
+            if (c[3] * 255.0).round() < 255.0 {
+                set.insert(key([p[0], p[1], p[2]]));
+            }
+        }
+    }
+    b.pos.iter().map(|p| set.contains(&key(*p))).collect()
+}
+
+fn keep_marked(b: &Body, w: &mut [Influences4], refw: &[Influences4]) {
+    if !b.cut {
+        return;
+    }
+    for (v, m) in hlab_marked(b).into_iter().enumerate() {
+        if m && v < w.len() && v < refw.len() {
+            w[v] = refw[v];
+        }
+    }
+}
+
 /// Development: with `FACE2_DUMP=<dir>`, writes `b`'s positions and the
 /// rows `w` to `<dir>/<tag>.rows` (u32 count, then per vertex 3 f32, 4 u16,
 /// 4 f32) and the joint names to `<tag>.names`.
@@ -2115,8 +2150,10 @@ fn face_jaw_probes() {
         };
         let u = upper(&b.skel);
         let bands = face_bands(b, &f);
-        let off = solve(b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
-        let on = solve(b, &AutoWeightsOptions::default());
+        let mut off = solve(b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let mut on = solve(b, &AutoWeightsOptions::default());
+        keep_marked(b, &mut off, refw);
+        keep_marked(b, &mut on, refw);
         eprintln!(
             "{}: seam y {:.1} z {:.1}, eyes y {:.1}, E {:.1} cm; bands {}",
             b.name, f.seam_y * 100.0, f.seam_z * 100.0, f.eye_y * 100.0, f.e * 100.0,
@@ -2348,8 +2385,10 @@ fn face2_shipped() {
         let mh_on_f: Vec<Influences4> = (0..bf.pos.len())
             .map(|v| nearest(&bm.pos, &all, bf.pos[v]).map_or(([0; 4], [0.0; 4]), |(u, _)| bm.weights[u]))
             .collect();
-        let off = solve(&bf, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
-        let on = solve(&bf, &AutoWeightsOptions::default());
+        let mut off = solve(&bf, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let mut on = solve(&bf, &AutoWeightsOptions::default());
+        keep_marked(&bf, &mut off, &bf.weights);
+        keep_marked(&bf, &mut on, &bf.weights);
         let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
         let row = |label: &str, b: &Body, w: &[Influences4]| -> Option<(f32, f32, f32)> {
             let f = face_ref(b, &b.weights)?;
