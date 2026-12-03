@@ -223,8 +223,14 @@ fn baby_cards_lie_flat_and_roots_sink() {
     };
     for c in baby.cards.iter().filter(|c| c.kind == CardKind::Baby) {
         for v in c.first_vertex..c.first_vertex + 2 * c.rows {
+            // Near a head vertex (the synthetic head's vertices are ~13 mm
+            // apart) and facing out of the head: lying on the scalp.
             let p = baby.positions[v as usize];
-            assert!(head_r(p) < 0.006, "baby card off the scalp: {p:?} {}", head_r(p));
+            assert!(head_r(p) < 0.010, "baby card off the scalp: {p:?} {}", head_r(p));
+            let n = baby.normals[v as usize];
+            let d = [p[0] - g.center[0], p[1] - g.center[1], p[2] - g.center[2]];
+            let cos = (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / r(p);
+            assert!(cos > 0.7, "baby card not lying flat: cos {cos}");
         }
         assert!(c.length > 0.015 && c.length < 0.026, "{}", c.length);
     }
