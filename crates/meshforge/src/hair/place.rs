@@ -206,7 +206,7 @@ pub(crate) fn place_units(
             // rooted within `comb` on this side (the same kind for the
             // clump layer), weighted by nearness.
             let comb = opts.place_comb;
-            let mut acc = vec![[0.0f32; 3]; NS];
+            let mut acc = [[0.0f32; 3]; NS];
             let mut wsum = 0.0f32;
             if comb > 0.0 {
                 rgrid.query([p[0] - comb, p[1] - comb, p[2] - comb], [p[0] + comb, p[1] + comb, p[2] + comb], &mut buf);
