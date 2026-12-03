@@ -208,15 +208,15 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // and off).
     ("cc0/phone", 0x72410eac678a0f89, 0x72410eac678a0f89),
     ("cc0/phone/correctives", 0x72410eac678a0f89, 0x72410eac678a0f89),
-    ("cc0/game", 0xbba78ac5370ff8d5, 0xbba78ac5370ff8d5),
-    ("cc0/game/correctives", 0xa261642380609e6c, 0xa261642380609e6c),
-    ("cc0/game/hlab-shoulder", 0xaad128f1477c3240, 0xaad128f1477c3240),
+    ("cc0/game", 0xce06f2361c18ccf6, 0xce06f2361c18ccf6),
+    ("cc0/game/correctives", 0xa337605782685b57, 0xa337605782685b57),
+    ("cc0/game/hlab-shoulder", 0xe287a43bfee7ff28, 0xe287a43bfee7ff28),
     ("cc0/full", 0xe34c53e1d77fc9be, 0xe34c53e1d77fc9be),
     ("cc0/full/correctives", 0x0401329a584e42e1, 0x0401329a584e42e1),
-    ("cc0/transfer/shorts", 0xfdaf6ece1c75c842, 0xfdaf6ece1c75c842),
-    ("cc0/transfer/top", 0x899d70957ae584eb, 0x899d70957ae584eb),
-    ("cc0/transfer/shorts/garments", 0xc0450abb810555e9, 0),
-    ("cc0/transfer/top/garments", 0xcb38cefcb03c7229, 0),
+    ("cc0/transfer/shorts", 0x4afcbd75bb12e420, 0x4afcbd75bb12e420),
+    ("cc0/transfer/top", 0x241a33acd71a838d, 0x241a33acd71a838d),
+    ("cc0/transfer/shorts/garments", 0xb1decc41b8f74613, 0),
+    ("cc0/transfer/top/garments", 0x6d4122ef7e949b9c, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -269,11 +269,11 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
     ("cc0/phone", 0x72410eac678a0f89),
-    ("cc0/game", 0xbba78ac5370ff8d5),
-    ("cc0/game/hlab-shoulder", 0xaad128f1477c3240),
+    ("cc0/game", 0xce06f2361c18ccf6),
+    ("cc0/game/hlab-shoulder", 0xe287a43bfee7ff28),
     ("cc0/full", 0xe34c53e1d77fc9be),
-    ("cc0/transfer/shorts", 0xfdaf6ece1c75c842),
-    ("cc0/transfer/top", 0x899d70957ae584eb),
+    ("cc0/transfer/shorts", 0x4afcbd75bb12e420),
+    ("cc0/transfer/top", 0x241a33acd71a838d),
 ];
 
 #[test]

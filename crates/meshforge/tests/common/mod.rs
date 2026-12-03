@@ -309,6 +309,30 @@ pub const ROW_CHANGE_EPS: f32 = 1e-6;
 
 /// Largest difference of one joint's weight between two rows (joints
 /// matched by id, a missing joint weighing 0).
+/// The locality gate's `belly` region (design §20.10), shared by
+/// `locality_ref` and `cc0_shoulder_style`: between the `Hips` and `Spine2`
+/// joints' heights, in front of the `Spine` joint, within 0.7 of the
+/// shoulders' half span of the midline, measured as the clavicle pass does
+/// (the midline through the `Neck` joint, the half span from it to that
+/// side's arm joint). Joints are found by name after any `prefix:`.
+pub fn belly_region(s: &Skeleton) -> impl Fn(Point3) -> bool {
+    let j = |n: &str| {
+        let b = s
+            .bones
+            .iter()
+            .find(|b| b.name.rsplit(':').next() == Some(n))
+            .unwrap_or_else(|| panic!("belly region: no {n} joint"));
+        [b.bind[12], b.bind[13], b.bind[14]]
+    };
+    let (hips, spine, s2, la, ra, nk) =
+        (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"), j("Neck"));
+    let cx = nk[0];
+    move |p: Point3| {
+        let a = if (p[0] - cx) * (la[0] - cx) > 0.0 { la } else { ra };
+        p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * (a[0] - cx).abs()
+    }
+}
+
 pub fn row_delta(a: &Influences4, b: &Influences4) -> f32 {
     a.0.iter()
         .chain(&b.0)

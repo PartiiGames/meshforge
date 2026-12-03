@@ -99,11 +99,6 @@ fn read_ref(p: &PathBuf) -> Vec<Influences4> {
         .collect()
 }
 
-fn find(s: &Skeleton, n: &str) -> Option<Point3> {
-    let b = s.bones.iter().find(|b| b.name.rsplit(':').next() == Some(n))?;
-    Some([b.bind[12], b.bind[13], b.bind[14]])
-}
-
 #[test]
 fn locality_vs_ref() {
     let (Some(fs), Ok(rf)) = (files(), std::env::var("LOC_REF")) else { return };
@@ -115,20 +110,7 @@ fn locality_vs_ref() {
         assert_eq!(r.len(), w.len(), "{label}: row count differs from the reference");
         let inside: Box<dyn Fn(Point3) -> bool> = match region.as_str() {
             "none" => Box::new(|_| false),
-            "belly" => {
-                let j = |n| find(&skel, n).unwrap_or_else(|| panic!("{label}: no {n} joint"));
-                let (hips, spine, s2, la, ra, nk) =
-                    (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"), j("Neck"));
-                let cx = nk[0];
-                // The side's half span: the neck joint to that side's arm joint.
-                let hs_of = move |x: f32| {
-                    let a = if (x - cx) * (la[0] - cx) > 0.0 { la } else { ra };
-                    (a[0] - cx).abs()
-                };
-                Box::new(move |p: Point3| {
-                    p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * hs_of(p[0])
-                })
-            }
+            "belly" => Box::new(common::belly_region(&skel)),
             x => panic!("LOC_REGION {x}: none or belly"),
         };
         let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);

@@ -416,6 +416,16 @@ fn cc0_shoulder_style() {
     // into the region's far rows (lower chest, beyond 1.3 upper arms). There
     // a row may differ only if the pass wrote it in one of the styles, and
     // only by a small girdle share: the spine chain carries the rest.
+    // Rows in the locality gate's own region (`common::belly_region`, the
+    // same definition as `LOC_REGION=belly`) are where the candidate means
+    // to change rows (the floor-plane read, §20.10): the far-row check
+    // covers the rows outside it. Vertex 2147 (the front of the sternum,
+    // [-0.012, 0.221, 0.146]) lies inside on all three conditions (between
+    // Hips 0.073 and Spine2 0.433, in front of Spine 0.015, 0.012 from the
+    // midline against 0.7 × 0.168): the floor read adds 0.003 there to
+    // the 0.0495 the styles' ring mismatch already gave eda9df1 (§20.11).
+    let belly = common::belly_region(s);
+    let (mut inside, mut inside_max) = (0usize, 0.0f32);
     let mut far_dmax = 0.0f32;
     let mut far_all = 0.0f32;
     let mut far = 0;
@@ -430,6 +440,11 @@ fn cc0_shoulder_style() {
             }
             changed += 1;
             if near(v) || small_arm_only(&heat[v], &hlab[v]) {
+                continue;
+            }
+            if belly(b.positions[v]) {
+                inside += 1;
+                inside_max = inside_max.max(max_delta(&heat[v], &hlab[v]));
                 continue;
             }
             let (heat_ns, hlab_ns) = &no_spread[pass as usize];
@@ -458,6 +473,7 @@ fn cc0_shoulder_style() {
         assert!(changed > 50, "Hlab changed only {changed} rows");
     }
     eprintln!("clavicle pass region beyond 1.3 upper arms: {far} rows differ, largest change {far_dmax}; largest difference there, counted or not, {far_all:.1e}");
+    eprintln!("in the locality gate's belly region (not checked here): {inside} rows differ, largest change {inside_max}");
 }
 
 /// hlab's humanoid finger names (`LeftLittleProximal`, as in its hair

@@ -2013,7 +2013,10 @@ clavicle cap differs with and without it): their own result on them,
 fading over `FLOOR_FADE` = 0.1 clavicle lengths to the result without the
 read. The read thus changes no row beyond that band, whatever the
 smoothing spreads. The read itself now ends `FLOOR_FADE` below the
-clavicles' parent joint, so the band stays under `Spine2` too.
+clavicles' parent joint, so the band stays under `Spine2` too. With the
+rings as in eda9df1, no row outside the belly changed by more than 1e-6
+on any of the 37 files (largest 6e-8; boat bx_9v2vu2yj); the older bow
+68.2.
 
 The gate fails on a row outside the region that changed by more than
 0.002 of weight, and reports, without failing, every row outside that
@@ -2042,8 +2045,22 @@ ring count set from the mean edge of the triangles the caps had changed,
 a set that depends on the style: the default style changed 588 rows (3
 rings, which reach the row and smooth it, 0.606 → 0.553), `Hlab` 449 (2
 rings, which do not). The floor read's reach (0.3–0.6) plays no part.
-**Fix:** the ring and step counts come from the mean edge of the
-smoothing region's triangles, which is geometry only.
+**Tried and dropped for now:** ring and step counts from the mean edge of
+the smoothing region's triangles (geometry only) make the styles agree
+(cc0 passes), but move the ring count by one on most bodies, so the
+smoothing's reach changes over the whole chest and neck: against eda9df1,
+34 of 37 files changed outside the belly by up to 0.38 (boat
+bx_5tmw2c2d). That is a wider change for hlab to judge against a new
+reference, kept as a separate item. The rings stay as in eda9df1.
+
+**The test's region.** `cc0_shoulder_style` checks the far rows outside
+the locality gate's own region (`common::belly_region`, the definition
+`LOC_REGION=belly` uses), where the candidate means to change rows.
+Vertex 2147 lies inside it on the CC0 body on all three conditions:
+height 0.221 between `Hips` 0.073 and `Spine2` 0.433, z 0.146 in front of
+`Spine` 0.015, 0.012 from the midline against 0.7 × 0.168. There the
+floor read adds 0.003 to the 0.0495 the ring mismatch already gave
+eda9df1. The far-row limit stays at eda9df1's 0.04955.
 
 ## Method sources and patent status
 
