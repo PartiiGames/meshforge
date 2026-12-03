@@ -2121,6 +2121,44 @@ fn face_jaw_probes() {
             eprintln!("{line}");
             jaw_means.push((jm, follow, still));
         }
+        if std::env::var("FACE_WHERE").is_ok() {
+            let name = |j: usize| b.skel.bones[j].name.rsplit(':').next().unwrap_or("").to_string();
+            let row = |r: &Influences4| (0..4).filter(|&k| r.1[k] > 0.0).map(|k| format!("{} {:.2}", name(r.0[k] as usize), r.1[k])).collect::<Vec<_>>().join(" ");
+            let mut js = String::new();
+            for j in 0..b.skel.len() {
+                let n = name(j);
+                if n.contains("pine") || n.contains("eck") || n == "Head" || n == "Jaw" {
+                    let p = jp(&b.skel, j);
+                    js += &format!(" {n} [{:.1},{:.1},{:.1}]", p[0] * 100.0, (p[1] - f.seam_y) * 100.0, (p[2] - f.seam_z) * 100.0);
+                }
+            }
+            eprintln!("    joints (y, z from the seam, cm):{js}");
+            // Under the chin: the front of the neck, 0.6-1.4 E below the seam.
+            let ids: Vec<usize> = (0..b.solve_n).filter(|&v| {
+                let p = b.pos[v];
+                b.skin[v] && (p[0] - f.cx).abs() < 0.5 * f.e && p[1] < f.seam_y - 0.6 * f.e && p[1] > f.seam_y - 1.4 * f.e && p[2] > f.seam_z - 1.0 * f.e
+            }).collect();
+            for (label, w) in [("reference", refw), ("pass off", &off), ("pass on", &on)] {
+                let mut tot = std::collections::BTreeMap::<String, f32>::new();
+                for &v in &ids {
+                    for k in 0..4 {
+                        *tot.entry(name(w[v].0[k] as usize)).or_default() += w[v].1[k] / ids.len().max(1) as f32;
+                    }
+                }
+                let t = tot.iter().filter(|x| *x.1 > 0.01).map(|(k, x)| format!("{k} {x:.2}")).collect::<Vec<_>>().join(" ");
+                eprintln!("    under chin ({} rows) {label}: {t}", ids.len());
+            }
+            let q = skin_lbs(&b.pos, &on, &b.skel, &hd_pose);
+            if let (_, _, Some((ta, tc))) = fold_edge(&b.pos, &q, &skin_p) {
+                let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
+                vs.sort_unstable();
+                vs.dedup();
+                for v in vs {
+                    let v = v as usize;
+                    eprintln!("    hd-on v{v} [{:.1},{:.1},{:.1}] ref: {} | off: {} | on: {}", b.pos[v][0] * 100.0, (b.pos[v][1] - f.seam_y) * 100.0, (b.pos[v][2] - f.seam_z) * 100.0, row(&refw[v]), row(&off[v]), row(&on[v]));
+                }
+            }
+        }
         // Locality.
         let (mut changed, mut hand, mut leg, mut low) = (0, 0, 0, 0);
         if let Some(u) = &u {
