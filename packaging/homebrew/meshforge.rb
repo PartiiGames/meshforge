@@ -41,7 +41,7 @@ class Meshforge < Formula
     system bin/"meshforge", "apply", "-e",
            '{"op":"create_primitive","kind":"cube","name":"crate"}', "-o", testpath/"crate.glb"
     assert_path_exists testpath/"crate.glb"
-    assert_match(/"faces":\s*6/, shell_output("#{bin}/meshforge info #{testpath}/crate.glb"))
+    assert_match(/"triangles":\s*12/, shell_output("#{bin}/meshforge info #{testpath}/crate.glb"))
     system bin/"meshforge", "preview", testpath/"crate.glb", "-o", testpath/"crate.png"
     assert_path_exists testpath/"crate.png"
   end
