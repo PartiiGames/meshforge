@@ -1472,6 +1472,87 @@ convert it);
 for data over 32 MB. Builds without the `ttf` cargo
 feature answer `unsupported_op`.
 
+### create_skeleton / auto_weights / transfer_weights
+
+Rigging: rig a model inside the session, and re-rig it after editing it. A
+**skeleton** is a named list of joints; objects bound to one carry skin
+weights, and `export_glb` writes them as a glTF skin (three.js, Godot,
+Unity and Blender read it). `import_gltf` of a rigged `.glb` keeps its
+skeleton, named like the import (`name`, else `skeleton`, made unique);
+`query` lists skeletons with their joint counts.
+
+`create_skeleton` makes one from joints `{name, parent?, head, tail?}`,
+parents first. `head` is where the joint sits; a joint with children ends
+at the child it points to, and a joint without children ends at its
+`tail` (a `<name>_end` tip joint is added there; tips never take weight).
+Binds have no rotation. Joints named like helpers (`root`, `ik_*`,
+`socket_*`) take no weight: the result warns.
+
+```json
+{"op":"create_skeleton","name":"arm_rig","joints":[{"name":"upper","head":[0,0,0]},{"name":"lower","parent":"upper","head":[0,1,0],"tail":[0,2,0]}]}
+```
+
+Result: `"skeleton":{"name":"arm_rig","joints":3,"tips":["lower_end"]}`.
+
+`auto_weights` solves bone-heat weights for `objects` together (a body
+and its separate parts) against a skeleton: `skeleton` names one in the
+session, or inline `joints` make a new one (named `skeleton`, default
+`skeleton` made unique). Without either, the session's only skeleton is
+used. The objects are bound to the skeleton and earlier weights are
+replaced, so run it again after editing (new vertices from `extrude`,
+`subdivide` and the like start without weights). Up to 4 influences per
+vertex, summing to 1. Options: `profile` (`default`, or
+`correctives_runtime` for runtimes that apply pose-driven corrective
+shapes) and `shoulder_style` (`heat`, or `correctives`). It is one undo
+step (with the skeleton it made). Builds without the `weights` cargo
+feature answer `unsupported_op`.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"arm","radius":0.2,"height":2,"segments":12,"center":[0,1,0]},
+  {"op":"loop_cut","object":"arm","select":{"edges":"vertical"},"cuts":7},
+  {"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig"}
+]
+```
+
+Brief result line:
+`{"op":"auto_weights","object":"arm","ok":true,"skin":{"skeleton":"arm_rig","objects":1,"vertices":108,"weighted":108,"unweighted":0,"max_influences":2,"joints":3,"joints_used":2}}`.
+`unweighted` is 0, or a warning says how many vertices will not move. A
+full reply adds `skin.detail`: `dominant` (per joint, the vertices whose
+largest weight is on it), `objects` (`name`, `vertices`) and
+`fallback_used`.
+
+Inline joints, for a quick rig of a new prop:
+
+```json
+{"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig2","joints":[{"name":"base","head":[0,0,0]},{"name":"tip","parent":"base","head":[0,1,0],"tail":[0,2,0]}]}
+```
+
+`transfer_weights` copies weights from a skinned object (`from`) onto
+`object` (a sleeve, a prop held in a hand, an edited copy) by the closest
+source surface, filling the rest by inpainting, and binds it to the same
+skeleton. `exclude_joints` lists joint name prefixes the result must not
+use (`hair_` on a shirt). Full replies add `matched` and `inpainted`
+vertex counts to `skin.detail.objects`.
+
+```json
+[
+  {"op":"duplicate","object":"arm","name":"sleeve","scale":[1.1,1,1.1],"pivot":[0,1,0]},
+  {"op":"transfer_weights","object":"sleeve","from":"arm"}
+]
+```
+
+```json
+{"op":"transfer_weights","object":"sleeve","from":"arm","exclude_joints":["tip"]}
+```
+
+Errors: `invalid_argument` with a hint: field `joints` (a parent listed
+after its child or missing, a repeated or empty name), `skeleton` (no such
+skeleton, a new skeleton's name already taken, several skeletons and none
+named, or no joint that can take weight), `objects` (empty, repeated, or
+an object without faces), `from` (not skinned, or the same object),
+`exclude_joints` (a prefix that matches no joint; the hint lists them).
+
 ## Batches
 
 ```json

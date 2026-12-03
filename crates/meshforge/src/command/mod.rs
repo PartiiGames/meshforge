@@ -25,6 +25,7 @@ pub mod hints;
 mod ops_ext;
 mod preview;
 mod reply;
+mod rig_cmd;
 pub mod schema;
 pub mod schema_export;
 mod select;
@@ -41,6 +42,8 @@ mod tests_followups;
 mod tests_modifiers;
 #[cfg(test)]
 mod tests_reply;
+#[cfg(test)]
+mod tests_rig;
 #[cfg(test)]
 mod tests_shapes;
 #[cfg(test)]
@@ -2857,6 +2860,29 @@ impl Session {
             Command::LoadFont { name, data, path } => self.load_font(name, data, path),
             #[cfg(not(feature = "ttf"))]
             Command::LoadFont { .. } => Err(CommandError::unsupported("load_font", "ttf")),
+            Command::CreateSkeleton { name, joints } => self.create_skeleton(tx, op, name, joints),
+            #[cfg(feature = "weights")]
+            Command::AutoWeights {
+                objects,
+                skeleton,
+                joints,
+                profile,
+                shoulder_style,
+            } => self.auto_weights(tx, op, objects, skeleton, joints, profile, shoulder_style),
+            #[cfg(feature = "weights")]
+            Command::TransferWeights {
+                object,
+                from,
+                exclude_joints,
+            } => self.transfer_weights(tx, op, object, from, exclude_joints),
+            #[cfg(not(feature = "weights"))]
+            Command::AutoWeights { .. } => {
+                Err(CommandError::unsupported("auto_weights", "weights"))
+            }
+            #[cfg(not(feature = "weights"))]
+            Command::TransferWeights { .. } => {
+                Err(CommandError::unsupported("transfer_weights", "weights"))
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3152,7 +3178,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }
-        | Command::Untag { object, .. } => Some(object),
+        | Command::Untag { object, .. }
+        | Command::TransferWeights { object, .. } => Some(object),
+        Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
+        Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }

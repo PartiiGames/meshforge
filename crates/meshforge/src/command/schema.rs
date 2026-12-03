@@ -224,6 +224,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of loft sections {points?: [[x,z],...], y?: number, offset?: [x,y,z], scale?: number | [sx,sz], rotate_deg?: number | [rx,ry,rz]}",
     ),
     (
+        "joint[]",
+        "array of skeleton joints {name: string, parent?: string, head: [x,y,z], tail?: [x,y,z]}, parents first",
+    ),
+    (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
     ),
@@ -285,6 +289,23 @@ pub const LOFT_SECTION_FIELDS: &[Field] = &[
         "rotate_deg",
         "number | number[3]",
         "A twist around Y in degrees, or [rx, ry, rz] Euler degrees.",
+    ),
+];
+
+/// The keys of one skeleton joint (the `joint[]` type), in the order the
+/// GBNF grammar writes them.
+pub const JOINT_FIELDS: &[Field] = &[
+    Field::req("name", "string", "Unique joint name."),
+    Field::opt(
+        "parent",
+        "string",
+        "Parent joint name (listed earlier); omit for a root.",
+    ),
+    Field::req("head", "number[3]", "Joint position [x, y, z]."),
+    Field::opt(
+        "tail",
+        "number[3]",
+        "Where the bone ends; used for a joint without children (a <name>_end tip joint is added there).",
     ),
 ];
 
@@ -927,6 +948,37 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("path", "string", "Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path)."),
         ],
         example: r#"{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}"#,
+    },
+    OpSpec {
+        op: "create_skeleton",
+        summary: "Adds a named skeleton from joints {name, parent?, head, tail?}, parents first; binds have no rotation. A joint without children that has a tail gets a <name>_end tip joint there (tips take no weight). Use it with auto_weights. Returns skeleton {name, joints, tips}.",
+        fields: &[
+            Field::req("name", "string", "Skeleton name (must be new)."),
+            Field::req("joints", "joint[]", "Joints in order, parents before children: name (unique), parent (an earlier joint's name; omit for a root), head [x,y,z] (the joint), tail [x,y,z] (where a joint without children ends)."),
+        ],
+        example: r#"{"op":"create_skeleton","name":"arm_rig","joints":[{"name":"upper","head":[0,0,0]},{"name":"lower","parent":"upper","head":[0,1,0],"tail":[0,2,0]}]}"#,
+    },
+    OpSpec {
+        op: "auto_weights",
+        summary: "Automatic skin weights (bone heat) for objects, solved together, against a skeleton: one in the session (import_gltf of a rigged .glb, create_skeleton) or inline joints (makes a new skeleton). Binds the objects to it; export_glb writes the skin. Replaces earlier weights. Returns skin {skeleton, objects, vertices, weighted, unweighted, max_influences, joints, joints_used} (detail per joint and object in full replies).",
+        fields: &[
+            Field::req("objects", "string[]", "Objects to weight together (a body and its parts)."),
+            Field::opt("skeleton", "string", "Skeleton name; with joints, the new skeleton's name (default skeleton, made unique). Without joints it may be omitted when the session has exactly one skeleton."),
+            Field::opt("joints", "joint[]", "Inline joints {name, parent?, head, tail?}, parents first: makes a new skeleton, as create_skeleton."),
+            Field::opt("profile", "string", "default for plain skinning; correctives_runtime for runtimes that apply pose-driven corrective shapes (smoother finger roots).").def("\"default\"").enums(&["default", "correctives_runtime"]),
+            Field::opt("shoulder_style", "string", "heat, or correctives: a wider shoulder falloff for bodies that ship shoulder corrective shapes.").def("\"heat\"").enums(&["heat", "correctives"]),
+        ],
+        example: r#"{"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig"}"#,
+    },
+    OpSpec {
+        op: "transfer_weights",
+        summary: "Copies skin weights from a skinned object (from) onto another object (a garment, a prop, an edited copy) by closest surface plus inpainting, and binds it to the same skeleton. Returns skin like auto_weights (detail adds matched and inpainted vertices).",
+        fields: &[
+            Field::req("object", "string", "The object to weight."),
+            Field::req("from", "string", "The skinned source object."),
+            Field::opt("exclude_joints", "string[]", "Joint name prefixes the result must not use (e.g. hair_)."),
+        ],
+        example: r#"{"op":"transfer_weights","object":"sleeve","from":"arm"}"#,
     },
 ];
 
@@ -1600,7 +1652,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "section[]" | "joint[]" => arr(v, None, &|x: &Value| x.is_object()),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
@@ -1760,6 +1812,9 @@ mod tests {
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
             "number | number[2]" => json!([1.0, 0.5]),
             "section[]" => json!([{"points": [[0, 0], [1, 0], [0, 1]]}, {"y": 1}]),
+            "joint[]" => {
+                json!([{"name": "a", "head": [0, 0, 0]}, {"name": "b", "parent": "a", "head": [0, 1, 0], "tail": [0, 2, 0]}])
+            }
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

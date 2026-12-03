@@ -48,6 +48,7 @@ meshforge --version || cargo install meshforge-cli
 - After `boolean`, `subdivide` or `decimate` ids are renumbered: select again.
 - Skinning: `meshforge weights model.glb --skeleton-from rig.glb -o out.glb`;
   `meshforge transfer skinned.glb item.glb -o item_skinned.glb`.
+  In a session (re-rig after edits): ops `create_skeleton`, `auto_weights`, `transfer_weights`.
 
 ## Example: a crate with a recessed lid
 

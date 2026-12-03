@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    LOFT_SECTION_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    JOINT_FIELDS, LOFT_SECTION_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -167,6 +167,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
             json!({"anyOf": [scalar("number", f), type_schema("number[2]", &plain)]})
         }
         "section[]" => array(object_schema(LOFT_SECTION_FIELDS, &[]), None, None),
+        "joint[]" => array(object_schema(JOINT_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -495,6 +496,14 @@ impl Gbnf {
                 let obj = self.object("section", &members);
                 self.add(
                     "section-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "joint[]" => {
+                let members = self.members("joint", JOINT_FIELDS);
+                let obj = self.object("joint", &members);
+                self.add(
+                    "joint-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

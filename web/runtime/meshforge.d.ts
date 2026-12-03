@@ -114,6 +114,10 @@ declare module "meshforge" {
     closed?: boolean;
     /** checkpoint, restore, list_checkpoints, drop_checkpoint: the checkpoint store after the command. */
     checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
+    /** create_skeleton, and auto_weights with inline joints: the new skeleton (tips: the <name>_end joints added). */
+    skeleton?: { name: string; joints: number; tips?: string[] };
+    /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
+    skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1024,6 +1028,41 @@ declare module "meshforge" {
     /** Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path). */
     path?: string;
   }
+  /** Adds a named skeleton from joints {name, parent?, head, tail?}, parents first; binds have no rotation. A joint without children that has a tail gets a <name>_end tip joint there (tips take no weight). Use it with auto_weights. Returns skeleton {name, joints, tips}.
+   *  @example {"joints":[{"head":[0,0,0],"name":"upper"},{"head":[0,1,0],"name":"lower","parent":"upper","tail":[0,2,0]}],"name":"arm_rig","op":"create_skeleton"} */
+  export interface CreateSkeletonCommand {
+    op: "create_skeleton";
+    /** Skeleton name (must be new). */
+    name: string;
+    /** Joints in order, parents before children: name (unique), parent (an earlier joint's name; omit for a root), head [x,y,z] (the joint), tail [x,y,z] (where a joint without children ends). */
+    joints: Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>;
+  }
+  /** Automatic skin weights (bone heat) for objects, solved together, against a skeleton: one in the session (import_gltf of a rigged .glb, create_skeleton) or inline joints (makes a new skeleton). Binds the objects to it; export_glb writes the skin. Replaces earlier weights. Returns skin {skeleton, objects, vertices, weighted, unweighted, max_influences, joints, joints_used} (detail per joint and object in full replies).
+   *  @example {"objects":["arm"],"op":"auto_weights","skeleton":"arm_rig"} */
+  export interface AutoWeightsCommand {
+    op: "auto_weights";
+    /** Objects to weight together (a body and its parts). */
+    objects: string[];
+    /** Skeleton name; with joints, the new skeleton's name (default skeleton, made unique). Without joints it may be omitted when the session has exactly one skeleton. */
+    skeleton?: string;
+    /** Inline joints {name, parent?, head, tail?}, parents first: makes a new skeleton, as create_skeleton. */
+    joints?: Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>;
+    /** default for plain skinning; correctives_runtime for runtimes that apply pose-driven corrective shapes (smoother finger roots). Default "default". */
+    profile?: "default" | "correctives_runtime";
+    /** heat, or correctives: a wider shoulder falloff for bodies that ship shoulder corrective shapes. Default "heat". */
+    shoulder_style?: "heat" | "correctives";
+  }
+  /** Copies skin weights from a skinned object (from) onto another object (a garment, a prop, an edited copy) by closest surface plus inpainting, and binds it to the same skeleton. Returns skin like auto_weights (detail adds matched and inpainted vertices).
+   *  @example {"from":"arm","object":"sleeve","op":"transfer_weights"} */
+  export interface TransferWeightsCommand {
+    op: "transfer_weights";
+    /** The object to weight. */
+    object: string;
+    /** The skinned source object. */
+    from: string;
+    /** Joint name prefixes the result must not use (e.g. hair_). */
+    exclude_joints?: string[];
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1075,7 +1114,10 @@ declare module "meshforge" {
     | RevolveCommand
     | LoftCommand
     | CreateTextCommand
-    | LoadFontCommand;
+    | LoadFontCommand
+    | CreateSkeletonCommand
+    | AutoWeightsCommand
+    | TransferWeightsCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

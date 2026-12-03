@@ -924,6 +924,159 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Adds a named skeleton from joints (head positions, parents first).
+    /// A leaf joint with a `tail` gets a `<name>_end` tip joint there.
+    CreateSkeleton {
+        /// Skeleton name (must be new).
+        name: String,
+        /// Joints, parents before children.
+        joints: Vec<JointArg>,
+    },
+    /// Automatic skin weights (bone heat) for objects against a skeleton:
+    /// one in the session (`skeleton`) or a new one from inline `joints`.
+    /// The objects are weighted together and bound to the skeleton.
+    AutoWeights {
+        /// Objects to weight (solved together: a body and its parts).
+        objects: Vec<String>,
+        /// Skeleton name: an existing one (e.g. from `import_gltf`), or the
+        /// name of the new one when `joints` is given (default `skeleton`).
+        /// Without `joints` it may be omitted when the session has exactly
+        /// one skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Inline joints: makes a new skeleton (as `create_skeleton`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joints: Option<Vec<JointArg>>,
+        /// `default`, or `correctives_runtime` for engines that apply
+        /// pose-driven corrective shapes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<WeightsProfile>,
+        /// `heat` (default) or `correctives` (wider shoulder falloff, for
+        /// bodies that ship shoulder corrective shapes).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shoulder_style: Option<ShoulderStyleArg>,
+    },
+    /// Copies skin weights from a skinned object onto another object (a
+    /// garment, a prop, an edited copy), binding it to the same skeleton.
+    TransferWeights {
+        /// The object to weight.
+        object: String,
+        /// The skinned source object.
+        from: String,
+        /// Joint name prefixes the result must not use (e.g. `hair_`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exclude_joints: Option<Vec<String>>,
+    },
+}
+
+/// One joint of `create_skeleton` / `auto_weights`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointArg {
+    /// Unique joint name.
+    pub name: String,
+    /// Parent joint name (listed earlier); omit for a root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Joint position `[x, y, z]`.
+    pub head: [f32; 3],
+    /// Where the bone ends. Used for joints without children (a
+    /// `<name>_end` tip joint is added there); a joint with children ends
+    /// at the child it points to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<[f32; 3]>,
+}
+
+/// `auto_weights` option profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightsProfile {
+    /// For plain skinning (Unity, Unreal, plain glTF, three.js).
+    Default,
+    /// For runtimes that apply corrective shapes: smoother finger roots.
+    CorrectivesRuntime,
+}
+
+/// `auto_weights` shoulder weighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShoulderStyleArg {
+    /// Bone heat (default).
+    Heat,
+    /// Wider shoulder falloff, for bodies with shoulder corrective shapes.
+    Correctives,
+}
+
+/// A skeleton made or used by a command.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SkeletonInfo {
+    /// Name.
+    pub name: String,
+    /// Joints (tip joints included).
+    pub joints: usize,
+    /// `<name>_end` tip joints added at leaf tails.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tips: Vec<String>,
+}
+
+/// What `auto_weights` / `transfer_weights` wrote.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SkinInfo {
+    /// Skeleton the objects are bound to.
+    pub skeleton: String,
+    /// Objects weighted.
+    pub objects: usize,
+    /// Live vertices of those objects.
+    pub vertices: usize,
+    /// Vertices with at least one influence.
+    pub weighted: usize,
+    /// Vertices with none (0 unless a warning says why).
+    pub unweighted: usize,
+    /// Most influences on one vertex.
+    pub max_influences: usize,
+    /// Joints in the skeleton.
+    pub joints: usize,
+    /// Joints with weight on some vertex.
+    pub joints_used: usize,
+    /// Full replies only: per-joint and per-object detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<SkinDetail>,
+}
+
+/// `skin.detail` (full replies).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SkinDetail {
+    /// Per joint with weight: vertices whose largest weight is on it.
+    pub dominant: Vec<JointCount>,
+    /// Per object: live vertices, and (transfer) how they were found.
+    pub objects: Vec<SkinObjectDetail>,
+    /// True if the solver fell back (inpainting or closest point) for
+    /// the whole input.
+    pub fallback_used: bool,
+}
+
+/// A joint and a vertex count.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct JointCount {
+    /// Joint name.
+    pub joint: String,
+    /// Vertices.
+    pub vertices: usize,
+}
+
+/// One object of `skin.detail`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SkinObjectDetail {
+    /// Object name.
+    pub name: String,
+    /// Live vertices.
+    pub vertices: usize,
+    /// `transfer_weights`: vertices matched to the source surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<usize>,
+    /// `transfer_weights`: vertices filled in by inpainting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inpainted: Option<usize>,
 }
 
 /// `load_font` output.
@@ -1101,6 +1254,9 @@ pub const ALL_OPS: &[&str] = &[
     "loft",
     "create_text",
     "load_font",
+    "create_skeleton",
+    "auto_weights",
+    "transfer_weights",
 ];
 
 impl Command {
@@ -1157,6 +1313,9 @@ impl Command {
             Command::Loft { .. } => "loft",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
+            Command::CreateSkeleton { .. } => "create_skeleton",
+            Command::AutoWeights { .. } => "auto_weights",
+            Command::TransferWeights { .. } => "transfer_weights",
         }
     }
 }
@@ -2292,6 +2451,12 @@ pub struct CommandResult {
     /// `load_font`: the font loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<FontInfo>,
+    /// `create_skeleton`, and `auto_weights` with inline joints: the new skeleton.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<SkeletonInfo>,
+    /// `auto_weights` / `transfer_weights`: what was weighted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skin: Option<SkinInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -2496,6 +2661,8 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_unwrap", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
+    ("auto_weights", "weights"),
+    ("transfer_weights", "weights"),
 ];
 
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
@@ -2504,6 +2671,8 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "weights"),
+    cfg!(feature = "weights"),
 ];
 
 /// The cargo feature `op` needs if this build was compiled without it

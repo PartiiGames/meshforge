@@ -223,3 +223,45 @@ const SWEEP_HASH_BATCH = [
   { op: 'pipe', name: 'kink', path: [[0, 0, 0], [0.2, 0, 0], [0.2, 0, 0.2], [0, 0, 0.2]], radius: 0.5 },
 ];
 const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
+
+// Rigging through wasm: the same batch as `rig_glb_hash_is_stable` in
+// crates/meshforge/src/command/tests_rig.rs. The gate passes the native
+// hash in RIG_GLB_FNV, so native and wasm must write the same skinned glb.
+test('rigging ops through wasm: auto_weights, transfer_weights, native-identical glb', () => {
+  const s = new Session();
+  const obj = readFileSync(new URL('../../testdata/synth/arm.obj', import.meta.url));
+  const joints = [
+    { name: 'upper', head: [0, 0, 0] },
+    { name: 'lower', parent: 'upper', head: [0, 1, 0], tail: [0, 2, 0] },
+  ];
+  const r = run(s, [
+    { op: 'import_obj', name: 'arm', data: obj.toString('base64') },
+    { op: 'duplicate', object: 'arm', name: 'sleeve', scale: [1.1, 1, 1.1], pivot: [0, 1, 0] },
+    { op: 'auto_weights', objects: ['arm'], skeleton: 'arm_rig', joints },
+    { op: 'transfer_weights', object: 'sleeve', from: 'arm' },
+    { op: 'export_glb' },
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const aw = r.results[2];
+  assert.deepEqual(aw.skeleton, { name: 'arm_rig', joints: 3, tips: ['lower_end'] });
+  assert.equal(aw.skin.unweighted, 0);
+  assert.equal(aw.skin.weighted, aw.skin.vertices);
+  assert.equal(aw.skin.joints_used, 2);
+  assert.equal(r.results[3].skin.unweighted, 0);
+  assert.equal(r.results[3].skin.skeleton, 'arm_rig');
+  const glb = Buffer.from(r.results[4].glb_base64, 'base64');
+  let h = 0xcbf29ce484222325n;
+  for (const b of glb) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  const hex = h.toString(16).padStart(16, '0');
+  console.log(`RIG_GLB_FNV ${hex}`);
+  if (process.env.RIG_GLB_FNV) assert.equal(hex, process.env.RIG_GLB_FNV.trim());
+  // Brief replies keep the counts and drop the detail; errors carry a hint.
+  const b = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'nope', reply: 'brief' });
+  assert.equal(b.ok, false);
+  assert.equal(b.error.field, 'skeleton');
+  assert.match(b.error.hint, /create_skeleton/);
+  const ok = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'arm_rig', reply: 'brief' });
+  assert.equal(ok.ok, true, JSON.stringify(ok.error));
+  assert.equal(ok.result.skin.detail, undefined);
+  s.free();
+});

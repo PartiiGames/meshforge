@@ -654,6 +654,10 @@ impl Session {
             // counts against max_faces too.
             Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
             Command::LoadFont { .. } => None,
+            // Skeletons and skin weights never add faces.
+            Command::CreateSkeleton { .. }
+            | Command::AutoWeights { .. }
+            | Command::TransferWeights { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

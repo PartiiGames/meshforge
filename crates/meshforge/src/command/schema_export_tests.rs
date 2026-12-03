@@ -535,6 +535,15 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "joint[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(JOINT_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         t if t.starts_with('{') => {
             let kv = inline_object_fields(t).unwrap();
             let o = v.as_object().unwrap();
@@ -825,4 +834,32 @@ fn op_aliases_match_the_parser() {
         assert_eq!(back["op"], *op, "alias {alias}");
         assert!(valid(&json_schema(), &ex).is_ok(), "{ex}");
     }
+}
+
+/// The skeleton joint keys the exports use are exactly the parser's.
+#[test]
+fn joint_fields_match_the_parser() {
+    use crate::command::types::JointArg;
+    let full: Value = json!({"name":"a","parent":"root","head":[0,0,0],"tail":[0,1,0]});
+    let mut keys: Vec<&str> = full
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    let mut names: Vec<&str> = JOINT_FIELDS.iter().map(|f| f.name).collect();
+    keys.sort();
+    names.sort();
+    assert_eq!(names, keys);
+    serde_json::from_value::<JointArg>(full).expect("every listed key parses");
+    let req: Vec<&str> = JOINT_FIELDS
+        .iter()
+        .filter(|f| f.required)
+        .map(|f| f.name)
+        .collect();
+    assert_eq!(req, ["name", "head"]);
+    assert!(serde_json::from_value::<JointArg>(json!({"name":"a"})).is_err());
+    assert!(
+        serde_json::from_value::<JointArg>(json!({"name":"a","head":[0,0,0],"bogus":1})).is_err()
+    );
 }

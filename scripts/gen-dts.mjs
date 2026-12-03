@@ -41,6 +41,7 @@ function tsType(f, indent) {
     case 'number[3][]': return 'Vec3[]';
     case 'number | number[2]': return 'number | [number, number]';
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
+    case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'number | number[3]': return 'number | Vec3';
     case 'string | number[3]': return `${en ?? 'string'} | Vec3`;
@@ -242,6 +243,10 @@ const API = `declare module "meshforge" {
     closed?: boolean;
     /** checkpoint, restore, list_checkpoints, drop_checkpoint: the checkpoint store after the command. */
     checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
+    /** create_skeleton, and auto_weights with inline joints: the new skeleton (tips: the <name>_end joints added). */
+    skeleton?: { name: string; joints: number; tips?: string[] };
+    /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
+    skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

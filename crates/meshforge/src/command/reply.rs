@@ -5,7 +5,8 @@
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
-//!   (`query`, `uv`, `limits`, `checkpoints`, export fields, `reverted` / `reapplied`).
+//!   (`query`, `uv`, `limits`, `checkpoints`, `skeleton`, `skin` without its
+//!   `detail`, export fields, `reverted` / `reapplied`).
 //! * The reply ends with one summary per object the command (or batch)
 //!   touched, as it is now: `{"name","tris","shells","boundary_loops",
 //!   "bbox"}` (of what export writes), or `{"name","deleted":true}`; and the
@@ -75,6 +76,8 @@ const PAYLOAD: &[&str] = &[
     "material",
     "assigned_faces",
     "tagged_faces",
+    "skeleton",
+    "skin",
 ];
 
 fn round4(x: f32) -> Value {
@@ -137,6 +140,10 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
             "points".into(),
             json!(format!("elided ({}): reply full", p.len())),
         );
+    }
+    // Skinning: the counts only (per-joint detail is for full replies).
+    if let Some(Value::Object(skin)) = out.get_mut("skin") {
+        skin.remove("detail");
     }
     if r.glb_base64.is_some() {
         out.insert("glb_base64".into(), json!(GLB_ELIDED));
