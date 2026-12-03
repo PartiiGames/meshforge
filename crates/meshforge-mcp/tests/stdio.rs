@@ -195,3 +195,26 @@ fn malformed_line_gets_parse_error_and_server_continues() {
     let (v, _) = c.request("ping", json!({}));
     assert_eq!(v["result"], json!({}));
 }
+
+#[test]
+fn batch_that_creates_the_only_object_gets_it_as_default() {
+    let mut c = Client::start();
+    c.request("initialize", json!({"protocolVersion":"2025-06-18"}));
+    let r = ok(&c.call(
+        "apply",
+        json!({"commands": [
+            {"op":"create_primitive","kind":"cube","name":"crate"},
+            {"op":"bevel","select":{"all":true},"width":0.05}
+        ]}),
+    ));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["results"][1]["object"], "crate");
+    // Two objects: no default, and the error says what to add.
+    let r = c.call(
+        "apply",
+        json!({"commands": [{"op":"create_primitive","kind":"uv_sphere"},{"op":"extrude","distance":0.1}]}),
+    );
+    assert_eq!(r["isError"], true);
+    let e = text_json(&r, 0);
+    assert!(e["error"]["message"].as_str().unwrap().contains("object"), "{e}");
+}

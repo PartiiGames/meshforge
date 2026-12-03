@@ -873,6 +873,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshforge-mcp"
+version = "0.1.0"
+dependencies = [
+ "meshforge",
+ "meshforge-cli",
+ "serde_json",
+]
+
+[[package]]
 name = "meshforge-wasm"
 version = "0.1.0"
 dependencies = [

@@ -24,7 +24,7 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// CI cap on the compact `tools/list` result, in bytes (measured size plus
 /// about 15%; `tests::tools_list_fits_cap` fails above it). Raise it only
 /// on purpose: every byte is paid in every client's context.
-pub const TOOLS_LIST_CAP: usize = 2600;
+pub const TOOLS_LIST_CAP: usize = 2410;
 
 /// Exports kept for `resources/read` (oldest dropped first).
 const MAX_EXPORTS: usize = 8;
@@ -316,8 +316,25 @@ impl Server {
             Value::Array(a) => a.iter_mut().collect(),
             v => vec![v],
         };
-        let default_object = match self.session.objects() {
-            [o] => Some(o.name.clone()),
+        // Default object: the only one, counting objects this batch creates
+        // (so a batch can start with create_primitive and leave out "object").
+        let mut names: Vec<String> = self.session.objects().iter().map(|o| o.name.clone()).collect();
+        for c in &list {
+            let made = match c.get("op").and_then(Value::as_str) {
+                Some("create_primitive") => c.get("name").or_else(|| c.get("kind")),
+                Some("import_gltf" | "import_obj" | "duplicate") => c.get("name"),
+                _ => None,
+            };
+            match made.and_then(Value::as_str) {
+                Some(n) => names.push(n.to_string()),
+                None if matches!(c.get("op").and_then(Value::as_str), Some("import_gltf" | "import_obj" | "duplicate")) => {
+                    names.push(String::new()) // unknown name: no default
+                }
+                None => {}
+            }
+        }
+        let default_object = match names.as_slice() {
+            [o] if !o.is_empty() => Some(o.clone()),
             _ => None,
         };
         for c in list {
@@ -413,11 +430,12 @@ impl Server {
                 ))
             }
         };
+        // A query with fields but no object gets the only object (`object`
+        // is optional in the API: without it a query lists every object).
         if let [o] = self.session.objects() {
-            let o = o.name.clone();
-            // Only the default include set needs an object; a bare query lists objects.
-            if args.get("query").is_some() {
-                run::inject_object(&mut q, &o);
+            let has_fields = q.as_object().is_some_and(|m| m.len() > 1);
+            if has_fields && q.get("object").is_none() {
+                q["object"] = json!(o.name.clone());
             }
         }
         let mut reply: Value = serde_json::from_str(&self.session.apply_json(&q.to_string())).unwrap_or(Value::Null);

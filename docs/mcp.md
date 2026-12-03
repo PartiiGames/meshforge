@@ -38,9 +38,9 @@ absolute paths, or set the client's working directory for the server.
 
 ## Tools
 
-Four tools keep the tool list small: about 2.2 KB, ~560 tokens (estimate:
+Four tools keep the tool list small: 2096 bytes, ~524 tokens (estimate:
 bytes / 4). A test (`tools_list_fits_cap`) fails if it grows past
-`TOOLS_LIST_CAP` (crates/meshforge-mcp/src/lib.rs). Op docs are pulled on
+`TOOLS_LIST_CAP` (2410 bytes, the measurement plus 15%; crates/meshforge-mcp/src/lib.rs). Op docs are pulled on
 demand with `inspect`, not sent up front.
 
 | tool | arguments | returns |
@@ -58,7 +58,8 @@ runs in order and stops at the first failure; a failed command changes
 nothing. Additions for a local server, as in `meshforge apply`:
 
 * a command that needs `"object"` and leaves it out gets the session's only
-  object;
+  object, counting the ones the same batch creates (so
+  `[create_primitive, bevel]` works without naming the object twice);
 * `import_gltf` / `import_obj` take `"path"` (a local `.glb`, `.gltf` or
   `.obj`) instead of base64 `data`;
 * `export_glb` with `"path"` writes the file and reports `glb_path`; without
