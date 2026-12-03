@@ -382,6 +382,8 @@ declare module "meshforge" {
     lock_boundary?: boolean;
     /** Never remove a small shell entirely. Default false. */
     keep_shells?: boolean;
+    /** Keep UV seams in place; false lets them move like any edge (lower shape error, UVs near seams may stretch). Default true. */
+    preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
    *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
