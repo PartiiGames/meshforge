@@ -1712,6 +1712,22 @@ What is left:
 - **Reach to camera on the man game and the woman game** (back at [7, 121,
   -3] on the woman, the pectoral on the man): unchanged from 1ee2048.
 
+**Determinism.** Every CC0 hash moved (the passes write the trunk rows
+differently) and is re-recorded in `tests/determinism.rs`. Native x86_64
+and wasm32-wasip1 with simd128 on and off (node, `bench-weights
+--det-hash`) give the same hashes (job 492551a9, luzz, at 3e1540d).
+
+**Other gates.** Pass, at 3e1540d (jobs 0641c3cc, 492551a9):
+
+- `chest_fold` (the §18/§19 tables' gates, the locality check,
+  `face_jaw_probes`, `hlab_probe_cells`);
+- `thumb_band`, `hand_shape` (with the ignored cases), `hip_crease` (the
+  squat belly, the bend tests and the walk / run / jump clips);
+- `auto_weights_cc0` (body metrics, shoulder style; the style test now
+  also lets rows the spread's top-k wrote differ by under 0.02);
+- `cargo test --workspace --release`, clippy `-D warnings`,
+  `scripts/check-features.sh`.
+
 hlab's tee itself could not be gated here (the port's collar and heavy/
 older bow cells do not reproduce, and the tee-rows approximation is off by
 0.11–0.19). The branch needs hlab's run of their own measure before it
