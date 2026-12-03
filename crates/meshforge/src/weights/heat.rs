@@ -853,6 +853,45 @@ fn arm_roots(rig: &Rig) -> Vec<Option<ArmRoot>> {
         .collect()
 }
 
+/// DIAG (armpit-hband branch, design §20.9.2, not for merge): `MF_HF` = F,
+/// the factor on `H` in the back-armpit band; unset = off. Per vertex
+/// `1 + (F - 1)·g`, with `g` in 0..1: behind the arm joint (full 0.1
+/// clavicle lengths behind it), 0.55..1.0 of the half span (neck-side spine
+/// joint to the arm joint; fading to 0 at 0.5 and 1.15), and from 1.3
+/// clavicle lengths under the clavicle head up to 0.1 over the arm joint
+/// (fading to 0 at 1.6 under and 0.3 over). Inside the locality test's
+/// `back-armpit` region throughout.
+fn h_band(rig: &Rig, pos: &[Point3]) -> Option<Vec<f64>> {
+    let f = std::env::var("MF_HF").ok().and_then(|x| x.parse::<f64>().ok())?;
+    let sides: Vec<(Point3, Point3, f32)> = rig
+        .shoulders
+        .iter()
+        .map(|sh| (rig.pos[sh.arm as usize], rig.pos[sh.clavicle as usize], rig.pos[sh.spine as usize][0]))
+        .collect();
+    Some(
+        pos.iter()
+            .map(|&p| {
+                let mut g = 0.0f32;
+                for &(a, c, mx) in &sides {
+                    if (p[0] - mx) * (a[0] - mx) <= 0.0 {
+                        continue;
+                    }
+                    let lc = length(sub(a, c)).max(1e-6);
+                    let hx = (a[0] - mx).abs().max(1e-6);
+                    let xr = (p[0] - mx).abs() / hx;
+                    let sx = smoothstep((xr - 0.5) / 0.05) * (1.0 - smoothstep((xr - 1.0) / 0.15));
+                    let lo = c[1] - 1.6 * lc;
+                    let hi = a[1] + 0.3 * lc;
+                    let sy = smoothstep((p[1] - lo) / (0.3 * lc)) * (1.0 - smoothstep((p[1] - (hi - 0.2 * lc)) / (0.2 * lc)));
+                    let sz = smoothstep((a[2] - p[2]) / (0.1 * lc));
+                    g = g.max(sx * sy * sz);
+                }
+                1.0 + (f - 1.0) * g as f64
+            })
+            .collect(),
+    )
+}
+
 /// `origin` is where the visibility rays start: the vertex pushed slightly
 /// inside along its normal (see [`ray_origins`]).
 #[allow(clippy::too_many_arguments)]
@@ -1045,7 +1084,8 @@ fn heat_solve(
 
     // System matrix K + M·H, in place.
     let mut a = lap.stiffness;
-    let mh: Vec<f64> = (0..n).map(|v| lap.mass[v] * att[v].h).collect();
+    let band = h_band(rig, &body.positions);
+    let mh: Vec<f64> = (0..n).map(|v| lap.mass[v] * att[v].h * band.as_ref().map_or(1.0, |b| b[v])).collect();
     a.add_diag(&mh);
     drop(lap.mass);
     // Right-hand sides per bone: (vertex, value) lists.
