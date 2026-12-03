@@ -2078,6 +2078,88 @@ profile steps of this run did not run (the bundle's test lacked the
 `back-armpit` region: a staging error), but with the spots unchanged they
 would not change the decision.
 
+#### 20.9.2 The mechanism, measured (diagnostic, no weight changes)
+
+**Run.** Boat bx_4dunacux, branch `diag-armpit` 3f38fe2 (bf7ce02 plus
+print-only hooks in `heat.rs` and `tests/armpit_diag.rs`). Determinism
+passes with bf7ce02's recorded hashes, so the hooks change nothing. Probes
+sit at the back of each armpit (man ±14, 137, −7 cm; woman ±12.8, 127, −4
+cm), with every row within 1.5 cm plus its 1- and 2-ring neighbours: 166
+rows over the hero man and woman at the game and full tiers. For each row
+the run prints its attachment (joints, `h`), the nearest arm-attached
+vertex by mesh path and by straight line, and the row at each stage (raw
+top-8 heat, after the locality cut, after the twist ramp, after the
+clavicle pass, after all passes).
+
+**Findings.**
+1. *Not the attachment.* Most rows attach to the trunk (Spine2,
+   hl_spine02) or the shoulder. Only the outermost probe rows (man x ≈ 14
+   cm, about 0.73 of the half span) attach to the upper arm too. Yet trunk-attached rows 6–10 cm further in
+   already carry 0.13–0.23 of the arm in the *raw* heat. The arm's share
+   reaches them through the solve.
+2. *Across the surface, not across a gap.* The nearest arm-attached vertex
+   is 0–4 edges away (median 1–2). The mesh path is on average 1.06× the
+   straight line (at most 1.6×), so no fold separates the rows from the
+   arm's rows, and there is no near-contact shortcut: the back of the
+   armpit is one continuous surface, and the arm-attached rows sit on it.
+3. *Diffusion width = depth to the bone.* At these rows `h = c/d²` is
+   42–425 (median 80, `c` = 1), so d ≈ 5–15 cm (median 11 cm). The screened
+   solve `(K + M·H) w = M·H·p` blurs the attachment step over a length of
+   about 1/√H ≈ d, so about 11 cm, or 0.5–0.6 of the half span. That is
+   the gentle ramp we see:
+
+   | x / half span | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 |
+   |---|---|---|---|---|---|
+   | man full, raw → final | 0.16 → 0.05 | 0.19 → 0.09 | 0.23 → 0.15 | 0.30 → 0.27 | 0.35 → 0.40 |
+   | MakeHuman, armpit line | 0.02 | 0.03 | 0.09 | 0.30 | 0.52 |
+   | woman game, raw → final | 0.20 → 0.00 | 0.23 → 0.04 | 0.27 → 0.15 | 0.34 → 0.31 | 0.44 → 0.47 |
+   | MakeHuman | 0.02 | 0.03 | 0.03 | 0.20 | 0.20 |
+
+   The diagnostic rows span a few cm of height around the armpit line, so
+   compare the shape, not single cells. MakeHuman steps between 0.7 and
+   0.8. Ours ramps from 0.5.
+4. *Stages.* The locality cut and the twist ramp change the arm's share
+   by at most 0.03. The clavicle pass takes about 0.08–0.10 off every row (it
+   is what brings 0.5–0.6 near MakeHuman). No later pass changes it. The
+   excess left at 0.7 (0.11–0.15 against 0.03–0.09) is diffusion that no
+   pass reaches.
+
+This explains why §20.9.1's plane did nothing: the attachment boundary is
+already at about 0.73 of the half span, close to MakeHuman's step, and the
+plane only moved rows that already attached to the trunk. The share comes
+from the blur, not from where the boundary sits.
+
+**Design matching the mechanism: a shorter screening length on the back
+of the armpit.** Multiply `H` by a factor `F` (one value for every joint,
+so the rows still sum to 1 and the solve stays one matrix) for rows in a
+back-armpit band: behind the arm joint's coronal plane, |x| between
+`X0` and `X1` of the half span (about 0.5–1.0), and within a few cm of the
+armpit line's height, fading to 1 at the band's edges over 2–3 edge rings
+so `H` has no step. The blur length drops by √F (F = 9 → about 4 cm), so
+the weights follow the attachment, which already steps near MakeHuman's
+0.75. It acts in the solve, where the share arises. It needs no seam
+geometry (finding 2: there is no fold to cut along) and no post-pass. The
+risk is the reverse of today: a sharper trunk/arm boundary can crease the
+back in shoulders back, arms raise and reach. That is the first thing to
+measure.
+
+Alternatives considered, matched to the findings:
+- a lower conductance across the fold: there is no fold line on this
+  surface to put it on (finding 2), so it would be an arbitrary seam;
+- clamping the arm's column to 0 on a seam (a per-joint sink): this
+  breaks the shared `H`, needs renormalisation, and creates the seam's
+  crease by construction; keep it as a fallback if `F` cannot sharpen
+  enough before `h` gets large;
+- a stronger clavicle pass: it already acts on every row and moves 0.5–0.6.
+  At 0.7 it would also strip the shoulder's share, which MakeHuman keeps.
+
+**First run, if approved** (one xlarge, `F` ∈ {4, 9, 16} through a
+diagnostic hook, never in a gate), on §20.9.1's data and checks: the arm
+share at 0.6–0.8 within 0.1 of MakeHuman's on both heroes; ridge 0 in
+shoulders back 20° and no tee cell worse than `leak-fix-b` by more than 5;
+raised-arm poses; locality 0.002 outside the back-armpit region (with the
+region committed before the bundle).
+
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
