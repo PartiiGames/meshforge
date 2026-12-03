@@ -1827,10 +1827,7 @@ lengths), within 0.6..1.0 of the shoulders' half span from the midline
 clavicle lengths under it, and fading out over the neck base (0..0.2 over
 the clavicle head, where the neck base cap takes over), the girdle's share
 (clavicle and every joint under it) is capped towards 0; what it loses goes
-to the spine chain by height, as the clavicle cap's excess does. The back
-cap's rows are not added to the clavicle pass's smoothing region (its own
-ramps are smooth; smoothing them carried the shoulder style's rows down
-the back, past `cc0_shoulder_style`'s bound).
+to the spine chain by height, as the clavicle cap's excess does.
 
 Through the body-to-tee port (`tee_collar`, hlab's crew steps on the hero
 tee carried to the shipped game tee; a guide, not a gate: §20.6), the back

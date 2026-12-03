@@ -412,10 +412,7 @@ fn cap_rows(
             if c.is_none() && nc.is_none() && bc.is_none() {
                 continue;
             }
-            // (the back cap's rows are not smoothed with the chest region:
-            // its own ramps are smooth, and the region's smoothing would
-            // carry the shoulder rows down the back)
-            region[v] |= c.is_some_and(|c| c.1) || nc.is_some();
+            region[v] |= c.is_some_and(|c| c.1) || nc.is_some() || bc.is_some();
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
