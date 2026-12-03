@@ -13,6 +13,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.3.0] - unreleased (release candidate)
+
+The agent-surface release: tags and named selectors, patterns, profile
+solids (sweep, revolve, loft), 3D text, brief replies, checkpoints and a
+machine-readable schema. Release notes: [docs/releases/0.3.0.md](docs/releases/0.3.0.md).
+
 ### Changed (breaking)
 
 - CLI: batches reply brief by default; pass --full for the old shape. Brief
@@ -24,6 +30,17 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Face tags and named selectors**: built-in semantic tags on every
+  generated face (`top`, `front`, `side`, `cap`, ...), user tags with the
+  `tag` / `untag` commands, the `{"tag":...}` selector, and edge selectors
+  `border` (with `of`), `between`, `vertical`, `horizontal`, `boundary` and
+  `sharper_than_deg` for `bevel`, `loop_cut` and `uv_unwrap` seams. Mirror
+  swaps left/right tags.
+- `array` grids (`count2` / `offset2`, `count3` / `offset3`) and upright
+  radial arrays (`rotate_copies: false`), as a command and a modifier.
+- `helix` (a tube or a path) and `thread` (a closed, manifold threaded rod),
+  both tagged.
+- `import_stl` (binary or ASCII, corners welded) and `export_stl` (binary).
 - `create_text`: 3D text (signs, labels, titles) as closed, manifold solids in a
   built-in blocky font (A-Z a-z 0-9, basic punctuation), one object or one per
   glyph; faces carry the built-in tags `front` / `back` / `side`
@@ -51,6 +68,10 @@ For game code written against rc.1, the short upgrade guide is
 - `"reply":"brief"` on any command, `set_limits` `default_reply`, and the
   CLI's `--brief` / `--full`. Brief replies are bounded (last 50 lines,
   32 object summaries, 32 entries per `query` list) and elide `glb_base64` / `stl_base64`.
+
+### Changed
+
+- Workspace version 0.3.0 (crates, npm package and runtime folder).
 
 ## [0.2.0] - unreleased (release candidate)
 
