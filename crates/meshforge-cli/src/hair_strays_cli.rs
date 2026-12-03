@@ -272,7 +272,7 @@ pub fn hair_strays(a: &StraysArgs) -> CliResult<Out> {
         j["sheets"] = json!(sheets(dir, &inp, &rc, [&set0, &set1], [run0.kept.as_slice(), run1.kept.as_slice()])?);
     }
     if let Some(o) = &a.out {
-        write_file(o, serde_json::to_string(&hlab_out(&inp, &set0, &set1, &fix.report.moved, &tri_card, a.fix.reweight)).unwrap_or_default().as_bytes())?;
+        write_file(o, serde_json::to_string(&hlab_out(&inp, &set0, &set1, &fix.rotations, &fix.report.moved, &tri_card, a.fix.reweight)).unwrap_or_default().as_bytes())?;
     }
     if let Some(c) = &a.cards {
         let mm = |p: &Point3| [p[0] * 1e3, p[1] * 1e3, p[2] * 1e3];
@@ -292,9 +292,10 @@ pub fn hair_strays(a: &StraysArgs) -> CliResult<Out> {
 }
 
 /// The moved groom vertices, as hlab applies them to its bake: indices in
-/// the hero.glb groom primitive, positions (metres), and with `reweight`
+/// the hero.glb groom primitive, positions (metres), the rotation of each
+/// vertex's row (for its normal and tangent), and with `reweight`
 /// the joints (indices into the GLB skin's `joints`) and weights.
-fn hlab_out(inp: &Inputs, set0: &CardSet, set1: &CardSet, moved: &[u32], tri_card: &[u32], reweight: bool) -> Value {
+fn hlab_out(inp: &Inputs, set0: &CardSet, set1: &CardSet, rots: &[[f32; 4]], moved: &[u32], tri_card: &[u32], reweight: bool) -> Value {
     let mut is_moved = vec![false; set0.pos.len()];
     let mut mc = vec![false; tri_card.iter().map(|&c| c as usize + 1).max().unwrap_or(0)];
     for &c in moved {
@@ -325,6 +326,8 @@ fn hlab_out(inp: &Inputs, set0: &CardSet, set1: &CardSet, moved: &[u32], tri_car
         "moved_cards": moved.len(),
         "indices": idx.iter().map(|&v| set0.src[v]).collect::<Vec<_>>(),
         "positions": idx.iter().map(|&v| set1.pos[v]).collect::<Vec<_>>(),
+        "rotations": idx.iter().map(|&v| rots[v]).collect::<Vec<_>>(),
+        "rotation_use": "unit quaternion xyzw per moved vertex: rotate its NORMAL and TANGENT.xyz by it",
     });
     if reweight {
         o["joints"] = json!(idx.iter().map(|&v| set1.w[v].0.map(|b| inv.get(b as usize).copied().unwrap_or(0))).collect::<Vec<_>>());

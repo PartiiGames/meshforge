@@ -339,6 +339,9 @@ pub struct FixResult {
     pub pos: Vec<Point3>,
     /// Skin weights.
     pub weights: Vec<Weights4>,
+    /// Per vertex, the rotation (unit quaternion xyzw) its row turned by:
+    /// apply it to the vertex's normal and tangent. Identity when unmoved.
+    pub rotations: Vec<[f32; 4]>,
     /// Report.
     pub report: FixReport,
 }
@@ -358,6 +361,15 @@ fn rot_between(a: Vec3, b: Vec3) -> [f32; 4] {
     let q = [c[0], c[1], c[2], 1.0 + d];
     let l = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
     q.map(|v| v / l)
+}
+
+fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
 }
 
 fn qrot(q: [f32; 4], v: Vec3) -> Vec3 {
@@ -457,6 +469,7 @@ pub fn fix_strays(inp: &FixInput, opts: &FixOptions) -> FixResult {
     let obstacles: Vec<Surface> = inp.obstacles.iter().map(|s| Surface::new(&s.positions, &s.triangles)).collect();
     let mut pos = inp.pos.to_vec();
     let mut w = inp.weights.to_vec();
+    let mut rots = vec![[0.0f32, 0.0, 0.0, 1.0]; inp.pos.len()];
     let before = stray_views(&pos, inp.tris, &tri_card, ncards, &opts.stray);
     let mut moved = vec![false; ncards as usize];
     let mut skipped = Vec::new();
@@ -495,6 +508,7 @@ pub fn fix_strays(inp: &FixInput, opts: &FixOptions) -> FixResult {
                 for &v in r {
                     let off = sub(pos[v as usize], old[i]);
                     pos[v as usize] = add(new[i], qrot(q, off));
+                    rots[v as usize] = qmul(q, rots[v as usize]);
                 }
                 if opts.reweight {
                     if let Some((_, mv)) = mass.nearest(new[i], &mut buf) {
@@ -525,6 +539,7 @@ pub fn fix_strays(inp: &FixInput, opts: &FixOptions) -> FixResult {
     FixResult {
         pos,
         weights: w,
+        rotations: rots,
         report: FixReport {
             cards: ncards,
             before,
@@ -534,5 +549,140 @@ pub fn fix_strays(inp: &FixInput, opts: &FixOptions) -> FixResult {
             max_move_mm: maxm * 1e3,
             mean_move_mm: if cnt > 0 { (sum / cnt as f64) as f32 * 1e3 } else { 0.0 },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ribbon card: `rows` rows of 2 vertices along `path` (row centres),
+    /// `width` across x. Returns (positions, triangles, along).
+    fn ribbon(path: &[Point3], width: f32, base: u32) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<f32>) {
+        let n = path.len();
+        let mut p = Vec::new();
+        let mut t = Vec::new();
+        let mut a = Vec::new();
+        for (i, c) in path.iter().enumerate() {
+            p.push([c[0] - width / 2.0, c[1], c[2]]);
+            p.push([c[0] + width / 2.0, c[1], c[2]]);
+            a.extend([i as f32 / (n - 1) as f32; 2]);
+        }
+        for i in 0..n as u32 - 1 {
+            let (a0, b0, a1, b1) = (base + 2 * i, base + 2 * i + 1, base + 2 * i + 2, base + 2 * i + 3);
+            t.push([a0, b0, a1]);
+            t.push([b0, b1, a1]);
+        }
+        (p, t, a)
+    }
+
+    /// A curtain of 2 x 29 straight cards (x -0.1..0.1, z 0 and -0.01,
+    /// y 1.5 down to 1.2) and one card leaving the curtain's right edge
+    /// and standing 60 mm off it at its tip (the last card).
+    fn scene() -> (Vec<Point3>, Vec<[u32; 3]>, Vec<f32>, u32) {
+        let mut pos = Vec::new();
+        let mut tris = Vec::new();
+        let mut along = Vec::new();
+        let rows = 8;
+        for z in [0.0f32, -0.01] {
+            for k in 0..29 {
+                let x = -0.1 + k as f32 * 0.2 / 28.0;
+                let path: Vec<Point3> = (0..rows).map(|i| [x, 1.5 - 0.3 * i as f32 / (rows - 1) as f32, z]).collect();
+                let (p, t, a) = ribbon(&path, 0.008, pos.len() as u32);
+                pos.extend(p);
+                tris.extend(t);
+                along.extend(a);
+            }
+        }
+        let path: Vec<Point3> = (0..rows)
+            .map(|i| {
+                let f = i as f32 / (rows - 1) as f32;
+                [0.1 + 0.06 * f, 1.5 - 0.29 * f, 0.005]
+            })
+            .collect();
+        let (p, t, a) = ribbon(&path, 0.008, pos.len() as u32);
+        pos.extend(p);
+        tris.extend(t);
+        along.extend(a);
+        let (_, n) = card_ids(pos.len(), &tris);
+        (pos, tris, along, n - 1)
+    }
+
+    #[test]
+    fn measure_finds_the_card_off_the_mass() {
+        let (pos, tris, _, stray) = scene();
+        let (tc, n) = card_ids(pos.len(), &tris);
+        let v = stray_views(&pos, &tris, &tc, n, &StrayOptions::default());
+        assert_eq!(v.front, vec![stray], "{v:?}");
+        // Side-on, the card lies over the curtain.
+        assert!(v.side.is_empty(), "{v:?}");
+        // At 80 mm nothing is that far out.
+        let v = stray_views(&pos, &tris, &tc, n, &StrayOptions { outside: 0.08, ..Default::default() });
+        assert_eq!(v.total(), 0);
+    }
+
+    #[test]
+    fn fix_lays_the_stray_on_the_mass_and_leaves_the_rest() {
+        let (pos, tris, along, stray) = scene();
+        let w: Vec<Weights4> = (0..pos.len()).map(|v| ([(v % 7) as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])).collect();
+        // A ball the card must not enter, sitting where the card would land.
+        let ball = {
+            let t = crate::mesh::Mesh::uv_sphere(0.03, 24, 12).to_tri_mesh();
+            TriSurface { positions: t.positions.iter().map(|p| add(*p, [0.1, 1.27, 0.05])).collect(), triangles: t.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() }
+        };
+        let obs = [&ball];
+        let r = fix_strays(&FixInput { pos: &pos, tris: &tris, along: &along, weights: &w, obstacles: &obs }, &FixOptions::default());
+        assert_eq!(r.report.moved, vec![stray], "{:?}", r.report);
+        assert_eq!(r.report.after.total(), 0, "{:?}", r.report);
+        let (tc, _) = card_ids(pos.len(), &tris);
+        let mut sv = Vec::new();
+        for (t, &c) in tris.iter().zip(&tc) {
+            for &v in t {
+                if c == stray {
+                    sv.push(v as usize);
+                } else {
+                    assert_eq!(r.pos[v as usize], pos[v as usize]);
+                }
+            }
+        }
+        sv.sort_unstable();
+        sv.dedup();
+        // Root row fixed, row widths and row spacing kept.
+        assert_eq!(r.pos[sv[0]], pos[sv[0]]);
+        assert_eq!(r.pos[sv[1]], pos[sv[1]]);
+        for i in 0..sv.len() / 2 {
+            let (a, b) = (sv[2 * i], sv[2 * i + 1]);
+            assert!((dist(r.pos[a], r.pos[b]) - dist(pos[a], pos[b])).abs() < 1e-5);
+            if i > 0 {
+                let c0 = |p: &[Point3], k: usize| scale(add(p[sv[2 * k]], p[sv[2 * k + 1]]), 0.5);
+                let l0 = dist(c0(&pos, i), c0(&pos, i - 1));
+                let l1 = dist(c0(&r.pos, i), c0(&r.pos, i - 1));
+                assert!((l0 - l1).abs() < 1e-4, "row {i}: {l0} -> {l1}");
+            }
+        }
+        // Outside the ball (row centres keep the clearance).
+        let s = Surface::new(&ball.positions, &ball.triangles);
+        let mut buf = Vec::new();
+        for i in 0..sv.len() / 2 {
+            let c = scale(add(r.pos[sv[2 * i]], r.pos[sv[2 * i + 1]]), 0.5);
+            let (sd, _) = s.signed(c, &mut buf).unwrap();
+            assert!(sd > 0.0, "row {i} inside the ball ({sd})");
+        }
+        // Weights untouched without reweight.
+        assert_eq!(r.weights, w);
+        // Deterministic.
+        let r2 = fix_strays(&FixInput { pos: &pos, tris: &tris, along: &along, weights: &w, obstacles: &obs }, &FixOptions::default());
+        assert_eq!(r.pos, r2.pos);
+    }
+
+    #[test]
+    fn rows_need_equal_sizes() {
+        let tris = vec![[0, 1, 2]];
+        let (tc, n) = card_ids(3, &tris);
+        assert!(card_rows(3, &tris, &tc, n, &[0.0, 0.0, 1.0])[0].is_none());
+        let tris = vec![[0, 1, 2], [1, 3, 2]];
+        let (tc, n) = card_ids(4, &tris);
+        let r = card_rows(4, &tris, &tc, n, &[0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(r[0].as_ref().unwrap().rows, vec![vec![0, 1], vec![2, 3]]);
     }
 }
