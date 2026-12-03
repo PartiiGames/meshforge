@@ -1579,6 +1579,168 @@ hashes (job e901def4, luzz).
 - clippy with `-D warnings`;
 - `scripts/check-features.sh`.
 
+### 19.1 The lips' seam rows and hlab's snarl gum (hlab, 2026-12-03)
+
+hlab's report: at 4eb161b the hero man's game-tier `snarl` shows 0.243 of
+the upper gum (the owner's band is 0.25–0.5; MakeHuman's weights 0.288,
+1ee2048 0.297). The loss is on bands 0–3 of the arch, the subject's right:
+[0.218 0.246 0.162 0.238 | 0.284 0.221 0.297 0.266] against MakeHuman's
+[0.260 0.387 0.276 0.296 | 0.295 0.221 0.297 0.266].
+
+**Measure.** `tests/snarl_gum.rs` ports hlab's `snarl_gum_camera` as a
+test-only measure behind the hlab-data gate (`FACE2_DIR`, hlab's shipped
+game files). It uses the `snarl` preset as morph weights at rest (no
+skinning), z-buffers the arch from hlab's camera, and marks the teeth by
+`COLOR_0` alpha (253 soft, 254 crown). It reproduces hlab's numbers to the
+third decimal on all four bodies (farm job d07423e9 and every later loop).
+
+**Cause.** The snarl does not skin, so weights reach it only through
+hlab's game-tier reduction, which keeps a subset of the full mesh's vertices
+and triangles and picks them by the weights. MakeHuman's and 4eb161b's game
+files have equal face morph deltas on every shared vertex, and their bare
+gum counts match; only what the lips hide differs. Every lost pixel
+(1,749) is behind one triangle of the upper lip's edge, (-0.84, 163.27,
+15.13), (-1.21, 163.35, 14.82), (0.14, 163.27, 14.94) cm: 4eb161b's file
+splits the quad that also holds (-0.85, 163.46, 14.90) along the other
+diagonal. Flipping that one diagonal back in the 4eb161b file gives 0.288
+with MakeHuman's bands (local analysis of hlab's two files). The weights
+that steer that choice are the seam rows: 4eb161b's height step gives the
+upper lip's edge 0.04–0.38 jaw and leaves 0.2–0.5 head on the lower lip's,
+where MakeHuman has 0 and 0.7–0.9. The two sides differ (the lips' seam is
+not level and 4eb161b's rows are not mirror images: 0.04 against 0.08,
+0.07 against 0.20 at mirrored vertices), and the reducer collapses edges
+greedily, so one side loses and the other does not.
+
+**Fix: lip sides** (`lip_sides`, in the face pass). Within 0.6 `E` of the
+seam, each vertex is on the upper or the lower lip by its distance over
+the surface (edge Dijkstra inside that ball) to two sets of anchors: front
+vertices (at most 0.3 `E` behind the seam) within half the mouth's
+half-width of the middle, 0.12–0.3 `E` over the seam (upper) or under it
+(lower). On the lips' front the jaw's step reads that side (upper 0, lower
+1) instead of the height; elsewhere the pass is unchanged.
+
+**Seam rows** (`face2_shipped`, the mean jaw share of the rows on the
+seam's two sides; hlab's shipped game files, re-solved on the 4eb161b
+file's cut skin; jobs d2beebab at 4eb161b's pass, 99afabbd after):
+
+| body | MakeHuman (upper / lower) | 4eb161b shipped | 4eb161b re-solved | after |
+|---|---|---|---|---|
+| hero-man | 0.00 / 0.85 | 0.09 (max 0.18) / 0.59 | 0.12 / 0.57 | 0.00 / 0.84 |
+| athlete | 0.00 / 0.86 | 0.05 / 0.41 | 0.05 / 0.46 | 0.00 / 0.80 |
+| heavy | 0.00 / 0.69 | 0.07 / 0.42 | 0.13 / 0.44 | 0.00 / 0.83 |
+| person-1113-01 | 0.00 / 0.83 | 0.13 (max 0.25) / 0.51 | 0.06 / 0.46 | 0.00 / 0.81 |
+
+The snarl itself can only be measured after hlab's reducer has run on the
+new weights; this crate does not have it. hlab has to rebuild the game
+tier and re-run `snarl_gum_camera`. The seam rows now match MakeHuman's,
+whose game file gives 0.288.
+
+On the 20 probe bodies the lower lip's seam rows go from 0.21–0.77 jaw to
+0.69–0.88 (MakeHuman 0.79–0.88), the upper lip's from 0–0.21 to 0.00–0.01,
+and the chin follows the jaw at 0.71–0.92 (before 0.63–0.90). The jaw-open
+fold rises on 13 of the 20 bodies, where the lips' boundary is now sharp.
+It ends above MakeHuman's on three: the baseline man's full tier 82.5° →
+130.6° (MakeHuman 107.5°), sample hero-woman crowd 41.1° → 92.3° (80.9°)
+and sample hero-woman game 83.6° → 128.3° (125.2°). It falls on sample
+hero-man phone and game, person-1113-00 game, the baseline man's phone
+tier and the baseline woman's game tier (jobs 471b448b before, f2ddfa5c after).
+
+### 19.2 Head down: the spine cap under the chin (hlab, 2026-12-03)
+
+hlab's report: the head-down skin fold under the chin is worse at 4eb161b
+than with MakeHuman's weights (hlab's own measure, game tier: athlete
+33 → 95, heavy 115 → 170, man 35 → 72, woman 26 → 30; meshforge's measure
+on the shipped files: athlete 46.7 → 70.9, heavy 166.8 → 160.8, hero man
+33.7 → 44.5, person-1113-01 46.9 → 109.5 at [-2.9, 163.0, 10.3] cm).
+
+**Measure.** The probes (`face_jaw_probes`, `face2_shipped`) now also
+report the fold over hlab's panel above the clavicles' heads (`chin`):
+re-solving a cut file can put the whole panel's worst edge on the trunk.
+Re-solves of cut files now keep the file's own teeth, gum and tongue rows
+(vertices hlab marks with alpha under 255): hlab writes those itself (in
+both shipped files they are one joint each, or the tongue chain, and
+equal), and on a cut file our shell classifier missed the lower teeth and
+gave them Head 0.6 / Jaw 0.35 / neck, which put the athlete's worst edge on
+the gum (68.4°; 25.4° with hlab's teeth rows).
+
+**What reproduces.** Only the baseline man's uncut full tier reproduces a
+shipped number exactly: 44.5° at [-2.1, 158.7, 8.6] cm, against 37.6° with
+MakeHuman's rows. There heat gives the top spine bone (`Spine2`, which
+ends at the neck chain's root, at the chin's height on hlab's rigs)
+0.5–0.75 of the rows 2–4 cm under the chin (MakeHuman 0.1–0.4). In the
+pose the chin turns with the head (35°) and that row stays with the chest.
+The athlete's and heavy man's re-solves of the shipped cut files are below
+MakeHuman's with 4eb161b's pass already (25.4°, 43.9°), and re-solving the
+four shipped game files gives 9–34° after; neither reproduces hlab's
+uncut-solve numbers.
+
+**Fix: the spine cap** (`throat_pass`, last in the face pass). In front of
+the neck (faded in from 0.8 `E` behind the neck chain's root over 1 `E`),
+from 0.5 `E` above the clavicles to the chin's underside (0.7 `E` under the
+seam), the share of the joints outside the head and the neck chain is at
+most `1 − smoothstep` of the height between the two; the excess goes to the
+neck chain in its proportions (its top joint if the row has none). Rows
+less than 0.5 `E` above the clavicles are not read, so the neck's base and
+the chest keep their rows (0 rows below the clavicles change on every
+probe body; the `tee-weights` track's girdle cap at the neck's base is not
+touched).
+
+**Before → after** (`face_jaw_probes`, chin fold in degrees; MakeHuman's
+rows in brackets; jobs 471b448b at 4eb161b's pass, f2ddfa5c after):
+
+| body | 4eb161b | after | MakeHuman |
+|---|---|---|---|
+| baseline hero-man phone | 42.2 | 26.4 | 33.0 |
+| baseline hero-man game | 40.2 | 27.6 | 39.7 |
+| baseline hero-man full | 44.5 | 29.5 | 37.6 |
+| baseline hero-woman phone / game / full | 30.9 / 28.3 / 29.4 | same | 22.4 / 41.8 / 42.2 |
+| sample hero-man crowd | 45.1 | 32.9 | 40.1 |
+| sample hero-man phone | 55.9 | 50.8 | 32.3 |
+| sample hero-man game | 52.9 | 39.5 | 37.6 |
+| sample hero-woman crowd / phone / game | 21.8 / 27.7 / 22.8 | same | 27.5 / 28.0 / 52.0 |
+| sample person-1113-00 crowd / phone / game | 29.4 / 26.1 / 23.2 | same | 37.2 / 36.4 / 40.9 |
+| sample person-1113-01 crowd | 43.4 | 37.1 | 53.3 |
+| sample person-1113-01 phone | 68.9 | 50.7 | 40.1 |
+| sample person-1113-01 game | 98.9 | **112.7** | 46.9 |
+| athlete (cut game) | 25.4 | 25.4 | 46.7 |
+| heavy (cut game) | 43.9 | 43.9 | 166.8 |
+
+Re-solved shipped game files (`face2_shipped`, job 99afabbd): hero man
+23.4 (MakeHuman's rows 33.7), athlete 9.0 (39.9), heavy 33.5 (166.8),
+person-1113-01 24.0 (46.9).
+
+**Not fixed.** Sample person-1113-01 game gets worse (98.9° → 112.7°;
+MakeHuman 46.9°; the spine cap alone does it: 98.9° with the cap off, job
+1d0fc696). There the head's share falls from 0.5 to 0.1 over 1 cm, 4.5–5.4
+cm under the seam (rows hl_neck02 0.4–0.6 / Jaw 0.1–0.3), where MakeHuman
+keeps the jaw at 0.4–0.8; moving the spine's share to the neck sharpens
+that step. Sample hero-man phone (50.8°, MakeHuman 32.3°) and
+person-1113-01 phone (50.7°, 40.1°) stay above MakeHuman, and the baseline
+woman's phone tier stays at 30.9° (22.4°).
+
+**Variants dropped:**
+- A one-sided Lipschitz envelope on the chain rank `n + 2h` (the rank may
+  fall by at most 1 per `TL·E` over the surface under the chin, raising
+  rows towards the head): erratic, the baseline man's full tier went to
+  24.5°, 47.1° and 70.7° for `TL` 1, 1.5 and 2 (job d2beebab), and the
+  region's edges made new folds.
+- A harmonic blend of the throat's rows and an under-chin rule by vertex
+  normal (local tests on dumped rows): new folds of 80–170° at the blend's
+  edges and at the throat's crease.
+- Taking the neck's share off the mouth's inside: no effect once the
+  teeth keep hlab's rows (job 0e806166).
+- A lower head-share threshold for the neck cap (`T0` 0.15 or 0.05):
+  person-1113-01 game 69–115°, but the baseline man's full tier 37–71° and
+  the cut heavy man up to 117° (job e709643e).
+
+**Other gates** (jobs 3794bfef, cac1ec02): `chest_stays_on_spine` and
+`chest_bend_tests` (samples and baselines), `hlab_probe_cells`, the thumb
+band, hand shape and hip crease tests, `auto_weights_cc0` (the CC0 chin's
+jaw share rises to 0.80 / 0.85 / 0.77 on phone, game and full), `face_cc0`
+and `face_hlab` pass. Every CC0 hash except the transfer cases moved; they
+are re-recorded, and native x86_64 equals wasm32-wasip1 with simd128 on and
+off (job 37e56731).
+
 ## Method sources and patent status
 
 | Method | Source | Status |
