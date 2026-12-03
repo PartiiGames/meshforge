@@ -27,6 +27,8 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
+mod shapes;
+
 const SCHEMA: &str = "meshforge-bench-results/1";
 
 struct Args {
@@ -395,6 +397,21 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             u(&p, "rings")?,
             f(&p, "radius", 1.0),
         )),
+        // Shape builders: no input mesh (their input is op_params).
+        "none" => Ok(Input::new()),
+        "cylinder" => {
+            let mut g = Input::new();
+            gen_cylinder(
+                &mut g,
+                u(&p, "segments")?,
+                f(&p, "radius", 1.0),
+                f(&p, "height", 1.0),
+                center(&p),
+            );
+            Ok(g)
+        }
+        // stl_import: the inner mesh, fan-triangulated (the file is written by the op).
+        "stl_file" => Ok(shapes::stl_input(&gen_input(&p["mesh"])?)),
         // Boolean inputs: the first operand is a UV sphere (gen_input_b builds B).
         "uv_sphere_pair" | "sphere_cylinder_grid" => Ok(gen_uv_sphere(
             u(&p, "segments")?,
@@ -426,6 +443,9 @@ fn timed<T>(f: impl FnOnce() -> T) -> (f64, T) {
 fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
     let p = case.get("op_params").cloned().unwrap_or(json!({}));
+    if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
     match op {
         "extrude_faces" => {
             let fs = p.get("face_set").ok_or("face_set missing")?;
@@ -815,7 +835,10 @@ fn dump_case(
     let op = case["op"].as_str().unwrap_or("?");
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(io)?;
-    if case["input"]["generator"].as_str() != Some("obj_file") {
+    if !matches!(
+        case["input"]["generator"].as_str(),
+        Some("obj_file") | Some("none")
+    ) {
         MeshFile::from_mesh(base, None, None)
             .write(&dir.join(format!("{name}.input.mfbq")))
             .map_err(io)?;
@@ -835,6 +858,19 @@ fn dump_case(
             return Err("gltf_export: re-export differs in size from the timed export".into());
         }
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
+    }
+    if op == "stl_export" {
+        let bytes = shapes::stl_export_bytes(out)?;
+        if extra["stl_bytes"].as_u64() != Some(bytes.len() as u64) {
+            return Err("stl_export: re-export differs in size from the timed export".into());
+        }
+        std::fs::write(dir.join(format!("{name}.stl")), bytes).map_err(io)?;
+    }
+    // Reference surface (0.3.0 cases with quality.reference), untimed.
+    if let Some(r) = shapes::reference(case, base)? {
+        MeshFile::from_mesh(&r, None, None)
+            .write(&dir.join(format!("{name}.reference.mfbq")))
+            .map_err(io)?;
     }
     Ok(())
 }
@@ -856,7 +892,11 @@ fn run_case(
         let input = case.get("input").ok_or("input missing")?;
         let t0 = Instant::now();
         let gen = gen_input(input)?;
-        let base = gen.mesh()?;
+        let base = if input["generator"].as_str() == Some("none") {
+            Mesh::new()
+        } else {
+            gen.mesh()?
+        };
         res["setup_ms"] = json!(t0.elapsed().as_secs_f64() * 1000.0);
         res["input_counts"] = counts(&base);
         let (impl_name, runner) = prepare(case, input)?;

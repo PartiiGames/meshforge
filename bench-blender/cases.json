@@ -205,6 +205,112 @@
       "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
     },
     {
+      "name": "revolve_vase",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "none", "params": {} },
+      "op": "revolve",
+      "op_params": { "profile": { "n": 128, "height": 2.0, "r0": 0.6, "amp": 0.15, "waves": 2.0, "slope": -0.2 }, "segments": 512, "axis": "z", "angle_deg": 360.0 },
+      "quality": { "reference": "analytic surface of revolution of the profile polyline, 8192 steps around" },
+      "expect": { "verts": 66050, "edges": 132608, "faces": 66560 }
+    },
+    {
+      "name": "loft_circle_square",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "none", "params": {} },
+      "op": "loft",
+      "op_params": { "points": 256, "caps": true, "sections": [
+        { "shape": "circle", "y": 0.0, "scale": 1.0 }, { "shape": "square", "y": 0.25, "scale": 0.96 },
+        { "shape": "circle", "y": 0.5, "scale": 0.92 }, { "shape": "square", "y": 0.75, "scale": 0.88 },
+        { "shape": "circle", "y": 1.0, "scale": 0.84 }, { "shape": "square", "y": 1.25, "scale": 0.8 },
+        { "shape": "circle", "y": 1.5, "scale": 0.76 }, { "shape": "square", "y": 1.75, "scale": 0.72 },
+        { "shape": "circle", "y": 2.0, "scale": 0.68 }, { "shape": "square", "y": 2.25, "scale": 0.64 },
+        { "shape": "circle", "y": 2.5, "scale": 0.6 }, { "shape": "square", "y": 2.75, "scale": 0.56 },
+        { "shape": "circle", "y": 3.0, "scale": 0.52 }, { "shape": "square", "y": 3.25, "scale": 0.48 },
+        { "shape": "circle", "y": 3.5, "scale": 0.44 }, { "shape": "square", "y": 3.75, "scale": 0.4 } ] },
+      "quality": { "reference": "the ruled surface: every side quad as an 8 x 8 bilinear patch, flat caps" },
+      "expect": { "verts": 4096, "edges": 7936, "faces": 3842 }
+    },
+    {
+      "name": "sweep_pipe_knot",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "none", "params": {} },
+      "op": "sweep_pipe",
+      "op_params": { "path": { "p": 2.0, "q": 3.0, "R": 1.0, "r": 0.4, "points": 1024 }, "tube_radius": 0.05, "tube_segments": 48 },
+      "quality": { "reference": "tube of radius 0.05 around the smooth torus knot: 8192 rings of 128, Frenet frames" },
+      "expect": { "verts": 49152, "edges": 98304, "faces": 49152 }
+    },
+    {
+      "name": "helix_spring",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "none", "params": {} },
+      "op": "helix_tube",
+      "op_params": { "radius": 1.0, "pitch": 0.3, "turns": 6.0, "segments_per_turn": 64, "tube_radius": 0.08, "tube_segments": 48, "capped": true },
+      "quality": { "reference": "tube of radius 0.08 around the smooth helix: 1024 rings of 128 per turn, Frenet frames, flat end caps" },
+      "expect": { "verts": 18480, "edges": 36912, "faces": 18434 }
+    },
+    {
+      "name": "text_ttf",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "none", "params": {} },
+      "op": "text",
+      "op_params": { "font": "testdata/fonts/syncopate/Syncopate-Regular.ttf", "text": "MESHFORGE 3D 08", "cap_height": 1.0, "depth": 0.2, "curve_segments": 8 },
+      "quality": { "reference": "meshforge's own build of the same text at 64 pieces per curve (no independent outline: the font is the definition)", "reference_curve_segments": 64, "self_reference": true }
+    },
+    {
+      "name": "array_linear",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "uv_sphere", "params": { "segments": 32, "rings": 16, "radius": 0.4 } },
+      "op": "array",
+      "op_params": { "mode": "linear", "count": 64, "offset": [1.0, 0.0, 0.0], "merge_distance": 0.0 },
+      "quality": { "reference": "64 exact copies of the input, translated in f64" },
+      "expect": { "verts": 30848, "edges": 63488, "faces": 32768 }
+    },
+    {
+      "name": "array_linear_merge",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "grid", "params": { "n": 32, "size": 1.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "array",
+      "op_params": { "mode": "linear", "count": 64, "offset": [1.0, 0.0, 0.0], "merge_distance": 0.0001 },
+      "quality": { "reference": "64 exact copies of the input, translated in f64 (not welded)" },
+      "expect": { "verts": 67617, "edges": 133152, "faces": 65536 }
+    },
+    {
+      "name": "array_radial",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "cylinder", "params": { "segments": 32, "radius": 0.1, "height": 0.5, "center": [1.0, 0.0, 0.0] } },
+      "op": "array",
+      "op_params": { "mode": "radial", "count": 24, "axis": [0.0, 0.0, 1.0], "angle_deg": 360.0, "centre": [0.0, 0.0, 0.0], "merge_distance": 0.0 },
+      "quality": { "reference": "24 exact copies of the input, rotated about z in f64" },
+      "expect": { "verts": 1536, "edges": 2304, "faces": 816 }
+    },
+    {
+      "name": "stl_export",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "uv_sphere", "params": { "segments": 512, "rings": 256, "radius": 1.0 } },
+      "op": "stl_export",
+      "op_params": { "format": "binary", "axes": "unchanged" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
+      "name": "stl_import",
+      "status": "active",
+      "phase": "0.3.0",
+      "input": { "generator": "stl_file", "params": { "mesh": { "generator": "uv_sphere", "params": { "segments": 512, "rings": 256, "radius": 1.0 } } } },
+      "op": "stl_import",
+      "op_params": { "weld": "exact", "axes": "unchanged" },
+      "quality": { "reference": "the input triangle mesh (the file's own triangles, welded)" },
+      "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",
