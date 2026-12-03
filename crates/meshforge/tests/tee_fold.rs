@@ -835,7 +835,26 @@ fn tee_profile() {
             .map(|n| format!("{n} {}", cm(jp(s, find(s, n).unwrap()))))
             .collect();
         eprintln!("== {body} {tier}: joints {}", joints.join(", "));
-        assert!(mh.pos.len() == ours.pos.len(), "{body} {tier}: the two files differ in vertices");
+        // The two files' meshes differ (1ee2048's has a few more vertices):
+        // 1ee2048's rows on MakeHuman's vertices, by the nearest vertex of the
+        // same layer, joints by name.
+        let jm: Vec<u16> = ours.skel.bones.iter().map(|x| s.find(&x.name).unwrap_or(0)).collect();
+        let (gs, gc) = (
+            Grid::new(&ours.pos, (0..ours.pos.len()).filter(|&v| ours.skin[v]), 0.02),
+            Grid::new(&ours.pos, (0..ours.pos.len()).filter(|&v| ours.cloth[v]), 0.02),
+        );
+        let mut far = 0usize;
+        let ow: Vec<Influences4> = (0..mh.pos.len())
+            .map(|v| {
+                let g = if mh.cloth[v] { &gc } else if mh.skin[v] { &gs } else { return ([0; 4], [0.0; 4]) };
+                let Some(&(d, u)) = g.knn(&ours.pos, mh.pos[v], 1).first() else { return ([0; 4], [0.0; 4]) };
+                far += (d > 1e-4) as usize;
+                let r = &ours.weights[u as usize];
+                (r.0.map(|j| jm[j as usize]), r.1)
+            })
+            .collect();
+        eprintln!("   1ee2048 rows on MakeHuman's vertices ({} vs {} vertices; {far} matched farther than 0.1 mm)", mh.pos.len(), ours.pos.len());
+        let ours = Body { weights: ow, ..ours };
         let g = group_of(s);
         for (sb, label, c) in SPOTS {
             if sb != body {
@@ -1465,6 +1484,7 @@ fn glb_check(b: &Body, dir: &Path, tier: &str, sets: &[(&str, Vec<Influences4>)]
 /// on the skin under the tee (MH's file rows, keyed) and the tee estimate
 /// `file tee rows + tee_rows(variant) − tee_rows(1ee)` (keyed).
 #[test]
+#[ignore = "the tee files' skin is cut under the tee: a solve on it is not hlab's input (design §20.1, item 4)"]
 fn tee_glb_solve() {
     let Some((dir, pairs)) = glb_pairs() else {
         eprintln!("tee_glb_solve: TEE_GLB unset; skipped");
