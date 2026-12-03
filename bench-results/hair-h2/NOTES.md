@@ -162,3 +162,47 @@ mean of up to 12 vertices of other cards within 15 mm (head frame). By band:
 
 Council packet at these defaults: `council/L45c/sheets` (workspace), keys in
 `scratchpad-keep/hair2-L45c/` (with the stills rename map).
+
+## After the L45c council (2026-12-03): the streak, and a render-based coverage measure
+
+Council on L45c: bake preferred 36 to 11 (1 tie); twin controls all ties.
+
+### (a) The first-frame streak: fixed
+- Cause: a skinning index. hlab's man skeleton has no hair chains, so our rig
+  added chain bones of its own (125-131). The run, and the game, use hlab's
+  skeleton, which lacks them. Skinning dropped those influences, and vertices
+  with no other influence stayed at their bind position while the head ran
+  8.2 m on. The excursion check (S1 ebaff7dd) found man hero 4836 vertex-frames
+  past reach, worst 8238 mm (v13816, frame 242), and game 78. Wavy had none.
+- Fix: H2 no longer adds chain bones to hlab's skeleton (`RigOptions::add_chains`
+  false), so man is rigid like the bake. Our cards also run on the skeleton they
+  were built on. Running man on our own added chains instead was unstable
+  (S3 096a2385: stretch 5.3 %, flare max 29.8 mm), so that is not the answer.
+- Check: `motion::Excursion`. No vertex may be past its card's reach (bbox
+  diagonal) + 30 mm in any run or kept frame, and no weight may sit on a bone
+  the rig lacks. In the JSON as `excursion`. Test
+  `run_keeps_every_vertex_within_its_card_reach` (synthetic; fails on a rig
+  missing the chain bones). S4/S5: 0 over, 0 unbound on all styles and tiers.
+- Gate after the fix (S5, repeat 1): man hero/game PASS, bob PASS, long PASS,
+  wavy game PASS, wavy hero FAIL (flare p95 0.67 vs 0.61), as before.
+
+### (b) Render-based coverage (`hair-coverage`, and `render_coverage` in hair-h2 --render)
+Same renderer, alpha test 0.33, body, brows, sheet cameras and resolutions.
+Views: front, 3/4, back, top; the run strip per frame; and the 4 views riding
+the head over the 6 run frames. The head skin under hlab's scalp (wanted
+coverage >= 0.5, carried onto the cast head) is drawn red, then green; a
+pixel's bare share is how much of that colour shows through the hair.
+- v1 drew an overlay 0.5 mm above the scalp. It hid hair lying on the scalp
+  (the bake's roots): agreement with the council 5/16 sheets. Dropped.
+- v2 recolours the skin (nothing drawn over the head): 3/16.
+- v3 adds holes (bare blobs of 3+ px whose border is at least 75 % hair):
+  6/16. It agrees on man (3 of 4 sheets: ours 9-20 % holes on the run and game
+  sheets vs the bake 0.3-2.6 %) and on the sheets ours won.
+- Why it cannot agree: the bake shows more scalp than ours on 13 of 16 sheets
+  (its parting and feathered hairline: long hero front 34 % bare against our
+  0.4 %), and judges prefer it. On those sheets the votes follow how the hair
+  looks (parting, hairline, volume, layering, strays), not how much scalp shows.
+  Debug renders: `S5dbg-woman-long-straight/out/res/dbg`.
+- Standalone on hlab's bakes (S6cov jobs 264d57a0, 3c360334, 13f92097,
+  9045d3c5; `meshforge hair-coverage <style dir> [--tiers] [--cards] [--out]`)
+  matches the in-process numbers.
