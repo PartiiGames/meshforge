@@ -25,18 +25,24 @@ mod ops_ext;
 mod preview;
 pub mod schema;
 mod select;
-mod tags;
+mod shapes;
 mod sweep_cmd;
+mod tags;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
-mod tests_sweep;
-#[cfg(test)]
 mod tests_modifiers;
 #[cfg(test)]
+mod tests_shapes;
+#[cfg(test)]
+mod tests_sweep;
+#[cfg(test)]
 mod tests_tags;
+#[cfg(test)]
+mod tests_text;
+mod text_cmd;
 mod types;
 
 pub use budget::{
@@ -196,6 +202,8 @@ pub struct Session {
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
     batch_step: Option<bool>,
+    /// Fonts from `load_font`, by name (not part of the undo history).
+    fonts: Vec<(String, crate::text::Font)>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -1675,6 +1683,32 @@ impl Session {
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
+            Command::Revolve {
+                profile,
+                name,
+                segments,
+                angle_deg,
+                axis,
+                closed,
+                caps,
+                sharp,
+                center,
+            } => {
+                let opts = shapes::revolve_options(
+                    segments,
+                    angle_deg,
+                    axis,
+                    closed,
+                    caps,
+                    sharp.as_deref(),
+                );
+                self.revolve_cmd(tx, op, &profile, name, opts, center)
+            }
+            Command::Loft {
+                sections,
+                name,
+                caps,
+            } => self.loft_cmd(tx, op, &sections, name, caps),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -2677,6 +2711,14 @@ impl Session {
                 name,
                 faces,
             } => self.tag(tx, op, object, name, faces, false),
+            c @ Command::CreateText { .. } => {
+                let args = text_cmd::TextArgs::of(&c).expect("create_text");
+                self.create_text(args, tx)
+            }
+            #[cfg(feature = "ttf")]
+            Command::LoadFont { name, data, path } => self.load_font(name, data, path),
+            #[cfg(not(feature = "ttf"))]
+            Command::LoadFont { .. } => Err(CommandError::unsupported("load_font", "ttf")),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -2943,7 +2985,9 @@ fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
 
 fn command_object(cmd: &Command) -> Option<&str> {
     match cmd {
-        Command::CreatePrimitive { name, .. } => name.as_deref(),
+        Command::CreatePrimitive { name, .. }
+        | Command::Revolve { name, .. }
+        | Command::Loft { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::Extrude { object, .. }
         | Command::Subdivide { object, .. }
@@ -2980,8 +3024,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Helix { name, .. }
         | Command::Thread { name, .. }
         | Command::Sweep { name, .. }
-        | Command::Pipe { name, .. } => name.as_deref(),
+        | Command::Pipe { name, .. }
+        | Command::CreateText { name, .. } => name.as_deref(),
         Command::Query { .. }
+        | Command::LoadFont { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }
         | Command::SetLimits { .. }

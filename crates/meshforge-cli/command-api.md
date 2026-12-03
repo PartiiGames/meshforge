@@ -91,6 +91,8 @@ through JSON commands. The same contract works natively
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
+| `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
@@ -215,18 +217,21 @@ that survive. Tags never change geometry or the exported file.
 | tag | written by |
 |---|---|
 | `top`, `bottom` | cube +Y / -Y face; cylinder, cone, capsule ends; sphere and torus faces facing up / down |
-| `side` | cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level; `sweep` / `pipe` walls (outer wall of a hollow pipe) |
+| `side` | `create_text`'s walls; cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level; `sweep` / `pipe` walls (outer wall of a hollow pipe) |
 | `cap` | cylinder and cone end discs, capsule hemispheres, `sweep` / `pipe` end caps |
-| `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front` |
+| `front`, `back`, `left`, `right` | cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is `front`; `create_text`'s letter faces (+Z) and their backs (-Z) |
 | `extruded` | `extrude`: the caps (they keep their other tags, so an extruded top is still `top`) |
 | `extrude_wall` | `extrude`: the new side walls (no other built-in tags) |
 | `inset` | `inset`: the inset faces (keeping their tags) |
 | `inset_wall` | `inset`: the ring around them (keeping position tags such as `top`) |
-| `bevel` | `bevel`: the new strips and corner patches (no other built-in tags) |
+| `bevel` | `bevel`: the new strips and corner patches (no other built-in tags); `create_text`'s bevel rings |
 | `cut_wall` | `boolean` `difference` / `intersection`: faces that came from `with` (a drilled hole's walls; the cutter's own tags, built-in and user, are dropped). A `union` keeps `with`'s tags. |
-| `inner`, `cap_start`, `cap_end` | the revolve / loft / sweep generators: inner wall (a hollow `pipe`), start and end caps (`sweep` / `pipe` on an open path, also `cap`) |
+| `inner` | `revolve`: sides hidden from outside along the radius (the inside of a mug, bowl or ring); `pipe`: the inner wall of a hollow pipe |
+| `cap_start`, `cap_end` | `loft`: the first / last section's cap; `sweep` / `pipe` on an open path: the start / end cap (both also `cap`) |
 | `side`, `cap`, `cap_start`, `cap_end` | `helix` tube: the tube wall is `side`; its start and end discs are `cap` plus `cap_start` / `cap_end` |
 | `side`, `top`, `bottom`, `cap` | `thread`: the threaded wall is `side`; the end discs are `cap` plus `top` / `bottom` |
+
+`revolve` also writes `side`, and `top` + `cap` / `bottom` + `cap` on its caps. The selector names `cap_top` and `cap_bottom` match faces that are both `cap` and `top` (or `bottom`): a revolved vase's lid, a cylinder's or thread's end disc.
 
 Add your own with `tag` / `untag` (e.g. `handle`; at most 64 per object).
 Edit replies list tags the object did not have before in `new_tags`, and
@@ -1107,6 +1112,249 @@ caps (2 solid, 2 x `segments` hollow). Errors as for `sweep`, plus
 `sweep` with a hole through the library (`ops::sweep`, `inner`), the hole
 must have the profile's points in the same order and lie strictly inside
 it.
+
+### revolve
+
+Spins a 2D `profile` around an axis into a new object (a lathe; `"op":"lathe"`
+works too): vases, mugs, lamp posts, chess pawns, barrels. Each point is
+`[r, y]`: `r` is the distance from the axis (>= 0), `y` the position along
+it. Options: `segments` (24) steps around; `angle_deg` (360) sweep, below
+360 the two ends stay open (warning, `closed: false`); `axis` (`y`; `x` or
+`z` lay it down); `closed` (false) when the profile is a loop; `caps`
+(true) closes open ends that are off the axis with a flat n-gon (full turns
+only); `sharp` (none) lists profile point indices with a hard crease and
+stores normals for them (`export_glb` with `"normals":"keep"` writes them;
+the default `auto` picks creases by angle); `center` moves the result;
+`name` defaults to `revolve`, made unique.
+
+* Points with `r = 0` become a single pole vertex with a triangle fan (no
+  degenerate faces). Only the first and last point of an open profile may
+  lie on the axis. A closed profile may touch the axis along exactly one
+  segment (two consecutive points): that segment collapses.
+* The profile's direction does not matter: faces always point out of the
+  solid. A profile from the axis back to the axis, or with capped ends, or
+  a closed loop, gives a closed manifold.
+* Faces carry built-in tags (see `tag`): `side`, `inner` (sides hidden
+  from outside along the radius: the inside of a mug, bowl or ring), and
+  `top` + `cap` / `bottom` + `cap` on the caps, so `{"tag":"inner"}`,
+  `{"tag":"cap_top"}` (a cap facing up the axis), `{"tag":"cap_bottom"}` or
+  `{"tag":"cap"}` select them without ids. Tags follow their faces through
+  edits (inset faces keep their cap's tags).
+* Face count (checked against the budget first): segments x profile
+  segments, plus one per cap.
+* UVs: sides `u` around, `v` along the profile's length; caps a disk.
+
+```json
+{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24}
+```
+
+```json
+{"op":"lathe","name":"cup","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":32,"sharp":[1,2,3,4],"center":[1.5,0,0]}
+```
+
+```json
+{"op":"revolve","name":"tyre_ring","profile":[[0.3,0],[0.5,0],[0.5,0.2],[0.3,0.2]],"closed":true,"segments":32,"center":[-1.5,0,0]}
+```
+
+Result (vase): `{"op":"revolve","object":"vase","created_objects":["vase"],"closed":true,"counts":{"vertices":97,"edges":192,"faces":97},...}`.
+The vase's top end is off the axis, so it is capped; select
+`{"tag":"cap_top"}`, then inset and extrude it downwards to hollow it.
+
+Errors (`invalid_argument`, `field` names the point): fewer than 2 points
+(3 closed); `r < 0` (`profile[i]`); a repeated point; an interior point on
+the axis (split the shape into two revolves and `join` them, or use
+r = 0.001); a closed profile touching the axis anywhere but one segment;
+a profile that encloses no area with the axis (a flat line such as
+`[[0,0],[0.5,0]]`: give it a thickness); an open profile whose last point
+repeats the first (use `closed: true`); both open ends off the axis at the
+same height with caps on (the caps would overlap: `caps: false` for an
+open channel, or `closed: true`); a coordinate beyond 1e6; more than 1024
+points; `angle_deg` outside [0.01, 360]; `segments` below 3 on a full turn
+or above 4096; a `sharp` index past the end. Caps are tagged by the way they
+face: `cap_top` faces up the axis, `cap_bottom` down. A profile whose outline crosses itself is built with a
+warning (the surface intersects itself).
+
+### loft
+
+Skins two or more closed cross-sections into a new object: sword blades,
+tree trunks, bottles, table legs. `sections` lists them in order; each is
+`{points?, y?, offset?, scale?, rotate_deg?}`:
+
+* `points`: the closed outline as `[x, z]` points in the section's plane
+  (the last point joins the first by itself). Omitted: the previous
+  section's outline, so a taper is one outline plus a `scale` per section.
+  The first section must give it.
+* `y`: height (default the section's index: 0, 1, 2, ...); `offset`:
+  `[x, y, z]` added (bend a trunk sideways).
+* `scale`: a number or `[sx, sz]` in the section's plane (default 1; not 0:
+  taper to a point with 0.01).
+* `rotate_deg`: a number twists the section around Y (degrees); `[rx, ry,
+  rz]` (Euler, X then Y then Z) tilts it.
+
+Sections with fewer points are resampled to the largest count by splitting
+their longest edges, so corners stay corners. Point 0 of each section joins
+point 0 of the next, and every outline is wound the same way first, so the
+direction you list points in does not matter, and a mirrored section
+(`scale` `[-1, 1]`, `rotate_deg` `[180, 0, 0]`) is turned to match its
+neighbour instead of twisting the skin. Faces always point out.
+`caps` (true) closes both ends with flat polygons (closed manifold);
+`false` leaves a tube open at both ends. `name` defaults to `loft`, made
+unique. Faces are tagged `side`, `cap_start` (first section) and `cap_end`
+(last section), both caps also `cap`: select them with `{"tag":"cap_end"}`.
+Face count (checked against the budget first): points x (sections - 1),
+plus 2 caps.
+
+```json
+{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}],"caps":true}
+```
+
+```json
+{"op":"loft","name":"trunk","sections":[{"points":[[0.3,0],[0.21,0.21],[0,0.3],[-0.21,0.21],[-0.3,0],[-0.21,-0.21],[0,-0.3],[0.21,-0.21]],"y":0,"scale":1.2},{"y":0.3},{"y":1.5,"scale":0.8,"offset":[0.1,0,0]},{"y":2.5,"scale":0.5,"offset":[0.25,0,0],"rotate_deg":[0,0,-10]}]}
+```
+
+Result (blade): `{"op":"loft","object":"blade","created_objects":["blade"],"closed":true,"counts":{"faces":10,...},...}`.
+
+Errors (`invalid_argument`, `field` names the section): fewer than 2
+sections; a first section without `points`; an outline with fewer than 3
+points, a repeated point, or no area (`sections[k].points`); a scale of 0
+(`sections[k]`); a section at the same place as the previous one
+(`sections[k]`); sections that enclose no volume (`sections`).
+
+### create_text
+
+Adds 3D text for signs, shop fronts, labels and titles: the string,
+extruded along Z into closed, manifold solids. The text reads along +X with
+Y up; the front faces +Z at `z = depth/2`, the back faces -Z (rotate it
+with `transform`, e.g. `"rotate_deg":[-90,0,0]` to lay it flat facing up).
+Glyphs come from the built-in font, a blocky geometric face drawn for
+meshforge (`A-Z a-z 0-9` and `. , ! ? - + = : ; ' " / ( ) _`), or from a
+TrueType font you load with `load_font` (`"font":"<name>"`).
+Holes (`o`, `a`, `8`, `A`) are real holes, dots (`i`, `!`, `:`) are
+separate shells, overlapping contours in a font are merged (nonzero fill),
+and every glyph is closed and manifold.
+Glyphs are not merged with each other: when letters touch or overlap
+(a tight `letter_spacing`, a script font, a kerning pair), each glyph is
+still its own closed solid, so one object holds solids that intersect.
+That renders fine; for one clean solid (e.g. for 3D printing), use
+`per_glyph` and join the parts with `boolean` `"mode":"union"`.
+
+* `text` (required): `\n` starts a new line, a tab is 4 spaces. A character
+  the font lacks is left out (it advances like a space) with a warning.
+  At most 10000 characters.
+* `size` (1): cap height, the height of a capital letter. Lowercase
+  x-height is 5/7 of it, descenders reach 2/7 below the baseline, and
+  lines are 11/7 x `size` apart.
+* `depth` (0.2): extrusion along Z, centred on z = 0.
+* `align` (`center`): each line `left` (starts at x = 0), `center` or
+  `right` (ends at x = 0).
+* `valign` (`center`): `baseline` (first baseline at y = 0), `top` (first
+  cap top at 0), `center` (first cap top to last baseline, centred) or
+  `bottom` (last baseline at 0).
+* `letter_spacing` (0, -1..=10): extra space between letters as a
+  fraction of `size`; negative tightens (below -1/7, letters can touch; a
+  warning says so). `line_spacing` (1) scales the line distance.
+* `per_glyph` (false): one object per glyph, named `name/0`, `name/1`, ...
+  in the order of the drawn characters (the text without whitespace, or
+  `text.drawn` when some are missing), so each letter can be moved,
+  coloured or animated alone. The names are listed once, in
+  `created_objects`. Default: one object.
+* `center` ([0,0,0]) moves the laid-out text; `name` defaults to `text`,
+  made unique.
+* `font` (`builtin`): or the `name` of a `load_font`. `size` is the
+  font's cap height (from its OS/2 table, else the height of `H`); its
+  own advances and `kern` pairs space the letters.
+* `bevel` (0): rounds or chamfers the front and back edges by this width
+  (and depth); at most 0.45 x `depth` (wider is narrowed, with a warning).
+  Where a glyph's strokes are too thin for it the bevel is narrowed for
+  that glyph (`text.bevel_reduced` lists them, with a warning).
+  `bevel_segments` (2, 1..=16): rings across it, 1 = a flat chamfer.
+* `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
+  font's outlines (flat curves get 1). A glyph may have at most 50000
+  points once flattened (composite glyphs count every part they use), a
+  text's distinct glyphs at most 1000000 points together, and its outlines
+  at most a fixed amount of work (about a second of CPU); past any of
+  these, the command fails (field `curve_segments`, "too
+  complex"), so a damaged or hostile font cannot stall a session.
+
+Every face carries one built-in tag (see "Tags"): `front`, `back`,
+`side` or `bevel`, so
+`{"select":{"tag":"front"}}` then `set_material` paints the letter faces
+and leaves the sides alone. Built-in glyphs without a bevel have caps made
+of the font's cells (quads and half-cell triangles); otherwise caps are
+triangulated. The object has generated UVs (front and back planar in units
+of `size`, sides along each edge). The face count is known
+from the text before anything is built (the face budget checks it exactly;
+with `per_glyph` all glyphs together count against `max_faces`).
+
+```json
+{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}
+```
+
+```json
+{"op":"create_text","text":"Bakery\nfresh daily","name":"shopfront","size":0.3,"depth":0.06,"align":"left","valign":"top","center":[-1.5,2.4,0.26]}
+```
+
+```json
+{"op":"create_text","text":"WIN!","name":"title","per_glyph":true,"letter_spacing":0.1}
+```
+
+```json
+{"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}
+```
+
+Result (582 bytes): `{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}`.
+`text.drawn` (the drawn characters in order) is sent only when it differs
+from the text without whitespace, i.e. when some characters are missing.
+
+Errors: `invalid_argument` (field `text`) for text with nothing to draw
+(only spaces, or no character the font has) or over 10000 characters;
+(field `size`, `depth`, `line_spacing`) for values that are not > 0;
+`object_exists` if `name` (or one of `name/0`, `name/1`, ...) is taken;
+`budget_exceeded` (field `text`) when the text has more faces than
+`max_faces`; `invalid_argument` (field `font`) for a font that is not
+loaded (the hint shows `load_font`), (field `bevel`) for a negative bevel,
+(field `letter_spacing`) outside -1..=10; (field `curve_segments`) for a
+glyph that is too complex, and (field `font`) for a font whose outlines
+make no valid mesh (both name the character).
+
+### load_font
+
+Loads a TrueType font (`.ttf`, or an `.otf` with TrueType `glyf`
+outlines) for `create_text`'s `font`. Fonts with CFF (PostScript)
+outlines are not supported yet; convert them to TrueType outlines first
+(e.g. with fonttools). `data` is the file's bytes, base64; the meshforge
+CLI also takes `"path"` and reads the file for you (the library and wasm
+never touch files). `name` defaults to `font`; loading a name again
+replaces that font (with a warning). Fonts stay in the session and are
+not undo steps; a session holds at most 8 fonts of at most 32 MB each
+(reusing a name replaces that font). No fonts ship with meshforge: bring
+one whose licence lets you use it in your game.
+
+A server that hosts sessions for others must keep refusing `path` (the
+library does): only a local tool such as the CLI should turn a path into
+`data`, or a client could make the server read its files.
+
+```json
+{"op":"load_font","name":"sign","data":"AAEAAAAIAIAAAwAA..."}
+```
+
+```json
+{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}
+```
+
+Then `{"op":"create_text","text":"Old Mill","font":"sign","size":0.4,"depth":0.08,"bevel":0.01}`
+sets text in it.
+
+Result: `{"op":"load_font","font":{"name":"sign","family":"My Font","glyphs":412,"units_per_em":1000,"cap_height_em":0.7,"bytes":81234,"loaded":["sign"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not a font
+(WOFF / WOFF2 must be decompressed first) or a font without outlines;
+(field `font`) for a font with CFF / CFF2 outlines (the hint says how to
+convert it);
+(field `path`) when `path` reaches the library instead of the CLI; (field
+`name`) for an empty name or `builtin`, or a ninth font; (field `data`)
+for data over 32 MB. Builds without the `ttf` cargo
+feature answer `unsupported_op`.
 
 ## Batches
 

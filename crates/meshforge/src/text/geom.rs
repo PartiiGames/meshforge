@@ -1,0 +1,811 @@
+//! 2D outline geometry for text: union of overlapping contours (nonzero
+//! fill) on an integer grid, hole nesting, ear-clipping triangulation with
+//! holes, and inset (bevel) rings.
+//!
+//! Everything that decides topology runs on integer coordinates with exact
+//! predicates (`i128` cross products), so results are the same on every
+//! platform. Written for meshforge from the textbook methods (winding-number
+//! fill, ear clipping with hole bridges after Eberly); no outside code.
+
+use std::collections::BTreeMap;
+
+/// A point on the integer grid. Outlines stay within `GRID_LIMIT` (insets
+/// within about 7 x that), so differences and cross products fit `i128`.
+pub(crate) type IP = [i64; 2];
+
+/// Largest absolute outline coordinate on the grid (2^40). Bevel insets
+/// move points by at most the miter limit (3) times an inset no wider than
+/// the glyph (2^41), so inset points stay within about 7 x 2^40 < 2^43:
+/// differences below 2^44 and cross products below 2^89 fit `i128`.
+#[cfg(feature = "ttf")]
+pub(crate) const GRID_LIMIT: i64 = 1 << 40;
+
+/// A work allowance for the outline algorithms (union, nesting,
+/// triangulation, inset checks), counted in inner-loop steps so the result
+/// is the same on every platform. Once spent, the algorithms stop early
+/// and the caller reports the glyph as too complex: hostile or huge
+/// outlines cost bounded time.
+pub(crate) struct Work {
+    left: u64,
+    over: bool,
+}
+
+impl Work {
+    pub(crate) fn new(steps: u64) -> Work {
+        Work {
+            left: steps,
+            over: false,
+        }
+    }
+    /// Spends `n` steps; false once the allowance is used up.
+    #[inline]
+    pub(crate) fn spend(&mut self, n: u64) -> bool {
+        if self.over || self.left < n {
+            self.left = 0;
+            self.over = true;
+            return false;
+        }
+        self.left -= n;
+        true
+    }
+    /// Has the allowance run out?
+    pub(crate) fn over(&self) -> bool {
+        self.over
+    }
+}
+
+#[inline]
+fn orient(a: IP, b: IP, c: IP) -> i128 {
+    (b[0] - a[0]) as i128 * (c[1] - a[1]) as i128 - (b[1] - a[1]) as i128 * (c[0] - a[0]) as i128
+}
+
+#[inline]
+fn sgn(x: i128) -> i32 {
+    (x > 0) as i32 - (x < 0) as i32
+}
+
+/// Twice the signed area (positive = counter-clockwise).
+pub(crate) fn area2(l: &[IP]) -> i128 {
+    let mut a = 0i128;
+    for k in 0..l.len() {
+        let (p, q) = (l[k], l[(k + 1) % l.len()]);
+        a += p[0] as i128 * q[1] as i128 - q[0] as i128 * p[1] as i128;
+    }
+    a
+}
+
+/// A filled region: one counter-clockwise outer loop and its clockwise holes
+/// (filled side on the left of every loop).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shape {
+    pub outer: Vec<IP>,
+    pub holes: Vec<Vec<IP>>,
+}
+
+impl Shape {
+    pub(crate) fn loops(&self) -> impl Iterator<Item = &Vec<IP>> {
+        std::iter::once(&self.outer).chain(self.holes.iter())
+    }
+    /// Vertices over all loops.
+    pub(crate) fn vertices(&self) -> usize {
+        self.loops().map(|l| l.len()).sum()
+    }
+}
+
+fn on_segment_interior(a: IP, b: IP, p: IP) -> bool {
+    if p == a || p == b || orient(a, b, p) != 0 {
+        return false;
+    }
+    let d = (p[0] - a[0]) as i128 * (b[0] - a[0]) as i128
+        + (p[1] - a[1]) as i128 * (b[1] - a[1]) as i128;
+    let l = (b[0] - a[0]) as i128 * (b[0] - a[0]) as i128
+        + (b[1] - a[1]) as i128 * (b[1] - a[1]) as i128;
+    d > 0 && d < l
+}
+
+fn bbox_overlap(a: IP, b: IP, c: IP, d: IP) -> bool {
+    a[0].min(b[0]) <= c[0].max(d[0])
+        && c[0].min(d[0]) <= a[0].max(b[0])
+        && a[1].min(b[1]) <= c[1].max(d[1])
+        && c[1].min(d[1]) <= a[1].max(b[1])
+}
+
+/// Splits segments where they cross or touch, repeating while rounding the
+/// crossing points makes new crossings (a few rounds at most).
+fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
+    for _round in 0..8 {
+        let n = segs.len();
+        let mut cuts: Vec<Vec<IP>> = vec![Vec::new(); n];
+        let mut any = false;
+        // Sweep in x so only segments with overlapping x ranges are tested.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| (segs[i].0[0].min(segs[i].1[0]), i));
+        for oi in 0..n {
+            let i = order[oi];
+            let (a, b) = segs[i];
+            let xmax = a[0].max(b[0]);
+            if !work.spend(1) {
+                return segs;
+            }
+            for &j in &order[oi + 1..] {
+                let (c, d) = segs[j];
+                if c[0].min(d[0]) > xmax {
+                    break;
+                }
+                if !work.spend(1) {
+                    return segs;
+                }
+                if !bbox_overlap(a, b, c, d) {
+                    continue;
+                }
+                let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
+                let (o3, o4) = (sgn(orient(c, d, a)), sgn(orient(c, d, b)));
+                if o1 * o2 < 0 && o3 * o4 < 0 {
+                    // Proper crossing: round the exact point to the grid.
+                    let r = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64];
+                    let s = [(d[0] - c[0]) as f64, (d[1] - c[1]) as f64];
+                    let den = r[0] * s[1] - r[1] * s[0];
+                    let t = ((c[0] - a[0]) as f64 * s[1] - (c[1] - a[1]) as f64 * s[0]) / den;
+                    let p = [
+                        (a[0] as f64 + t * r[0]).round() as i64,
+                        (a[1] as f64 + t * r[1]).round() as i64,
+                    ];
+                    if p != a && p != b {
+                        cuts[i].push(p);
+                        any = true;
+                    }
+                    if p != c && p != d {
+                        cuts[j].push(p);
+                        any = true;
+                    }
+                    continue;
+                }
+                for (p, (s0, s1), k) in [
+                    (c, (a, b), i),
+                    (d, (a, b), i),
+                    (a, (c, d), j),
+                    (b, (c, d), j),
+                ] {
+                    if on_segment_interior(s0, s1, p) {
+                        cuts[k].push(p);
+                        any = true;
+                    }
+                }
+            }
+        }
+        if !any {
+            break;
+        }
+        let mut out = Vec::with_capacity(n * 2);
+        for (i, (a, b)) in segs.iter().copied().enumerate() {
+            let mut c = std::mem::take(&mut cuts[i]);
+            let dir = [(b[0] - a[0]) as i128, (b[1] - a[1]) as i128];
+            c.sort_by_key(|p| (p[0] - a[0]) as i128 * dir[0] + (p[1] - a[1]) as i128 * dir[1]);
+            c.dedup();
+            let mut prev = a;
+            for p in c.into_iter().chain(std::iter::once(b)) {
+                if p != prev {
+                    out.push((prev, p));
+                    prev = p;
+                }
+            }
+        }
+        segs = out;
+    }
+    segs
+}
+
+/// Winding number just beside the midpoint of piece `k`, found with a ray
+/// that ignores the piece itself: returns `(left, right)`.
+fn side_windings(pieces: &[(IP, IP, i32)], k: usize) -> (i32, i32) {
+    let (p, q, c) = pieces[k];
+    let m = [p[0] + q[0], p[1] + q[1]]; // doubled coordinates
+    let horizontal = p[1] == q[1];
+    let mut w = 0i32;
+    for (j, &(a, b, cw)) in pieces.iter().enumerate() {
+        if j == k {
+            continue;
+        }
+        let (a, b) = ([2 * a[0], 2 * a[1]], [2 * b[0], 2 * b[1]]);
+        if !horizontal {
+            // Ray to +x.
+            let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+            if !(lo <= m[1] && m[1] < hi) {
+                continue;
+            }
+            let o = orient(a, b, m);
+            if a[1] < b[1] && o > 0 {
+                w += cw;
+            } else if a[1] > b[1] && o < 0 {
+                w -= cw;
+            }
+        } else {
+            // Ray to +y.
+            let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+            if !(lo <= m[0] && m[0] < hi) {
+                continue;
+            }
+            let o = orient(a, b, m);
+            if a[0] > b[0] && o > 0 {
+                w += cw;
+            } else if a[0] < b[0] && o < 0 {
+                w -= cw;
+            }
+        }
+    }
+    let ray_is_left = if horizontal { p[0] < q[0] } else { p[1] > q[1] };
+    if ray_is_left {
+        (w, w - c)
+    } else {
+        (w + c, w)
+    }
+}
+
+/// Union of closed polygons under the nonzero fill rule: simple loops with
+/// the filled side on the left, nested into [`Shape`]s.
+/// Stops early (returning no shapes) once `work` is spent.
+pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
+    let mut segs = Vec::new();
+    for p in polys {
+        for k in 0..p.len() {
+            let (a, b) = (p[k], p[(k + 1) % p.len()]);
+            if a != b {
+                segs.push((a, b));
+            }
+        }
+    }
+    let segs = split_all(segs, work);
+    if work.over() {
+        return Vec::new();
+    }
+    // Merge coincident pieces: net winding weight along min -> max.
+    let mut net: BTreeMap<(IP, IP), i32> = BTreeMap::new();
+    for (a, b) in segs {
+        if a < b {
+            *net.entry((a, b)).or_default() += 1;
+        } else {
+            *net.entry((b, a)).or_default() -= 1;
+        }
+    }
+    let pieces: Vec<(IP, IP, i32)> = net
+        .into_iter()
+        .filter(|&(_, c)| c != 0)
+        .map(|((a, b), c)| (a, b, c))
+        .collect();
+    let mut edges: Vec<(IP, IP)> = Vec::new();
+    for k in 0..pieces.len() {
+        if !work.spend(pieces.len() as u64) {
+            return Vec::new();
+        }
+        let (l, r) = side_windings(&pieces, k);
+        let (p, q, _) = pieces[k];
+        match (l != 0, r != 0) {
+            (true, false) => edges.push((p, q)),
+            (false, true) => edges.push((q, p)),
+            _ => {}
+        }
+    }
+    let loops = chain(&edges);
+    nest(loops, work)
+}
+
+/// Chains directed boundary edges into loops. Where several leave one
+/// vertex (loops touching at a point), takes the first one clockwise from
+/// the way back, which keeps the loops apart.
+fn chain(edges: &[(IP, IP)]) -> Vec<Vec<IP>> {
+    let mut out_of: BTreeMap<IP, Vec<usize>> = BTreeMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        out_of.entry(e.0).or_default().push(i);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut loops = Vec::new();
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        let mut lp = Vec::new();
+        let mut e = start;
+        used[start] = true;
+        loop {
+            let (u, v) = edges[e];
+            lp.push(u);
+            let cands: Vec<usize> = out_of
+                .get(&v)
+                .map(|l| {
+                    l.iter()
+                        .copied()
+                        .filter(|&x| !used[x] || x == start)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if cands.is_empty() || lp.len() > edges.len() {
+                break;
+            }
+            let back = [u[0] - v[0], u[1] - v[1]];
+            let dir = |x: usize| {
+                let w = edges[x].1;
+                [w[0] - v[0], w[1] - v[1]]
+            };
+            e = if cands.len() == 1 {
+                cands[0]
+            } else {
+                let mut best = cands[0];
+                for &x in &cands[1..] {
+                    if cw_order(back, dir(x), dir(best)) == std::cmp::Ordering::Less {
+                        best = x;
+                    }
+                }
+                best
+            };
+            if e == start {
+                break;
+            }
+            used[e] = true;
+        }
+        let lp = simplify(lp);
+        if lp.len() >= 3 && area2(&lp) != 0 {
+            loops.push(lp);
+        }
+    }
+    loops
+}
+
+/// Compares directions `d1` and `d2` by their clockwise angle from `back`
+/// (in `(0, 2 pi]`), exactly: no floating point, so the same on every
+/// platform.
+fn cw_order(back: IP, d1: IP, d2: IP) -> std::cmp::Ordering {
+    let cross = |a: IP, b: IP| a[0] as i128 * b[1] as i128 - a[1] as i128 * b[0] as i128;
+    let dot = |a: IP, b: IP| a[0] as i128 * b[0] as i128 + a[1] as i128 * b[1] as i128;
+    // Group by angle range: (0, pi), pi, (pi, 2 pi), 2 pi.
+    let group = |d: IP| {
+        let c = cross(back, d);
+        if c < 0 {
+            0
+        } else if c == 0 && dot(back, d) < 0 {
+            1
+        } else if c > 0 {
+            2
+        } else {
+            3
+        }
+    };
+    let (g1, g2) = (group(d1), group(d2));
+    if g1 != g2 {
+        return g1.cmp(&g2);
+    }
+    // Same open half-plane: d1 comes first if d2 is clockwise of it.
+    cross(d1, d2).cmp(&0)
+}
+
+/// Drops collinear and doubled-back vertices.
+fn simplify(mut l: Vec<IP>) -> Vec<IP> {
+    loop {
+        let n = l.len();
+        if n < 3 {
+            return l;
+        }
+        let mut keep = Vec::with_capacity(n);
+        let mut changed = false;
+        for k in 0..n {
+            let (p, c, q) = (l[(k + n - 1) % n], l[k], l[(k + 1) % n]);
+            if p == c || orient(p, c, q) == 0 {
+                changed = true;
+                continue;
+            }
+            keep.push(c);
+        }
+        if !changed {
+            return l;
+        }
+        l = keep;
+    }
+}
+
+/// Point strictly inside polygon `l` (even-odd ray test, exact)?
+pub(crate) fn inside(l: &[IP], p: IP) -> bool {
+    let mut c = false;
+    for k in 0..l.len() {
+        let (a, b) = (l[k], l[(k + 1) % l.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let o = orient(a, b, p);
+            if (o > 0) == (b[1] > a[1]) {
+                c = !c;
+            }
+        }
+    }
+    c
+}
+
+/// Outer loops (counter-clockwise) collect the holes (clockwise) they
+/// contain; each hole goes to the smallest outer around it.
+fn nest(loops: Vec<Vec<IP>>, work: &mut Work) -> Vec<Shape> {
+    let (outers, holes): (Vec<_>, Vec<_>) = loops.into_iter().partition(|l| area2(l) > 0);
+    let mut shapes: Vec<Shape> = outers
+        .into_iter()
+        .map(|o| Shape {
+            outer: o,
+            holes: Vec::new(),
+        })
+        .collect();
+    for h in holes {
+        let cost: usize = shapes.iter().map(|s| s.outer.len()).sum();
+        if !work.spend((cost as u64).saturating_mul(h.len() as u64).max(1)) {
+            return Vec::new();
+        }
+        let best = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                h.iter()
+                    .any(|&p| !s.outer.contains(&p) && inside(&s.outer, p))
+                    || h.iter().all(|p| s.outer.contains(p))
+            })
+            .min_by_key(|(_, s)| area2(&s.outer))
+            .map(|(i, _)| i);
+        if let Some(i) = best {
+            shapes[i].holes.push(h);
+        }
+    }
+    shapes
+}
+
+// ---------------------------------------------------------------------------
+// Triangulation
+// ---------------------------------------------------------------------------
+
+struct Node {
+    p: IP,
+    id: u32,
+    prev: usize,
+    next: usize,
+}
+
+fn link(nodes: &mut Vec<Node>, l: &[(IP, u32)]) -> usize {
+    let base = nodes.len();
+    let n = l.len();
+    for (k, &(p, id)) in l.iter().enumerate() {
+        nodes.push(Node {
+            p,
+            id,
+            prev: base + (k + n - 1) % n,
+            next: base + (k + 1) % n,
+        });
+    }
+    base
+}
+
+/// Triangle (inclusive of edges) contains p?
+fn in_tri(a: IP, b: IP, c: IP, p: IP) -> bool {
+    orient(a, b, p) >= 0 && orient(b, c, p) >= 0 && orient(c, a, p) >= 0
+}
+
+/// Is `m` inside the angle at node `i` (between its edges, filled side)?
+fn locally_inside(nodes: &[Node], i: usize, m: IP) -> bool {
+    let (a, p, b) = (nodes[nodes[i].prev].p, nodes[i].p, nodes[nodes[i].next].p);
+    if orient(a, p, b) >= 0 {
+        orient(p, b, m) >= 0 && orient(a, p, m) >= 0
+    } else {
+        orient(p, b, m) >= 0 || orient(a, p, m) >= 0
+    }
+}
+
+/// Connects the hole starting at node `h` to the outer list containing
+/// `start` with a bridge (two coincident copies of both ends).
+/// False if no bridge was found (the hole is left out; the caller counts
+/// it like a forced triangle, so the open-mesh warning fires).
+fn bridge(nodes: &mut Vec<Node>, start: usize, h: usize) -> bool {
+    // Hole vertex with the largest x (then smallest y).
+    let mut m = h;
+    let mut i = nodes[h].next;
+    while i != h {
+        let (a, b) = (nodes[i].p, nodes[m].p);
+        if a[0] > b[0] || (a[0] == b[0] && a[1] < b[1]) {
+            m = i;
+        }
+        i = nodes[i].next;
+    }
+    let mp = nodes[m].p;
+    // Nearest edge hit by the ray from mp towards +x.
+    let mut best: Option<(f64, usize)> = None;
+    let mut i = start;
+    loop {
+        let j = nodes[i].next;
+        let (a, b) = (nodes[i].p, nodes[j].p);
+        if (a[1] <= mp[1] && mp[1] <= b[1]) || (b[1] <= mp[1] && mp[1] <= a[1]) {
+            let x = if a[1] == b[1] {
+                a[0].max(b[0]) as f64
+            } else {
+                a[0] as f64 + (mp[1] - a[1]) as f64 * (b[0] - a[0]) as f64 / (b[1] - a[1]) as f64
+            };
+            if x >= mp[0] as f64 && best.is_none_or(|(bx, _)| x < bx) {
+                let cand = if a[0] > b[0] || (a[0] == b[0] && a[1] == mp[1]) {
+                    i
+                } else {
+                    j
+                };
+                best = Some((x, cand));
+            }
+        }
+        i = j;
+        if i == start {
+            break;
+        }
+    }
+    let Some((hx, mut p)) = best else {
+        return false;
+    };
+    // A reflex vertex inside triangle (m, hit, p) blocks the view: take the
+    // one closest in angle to the ray.
+    let hit = [hx.round() as i64, mp[1]];
+    let pp = nodes[p].p;
+    let (ta, tb, tc) = if mp[1] < pp[1] {
+        (mp, hit, pp)
+    } else {
+        (mp, pp, hit)
+    };
+    let mut best_t = f64::INFINITY;
+    let mut i = start;
+    if pp[1] != mp[1] {
+        loop {
+            let q = nodes[i].p;
+            if i != p
+                && q[0] >= mp[0]
+                && q != mp
+                && in_tri(ta, tb, tc, q)
+                && orient(nodes[nodes[i].prev].p, q, nodes[nodes[i].next].p) <= 0
+            {
+                let t = ((q[1] - mp[1]) as f64).abs() / ((q[0] - mp[0]) as f64).max(1e-300);
+                if (t < best_t || (t == best_t && q[0] < nodes[p].p[0]))
+                    && locally_inside(nodes, i, mp)
+                {
+                    best_t = t;
+                    p = i;
+                }
+            }
+            i = nodes[i].next;
+            if i == start {
+                break;
+            }
+        }
+    }
+    // Among coincident copies of p (from earlier bridges) use the one whose
+    // angle contains m.
+    let pp = nodes[p].p;
+    let mut i = start;
+    loop {
+        if nodes[i].p == pp && locally_inside(nodes, i, mp) {
+            p = i;
+            break;
+        }
+        i = nodes[i].next;
+        if i == start {
+            break;
+        }
+    }
+    // Splice: p -> m -> (hole) -> m' -> p' -> p.next
+    let (pn, mprev) = (nodes[p].next, nodes[m].prev);
+    let p2 = nodes.len();
+    nodes.push(Node {
+        p: nodes[p].p,
+        id: nodes[p].id,
+        prev: 0,
+        next: pn,
+    });
+    let m2 = nodes.len();
+    nodes.push(Node {
+        p: nodes[m].p,
+        id: nodes[m].id,
+        prev: mprev,
+        next: p2,
+    });
+    nodes[p2].prev = m2;
+    nodes[pn].prev = p2;
+    nodes[mprev].next = m2;
+    nodes[p].next = m;
+    nodes[m].prev = p;
+    true
+}
+
+/// Triangulates a polygon with holes (outer counter-clockwise, holes
+/// clockwise, as `(point, vertex id)`), returning counter-clockwise
+/// triangles of vertex ids and the number of ears taken without the
+/// emptiness test (0 for well-formed input).
+/// Stops early once `work` is spent (the caller then reports an error).
+pub(crate) fn triangulate(
+    outer: &[(IP, u32)],
+    holes: &[Vec<(IP, u32)>],
+    work: &mut Work,
+) -> (Vec<[u32; 3]>, usize) {
+    let mut nodes: Vec<Node> = Vec::new();
+    let start = link(&mut nodes, outer);
+    let mut hs: Vec<(i64, usize)> = holes
+        .iter()
+        .map(|h| {
+            let b = link(&mut nodes, h);
+            (h.iter().map(|(p, _)| p[0]).max().unwrap_or(0), b)
+        })
+        .collect();
+    hs.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut tris = Vec::new();
+    let mut forced = 0;
+    for &(_, h) in &hs {
+        if !work.spend(nodes.len() as u64 * 2) {
+            return (tris, forced);
+        }
+        if !bridge(&mut nodes, start, h) {
+            forced += 1;
+        }
+    }
+    let mut n = {
+        let mut c = 1;
+        let mut i = nodes[start].next;
+        while i != start {
+            c += 1;
+            i = nodes[i].next;
+        }
+        c
+    };
+    let mut cur = start;
+    let mut stall = 0;
+    while n > 3 {
+        let (a, b) = (nodes[cur].prev, nodes[cur].next);
+        let (pa, pc, pb) = (nodes[a].p, nodes[cur].p, nodes[b].p);
+        let mut ear = orient(pa, pc, pb) > 0;
+        if !work.spend(n as u64) {
+            return (tris, forced);
+        }
+        if ear {
+            let mut i = nodes[b].next;
+            while i != a {
+                let q = nodes[i].p;
+                if q != pa && q != pb && q != pc && in_tri(pa, pc, pb, q) {
+                    ear = false;
+                    break;
+                }
+                i = nodes[i].next;
+            }
+        }
+        if ear || stall > n {
+            if !ear {
+                forced += 1;
+            }
+            tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
+            nodes[a].next = b;
+            nodes[b].prev = a;
+            n -= 1;
+            cur = b;
+            stall = 0;
+        } else {
+            cur = b;
+            stall += 1;
+        }
+    }
+    let (a, b) = (nodes[cur].prev, nodes[cur].next);
+    tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
+    (tris, forced)
+}
+
+// ---------------------------------------------------------------------------
+// Bevel insets
+// ---------------------------------------------------------------------------
+
+/// `sin(x)` for `0 <= x <= pi/2` from its Taylor series: plain arithmetic,
+/// so identical on every platform (std's `sin` may differ in the last bit).
+pub(crate) fn sin_q(x: f64) -> f64 {
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    for k in 1..12 {
+        term *= -x2 / ((2 * k) as f64 * (2 * k + 1) as f64);
+        sum += term;
+    }
+    sum
+}
+
+/// Per-vertex inset directions of a loop (filled side on the left): the
+/// miter vector, length 1/cos(half the turn), clamped to `limit`.
+pub(crate) fn miters(l: &[[f64; 2]], limit: f64) -> Vec<[f64; 2]> {
+    let n = l.len();
+    let unit = |a: [f64; 2], b: [f64; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        [d[0] / len, d[1] / len]
+    };
+    (0..n)
+        .map(|k| {
+            let (p, c, q) = (l[(k + n - 1) % n], l[k], l[(k + 1) % n]);
+            let (d1, d2) = (unit(p, c), unit(c, q));
+            let (n1, n2) = ([-d1[1], d1[0]], [-d2[1], d2[0]]);
+            let s = [n1[0] + n2[0], n1[1] + n2[1]];
+            let den = 1.0 + n1[0] * n2[0] + n1[1] * n2[1];
+            let mut m = if den > 1e-9 {
+                [s[0] / den, s[1] / den]
+            } else {
+                [d1[0], d1[1]]
+            };
+            let len = (m[0] * m[0] + m[1] * m[1]).sqrt();
+            if len > limit {
+                m = [m[0] * limit / len, m[1] * limit / len];
+            }
+            m
+        })
+        .collect()
+}
+
+/// Do the loops (closed polylines) stay simple and apart, with the same
+/// orientation and edge directions as `orig` (exact test on grid points)?
+/// False as well once `work` is spent.
+pub(crate) fn loops_valid(loops: &[Vec<IP>], orig: &[Vec<IP>], work: &mut Work) -> bool {
+    let mut segs: Vec<(IP, IP, usize, usize)> = Vec::new();
+    for (li, l) in loops.iter().enumerate() {
+        if l.len() < 3 || sgn(area2(l)) != sgn(area2(&orig[li])) {
+            return false;
+        }
+        let o = &orig[li];
+        if o.len() != l.len() {
+            return false;
+        }
+        for k in 0..l.len() {
+            let (a, b) = (l[k], l[(k + 1) % l.len()]);
+            if a == b {
+                return false;
+            }
+            // Every edge keeps its direction: an inset past the opposite
+            // side flips edges while the loop can keep its orientation
+            // (a square inset past its middle turns 180 degrees).
+            let (p, q) = (o[k], o[(k + 1) % o.len()]);
+            let along = (b[0] - a[0]) as i128 * (q[0] - p[0]) as i128
+                + (b[1] - a[1]) as i128 * (q[1] - p[1]) as i128;
+            if along <= 0 {
+                return false;
+            }
+            segs.push((a, b, li, k));
+        }
+    }
+    let mut order: Vec<usize> = (0..segs.len()).collect();
+    order.sort_by_key(|&i| segs[i].0[0].min(segs[i].1[0]));
+    for oi in 0..order.len() {
+        let (a, b, li, ki) = segs[order[oi]];
+        let xmax = a[0].max(b[0]);
+        for &j in &order[oi + 1..] {
+            let (c, d, lj, kj) = segs[j];
+            if c[0].min(d[0]) > xmax {
+                break;
+            }
+            if !work.spend(1) {
+                return false;
+            }
+            if !bbox_overlap(a, b, c, d) {
+                continue;
+            }
+            let n = loops[li].len();
+            let adjacent = li == lj && ((ki + 1) % n == kj || (kj + 1) % n == ki);
+            let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
+            let (o3, o4) = (sgn(orient(c, d, a)), sgn(orient(c, d, b)));
+            if adjacent {
+                // Neighbours share one point; they must not fold back.
+                let (p, q, r) = if (ki + 1) % n == kj {
+                    (a, b, d)
+                } else {
+                    (c, d, b)
+                };
+                if orient(p, q, r) == 0 {
+                    let dot = (q[0] - p[0]) as i128 * (r[0] - q[0]) as i128
+                        + (q[1] - p[1]) as i128 * (r[1] - q[1]) as i128;
+                    if dot < 0 {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if o1 * o2 <= 0 && o3 * o4 <= 0 {
+                // Crossing or touching (collinear overlap included).
+                if o1 == 0 && o2 == 0 && !bbox_overlap(a, b, c, d) {
+                    continue;
+                }
+                return false;
+            }
+        }
+    }
+    true
+}

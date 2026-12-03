@@ -1643,13 +1643,122 @@ fn sweep_and_pipe_round_trip() {
     let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    assert_eq!(j["results"][0]["face_groups"]["cap_end"], serde_json::json!([65, 1]));
+    assert_eq!(
+        j["results"][0]["face_groups"]["cap_end"],
+        serde_json::json!([65, 1])
+    );
     assert_eq!(j["results"][1]["op"], "pipe");
     assert!(d.join("props.glb").exists());
-    let r = run_in(&d, &["apply", "-", "--in", "props.glb"], Some(r#"{"op":"query","include":["objects"]}"#));
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "props.glb"],
+        Some(r#"{"op":"query","include":["objects"]}"#),
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     // A degenerate path fails with a fix hint.
-    let r = run_in(&d, &["apply", "-"], Some(r#"{"op":"pipe","path":[[0,0,0]],"radius":0.1}"#));
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"pipe","path":[[0,0,0]],"radius":0.1}"#),
+    );
     let j = assert_fixable(&r, r.code.max(1));
     assert_eq!(j["error"]["field"], "path");
+}
+
+#[test]
+fn revolve_and_lathe_round_trip() {
+    let d = tmpdir("revolve");
+    let cmds = r#"[{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24},{"op":"lathe","name":"mug","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":16,"center":[1,0,0]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "vase.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][0]["counts"]["faces"], 97, "{j}");
+    assert_eq!(j["results"][0]["closed"], true, "{j}");
+    assert_eq!(j["results"][1]["op"], "revolve");
+    assert_eq!(j["results"][1]["closed"], true, "{j}");
+    // The exported file reads back closed (welded by position).
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "vase.glb"],
+        Some(r#"{"op":"query","include":["objects"]}"#),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A bad profile fails with a fix hint.
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"revolve","profile":[[0.5,0],[0,0.5],[0.5,1]]}"#),
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "profile[1]", "{j}");
+    // `ops` lists it.
+    let r = run_in(&d, &["ops", "revolve"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("profile"), "{}", r.stdout);
+    // loft: blade.
+    let r = run_in(
+        &d,
+        &["apply", "-", "-o", "blade.glb"],
+        Some(
+            r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
+        ),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["counts"]["faces"], 10, "{j}");
+    assert_eq!(j["result"]["closed"], true, "{j}");
+    assert!(d.join("blade.glb").exists());
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"loft","sections":[{"y":0},{"y":1}]}"#),
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "sections[0].points", "{j}");
+}
+
+#[test]
+fn create_text_round_trip() {
+    let d = tmpdir("text");
+    let cmds = r#"[{"op":"create_text","text":"OPEN\nDaily","name":"sign","size":0.3,"depth":0.05},{"op":"select","object":"sign","select":{"tag":"front"}},{"op":"set_material","object":"sign","name":"paint","color":[0.9,0.2,0.1],"target":"selection"}]"#;
+    let r = run_in(&d, &["apply", "-", "-o", "sign.glb"], Some(cmds));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(true), "{j}");
+    assert_eq!(j["results"][0]["text"]["glyphs"], 9);
+    assert_eq!(j["results"][0]["text"]["lines"], 2);
+    assert!(j["results"][1]["selection"]["count"].as_u64().unwrap() > 0);
+    // The written file re-imports as one closed object.
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "sign.glb"],
+        Some(
+            r#"[{"op":"merge_by_distance","object":"sign","distance":1e-5},{"op":"query","object":"sign","include":["counts","validate"]}]"#,
+        ),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let q = &r.json()["results"][1]["query"];
+    assert_eq!(q["validate"]["valid"], Value::Bool(true), "{q}");
+    assert_eq!(q["counts"]["boundary_loops"], 0, "{q}");
+}
+
+#[test]
+fn load_font_from_a_path() {
+    let d = tmpdir("font");
+    std::fs::write(d.join("tiny.ttf"), meshforge::text::fixture::font()).unwrap();
+    let cmds = r#"[{"op":"load_font","name":"tiny","path":"tiny.ttf"},{"op":"create_text","text":"HOI","font":"tiny","name":"t","bevel":0.01}]"#;
+    let r = run_in(&d, &["apply", "-"], Some(cmds));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["ok"], Value::Bool(true), "{j}");
+    assert_eq!(j["results"][0]["font"]["glyphs"], 4);
+    assert_eq!(j["results"][1]["text"]["glyphs"], 3);
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"load_font","path":"missing.ttf"}"#),
+    );
+    assert_ne!(r.code, 0);
+    assert!(r.stdout.contains("missing.ttf") || r.stderr.contains("missing.ttf"));
 }

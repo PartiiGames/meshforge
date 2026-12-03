@@ -19,7 +19,7 @@ impl HintEnv for JsEnv {
         }
     }
     fn naming(&self) -> String {
-        "Objects are named by the \"name\" of create_primitive, duplicate, join or an import; s.objects() lists them".into()
+        "Objects are named by the \"name\" of create_primitive, create_text, duplicate, join or an import; s.objects() lists them".into()
     }
     fn empty_session(&self) -> String {
         "the session is empty: start with {\"op\":\"create_primitive\",\"kind\":\"cube\",\"name\":\"box\"}".into()
@@ -259,6 +259,49 @@ impl MeshBuffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_text_through_wasm_session() {
+        let mut s = Session::new();
+        let r = s.apply_json(r#"{"op":"create_text","text":"Hi 5","name":"t","depth":0.1}"#);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        assert!(r.contains(r#""glyphs":3"#), "{r}");
+        let r = s.apply_json(r#"{"op":"select","object":"t","select":{"tag":"front"}}"#);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        assert!(!s.selection("t").is_empty());
+        assert!(s.mesh_buffers("t", true).unwrap().triangle_count() > 0);
+    }
+
+    #[cfg(feature = "ttf")]
+    #[test]
+    fn load_font_through_wasm_session() {
+        let mut s = Session::new();
+        let data = meshforge::text::fixture::font();
+        let b64: String = {
+            const T: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            data.chunks(3)
+                .flat_map(|c| {
+                    let n = (c[0] as u32) << 16
+                        | (*c.get(1).unwrap_or(&0) as u32) << 8
+                        | *c.get(2).unwrap_or(&0) as u32;
+                    (0..4).map(move |k| {
+                        if k <= c.len() {
+                            T[(n >> (18 - 6 * k)) as usize & 63] as char
+                        } else {
+                            '='
+                        }
+                    })
+                })
+                .collect()
+        };
+        let r = s.apply_json(&format!(
+            r#"{{"op":"load_font","name":"f","data":"{b64}"}}"#
+        ));
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        let r = s.apply_json(r#"{"op":"create_text","text":"HOI","font":"f","bevel":0.01}"#);
+        assert!(r.contains(r#""glyphs":3"#), "{r}");
+    }
 
     #[test]
     fn session_roundtrip() {

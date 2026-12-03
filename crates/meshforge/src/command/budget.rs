@@ -417,6 +417,39 @@ impl Session {
                         .hint("lower ratio / triangles"),
                 )
             }
+            Command::Revolve {
+                profile,
+                segments,
+                angle_deg,
+                axis,
+                closed,
+                caps,
+                ..
+            } => {
+                let o = super::shapes::revolve_options(
+                    *segments, *angle_deg, *axis, *closed, *caps, None,
+                );
+                let f = crate::ops::predict_revolve_faces(profile, &o)?;
+                Some(
+                    Prediction::new_object(f)
+                        .field("segments")
+                        .hint("lower segments or use fewer profile points"),
+                )
+            }
+            Command::Loft { sections, caps, .. } => {
+                let counts = super::shapes::loft_counts(sections)?;
+                let f = crate::ops::predict_loft_faces(
+                    &counts,
+                    crate::ops::LoftOptions {
+                        caps: caps.unwrap_or(true),
+                    },
+                )?;
+                Some(
+                    Prediction::new_object(f)
+                        .field("sections")
+                        .hint("use fewer sections or fewer points per section"),
+                )
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -615,6 +648,12 @@ impl Session {
             Command::ImportGltf { .. } | Command::ImportObj { .. } | Command::ImportStl { .. } => {
                 None
             }
+            // Exact (an upper bound where a bevel gets narrowed): outlines
+            // are worked out once per distinct character, nothing
+            // proportional to the output. With per_glyph the whole text
+            // counts against max_faces too.
+            Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
+            Command::LoadFont { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -712,12 +751,15 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Sweep { .. }
             | Command::Pipe { .. }
+            | Command::Revolve { .. }
+            | Command::Loft { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }
             | Command::ImportStl { .. }
             | Command::Helix { .. }
-            | Command::Thread { .. } => 0,
+            | Command::Thread { .. }
+            | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,
@@ -756,8 +798,38 @@ impl Session {
         self.check_prediction(op, p, 0)
     }
 
+    /// The `create_text` prediction: `Ok(None)` when the arguments are bad
+    /// (the command reports that), an error when the font's outlines are
+    /// too complex (reported here, before anything else runs).
+    fn text_prediction(&self, cmd: &Command) -> Result<Option<Prediction>, CommandError> {
+        let Command::CreateText { text, font, .. } = cmd else {
+            return Ok(None);
+        };
+        let Some(args) = super::text_cmd::TextArgs::of(cmd) else {
+            return Ok(None);
+        };
+        let (Ok(o), Ok(f)) = (
+            super::text_cmd::text_options(&args),
+            self.text_font(font.as_deref()),
+        ) else {
+            return Ok(None);
+        };
+        let faces = crate::text::predict_faces(text, f, &o).map_err(super::text_cmd::text_error)?;
+        Ok(Some(
+            Prediction::new_object(faces)
+                .field("text")
+                .hint("shorten the text, lower bevel_segments / curve_segments, or split it over several create_text commands"),
+        ))
+    }
+
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
+        if matches!(cmd, Command::CreateText { .. }) {
+            return match self.text_prediction(cmd)? {
+                Some(p) => self.check_prediction(cmd.op_name(), p, 0),
+                None => Ok(()),
+            };
+        }
         match self.predict(cmd) {
             Some(p) => self.check_prediction(cmd.op_name(), p, self.replaced_faces(cmd)),
             None => Ok(()),
