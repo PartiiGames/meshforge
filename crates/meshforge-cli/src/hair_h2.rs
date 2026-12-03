@@ -798,6 +798,10 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             // the nearest chains by 16 cm: a card no longer hops from one
             // chain to the next halfway down (bob nape, L42).
             root_bind: if h2 { [0.06, 0.16] } else { [0.0; 2] },
+            // hlab's cast skeleton is the one the cards ship into: where it
+            // has no hair chains (man), its groom is rigid and ours must be
+            // too (bones of our own would not exist in the game; L45c streak).
+            add_chains: false,
             chain_k: if h2 { 3 } else { 0 },
             chain_soft: if h2 { 0.03 } else { 0.0 },
             ..Default::default()
@@ -872,7 +876,8 @@ fn render_coverage(
         let Some(tex) = tex else { continue };
         let body = body_pieces(inp, game, &rc.rig)?;
         let extra = extras(inp, game)?;
-        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &layer, tex, tint };
+        let flags = layer.flags(&body);
+        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &flags, tex, tint };
         let ours = of_cards(ours_c);
         let none: Vec<(usize, Vec<Point3>)> = Vec::new();
         let ok = our_runs.get(tn).map_or(&none, |r| &r.kept);
@@ -987,7 +992,8 @@ pub fn coverage(a: &CovArgs) -> CliResult<Out> {
         };
         let body = body_pieces(&inp, game, &rc.rig)?;
         let extra = extras(&inp, game)?;
-        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &layer, tex, tint };
+        let flags = layer.flags(&body);
+        let sc = cov::Scene { body: &body, extra: extra.as_ref(), scalp: &flags, tex, tint };
         let kept = if runnable { cov::run_frames(&rc, &set) } else { Vec::new() };
         let v = cov::measure_sets(&sc, &rc, hc, top, &[&set], &[kept.as_slice()]).remove(0);
         text.push_str(&format!("{} {tn} ({source}): stills mean bare {}% spots {}", inp.style, v["stills_mean_bare_pct"], v["stills_spots"]));
@@ -1008,7 +1014,7 @@ pub fn coverage(a: &CovArgs) -> CliResult<Out> {
         v["source"] = json!(source);
         res.insert(tn.clone(), v);
     }
-    let j = json!({"style": inp.style, "measure": "render coverage v1", "tiers": res});
+    let j = json!({"style": inp.style, "measure": "render coverage v2 (head skin under the scalp recoloured)", "tiers": res});
     if let Some(o) = &a.out {
         write_file(o, serde_json::to_string_pretty(&j).unwrap_or_default().as_bytes())?;
     }

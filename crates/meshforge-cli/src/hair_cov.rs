@@ -1,9 +1,9 @@
 //! Render-based scalp coverage: bare scalp as a viewer sees it on the
 //! council sheets. Same renderer, alpha test (0.33), body, brows, cameras
-//! and resolution as the sheets; the scalp (hlab's scalp, wanted coverage
-//! >= 0.5, carried onto the cast head) is drawn in two colours under the
-//! hair, and a pixel's bare share is how much the scalp colour still shows
-//! through. Any card set can be measured (hlab's bake or ours): nothing here
+//! and resolution as the sheets; the head skin under hlab's scalp (wanted
+//! coverage >= 0.5, carried onto the cast head) is drawn in two colours,
+//! and a pixel's bare share is how much that colour still shows through
+//! the hair. Any card set can be measured (hlab's bake or ours): nothing here
 //! depends on how the cards were made.
 //!
 //! Per view: `bare_pct` (mean bare share over scalp pixels, %), `bare_px`
@@ -16,39 +16,75 @@ use crate::hair_render::{self as hr, Camera, Item, Shade};
 use meshforge::hair::alpha::Texture;
 use meshforge::hair::motion::{self, BoneXf};
 use meshforge::hair::Scalp;
-use meshforge::math::{add, cross, normalize, scale, sub, Point3};
+use meshforge::math::{add, length, normalize, scale, sub, Point3};
+
+fn dist(a: Point3, b: Point3) -> f32 {
+    length(sub(a, b))
+}
 use serde_json::{json, Value};
 
-/// The scalp drawn under the hair: hlab's scalp in the cast frame, the
-/// triangles that want hair, pushed out 0.5 mm so the head skin cannot
-/// show through it.
+/// The scalp region: hlab's scalp in the cast frame, the triangles that
+/// want hair (coverage >= 0.5), sampled every 2 mm. Head-skin vertices
+/// within 3 mm of a sample are scalp; they are recoloured (red, then
+/// green) to find the scalp pixels and what of them shows through the hair.
+/// Nothing is drawn over the head, so hair lying on the scalp stays in front.
 pub(super) struct ScalpLayer {
-    pos: Vec<Point3>,
-    tris: Vec<[u32; 3]>,
+    cell: f32,
+    grid: std::collections::HashMap<(i32, i32, i32), Vec<Point3>>,
 }
 
 impl ScalpLayer {
     pub(super) fn new(s: &Scalp) -> ScalpLayer {
         let want = |v: u32| s.coverage.get(v as usize).copied().unwrap_or(1.0);
-        let tris: Vec<[u32; 3]> = s.triangles.iter().copied().filter(|t| (want(t[0]) + want(t[1]) + want(t[2])) / 3.0 >= 0.5).collect();
-        let mut n = vec![[0.0f32; 3]; s.positions.len()];
-        for t in &s.triangles {
+        let cell = 0.003f32;
+        let mut grid: std::collections::HashMap<(i32, i32, i32), Vec<Point3>> = std::collections::HashMap::new();
+        for t in s.triangles.iter().filter(|t| (want(t[0]) + want(t[1]) + want(t[2])) / 3.0 >= 0.5) {
             let [a, b, c] = t.map(|v| s.positions[v as usize]);
-            let f = cross(sub(b, a), sub(c, a));
-            for &v in t {
-                n[v as usize] = add(n[v as usize], f);
+            let e = dist(a, b).max(dist(b, c)).max(dist(c, a));
+            let n = ((e / 0.002).ceil() as usize).clamp(1, 64);
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let p = add(add(scale(a, 1.0 - u - v), scale(b, u)), scale(c, v));
+                    grid.entry(key(p, cell)).or_default().push(p);
+                }
             }
         }
-        let pos = s.positions.iter().zip(&n).map(|(&p, &d)| add(p, scale(normalize(d), 0.0005))).collect();
-        ScalpLayer { pos, tris }
+        ScalpLayer { cell, grid }
     }
+
+    fn near(&self, p: Point3) -> bool {
+        let (x, y, z) = key(p, self.cell);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(v) = self.grid.get(&(x + dx, y + dy, z + dz)) {
+                        if v.iter().any(|q| dist(*q, p) <= self.cell) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Per body piece, per vertex: on the scalp region.
+    pub(super) fn flags(&self, body: &[Piece]) -> Vec<Vec<bool>> {
+        body.iter().map(|pc| pc.pos.iter().map(|&p| self.near(p)).collect()).collect()
+    }
+}
+
+fn key(p: Point3, cell: f32) -> (i32, i32, i32) {
+    ((p[0] / cell).floor() as i32, (p[1] / cell).floor() as i32, (p[2] / cell).floor() as i32)
 }
 
 /// What is drawn besides the hair being measured.
 pub(super) struct Scene<'a> {
     pub body: &'a [Piece],
     pub extra: Option<&'a Extra>,
-    pub scalp: &'a ScalpLayer,
+    /// Scalp vertices per body piece (`ScalpLayer::flags`).
+    pub scalp: &'a [Vec<bool>],
     pub tex: &'a Texture,
     pub tint: [f32; 3],
 }
@@ -87,16 +123,15 @@ fn draw(cam: &Camera, sc: &Scene, xf: Option<(&BoneXf, &BoneXf)>, scalp_col: [f3
             None => v.to_vec(),
         }
     };
-    let scalp_pos = carry(&sc.scalp.pos);
-    let scalp_cols = vec![scalp_col; scalp_pos.len()];
+    let cols: Vec<Vec<[f32; 3]>> = sc.body.iter().zip(sc.scalp).map(|(pc, fl)| pc.col.iter().zip(fl).map(|(&c, &f)| if f { scalp_col } else { c }).collect()).collect();
     let extra_pos = sc.extra.map(|e| carry(&e.set.pos));
     let mut items: Vec<Item> = sc
         .body
         .iter()
         .zip(&posed)
-        .map(|(pc, pp)| Item { pos: pp, tris: &pc.tris, uvs: None, colors: Some(&pc.col), color: [0.5; 3], shade: Shade::Diffuse })
+        .zip(&cols)
+        .map(|((pc, pp), c)| Item { pos: pp, tris: &pc.tris, uvs: None, colors: Some(c), color: [0.5; 3], shade: Shade::Diffuse })
         .collect();
-    items.push(Item { pos: &scalp_pos, tris: &sc.scalp.tris, uvs: None, colors: Some(&scalp_cols), color: scalp_col, shade: Shade::Diffuse });
     if let (Some(e), Some(ep)) = (sc.extra, extra_pos.as_ref()) {
         if let Some(t) = &e.tex {
             items.push(Item { pos: ep, tris: &e.set.tris, uvs: Some(&e.set.uvs), colors: None, color: [0.1; 3], shade: Shade::Hair { tex: t, tint: e.tint, cutoff: 0.33 } });

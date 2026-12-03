@@ -269,6 +269,10 @@ pub struct RigOptions {
     /// Chain field width (metres): > 0 mixes the 8 nearest chains by
     /// exp(-(d/sigma)^2) instead of the k-nearest blend.
     pub chain_sigma: f32,
+    /// With no hair chains in the skeleton, add chain bones of our own
+    /// (else the cards stay on the head: a rig delivered into someone
+    /// else's skeleton must not use bones that skeleton lacks).
+    pub add_chains: bool,
 }
 
 impl Default for RigOptions {
@@ -292,6 +296,7 @@ impl Default for RigOptions {
             root_bind: [0.0; 2],
             crown_hold: [0.0; 3],
             chain_sigma: 0.0,
+            add_chains: true,
         }
     }
 }

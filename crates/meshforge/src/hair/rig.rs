@@ -67,7 +67,7 @@ pub(crate) fn rig(
     };
     let joints = opts.joints.max(1);
     let mut chains = chains_of(&sk);
-    if chains.is_empty() {
+    if chains.is_empty() && opts.add_chains {
         // Generate from the long guides: one chain per azimuth sector.
         let n = if opts.chains == 0 { 8 } else { opts.chains };
         let mut acc: Vec<(Vec<Point3>, u32)> = vec![(vec![[0.0; 3]; NS], 0); n as usize];
