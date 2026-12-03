@@ -95,7 +95,7 @@ fn snippet(line: &str, col: usize) -> (String, String) {
 /// Fills in `"object"` on commands that require it but lack it. Whether a
 /// command requires it is asked from the API's own deserializer, so new ops
 /// work without a list here.
-fn inject_object(cmd: &mut Value, default: &str) -> bool {
+pub fn inject_object(cmd: &mut Value, default: &str) -> bool {
     let Some(map) = cmd.as_object() else {
         return false;
     };

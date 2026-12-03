@@ -1,0 +1,19 @@
+[package]
+name = "meshforge-mcp"
+description = "MCP server for meshforge: drive the modelling kernel from any MCP client over stdio (apply, inspect, preview, export)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Depends on meshforge-cli (renderer, loaders, docs), which is publish = false.
+publish = false
+
+[[bin]]
+name = "meshforge-mcp"
+path = "src/main.rs"
+
+[dependencies]
+meshforge = { path = "../meshforge", features = ["command", "rayon"] }
+meshforge-cli = { path = "../meshforge-cli" }
+serde_json = { version = "1", features = ["preserve_order"] }
