@@ -3,7 +3,7 @@
 // Run: node --test web/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { initSync, Session } from '../pkg/meshforge_wasm.js';
 import { EXAMPLES } from '../core.js';
 
@@ -223,3 +223,60 @@ const SWEEP_HASH_BATCH = [
   { op: 'pipe', name: 'kink', path: [[0, 0, 0], [0.2, 0, 0], [0.2, 0, 0.2], [0, 0, 0.2]], radius: 0.5 },
 ];
 const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
+
+// Pinned in tests_rig.rs too (native); measured equal on both.
+const RIG_SKIN_FNV = '86adef3cbb73bcd0';
+
+// Rigging through wasm: the same batch as `rig_skin_hash_is_stable` in
+// crates/meshforge/src/command/tests_rig.rs. The gate passes the native
+// hash in RIG_SKIN_FNV, so native and wasm must write the same skin data
+// (inverse binds, positions, joints, weights, indices; normals left out).
+test('rigging ops through wasm: auto_weights, transfer_weights, native-identical skin', () => {
+  const s = new Session();
+  const obj = readFileSync(new URL('../../testdata/synth/arm.obj', import.meta.url));
+  const joints = [
+    { name: 'upper', head: [0, 0, 0] },
+    { name: 'lower', parent: 'upper', head: [0, 1, 0], tail: [0, 2, 0] },
+  ];
+  const r = run(s, [
+    { op: 'import_obj', name: 'arm', data: obj.toString('base64') },
+    { op: 'duplicate', object: 'arm', name: 'sleeve', scale: [1.1, 1, 1.1], pivot: [0, 1, 0] },
+    { op: 'auto_weights', objects: ['arm'], skeleton: 'arm_rig', joints },
+    { op: 'transfer_weights', object: 'sleeve', from: 'arm' },
+    { op: 'export_glb' },
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const aw = r.results[2];
+  assert.deepEqual(aw.skeleton, { name: 'arm_rig', joints: 3, tips: ['lower_end'] });
+  assert.equal(aw.skin.unweighted, 0);
+  assert.equal(aw.skin.weighted, aw.skin.vertices);
+  assert.equal(aw.skin.joints_used, 2);
+  assert.equal(r.results[3].skin.unweighted, 0);
+  assert.equal(r.results[3].skin.skeleton, 'arm_rig');
+  const glb = Buffer.from(r.results[4].glb_base64, 'base64');
+  if (process.env.RIG_GLB_OUT) writeFileSync(process.env.RIG_GLB_OUT, glb);
+  const jl = glb.readUInt32LE(12);
+  const doc = JSON.parse(glb.subarray(20, 20 + jl));
+  const bin = glb.subarray(20 + jl + 8);
+  const view = (i) => { const bv = doc.bufferViews[doc.accessors[i].bufferView]; const o = bv.byteOffset ?? 0; return bin.subarray(o, o + bv.byteLength); };
+  const parts = [...(doc.skins ?? []).map((sk) => view(sk.inverseBindMatrices))];
+  for (const m of doc.meshes) for (const p of m.primitives) {
+    for (const k of ['POSITION', 'JOINTS_0', 'WEIGHTS_0']) parts.push(view(p.attributes[k]));
+    parts.push(view(p.indices));
+  }
+  let h = 0xcbf29ce484222325n;
+  for (const part of parts) for (const b of part) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  const hex = h.toString(16).padStart(16, '0');
+  console.log(`RIG_SKIN_FNV ${hex}`);
+  if (process.env.RIG_SKIN_FNV) assert.equal(hex, process.env.RIG_SKIN_FNV.trim());
+  assert.equal(hex, RIG_SKIN_FNV);
+  // Brief replies keep the counts and drop the detail; errors carry a hint.
+  const b = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'nope', reply: 'brief' });
+  assert.equal(b.ok, false);
+  assert.equal(b.error.field, 'skeleton');
+  assert.match(b.error.hint, /create_skeleton/);
+  const ok = run(s, { op: 'auto_weights', objects: ['sleeve'], skeleton: 'arm_rig', reply: 'brief' });
+  assert.equal(ok.ok, true, JSON.stringify(ok.error));
+  assert.equal(ok.result.skin.detail, undefined);
+  s.free();
+});

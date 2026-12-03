@@ -41,6 +41,7 @@ function tsType(f, indent) {
     case 'number[3][]': return 'Vec3[]';
     case 'number | number[2]': return 'number | [number, number]';
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
+    case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'number | number[3]': return 'number | Vec3';
     case 'string | number[3]': return `${en ?? 'string'} | Vec3`;
@@ -103,9 +104,9 @@ const ERROR_FIELDS = {
   needed: ['"faces" | "vertices"', 'The selection domain the command needs.'],
   current: ['"faces" | "vertices"', 'The domain of the current selection.'],
   op: ['string', 'The op at fault.'],
-  estimated_faces: ['number', 'Faces the command would have made (predicted before allocating).'],
+  estimated_faces: ['number', 'Faces the command would have made (predicted before allocating); with limit_kind "weights": vertices x deforming joints.'],
   limit: ['number', 'The limit it would break: faces (budget_exceeded), or checkpoint bytes or count (checkpoint_limit).'],
-  limit_kind: ['"object" | "total" | "memory" | "count"', '"object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); checkpoint_limit: "memory" (bytes) or "count" (checkpoints).'],
+  limit_kind: ['"object" | "total" | "memory" | "count" | "weights"', '"object": max_faces for one object (session option maxFaces); "total": max_total_faces for all objects (maxTotalFaces); "weights": auto_weights / transfer_weights work (vertices x deforming joints); checkpoint_limit: "memory" (bytes) or "count" (checkpoints).'],
   would_hold: ['number', 'Bytes (limit_kind "memory") or checkpoints ("count") the store would hold with the new checkpoint.'],
   checkpoints: ['{ name: string; objects: number; bytes: number }[]', 'Existing checkpoints, largest first: drop one with drop_checkpoint.'],
   feature: ['string', 'The cargo feature the op needs.'],
@@ -242,6 +243,10 @@ const API = `declare module "meshforge" {
     closed?: boolean;
     /** checkpoint, restore, list_checkpoints, drop_checkpoint: the checkpoint store after the command. */
     checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
+    /** create_skeleton, and auto_weights with inline joints: the new skeleton (tips: the <name>_end joints added). */
+    skeleton?: { name: string; joints: number; tips?: string[] };
+    /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
+    skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

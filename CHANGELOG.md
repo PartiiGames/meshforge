@@ -13,6 +13,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- Rigging in the command API (native and wasm): `create_skeleton` (joints
+  `{name, parent?, head, tail?}`, a `<name>_end` tip at each leaf tail),
+  `auto_weights` (bone heat for objects solved together, against a session
+  skeleton, e.g. from `import_gltf` of a rigged .glb, or inline `joints`;
+  `profile`, `shoulder_style`) and `transfer_weights` (`from` a skinned object,
+  `exclude_joints`). Replies carry `skin` counts (`weighted`, `unweighted`,
+  `max_influences`, `joints_used`) and, in full replies, per-joint and
+  per-object detail; `export_glb` writes the skin. New schema type `joint[]`.
+  Work is capped (live vertices x deforming joints, `budget_exceeded` with
+  `"limit_kind":"weights"`) and skeletons at 1024 joints.
+
 ## [0.3.0] - unreleased (release candidate)
 
 The agent-surface release: tags and named selectors, patterns, profile

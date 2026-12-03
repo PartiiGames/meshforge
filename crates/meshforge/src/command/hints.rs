@@ -175,6 +175,10 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
                 None => s,
             }
         }
+        "budget_exceeded" if err["limit_kind"].as_str() == Some("weights") => err["hint"]
+            .as_str()
+            .unwrap_or("decimate the mesh or use fewer joints")
+            .to_string(),
         "budget_exceeded" => {
             let limit = err["limit"].as_u64().unwrap_or(0);
             let total = err["limit_kind"].as_str() == Some("total");

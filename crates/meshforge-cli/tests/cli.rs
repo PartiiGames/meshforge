@@ -1883,3 +1883,77 @@ fn ops_exports_json_schema_and_gbnf() {
     let r = run_in(&d, &["ops", "--format", "yaml"], None);
     assert_eq!(r.code, 2);
 }
+
+/// Rigging ops in a batch: inline joints, brief counts, the skin in the
+/// written .glb, and re-weighting / transfer after loading it back.
+#[test]
+fn rig_ops_batch_round_trip() {
+    let d = tmpdir("rig");
+    let batch = r#"[
+      {"op":"create_primitive","kind":"cylinder","name":"arm","radius":0.2,"height":2,"segments":12,"center":[0,1,0]},
+      {"op":"loop_cut","object":"arm","select":{"edges":"vertical"},"cuts":7},
+      {"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig","joints":[
+        {"name":"upper","head":[0,0,0]},
+        {"name":"lower","parent":"upper","head":[0,1,0],"tail":[0,2,0]}]}
+    ]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "arm.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let skin = &j["results"][2]["skin"];
+    assert_eq!(skin["skeleton"], "arm_rig", "{j}");
+    assert_eq!(skin["vertices"], 108, "{j}");
+    assert_eq!(skin["unweighted"], 0, "{j}");
+    assert_eq!(skin["joints_used"], 2, "{j}");
+    assert!(skin.get("detail").is_none(), "brief by default: {j}");
+    assert_eq!(j["results"][2]["skeleton"]["tips"], json!(["lower_end"]));
+    let scene = gltf::import(&std::fs::read(d.join("arm.glb")).unwrap()).unwrap();
+    assert_eq!(scene.skeletons.len(), 1);
+    assert_eq!(scene.skeletons[0].len(), 3);
+    assert_eq!(scene.objects[0].skeleton, Some(0));
+    assert!(scene.objects[0].mesh.skin_weights().is_some());
+
+    // Load it back: the skeleton comes along, so an edit can be re-weighted
+    // without naming it, and a sleeve weighted from the arm.
+    let edit = r#"[
+      {"op":"select","object":"arm","select":{"faces_facing":[0,1,0]}},
+      {"op":"extrude","object":"arm","distance":0.2},
+      {"op":"auto_weights","objects":["arm"]},
+      {"op":"duplicate","object":"arm","name":"sleeve","scale":[1.1,1,1.1],"pivot":[0,1,0]},
+      {"op":"transfer_weights","object":"sleeve","from":"arm"}
+    ]"#;
+    let r = run_in(
+        &d,
+        &[
+            "apply", "--full", "-e", edit, "--in", "arm.glb", "-o", "both.glb",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][2]["skin"]["unweighted"], 0, "{j}");
+    assert_eq!(j["results"][4]["skin"]["unweighted"], 0, "{j}");
+    assert!(j["results"][4]["skin"]["detail"]["objects"][0]["matched"]
+        .as_u64()
+        .is_some_and(|m| m > 0));
+    let scene = gltf::import(&std::fs::read(d.join("both.glb")).unwrap()).unwrap();
+    assert_eq!(scene.objects.len(), 2);
+    assert!(scene
+        .objects
+        .iter()
+        .all(|o| o.skeleton == Some(0) && o.mesh.skin_weights().is_some()));
+
+    // Errors carry a fix.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"transfer_weights","object":"arm","from":"zz"}"#,
+            "--in",
+            "arm.glb",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1);
+    assert_eq!(r.json()["error"]["code"], "unknown_object");
+}

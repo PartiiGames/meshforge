@@ -211,6 +211,24 @@ pub fn summarize(r: &Value) -> String {
     if let Some(n) = s("glb_bytes") {
         parts.push(format!("glb {n} bytes"));
     }
+    if let Some(k) = s("skin") {
+        parts.push(format!(
+            "skin '{}': {} of {} verts weighted, {} unweighted, max {} influences, {} of {} joints used",
+            k["skeleton"].as_str().unwrap_or(""),
+            k["weighted"],
+            k["vertices"],
+            k["unweighted"],
+            k["max_influences"],
+            k["joints_used"],
+            k["joints"]
+        ));
+    } else if let Some(k) = s("skeleton") {
+        parts.push(format!(
+            "skeleton '{}': {} joints",
+            k["name"].as_str().unwrap_or(""),
+            k["joints"]
+        ));
+    }
     if s("renumbered") == Some(&json!(true)) {
         parts.push("RENUMBERED: old ids are void, query again".into());
     }
