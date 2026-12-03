@@ -201,7 +201,7 @@ pub(crate) fn place_units(
         let w = base * (1.0 + opts.place_jitter * (2.0 * hash01(n) - 1.0));
         // Cover the scalp under the root part of the card.
         let ncov = ((NS as f32 - 1.0) * cover).round() as usize;
-        let r = 0.5 * w;
+        let r = opts.place_radius * w;
         covered[v as usize] = true;
         for i in 0..=ncov.min(NS - 1) {
             let q = center[i];

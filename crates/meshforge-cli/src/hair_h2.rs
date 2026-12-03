@@ -770,10 +770,11 @@ fn place_opts(o: &mut CardOptions, style: &str) {
     o.place = true;
     o.place_width = [num("CW", cw), num("DW", dw)];
     o.place_jitter = num("JITTER", 0.15);
-    o.place_cover = num("COVER", 0.6);
-    o.place_lift = num("LIFT", 0.04);
+    o.place_cover = num("COVER", 0.4);
+    o.place_lift = num("LIFT", 0.015);
     o.place_reach = num("REACH", 0.015);
     o.place_step = num("STEP", 0.004);
+    o.place_radius = num("RAD", 0.35);
     o.cards = Some(num("CARDS", cards as f32) as u32);
     o.fill_gaps = num("FILL", 0.0) > 0.0;
 }

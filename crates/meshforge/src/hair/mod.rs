@@ -520,6 +520,8 @@ pub struct CardOptions {
     pub place_reach: f32,
     /// Spacing of the scalp sample points the placement covers, metres.
     pub place_step: f32,
+    /// Scalp covered around a card's root part: this times its width.
+    pub place_radius: f32,
 }
 
 impl Default for CardOptions {
@@ -556,6 +558,7 @@ impl Default for CardOptions {
             place_lift: 0.04,
             place_reach: 0.015,
             place_step: 0.004,
+            place_radius: 0.35,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
