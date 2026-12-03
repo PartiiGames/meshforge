@@ -219,7 +219,10 @@ fn array_grid_and_upright() {
     assert_eq!(faces(&r), 4 * 18);
     // Upright copies: every leg is still a vertical cylinder of radius 0.04.
     let bb = mesh_bb(&s, "leg");
-    assert!((bb.max[0] - 0.29).abs() < 1e-4 && (bb.min[0] + 0.29).abs() < 1e-4, "{bb:?}");
+    assert!(
+        (bb.max[0] - 0.29).abs() < 1e-4 && (bb.min[0] + 0.29).abs() < 1e-4,
+        "{bb:?}"
+    );
     let e = err(
         &mut s,
         json!({"op":"array","object":"leg","count":2,"offset":[1,0,0],"rotate_copies":false}),
@@ -236,7 +239,10 @@ fn array_grid_and_upright() {
         json!({"op":"array","object":"tile","count":2,"offset3":[0,1,0]}),
     );
     assert_eq!(e["field"], "count3");
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"c"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
     let e = err(
         &mut s,
         json!({"op":"array","object":"c","count":200,"count2":100,"offset2":[0,1,0]}),
@@ -244,7 +250,10 @@ fn array_grid_and_upright() {
     assert_eq!(e["field"], "count2");
     assert!(e["message"].as_str().unwrap().contains("20000"), "{e}");
     // Modifier form evaluates the same grid.
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"m"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"m"}),
+    );
     let r = ok(
         &mut s,
         json!({"op":"add_modifier","object":"m","modifier":{"type":"array","count":2,"offset":[2,0,0],"count2":2,"offset2":[0,2,0]}}),
@@ -596,7 +605,10 @@ fn stl_import_export_commands() {
         &mut s,
         json!({"op":"create_primitive","kind":"cylinder","name":"rod","segments":12}),
     );
-    let r = ok(&mut s, json!({"op":"export_stl","objects":["rod"],"z_up":true,"path":"rod.stl"}));
+    let r = ok(
+        &mut s,
+        json!({"op":"export_stl","objects":["rod"],"z_up":true,"path":"rod.stl"}),
+    );
     // 12 side quads + two 12-gons = 24 + 20 triangles.
     assert_eq!(r["stats"]["tris"], 44);
     assert_eq!(r["stl_bytes"], 84 + 50 * 44);

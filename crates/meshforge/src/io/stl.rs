@@ -122,10 +122,7 @@ impl StlReport {
             ));
         }
         if self.degenerate > 0 {
-            p.push(format!(
-                "{} degenerate triangles dropped",
-                self.degenerate
-            ));
+            p.push(format!("{} degenerate triangles dropped", self.degenerate));
         }
         if self.boundary_edges > 0 {
             p.push(format!(
@@ -211,7 +208,8 @@ fn starts_with_solid(bytes: &[u8]) -> bool {
 }
 
 fn binary_count(bytes: &[u8]) -> Option<u64> {
-    (bytes.len() >= 84).then(|| u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as u64)
+    (bytes.len() >= 84)
+        .then(|| u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as u64)
 }
 
 /// The format and triangle count of an STL file, cheaply (binary: from the
@@ -515,7 +513,12 @@ mod tests {
     use super::*;
 
     fn ascii_tetra() -> String {
-        let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let p = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         let f = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         let mut s = String::from("solid tet\n");
         for t in f {
@@ -645,13 +648,22 @@ mod tests {
         b[80..84].copy_from_slice(&1_000_000_000u32.to_le_bytes());
         assert!(matches!(
             import_stl(&b, &o),
-            Err(StlError::Truncated { triangles: 1_000_000_000, .. })
+            Err(StlError::Truncated {
+                triangles: 1_000_000_000,
+                ..
+            })
         ));
-        let e = import_stl(b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 1 two 3\n", &o)
-            .unwrap_err();
+        let e = import_stl(
+            b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 1 two 3\n",
+            &o,
+        )
+        .unwrap_err();
         assert!(matches!(e, StlError::Parse { line: 4, .. }), "{e}");
-        let e = import_stl(b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 1 2 3\n", &o)
-            .unwrap_err();
+        let e = import_stl(
+            b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 1 2 3\n",
+            &o,
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("endloop"), "{e}");
         let e = import_stl(b"solid x\nbanana\n", &o).unwrap_err();
         assert!(e.to_string().contains("unexpected 'banana'"), "{e}");

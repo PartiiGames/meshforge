@@ -231,7 +231,8 @@ pub enum ModifierKind {
         center: Option<Vec3>,
         /// Weld coincident vertices of neighbouring copies (default 0 = off).
         #[cfg_attr(feature = "command", serde(default))]
-        merge_distance: f32,        /// Grid: repeat the whole row this many times along `offset2`.
+        merge_distance: f32,
+        /// Grid: repeat the whole row this many times along `offset2`.
         #[cfg_attr(
             feature = "command",
             serde(default, skip_serializing_if = "Option::is_none")

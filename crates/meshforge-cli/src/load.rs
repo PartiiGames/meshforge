@@ -273,8 +273,8 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
             Ok((Scene::from_mesh(&name, mesh), vec![st]))
         }
         Format::Stl => {
-            let (mesh, rep) = stl::import_stl(&file.bytes, &stl::StlOptions::default())
-                .map_err(|e| {
+            let (mesh, rep) =
+                stl::import_stl(&file.bytes, &stl::StlOptions::default()).map_err(|e| {
                     CliError::io(format!("cannot import '{path}': {e}")).hint(
                         "check the file is a binary or ASCII STL ('solid ... facet ... endsolid')",
                     )

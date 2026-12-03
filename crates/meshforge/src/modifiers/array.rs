@@ -278,9 +278,9 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
         ArrayMode::Radial {
             rotate_copies: false,
             ..
-        } => mesh
-            .bounding_box()
-            .map_or([0.0; 3], |b| std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k]))),
+        } => mesh.bounding_box().map_or([0.0; 3], |b| {
+            std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k]))
+        }),
         _ => [0.0; 3],
     };
     let xf = transforms(opts, pivot)?;

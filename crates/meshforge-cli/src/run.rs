@@ -400,7 +400,10 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             match path {
                 Some(p) if !a.dry_run => {
                     let bytes = b64::decode(&b64s).ok_or_else(|| {
-                        CliError::command("internal", format!("export_{kind} returned invalid base64"))
+                        CliError::command(
+                            "internal",
+                            format!("export_{kind} returned invalid base64"),
+                        )
                     })?;
                     write_file(&p, &bytes)?;
                     if let Some(m) = r.as_object_mut() {

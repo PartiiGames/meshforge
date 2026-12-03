@@ -402,7 +402,13 @@ fn stl_round_trip_cli() {
     let d = tmpdir("stl");
     let r = run_in(
         &d,
-        &["apply", "-e", r#"{"op":"create_primitive","kind":"torus","name":"ring","segments":16,"rings":8}"#, "-o", "ring.stl"],
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"create_primitive","kind":"torus","name":"ring","segments":16,"rings":8}"#,
+            "-o",
+            "ring.stl",
+        ],
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -413,14 +419,23 @@ fn stl_round_trip_cli() {
     // STL in: welded back to 128 vertices, closed; export with a path.
     let r = run_in(
         &d,
-        &["apply", "--in", "ring.stl", "-e", r#"{"op":"export_stl","path":"again.stl","z_up":true}"#],
+        &[
+            "apply",
+            "--in",
+            "ring.stl",
+            "-e",
+            r#"{"op":"export_stl","path":"again.stl","z_up":true}"#,
+        ],
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["result"]["stl_path"], "again.stl", "{j}");
     assert!(j["result"].get("stl_base64").is_none());
-    assert_eq!(std::fs::metadata(d.join("again.stl")).unwrap().len(), 84 + 50 * 256);
+    assert_eq!(
+        std::fs::metadata(d.join("again.stl")).unwrap().len(),
+        84 + 50 * 256
+    );
     let r = run_in(&d, &["info", "ring.stl", "--json"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(r.json()["totals"]["faces"], 256);
@@ -428,7 +443,12 @@ fn stl_round_trip_cli() {
     std::fs::write(d.join("bad.stl"), b"solid x\nvertex 1 2 3\n").unwrap();
     let r = run_in(&d, &["apply", "--in", "bad.stl", "-o", "x.glb"], None);
     assert_ne!(r.code, 0);
-    assert!(r.stderr.contains("STL") || r.stdout.contains("STL"), "{} {}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("STL") || r.stdout.contains("STL"),
+        "{} {}",
+        r.stdout,
+        r.stderr
+    );
 }
 
 #[test]
