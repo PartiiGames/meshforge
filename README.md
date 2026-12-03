@@ -93,6 +93,8 @@ meshforge is designed to be driven by a model in a loop. Read [AGENTS.md](AGENTS
 5. **Stay in budget**: every command predicts its face count before allocating and fails with `budget_exceeded` instead of running away.
 6. **Ship**: `export_glb`, then `meshforge validate file.glb`.
 
+An MCP server (stdio, wrapping the command API and the preview) is planned; until then, agents call the CLI.
+
 ## Crates and packages
 
 | package | what | install |
