@@ -171,6 +171,18 @@ const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
 const BU0: f32 = 0.0;
 const BU1: f32 = 0.2;
+/// Arm-root boundary on the back (design §20.9): behind the arm joint's
+/// coronal plane (fading in over `AZ` clavicle lengths), from `AU`
+/// clavicle lengths over the arm joint down to the back cap's `BD0`..`BD1`
+/// under the clavicle head, the upper arm's own share is held to `AC` up
+/// to `AX0` of the shoulders' half span, rising to no cap at `AX1`
+/// (MakeHuman's arm stops at 0.8–0.9 and ramps to 0.7–0.9 by 1.1). What it
+/// takes goes to the clavicles' parent (`UpperChest`), as MakeHuman's does.
+const AZ: f32 = 0.1;
+const AU: f32 = 0.2;
+const AC: f32 = 0.1;
+const AX0: f32 = 0.8;
+const AX1: f32 = 1.1;
 const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
@@ -187,6 +199,9 @@ struct Girdle {
     la: f32,
     /// The clavicle and every joint below it.
     member: Vec<bool>,
+    /// The upper arm: the arm joint and the joints below it that are not
+    /// the elbow or below it (its twist joints).
+    upper: Vec<bool>,
     /// The neck joint (the clavicles' parent's child towards the head) and
     /// its bind position.
     neck: Option<(u16, Point3)>,
@@ -247,6 +262,75 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
         return None;
     }
     Some(1.0 - g)
+}
+
+/// Upper-arm share cap at `p` (design §20.9), or `None` where there is none.
+fn arm_root_cap(p: Point3, gd: &Girdle) -> Option<f32> {
+    let (_, np) = gd.neck?;
+    let a = gd.arm.0;
+    let hx = (a[0] - np[0]).abs();
+    if hx <= 0.0 || (p[0] - np[0]) * (a[0] - np[0]) <= 0.0 {
+        return None;
+    }
+    let ramp = AC + (1.0 - AC) * smoothstep(((p[0] - np[0]).abs() / hx - AX0) / (AX1 - AX0));
+    if ramp >= 1.0 {
+        return None;
+    }
+    let behind = smoothstep((a[2] - p[2]) / (AZ * gd.l));
+    let below = (gd.c[1] - p[1]) / gd.l;
+    let low = 1.0 - smoothstep((below - BD0) / (BD1 - BD0));
+    let top = 1.0 - smoothstep((p[1] - a[1]) / (AU * gd.l));
+    let g = behind * low * top;
+    if g <= 0.0 {
+        return None;
+    }
+    Some(1.0 - g * (1.0 - ramp))
+}
+
+/// Applies [`arm_root_cap`] on every row but `keep_out`, the excess to the
+/// clavicles' parent; marks the rows it changed in `changed`, `seeds` and
+/// `region`.
+fn arm_root_rows(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    gs: &[Girdle],
+    keep_out: &[bool],
+    marks: [&mut Vec<bool>; 3],
+) {
+    let [changed, seeds, region] = marks;
+    let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    for v in 0..w.len().min(pos.len()) {
+        if keep_out[v] {
+            continue;
+        }
+        buf.clear();
+        buf.extend_from_slice(w.get(v));
+        let mut any = false;
+        for gd in gs {
+            let Some(k) = arm_root_cap(pos[v], gd) else { continue };
+            region[v] = true;
+            let ua: f32 = buf
+                .iter()
+                .filter(|x| gd.upper[x.bone as usize])
+                .map(|x| x.weight)
+                .sum();
+            if ua <= k {
+                continue;
+            }
+            for x in buf.iter_mut() {
+                if gd.upper[x.bone as usize] {
+                    x.weight *= k / ua;
+                }
+            }
+            buf.push(Influence { bone: gd.spine, weight: ua - k });
+            any = true;
+        }
+        if any {
+            set_row(w, v, &buf);
+            changed[v] = true;
+            seeds[v] = true;
+        }
+    }
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
@@ -327,6 +411,19 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
             if l <= 0.0 || lh <= 0.0 || la <= 0.0 {
                 return None;
             }
+            let under = |j: usize, r: usize| {
+                let mut x = Some(j);
+                while let Some(y) = x {
+                    if y == r {
+                        return true;
+                    }
+                    x = skel.bones[y].parent.map(|p| p as usize).filter(|&p| p < n);
+                }
+                false
+            };
+            let upper = (0..n)
+                .map(|j| under(j, sh.arm as usize) && !under(j, sh.elbow as usize))
+                .collect();
             let member = (0..n)
                 .map(|j| {
                     let mut x = Some(j);
@@ -351,6 +448,7 @@ fn girdles(rig: &Rig, skel: &Skeleton) -> Vec<Girdle> {
                 arm,
                 la,
                 member,
+                upper,
             })
         })
         .collect()
@@ -605,8 +703,9 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (changed, mut mask, region) =
+    let (mut changed, mut mask, mut region) =
         cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    arm_root_rows(w, pos, &gs, &keep_out, [&mut changed, &mut mask, &mut region]);
     if !changed.contains(&true) || stiffness.n() != mask.len() {
         return changed.iter().filter(|&&m| m).count();
     }

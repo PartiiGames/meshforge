@@ -15,7 +15,10 @@
 //!   (between the hips' and the `Spine2` joint's heights, in front of the
 //!   `Spine` joint, within 0.7 of the shoulders' half span of the midline;
 //!   the clavicle pass's own measure: the midline through the `Neck`
-//!   joint, the half span from it to that side's arm joint).
+//!   joint, the half span from it to that side's arm joint), and
+//!   `back-armpit` (the arm-root boundary's rows, design §20.9: behind the
+//!   arm joint, 0.6..1.2 of the half span, from 0.2 clavicle lengths over
+//!   the arm joint down to 1.5 under the clavicle head). `a+b` joins two.
 mod common;
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
@@ -107,24 +110,39 @@ fn locality_vs_ref() {
         let (pos, skel, w) = solve(&path);
         let r = read_ref(&PathBuf::from(&rf).join(format!("{label}.txt")));
         assert_eq!(r.len(), w.len(), "{label}: row count differs from the reference");
-        let inside: Box<dyn Fn(Point3) -> bool> = match region.as_str() {
-            "none" => Box::new(|_| false),
-            "belly" => {
-                let j = |n| find(&skel, n).unwrap_or_else(|| panic!("{label}: no {n} joint"));
-                let (hips, spine, s2, la, ra, nk) =
-                    (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"), j("Neck"));
-                let cx = nk[0];
-                // The side's half span: the neck joint to that side's arm joint.
-                let hs_of = move |x: f32| {
-                    let a = if (x - cx) * (la[0] - cx) > 0.0 { la } else { ra };
-                    (a[0] - cx).abs()
-                };
-                Box::new(move |p: Point3| {
-                    p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * hs_of(p[0])
-                })
-            }
-            x => panic!("LOC_REGION {x}: none or belly"),
-        };
+        let j = |n| find(&skel, n).unwrap_or_else(|| panic!("{label}: no {n} joint"));
+        let parts: Vec<Box<dyn Fn(Point3) -> bool>> = region
+            .split('+')
+            .map(|r| -> Box<dyn Fn(Point3) -> bool> {
+                match r {
+                    "none" => Box::new(|_| false),
+                    "belly" | "back-armpit" => {
+                        let (hips, spine, s2, la, ra, nk) =
+                            (j("Hips"), j("Spine"), j("Spine2"), j("LeftArm"), j("RightArm"), j("Neck"));
+                        let (lc, rc) = (j("LeftShoulder"), j("RightShoulder"));
+                        let cx = nk[0];
+                        // The side's arm joint and clavicle head; the half
+                        // span runs from the neck joint to that arm joint.
+                        let side = move |x: f32| if (x - cx) * (la[0] - cx) > 0.0 { (la, lc) } else { (ra, rc) };
+                        if r == "belly" {
+                            Box::new(move |p: Point3| {
+                                let hs = (side(p[0]).0[0] - cx).abs();
+                                p[1] > hips[1] && p[1] < s2[1] && p[2] > spine[2] && (p[0] - cx).abs() < 0.7 * hs
+                            })
+                        } else {
+                            Box::new(move |p: Point3| {
+                                let (a, c) = side(p[0]);
+                                let l = ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2) + (a[2] - c[2]).powi(2)).sqrt();
+                                let xr = (p[0] - cx).abs() / (a[0] - cx).abs();
+                                p[2] < a[2] && (0.6..1.2).contains(&xr) && p[1] < a[1] + 0.2 * l && p[1] > c[1] - 1.5 * l
+                            })
+                        }
+                    }
+                    x => panic!("LOC_REGION {x}: none, belly or back-armpit"),
+                }
+            })
+            .collect();
+        let inside = |p: Point3| parts.iter().any(|f| f(p));
         let (mut inn, mut out, mut out_max, mut worst) = (0, 0, 0.0f32, None);
         for v in 0..w.len() {
             let d = common::row_delta(&w[v], &r[v]);
