@@ -911,24 +911,25 @@ class Revolve(ModifierApply):
 
 class Loft:
     """Bridge Edge Loops between consecutive sections + an n-gon on each end loop
-    + Recalculate Outside, all through bmesh (timed: building the section loops too,
-    as meshforge's loft builds them from the section points)."""
-    impl = ("bmesh: section loops + bmesh.ops.bridge_loops per pair + bmesh.ops.contextual_create"
-            " (end caps) + bmesh.ops.recalc_face_normals")
+    + Recalculate Outside, all through bmesh. The section loops (vertices and
+    edges) are built untimed in prepare(); the timed part is bridge + caps +
+    recalc, the work Blender's own operators do."""
+    impl = ("bmesh.ops.bridge_loops per pair + bmesh.ops.contextual_create (end caps)"
+            " + bmesh.ops.recalc_face_normals (section loops built untimed)")
 
     def __init__(self, base, case):
         self.sections = loft_sections(case["op_params"])
         self.caps = bool(case["op_params"].get("caps", True))
 
     def prepare(self, i):
-        self.bm = bmesh.new()
-
-    def run(self):
-        bm = self.bm
-        loops = []
+        self.bm = bm = bmesh.new()
+        self.loops = []
         for pts, y, s in self.sections:
             vs = [bm.verts.new((x * s, y, z * s)) for x, z in pts]
-            loops.append([bm.edges.new((vs[k], vs[(k + 1) % len(vs)])) for k in range(len(vs))])
+            self.loops.append([bm.edges.new((vs[k], vs[(k + 1) % len(vs)])) for k in range(len(vs))])
+
+    def run(self):
+        bm, loops = self.bm, self.loops
         for a, b in zip(loops, loops[1:]):
             bmesh.ops.bridge_loops(bm, edges=a + b)
         if self.caps:
@@ -1102,6 +1103,11 @@ class ArrayMod(ModifierApply):
             bpy.context.view_layer.update()
         self.impl = "Array modifier (%s) + bpy.ops.object.modifier_apply" % p["mode"]
 
+    def close(self):
+        if self.empty is not None:
+            bpy.data.objects.remove(self.empty, do_unlink=True)
+            self.empty = None
+
     def setup_modifier(self, obj):
         p = self.case["op_params"]
         m = obj.modifiers.new("array", "ARRAY")
@@ -1161,6 +1167,7 @@ class StlExport:
         return mesh_counts(self.base), extra
 
     def close(self):
+        bpy.data.objects.remove(self.obj, do_unlink=True)
         try:
             os.rmdir(self.tmpdir)
         except OSError:

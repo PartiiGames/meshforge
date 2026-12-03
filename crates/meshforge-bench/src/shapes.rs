@@ -727,6 +727,13 @@ pub fn reference(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
         "array" => {
             // Exact copies, transformed in f64; not welded (same surface).
             let o = array_options(p)?;
+            if let ArrayMode::Radial { axis, centre, .. } = o.mode {
+                if axis[0] != 0.0 || axis[1] != 0.0 || axis[2] <= 0.0 || centre != [0.0; 3] {
+                    return Err(
+                        "array reference: radial arrays only about +Z through the origin".into(),
+                    );
+                }
+            }
             let base: Vec<[f64; 3]> = input
                 .positions()
                 .iter()

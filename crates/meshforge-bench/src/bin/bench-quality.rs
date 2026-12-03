@@ -963,12 +963,27 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                 metrics["vs_reference"] = rr.json;
                 summary += &rr.summary;
                 if v != "match" {
-                    v = rr.verdict;
-                    notes = rr.notes;
+                    if case["quality"]["self_reference"].as_bool() == Some(true) {
+                        // The reference is our own construction: it cannot
+                        // judge us against Blender (README "Reference surfaces").
+                        v = "unjudged (own reference)".into();
+                        notes = vec![format!(
+                            "reference is meshforge's own build, so ours vs reference ({}) is not evidence; numbers reported, not judged",
+                            rr.verdict
+                        )];
+                        notes.extend(rr.notes);
+                    } else {
+                        v = rr.verdict;
+                        notes = rr.notes;
+                    }
                 }
             }
             if op == "stl_import" {
-                notes.push(same_input_note(dir, name));
+                let (same, note) = same_input_note(dir, name);
+                if !same {
+                    v = "differs".into();
+                }
+                notes.push(note);
             }
             if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
                 notes.push(n.to_string());
@@ -1135,8 +1150,8 @@ fn vs_reference(
 }
 
 /// stl_import: both sides must have read the same bytes (sha256 in their
-/// results files).
-fn same_input_note(dir: &Path, name: &str) -> String {
+/// results files). `false` when the hashes differ or either is missing.
+fn same_input_note(dir: &Path, name: &str) -> (bool, String) {
     let sha = |file: &str| -> Option<String> {
         let v: Value = serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()?;
         v["cases"]
@@ -1147,11 +1162,18 @@ fn same_input_note(dir: &Path, name: &str) -> String {
             .map(str::to_string)
     };
     match (sha("blender.json"), sha("meshforge.json")) {
-        (Some(a), Some(b)) if a == b => {
-            format!("both imported the same file (sha256 {})", &a[..12])
-        }
-        (Some(a), Some(b)) => format!("INPUT FILES DIFFER: Blender {a}, meshforge {b}"),
-        _ => "input sha256 not found in blender.json / meshforge.json".into(),
+        (Some(a), Some(b)) if a == b => (
+            true,
+            format!("both imported the same file (sha256 {})", &a[..12.min(a.len())]),
+        ),
+        (Some(a), Some(b)) => (
+            false,
+            format!("input files differ: Blender {a}, meshforge {b}; the results are not comparable"),
+        ),
+        _ => (
+            false,
+            "input sha256 missing from blender.json or meshforge.json: cannot show both read the same file".into(),
+        ),
     }
 }
 
