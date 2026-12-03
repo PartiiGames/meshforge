@@ -382,6 +382,8 @@ declare module "meshforge" {
     lock_boundary?: boolean;
     /** Never remove a small shell entirely. Default false. */
     keep_shells?: boolean;
+    /** Keep UV seams in place; false lets them move like any edge (lower shape error, UVs near seams may stretch). Default true. */
+    preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
    *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
@@ -438,7 +440,7 @@ declare module "meshforge" {
     /** Store normals that keep the big faces flat-shaded. Default false. */
     harden_normals?: boolean;
   }
-  /** Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center). The original keeps its ids; the copies' faces are selected.
+  /** Repeats the whole object count times (including the original): linear (offset between copies) or radial (axis, angle_deg, center, rotate_copies); count2/offset2 and count3/offset3 repeat the row into a 2D/3D grid. The original keeps its ids; the copies' faces are selected.
    *  @example {"count":3,"object":"chest","offset":[1.5,0,0],"op":"array"} */
   export interface ArrayCommand {
     op: "array";
@@ -456,6 +458,16 @@ declare module "meshforge" {
     center?: Vec3;
     /** Weld coincident vertices where copies touch (0 = off). Default 0. Range >= 0. */
     merge_distance?: number;
+    /** Radial: turn each copy with its position; false keeps copies upright and only moves them around the axis (stool legs). Default true. */
+    rotate_copies?: boolean;
+    /** Grid: repeat the whole row this many times along offset2 (count*count2*count3 <= 10000). Range >= 1, <= 10000. */
+    count2?: number;
+    /** Grid: translation between rows (required with count2). */
+    offset2?: Vec3;
+    /** Grid: repeat all rows this many times along offset3. Range >= 1, <= 10000. */
+    count3?: number;
+    /** Grid: translation between layers (required with count3). */
+    offset3?: Vec3;
   }
   /** Gives a surface thickness: a reversed inner shell plus rim quads along open boundaries. Selects the inner shell.
    *  @example {"object":"sheet","op":"solidify","thickness":0.05} */
@@ -746,6 +758,32 @@ declare module "meshforge" {
     /** union, difference (object minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
+  /** Imports an STL file (binary or ASCII) given as base64, as one object: corners within weld_distance are welded into a half-edge mesh. The result's import block reports format, triangles, vertices, watertight and any repair (non-manifold edges cut, vertices split, degenerate triangles dropped, open boundary edges), with a warning when the input was not a clean closed mesh.
+   *  @example {"data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri","op":"import_stl"} */
+  export interface ImportStlCommand {
+    op: "import_stl";
+    /** The file bytes. */
+    data: string;
+    /** Object name (must be new). Default "stl". */
+    name?: string;
+    /** Weld corners closer than this; 0 joins only identical corners. Default 0.00001. Range >= 0. */
+    weld_distance?: number;
+    /** The file is Z-up (3D printing, CAD): turn it to Y-up. Default false. */
+    z_up?: boolean;
+  }
+  /** Exports objects (default all) as one binary STL (triangulated, facet normals; no materials or UVs), returned base64 in stl_base64, with stl_bytes and stats {tris, vertices, bbox}.
+   *  @example {"objects":["tri"],"op":"export_stl","path":"out/tri.stl","z_up":true} */
+  export interface ExportStlCommand {
+    op: "export_stl";
+    /** Object names. Default: all objects. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64). */
+    path?: string;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -781,7 +819,9 @@ declare module "meshforge" {
     | SetMaterialCommand
     | DuplicateCommand
     | JoinCommand
-    | BooleanCommand;
+    | BooleanCommand
+    | ImportStlCommand
+    | ExportStlCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
@@ -859,6 +899,16 @@ declare module "meshforge" {
     center?: Vec3;
     /** Weld coincident vertices of neighbouring copies (0 = off). Default 0. Range >= 0. */
     merge_distance?: number;
+    /** Radial: turn copies with their position (false: keep them upright). Default true. */
+    rotate_copies?: boolean;
+    /** Grid: repeats of the row along offset2. Range >= 1, <= 10000. */
+    count2?: number;
+    /** Grid: translation between rows. */
+    offset2?: Vec3;
+    /** Grid: repeats of all rows along offset3. Range >= 1, <= 10000. */
+    count3?: number;
+    /** Grid: translation between layers. */
+    offset3?: Vec3;
   }
   /** Thickness: an inner shell plus rim quads along boundaries. */
   export interface SolidifyModifier {
