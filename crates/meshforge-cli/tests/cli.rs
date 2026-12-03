@@ -1010,21 +1010,16 @@ fn preview_is_deterministic_and_draws_the_mesh() {
 #[test]
 fn docs_worked_chair_example() {
     let doc = include_str!("../../../docs/cli.md");
-    let start = doc.find("`legs.json`:").expect("legs.json in docs");
+    let start = doc.find("`chair.json`:").expect("chair.json in docs");
     let block = &doc[start..];
     let json = &block[block.find("```json").unwrap() + 7..];
     let json = &json[..json.find("```").unwrap()];
     let d = tmpdir("chair");
-    std::fs::write(d.join("legs.json"), json).unwrap();
-    let seat = r#"[{"op":"create_primitive","kind":"cube","name":"chair"},{"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}]"#;
-    assert_eq!(
-        run_in(&d, &["apply", "--session", "chair.mfs", "-e", seat], None).code,
-        0
-    );
-    let r = run_in(&d, &["apply", "legs.json", "--session", "chair.mfs"], None);
+    std::fs::write(d.join("chair.json"), json).unwrap();
+    let r = run_in(&d, &["apply", "chair.json", "--session", "chair.mfs"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
-    assert_eq!(j["results"][8]["counts"]["faces"], 54);
+    assert_eq!(j["results"][9]["counts"]["faces"], 54);
     let r = run_in(
         &d,
         &[
@@ -1506,5 +1501,5 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
         None,
     );
     let e = assert_fixable(&r, 1);
-    assert_eq!(e["field"], "select.tag");
+    assert_eq!(e["error"]["field"], "select.tag");
 }

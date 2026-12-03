@@ -92,7 +92,9 @@ fn primitives_tag_their_faces() {
     );
     let t = tags_of(&mut s, "t");
     assert_eq!(
-        t["top"].as_u64().unwrap() + t["bottom"].as_u64().unwrap() + t["side"].as_u64().unwrap_or(0),
+        t["top"].as_u64().unwrap()
+            + t["bottom"].as_u64().unwrap()
+            + t["side"].as_u64().unwrap_or(0),
         48
     );
 }
@@ -128,7 +130,10 @@ fn select_by_tag_combines_with_modes() {
     );
     assert_eq!(r["selection"]["count"], 0);
     let w = r["warnings"][0].as_str().unwrap();
-    assert!(w.contains("no face of 'box' has tag 'bevel'") && w.contains("top"), "{w}");
+    assert!(
+        w.contains("no face of 'box' has tag 'bevel'") && w.contains("top"),
+        "{w}"
+    );
     // A name that is not a tag: an error listing the tags.
     let e = err(
         &mut s,
@@ -189,15 +194,24 @@ fn extrude_and_inset_tag_new_faces() {
     assert_eq!(r["new_tags"], json!(["inset", "inset_wall"]));
     let t = tags_of(&mut s, "crate");
     // The ring stays on the front; the inset face is front + inset.
-    assert_eq!((t["inset"].clone(), t["inset_wall"].clone()), (json!(1), json!(4)));
-    assert_eq!((t["front"].clone(), t["side"].clone()), (json!(5), json!(8)));
+    assert_eq!(
+        (t["inset"].clone(), t["inset_wall"].clone()),
+        (json!(1), json!(4))
+    );
+    assert_eq!(
+        (t["front"].clone(), t["side"].clone()),
+        (json!(5), json!(8))
+    );
 }
 
 #[test]
 fn tags_survive_subdivide_loop_cut_mirror_merge_and_decimate() {
     let mut s = Session::new();
     cube(&mut s, "box");
-    ok(&mut s, json!({"op":"loop_cut","object":"box","edge":[0,1],"cuts":2}));
+    ok(
+        &mut s,
+        json!({"op":"loop_cut","object":"box","edge":[0,1],"cuts":2}),
+    );
     let t = tags_of(&mut s, "box");
     let total: u64 = ["top", "bottom", "left", "right", "front", "back"]
         .iter()
@@ -206,7 +220,10 @@ fn tags_survive_subdivide_loop_cut_mirror_merge_and_decimate() {
     assert_eq!(total, 14, "{t}");
     ok(&mut s, json!({"op":"subdivide","object":"box"}));
     let t = tags_of(&mut s, "box");
-    assert_eq!(t["side"].as_u64().unwrap() + t["top"].as_u64().unwrap() + t["bottom"].as_u64().unwrap(), 56);
+    assert_eq!(
+        t["side"].as_u64().unwrap() + t["top"].as_u64().unwrap() + t["bottom"].as_u64().unwrap(),
+        56
+    );
     ok(
         &mut s,
         json!({"op":"mirror","object":"box","axis":"x","merge_distance":0.001}),
@@ -254,16 +271,28 @@ fn bevel_by_edge_selectors() {
         );
         r["selection"]["count"].as_u64().unwrap()
     };
-    assert_eq!(count(json!({"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}})), 4);
-    assert_eq!(count(json!({"edges":"between","a":{"tag":"side"},"b":{"tag":"top"}})), 4);
+    assert_eq!(
+        count(json!({"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}})),
+        4
+    );
+    assert_eq!(
+        count(json!({"edges":"between","a":{"tag":"side"},"b":{"tag":"top"}})),
+        4
+    );
     assert_eq!(count(json!({"edges":"vertical"})), 4);
     // 8 horizontal edges, one strip each.
     assert_eq!(count(json!({"edges":"horizontal","within_deg":5})), 8);
-    assert_eq!(count(json!({"sharper_than_deg":30})), count(json!({"all":true})));
+    assert_eq!(
+        count(json!({"sharper_than_deg":30})),
+        count(json!({"all":true}))
+    );
     // border without of: the current face selection.
     let mut s = Session::new();
     cube(&mut s, "b");
-    ok(&mut s, json!({"op":"select","object":"b","select":{"tag":"bottom"}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"b","select":{"tag":"bottom"}}),
+    );
     let r = ok(
         &mut s,
         json!({"op":"bevel","object":"b","select":{"edges":"border"},"width":0.05}),
@@ -274,7 +303,13 @@ fn bevel_by_edge_selectors() {
         &mut s,
         json!({"op":"bevel","object":"b","select":{"edges":"boundary"},"width":0.05}),
     );
-    assert!(r["warnings"][0].as_str().unwrap().contains("matched no edges"), "{r}");
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("matched no edges"),
+        "{r}"
+    );
 }
 
 #[test]
@@ -284,9 +319,21 @@ fn edge_selector_errors_say_how_to_fix() {
     let bevel = |sel: Value| json!({"op":"bevel","object":"b","select":sel,"width":0.05});
     let e = err(&mut s, bevel(json!({"edges":"border","within_deg":5})));
     assert_eq!(e["code"], "parse");
-    assert!(e["message"].as_str().unwrap().contains("within_deg only applies"), "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("within_deg only applies"),
+        "{e}"
+    );
     let e = err(&mut s, bevel(json!({"edges":"between","a":{"tag":"top"}})));
-    assert!(e["message"].as_str().unwrap().contains("needs both a and b"), "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs both a and b"),
+        "{e}"
+    );
     let e = err(&mut s, bevel(json!({"edges":"diagonal"})));
     assert_eq!(e["code"], "parse");
     let e = err(&mut s, bevel(json!({"edges":"vertical","within_deg":120})));
@@ -319,10 +366,17 @@ fn boolean_cut_walls() {
     let t = tags_of(&mut s, "plate");
     // The drill's 12 sides, triangulated where they were cut.
     assert!(t["cut_wall"].as_u64().unwrap() >= 12, "{t}");
-    assert!(t.get("cap").is_none(), "the cutter's caps are not the plate's: {t}");
+    assert!(
+        t.get("cap").is_none(),
+        "the cutter's caps are not the plate's: {t}"
+    );
     // Cut walls carry nothing else, and the temporary mark is gone.
     let m = &s.object("plate").unwrap().mesh;
-    let l = m.attr(AttrDomain::Face, tags::TAG_LAYER).unwrap().as_i32().unwrap();
+    let l = m
+        .attr(AttrDomain::Face, tags::TAG_LAYER)
+        .unwrap()
+        .as_i32()
+        .unwrap();
     for f in m.faces() {
         let x = l[f.index()] as u32;
         assert_eq!(x >> 31, 0);
@@ -355,8 +409,14 @@ fn boolean_cut_walls() {
 fn tags_do_not_change_exports_and_undo_with_the_geometry() {
     let mut s = Session::new();
     cube(&mut s, "box");
-    ok(&mut s, json!({"op":"select","object":"box","select":{"tag":"top"}}));
-    ok(&mut s, json!({"op":"extrude","object":"box","distance":0.3}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"tag":"top"}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"box","distance":0.3}),
+    );
     ok(
         &mut s,
         json!({"op":"bevel","object":"box","select":{"edges":"border","of":{"tag":"extruded"}},"width":0.05,"segments":2}),
@@ -364,8 +424,15 @@ fn tags_do_not_change_exports_and_undo_with_the_geometry() {
     let glb = |s: &mut Session| ok(s, json!({"op":"export_glb"}))["glb_base64"].clone();
     let with_tags = glb(&mut s);
     let i = s.find("box").unwrap();
-    assert!(s.objects[i].mesh.remove_attr(AttrDomain::Face, tags::TAG_LAYER).is_some());
-    assert_eq!(glb(&mut s), with_tags, "tags must not change the exported file");
+    assert!(s.objects[i]
+        .mesh
+        .remove_attr(AttrDomain::Face, tags::TAG_LAYER)
+        .is_some());
+    assert_eq!(
+        glb(&mut s),
+        with_tags,
+        "tags must not change the exported file"
+    );
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(tags_of(&mut s, "box")["extruded"], 1);
     ok(&mut s, json!({"op":"undo"}));
@@ -376,18 +443,33 @@ fn tags_do_not_change_exports_and_undo_with_the_geometry() {
 fn user_tags_follow_faces_and_untag() {
     let mut s = Session::new();
     cube(&mut s, "mug");
-    ok(&mut s, json!({"op":"select","object":"mug","select":{"tag":"right"}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"mug","select":{"tag":"right"}}),
+    );
     let r = ok(&mut s, json!({"op":"tag","object":"mug","name":"handle"}));
-    assert_eq!((r["new_tags"].clone(), r["tagged_faces"].clone()), (json!(["handle"]), json!(1)));
+    assert_eq!(
+        (r["new_tags"].clone(), r["tagged_faces"].clone()),
+        (json!(["handle"]), json!(1))
+    );
     let r = ok(&mut s, json!({"op":"tag","object":"mug","name":"handle"}));
     assert_eq!(r["tagged_faces"], 0);
-    assert!(r["warnings"][0].as_str().unwrap().contains("already"), "{r}");
+    assert!(
+        r["warnings"][0].as_str().unwrap().contains("already"),
+        "{r}"
+    );
     // Extrude the handle face: cap and walls stay "handle".
-    ok(&mut s, json!({"op":"extrude","object":"mug","distance":0.3}));
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"mug","distance":0.3}),
+    );
     assert_eq!(tags_of(&mut s, "mug")["handle"], 5);
     ok(&mut s, json!({"op":"subdivide","object":"mug"}));
     assert_eq!(tags_of(&mut s, "mug")["handle"], 20);
-    ok(&mut s, json!({"op":"select","object":"mug","select":{"all":true}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"mug","select":{"all":true}}),
+    );
     let q = ok(
         &mut s,
         json!({"op":"query","object":"mug","include":["faces"],"limit":400}),
@@ -400,7 +482,10 @@ fn user_tags_follow_faces_and_untag() {
         .count();
     assert_eq!(n, 20);
     // Built-in names can be set and cleared too.
-    ok(&mut s, json!({"op":"select","object":"mug","select":{"tag":"handle"}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"mug","select":{"tag":"handle"}}),
+    );
     ok(&mut s, json!({"op":"tag","object":"mug","name":"bevel"}));
     assert_eq!(tags_of(&mut s, "mug")["bevel"], 20);
     ok(&mut s, json!({"op":"untag","object":"mug","name":"bevel"}));
@@ -411,19 +496,34 @@ fn user_tags_follow_faces_and_untag() {
     // Errors.
     let e = err(&mut s, json!({"op":"tag","object":"mug","name":"Handle"}));
     assert_eq!(e["field"], "name");
-    let e = err(&mut s, json!({"op":"untag","object":"mug","name":"lid","faces":[0]}));
+    let e = err(
+        &mut s,
+        json!({"op":"untag","object":"mug","name":"lid","faces":[0]}),
+    );
     assert_eq!(e["field"], "name");
-    ok(&mut s, json!({"op":"select","object":"mug","select":{"none":true}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"mug","select":{"none":true}}),
+    );
     let e = err(&mut s, json!({"op":"tag","object":"mug","name":"lid"}));
     assert_eq!(e["code"], "empty_selection");
     // Undo brings the tag back; join keeps per-part user tags.
     ok(&mut s, json!({"op":"undo","steps":2}));
     assert_eq!(tags_of(&mut s, "mug")["handle"], 20);
     cube(&mut s, "lid");
-    ok(&mut s, json!({"op":"tag","object":"lid","name":"lid","faces":[3]}));
-    ok(&mut s, json!({"op":"join","objects":["mug","lid"],"name":"set"}));
+    ok(
+        &mut s,
+        json!({"op":"tag","object":"lid","name":"lid","faces":[3]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"join","objects":["mug","lid"],"name":"set"}),
+    );
     let t = tags_of(&mut s, "set");
-    assert_eq!((t["handle"].clone(), t["lid"].clone()), (json!(20), json!(1)));
+    assert_eq!(
+        (t["handle"].clone(), t["lid"].clone()),
+        (json!(20), json!(1))
+    );
 }
 
 #[test]
@@ -433,21 +533,34 @@ fn mirror_swaps_sides() {
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"half","center":[0.5,0,0]}),
     );
-    ok(&mut s, json!({"op":"select","object":"half","select":{"tag":"left"}}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"half","select":{"tag":"left"}}),
+    );
     ok(&mut s, json!({"op":"delete_faces","object":"half"}));
     ok(
         &mut s,
         json!({"op":"mirror","object":"half","axis":"x","merge_distance":0.001}),
     );
     let t = tags_of(&mut s, "half");
-    assert_eq!((t["left"].clone(), t["right"].clone(), t["top"].clone()), (json!(1), json!(1), json!(2)), "{t}");
-    let r = ok(&mut s, json!({"op":"select","object":"half","select":{"tag":"left"}}));
+    assert_eq!(
+        (t["left"].clone(), t["right"].clone(), t["top"].clone()),
+        (json!(1), json!(1), json!(2)),
+        "{t}"
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"half","select":{"tag":"left"}}),
+    );
     let id = r["selection"]["ids"][0].as_u64().unwrap();
     let q = ok(
         &mut s,
         json!({"op":"query","object":"half","include":["faces"],"faces":[id]}),
     );
-    assert!(q["query"]["faces"][0]["normal"][0].as_f64().unwrap() < -0.9, "{q}");
+    assert!(
+        q["query"]["faces"][0]["normal"][0].as_f64().unwrap() < -0.9,
+        "{q}"
+    );
 }
 
 #[test]
@@ -477,7 +590,11 @@ fn loop_cut_by_edge_selector() {
         json!({"op":"loop_cut","object":"b","select":{"edges":"between","a":{"tag":"top"},"b":{"tag":"front"}},"cuts":1}),
     );
     let t = tags_of(&mut s, "b");
-    assert_eq!((t["top"].clone(), t["left"].clone()), (json!(2), json!(1)), "{t}");
+    assert_eq!(
+        (t["top"].clone(), t["left"].clone()),
+        (json!(2), json!(1)),
+        "{t}"
+    );
     // Errors and no-ops.
     let e = err(&mut s, json!({"op":"loop_cut","object":"b"}));
     assert_eq!(e["field"], "edge");
@@ -490,7 +607,13 @@ fn loop_cut_by_edge_selector() {
         &mut s,
         json!({"op":"loop_cut","object":"b","select":{"edges":"boundary"}}),
     );
-    assert!(r["warnings"][0].as_str().unwrap().contains("matched no edges"), "{r}");
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("matched no edges"),
+        "{r}"
+    );
     // A budget the rings would break.
     ok(&mut s, json!({"op":"set_limits","max_faces":20}));
     let e = err(
@@ -564,7 +687,10 @@ fn chair_example_with_tags_matches_the_id_version() {
     let mut b = Session::new();
     let r = b.apply_json(tagged);
     assert!(r.contains(r#""ok":true"#), "{r}");
-    let (ma, mb) = (&a.object("chair").unwrap().mesh, &b.object("chair").unwrap().mesh);
+    let (ma, mb) = (
+        &a.object("chair").unwrap().mesh,
+        &b.object("chair").unwrap().mesh,
+    );
     assert_eq!(
         (ma.num_vertices(), ma.num_edges(), ma.num_faces()),
         (mb.num_vertices(), mb.num_edges(), mb.num_faces())

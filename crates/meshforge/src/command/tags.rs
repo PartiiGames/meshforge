@@ -76,7 +76,8 @@ fn builtin_bit(name: &str) -> Option<u32> {
 }
 
 fn layer(m: &Mesh) -> Option<&[i32]> {
-    m.attr(AttrDomain::Face, TAG_LAYER).and_then(AttrData::as_i32)
+    m.attr(AttrDomain::Face, TAG_LAYER)
+        .and_then(AttrData::as_i32)
 }
 
 fn layer_mut(m: &mut Mesh) -> &mut [i32] {
@@ -249,7 +250,10 @@ pub(crate) fn face_tags(m: &Mesh, f: FaceId) -> Vec<String> {
 }
 
 /// Names in `after` that are not in `before`.
-pub(crate) fn added(before: &BTreeMap<String, usize>, after: &BTreeMap<String, usize>) -> Vec<String> {
+pub(crate) fn added(
+    before: &BTreeMap<String, usize>,
+    after: &BTreeMap<String, usize>,
+) -> Vec<String> {
     after
         .keys()
         .filter(|k| !before.contains_key(*k))
