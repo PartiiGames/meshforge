@@ -206,3 +206,42 @@ pixel's bare share is how much of that colour shows through the hair.
 - Standalone on hlab's bakes (S6cov jobs 264d57a0, 3c360334, 13f92097,
   9045d3c5; `meshforge hair-coverage <style dir> [--tiers] [--cards] [--out]`)
   matches the in-process numbers.
+
+## Structure study: our cards vs the bake (S7, 2026-12-03)
+
+Inputs: `hair-h2 --dump-cards` (S7 jobs 349a2836, e69a8ad2, 7ca7b992,
+8678a0fa) now also writes the bake's cards, the tier's tiles, the cast head
+and hlab's scalp (hlab data, in the workspace only). Script:
+`tools/hairstruct.py <res> <style> <tier>`. Full output:
+workspace `results/struct-S7.txt`. Bake card kinds are taken from the tile
+each card's UVs sit in. Hero tier below; game in the full output.
+
+| | ours (hero) | bake (hero) |
+|---|---|---|
+| cards man / bob / long / wavy | 2307 / 2777 / 2442 / 3093 | 1889 / 1772 / 2946 / 1566 |
+| tiny cards (< 25 mm, standing off the scalp) | 1073 / 1514 / 810 / 1698, almost all baby strands, one card each: 4 mm wide, 8 mm long, 10-17 deg off the scalp | none |
+| baby (hairline tile) cards | 1004 / 1702 / 896 / 1784, 4 x 8 mm | 369 / 304 / 342 / 383, 9-16 mm wide, 19-23 mm long, lying flat (-3..+2 deg) |
+| main card roots | at the scalp (0 mm) | 4-8 mm inside the head (all clump, edge, dense, fly) |
+| main card width, median (mm) | guides 4-26 (most narrow) | clump 11 / 23 / 44 / 41, dense 27 / 35 / 51 / 48 |
+| layers over the scalp, median (p90) | 4 (7) / 13 (23) / 30 (49) / 18 (30) | 10 (18) / 33 (68) / 49 (80) / 54 (92) |
+| innermost layer | band and fill cards (dense tile), then guides | clump plus dense, with baby cards from layer 1 out |
+| neighbour coherence, cos (p10) | 0.45 (-0.12) / 0.57 (-0.02) / 0.62 (-0.01) / 0.60 (0.05) | 0.80 (0.30) / 0.87 (0.60) / 0.90 (0.71) / 0.88 (0.66) |
+| hairline | ~800-1350 baby flakes (4 x 6-9 mm, 10-17 deg up) plus ~30-40 band cards (24 mm, dense tile, from 30 % down the tile) | 180-460 cards: baby cards (14-24 x 13-18 mm, flat, UV from the tile's root) plus clump and edge cards rooted inside the skin |
+| crown (roots within 30 mm of the top) | similar counts and spread; includes ~50-60 parting-band cards and fill | clump plus some fly and dense; no band |
+| game tier | band cards are 40-50 % of our cards (125 / 62 / 128 / 129) | almost no hairline cards (7 / 30 / 0 / 0); clump and dense, roots 2-6 mm inside |
+
+Where our flakes come from: `build.rs` gives every hero baby strand its own
+card (`SKind::Baby => !band.hairline || tier == Hero`); hlab ships 11-12 k baby
+strands of median 5-8 mm. Fill (96 on man) and band cards add a few.
+
+Close-ups (`out/res/closeups/`, ours and the bake, front hairline and crown
+from above): ours has a sawtooth hairline (band cards on the dense tile), flakes,
+and crossing directions. The bake has a soft feathered hairline, a clean
+parting and combed flow.
+
+Motion: the physics is verlet (gravity, 4 % velocity damping per step, length
+constraints, head and body colliders). Its one non-default choice is damping
+relative to the chain root, so air moves with the body. Skinning (chain blend,
+cross-card smoothing, root pin and bind) is a convex mix of the verlet chains'
+transforms; it cannot add energy. Nothing sway-like to flag. The bake runs on
+the same verlet in the run sheets.
