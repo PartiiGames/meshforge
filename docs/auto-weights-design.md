@@ -1855,11 +1855,16 @@ build; the tall gate in `tee_body` now covers game and full.
 The cap's rows stay in the clavicle pass's region smoothing: kept out of
 it, the cap's share leaks back (port rows at (-11, 142, -9) keep 0.16 of
 girdle and arm, reach to camera 77.9; job 8c9dfcdc) and the woman's
-shoulders-back ridge count rises (job d3fd37a2). On the CC0 body
-`ShoulderStyle` then differs on a few back rows only in how the spine
-joints split the capped share (largest 0.020, job 3b8444d3), so
-`cc0_shoulder_style` holds girdle and arm to 0.02 there and the spine
-split to 0.03.
+shoulders-back ridge count rises (job d3fd37a2).
+
+The pass's smoothing grew from the rows a cap changed, so with the back
+cap's larger region the smoothed set depended on how much girdle reached
+the caps: on the CC0 body `ShoulderStyle::Heat` smoothed the lower chest
+and `Hlab` did not, 0.05 apart on the spine split there (job 9e86d6ee). It
+now grows from every region row where a cap applies, changed or not, so it
+depends on position only: `cc0_shoulder_style`'s far rows differ by 0.014
+at most (job 2b5eb9d4), and the port's back panel keeps the cap's rows
+(UC 0.62, Chest 0.23, arm 0.08, RS 0.07 at (-11, 142, -9); job 5ceaed71).
 
 ### 20.6 The body-to-tee port is a guide, not a gate
 

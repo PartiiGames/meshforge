@@ -204,19 +204,19 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("synth/voxel", 0x7591af60e3b7d4e5, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native (bench-weights --det-hash under node; spine spread, design
-    // §20, its back cap §20.5: farm job 0d86a38f, luzz x86_64, simd128 on
+    // §20, its back cap §20.5: farm job a7a7b510, luzz x86_64, simd128 on
     // and off).
-    ("cc0/phone", 0xfef64dba50aa8c41, 0xfef64dba50aa8c41),
-    ("cc0/phone/correctives", 0xfef64dba50aa8c41, 0xfef64dba50aa8c41),
-    ("cc0/game", 0xe5631e0cff972631, 0xe5631e0cff972631),
-    ("cc0/game/correctives", 0x182753563816a3b8, 0x182753563816a3b8),
-    ("cc0/game/hlab-shoulder", 0x60de67401203def2, 0x60de67401203def2),
-    ("cc0/full", 0x780b96de90f72869, 0x780b96de90f72869),
-    ("cc0/full/correctives", 0x686939990b3c9416, 0x686939990b3c9416),
-    ("cc0/transfer/shorts", 0x618e7cc16456f17f, 0x618e7cc16456f17f),
-    ("cc0/transfer/top", 0x500f8ac13d8d93dd, 0x500f8ac13d8d93dd),
-    ("cc0/transfer/shorts/garments", 0x75f4bff0198d68a0, 0),
-    ("cc0/transfer/top/garments", 0xdaf873b99c9ffdd2, 0),
+    ("cc0/phone", 0xf7f679f85c322118, 0xf7f679f85c322118),
+    ("cc0/phone/correctives", 0xf7f679f85c322118, 0xf7f679f85c322118),
+    ("cc0/game", 0x8dd58340fa958e9b, 0x8dd58340fa958e9b),
+    ("cc0/game/correctives", 0xede9a290909d7c76, 0xede9a290909d7c76),
+    ("cc0/game/hlab-shoulder", 0x9c5f2c02a47ccf6a, 0x9c5f2c02a47ccf6a),
+    ("cc0/full", 0x8277a5baa656f7e5, 0x8277a5baa656f7e5),
+    ("cc0/full/correctives", 0xd1fcfc478e312b4a, 0xd1fcfc478e312b4a),
+    ("cc0/transfer/shorts", 0xe5171f83c60b988e, 0xe5171f83c60b988e),
+    ("cc0/transfer/top", 0x94aac9eeb508b8a6, 0x94aac9eeb508b8a6),
+    ("cc0/transfer/shorts/garments", 0xf3556317dccc8cff, 0),
+    ("cc0/transfer/top/garments", 0xf8c727acf0413661, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -268,12 +268,12 @@ fn weights_bit_identical_across_runs_and_threads() {
 /// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
 /// plain export does not change.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0xfef64dba50aa8c41),
-    ("cc0/game", 0xe5631e0cff972631),
-    ("cc0/game/hlab-shoulder", 0x60de67401203def2),
-    ("cc0/full", 0x780b96de90f72869),
-    ("cc0/transfer/shorts", 0x618e7cc16456f17f),
-    ("cc0/transfer/top", 0x500f8ac13d8d93dd),
+    ("cc0/phone", 0xf7f679f85c322118),
+    ("cc0/game", 0x8dd58340fa958e9b),
+    ("cc0/game/hlab-shoulder", 0x9c5f2c02a47ccf6a),
+    ("cc0/full", 0x8277a5baa656f7e5),
+    ("cc0/transfer/shorts", 0xe5171f83c60b988e),
+    ("cc0/transfer/top", 0x94aac9eeb508b8a6),
 ];
 
 #[test]
