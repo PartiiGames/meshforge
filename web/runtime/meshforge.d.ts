@@ -784,6 +784,60 @@ declare module "meshforge" {
     /** Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64). */
     path?: string;
   }
+  /** A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output "path" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.
+   *  @example {"name":"spring","op":"helix","pitch":0.15,"radius":0.3,"tube_radius":0.03,"turns":6} */
+  export interface HelixCommand {
+    op: "helix";
+    /** Object name (must be new). Default: helix, made unique. */
+    name?: string;
+    /** Start radius (axis to path). Default 0.5. Range > 0. */
+    radius?: number;
+    /** Rise per turn. Default 0.25. Range > 0. */
+    pitch?: number;
+    /** Number of turns (fractions allowed). Default 3. Range > 0. */
+    turns?: number;
+    /** End radius as a fraction of radius (1 straight, 0.5 narrowing). Default 1. Range >= 0. */
+    taper?: number;
+    /** right: counter-clockwise seen from above while rising (standard); left: clockwise. Default "right". */
+    handedness?: "right" | "left";
+    /** Path segments per turn. Default 32. Range >= 3, <= 4096. */
+    segments_per_turn?: number;
+    /** Moves the result here. Default [0,0,0]. */
+    center?: Vec3;
+    /** Tube radius: below the smallest helix radius, and 2*tube_radius below pitch when turns > 1. Default 0.05. Range > 0. */
+    tube_radius?: number;
+    /** Segments around the tube. Default 8. Range >= 3, <= 1024. */
+    tube_segments?: number;
+    /** Close the tube ends. Default true. */
+    capped?: boolean;
+    /** tube: a new object; path: only the points (no object). Default "tube". */
+    output?: "tube" | "path";
+  }
+  /** A threaded rod along Y (a bolt shaft), centred on the origin: a closed manifold shell with a trapezoid screw thread between radius - depth and radius. Join a cylinder or cube on top for the head.
+   *  @example {"length":0.6,"name":"bolt","op":"thread","pitch":0.05,"radius":0.1} */
+  export interface ThreadCommand {
+    op: "thread";
+    /** Object name (must be new). Default: thread, made unique. */
+    name?: string;
+    /** Major (crest) radius. Default 0.25. Range > 0. */
+    radius?: number;
+    /** Rod length along Y. Default 1. Range > 0. */
+    length?: number;
+    /** Crest to crest along Y. Default 0.1. Range > 0. */
+    pitch?: number;
+    /** Thread depth, crest to root; below radius. Default 0.6 x pitch. Range > 0. */
+    depth?: number;
+    /** Vertices around. Default 32. Range >= 8, <= 1024. */
+    segments?: number;
+    /** Vertex rows per pitch (more = sharper crests). Default 12. Range >= 4, <= 256. */
+    rows_per_pitch?: number;
+    /** right (standard screws) or left. Default "right". */
+    handedness?: "right" | "left";
+    /** Fade the thread out over one pitch at each end (plain round ends). Default true. */
+    runout?: boolean;
+    /** Moves the result here. Default [0,0,0]. */
+    center?: Vec3;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -821,7 +875,9 @@ declare module "meshforge" {
     | JoinCommand
     | BooleanCommand
     | ImportStlCommand
-    | ExportStlCommand;
+    | ExportStlCommand
+    | HelixCommand
+    | ThreadCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

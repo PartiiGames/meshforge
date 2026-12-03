@@ -471,7 +471,7 @@ fn helix_and_thread_to_stl_cli() {
             "--in",
             "parts.stl",
             "-e",
-            r#"{"op":"query","include":["validate"]}"#,
+            r#"{"op":"query","object":"parts","include":["validate"]}"#,
         ],
         None,
     );
