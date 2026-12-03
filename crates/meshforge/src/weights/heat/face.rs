@@ -120,10 +120,10 @@ const T1: f32 = 0.6;
 const A0: f32 = 0.6;
 const AB0: f32 = 0.0;
 const AB1: f32 = 0.15;
-/// Spine share under the jaw (in `E` below the seam): all of it goes to
-/// the neck down to `SP0`, none from `SP1`.
-const SP0: f32 = 1.0;
-const SP1: f32 = 1.6;
+/// Spine share under the jaw: none of it stays where the head holds over
+/// `ST1` of a row, all of it where the head holds under `ST0`.
+const ST0: f32 = 0.1;
+const ST1: f32 = 0.4;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
@@ -355,7 +355,8 @@ fn face_row(row0: &[Influence], p: Point3, f: &Face, out: &mut Vec<Influence>) -
     // Under the jaw: the spine's share (heat reaches the throat from the
     // top of the spine bone, which ends at the neck's root) goes to the
     // neck chain, fading out down the neck.
-    let sp = q * smoothstep((p[1] - f.m[1] + tune("SP1", SP1) * e) / ((tune("SP1", SP1) - tune("SP0", SP0)) * e));
+    let total0: f32 = row.iter().map(|x| x.weight).sum();
+    let sp = q * smoothstep((t / total0 - tune("ST0", ST0)) / (tune("ST1", ST1) - tune("ST0", ST0)));
     let mut moved: Vec<Influence>;
     let row: &[Influence] = match f.neck_top {
         Some(top) if sp > 0.0 => {
