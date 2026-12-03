@@ -594,6 +594,11 @@ fn measure(
             "worst": fl.worst.iter().map(|o| json!({"v": o.vertex, "card": o.card, "frame": o.frame, "mm": r2(o.mm), "own_mm": r2(o.own_mm),
                 "nb_mm": r2(o.nb_mm), "nb": o.neighbours, "nb_moving": o.moving_neighbours, "rest": [r2(o.rest[0]*1e3), r2(o.rest[1]*1e3), r2(o.rest[2]*1e3)],
                 "w": set.w.get(o.vertex as usize).map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>())})).collect::<Vec<_>>()});
+        let ex = &res.excursion;
+        j["excursion"] = json!({"frames": ex.frames, "over": ex.over, "max_over_mm": r2(ex.max_over_mm), "vertex": ex.vertex, "frame": ex.frame,
+            "disp_mm": r2(ex.disp_mm), "reach_mm": r2(ex.reach_mm),
+            "w": set.w.get(ex.vertex as usize).map(|x| (0..4).filter(|&k| x.1[k] > 0.0).map(|k| json!([x.0[k], r2(x.1[k])])).collect::<Vec<_>>()),
+            "pos_mm": set.pos.get(ex.vertex as usize).map(|p| [r2(p[0]*1e3), r2(p[1]*1e3), r2(p[2]*1e3)])});
         rr = Some(res);
     }
     j["metrics_ms"] = json!(t0.elapsed().as_millis() as u64);

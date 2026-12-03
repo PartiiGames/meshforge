@@ -373,6 +373,81 @@ pub struct RunResult {
     pub flare: FlareReport,
     /// Skinned positions at `keep_frames`.
     pub kept: Vec<(usize, Vec<Point3>)>,
+    /// Vertices that leave their card's reach (over the window and the
+    /// kept frames).
+    pub excursion: Excursion,
+}
+
+/// How far skinned vertices stray from where the head alone would carry
+/// them. A vertex can swing at most about its card's own size; anything
+/// past `reach + margin` is a broken transform, not hair motion.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Excursion {
+    /// Frames checked.
+    pub frames: u32,
+    /// Vertex-frames past their card's reach plus the margin.
+    pub over: u32,
+    /// Worst (displacement - reach), mm (negative: all inside).
+    pub max_over_mm: f32,
+    /// The worst vertex.
+    pub vertex: u32,
+    /// Its frame.
+    pub frame: u32,
+    /// Its displacement from the head-carried bind position, mm.
+    pub disp_mm: f32,
+    /// Its card's reach, mm.
+    pub reach_mm: f32,
+}
+
+/// Checks `frames` (frame index, skinned positions) against the bind
+/// positions carried rigidly by the head pose of that frame. A vertex's
+/// reach is its card's bounding-box diagonal; `margin` is added on top.
+pub fn excursion(pos: &[Point3], tris: &[[u32; 3]], clip: &HeadClip, frames: &[(usize, Vec<Point3>)], margin: f32) -> Excursion {
+    let (ids, ncards) = card_ids(pos.len(), tris);
+    let mut vcard = vec![u32::MAX; pos.len()];
+    for (t, &id) in tris.iter().zip(&ids) {
+        for &v in t {
+            vcard[v as usize] = id;
+        }
+    }
+    let mut lo = vec![[f32::INFINITY; 3]; ncards as usize];
+    let mut hi = vec![[f32::NEG_INFINITY; 3]; ncards as usize];
+    for (v, p) in pos.iter().enumerate() {
+        let c = vcard[v];
+        if c == u32::MAX {
+            continue;
+        }
+        for k in 0..3 {
+            lo[c as usize][k] = lo[c as usize][k].min(p[k]);
+            hi[c as usize][k] = hi[c as usize][k].max(p[k]);
+        }
+    }
+    let reach: Vec<f32> = lo.iter().zip(&hi).map(|(a, b)| length(sub(*b, *a))).collect();
+    let mut e = Excursion { frames: frames.len() as u32, max_over_mm: f32::NEG_INFINITY, ..Default::default() };
+    for (f, ps) in frames {
+        let Some(pose) = clip.frames.get(*f) else { continue };
+        let hx = BoneXf::of_pose(pose);
+        for (v, (p, q)) in pos.iter().zip(ps).enumerate() {
+            let r = if vcard[v] == u32::MAX { 0.0 } else { reach[vcard[v] as usize] };
+            let d = length(sub(*q, hx.apply(*p)));
+            let d = if d.is_finite() { d } else { f32::INFINITY };
+            let o = d - r;
+            if o > margin {
+                e.over += 1;
+            }
+            if o > e.max_over_mm * 1e-3 || (o.is_infinite() && !e.max_over_mm.is_infinite()) {
+                e.max_over_mm = o * 1e3;
+                e.vertex = v as u32;
+                e.frame = *f as u32;
+                e.disp_mm = d * 1e3;
+                e.reach_mm = r * 1e3;
+            }
+        }
+    }
+    if !e.max_over_mm.is_finite() && e.over == 0 {
+        e.max_over_mm = 0.0;
+    }
+    e
 }
 
 /// Simulates `rig`'s chains over `clip`, skins the cards (bind positions,
@@ -416,7 +491,7 @@ pub fn run_cards(
         let frames: Vec<Vec<Point3>> = window.clone().step_by(step.max(1)).filter(|&f| f < clip.frames.len()).map(local).collect();
         flare_r = flare(&rest, tris, &moving, &frames, 0.015, 0.02);
     }
-    let kept = keep_frames
+    let kept: Vec<(usize, Vec<Point3>)> = keep_frames
         .iter()
         .filter(|&&f| f < clip.frames.len())
         .map(|&f| {
@@ -428,10 +503,19 @@ pub fn run_cards(
             }
         })
         .collect();
+    let mut checked: Vec<(usize, Vec<Point3>)> = Vec::new();
+    if !traced.is_empty() {
+        for f in window.clone().filter(|&f| f < clip.frames.len()) {
+            checked.push((f, at(f)));
+        }
+    }
+    checked.extend(kept.iter().cloned());
+    let excursion = excursion(pos, tris, clip, &checked, 0.03);
     RunResult {
         physics,
         flare: flare_r,
         kept,
+        excursion,
     }
 }
 
