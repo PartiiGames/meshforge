@@ -1316,6 +1316,21 @@ fn body_report(b: &Body, tier: &str) {
         if std::env::var("TEE_WHERE").is_ok() {
             rows += &format!("        @ {}\n", fs.iter().map(|x| cm(x.1)).collect::<Vec<_>>().join(" "));
         }
+        // TEE_EDGE=<pose>: the worst skin edge's rows in that pose
+        if let Ok(pn) = std::env::var("TEE_EDGE") {
+            if let Some(i) = POSES.iter().position(|p| p.0 == pn) {
+                let (fd, ed) = worst_edge(b, w, &e_skin, i);
+                if let Some((a, c)) = ed {
+                    let mut vs: Vec<u32> = a.iter().chain(c.iter()).copied().collect();
+                    vs.sort_unstable();
+                    vs.dedup();
+                    rows += &format!("        {pn} worst skin edge {fd:.1}:\n");
+                    for v in vs {
+                        rows += &format!("          v{v} {}: {} | MH {}\n", cm(b.pos[v as usize]), row_names(s, &w[v as usize]), row_names(s, &b.weights[v as usize]));
+                    }
+                }
+            }
+        }
         if has_top {
             let tw = tee_rows(b, w);
             let ft = pose_folds(b, &tw, &e_tee);
