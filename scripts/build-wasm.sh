@@ -27,7 +27,7 @@ case "$WHICH" in
   *) echo "usage: $0 [all|full|weights|lod]" >&2; exit 2 ;;
 esac
 
-WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "$HOME/.cargo/bin/wasm-bindgen")}
+WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "${CARGO_HOME:-$HOME/.cargo}/bin/wasm-bindgen")}
 want=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)
 have=$("$WASM_BINDGEN" --version | awk '{print $2}')
 if [ "$want" != "$have" ]; then

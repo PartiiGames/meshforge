@@ -17,6 +17,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VER=${1:?usage: $0 <version>}
+# `cargo install` puts tools (wasm-bindgen) in $CARGO_HOME/bin.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 TD=${CARGO_TARGET_DIR:-target}
 LOG=dist/release-check
 rm -rf "$LOG" && mkdir -p "$LOG"
@@ -101,7 +103,7 @@ no_hlab_in_git() {
 }
 
 step no-hlab no_hlab_in_git
-step test cargo test --workspace --release --locked
+step test cargo test --workspace --release --locked --no-fail-fast
 step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-features --locked -- -D warnings
 step features scripts/check-features.sh
