@@ -1197,15 +1197,24 @@ fn chest_bend_tests() {
             let (off_all, on_all) = (off, on);
             let (off, on) = (&loff, &lon);
             let (mut changed, mut outside, mut hand, mut leg, mut derived) = (0, 0, 0, 0, 0);
-            let (mut beyond, mut beyond_max) = (0, 0.0f32);
+            let (mut beyond, mut beyond_max, mut out_max) = (0, 0.0f32, 0.0f32);
             let show = std::env::var("CHEST_WHERE").is_ok();
             for v in 0..n {
-                if on[v] == off[v] {
+                let p = b.pos[v];
+                let in_hand = wsum(&off[v], |j| u.in_hand[j]) > 0.0 || wsum(&on[v], |j| u.in_hand[j]) > 0.0;
+                {
+                    // Largest difference outside the region, counted or not.
+                    let ax = (p[0] - u.cx).abs();
+                    let in_leg = wsum(&off[v], |j| u.in_leg[j]) > 0.0 || wsum(&on[v], |j| u.in_leg[j]) > 0.0;
+                    let away = heat[v] && (p[1] < u.waist || p[1] > head_y || ax > 1.05 * u.h);
+                    if away || in_hand || (heat[v] && in_leg) {
+                        out_max = out_max.max(common::row_delta(&on[v], &off[v]));
+                    }
+                }
+                if !common::row_changed(&on[v], &off[v]) {
                     continue;
                 }
                 changed += 1;
-                let p = b.pos[v];
-                let in_hand = wsum(&off[v], |j| u.in_hand[j]) > 0.0 || wsum(&on[v], |j| u.in_hand[j]) > 0.0;
                 if in_hand {
                     // Hands and fingers: on any shell.
                     hand += 1;
@@ -1237,7 +1246,7 @@ fn chest_bend_tests() {
                 }
             }
             eprintln!(
-                "{} {label}: pass changed {changed} of {n} rows ({derived} on transferred shells); heat shells: {outside} outside the chest/shoulders, {leg} leg/hip, {beyond} past the shoulder joints' x (largest change {beyond_max:.3}); {hand} hand/finger on any shell",
+                "{} {label}: pass changed {changed} of {n} rows ({derived} on transferred shells); heat shells: {outside} outside the chest/shoulders, {leg} leg/hip, {beyond} past the shoulder joints' x (largest change {beyond_max:.3}); {hand} hand/finger on any shell; largest difference outside the region {out_max:.1e}",
                 b.name
             );
             if outside + hand + leg > 0 {
@@ -2160,20 +2169,28 @@ fn face_jaw_probes() {
             }
         }
         // Locality.
-        let (mut changed, mut hand, mut leg, mut low) = (0, 0, 0, 0);
+        let (mut changed, mut hand, mut leg, mut low, mut out_max) = (0, 0, 0, 0, 0.0f32);
         if let Some(u) = &u {
             for v in 0..b.solve_n {
-                if on[v] == off[v] {
+                let any = |r: &Influences4, m: &[bool]| wsum(r, |j| m[j]) > 0.0;
+                let (h, l, lo) = (
+                    any(&on[v], &u.in_hand) || any(&off[v], &u.in_hand),
+                    any(&on[v], &u.in_leg) || any(&off[v], &u.in_leg),
+                    b.pos[v][1] < u.cy,
+                );
+                if h || l || lo {
+                    out_max = out_max.max(common::row_delta(&on[v], &off[v]));
+                }
+                if !common::row_changed(&on[v], &off[v]) {
                     continue;
                 }
                 changed += 1;
-                let any = |r: &Influences4, m: &[bool]| wsum(r, |j| m[j]) > 0.0;
-                hand += (any(&on[v], &u.in_hand) || any(&off[v], &u.in_hand)) as usize;
-                leg += (any(&on[v], &u.in_leg) || any(&off[v], &u.in_leg)) as usize;
-                low += (b.pos[v][1] < u.cy) as usize;
+                hand += h as usize;
+                leg += l as usize;
+                low += lo as usize;
             }
         }
-        eprintln!("  locality: pass changed {changed} of {} rows; {hand} hand/finger, {leg} leg/hip, {low} below the clavicles", b.solve_n);
+        eprintln!("  locality: pass changed {changed} of {} rows; {hand} hand/finger, {leg} leg/hip, {low} below the clavicles; largest difference there {out_max:.1e}", b.solve_n);
         if hand + leg + low > 0 {
             fails.push(format!("{}: rows changed outside the head: hand {hand} leg {leg} below clavicles {low}", b.name));
         }

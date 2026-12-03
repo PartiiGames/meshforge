@@ -1925,6 +1925,22 @@ excess spread by height (pass off: girdle 0.83 there; spread off: all to
 `UpperChest`; job f23e29fb). One boundary shift cannot serve both bodies;
 it is the next item.
 
+### 20.8 Locality checks: what counts as a changed row (test definition)
+
+The locality checks (hip_crease's pelvis, chest_fold's chest region and its
+face pass's head, auto_weights_cc0's rows beyond the shoulders) used to count
+a row as changed when any bit of it differed. With the side fade back at
+0.6..1.0 (§20.7) the hip crease check failed on hlab's hero woman (game) on 4
+sleeve-cuff rows at the right wrist (v9273, v9274, v9293, v9510, x −0.42 m,
+y 1.0 m): same joints, `0.45` against `0.45000002`, the cuff's hand cap.
+That is f32 rounding carried through the transfer solve over the same garment
+from its hem at the hips, 2.98e-8; the leaks these checks hunt are near 0.04
+(§20.7: 0.04–0.20). The checks now share one definition
+(`tests/common::row_changed`): a row changed when some joint's weight differs
+by more than 1e-6. Each check also prints the largest difference it saw
+outside its region, counted or not, so growing noise shows. The counts
+themselves were not loosened: any changed row outside the region still fails.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

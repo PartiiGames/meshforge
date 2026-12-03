@@ -410,11 +410,15 @@ fn cc0_shoulder_style() {
     // a row may differ only if the pass wrote it in one of the styles, and
     // only by a small girdle share: the spine chain carries the rest.
     let mut far_dmax = 0.0f32;
+    let mut far_all = 0.0f32;
     let mut far = 0;
     for (heat, hlab, pass) in [(&heat_nc, &hlab_nc, false), (&heat, &hlab, true)] {
         let mut changed = 0;
         for v in 0..b.positions.len() {
-            if heat[v] == hlab[v] {
+            if !near(v) {
+                far_all = far_all.max(row_delta(&heat[v], &hlab[v]));
+            }
+            if !row_changed(&heat[v], &hlab[v]) {
                 continue;
             }
             changed += 1;
@@ -422,9 +426,9 @@ fn cc0_shoulder_style() {
                 continue;
             }
             let (heat_ns, hlab_ns) = &no_spread[pass as usize];
-            let by_pass = (pass && (heat[v] != heat_nc[v] || hlab[v] != hlab_nc[v]))
-                || heat[v] != heat_ns[v]
-                || hlab[v] != hlab_ns[v];
+            let by_pass = (pass && (row_changed(&heat[v], &heat_nc[v]) || row_changed(&hlab[v], &hlab_nc[v])))
+                || row_changed(&heat[v], &heat_ns[v])
+                || row_changed(&hlab[v], &hlab_ns[v]);
             let d = max_delta(&heat[v], &hlab[v]);
             if std::env::var_os("CC0_DIAG").is_some() && d > 0.01 {
                 eprintln!(
@@ -446,7 +450,7 @@ fn cc0_shoulder_style() {
         );
         assert!(changed > 50, "Hlab changed only {changed} rows");
     }
-    eprintln!("clavicle pass region beyond 1.3 upper arms: {far} rows differ, largest change {far_dmax}");
+    eprintln!("clavicle pass region beyond 1.3 upper arms: {far} rows differ, largest change {far_dmax}; largest difference there, counted or not, {far_all:.1e}");
 }
 
 /// hlab's humanoid finger names (`LeftLittleProximal`, as in its hair

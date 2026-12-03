@@ -300,4 +300,24 @@ pub fn joint_pos(s: &Skeleton, name: &str) -> Point3 {
 pub fn weight_of(row: &Influences4, j: u16) -> f32 {
     (0..4).filter(|&k| row.0[k] == j).map(|k| row.1[k]).sum()
 }
+
+/// Locality checks (design §20.8): a row counts as changed when some
+/// joint's weight differs by more than this. Below it the difference is
+/// f32 rounding carried through a solve (hlab's hero woman: 4 cuff rows at
+/// 0.45 vs 0.45000002), while the leaks the checks hunt are near 0.04.
+pub const ROW_CHANGE_EPS: f32 = 1e-6;
+
+/// Largest difference of one joint's weight between two rows (joints
+/// matched by id, a missing joint weighing 0).
+pub fn row_delta(a: &Influences4, b: &Influences4) -> f32 {
+    a.0.iter()
+        .chain(&b.0)
+        .map(|&j| (weight_of(a, j) - weight_of(b, j)).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Whether a locality check counts the row as changed ([`ROW_CHANGE_EPS`]).
+pub fn row_changed(a: &Influences4, b: &Influences4) -> bool {
+    row_delta(a, b) > ROW_CHANGE_EPS
+}
 pub mod humanoid;

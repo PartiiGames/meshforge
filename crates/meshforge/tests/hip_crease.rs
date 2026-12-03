@@ -763,12 +763,16 @@ fn hip_crease_bend_tests() {
         let s = &b.skel;
         let hip = jp(s, l.up[0]);
         let len = length(sub(jp(s, l.low[0]), hip));
-        let (mut changed, mut outside) = (0, 0);
+        let (mut changed, mut outside, mut out_max) = (0, 0, 0.0f32);
         for v in 0..b.pos.len() {
-            if on[v] != off[v] {
+            let p = b.pos[v];
+            let away = p[1] < hip[1] - 0.6 * len || p[0].abs() > 0.9 * len;
+            if away {
+                out_max = out_max.max(common::row_delta(&on[v], &off[v]));
+            }
+            if common::row_changed(&on[v], &off[v]) {
                 changed += 1;
-                let p = b.pos[v];
-                if p[1] < hip[1] - 0.6 * len || p[0].abs() > 0.9 * len {
+                if away {
                     outside += 1;
                 }
             }
@@ -781,7 +785,7 @@ fn hip_crease_bend_tests() {
             .filter(|&v| pre[v] != on[v])
             .count();
         eprintln!(
-            "{}: hip crease changed {changed} rows, {outside} outside the pelvis; preset differs from default on {pre_diff} lower-body rows",
+            "{}: hip crease changed {changed} rows, {outside} outside the pelvis (largest difference there {out_max:.1e}); preset differs from default on {pre_diff} lower-body rows",
             b.name
         );
         if outside > 0 {
