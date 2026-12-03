@@ -583,7 +583,7 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection","tags"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. */
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. */
     include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
@@ -930,7 +930,7 @@ declare module "meshforge" {
     | { faces: number[]; }
     /** These vertex ids (a vertex selection). */
     | { vertices: number[]; }
-    /** Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter). Tags follow their faces through every edit; query lists the tags an object has. */
+    /** Faces carrying this tag. Built-in tags: top, bottom, side, cap, front, back, left, right (primitives), extruded / extrude_wall (extrude caps / side walls), inset / inset_wall, bevel, cut_wall (faces a boolean difference or intersection took from the cutter), inner / cap_start / cap_end (revolve, loft and sweep). Tags follow their faces through every edit; query lists the tags an object has. */
     | { tag: string; };
   /** Edges named by rule (bevel's "select"): exactly one key plus that key's options. */
   export type EdgeSelector =
@@ -938,7 +938,7 @@ declare module "meshforge" {
     | { sharper_than_deg: number; }
     /** Every edge. Must be true. */
     | { all: boolean; }
-    /** A rule: border (edges with exactly one side in the face region of, a face selector; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face). */
+    /** A rule: border (edges with exactly one side in the face region of, a face selector, open boundary edges of the region included; default: the current face selection), between (edges with a face of selector a on one side and of selector b on the other, the two sides differing), vertical (within within_deg of the Y axis), horizontal (within within_deg of the XZ plane), boundary (open edges with one face). */
     | { edges: "border" | "between" | "vertical" | "horizontal" | "boundary"; of?: Selector; a?: Selector; b?: Selector; within_deg?: number; };
   /** Error codes: replies' error.code, and MeshforgeError.code. */
   export type ErrorCode =

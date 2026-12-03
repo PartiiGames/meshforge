@@ -423,8 +423,8 @@ stderr of step 1:
 Before tags this took three calls: create and flatten the cube, `query`
 its faces to look up vertex ids, then two loop cuts named by vertex pairs
 (`"edge":[0,1]`, `"edge":[0,4]`) and the rest of the batch. The commands
-shrink from 892 to 778 bytes and the replies the agent reads from 5585 to
-4237 bytes, in one call instead of three, for the same chair (the test
+shrink from 892 to 778 bytes and the replies the agent reads from 5520 to
+4172 bytes, in one call instead of three, for the same chair (the test
 `chair_example_with_tags_matches_the_id_version` checks it).
 
 If something goes wrong, `{"op":"undo"}` (or `{"op":"undo","steps":3}`)
