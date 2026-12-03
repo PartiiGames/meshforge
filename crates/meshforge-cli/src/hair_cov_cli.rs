@@ -1019,7 +1019,7 @@ mod tests {
                 };
                 check("stills mean".into(), &t["stills_mean_bare_pct"], *mean);
                 for ((name, _), w) in cov::VIEWS.iter().zip(views) {
-                    check(format!("{name}"), &t["stills"][*name]["bare_pct"], *w);
+                    check(name.to_string(), &t["stills"][*name]["bare_pct"], *w);
                 }
                 check("run strip mean".into(), &t["run_strip_mean_bare_pct"], *strip);
             }
