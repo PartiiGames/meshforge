@@ -1447,3 +1447,80 @@ fn validate_reports_self_intersection_with_a_fix() {
         "{j}"
     );
 }
+
+#[test]
+fn health_atomic_and_strict_round_trip() {
+    let d = tmpdir("health-batch");
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", CUBE], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // Per-command health, with the default object injected.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"subdivide","levels":1,"health":true}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["health"]["box"]["closed"], true, "{j}");
+    assert_eq!(j["result"]["health"]["box"]["genus"], 0);
+    // strict: the hole is refused, with a fix, and nothing is saved.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"delete_faces","faces":[0],"strict":"closed"}"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, r.code);
+    assert_ne!(r.code, 0);
+    assert_eq!(j["error"]["code"], "strict_violation", "{j}");
+    // An atomic batch object that fails rolls back and saves nothing.
+    let batch = r#"{"batch":[{"op":"extrude","faces":[0],"distance":0.2},{"op":"bevel","object":"nope","width":0.1}],"atomic":true}"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-"], Some(batch));
+    let j = assert_fixable(&r, r.code);
+    assert!(
+        j["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("command 1 (bevel)"),
+        "{j}"
+    );
+    // A successful atomic batch is saved as one undo step.
+    let batch = r#"{"batch":[{"op":"extrude","faces":[0],"distance":0.2},{"op":"query","include":["counts"]},{"op":"transform","target":"object","translate":[0,1,0]}],"atomic":true,"strict":"closed","health":true}"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-"], Some(batch));
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let j = r.json();
+    assert_eq!(j["health"]["box"]["closed"], true, "{j}");
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"query","object":"box","include":["counts"]}"#,
+        ],
+        None,
+    );
+    let j = r.json();
+    assert_eq!(j["result"]["history"]["undo"], 3, "{j}");
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-e", r#"{"op":"undo"}"#],
+        None,
+    );
+    assert_eq!(
+        r.json()["result"]["reverted"],
+        serde_json::json!(["extrude box (+1 more)"])
+    );
+}

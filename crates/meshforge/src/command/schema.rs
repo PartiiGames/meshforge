@@ -679,6 +679,14 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
     },
+    OpSpec {
+        op: "set_options",
+        summary: "Sets session options: health true adds a health block (closed, boundary/non-manifold edges, shells, genus, volume, inverted shells, an approximate self-intersection flag) to every single command's result and one to every batch reply. Without fields it reports the options. Not recorded in undo history.",
+        fields: &[
+            Field::opt("health", "bool", "Health blocks on every reply. Omitted: unchanged.").def("false"),
+        ],
+        example: r#"{"op":"set_options","health":true}"#,
+    },
 ];
 
 /// One key of the `select` selector.
@@ -974,6 +982,8 @@ errors! {
         "encoding the export failed (e.g. no objects)";
     NothingToUndo => "undo with an empty undo history (see history.undo in any result)";
     NothingToRedo => "redo with an empty redo history (see history.redo in any result)";
+    StrictViolation { object: String::new(), op: String::new(), boundary_edges: 0, faces: 0, opened_edges: Vec::new(), hint: String::new() } =>
+        "\"strict\":\"closed\": the command (or batch) would leave an object open that was closed before; boundary_edges and faces describe the result, opened_edges gives some opened edges as endpoint positions, hint the fix; nothing changed";
     Internal { reason: String::new() } =>
         "a kernel bug; the command was rolled back";
 }
@@ -1315,6 +1325,19 @@ pub fn ops_schema() -> Value {
         "selector": selector_schema(),
         "modifier": modifier_schema(),
         "error_codes": error_codes(),
+        "command_flags": [
+            field_json(&Field::opt("health", "bool", "On any command: add a health block for each object it changed (closed, boundary_edges, non_manifold_edges, shells, genus, volume, inverted_shells, self_intersecting: approximate).").def("false")),
+            field_json(&Field::opt("strict", "string", "On any command: \"closed\" fails the command, changing nothing, if an object closed before is open after (error strict_violation).").enums(&["closed"])),
+        ],
+        "batch": {
+            "doc": "A batch is a JSON array of commands, or an object {\"batch\":[...]} with these flags.",
+            "fields": [
+                field_json(&Field::req("batch", "object[]", "The commands, applied in order.")),
+                field_json(&Field::opt("atomic", "bool", "Any failure rolls the whole batch back to its start (reply has rolled_back: true); a successful batch is one undo step. No undo/redo inside.").def("false")),
+                field_json(&Field::opt("strict", "string", "\"closed\": fail and roll back if an object closed at the start is open at the end (implies atomic).").enums(&["closed"])),
+                field_json(&Field::opt("health", "bool", "One health block on the reply for every object the batch changed.").def("false")),
+            ],
+        },
         "types": types,
     });
     let off: Vec<Value> = OPS

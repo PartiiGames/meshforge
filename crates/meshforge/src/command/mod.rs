@@ -20,6 +20,7 @@
 
 mod budget;
 mod edit_ops;
+mod health;
 pub mod hints;
 mod ops_ext;
 mod preview;
@@ -29,6 +30,8 @@ mod select;
 mod tests;
 #[cfg(test)]
 mod tests_followups;
+#[cfg(test)]
+mod tests_health;
 #[cfg(test)]
 mod tests_modifiers;
 mod types;
@@ -190,6 +193,40 @@ pub struct Session {
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
     batch_step: Option<bool>,
+    /// `set_options` `health`: health blocks on every reply.
+    health: bool,
+    /// A JSON batch is running (session health goes on the batch reply).
+    in_batch: bool,
+    /// An atomic batch is running: history trimming waits for its end, so
+    /// its undo step can be rolled back.
+    in_atomic: bool,
+}
+
+/// Per-command flags beside the command's own fields: `"health":true` and
+/// `"strict":"closed"` in JSON (see [`Session::apply_with`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ApplyFlags {
+    /// Add a `health` block for each changed object.
+    pub health: bool,
+    /// Fail (changing nothing) if a closed object would end up open.
+    pub strict: Option<StrictMode>,
+}
+
+/// Flags of a batch object `{"batch":[...],"atomic":..,"strict":..,"health":..}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BatchFlags {
+    atomic: bool,
+    strict: Option<StrictMode>,
+    health: bool,
+}
+
+/// State an atomic batch restores on failure (besides its undo step).
+struct AtomicStart {
+    opts: SessionOptions,
+    health: bool,
+    selections: Vec<(String, Selection)>,
+    redo: Vec<UndoEntry>,
+    redo_bytes: usize,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -575,33 +612,24 @@ impl Session {
     ///
     /// * single: `{"ok":true,"result":{..}}` / `{"ok":false,"error":{..}}`
     /// * array: `{"ok":bool,"results":[..],"error":{..},"failed_index":n}`
+    ///
+    /// A batch can also be an object `{"batch":[..]}` with flags:
+    /// `"atomic":true` (a failure rolls the whole batch back, and the reply
+    /// adds `"rolled_back":true`), `"strict":"closed"` (fail and roll back
+    /// if an object closed at the start is open at the end; implies atomic)
+    /// and `"health":true` (one `health` block on the reply for the objects
+    /// the batch changed). Each command may carry `"health":true` and
+    /// `"strict":"closed"` too (see [`ApplyFlags`]).
     pub fn apply_json(&mut self, input: &str) -> String {
         let out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
                 json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string(), field: None, expected: None })})
             }
-            Ok(Value::Array(cmds)) => {
-                let mut results = Vec::with_capacity(cmds.len());
-                let mut failure = None;
-                if self.opts.batch_undo_step {
-                    self.batch_step = Some(false);
-                }
-                for (i, c) in cmds.into_iter().enumerate() {
-                    match self.apply_value(c) {
-                        Ok(r) => results.push(serde_json::to_value(r).unwrap_or(Value::Null)),
-                        Err(e) => {
-                            failure = Some((i, e));
-                            break;
-                        }
-                    }
-                }
-                self.batch_step = None;
-                match failure {
-                    None => json!({"ok": true, "results": results}),
-                    Some((i, e)) => json!({
-                        "ok": false, "results": results,
-                        "failed_index": i, "error": error_json(&e)
-                    }),
+            Ok(Value::Array(cmds)) => self.run_batch(cmds, BatchFlags::default()),
+            Ok(Value::Object(m)) if m.contains_key("batch") && !m.contains_key("op") => {
+                match parse_batch(m) {
+                    Ok((cmds, flags)) => self.run_batch(cmds, flags),
+                    Err(e) => json!({"ok": false, "error": error_json(&e)}),
                 }
             }
             Ok(v) => match self.apply_value(v) {
@@ -612,7 +640,207 @@ impl Session {
         out.to_string()
     }
 
-    fn apply_value(&mut self, v: Value) -> Result<CommandResult, CommandError> {
+    fn run_batch(&mut self, cmds: Vec<Value>, flags: BatchFlags) -> Value {
+        let atomic = flags.atomic || flags.strict.is_some();
+        if atomic {
+            let op = |c: &Value| c.get("op").and_then(Value::as_str).map(str::to_string);
+            if let Some(i) = cmds
+                .iter()
+                .position(|c| matches!(op(c).as_deref(), Some("undo" | "redo")))
+            {
+                let e = CommandError::invalid_with(
+                    "atomic",
+                    format!("command {i} is {}: undo and redo cannot run inside an atomic batch", op(&cmds[i]).unwrap_or_default()),
+                    "a batch without undo/redo",
+                    "send undo/redo on its own (a failed atomic batch already changes nothing), or drop atomic/strict",
+                );
+                return json!({"ok": false, "results": [], "failed_index": i, "rolled_back": true, "error": error_json(&e)});
+            }
+        }
+        let start = atomic.then(|| self.begin_atomic());
+        // Objects closed at the start, for a batch-level strict check.
+        let closed_start: Vec<String> = match flags.strict {
+            Some(StrictMode::Closed) => self
+                .objects
+                .iter()
+                .filter(|o| health::is_closed(&o.mesh))
+                .map(|o| o.name.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        // Per object: the command after which it was last seen going open.
+        let mut opened_at: Vec<(String, usize)> = Vec::new();
+        let mut changed: Vec<String> = Vec::new();
+        let mut results = Vec::with_capacity(cmds.len());
+        let mut failure = None;
+        if self.opts.batch_undo_step || atomic {
+            self.batch_step = Some(false);
+        }
+        self.in_batch = true;
+        let ops: Vec<String> = cmds
+            .iter()
+            .map(|c| c.get("op").and_then(Value::as_str).unwrap_or("?").to_string())
+            .collect();
+        for (i, c) in cmds.into_iter().enumerate() {
+            match self.apply_value(c) {
+                Ok(r) => {
+                    for n in r.changed_objects.iter().chain(&r.created_objects) {
+                        if !changed.contains(n) {
+                            changed.push(n.clone());
+                        }
+                        if closed_start.contains(n) {
+                            let open = self.object(n).is_some_and(|o| !health::is_closed(&o.mesh));
+                            opened_at.retain(|(m, _)| m != n);
+                            if open {
+                                opened_at.push((n.clone(), i));
+                            }
+                        }
+                    }
+                    results.push(serde_json::to_value(r).unwrap_or(Value::Null));
+                }
+                Err(e) => {
+                    failure = Some((i, e));
+                    break;
+                }
+            }
+        }
+        if failure.is_none() {
+            for n in &closed_start {
+                if let Some(o) = self.object(n) {
+                    if !health::is_closed(&o.mesh) {
+                        let i = opened_at
+                            .iter()
+                            .find(|(m, _)| m == n)
+                            .map_or(results.len().saturating_sub(1), |&(_, i)| i);
+                        let op = ops.get(i).map_or("batch", String::as_str);
+                        failure = Some((i, health::strict_violation(n, op, &o.mesh)));
+                        break;
+                    }
+                }
+            }
+        }
+        self.in_batch = false;
+        let rolled_back = match (start, failure.is_some()) {
+            (Some(st), true) => {
+                self.rollback_atomic(st);
+                true
+            }
+            (Some(st), false) => {
+                self.commit_atomic(st);
+                false
+            }
+            (None, _) => false,
+        };
+        self.batch_step = None;
+        let mut out = match failure {
+            None => json!({"ok": true, "results": results}),
+            Some((i, e)) => json!({
+                "ok": false, "results": results,
+                "failed_index": i, "error": error_json(&e)
+            }),
+        };
+        if rolled_back {
+            out["rolled_back"] = json!(true);
+            out["history"] = json!(self.history());
+        } else if flags.health || self.health {
+            let h = self.health_map(&changed);
+            if !h.is_empty() {
+                out["health"] = json!(h);
+            }
+        }
+        out
+    }
+
+    /// Saves what an atomic batch must restore and opens its undo step.
+    fn begin_atomic(&mut self) -> AtomicStart {
+        let redo = std::mem::take(&mut self.redo);
+        let redo_bytes: usize = redo.iter().map(|e| e.bytes).sum();
+        self.history_bytes -= redo_bytes;
+        self.in_atomic = true;
+        AtomicStart {
+            opts: self.opts,
+            health: self.health,
+            selections: self
+                .objects
+                .iter()
+                .map(|o| (o.name.clone(), o.selection.clone()))
+                .collect(),
+            redo,
+            redo_bytes,
+        }
+    }
+
+    /// Undoes everything an atomic batch did (its undo step, limits,
+    /// options, selections) and restores the redo history.
+    fn rollback_atomic(&mut self, st: AtomicStart) {
+        if self.batch_step == Some(true) {
+            if let Some(e) = self.undo.pop_back() {
+                self.history_bytes -= e.bytes;
+                for item in e.items.into_iter().rev() {
+                    self.swap(item);
+                }
+            }
+        }
+        self.redo = st.redo;
+        self.history_bytes += st.redo_bytes;
+        self.opts = st.opts;
+        self.health = st.health;
+        for (name, sel) in st.selections {
+            if let Some(i) = self.find(&name) {
+                self.objects[i].selection = sel;
+            }
+        }
+        self.in_atomic = false;
+        self.trim_history();
+    }
+
+    /// Ends a successful atomic batch: the redo history survives only if
+    /// the batch recorded nothing (as for single commands).
+    fn commit_atomic(&mut self, st: AtomicStart) {
+        if self.batch_step != Some(true) {
+            self.redo = st.redo;
+            self.history_bytes += st.redo_bytes;
+        }
+        self.in_atomic = false;
+        self.trim_history();
+    }
+
+    /// Health of the named objects that exist, by name.
+    fn health_map(&self, names: &[String]) -> std::collections::BTreeMap<String, HealthInfo> {
+        names
+            .iter()
+            .filter_map(|n| self.object(n).map(|o| (n.clone(), health::health(&o.mesh))))
+            .collect()
+    }
+
+    /// Solid health of object `name`'s own mesh (the cage), as the
+    /// `health` block of a reply gives it.
+    pub fn health(&self, name: &str) -> Option<HealthInfo> {
+        self.object(name).map(|o| health::health(&o.mesh))
+    }
+
+    /// Turns health blocks on every reply on or off (same as
+    /// `{"op":"set_options","health":true}`).
+    pub fn set_health(&mut self, on: bool) {
+        self.health = on;
+    }
+
+    fn apply_value(&mut self, mut v: Value) -> Result<CommandResult, CommandError> {
+        let mut flags = ApplyFlags::default();
+        if let Value::Object(m) = &mut v {
+            // set_options has its own `health` field.
+            let own_health = m.get("op").and_then(Value::as_str) == Some("set_options");
+            if let Some(h) = (!own_health).then(|| m.remove("health")).flatten() {
+                flags.health = h.as_bool().ok_or_else(|| CommandError::Parse {
+                    detail: format!("health: invalid type: {h}, expected a boolean"),
+                    field: Some("health".into()),
+                    expected: Some("bool".into()),
+                })?;
+            }
+            if let Some(st) = m.remove("strict") {
+                flags.strict = Some(parse_strict(st)?);
+            }
+        }
         let cmd = match Command::deserialize(&v) {
             Ok(c) => c,
             Err(e) => {
@@ -625,23 +853,50 @@ impl Session {
                 });
             }
         };
-        self.apply(cmd)
+        self.apply_with(cmd, flags)
     }
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        self.apply_with(cmd, ApplyFlags::default())
+    }
+
+    /// Applies one command with per-command flags: `health` adds a health
+    /// block for each changed object; `strict` fails the command (changing
+    /// nothing) if an object closed before it is open after it. On error
+    /// nothing changes.
+    pub fn apply_with(
+        &mut self,
+        cmd: Command,
+        flags: ApplyFlags,
+    ) -> Result<CommandResult, CommandError> {
+        let mut target: Option<String> = None;
         let mut res = match cmd {
             Command::Undo { steps } => self.undo_redo(true, steps)?,
             Command::Redo { steps } => self.undo_redo(false, steps)?,
             cmd => {
+                let op_name = cmd.op_name();
                 let label = match command_object(&cmd) {
-                    Some(o) => format!("{} {o}", cmd.op_name()),
-                    None => cmd.op_name().to_string(),
+                    Some(o) => format!("{op_name} {o}"),
+                    None => op_name.to_string(),
                 };
+                if let Command::Query {
+                    object: Some(o), ..
+                } = &cmd
+                {
+                    target = Some(o.clone());
+                }
                 check_supported(&cmd)?;
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
-                match self.dispatch(cmd, &mut tx) {
+                let outcome = self.dispatch(cmd, &mut tx).and_then(|r| {
+                    match flags.strict {
+                        Some(StrictMode::Closed) => self.strict_check(&tx, op_name)?,
+                        None => {}
+                    }
+                    Ok(r)
+                });
+                match outcome {
                     Ok(r) => {
                         if !tx.is_empty() {
                             self.push_undo(label, tx);
@@ -658,7 +913,46 @@ impl Session {
             }
         };
         res.history = self.history();
+        if flags.health || (self.health && !self.in_batch) {
+            let mut names: Vec<String> = Vec::new();
+            for n in res.changed_objects.iter().chain(&res.created_objects) {
+                if !names.contains(n) {
+                    names.push(n.clone());
+                }
+            }
+            if names.is_empty() {
+                names.extend(res.object.clone().or(target));
+            }
+            let h = self.health_map(&names);
+            if !h.is_empty() {
+                res.health = Some(h);
+            }
+        }
         Ok(res)
+    }
+
+    /// `"strict":"closed"` after a successful dispatch: every object that
+    /// was closed before (its first saved state in `tx`) must be closed now.
+    /// Position-only and modifier changes keep the topology, so only whole
+    /// saved objects are checked.
+    fn strict_check(&self, tx: &[Saved], op: &str) -> Result<(), CommandError> {
+        let mut seen: Vec<&str> = Vec::new();
+        for item in tx {
+            let Saved::Object { name, state, .. } = item else {
+                continue;
+            };
+            if seen.contains(&name.as_str()) {
+                continue;
+            }
+            seen.push(name);
+            let was_closed = state.as_ref().is_some_and(|o| health::is_closed(&o.mesh));
+            if let Some(o) = self.object(name) {
+                if was_closed && !health::is_closed(&o.mesh) {
+                    return Err(health::strict_violation(name, op, &o.mesh));
+                }
+            }
+        }
+        Ok(())
     }
 
     // ----- undo machinery ---------------------------------------------
@@ -802,6 +1096,9 @@ impl Session {
     }
 
     fn trim_history(&mut self) {
+        if self.in_atomic {
+            return;
+        }
         while self.undo.len() > self.opts.undo_max_steps
             || (self.history_bytes > self.opts.undo_memory_cap && !self.undo.is_empty())
         {
@@ -2242,6 +2539,18 @@ impl Session {
                 }
                 Ok(res)
             }
+            Command::SetOptions { health } => {
+                if let Some(h) = health {
+                    self.health = h;
+                }
+                Ok(CommandResult {
+                    op: op.into(),
+                    options: Some(OptionsInfo {
+                        health: self.health,
+                    }),
+                    ..Default::default()
+                })
+            }
             Command::Inset {
                 object,
                 faces,
@@ -2575,6 +2884,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Query { .. }
         | Command::ExportGlb { .. }
         | Command::SetLimits { .. }
+        | Command::SetOptions { .. }
         | Command::Undo { .. }
         | Command::Redo { .. } => None,
     }
@@ -2716,6 +3026,61 @@ pub(crate) fn merge_modifier(
             ))
         }
     }
+}
+
+/// `"strict"` value: only `"closed"` so far.
+fn parse_strict(v: Value) -> Result<StrictMode, CommandError> {
+    StrictMode::deserialize(&v).map_err(|_| CommandError::Parse {
+        detail: format!("strict: unknown value {v}, expected `closed`"),
+        field: Some("strict".into()),
+        expected: Some("one of closed".into()),
+    })
+}
+
+/// Splits a batch object into its commands and flags.
+fn parse_batch(
+    mut m: serde_json::Map<String, Value>,
+) -> Result<(Vec<Value>, BatchFlags), CommandError> {
+    let bad = |field: &str, detail: String, expected: &str| CommandError::Parse {
+        detail,
+        field: Some(field.into()),
+        expected: Some(expected.into()),
+    };
+    let cmds = match m.remove("batch") {
+        Some(Value::Array(a)) => a,
+        Some(v) => {
+            return Err(bad(
+                "batch",
+                format!("batch: invalid type: {v}, expected an array of commands"),
+                "object[]",
+            ))
+        }
+        None => Vec::new(),
+    };
+    let mut flags = BatchFlags::default();
+    for (k, v) in m {
+        match k.as_str() {
+            "atomic" => {
+                flags.atomic = v.as_bool().ok_or_else(|| {
+                    bad("atomic", format!("atomic: invalid type: {v}, expected a boolean"), "bool")
+                })?
+            }
+            "health" => {
+                flags.health = v.as_bool().ok_or_else(|| {
+                    bad("health", format!("health: invalid type: {v}, expected a boolean"), "bool")
+                })?
+            }
+            "strict" => flags.strict = Some(parse_strict(v)?),
+            _ => {
+                return Err(bad(
+                    &k,
+                    format!("unknown field `{k}`, expected one of `batch`, `atomic`, `strict`, `health`"),
+                    "a batch key",
+                ))
+            }
+        }
+    }
+    Ok((cmds, flags))
 }
 
 /// JSON form of an error: its fields, `code`, and a readable `message`.

@@ -194,6 +194,10 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
         "import" => env.import(),
         "export" => env.export(),
         "nothing_to_undo" | "nothing_to_redo" => "the history is empty in that direction; each result's \"history\" field shows how many undo/redo steps exist".into(),
+        "strict_violation" => format!(
+            "{}. Nothing changed",
+            err["hint"].as_str().unwrap_or("drop strict if an open mesh is wanted")
+        ),
         "internal" => "this is a meshforge bug; the command was rolled back. Please report it with the commands that triggered it".into(),
         _ => format!("see {}", env.ops_ref(op)),
     }
@@ -276,6 +280,9 @@ pub fn failed_command(
     failed_index: Option<u64>,
     lone: bool,
 ) -> (Option<&Value>, String) {
+    if let Some(b) = cmds.get("batch").filter(|b| b.is_array()) {
+        return failed_command(b, failed_index, lone);
+    }
     match (cmds, failed_index) {
         (Value::Array(arr), _) if lone => (arr.first(), String::new()),
         (Value::Array(arr), Some(i)) => {

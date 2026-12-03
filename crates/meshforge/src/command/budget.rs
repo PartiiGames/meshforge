@@ -505,6 +505,7 @@ impl Session {
             | Command::Undo { .. }
             | Command::Redo { .. }
             | Command::SetLimits { .. }
+            | Command::SetOptions { .. }
             | Command::Displace { .. }
             | Command::SetMaterial { .. } => None,
         }

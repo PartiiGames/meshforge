@@ -11,7 +11,10 @@ through JSON commands. The same contract works natively
   Each object has its own **selection** (a set of face ids or vertex ids).
 * Send one command as a JSON object with an `"op"` field, or several as a
   JSON array (applied in order; it stops at the first failure, and earlier
-  commands stay applied).
+  commands stay applied unless the batch is atomic: see [Batches](#batches)).
+* Any command may also carry `"health":true` (a solid-health report of
+  what it changed) and `"strict":"closed"` (fail, changing nothing, if it
+  would open a closed mesh). See [Solid health and strict mode](#solid-health-and-strict-mode).
 * Every reply is JSON:
   * success: `{"ok":true,"result":{...}}`, or for an array
     `{"ok":true,"results":[...]}`;
@@ -93,6 +96,8 @@ through JSON commands. The same contract works natively
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
+| `options` | `set_options`: `{health}` |
+| `health` | with `"health":true` (or `set_options`): `{name: {closed, boundary_edges, ...}}` for each changed object; see [Solid health](#solid-health-and-strict-mode) |
 | `history` | `{undo, redo}`: steps available |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
@@ -790,6 +795,24 @@ cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
 
+### set_options
+
+Session options. `health` (default false): add a `health` block to every
+single command's result, and one block to every batch reply (for all the
+objects the batch changed, computed once at the end). Without fields it
+only reports the options. Not recorded in undo history; an atomic batch
+that fails restores it.
+
+```json
+{"op":"set_options","health":true}
+```
+
+```json
+{"op":"set_options","health":false}
+```
+
+Result: `{"op":"set_options","options":{"health":false},...}`
+
 ## Batches
 
 ```json
@@ -799,6 +822,118 @@ primitives. `op_failed` if an operand intersects itself; `invalid_argument`
   {"op":"transform","object":"a","translate":[0,0.5,0]}
 ]
 ```
+
+A batch can also be an object with flags:
+
+```
+{"batch":[ ...commands... ], "atomic":true, "strict":"closed", "health":true}
+```
+
+| key | meaning |
+|---|---|
+| `batch` | the commands, in order (required) |
+| `atomic` | any failure rolls the **whole** batch back to its start: objects, selections, materials, limits and options, and the redo history. The reply keeps `results` and `failed_index` (what ran, and what failed) and adds `"rolled_back":true` and the `history` after the rollback. A successful atomic batch is one undo step. `undo` / `redo` cannot be inside one (refused before anything runs) |
+| `strict` | `"closed"`: after the last command, every object that was closed when the batch started must still be closed (or be deleted); otherwise the batch fails with `strict_violation` and is rolled back. Implies `atomic`. Objects may be open in between (cut a hole, then close it). `failed_index` names the command that last opened the object |
+| `health` | one `health` block on the reply for every object the batch changed |
+
+Without flags, `{"batch":[...]}` behaves exactly like the plain array.
+
+An atomic batch rolled back (the third command names an object that does
+not exist):
+
+```json
+{"batch":[
+  {"op":"create_primitive","kind":"cube","name":"crate_box"},
+  {"op":"extrude","object":"crate_box","faces":[3],"distance":0.3},
+  {"op":"bevel","object":"crate_boxx","width":0.05}
+],"atomic":true}
+```
+
+Reply (shortened): `{"ok":false,"failed_index":2,"rolled_back":true,"error":{"code":"unknown_object","name":"crate_boxx","available":[...],...},"results":[...two results...],"history":{...}}`.
+`crate_box` does not exist afterwards and the undo history is as before.
+
+The same batch fixed, with strict and health; one undo step:
+
+```json
+{"batch":[
+  {"op":"create_primitive","kind":"cube","name":"crate_box"},
+  {"op":"extrude","object":"crate_box","faces":[3],"distance":0.3},
+  {"op":"bevel","object":"crate_box","faces":[3],"width":0.05}
+],"atomic":true,"strict":"closed","health":true}
+```
+
+Reply (shortened): `{"ok":true,"results":[...],"health":{"crate_box":{"closed":true,"boundary_edges":0,"genus":0,...}}}`.
+
+## Solid health and strict mode
+
+An agent finds out in the same reply when an edit breaks a solid.
+
+**Health** is off by default (game props often overlap or stay open on
+purpose). Ask for it per command with `"health":true`, per batch (see
+above), or for the whole session with `set_options`. The block reports each
+changed (or created) object; on a command that changed nothing, such as
+`query`, it reports `object`. It describes the object's own mesh (the cage),
+not its modifier stack's result.
+
+```json
+{"op":"create_primitive","kind":"torus","name":"ring","health":true}
+```
+
+Reply (725 bytes; 541 without health):
+`"health":{"ring":{"boundary_edges":0,"closed":true,"genus":1,"inverted_shells":0,"non_manifold_edges":0,"overlapping_parts":false,"self_intersecting":false,"shells":1,"volume":0.2096434384584427}}`
+
+| field | meaning |
+|---|---|
+| `closed` | watertight: at least one face and no boundary edges |
+| `boundary_edges` | edges with a face on one side only (holes, open rims) |
+| `non_manifold_edges` | edges, matched by exact vertex position, that meet 3+ faces, or 2 faces wound the same way. Imports split such edges into boundary edges; a closed mesh can still have them where two shells touch along an edge |
+| `shells` | connected pieces |
+| `genus` | handles over all shells, from the Euler characteristic (`(2·shells − (V − E + F)) / 2`): 0 for a cube, 1 for a torus; only when `closed` |
+| `volume` | signed volume (meaningful when `closed`; negative when inside-out) |
+| `inverted_shells` | closed shells with negative volume: wound inside-out |
+| `self_intersecting` | two faces of one shell pass through each other. **Approximate**: a bounded check (at most 2000 probe triangles against a sweep-and-prune of all of them), so on big meshes `false` means "none found"; `query` `include:["validate"]` checks 10x more |
+| `overlapping_parts` | faces of different shells pass through each other (kitbashed parts; fine for games). Same sampling |
+| `self_intersection_sampled` | present (true) when the check probed only some triangles |
+
+Cost (one thread, closed UV spheres, median of 21; `meshforge-bench`
+`health-time`):
+
+HEALTH_COST_TABLE
+
+**Strict mode.** `"strict":"closed"` on a command makes it fail, changing
+nothing, when an object that was closed before the command is open after
+it. Objects that were already open are not guarded. The error
+(`strict_violation`) names the object and op, gives `boundary_edges` and
+`faces` of the rejected result, up to 8 `opened_edges` as endpoint
+positions (ids would mean nothing: the edit was rolled back) and a `hint`
+that fits what happened. On a batch, `strict` checks the end state instead
+(see [Batches](#batches)).
+
+A boolean whose cutter swallows the part leaves nothing, caught by strict:
+
+```json
+{"op":"create_primitive","kind":"cube","name":"big_cutter","size":3}
+```
+
+```json
+{"op":"boolean","object":"crate_box","with":"big_cutter","mode":"difference","strict":"closed"}
+```
+
+Reply (478 bytes):
+`{"ok":false,"error":{"code":"strict_violation","object":"crate_box","op":"boolean","faces":0,"boundary_edges":0,"opened_edges":[],"message":"strict closed: boolean would leave 'crate_box' with no faces (it was a closed solid); nothing changed","hint":"the boolean left nothing: an intersection of parts that do not overlap, or a difference whose cutter covers the whole object. Move or scale the \"with\" object so it only cuts part of it, or drop strict if an empty result is wanted"}}`
+
+Deleting a face opens the mesh:
+
+```json
+{"op":"delete_faces","object":"crate_box","faces":[0],"strict":"closed"}
+```
+
+Reply: `strict_violation` with `"boundary_edges":4`, the four rim edges in
+`opened_edges`, and the hint "deleting faces leaves a hole: delete a whole
+shell (select linked faces) to keep the rest closed, give the open surface
+thickness with solidify, or drop strict if the opening is wanted". When
+every opened edge has a coincident partner (an unwelded seam), the hint
+says to run `merge_by_distance` after the command in a strict batch.
 
 ## Error codes
 
@@ -821,4 +956,5 @@ these codes with their fields, generated from the parser.
 | `op_failed` | the kernel refused the edit; `reason` says why |
 | `import`, `export` | file decoding / encoding failed |
 | `nothing_to_undo`, `nothing_to_redo` | the undo / redo history is empty |
+| `strict_violation` | `"strict":"closed"`: the command (or batch) would leave a closed object open; `object`, `op`, `boundary_edges`, `faces`, `opened_edges` (endpoint positions) and `hint`; nothing changed |
 | `internal` | a kernel bug; the command was rolled back |

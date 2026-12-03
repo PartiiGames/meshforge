@@ -310,4 +310,27 @@ mod tests {
             "{h}"
         );
     }
+
+    #[test]
+    fn atomic_strict_and_health_through_wasm() {
+        let mut s = Session::new();
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"a"}"#);
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(
+            r#"{"batch":[{"op":"create_primitive","kind":"cube","name":"b"},{"op":"delete_faces","object":"a","faces":[0]}],"strict":"closed"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["rolled_back"], true, "{r}");
+        assert_eq!(r["error"]["code"], "strict_violation");
+        assert!(r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("command 1 (delete_faces) failed: "));
+        assert!(r["error"]["hint"].as_str().unwrap().contains("Nothing changed"));
+        assert_eq!(s.object_names(), vec!["a".to_string()]);
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(
+            r#"{"op":"subdivide","object":"a","health":true}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["result"]["health"]["a"]["closed"], true, "{r}");
+    }
 }

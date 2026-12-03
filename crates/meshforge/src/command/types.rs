@@ -570,6 +570,14 @@ pub enum Command {
         /// `union`, `difference` (object minus with) or `intersection`.
         mode: BooleanMode,
     },
+    /// Sets session options; without fields, reports them. Not recorded in
+    /// undo history.
+    SetOptions {
+        /// Add a `health` block to every single command's result, and one
+        /// to every batch reply (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        health: Option<bool>,
+    },
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -609,6 +617,7 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "set_options",
 ];
 
 impl Command {
@@ -649,6 +658,7 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::SetOptions { .. } => "set_options",
         }
     }
 }
@@ -1211,6 +1221,60 @@ pub struct VertexInfo {
     pub position: [f32; 3],
 }
 
+/// Session options (`set_options`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OptionsInfo {
+    /// Health blocks on every reply.
+    pub health: bool,
+}
+
+/// What `"strict"` guards (per command or per batch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrictMode {
+    /// An object that was closed (no boundary edges) before must still be
+    /// closed after; otherwise the command (or batch) fails and changes
+    /// nothing.
+    Closed,
+}
+
+/// Solid health of one object's mesh (its cage, not the modifier stack's
+/// result). Cheap enough for every reply: everything but
+/// `self_intersecting` is exact.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HealthInfo {
+    /// No boundary edges and at least one face: watertight.
+    pub closed: bool,
+    /// Edges with a face on one side only (holes, open rims).
+    pub boundary_edges: usize,
+    /// Edges, matched by exact vertex position, that meet 3 or more faces,
+    /// or 2 faces wound the same way (flipped neighbours). Fine-looking
+    /// meshes can have them where parts touch along an edge.
+    pub non_manifold_edges: usize,
+    /// Connected pieces (faces joined through edges).
+    pub shells: usize,
+    /// Handles in total over all shells, from the Euler characteristic
+    /// (`(2 shells - (V - E + F)) / 2`): 0 for a cube, 1 for a torus.
+    /// Only when `closed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genus: Option<i64>,
+    /// Signed volume (negative when inside-out); only meaningful when
+    /// `closed`.
+    pub volume: f32,
+    /// Closed shells with negative volume: wound inside-out.
+    pub inverted_shells: usize,
+    /// True if two faces of one shell were found passing through each
+    /// other. Approximate: a capped sample on big meshes (see
+    /// `self_intersection_sampled`); `query` `validate` checks more.
+    pub self_intersecting: bool,
+    /// True if faces of different shells pass through each other
+    /// (overlapping parts; fine for game props). Same sampling.
+    pub overlapping_parts: bool,
+    /// Set when the self-intersection check only probed some triangles.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub self_intersection_sampled: bool,
+}
+
 /// Validation outcome from `query`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ValidateInfo {
@@ -1498,6 +1562,13 @@ pub struct CommandResult {
     /// Labels of the commands re-applied (`redo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reapplied: Vec<String>,
+    /// `set_options`: the session options now in force.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<OptionsInfo>,
+    /// Solid health of each changed object, by name (asked for with
+    /// `"health":true` on the command or `set_options`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<std::collections::BTreeMap<String, HealthInfo>>,
     /// Undo/redo depth.
     pub history: HistoryInfo,
     /// Non-fatal notes.
@@ -1650,6 +1721,23 @@ pub enum CommandError {
     NothingToUndo,
     /// `redo` with an empty redo history.
     NothingToRedo,
+    /// `"strict":"closed"`: the command (or batch) would leave an object
+    /// open that was closed before. Nothing changed.
+    StrictViolation {
+        /// The object that would open.
+        object: String,
+        /// The op that opened it (in a batch: the last command that did).
+        op: String,
+        /// Its boundary edges afterwards.
+        boundary_edges: usize,
+        /// Its faces afterwards (0: the solid vanished).
+        faces: usize,
+        /// Some opened edges as endpoint positions (at most 8); ids are not
+        /// given because the edit was rolled back.
+        opened_edges: Vec<[[f32; 3]; 2]>,
+        /// What to do instead.
+        hint: String,
+    },
     /// A kernel invariant broke (a bug); the command was rolled back.
     Internal {
         /// Details.
@@ -1858,6 +1946,30 @@ impl fmt::Display for CommandError {
                 write!(f, "{format} import failed: {reason}")
             }
             CommandError::Export { reason } => write!(f, "export failed: {reason}"),
+            CommandError::StrictViolation {
+                object,
+                op,
+                boundary_edges,
+                faces,
+                opened_edges,
+                ..
+            } => {
+                if *faces == 0 {
+                    write!(
+                        f,
+                        "strict closed: {op} would leave '{object}' with no faces (it was a closed solid); nothing changed"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "strict closed: {op} would open '{object}' (closed before, {boundary_edges} boundary edges after"
+                    )?;
+                    if let Some(e) = opened_edges.first() {
+                        write!(f, ", e.g. the edge {:?} - {:?}", e[0], e[1])?;
+                    }
+                    write!(f, "); nothing changed")
+                }
+            }
             CommandError::NothingToUndo => write!(f, "nothing to undo"),
             CommandError::NothingToRedo => write!(f, "nothing to redo"),
             CommandError::Internal { reason } => write!(

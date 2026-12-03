@@ -86,6 +86,13 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj]
   `"session_saved":false`) and `-o` is not written, so fix the failing
   command and run the batch again. (`results` still shows what the commands
   before `failed_index` returned.)
+* A batch object `{"batch":[...],"atomic":true,"strict":"closed","health":true}`
+  (see docs/command-api.md, "Batches") works too, as the only command source
+  (FILE, `-` or one `-e`). An atomic batch that fails is rolled back in the
+  session too (`"rolled_back":true`); a successful one is saved to
+  `--session` whole, so it stays one undo step. Per-command `"health":true`
+  and `"strict":"closed"` work as in the API; the `--object` default is
+  still filled in.
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
   its node names. `.glb`, `.gltf` (with its `.bin`) and `.obj` are read.

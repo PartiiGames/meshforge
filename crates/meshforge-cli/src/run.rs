@@ -102,7 +102,13 @@ fn inject_object(cmd: &mut Value, default: &str) -> bool {
     if map.contains_key("object") || !map.contains_key("op") {
         return false;
     }
-    match serde_json::from_value::<Command>(cmd.clone()) {
+    // Per-command flags ("health", "strict") are not command fields.
+    let mut probe = cmd.clone();
+    if let Some(m) = probe.as_object_mut() {
+        m.remove("health");
+        m.remove("strict");
+    }
+    match serde_json::from_value::<Command>(probe) {
         Err(e) if e.to_string().contains("missing field `object`") => {
             cmd["object"] = json!(default);
             true
@@ -225,8 +231,9 @@ fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
 }
 
 /// Gathers commands from the positional source and `-e` expressions.
-/// Returns the list and whether it was one lone command object.
-fn gather(a: &RunArgs) -> CliResult<(Vec<Value>, bool)> {
+/// Returns the list, whether it was one lone command object, and the flags
+/// of a batch object (`{"batch":[..],"atomic":true,..}` minus `batch`).
+fn gather(a: &RunArgs) -> CliResult<(Vec<Value>, bool, Option<Map<String, Value>>)> {
     let mut sources: Vec<(String, String)> = Vec::new();
     if let Some(src) = &a.commands {
         sources.push(read_commands(src)?);
@@ -236,17 +243,39 @@ fn gather(a: &RunArgs) -> CliResult<(Vec<Value>, bool)> {
     }
     let mut cmds = Vec::new();
     let mut lone = sources.len() == 1;
+    let n_sources = sources.len();
+    let mut flags = None;
     for (text, origin) in sources {
         match parse_json(&text, &origin)? {
             Value::Array(a) => {
                 lone = false;
                 cmds.extend(a);
             }
+            Value::Object(mut m) if m.contains_key("batch") && !m.contains_key("op") => {
+                if n_sources > 1 {
+                    return Err(CliError::usage(format!(
+                        "{origin}: a batch object ({{\"batch\":[..],\"atomic\":..}}) must be the only command source"
+                    ))
+                    .hint("put every command inside its \"batch\" array instead of adding -e expressions"));
+                }
+                lone = false;
+                match m.remove("batch") {
+                    Some(Value::Array(a)) => cmds.extend(a),
+                    Some(_) => {
+                        return Err(CliError::usage(format!(
+                            "{origin}: \"batch\" must be an array of commands"
+                        ))
+                        .hint("e.g. {\"batch\":[{\"op\":\"query\"}],\"atomic\":true}"))
+                    }
+                    None => {}
+                }
+                flags = Some(m);
+            }
             v => cmds.push(v),
         }
     }
     let lone = lone && cmds.len() == 1;
-    Ok((cmds, lone))
+    Ok((cmds, lone, flags))
 }
 
 pub fn run(a: RunArgs) -> CliResult<Out> {
@@ -269,7 +298,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
     }
     // Read the commands before loading anything, so JSON errors come first.
-    let (mut cmds, lone) = gather(&a)?;
+    let (mut cmds, lone, batch_flags) = gather(&a)?;
 
     let (mut sfile, mut session) = match &a.session {
         Some(p) => {
@@ -343,10 +372,18 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             .map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
     }
 
+    let wrap = |cmds: Vec<Value>| match &batch_flags {
+        Some(f) => {
+            let mut m = f.clone();
+            m.insert("batch".into(), Value::Array(cmds));
+            Value::Object(m)
+        }
+        None => Value::Array(cmds),
+    };
     let batch = if lone {
         cmds[0].clone()
     } else {
-        Value::Array(cmds.clone())
+        wrap(cmds.clone())
     };
     let mut reply = if cmds.is_empty() {
         json!({"ok": true, "results": []})
@@ -360,8 +397,20 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         reply["failed_index"].as_u64().map_or(0, |i| i as usize)
     };
     if let Some(f) = sfile.as_mut() {
-        for c in &cmds[..applied] {
-            f.push(c);
+        if batch_flags.is_some() && ok {
+            // Logged whole, so replay keeps it one (atomic) undo step.
+            let logged: Vec<Value> = cmds
+                .iter()
+                .filter(|c| crate::session_file::is_logged(c))
+                .cloned()
+                .collect();
+            if !logged.is_empty() {
+                f.push(&wrap(logged));
+            }
+        } else {
+            for c in &cmds[..applied] {
+                f.push(c);
+            }
         }
     }
 

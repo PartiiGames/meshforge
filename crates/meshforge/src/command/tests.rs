@@ -858,9 +858,17 @@ fn every_command_has_a_parsing_doc_example() {
         let v: Value = serde_json::from_str(&ex).unwrap_or_else(|e| panic!("{e}: {ex}"));
         let list = match v {
             Value::Array(a) => a,
+            Value::Object(m) if m.contains_key("batch") => {
+                m["batch"].as_array().cloned().unwrap_or_default()
+            }
             v => vec![v],
         };
-        for c in list {
+        for mut c in list {
+            // Per-command flags sit beside the command's own fields.
+            if let Some(m) = c.as_object_mut() {
+                m.remove("health");
+                m.remove("strict");
+            }
             let cmd: Command =
                 serde_json::from_value(c.clone()).unwrap_or_else(|e| panic!("{e}: {c}"));
             assert!(ALL_OPS.contains(&cmd.op_name()));
@@ -888,7 +896,10 @@ fn doc_examples_run_in_sequence() {
         let op: Value = serde_json::from_str(&ex).unwrap();
         // Stubbed ops, ops whose cargo feature is off, and the placeholder
         // glTF bytes.
-        let expected = code == "not_implemented"
+        // The health/strict/atomic examples show failures on purpose.
+        let expected = code == "strict_violation"
+            || (out["rolled_back"] == true && code == "unknown_object")
+            || code == "not_implemented"
             || code == "unsupported_op"
             || (op["op"] == "import_gltf" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
