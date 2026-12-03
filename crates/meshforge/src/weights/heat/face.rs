@@ -102,7 +102,7 @@ const KL: f32 = 3.0;
 const Z0: f32 = 0.85;
 const Z1: f32 = 2.0;
 /// Slow ramp's length at the corners (in `E`).
-const L1: f32 = 0.3;
+const L1: f32 = 0.2;
 /// Neck cap: everywhere above `GD·E` below the seam (ramped over `GW·E`
 /// below that), and where the head's share of the row is over `T1`
 /// (ramped from `T0`).
@@ -111,11 +111,15 @@ const GW: f32 = 0.2;
 const T0: f32 = 0.3;
 const T1: f32 = 0.6;
 /// The step at the lips: full up to `A0` of the half-width, gone at the
-/// corners, and only within `AB0 + AB1` (in `E`) of the lips' front (not
-/// deep in the mouth).
+/// corners, and only on the lips' front: gone `AB0 + AB1` (in `E`, about
+/// 9 mm) behind the seam. Deeper, inside the mouth, the slow ramp alone
+/// sets the jaw's share, so the mouth's inner wall bends over a centimetre
+/// instead of a millimetre when the jaw opens (with the step reaching 2.4 E
+/// back, jaw-open folded 150° inside the heavy man's mouth; 103° with this,
+/// MakeHuman 91°).
 const A0: f32 = 0.6;
-const AB0: f32 = 0.3;
-const AB1: f32 = 0.4;
+const AB0: f32 = 0.0;
+const AB1: f32 = 0.15;
 /// Smoothing radii (in `E`): the mask grows by `RING_R` and is smoothed
 /// over about `SMOOTH_R`.
 const RING_R: f32 = 0.2;
