@@ -86,6 +86,12 @@ fn find(s: &Skeleton, name: &str) -> Option<usize> {
 }
 
 impl Correctives {
+    /// From decoded parts (targets matched to the imported vertices by the
+    /// caller): no clip, so `clip_weights` gives zeros.
+    pub fn from_parts(names: Vec<String>, deltas: Vec<Vec<(u32, Point3)>>, rules: Vec<Value>) -> Correctives {
+        Correctives { names, deltas, rules, mesh_node: None }
+    }
+
     /// Reads the targets and rules; `imported` are the importer's (welded)
     /// positions, matched to the glTF vertices by exact position.
     pub fn load(g: &Glb, imported: &[Point3]) -> Option<Correctives> {

@@ -29,7 +29,7 @@
 //! `<body>-tee-<tier>-{makehuman,1ee2048}.glb`), `TEE_CELLS` (hlab's
 //! `cells.txt`), `MESHFORGE_BASELINE` (hlab's uncut baseline). Each test
 //! prints a note and passes without them.
-#![cfg(feature = "gltf")]
+#![cfg(all(feature = "gltf", feature = "face"))]
 #![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::too_many_arguments)]
 
 mod common;
@@ -103,8 +103,50 @@ fn load_shipped(name: &str, bytes: &[u8]) -> Body {
             cloth_tris.push(*t);
         }
     }
-    let corr = gltf_anim::Glb::parse(bytes).and_then(|g| correctives::Correctives::load_all_prims(&g, &pos)).filter(|c| !c.rules.is_empty());
+    let corr = load_correctives(bytes, &pos);
     Body { name: name.into(), solve_n: pos.len(), solve_tris: tris.len(), pos, tris, weights, skel, skin, cloth, cloth_tris, corr }
+}
+
+/// hlab's corrective targets and rules from a shipped file (meshopt
+/// compressed: decoded with meshforge's own `read_primitive`), matched to
+/// the imported vertices by exact position.
+fn load_correctives(bytes: &[u8], imported: &[Point3]) -> Option<correctives::Correctives> {
+    let g = gltf_anim::Glb::parse(bytes)?;
+    let mesh = &g.json["meshes"][0];
+    let names: Vec<String> = mesh["extras"]["targetNames"].as_array()?.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect();
+    let rules = mesh["extras"]["hlab_correctives"].as_array().cloned().unwrap_or_default();
+    if rules.is_empty() {
+        return None;
+    }
+    let key = |p: Point3| p.map(f32::to_bits);
+    let mut of: HashMap<[u32; 3], u32> = HashMap::new();
+    for (i, p) in imported.iter().enumerate() {
+        of.entry(key(*p)).or_insert(i as u32);
+    }
+    let mut deltas: Vec<Vec<(u32, Point3)>> = vec![Vec::new(); names.len()];
+    let mut seen: Vec<std::collections::HashSet<u32>> = vec![Default::default(); names.len()];
+    let (mut hit, mut miss) = (0usize, 0usize);
+    for pi in 0..mesh["primitives"].as_array()?.len() {
+        let prim = meshforge::io::gltf::read_primitive(bytes, 0, pi).ok()?;
+        let gpos = prim.attribute("POSITION")?;
+        let gmap: Vec<Option<u32>> = gpos.chunks(3).map(|c| of.get(&key([c[0], c[1], c[2]])).copied()).collect();
+        hit += gmap.iter().filter(|x| x.is_some()).count();
+        miss += gmap.iter().filter(|x| x.is_none()).count();
+        for (k, t) in prim.targets.iter().enumerate().take(names.len()) {
+            let Some(ch) = t.iter().find(|c| c.name == "POSITION") else { continue };
+            for (&gv, &dv) in ch.deltas.indices.iter().zip(&ch.deltas.values) {
+                if let Some(Some(iv)) = gmap.get(gv as usize) {
+                    if seen[k].insert(*iv) {
+                        deltas[k].push((*iv, dv));
+                    }
+                }
+            }
+        }
+    }
+    if miss > 0 {
+        eprintln!("  correctives: {hit} file vertices matched, {miss} not");
+    }
+    Some(correctives::Correctives::from_parts(names, deltas, rules))
 }
 
 /// hlab's uncut baseline body (skin first, then the fused base layer; see

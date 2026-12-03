@@ -101,7 +101,7 @@ required-features = ["weights", "gltf"]
 
 [[test]]
 name = "tee_fold"
-required-features = ["weights", "gltf"]
+required-features = ["weights", "gltf", "face"]
 
 [[test]]
 name = "thumb_band"
