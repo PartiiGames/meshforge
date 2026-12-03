@@ -1233,7 +1233,11 @@ pub fn run(a: &H2Args) -> CliResult<Out> {
         if game_like && h2 && std::env::var("MF_PLACE").is_ok_and(|v| v == "1") {
             place_opts(&mut o, &inp.style);
         }
-        if let Some(n) = std::env::var("MF_HYBRID").ok().and_then(|v| v.parse::<u32>().ok()).filter(|&n| game_like && h2 && n > 0) {
+        // Default per style: bob game gets the hybrid inner layer (loop D:
+        // still-image holes 2.28 -> 1.47 vs the bake's 1.57).
+        let hybrid_default = if inp.style == "woman-bob-fringe" { 40 } else { 0 };
+        let hybrid = std::env::var("MF_HYBRID").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(hybrid_default);
+        if let Some(n) = Some(hybrid).filter(|&n| game_like && h2 && n > 0 && !o.place) {
             // Merging builder plus a flat inner layer (placement's first pass).
             let keep = o.clone();
             place_opts(&mut o, &inp.style);
