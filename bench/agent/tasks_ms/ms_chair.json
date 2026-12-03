@@ -1,0 +1,259 @@
+{
+ "id": "ms_chair",
+ "weights": false,
+ "kind": "edit",
+ "title": "Chair: armrests and a taller back",
+ "units": "m",
+ "start_text": "The scene holds a chair: `seat`, a board 0.45 x 0.45 m and 5 cm thick with its top at 0.47 m, centred on the origin; four legs `leg_1` to `leg_4` (4 x 4 cm, 0.42 m tall) at x, z = +-0.2 m; and `backrest`, a board 0.45 m wide and 3 cm thick along the back edge (z = -0.225 to -0.195 m) from 0.47 to 0.90 m.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Add two armrests named `arm_left` and `arm_right`: each a closed box 0.05 m wide (X), 0.04 m thick (Y) and 0.40 m long front to back (Z), centred front to back over the seat, along the left (x = -0.2 m) and right (x = +0.2 m) edges, with their tops at 0.67 m. Support each with a post named `post_left` / `post_right` (any closed solid) standing on the seat near its armrest's centre and reaching up to the armrest. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "arm_left": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.05,
+        0.04,
+        0.4
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.668,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.20500000000000002,
+         -0.195
+        ],
+        null,
+        [
+         -0.03,
+         0.03
+        ]
+       ]
+      }
+     },
+     "arm_right": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.05,
+        0.04,
+        0.4
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.668,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         0.195,
+         0.20500000000000002
+        ],
+        null,
+        [
+         -0.03,
+         0.03
+        ]
+       ]
+      }
+     },
+     "post_left": {
+      "watertight": true,
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.4,
+         0.475
+        ],
+        null
+       ],
+       "max": [
+        null,
+        [
+         0.62,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.23,
+         -0.17
+        ],
+        null,
+        null
+       ]
+      }
+     },
+     "post_right": {
+      "watertight": true,
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.4,
+         0.475
+        ],
+        null
+       ],
+       "max": [
+        null,
+        [
+         0.62,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         0.17,
+         0.23
+        ],
+        null,
+        null
+       ]
+      }
+     },
+     "backrest": {
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.898,
+         0.902
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Make the backrest 0.2 m taller: its top goes from 0.90 m to 1.10 m, with the same width, thickness and bottom. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      [
+       1.098,
+       1.102
+      ],
+      null
+     ]
+    },
+    "nodes": {
+     "arm_left": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.05,
+        0.04,
+        0.4
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.668,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.20500000000000002,
+         -0.195
+        ],
+        null,
+        [
+         -0.03,
+         0.03
+        ]
+       ]
+      }
+     },
+     "arm_right": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.05,
+        0.04,
+        0.4
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.668,
+         0.672
+        ],
+        null
+       ],
+       "center": [
+        [
+         0.195,
+         0.20500000000000002
+        ],
+        null,
+        [
+         -0.03,
+         0.03
+        ]
+       ]
+      }
+     },
+     "backrest": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.63,
+        0.03
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.468,
+         0.472
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

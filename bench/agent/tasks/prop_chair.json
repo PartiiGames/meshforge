@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Chair",
- "prompt": "Model a simple wooden dining chair: a seat about 45 cm above the ground, four legs, and a backrest. Keep it under 5000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model a simple wooden dining chair: a seat about 45 cm above the ground, four legs, and a backrest. Keep it under 5000 triangles. Checked size limits: overall height 0.8-1.1 m; the larger horizontal size 0.38-0.65 m; the smaller horizontal size 0.38-0.65 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {

@@ -133,3 +133,36 @@ def section_extent(prims, axis_value, axis=1):
     hz = [k for k in range(3) if k != axis]
     ext = [max(p[k] for p in pts) - min(p[k] for p in pts) for k in hz]
     return sorted(ext, reverse=True)
+
+
+_RAY = (0.5773, 0.5779, 0.5767)   # skewed, so rays rarely graze edges of axis-aligned parts
+
+
+def _ray_hits(P, tris, o):
+    d = _RAY
+    n = 0
+    for a, b, c in tris:
+        p0, p1, p2 = P[a], P[b], P[c]
+        e1 = [p1[k] - p0[k] for k in range(3)]
+        e2 = [p2[k] - p0[k] for k in range(3)]
+        h = (d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0])
+        det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2]
+        if abs(det) < 1e-15:
+            continue
+        f = 1.0 / det
+        s = [o[k] - p0[k] for k in range(3)]
+        u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2])
+        if u < 0 or u > 1:
+            continue
+        q = (s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0])
+        v = f * (d[0] * q[0] + d[1] * q[1] + d[2] * q[2])
+        if v < 0 or u + v > 1:
+            continue
+        if f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) > 0:
+            n += 1
+    return n
+
+
+def point_inside(prims, p):
+    """True if p lies inside the solid of any mesh entry (ray parity per entry)."""
+    return any(_ray_hits(prim["positions"], prim["triangles"], p) % 2 == 1 for prim in prims)

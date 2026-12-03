@@ -5,6 +5,9 @@
   tool.py --run RUN_DIR call            < step input (JSON commands | Python script)
   tool.py --run RUN_DIR export --out FILE.glb
   tool.py --run RUN_DIR ops [OP] [--text]   (meshforge only: `meshforge ops`, counts as a call)
+  tool.py --run RUN_DIR weights              (meshforge only: `meshforge weights` against the start
+                                              file's skeleton, result loaded back; counts as a call)
+  tool.py init ... [--start START.glb]       preload the task's starting model on either surface
   tool.py init --run RUN_DIR --surface meshforge|blender --task ID --seed N [--exec local|farm]
           [--meshforge-bin PATH] [--blender-bin PATH] [--farm-cache NAME] [--max-calls 12]
 
@@ -47,26 +50,66 @@ def cmd_init(a):
     os.makedirs(a.run, exist_ok=True)
     if os.path.exists(os.path.join(a.run, "run.json")) and not a.force:
         sys.exit(f"{a.run} already initialised (use --force to overwrite run.json)")
+    for stale in ("calls.jsonl", "receipts.jsonl", "receipt.json"):   # --force starts the run over
+        if os.path.exists(os.path.join(a.run, stale)):
+            os.remove(os.path.join(a.run, stale))
     cfg = {"surface": a.surface, "task": a.task, "seed": a.seed, "max_calls": a.max_calls, "max_chars": a.max_chars,
            "exec": "local" if a.surface == "meshforge" else a.exec,
            "meshforge_bin": os.path.abspath(a.meshforge_bin) if a.meshforge_bin else None,
            "blender_bin": os.path.abspath(a.blender_bin) if a.blender_bin else None,
            "farm_cache": a.farm_cache, "run_key": f"{os.path.basename(os.path.abspath(a.run))}-{int(time.time())}",
-           "blender_version": a.blender_version, "created": now()}
+           "blender_version": a.blender_version, "created": now(),
+           "start": os.path.abspath(a.start) if a.start else None,
+           "start_sha256": hashlib.sha256(open(a.start, "rb").read()).hexdigest() if a.start else None}
     if a.surface == "meshforge" and not cfg["meshforge_bin"]:
         sys.exit("--meshforge-bin is required for the meshforge surface")
     if a.surface == "blender" and cfg["exec"] == "local" and not cfg["blender_bin"]:
         sys.exit("--blender-bin is required for --exec local")
+    if cfg["start"]:
+        preload(cfg, a.run)
     with open(os.path.join(a.run, "run.json"), "w") as f:
         json.dump(cfg, f, indent=1)
     print(json.dumps(cfg))
+
+
+def _mesh_node_names(path):
+    import struct
+    data = open(path, "rb").read()
+    js = json.loads(data[20:20 + struct.unpack_from("<I", data, 12)[0]])
+    return [n.get("name") for n in js.get("nodes", []) if "mesh" in n]
+
+
+def _meshforge_in(cfg, path):
+    """`--in` for a file: a single-mesh file is named after its node (the CLI would use the file stem)."""
+    names = _mesh_node_names(path)
+    return f"{names[0]}={path}" if len(names) == 1 and names[0] else path
+
+
+def preload(cfg, run_dir):
+    """Loads the starting model into the run's first state, the same file on both surfaces."""
+    import subprocess
+    import shutil
+    state = os.path.join(run_dir, "state")
+    shutil.rmtree(state, ignore_errors=True)   # a fresh first state, also on --force
+    os.makedirs(state)
+    if cfg["surface"] == "meshforge":
+        p = subprocess.run([cfg["meshforge_bin"], "apply", "--in", _meshforge_in(cfg, cfg["start"]), "--session",
+                            os.path.join(state, "session.mfs"), "-e", "[]"], text=True, capture_output=True, timeout=120)
+    else:
+        if cfg["exec"] != "local":
+            sys.exit("--start needs --exec local for Blender")
+        p = subprocess.run([cfg["blender_bin"], "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                            os.path.join(AGENT_DIR, "blender", "import_start.py"), "--", cfg["start"],
+                            os.path.join(state, "scene.blend")], text=True, capture_output=True, timeout=300)
+    if p.returncode != 0:
+        sys.exit(f"preload failed: {(p.stdout + p.stderr)[-1500:]}")
 
 
 def cmd_ops(a, cfg, log):
     """meshforge's own discovery (`meshforge ops [OP] [--text]`), output capped like a call.
     Counts against max_calls, as Blender's discovery (introspection inside a `call`) does."""
     import subprocess
-    calls = sum(1 for e in log if e["kind"] in ("call", "ops"))
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops", "weights"))
     if cfg["surface"] != "meshforge":
         print("error: ops is only for the meshforge surface")
         return 2, {"kind": "ops", "refused": True}
@@ -82,8 +125,47 @@ def cmd_ops(a, cfg, log):
                                              "args": ([a.op] if a.op else []) + (["--text"] if a.text else []), "output_chars": len(out)}
 
 
+def cmd_weights(a, cfg, log):
+    """meshforge's automatic skin weights (a CLI command, not a JSON op), as a user would run it:
+    write the session to a GLB, `meshforge weights` it against the starting file's skeleton,
+    and load the skinned result back as the session (object names kept). Counts as a call, as
+    Blender's in-script auto-weights do."""
+    import subprocess
+    import tempfile
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops", "weights"))
+    if cfg["surface"] != "meshforge" or not cfg.get("start"):
+        print("error: weights is only for the meshforge surface of a task with a starting file")
+        return 2, {"kind": "weights", "refused": True}
+    if calls >= cfg["max_calls"]:
+        print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
+        return 2, {"kind": "weights", "refused": True}
+    from agentbench.surfaces import truncate
+    state = os.path.join(a.run, "state")
+    sess = os.path.join(state, "session.mfs")
+    with tempfile.TemporaryDirectory(dir=state) as tmp:
+        pre, sk, new = (os.path.join(tmp, n) for n in ("pre.glb", "skinned.glb", "session.mfs"))
+        steps = [[cfg["meshforge_bin"], "apply", "--session", sess, "-o", pre],
+                 [cfg["meshforge_bin"], "weights", pre, "--skeleton-from", cfg["start"], "--out", sk],
+                 None]
+        out = []
+        for argv in steps:
+            if argv is None:   # the skinned file exists only now
+                argv = [cfg["meshforge_bin"], "apply", "--in", _meshforge_in(cfg, sk), "--session", new, "-e", "[]"]
+            p = subprocess.run(argv, text=True, capture_output=True, timeout=300)
+            if argv[1] == "weights":
+                out.append((p.stdout + p.stderr).strip())
+            if p.returncode != 0:
+                out.append(f"error: {' '.join(argv[1:2])} failed; nothing changed\n{(p.stdout + p.stderr)[-800:]}")
+                print(truncate("\n".join(out), cfg["max_chars"]))
+                return 1, {"kind": "weights", "n": calls + 1, "ok": False}
+        os.replace(new, sess)
+    text = truncate("\n".join(out), cfg["max_chars"])
+    print(text)
+    return 0, {"kind": "weights", "n": calls + 1, "ok": True, "output_chars": len(text)}
+
+
 def cmd_call(a, cfg, log):
-    calls = sum(1 for e in log if e["kind"] in ("call", "ops"))
+    calls = sum(1 for e in log if e["kind"] in ("call", "ops", "weights"))
     if calls >= cfg["max_calls"]:
         print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
         return 2, {"kind": "call", "refused": True}
@@ -110,9 +192,11 @@ def cmd_export(a, cfg):
     bb = geom.bbox_of(prims)
     tris = sum(len(p["triangles"]) for p in prims)
     sha = hashlib.sha256(open(out, "rb").read()).hexdigest()
+    rec = {"glb": out, "sha256": sha, "surface": cfg["surface"], "task": cfg["task"], "seed": cfg["seed"], "time": now()}
     with open(os.path.join(a.run, "receipt.json"), "w") as f:
-        json.dump({"glb": out, "sha256": sha, "surface": cfg["surface"], "task": cfg["task"], "seed": cfg["seed"],
-                   "time": now()}, f, indent=1)
+        json.dump(rec, f, indent=1)
+    with open(os.path.join(a.run, "receipts.jsonl"), "a") as f:
+        f.write(json.dumps(rec) + "\n")
     r = lambda v: [round(x, 4) for x in v]
     print(json.dumps({"ok": True, "glb": out, "triangles": tris, "meshes": len(prims),
                       "bbox": {"min": r(bb["min"]), "max": r(bb["max"]), "size": r(bb["size"])} if bb else None}))
@@ -143,6 +227,8 @@ def main():
     i.add_argument("--max-calls", type=int, default=12)
     i.add_argument("--max-chars", type=int, default=8000)
     i.add_argument("--force", action="store_true")
+    i.add_argument("--start", help="starting model (.glb) preloaded into the first state")
+    sub.add_parser("weights")
     a = ap.parse_args()
     if a.cmd == "init":
         a.run = a.run_init
@@ -162,6 +248,8 @@ def main():
             code, entry = cmd_call(a, cfg, log)
         elif a.cmd == "ops":
             code, entry = cmd_ops(a, cfg, log)
+        elif a.cmd == "weights":
+            code, entry = cmd_weights(a, cfg, log)
         else:
             code, entry = cmd_export(a, cfg)
         entry["time"] = now()

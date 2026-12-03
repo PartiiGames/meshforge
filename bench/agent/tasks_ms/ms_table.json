@@ -1,0 +1,473 @@
+{
+ "id": "ms_table",
+ "weights": false,
+ "kind": "edit",
+ "title": "Table edits",
+ "units": "m",
+ "start_text": "The scene holds a dining table: `top`, a board 1.6 m (X) x 0.9 m (Z), 5 cm thick, with its top surface at 0.75 m; and four legs `leg_1` to `leg_4`, each 7 x 7 cm and 0.70 m tall, standing on the ground near the corners.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Lower the table: its top surface goes from 0.75 m down to 0.65 m. Shorten the four legs to 0.60 m (still standing on the ground and meeting the top) and move `top` down 0.1 m. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      [
+       0.648,
+       0.652
+      ],
+      null
+     ]
+    },
+    "nodes": {
+     "top": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.05,
+        0.9
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.648,
+         0.652
+        ],
+        null
+       ]
+      }
+     },
+     "leg_1": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_2": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_3": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_4": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Round the four vertical corner edges of `top` with a 5 cm radius, so seen from above it is a rectangle with rounded corners; it stays 1.6 x 0.9 m overall and 5 cm thick. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "top": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.05,
+        0.9
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.648,
+         0.652
+        ],
+        null
+       ]
+      },
+      "outside_points": [
+       [
+        0.795,
+        0.625,
+        0.445
+       ],
+       [
+        -0.795,
+        0.625,
+        -0.445
+       ],
+       [
+        0.795,
+        0.625,
+        -0.445
+       ],
+       [
+        -0.795,
+        0.625,
+        0.445
+       ]
+      ],
+      "inside_points": [
+       [
+        0.79,
+        0.625,
+        0.3
+       ],
+       [
+        0.7,
+        0.625,
+        0.44
+       ],
+       [
+        -0.79,
+        0.625,
+        -0.3
+       ]
+      ]
+     },
+     "leg_1": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_2": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_3": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_4": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a lower shelf named `shelf` between the legs: a closed board 1.3 m long (X), 0.7 m deep (Z) and 3 cm thick, centred under the top, with its top surface at 0.15 m. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "top": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.05,
+        0.9
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.648,
+         0.652
+        ],
+        null
+       ]
+      },
+      "outside_points": [
+       [
+        0.795,
+        0.625,
+        0.445
+       ],
+       [
+        -0.795,
+        0.625,
+        -0.445
+       ],
+       [
+        0.795,
+        0.625,
+        -0.445
+       ],
+       [
+        -0.795,
+        0.625,
+        0.445
+       ]
+      ],
+      "inside_points": [
+       [
+        0.79,
+        0.625,
+        0.3
+       ],
+       [
+        0.7,
+        0.625,
+        0.44
+       ],
+       [
+        -0.79,
+        0.625,
+        -0.3
+       ]
+      ]
+     },
+     "leg_1": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_2": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_3": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "leg_4": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "shelf": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.3,
+        0.03,
+        0.7
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         0.148,
+         0.152
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.003,
+         0.003
+        ],
+        null,
+        [
+         -0.003,
+         0.003
+        ]
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,235 @@
+{
+ "id": "ms_sword",
+ "weights": false,
+ "kind": "edit",
+ "title": "Sword edits",
+ "units": "m",
+ "start_text": "The scene holds a sword standing upright on its pommel, tip up: `pommel`, a sphere 6 cm across sitting on the ground; `grip`, a cylinder 3 cm across from height 0.05 to 0.20 m; and `blade`, a flat box 5 cm wide (X), 8 mm thick (Z) from height 0.20 to 0.80 m. Front to back is Z.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Make the blade 0.2 m longer: `blade` keeps its base at 0.20 m, its 5 cm width and 8 mm thickness, and its top moves up to 1.00 m. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      [
+       0.998,
+       1.002
+      ],
+      null
+     ]
+    },
+    "nodes": {
+     "blade": {
+      "watertight": true,
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.198,
+         0.202
+        ],
+        null
+       ],
+       "max": [
+        null,
+        [
+         0.998,
+         1.002
+        ],
+        null
+       ],
+       "size": [
+        [
+         0.048,
+         0.052
+        ],
+        null,
+        [
+         0.006,
+         0.01
+        ]
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a crossguard named `guard` where the blade meets the grip: a closed solid 0.20-0.24 m wide (along X, across the blade's width), 2-4 cm tall, at most 4 cm thick front to back (Z), centred on the sword's axis, with its top at height 0.20-0.22 m. The whole sword must stay at most 8 cm thick front to back. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      null,
+      [
+       0.0,
+       0.08
+      ]
+     ]
+    },
+    "nodes": {
+     "blade": {
+      "watertight": true,
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.198,
+         0.202
+        ],
+        null
+       ],
+       "max": [
+        null,
+        [
+         0.998,
+         1.002
+        ],
+        null
+       ],
+       "size": [
+        [
+         0.048,
+         0.052
+        ],
+        null,
+        [
+         0.006,
+         0.01
+        ]
+       ]
+      }
+     },
+     "guard": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.2,
+         0.24
+        ],
+        [
+         0.02,
+         0.04
+        ],
+        [
+         0.0,
+         0.04
+        ]
+       ],
+       "max": [
+        null,
+        [
+         0.2,
+         0.22
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.005,
+         0.005
+        ],
+        null,
+        [
+         -0.005,
+         0.005
+        ]
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Give the blade a pointed tip: over its top 10 cm (heights 0.90-1.00 m) the blade narrows to a point; at 5 mm below the top (height 0.995 m) the whole sword is at most 1 cm wide, and below 0.90 m the blade keeps its 5 cm width. The top stays at 1.00 m and `blade` stays one closed solid. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      [
+       0.998,
+       1.002
+      ],
+      [
+       0.0,
+       0.08
+      ]
+     ]
+    },
+    "section_max": [
+     {
+      "at": 0.995,
+      "max": 0.01
+     }
+    ],
+    "section_min": [
+     {
+      "at": 0.85,
+      "min": 0.048
+     }
+    ],
+    "nodes": {
+     "blade": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      }
+     },
+     "guard": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.2,
+         0.24
+        ],
+        [
+         0.02,
+         0.04
+        ],
+        [
+         0.0,
+         0.04
+        ]
+       ],
+       "max": [
+        null,
+        [
+         0.2,
+         0.22
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.005,
+         0.005
+        ],
+        null,
+        [
+         -0.005,
+         0.005
+        ]
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

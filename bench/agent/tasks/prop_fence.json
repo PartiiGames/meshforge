@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Fence section",
- "prompt": "Model one section of a wooden picket fence: two posts, two horizontal rails and a row of pickets, about 2 m long and 1.1 m tall. Keep it under 5000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model one section of a wooden picket fence: two posts, two horizontal rails and a row of pickets, about 2 m long and 1.1 m tall. Keep it under 5000 triangles. Checked size limits: overall height 0.9-1.4 m; the larger horizontal size 1.7-2.6 m; the smaller horizontal size 0.03-0.3 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {

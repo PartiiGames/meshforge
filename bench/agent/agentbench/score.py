@@ -12,12 +12,76 @@ Rules (all optional; every rule present must pass):
   centered: {tol}           bbox centre at x = 0, z = 0
   proportions: {height:[lo,hi], width:[lo,hi], depth:[lo,hi]}   width >= depth (horizontal, any order)
   sections: [{at, width, tol_abs}]   larger horizontal extent of the cut at up = at
+  section_max: [{at, max, from_ground}]   larger horizontal extent at up = at is at most max
+  ranges: {size|min|max|center: [[lo, hi] | null] * 3}   bbox bounds per axis (x, y, z)
+  inside_points / outside_points: [[x, y, z], ...]   point-in-solid tests (ray parity)
+  skin: {joints:[names], sum_tol, regions:[{axis, gt, lt, bone, share}]}   every mesh skinned to a
+        skin with those joints, each vertex's weights sum to 1, and in each region at least `share`
+        of the vertices have `bone` as their largest influence
+  nodes: {name: {rules...}}   the same rules on the mesh nodes with that name (case ignored; a
+        Blender-style ".001" suffix ignored); {"absent": true} requires that no such node exists
 Up is +Y (glTF).
 """
 from __future__ import annotations
 
+import re
+
 from . import geom
 from .glb import GlbError, load_glb
+
+
+def _norm_name(n):
+    return re.sub(r"\.\d{3}$", "", n or "").lower()
+
+
+def _extra_checks(prims, rules, check, bb):
+    if "ranges" in rules:
+        center = [(bb["min"][k] + bb["max"][k]) / 2 for k in range(3)]
+        vals = {"size": bb["size"], "min": bb["min"], "max": bb["max"], "center": center}
+        for key, lims in rules["ranges"].items():
+            for k, lim in enumerate(lims):
+                if lim is None:
+                    continue
+                v = vals[key][k]
+                check(f"{key}.{'xyz'[k]}", lim[0] <= v <= lim[1], round(v, 5), lim)
+    for s in rules.get("section_max", []):
+        y = bb["min"][1] + s["at"] if s.get("from_ground", False) else s["at"]
+        ext = geom.section_extent(prims, y)
+        got = ext[0] if ext else None
+        check(f"section_max@{s['at']}", got is not None and got <= s["max"], None if got is None else round(got, 5),
+              f"<= {s['max']}")
+    for s in rules.get("section_min", []):
+        y = bb["min"][1] + s["at"] if s.get("from_ground", False) else s["at"]
+        ext = geom.section_extent(prims, y)
+        got = ext[0] if ext else None
+        check(f"section_min@{s['at']}", got is not None and got >= s["min"], None if got is None else round(got, 5),
+              f">= {s['min']}")
+    for pt in rules.get("inside_points", []):
+        check(f"inside{tuple(pt)}", geom.point_inside(prims, pt), geom.point_inside(prims, pt), True)
+    for pt in rules.get("outside_points", []):
+        check(f"outside{tuple(pt)}", not geom.point_inside(prims, pt), not geom.point_inside(prims, pt), True)
+    if "skin" in rules:
+        r = rules["skin"]
+        unskinned = [p["node"] for p in prims if "skin" not in p or any(x is None for x in p["skin"]["jw"])]
+        check("skin.all_skinned", not unskinned, unskinned, [])
+        sk = [p for p in prims if "skin" in p and all(x is not None for x in p["skin"]["jw"])]
+        names = set(n for p in sk for n in p["skin"]["joints"])
+        check("skin.joints", set(r.get("joints", [])) <= names and bool(sk), sorted(names), r.get("joints", []))
+        tol = r.get("sum_tol", 0.01)
+        bad = sum(1 for p in sk for j, w in p["skin"]["jw"] if abs(sum(w) - 1.0) > tol or min(w) < -1e-6)
+        check("skin.weights_sum_to_1", bad == 0 and bool(sk), bad, f"0 vertices off by > {tol}")
+        for reg in r.get("regions", []):
+            ax, lo, hi = reg.get("axis", 1), reg.get("gt", -1e30), reg.get("lt", 1e30)
+            n = hit = 0
+            for p in sk:
+                for q, (j, w) in zip(p["positions"], p["skin"]["jw"]):
+                    if lo < q[ax] < hi:
+                        n += 1
+                        k = max(range(len(w)), key=lambda i: w[i])
+                        hit += p["skin"]["joints"][j[k]] == reg["bone"]
+            share = hit / n if n else 0.0
+            check(f"skin.region[{lo},{hi}]->{reg['bone']}", n > 0 and share >= reg.get("share", 0.9),
+                  {"vertices": n, "share": round(share, 3)}, f">= {reg.get('share', 0.9)}")
 
 
 def _within(v, target, tol_rel=0.0, tol_abs=0.0):
@@ -96,6 +160,16 @@ def score_prims(prims, rules):
         got = ext[0] if ext else None
         check(f"section@{s['at']}", got is not None and _within(got, s["width"], 0.0, s.get("tol_abs", 0.5)),
               None if got is None else round(got, 4), s["width"])
+    _extra_checks(prims, rules, check, bb)
+    for name, r in rules.get("nodes", {}).items():
+        sub = [p for p in prims if _norm_name(p.get("node", p["name"].split("#")[0])) == name.lower()]
+        if r.get("absent"):
+            check(f"node:{name}.absent", not sub, len(sub), 0)
+            continue
+        check(f"node:{name}.exists", bool(sub), len(sub), ">= 1")
+        if sub:
+            for c in score_prims(sub, r)["checks"]:
+                checks.append({**c, "name": f"node:{name}.{c['name']}"})
     return {"passed": all(c["ok"] for c in checks), "checks": checks, "metrics": metrics}
 
 

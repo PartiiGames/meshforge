@@ -1,0 +1,200 @@
+{
+ "id": "ms_bracket",
+ "weights": false,
+ "kind": "edit",
+ "title": "Bracket: holes, slot, rounded edge",
+ "units": "mm",
+ "start_text": "The scene holds `bracket`, an L-shaped bracket as one closed solid, 80 mm wide along X (x = -40 to 40): a base plate 8 mm thick on the ground spanning z = -30 to 30 mm, and an upright plate 8 mm thick at the back (z = 22 to 30 mm) rising to 60 mm.",
+ "units_text": "Units are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts and holes use at least 32 segments. Exact sizes and positions are checked to within 0.2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Drill two round 8 mm through-holes straight down through the base plate, centred at x = -25 mm and x = +25 mm, z = -10 mm. `bracket` stays one closed solid.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "bracket": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 2
+      },
+      "bbox": {
+       "size": [
+        80,
+        60,
+        60
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 70875.8,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        25,
+        4,
+        -10
+       ],
+       [
+        -25,
+        4,
+        -10
+       ]
+      ],
+      "inside_points": [
+       [
+        0,
+        4,
+        -10
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Cut a slot through the upright plate (along Z): 40 mm long left-right and 8 mm tall, with rounded ends (4 mm radius), centred at x = 0, height 40 mm. `bracket` stays one closed solid.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "bracket": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 3
+      },
+      "bbox": {
+       "size": [
+        80,
+        60,
+        60
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 68425.6,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        25,
+        4,
+        -10
+       ],
+       [
+        -25,
+        4,
+        -10
+       ],
+       [
+        0,
+        40,
+        26
+       ],
+       [
+        18,
+        40,
+        26
+       ]
+      ],
+      "inside_points": [
+       [
+        0,
+        46,
+        26
+       ],
+       [
+        0,
+        4,
+        -10
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Round the upright plate's top back edge (the edge along X at height 60 mm, z = 30 mm) with a 4 mm radius. Nothing else changes; `bracket` stays one closed solid.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "bracket": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 3
+      },
+      "bbox": {
+       "size": [
+        80,
+        60,
+        60
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 68150.9,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        25,
+        4,
+        -10
+       ],
+       [
+        -25,
+        4,
+        -10
+       ],
+       [
+        0,
+        40,
+        26
+       ],
+       [
+        18,
+        40,
+        26
+       ],
+       [
+        0,
+        59.6,
+        29.6
+       ],
+       [
+        35,
+        59.6,
+        29.6
+       ]
+      ],
+      "inside_points": [
+       [
+        0,
+        46,
+        26
+       ],
+       [
+        0,
+        59.5,
+        27
+       ],
+       [
+        0,
+        59.6,
+        22.4
+       ]
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

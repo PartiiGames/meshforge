@@ -1,0 +1,301 @@
+{
+ "id": "ms_house",
+ "weights": false,
+ "kind": "edit",
+ "title": "House edits",
+ "units": "m",
+ "start_text": "The scene holds a small house standing on the ground, centred on the origin: `walls`, one closed solid 6 m wide (X), 5 m deep (Z) and 3 m tall, 0.2 m thick with a 0.2 m floor and open at the top; and `roof`, a gable roof 6.4 x 5.4 m from height 3 m up to a ridge at 5 m running along X. The front wall is at +Z (z = 2.3 to 2.5 m).",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Cut 4 square window openings, 1.0 x 1.0 m, straight through the walls: two in the front wall (+Z) and two in the back wall (-Z), centred at x = -1.5 m and x = +1.5 m, each spanning heights 1.0-2.0 m. `walls` stays one closed solid. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "walls": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 4
+      },
+      "bbox": {
+       "size": [
+        6.0,
+        3.0,
+        5.0
+       ],
+       "tol_abs": 0.01
+      },
+      "volume": {
+       "value": 17.072,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        1.5,
+        1.5,
+        2.4
+       ],
+       [
+        -1.5,
+        1.5,
+        2.4
+       ],
+       [
+        1.5,
+        1.5,
+        -2.4
+       ],
+       [
+        -1.5,
+        1.5,
+        -2.4
+       ]
+      ],
+      "inside_points": [
+       [
+        0,
+        1.5,
+        2.4
+       ]
+      ]
+     },
+     "roof": {
+      "watertight": true
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Cut a door opening 1.0 m wide through the front wall, centred at x = 0, from the top of the floor (height 0.2 m) up to 2.2 m. Then add a chimney named `chimney`: a closed box 0.6 x 0.6 m in plan, centred at x = 1.5 m, z = -1.0 m, standing on the roof (its bottom at or below the roof surface there, which is at about 4.26 m) with its top at 5.5 m. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "walls": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 5
+      },
+      "bbox": {
+       "size": [
+        6.0,
+        3.0,
+        5.0
+       ],
+       "tol_abs": 0.01
+      },
+      "volume": {
+       "value": 16.672,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        1.5,
+        1.5,
+        2.4
+       ],
+       [
+        -1.5,
+        1.5,
+        2.4
+       ],
+       [
+        1.5,
+        1.5,
+        -2.4
+       ],
+       [
+        -1.5,
+        1.5,
+        -2.4
+       ],
+       [
+        0.0,
+        1.0,
+        2.4
+       ]
+      ],
+      "inside_points": [
+       [
+        2.5,
+        1.5,
+        2.4
+       ]
+      ]
+     },
+     "roof": {
+      "watertight": true
+     },
+     "chimney": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.59,
+         0.61
+        ],
+        null,
+        [
+         0.59,
+         0.61
+        ]
+       ],
+       "max": [
+        null,
+        [
+         5.49,
+         5.51
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         3.0,
+         4.26
+        ],
+        null
+       ],
+       "center": [
+        [
+         1.49,
+         1.51
+        ],
+        null,
+        [
+         -1.01,
+         -0.99
+        ]
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Scale the whole house up by 1.5 about the origin (x = 0, y = 0, z = 0), so it is 1.5 times bigger in every direction and still stands on the ground. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.005
+    },
+    "bbox": {
+     "size": [
+      9.6,
+      8.25,
+      8.1
+     ],
+     "tol_abs": 0.02
+    },
+    "nodes": {
+     "walls": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 5
+      },
+      "bbox": {
+       "size": [
+        9.0,
+        4.5,
+        7.5
+       ],
+       "tol_abs": 0.015
+      },
+      "volume": {
+       "value": 56.268,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        2.25,
+        2.25,
+        3.5999999999999996
+       ],
+       [
+        -2.25,
+        2.25,
+        3.5999999999999996
+       ],
+       [
+        2.25,
+        2.25,
+        -3.5999999999999996
+       ],
+       [
+        -2.25,
+        2.25,
+        -3.5999999999999996
+       ],
+       [
+        0.0,
+        1.5,
+        3.5999999999999996
+       ]
+      ],
+      "inside_points": [
+       [
+        3.75,
+        2.25,
+        3.5999999999999996
+       ]
+      ]
+     },
+     "roof": {
+      "watertight": true
+     },
+     "chimney": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.885,
+         0.915
+        ],
+        null,
+        [
+         0.885,
+         0.915
+        ]
+       ],
+       "max": [
+        null,
+        [
+         8.235,
+         8.265
+        ],
+        null
+       ],
+       "min": [
+        null,
+        [
+         4.5,
+         6.39
+        ],
+        null
+       ],
+       "center": [
+        [
+         2.235,
+         2.265
+        ],
+        null,
+        [
+         -1.5150000000000001,
+         -1.4849999999999999
+        ]
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

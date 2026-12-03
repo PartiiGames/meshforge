@@ -1,0 +1,103 @@
+{
+ "id": "ms_robot_arm",
+ "weights": true,
+ "kind": "edit",
+ "title": "Robot arm: add a part and re-rig",
+ "units": "m",
+ "start_text": "The scene holds a toy robot arm: `arm`, a square column 0.1 x 0.1 m, 1.0 m tall, standing on the ground on the vertical axis, skinned to a skeleton with two joints: `base` at the ground (it moves the lower half) and its child `fore` at height 0.5 m (it moves the upper half). In Blender the skeleton is an armature object; in meshforge it is the skin carried by the file.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Add a claw named `claw` on top of the arm: a closed box 0.20 m wide (X), 0.15 m tall and 0.10 m deep (Z), centred on the arm's axis, spanning heights 1.00-1.15 m. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "claw": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.2,
+        0.15,
+        0.1
+       ],
+       "tol_abs": 0.002
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         0.998,
+         1.002
+        ],
+        null
+       ],
+       "center": [
+        [
+         -0.002,
+         0.002
+        ],
+        null,
+        [
+         -0.002,
+         0.002
+        ]
+       ]
+      }
+     },
+     "arm": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.1,
+        1.0,
+        0.1
+       ],
+       "tol_abs": 0.002
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Re-rig the model: skin every mesh (the arm and the claw) to the same two-joint skeleton (`base`, `fore`, unchanged) with automatic weights. Every vertex must have skin weights that sum to 1; the lower part (below 0.35 m) must follow `base` and the upper part (above 0.65 m, the claw included) must follow `fore` (checked: in each of those regions at least 90% of the vertices have that joint as their largest weight; each vertex's weights sum to 1 within 0.01). The claw may stay a separate object or be joined into the arm; if joined, the result keeps the name `arm`.",
+   "score": {
+    "watertight": true,
+    "bbox": {
+     "size": [
+      0.2,
+      1.15,
+      0.1
+     ],
+     "tol_abs": 0.002
+    },
+    "skin": {
+     "joints": [
+      "base",
+      "fore"
+     ],
+     "sum_tol": 0.01,
+     "regions": [
+      {
+       "axis": 1,
+       "lt": 0.35,
+       "bone": "base",
+       "share": 0.9
+      },
+      {
+       "axis": 1,
+       "gt": 0.65,
+       "bone": "fore",
+       "share": 0.9
+      },
+      {
+       "axis": 1,
+       "gt": 1.001,
+       "bone": "fore",
+       "share": 0.9
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

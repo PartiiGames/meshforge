@@ -73,3 +73,46 @@ the `collect.py` line from PLAN.md.
 Same, with all 16 tasks and `--seeds 3` (96 runs per model). With local Blender
 (`--blender-exec local --blender-bin PATH`) runs are much faster; with farm Blender every
 call is a farm job and waits for that node's queue.
+
+## Multi-step edit tasks (run 3) and the fairness rules
+
+`tasks_ms/` holds 11 edit tasks (29 steps), written by `tasks_ms/build_tasks.py`. Each starts
+from a synthetic model built in pure Python by `agentbench/starts.py` (`python3 -m
+agentbench.starts DIR`; deterministic bytes, CC0-style synthetic shapes, nothing body-related)
+and has 2-3 successive edits. Each step's GLB is checked on its own (`collect.py` passes a run
+only when every step passes). Rules beyond the one-call set: `nodes` (per named object, case
+ignored, Blender's `.001` suffix ignored, `absent`), `ranges` (bbox size/min/max/centre per
+axis), `inside_points` / `outside_points` (ray-parity point-in-solid), `section_max` /
+`section_min`, `skin` (all meshes skinned, weights sum to 1, dominant joint per region).
+
+FAIRNESS (both surfaces, every multi-step run):
+1. Same text: the start description, units/tolerance text and every step prompt are the same
+   strings on both surfaces (`prompts.brief_edit`; the follow-up messages are byte-identical).
+   The only per-surface parts are the tool reference (SKILL.md + `meshforge ops`, or the short
+   Blender guide + Python introspection, as in run 2), one axis line (meshforge uses the file's
+   +Y-up axes directly; Blender is told that a task point (x, y, z) is (x, -z, y)), and, for
+   rigging tasks only, a one-line pointer to the surface's own automatic-weights command
+   (`tool.py weights`, which runs the `meshforge weights` CLI, or Blender's
+   `parent_set(type='ARMATURE_AUTO')`).
+2. Same starting file: `make_plan.py` writes `starts/<task>.glb` once; `tool.py init --start`
+   loads it before the agent starts: meshforge `apply --in START --session` (node names kept),
+   Blender's bundled glTF importer then save as the scene (`blender/import_start.py`; the
+   importer's extra bone-shape meshes are removed so the scene holds exactly the file's meshes
+   and armature). Its sha256 is in run.json and the manifest; collect fails a run whose start
+   differs.
+3. Same step protocol: step 1 is the first prompt of a fresh subagent; each later step is sent
+   to the SAME subagent (continued conversation) after it finished the step before. The model
+   state persists between steps on both surfaces (meshforge session / saved .blend). No surface
+   gets a fresh call per step.
+4. Same limits: 8 tool calls per step, counted over the whole run (`max_calls` = 8 x steps;
+   `ops` lookups and `weights` count as calls on meshforge, as introspection calls do on
+   Blender). Every check's limit is stated in the step text; exact numbers have a stated
+   minimum tolerance (2 mm / 0.2 mm, volumes 1%).
+5. Tokens: a run's tokens are the whole conversation's; it is netted against control runs
+   with the same number of turns (`--control-turns 2,3`). Record each turn's reported number
+   in `turn_tokens`; if the last turn's number is cumulative it is the run's total, else the
+   sum (check with the controls before the run and write down which).
+6. Same checks: hand-made solutions on both surfaces (`tasks_ms/solutions/`) pass every step
+   (`tasks_ms/dryrun.py --surface meshforge|blender`), and every unedited start fails step 1.
+   Checks are not changed to favour a surface; a check found wrong is reported, then fixed for
+   both.

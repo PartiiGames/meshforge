@@ -1,0 +1,227 @@
+{
+ "id": "ms_box_lid",
+ "weights": false,
+ "kind": "edit",
+ "title": "Hollow box with lid",
+ "units": "mm",
+ "start_text": "The scene holds `box`, a solid block 100 mm long (X), 60 mm tall and 70 mm deep (Z), standing on the ground and centred on the origin horizontally.",
+ "units_text": "Units are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts and holes use at least 32 segments. Exact sizes and positions are checked to within 0.2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Hollow `box` out from the top: walls 4 mm thick, floor 4 mm thick, open at the top, with the same outside size (100 x 60 tall x 70 mm). It stays one closed solid named `box`.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "box": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        100,
+        60,
+        70
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 100576,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0,
+        30,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        48,
+        30,
+        0
+       ],
+       [
+        0,
+        2,
+        0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a lid named `lid`: a flat plate 100 x 70 mm and 5 mm thick, lying on top of the box (from height 60 to 65 mm) and aligned with it. Keep `box` and `lid` as two separate closed solids. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "components": {
+     "eq": 2
+    },
+    "nodes": {
+     "box": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        100,
+        60,
+        70
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 100576,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0,
+        30,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        48,
+        30,
+        0
+       ],
+       [
+        0,
+        2,
+        0
+       ]
+      ]
+     },
+     "lid": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        100,
+        5,
+        70
+       ],
+       "tol_abs": 0.2
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         59.9,
+         60.1
+        ],
+        null
+       ]
+      },
+      "genus": {
+       "eq": 0
+      },
+      "inside_points": [
+       [
+        0,
+        62.5,
+        0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Cut a round finger hole of 20 mm diameter straight through the centre of `lid`. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "components": {
+     "eq": 2
+    },
+    "nodes": {
+     "box": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        100,
+        60,
+        70
+       ],
+       "tol_abs": 0.2
+      },
+      "volume": {
+       "value": 100576,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0,
+        30,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        48,
+        30,
+        0
+       ],
+       [
+        0,
+        2,
+        0
+       ]
+      ]
+     },
+     "lid": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        100,
+        5,
+        70
+       ],
+       "tol_abs": 0.2
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         59.9,
+         60.1
+        ],
+        null
+       ]
+      },
+      "genus": {
+       "eq": 1
+      },
+      "volume": {
+       "value": 33429.2,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0,
+        62.5,
+        0
+       ]
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

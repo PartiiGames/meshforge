@@ -1,0 +1,264 @@
+{
+ "id": "ms_cabinet",
+ "weights": false,
+ "kind": "edit",
+ "title": "Cabinet drawer",
+ "units": "m",
+ "start_text": "The scene holds `cabinet`, a solid box 0.6 m wide (X), 0.8 m tall and 0.4 m deep (Z) standing on the ground, centred on the origin; its front is the +Z face (z = 0.2 m).",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Cut a drawer opening into the cabinet's front: a rectangular pocket 0.50 m wide, 0.15 m tall and 0.35 m deep (going in from the front face), centred left-right, spanning heights 0.60-0.75 m. `cabinet` stays one closed solid with the same outside size.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "cabinet": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.6,
+        0.8,
+        0.4
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.16575,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0.0,
+        0.675,
+        0.15
+       ]
+      ],
+      "inside_points": [
+       [
+        0.0,
+        0.4,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a drawer that fills the opening with 5 mm clearance on every side: a closed box named `drawer`, 0.49 m wide, 0.14 m tall and 0.35 m deep, centred in the opening (centre at x = 0, height 0.675 m) with its front flush with the cabinet front (z = 0.2 m). Add a knob named `knob` on the drawer front: a closed solid 2-4 cm wide and 2-4 cm tall, sticking out so its front is at z = 0.22-0.24 m, placed within the drawer front's outline. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "cabinet": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.6,
+        0.8,
+        0.4
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.16575,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0.0,
+        0.675,
+        0.15
+       ]
+      ],
+      "inside_points": [
+       [
+        0.0,
+        0.4,
+        0.0
+       ]
+      ]
+     },
+     "drawer": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.49,
+        0.14,
+        0.35
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.003,
+         0.003
+        ],
+        [
+         0.672,
+         0.678
+        ],
+        [
+         0.022000000000000002,
+         0.028
+        ]
+       ]
+      }
+     },
+     "knob": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.02,
+         0.04
+        ],
+        [
+         0.02,
+         0.04
+        ],
+        null
+       ],
+       "max": [
+        null,
+        null,
+        [
+         0.22,
+         0.24
+        ]
+       ],
+       "center": [
+        [
+         -0.245,
+         0.245
+        ],
+        [
+         0.605,
+         0.745
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Pull the drawer open: move `drawer` and `knob` together 0.25 m forward (+Z). Nothing else changes. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "cabinet": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.6,
+        0.8,
+        0.4
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.16575,
+       "tol_rel": 0.01
+      },
+      "outside_points": [
+       [
+        0.0,
+        0.675,
+        0.15
+       ]
+      ],
+      "inside_points": [
+       [
+        0.0,
+        0.4,
+        0.0
+       ]
+      ]
+     },
+     "drawer": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.49,
+        0.14,
+        0.35
+       ],
+       "tol_abs": 0.003
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.003,
+         0.003
+        ],
+        [
+         0.672,
+         0.678
+        ],
+        [
+         0.272,
+         0.278
+        ]
+       ]
+      }
+     },
+     "knob": {
+      "watertight": true,
+      "ranges": {
+       "size": [
+        [
+         0.02,
+         0.04
+        ],
+        [
+         0.02,
+         0.04
+        ],
+        null
+       ],
+       "max": [
+        null,
+        null,
+        [
+         0.47,
+         0.49
+        ]
+       ],
+       "center": [
+        [
+         -0.245,
+         0.245
+        ],
+        [
+         0.605,
+         0.745
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

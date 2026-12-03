@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Tree",
- "prompt": "Model a stylised low-poly tree: a trunk and a leafy canopy made of a few overlapping blobs. About 4 m tall. Keep it under 8000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model a stylised low-poly tree: a trunk and a leafy canopy made of a few overlapping blobs. About 4 m tall. Keep it under 8000 triangles. Checked size limits: overall height 3-6 m; the larger horizontal size 1.5-4.5 m; the smaller horizontal size 1.2-4.5 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {

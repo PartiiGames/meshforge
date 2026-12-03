@@ -23,6 +23,35 @@ from agentbench import prompts  # noqa: E402
 TOOL = os.path.join(AGENT_DIR, "subagent", "tool.py")
 
 
+def plan_edit(a, root, task, surface, seed, skill_md):
+    """One multi-step edit run: the starting file (built by agentbench.starts, same bytes on both surfaces),
+    the run dir preloaded with it, the first brief and one follow-up file per later step."""
+    from agentbench.starts import write_start
+    tid, n = task["id"], len(task["steps"])
+    os.makedirs(os.path.join(root, "starts"), exist_ok=True)
+    start = os.path.join(root, "starts", f"{tid}.glb")
+    sha = write_start(tid, start)
+    rid = f"{tid}__{surface}__s{seed}"
+    run = os.path.join(root, "runs", rid)
+    glbs = [os.path.join(root, "glb", f"{rid}__step{k}.glb") for k in range(1, n + 1)]
+    cmd = [sys.executable, TOOL, "init", "--run", run, "--surface", surface, "--task", tid, "--seed", str(seed),
+           "--meshforge-bin", os.path.abspath(a.meshforge_bin), "--exec", "local", "--start", start,
+           "--max-calls", str(8 * n), "--force"]
+    if a.blender_bin:
+        cmd += ["--blender-bin", os.path.abspath(a.blender_bin)]
+    subprocess.run(cmd, check=True, capture_output=True)
+    first, follow = prompts.brief_edit(surface, task, TOOL, run, glbs, skill_md)
+    bp = os.path.join(root, "briefs", f"{rid}.md")
+    with open(bp, "w") as f:
+        f.write(first)
+    for k, text in enumerate(follow, 2):
+        with open(os.path.join(root, "briefs", f"{rid}.step{k}.md"), "w") as f:
+            f.write(text)
+    row = {"surface": surface, "task": tid, "seed": seed, "tokens": None, "tool_uses": None, "turns": n,
+           "steps": glbs, "run": run, "model": a.model, "start_sha256": sha}
+    return [row], [(rid, bp, len(first) + sum(len(t) for t in follow))]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True)
@@ -41,6 +70,8 @@ def main():
     ap.add_argument("--brief-version", default="v1", choices=["v1", "v2"],
                     help="v2: SKILL.md + `meshforge ops` vs a short Blender guide + introspection (run 2)")
     ap.add_argument("--skill-md", help="v2: the SKILL.md to embed (from the meshforge commit under test)")
+    ap.add_argument("--control-turns", default="", help="multi-turn controls, e.g. 2,3: each gets --controls runs "
+                    "of a k-turn conversation (the fixed cost netted from k-step edit runs)")
     a = ap.parse_args()
     skill_md = open(a.skill_md).read() if a.skill_md else None
     if a.brief_version == "v2" and not skill_md:
@@ -51,6 +82,16 @@ def main():
     rows, plan = [], []
     for seed in range(1, a.seeds + 1):
         for tid in a.tasks.split(","):
+            if os.path.exists(os.path.join(AGENT_DIR, "tasks_ms", f"{tid}.json")):
+                if a.brief_version != "v2":
+                    sys.exit("multi-step tasks need --brief-version v2")
+                with open(os.path.join(AGENT_DIR, "tasks_ms", f"{tid}.json")) as f:
+                    task = json.load(f)
+                for surface in a.surfaces.split(","):
+                    rows_, plan_ = plan_edit(a, root, task, surface, seed, skill_md)
+                    rows += rows_
+                    plan += plan_
+                continue
             with open(os.path.join(AGENT_DIR, "tasks", f"{tid}.json")) as f:
                 task = json.load(f)
             for surface in a.surfaces.split(","):
@@ -84,6 +125,18 @@ def main():
         rows.append({"surface": "control", "task": "control", "seed": n, "tokens": None, "tool_uses": None,
                      "run": rid, "model": a.model})
         plan.append((rid, bp, len(prompts.CONTROL_BRIEF)))
+    for turns in [int(x) for x in a.control_turns.split(",") if x]:
+        for n in range(1, a.controls + 1):
+            rid = f"control__t{turns}__s{n}"
+            bp = os.path.join(root, "briefs", f"{rid}.md")
+            with open(bp, "w") as f:
+                f.write(prompts.CONTROL_BRIEF)
+            for k in range(2, turns + 1):
+                with open(os.path.join(root, "briefs", f"{rid}.step{k}.md"), "w") as f:
+                    f.write(prompts.CONTROL_MULTI[(k - 2) % 2] + "\n")
+            rows.append({"surface": "control", "task": "control", "seed": n, "turns": turns, "tokens": None,
+                         "tool_uses": None, "run": rid, "model": a.model})
+            plan.append((rid, bp, len(prompts.CONTROL_BRIEF)))
     with open(os.path.join(root, "manifest.todo.jsonl"), "w") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
@@ -92,6 +145,11 @@ def main():
              "prompt = the whole brief file, Bash allowed. Runs are independent and may go in parallel "
              f"(Blender: {a.blender_exec}). meshforge briefs use the {a.meshforge_brief} reference; briefs-alt/ holds the "
              "other variant for the same runs. Control runs (control__none__sN) get only their brief and should use no tools.", "",
+             "Multi-step runs (and control__tK runs): briefs/<run>.md is the first prompt; briefs/<run>.stepK.md are the "
+             "next steps, sent in order to the SAME subagent (SendMessage to its id) each time it has finished the step "
+             "before, on both surfaces alike. Record every turn's reported tokens and tool uses: usage.jsonl gets "
+             '`{"run": ID, "tokens": T, "tool_uses": N, "turn_tokens": [t1, t2, ...]}` where tokens and tool_uses cover '
+             "the whole conversation (see FAIRNESS in README.md for how they are read).", "",
              "| run | brief | brief chars |", "|---|---|---|"]
     lines += [f"| {rid} | {bp} | {n:,} |" for rid, bp, n in plan]
     lines += ["", "After the runs: either fill `tokens` and `tool_uses` in manifest.todo.jsonl and save it as manifest.jsonl, "

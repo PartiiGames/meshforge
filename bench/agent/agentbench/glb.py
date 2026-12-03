@@ -105,6 +105,15 @@ def _accessor(js, binchunk, idx):
     return out
 
 
+def _norm_weights(js, acc_idx, vals):
+    """WEIGHTS_0 may be normalized unsigned byte/short: scale to 0..1."""
+    acc = js["accessors"][acc_idx]
+    if acc["componentType"] == 5126:
+        return vals
+    scale = 255.0 if acc["componentType"] == 5121 else 65535.0
+    return [tuple(x / scale for x in v) for v in vals]
+
+
 def load_glb(path_or_bytes):
     """Returns one entry per mesh node instance (its primitives merged): {"name", "positions", "triangles"},
     world space."""
@@ -131,20 +140,31 @@ def load_glb(path_or_bytes):
             flip = _det3(m) < 0
             # One entry per mesh node: all its primitives (one per material) are merged, so a
             # multi-material object is welded as one surface. Separate nodes stay separate.
-            pos, tris = [], []
+            pos, tris, jw = [], [], []
+            skin = js["skins"][node["skin"]] if "skin" in node and js.get("skins") else None
             for prim in mesh.get("primitives", []):
                 mode = prim.get("mode", 4)
                 if mode != 4 or "POSITION" not in prim["attributes"]:
                     continue
                 base = len(pos)
                 p = [_apply(m, q) for q in _accessor(js, binchunk, prim["attributes"]["POSITION"])]
+                if skin is not None:
+                    a = prim["attributes"]
+                    if "JOINTS_0" in a and "WEIGHTS_0" in a:
+                        jw += list(zip(_accessor(js, binchunk, a["JOINTS_0"]), _norm_weights(js, a["WEIGHTS_0"], _accessor(js, binchunk, a["WEIGHTS_0"]))))
+                    else:
+                        jw += [None] * len(p)
                 idx = _accessor(js, binchunk, prim["indices"]) if "indices" in prim else list(range(len(p)))
                 pos += p
                 for t in range(0, len(idx) - 2, 3):
                     a, b, c = idx[t] + base, idx[t + 1] + base, idx[t + 2] + base
                     tris.append((a, c, b) if flip else (a, b, c))
             if tris:
-                prims.append({"name": f"{node.get('name', mesh.get('name', 'mesh'))}#{i}", "positions": pos, "triangles": tris})
+                ent = {"name": f"{node.get('name', mesh.get('name', 'mesh'))}#{i}", "node": node.get("name", mesh.get("name", "mesh")),
+                       "positions": pos, "triangles": tris}
+                if skin is not None:
+                    ent["skin"] = {"joints": [nodes[j].get("name", f"joint{j}") for j in skin["joints"]], "jw": jw}
+                prims.append(ent)
         for c in node.get("children", []):
             visit(c, m, depth + 1)
 
@@ -228,3 +248,86 @@ def cylinder(cx, cy0, cz, r, h, seg, phase=0.0):
         tris.append((b, k, k1))
         tris.append((t, seg + k1, seg + k))
     return p, tris
+
+
+def write_scene(path, nodes, skin=None):
+    """Writes a GLB of named mesh nodes, optionally skinned to one skeleton.
+
+    nodes: [{"name", "mesh": (positions, triangles), "translation": None | [x, y, z],
+             "weights": None | [((j0, j1, j2, j3), (w0, w1, w2, w3)) per vertex]}]
+    skin:  None | {"joints": [(name, [x, y, z] relative to parent, parent index | None)]}
+           (rest pose translations only; inverse bind matrices are the inverse world translations).
+    Every node with "weights" is skinned to the skin.
+    """
+    binbuf = bytearray()
+    js = {"asset": {"version": "2.0", "generator": "agentbench start-file writer"}, "scenes": [{"nodes": []}], "scene": 0,
+          "nodes": [], "meshes": [], "accessors": [], "bufferViews": []}
+
+    def view(data, target=None):
+        while len(binbuf) % 4:
+            binbuf.append(0)
+        o = len(binbuf)
+        binbuf.extend(data)
+        bv = {"buffer": 0, "byteOffset": o, "byteLength": len(data)}
+        if target:
+            bv["target"] = target
+        js["bufferViews"].append(bv)
+        return len(js["bufferViews"]) - 1
+
+    def accessor(bv, ctype, count, typ, **kw):
+        js["accessors"].append(dict(bufferView=bv, componentType=ctype, count=count, type=typ, **kw))
+        return len(js["accessors"]) - 1
+
+    skin_index = None
+    if skin:
+        joints = skin["joints"]
+        world = []
+        for name, tr, parent in joints:
+            w = list(tr) if parent is None else [world[parent][k] + tr[k] for k in range(3)]
+            world.append(w)
+        first = len(js["nodes"])
+        for k, (name, tr, parent) in enumerate(joints):
+            js["nodes"].append({"name": name, "translation": list(tr)})
+        for k, (name, tr, parent) in enumerate(joints):
+            if parent is None:
+                js["scenes"][0]["nodes"].append(first + k)
+            else:
+                js["nodes"][first + parent].setdefault("children", []).append(first + k)
+        ibm = bytearray()
+        for w in world:
+            ibm += struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -w[0], -w[1], -w[2], 1)
+        a = accessor(view(bytes(ibm)), 5126, len(world), "MAT4")
+        js["skins"] = [{"joints": [first + k for k in range(len(joints))], "inverseBindMatrices": a,
+                        "skeleton": first + next(k for k, j in enumerate(joints) if j[2] is None)}]
+        skin_index = 0
+    for nd in nodes:
+        pos, tris = nd["mesh"]
+        pb = b"".join(struct.pack("<3f", *p) for p in pos)
+        mins = [min(p[k] for p in pos) for k in range(3)]
+        maxs = [max(p[k] for p in pos) for k in range(3)]
+        attrs = {"POSITION": accessor(view(pb, 34962), 5126, len(pos), "VEC3", min=mins, max=maxs)}
+        if nd.get("weights"):
+            jb = b"".join(struct.pack("<4H", *j) for j, w in nd["weights"])
+            wb = b"".join(struct.pack("<4f", *w) for j, w in nd["weights"])
+            attrs["JOINTS_0"] = accessor(view(jb, 34962), 5123, len(pos), "VEC4")
+            attrs["WEIGHTS_0"] = accessor(view(wb, 34962), 5126, len(pos), "VEC4")
+        ib = b"".join(struct.pack("<3I", *t) for t in tris)
+        ia = accessor(view(ib, 34963), 5125, len(tris) * 3, "SCALAR")
+        js["meshes"].append({"name": nd["name"], "primitives": [{"attributes": attrs, "indices": ia}]})
+        node = {"name": nd["name"], "mesh": len(js["meshes"]) - 1}
+        if nd.get("translation"):
+            node["translation"] = list(nd["translation"])
+        if nd.get("weights") and skin_index is not None:
+            node["skin"] = skin_index
+        js["scenes"][0]["nodes"].append(len(js["nodes"]))
+        js["nodes"].append(node)
+    while len(binbuf) % 4:
+        binbuf.append(0)
+    js["buffers"] = [{"byteLength": len(binbuf)}]
+    jb = json.dumps(js, separators=(",", ":")).encode()
+    jb += b" " * ((4 - len(jb) % 4) % 4)
+    total = 12 + 8 + len(jb) + 8 + len(binbuf)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, total))
+        f.write(struct.pack("<II", len(jb), 0x4E4F534A) + jb)
+        f.write(struct.pack("<II", len(binbuf), 0x004E4942) + bytes(binbuf))

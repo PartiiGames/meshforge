@@ -1,0 +1,229 @@
+{
+ "id": "ms_pipe",
+ "weights": false,
+ "kind": "edit",
+ "title": "Bend a pipe",
+ "units": "mm",
+ "start_text": "The scene holds `pipe`, a straight round tube 40 mm outside and 30 mm inside diameter, open at both ends, lying along X from x = 0 to x = 300 mm with its axis at height 20 mm and z = 0 (it rests on the ground).",
+ "units_text": "Units are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts and holes use at least 32 segments. Exact sizes and positions are checked to within 0.2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Bend the pipe into an L: keep the end at x = 0 where it is; the axis runs straight along +X to x = 140 mm, turns upward through a 90-degree bend of 60 mm centreline radius (centre of the bend at x = 140, height 80 mm), then runs straight up to height 300 mm, ending in an opening facing up centred at x = 200 mm, z = 0. Same 40 / 30 mm diameters, open bore all the way, one closed solid named `pipe`.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "pipe": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 1
+      },
+      "ranges": {
+       "min": [
+        [
+         -0.5,
+         0.5
+        ],
+        [
+         -0.5,
+         0.5
+        ],
+        [
+         -20.5,
+         -19.5
+        ]
+       ],
+       "max": [
+        [
+         219.5,
+         220.5
+        ],
+        [
+         299.5,
+         300.5
+        ],
+        [
+         19.5,
+         20.5
+        ]
+       ]
+      },
+      "volume": {
+       "value": 249735.8,
+       "tol_rel": 0.03
+      },
+      "outside_points": [
+       [
+        200,
+        250,
+        0
+       ],
+       [
+        100,
+        20,
+        0
+       ],
+       [
+        100,
+        250,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        100,
+        37.5,
+        0
+       ],
+       [
+        200,
+        250,
+        17.5
+       ]
+      ],
+      "section_max": [
+       {
+        "at": 200,
+        "max": 40.5
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a round flange as a separate object named `flange` at the top end: 90 mm diameter and 10 mm thick, its top flush with the pipe's top opening (height 300 mm), centred on the pipe axis (x = 200 mm, z = 0), with a 30 mm bore through it so the pipe stays open. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "pipe": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 1
+      },
+      "ranges": {
+       "min": [
+        [
+         -0.5,
+         0.5
+        ],
+        [
+         -0.5,
+         0.5
+        ],
+        [
+         -20.5,
+         -19.5
+        ]
+       ],
+       "max": [
+        [
+         219.5,
+         220.5
+        ],
+        [
+         299.5,
+         300.5
+        ],
+        [
+         19.5,
+         20.5
+        ]
+       ]
+      },
+      "volume": {
+       "value": 249735.8,
+       "tol_rel": 0.03
+      },
+      "outside_points": [
+       [
+        200,
+        250,
+        0
+       ],
+       [
+        100,
+        20,
+        0
+       ],
+       [
+        100,
+        250,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        100,
+        37.5,
+        0
+       ],
+       [
+        200,
+        250,
+        17.5
+       ]
+      ],
+      "section_max": [
+       {
+        "at": 200,
+        "max": 40.5
+       }
+      ]
+     },
+     "flange": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        90,
+        10,
+        90
+       ],
+       "tol_abs": 1.0
+      },
+      "ranges": {
+       "max": [
+        null,
+        [
+         299.5,
+         300.5
+        ],
+        null
+       ],
+       "center": [
+        [
+         199.5,
+         200.5
+        ],
+        null,
+        [
+         -0.5,
+         0.5
+        ]
+       ]
+      },
+      "outside_points": [
+       [
+        200,
+        295,
+        0
+       ]
+      ],
+      "inside_points": [
+       [
+        235,
+        295,
+        0
+       ]
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

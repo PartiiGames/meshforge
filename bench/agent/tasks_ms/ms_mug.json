@@ -1,0 +1,235 @@
+{
+ "id": "ms_mug",
+ "weights": false,
+ "kind": "edit",
+ "title": "Mug edits",
+ "units": "m",
+ "start_text": "The scene holds a mug: `body`, an open-topped round cup 8 cm across (4 cm outer radius) and 10 cm tall with a 5 mm wall and a 6 mm floor, standing on the ground centred on the vertical axis; and `handle`, a round ring handle on the +X side, centred at height 5 cm.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Make the mug 3 cm taller: `body` becomes 13 cm tall with the same 4 cm outer radius, 5 mm wall and 6 mm floor, still open at the top and standing on the ground. Move `handle` up so its centre is at height 6.5 cm (half the new body height), still on the +X side. Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "ground": {
+     "tol": 0.002
+    },
+    "ranges": {
+     "size": [
+      null,
+      [
+       0.128,
+       0.132
+      ],
+      null
+     ]
+    },
+    "nodes": {
+     "body": {
+      "watertight": true,
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.08,
+        0.13,
+        0.08
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.000176243,
+       "tol_rel": 0.03
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "handle": {
+      "watertight": true,
+      "ranges": {
+       "center": [
+        [
+         0.04,
+         0.08
+        ],
+        [
+         0.062,
+         0.068
+        ],
+        [
+         -0.003,
+         0.003
+        ]
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Replace the round handle with a squarer, D-shaped handle, still one object named `handle`: a single closed solid with exactly one opening for the fingers (one loop, no other holes), 7-9 cm tall, reaching 2.5-4 cm out beyond the body's outer wall (so its outermost point is at x = 0.065-0.080 m), centred at height 6.5 cm on the +X side and centred front to back (z = 0). Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "body": {
+      "watertight": true,
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.08,
+        0.13,
+        0.08
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.000176243,
+       "tol_rel": 0.03
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "handle": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 1
+      },
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.07,
+         0.09
+        ],
+        null
+       ],
+       "max": [
+        [
+         0.065,
+         0.08
+        ],
+        null,
+        null
+       ],
+       "center": [
+        null,
+        [
+         0.06,
+         0.07
+        ],
+        [
+         -0.003,
+         0.003
+        ]
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Move the handle to the opposite side: mirror `handle` to the -X side of the body (same shape, same height, outermost point now at x = -0.080 to -0.065 m). Keep every other object and every object name as they are.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "body": {
+      "watertight": true,
+      "genus": {
+       "eq": 0
+      },
+      "bbox": {
+       "size": [
+        0.08,
+        0.13,
+        0.08
+       ],
+       "tol_abs": 0.002
+      },
+      "volume": {
+       "value": 0.000176243,
+       "tol_rel": 0.03
+      },
+      "ranges": {
+       "min": [
+        null,
+        [
+         -0.002,
+         0.002
+        ],
+        null
+       ]
+      }
+     },
+     "handle": {
+      "watertight": true,
+      "components": {
+       "eq": 1
+      },
+      "genus": {
+       "eq": 1
+      },
+      "ranges": {
+       "size": [
+        null,
+        [
+         0.07,
+         0.09
+        ],
+        null
+       ],
+       "min": [
+        [
+         -0.08,
+         -0.065
+        ],
+        null,
+        null
+       ],
+       "max": [
+        [
+         -0.045,
+         0.0
+        ],
+        null,
+        null
+       ],
+       "center": [
+        null,
+        [
+         0.06,
+         0.07
+        ],
+        [
+         -0.003,
+         0.003
+        ]
+       ]
+      }
+     }
+    }
+   }
+  }
+ ]
+}

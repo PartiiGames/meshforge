@@ -125,3 +125,43 @@ def brief_v2(surface, task, tool, run_dir, glb, skill_md, max_chars=8000, blende
                  "{task_prompt}": task["prompt"]}.items():
         text = text.replace(k, v)
     return text.replace("{surface_reference}", surface_reference_v2(surface, skill_md, blender_version)).rstrip() + "\n"
+
+
+# Multi-step edit tasks (run 3): same task text, same starting file on both surfaces.
+EDIT_AXES = {
+    "meshforge": "Coordinates in the task are the file's (glTF): +Y is up, X is left-right, Z is front-back (+Z is the "
+                 "front). meshforge uses these axes directly.",
+    "blender": "Coordinates in the task are the file's (glTF): +Y is up, X is left-right, Z is front-back (+Z is the "
+               "front). Blender is Z-up: a point (x, y, z) of the task is (x, -z, y) in Blender, and export converts back.",
+}
+EDIT_WEIGHTS = {
+    "meshforge": "Automatic skin weights are a CLI command of meshforge (`meshforge weights`), run for you by:\n\n"
+                 "```bash\npython3 {tool} --run {run_dir} weights\n```\n\nIt skins every mesh in the session to the "
+                 "starting file's skeleton with automatic weights and loads the result back (object names kept); it "
+                 "counts as a tool call.\n",
+    "blender": "Automatic skin weights in Blender: select the meshes, make the armature the active object, and run "
+               "`bpy.ops.object.parent_set(type='ARMATURE_AUTO')`.\n",
+}
+
+
+def brief_edit(surface, task, tool, run_dir, glbs, skill_md, max_chars=8000, blender_version="5.0.1", per_step=8):
+    """(first prompt, [follow-up messages for steps 2..n]) of a multi-step edit task."""
+    n = len(task["steps"])
+    disc = DISCOVERY[surface].replace("{tool}", tool).replace("{run_dir}", run_dir).replace("{max_chars}", str(max_chars))
+    extra = EDIT_WEIGHTS[surface].replace("{tool}", tool).replace("{run_dir}", run_dir) if task.get("weights") else ""
+    text = _read(os.path.join(SUB2, "edit.md"))
+    for k, v in {"{discovery}": disc, "{extra_command}": extra, "{title}": task["title"], "{surface_label}": LABEL[surface],
+                 "{tool}": tool, "{run_dir}": run_dir, "{glb}": glbs[0], "{input_example}": EXAMPLE[surface],
+                 "{call_semantics}": SEMANTICS2[surface], "{max_chars}": str(max_chars), "{steps}": str(n),
+                 "{max_calls}": str(per_step * n), "{per_step}": str(per_step), "{axes}": EDIT_AXES[surface],
+                 "{start_text}": task["start_text"], "{units_text}": task["units_text"],
+                 "{step_prompt}": task["steps"][0]["prompt"]}.items():
+        text = text.replace(k, v)
+    first = text.replace("{surface_reference}", surface_reference_v2(surface, skill_md, blender_version)).rstrip() + "\n"
+    follow = [f"## Step {k} of {n}\n\n{st['prompt']}\n\nSave it with `export --out {glbs[k - 1]}`, then reply with one line.\n"
+              for k, st in enumerate(task["steps"][1:], 2)]
+    return first, follow
+
+
+CONTROL_MULTI = ["Reply with the single word: ok. Do not use any tools.",
+                 "Reply with the single word: ok again. Do not use any tools."]

@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Shield",
- "prompt": "Model a round wooden shield with a metal boss in the middle and a metal rim, standing upright on its edge (its face pointing sideways). About 70 cm across. Keep it under 4000 triangles.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model a round wooden shield with a metal boss in the middle and a metal rim, standing upright on its edge (its face pointing sideways). About 70 cm across. Keep it under 4000 triangles. Checked size limits: overall height 0.55-0.85 m; the larger horizontal size 0.55-0.85 m; the smaller horizontal size 0.02-0.2 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {
