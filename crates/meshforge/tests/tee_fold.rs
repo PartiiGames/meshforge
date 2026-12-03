@@ -1892,3 +1892,71 @@ fn tee_collar() {
         eprintln!("tee_collar: no body with a full tee; skipped");
     }
 }
+
+/// hlab's older body at the hero tier (`TEE_OLDER`: the shipped file with
+/// MakeHuman's weights, hlab data, never committed): the bow cell's belly
+/// edge. Our weights solved on the file's skin, both carried to its tee by
+/// `tee_rows`; the rows at hlab's worst-edge vertices (`TEE_OLDER_V`, by
+/// index into the file, checked by position) beside the file's own rows,
+/// the skin under them, and the tee's bow fold (LBS, no correctives).
+#[test]
+fn tee_older() {
+    let Some(path) = std::env::var_os("TEE_OLDER") else {
+        eprintln!("tee_older: TEE_OLDER unset; skipped");
+        return;
+    };
+    let f = load_shipped("older hero", &std::fs::read(path).unwrap());
+    let ids: Vec<usize> = std::env::var("TEE_OLDER_V")
+        .unwrap_or_else(|_| "8403,8404,8439,8440,8477,8478,8513".into())
+        .split(',')
+        .filter_map(|x| x.parse().ok())
+        .filter(|&v| v < f.pos.len())
+        .collect();
+    // the skin alone, reindexed, so the solve sees only the body
+    let mut map = vec![u32::MAX; f.pos.len()];
+    let mut pos = Vec::new();
+    for v in 0..f.pos.len() {
+        if f.skin[v] {
+            map[v] = pos.len() as u32;
+            pos.push(f.pos[v]);
+        }
+    }
+    let tris: Vec<[u32; 3]> = f.tris.iter().filter(|t| t.iter().all(|&v| f.skin[v as usize])).map(|t| t.map(|v| map[v as usize])).collect();
+    let weights: Vec<Influences4> = (0..f.pos.len()).filter(|&v| f.skin[v]).map(|v| f.weights[v]).collect();
+    let n = pos.len();
+    let sb = Body { name: "older hero skin".into(), solve_n: n, solve_tris: tris.len(), pos, tris, weights, skel: f.skel.clone(), skin: vec![true; n], cloth: vec![false; n], cloth_tris: Vec::new(), corr: None };
+    // the tee: the garment part holding hlab's vertices
+    let near: Vec<Point3> = ids.iter().filter(|&&v| f.cloth[v]).map(|&v| f.pos[v]).collect();
+    let (geo, ttris) = tee_part(&f.pos, &f.cloth_tris, &near);
+    let bf = with_cloth(&sb, &geo, &ttris);
+    eprintln!("== older hero: {} skin verts / {} tris, tee {} verts / {} tris; hlab vertices on the tee {} of {}", n, sb.solve_tris, geo.len(), ttris.len(), near.len(), ids.len());
+    let e = panel_edges(&bf, &bf.cloth_tris, |_| true);
+    let bow = POSES.iter().position(|p| p.0 == "bow").unwrap();
+    let skin_grid = Grid::new(&sb.pos, 0..n, 0.02);
+    for (lab, opts) in variants() {
+        let w = match &opts {
+            None => sb.weights.clone(),
+            Some(o) => solve(&sb, o),
+        };
+        let mut wf = w.clone();
+        wf.resize(bf.pos.len(), ([0; 4], [1.0, 0.0, 0.0, 0.0]));
+        let rows = tee_rows(&bf, &wf);
+        let fs = pose_folds(&bf, &rows, &e);
+        eprintln!("   {lab:<9} port: bow {:.1} @{}; all {}", fs[bow].0, cm(fs[bow].1), fs.iter().map(|x| format!("{:.1}", x.0)).collect::<Vec<_>>().join(" "));
+        for &v in &ids {
+            let p = f.pos[v];
+            let t = (n..bf.pos.len()).min_by(|&a, &c| length(sub(bf.pos[a], p)).total_cmp(&length(sub(bf.pos[c], p)))).unwrap();
+            let sk = skin_grid.knn(&sb.pos, p, 1).first().map(|x| x.1 as usize).unwrap();
+            eprintln!(
+                "      v{v} {} ({:.1} cm off): port {} | file {} || skin {} ({:.1} cm in): {}",
+                cm(p),
+                length(sub(bf.pos[t], p)) * 100.0,
+                row_names(&f.skel, &rows[t]),
+                row_names(&f.skel, &f.weights[v]),
+                cm(sb.pos[sk]),
+                length(sub(sb.pos[sk], p)) * 100.0,
+                row_names(&f.skel, &w[sk]),
+            );
+        }
+    }
+}
