@@ -710,6 +710,16 @@ fn print_stdout(s: &str) {
 }
 
 fn main() -> ExitCode {
+    // Under WASI (the npm package runs this binary in Node's WASI) the
+    // launcher mounts the host file system and passes the host's working
+    // directory here, so relative, parent and absolute paths all behave as
+    // they do natively.
+    #[cfg(target_os = "wasi")]
+    if let Ok(dir) = std::env::var("MESHFORGE_WASI_CWD") {
+        if let Err(e) = std::env::set_current_dir(&dir) {
+            eprintln!("meshforge: cannot enter the working directory {dir}: {e}");
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let wants_json = !args.iter().any(|a| a == "--text")
         && args.iter().any(|a| {

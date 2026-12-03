@@ -1,0 +1,29 @@
+# meshforge
+
+> meshforge is a pure-Rust, CPU-only 3D modelling and rigging kernel (MIT OR Apache-2.0) for native, wasm and AI agents. Agents drive it with JSON commands (create primitives, select, extrude, inset, bevel, booleans, modifiers, UV unwrap, decimate, glTF export) through the `meshforge` CLI, the Rust `command::Session` or the JavaScript runtime; every reply is JSON with counts, bounding box, warnings, or an error with a hint.
+
+## Start here
+
+- [README](README.md): pitch, quickstart (cargo; npx and Homebrew coming soon), benchmarks against Blender
+- [AGENTS.md](AGENTS.md): the agent loop, budgets, errors, a complete example
+- [SKILL.md](SKILL.md): the same as a drop-in agent skill
+
+## Reference
+
+- [Command API](docs/command-api.md): every JSON command, selectors, result fields, error codes
+- [CLI](docs/cli.md): apply, session files, preview, info, validate, ops, weights, transfer; a worked chair
+- [Browser and node runtime](docs/partii-runtime.md): init, sessions, three.js, workers, budgets, errors
+- [meshforge-wasm](crates/meshforge-wasm/README.md): the wasm-bindgen API
+- [Library](crates/meshforge/README.md): Rust example and cargo features
+- [Mesh core](docs/mesh-core.md): half-edge data structure and invariants
+
+## Quality and speed
+
+- [Benchmarks vs Blender](bench-blender/README.md): speed and quality per op, with job ids and machines
+- [Auto-weights design](docs/auto-weights-design.md): bone heat, transfer, tests
+
+## Optional
+
+- [Changelog](CHANGELOG.md)
+- [Release notes 0.2.0](docs/releases/0.2.0.md)
+- [NOTICE](NOTICE): third-party licences and the papers each algorithm comes from

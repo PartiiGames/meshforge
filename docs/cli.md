@@ -5,8 +5,11 @@ The `meshforge` binary drives the same JSON command API as the Rust library
 and the wasm build (`docs/command-api.md`): a batch you write here runs
 unchanged in the browser.
 
-Build it with `cargo build --release -p meshforge-cli`; the binary is
-`target/release/meshforge`. It is pure Rust with no C dependencies.
+Install it with `cargo install meshforge-cli` (or build it from the
+repository with `cargo build --release -p meshforge-cli`; the binary is
+`target/release/meshforge`). It is pure Rust with no C dependencies. The npm
+package runs the same CLI as WebAssembly (`npx meshforge ...`, single-threaded,
+without the experimental subcommands).
 
 ## Quickstart
 
@@ -426,6 +429,17 @@ stderr of step 3:
 
 If something goes wrong, `{"op":"undo"}` (or `{"op":"undo","steps":3}`)
 against the same session steps back.
+
+## Experimental commands
+
+`face-corner-metrics`, `hair-cards`, `hair-metrics`, `hair-synth`,
+`hair-bench` and `hair-coverage` serve one character pipeline (heads and
+hair cards). They are hidden from `meshforge --help`, may change in any
+release, and are built only with the `experimental` cargo feature (on by
+default; `cargo install meshforge-cli --no-default-features` leaves them out).
+`meshforge <command> --help` still documents each; see
+[face-corner-target.md](face-corner-target.md) and
+[hair-coverage.md](hair-coverage.md).
 
 ## Notes
 

@@ -35,7 +35,7 @@ Runtime dependencies of crates/meshforge-wasm (in addition to the above):
     wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
 - Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
 
-Runtime dependencies of crates/meshforge-cli (binary `meshforge`; publish = false), in addition
+Runtime dependencies of crates/meshforge-cli (binary `meshforge`), in addition
 to crates/meshforge with features "command" and "rayon" (listed above). All pure Rust, no C:
 - clap 4 (MIT OR Apache-2.0), https://github.com/clap-rs/clap; default features off, features
   std, help, usage, error-context, suggestions, derive
@@ -50,6 +50,19 @@ to crates/meshforge with features "command" and "rayon" (listed above). All pure
   hair atlases read by `hair-coverage`
   - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
 - The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
+
+Further crates in the shipped dependency graph (scripts/licenses.mjs lists every crate with its
+licence for each release target from `cargo metadata`; all permissive):
+- serde_json "preserve_order" (meshforge-cli): indexmap, hashbrown, equivalent (MIT OR Apache-2.0),
+  foldhash (Zlib)
+- faer / gemm: gemm-f16, nano-gemm-codegen (MIT), half (MIT OR Apache-2.0), bytemuck_derive
+  (Zlib OR Apache-2.0 OR MIT), zerocopy, zerocopy-derive (BSD-2-Clause OR Apache-2.0 OR MIT),
+  thiserror-impl (MIT OR Apache-2.0, macOS builds)
+- rayon: crossbeam-channel, crossbeam-queue (MIT OR Apache-2.0)
+- build time only: autocfg (Apache-2.0 OR MIT), version_check (MIT OR Apache-2.0)
+- Windows builds: windows-sys, windows_x86_64_gnu (MIT OR Apache-2.0)
+- npm package: the CLI compiled to wasm32-wasip1 contains the same crates as meshforge-cli without
+  rayon and image-webp; bin/meshforge.mjs uses only Node's built-in node:wasi.
 
 web/ preview page:
 - three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from

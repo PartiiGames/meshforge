@@ -10,7 +10,24 @@ A code-first, CPU-only 3D modelling kernel in pure Rust. It builds for native ta
 - **I/O:** glTF 2.0 import and export (including `EXT_meshopt_compression` decoding) and OBJ import, bytes in and bytes out.
 - **Agent command API:** a JSON-in, JSON-out `command::Session` with selection, undo and redo, built for AI agents to drive.
 
-## Example
+## Example: the command API
+
+The JSON command API is what the CLI, the wasm build and AI agents use
+(reference: `docs/command-api.md` in the repository):
+
+```rust
+use meshforge::command::Session;
+
+let mut s = Session::new();
+let reply = s.apply_json(r#"[
+  {"op":"create_primitive","kind":"cube","name":"crate"},
+  {"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3},
+  {"op":"export_glb","object":"crate"}
+]"#);
+assert!(reply.contains(r#""ok":true"#));
+```
+
+## Example: the Rust API
 
 ```rust
 use meshforge::weights::{auto_weights, TriMeshRef};
@@ -40,13 +57,13 @@ assert_eq!(weights.len(), tris.positions.len());
 
 ## Cargo features
 
-Everything except `face`, `hair` and `rayon` is on by default, so `meshforge = "0.1"` gets the
+Everything except `face`, `hair` and `rayon` is on by default, so `meshforge = "0.2"` gets the
 whole kernel. For a smaller build (wasm especially), turn defaults off and
 pick what you need:
 
 ```toml
 # auto skin weights, weight transfer and glTF only (what hlab's wasm uses)
-meshforge = { version = "0.1", default-features = false, features = ["gltf", "weights"] }
+meshforge = { version = "0.2", default-features = false, features = ["gltf", "weights"] }
 ```
 
 | feature | default | what it adds | needs |
@@ -59,8 +76,8 @@ meshforge = { version = "0.1", default-features = false, features = ["gltf", "we
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
-| `face` | off | face refinement for hlab-style heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
-| `hair` | off | hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
+| `face` | off | **experimental**: face refinement for hlab-style heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
+| `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
 
 Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
@@ -73,6 +90,9 @@ With `command` on and `uv`, `boolean` or `decimate` off, those commands
 still parse but answer `{"code":"unsupported_op","op":..,"feature":..,"hint":..}`,
 and `command::schema::ops_schema()` lists them under `unavailable_ops`
 instead of `ops`.
+
+`face` and `hair` are experimental: they serve one character pipeline and
+may change in any release.
 
 `scripts/check-features.sh` in the repository builds and lints every
 combination (each feature alone, none, the weights set, all) for native and
