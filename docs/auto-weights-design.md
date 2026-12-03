@@ -1579,6 +1579,144 @@ hashes (job e901def4, luzz).
 - clippy with `-D warnings`;
 - `scripts/check-features.sh`.
 
+## 20. Spine spread: the trunk's share goes to the spine by height (hlab's tee report, 2026-12-02)
+
+hlab's report: with meshforge 1ee2048's body weights their tee folds more
+than 10° worse than with MakeHuman's in 47 game and 43 hero cells. The fold
+is hlab's measure: the largest growth of a welded tee edge's dihedral angle,
+posed against bind. hlab named four areas. Each was checked on hlab's uncut
+baseline bodies by profiling the rows (spine-chain shares on the front
+midline, at the armpit, at hlab's cell corners) and by turning each pass
+off in turn (`tests/tee_fold.rs`, `tee_body`; farm jobs 29d9ea29, 8bd85871,
+fcc4b4b5).
+
+### 20.1 Causes
+
+1. **Belt line in `bow`** (the hip crease pass, §16). Heat leaves 0.5–0.8
+   leg weight on the belly up to the navel; the hip crease cap takes it off
+   and gave it all to `Hips`. On the man (game, front midline, y 102–121
+   cm) the rows held Hips 0.31–0.72; MakeHuman's hold the spine joints
+   there (y 111.7: Spine 0.03, Spine1 0.64, Spine2 0.28). `bow` turns every
+   spine joint, so the belly stayed behind on `Hips` while the rows above
+   it turned. Skin fold under the tee in bow, man game: 59.5° with the
+   1ee2048 options, 126.1° with the hip pass off (the legs hold the
+   belly), MakeHuman 10.6°.
+2. **Chest front / armpit** (the clavicle pass, §18). Heat gives the
+   girdle 0.49–0.91 of the front of the chest from the notch down to the
+   ribs (y 127–143); the pass caps it and gave the excess to the clavicles'
+   parent, `UpperChest`, which then held 0.62–0.93 down to the ribs.
+   MakeHuman's split there: Chest 0.38–0.77, UpperChest 0.01–0.50 (the
+   Chest|UpperChest boundary sits about 6 cm over the `UpperChest` joint on
+   the front). In reaches and twists the lower chest then turned with the
+   top of the spine.
+3. **Collar** (man, [-7.7, 156.5, 2.2] cm). Heat itself, not a pass: any
+   pass off leaves it. MakeHuman: UpperChest 0.22, Neck 0.47, neck chain
+   above 0.17, girdle 0.15. Ours: UpperChest 0.23, Neck 0.11, above 0.16,
+   girdle 0.50. hlab's tee collar copies the skin rows under it (their neck
+   glue), so the collar moved with the shoulders.
+4. **Tall, arms raised / big shrug, back [-1, 135, -6]** (35 → 111°).
+   From the 1ee2048 file's rows at hlab's corners (job 8bd85871): the back
+   beside the spine holds girdle and arm weight (x 8 cm: Chest 0.55,
+   UpperChest 0.15, LeftShoulder 0.15, LeftArm 0.15) where MakeHuman's holds
+   Chest 0.57, UpperChest 0.22, Spine2 0.17 and 0.04 arm twist; the midline
+   row next to it has 0.10. Raising the arm takes the 0.30 with it. No pass
+   writes the back (the clavicle cap is front-only), so this is heat. hlab
+   shipped no uncut tall body, and the tee files' skin is cut under the tee
+   (a re-solve on it matches nothing: row gap 0.5, job f65bef43), so this
+   one is diagnosed, not fixed. On the man's baseline the back midline is
+   close to MakeHuman's and arms raised / big shrug are below MakeHuman's
+   (16.7 / 45.1 against 43.3 / 64.9, game).
+
+### 20.2 Fix: `spine_spread` (default on)
+
+[`AutoWeightsOptions::spine_spread`], `weights/heat/spine.rs`:
+
+- **Spine chain by height.** The chain is the clavicles' parent and its
+  ancestors down to the `Hips`/`Pelvis` joint. Joint `i` owns the heights
+  from its bind height to the next joint's; each boundary is blended over
+  ±`SH` = 0.15 of the chain's height (±5.7 cm on the man; MakeHuman's
+  blends are about ±7 cm). Heights are made non-decreasing (hlab's woman
+  has `Spine` 0.4 mm under `Hips`). A weight pushed at a point is split
+  over at most two neighbouring spine joints, continuously, by height
+  alone.
+- **Hip crease pass.** The legs' excess goes to the chain by height, not
+  to `Hips`. The pelvis below the Hips|Spine blend still goes to `Hips`
+  alone, so §16's reason for not spreading (spine weight on the front of
+  the pelvis pinching in a jump) still holds: the jump clip gate passes.
+  The rows it wrote get the continuous top-k (§18.1) right after the pass.
+- **Clavicle pass.** The girdle's excess on the chest goes to the chain by
+  height, not to `UpperChest`.
+- **Neck base cap** (`neck_cap`). The clavicle pass also caps the girdle
+  beside the neck's base: nothing kept within `NR0` = 0.35 clavicle lengths
+  of the neck joint (horizontally), no cap from `NR1` = 0.8, fading in from
+  `NQ0` = 0.1 to `NQ1` = 0.35 clavicle lengths over the clavicle head and
+  out from `NT0` = 0.3 to `NT1` = 0.5 over the neck joint (so the head's
+  rows are never read). That share goes to the neck. On the man (game) the
+  girdle / neck shares at the neck base now follow MakeHuman's (dy 0, x 5–7
+  cm: 0.01/0.46 and 0.07/0.51 against MakeHuman's 0.03/0.48 and 0.10/0.51;
+  1ee2048: 0.35/0.14 and 0.43/0.14).
+
+Rejected in the loops (job ec84bda5): `SH` 0.22 (bow 1–3° better on the man,
+woman full 3° worse); a wider neck cap (`NR0` 0.45, `NR1` 1.1: shrug better
+on the full tiers, 7° worse on the woman game).
+
+### 20.3 Measured
+
+hlab's fold measure was ported (`tests/tee_fold.rs`: their weld, panel,
+9 poses and pose construction, keyed correctives from the shipped files).
+Against `cells.txt` on hlab's 12 game files it reproduces most cells within
+a few degrees (tall arms raised 107.8 vs 111.2, big shrug 110 vs 111, hunch
+46 vs 47.6; r51 bow 91.1 vs 92.6; athlete bow 33.5 vs 35.2; MakeHuman's bow
+on every body) but not all: the man's collar cells (shoulders forward down
+34.8 vs 135.9), the heavy and older bow (98 vs 34.3, 148 vs 107.4) and some
+of MakeHuman's heavy cells (48–100 vs 20–41). hlab's cell corners lie
+2.4–6.6 mm from the files' vertices, so their meshes or panel may differ
+from the shipped files (jobs 29d9ea29, ad6eefae, 6384ae64). Our
+approximation of hlab's body-to-tee steps (`tee_rows`) is further off (row
+gap 0.11–0.19 to the files' tee rows), so the gate below is the skin fold
+under the tee (skin within 4 cm of the tee, off the head and hands), as
+the brief allows where only the body can be measured.
+
+Skin fold under the tee, hlab's measure (LBS, no correctives), on hlab's
+uncut baselines. 1ee2048's options → this branch (MakeHuman), degrees.
+Farm job 700011a2 (luzz-cloned branch at 1bdf925). Bold: worse than
+MakeHuman by more than 2°.
+
+| body | fwd down | head down | reach cam | reach fwd | hunch | fwd twist | bow | arms raised | big shrug |
+|---|---|---|---|---|---|---|---|---|---|
+| man phone | 15.3 → 9.2 (17.4) | 10.4 → 11.2 (27.1) | 8.3 → 8.9 (16.5) | 8.2 → 8.2 (17.6) | 9.9 → 9.4 (22.3) | 19.2 → 19.5 (39.7) | 0.0 → 1.5 (3.9) | 15.3 → 12.1 (25.4) | 30.6 → 40.4 (55.9) |
+| man game | 21.7 → 23.0 (42.6) | 18.6 → 17.4 (39.7) | 29.4 → **30.0** (25.2) | 28.7 → 21.6 (38.2) | 21.5 → 12.1 (41.8) | 25.3 → 20.3 (44.7) | 59.5 → **17.2** (10.6) | 43.2 → 16.7 (43.3) | 43.4 → 45.1 (64.9) |
+| man full | 63.9 → **59.3** (29.0) | 48.7 → **43.8** (37.6) | 58.0 → **55.5** (27.7) | 38.5 → 35.7 (47.3) | 38.3 → **34.3** (32.2) | 37.9 → 33.1 (42.7) | 109.7 → **39.9** (13.4) | 42.4 → 21.3 (75.9) | 52.6 → 44.6 (53.8) |
+| woman phone | 17.6 → **19.8** (15.8) | 16.1 → 24.3 (22.4) | 12.2 → 14.9 (16.2) | 12.1 → 10.5 (21.1) | 15.3 → 18.4 (18.4) | 30.2 → **43.3** (32.6) | 3.0 → 3.6 (4.5) | 31.3 → 15.0 (23.4) | 39.1 → **63.0** (32.6) |
+| woman game | 32.1 → 32.1 (44.3) | 23.0 → 23.0 (41.8) | 33.8 → **33.8** (31.5) | 26.7 → 26.7 (58.0) | 32.0 → 17.9 (43.3) | 38.0 → 38.0 (47.5) | 29.8 → **32.6** (18.5) | 47.6 → 28.3 (58.0) | 80.8 → **58.5** (50.1) |
+| woman full | 50.2 → 32.5 (42.8) | 38.3 → 25.2 (42.2) | 42.5 → **28.7** (23.0) | 26.0 → 21.7 (44.3) | 34.3 → 20.4 (43.3) | 31.0 → 36.7 (48.7) | 34.2 → **25.4** (20.7) | 47.9 → 24.9 (69.9) | 61.3 → **64.2** (56.4) |
+
+37 of 54 cells are at or under MakeHuman's. 16 are more than 2° over it,
+as with 1ee2048's options (16), but more than 10° over it: 6 cells, down
+from 9, and the largest excess drops from 96° (man full bow) to 30°.
+What is left:
+
+- **Belly in bow.** Fixed on the man (game 59.5 → 17.2, full 109.7 →
+  39.9; the full tier's bow fold has moved to the side of the pectoral,
+  [-11, 136, 14], item below). On the woman the belly row's split is now
+  heat's own spine split, not `Hips` (y 105: Spine1 0.17, Spine2 0.62
+  against MakeHuman's Spine1 0.60, Spine2 0.28), and the bow fold stays at
+  [2, 109, 14] (32.6; hip pass off 20.9). Re-splitting the whole trunk's
+  spine share by height, not only the passes' excess, is the next step.
+- **Side of the pectoral, full man** ([-13, 135, 12]: fwd down, head down,
+  reach, hunch, bow). §18.4's open cell (the girdle share rising 0.02 →
+  0.29 in 3 cm). Not this pass: 1ee2048's options fold there as much.
+- **Collar shrug and twist on the phone woman** (39.1 → 63.0, 30.2 →
+  43.3). The neck base cap; it helps the game and full tiers (woman game
+  shrug 80.8 → 58.5, man full 52.6 → 44.6) and hurts this coarse tier.
+- **Reach to camera on the man game and the woman game** (back at [7, 121,
+  -3] on the woman, the pectoral on the man): unchanged from 1ee2048.
+
+hlab's tee itself could not be gated here (the port's collar and heavy/
+older bow cells do not reproduce, and the tee-rows approximation is off by
+0.11–0.19). The branch needs hlab's run of their own measure before it
+replaces 1ee2048.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

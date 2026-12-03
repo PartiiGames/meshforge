@@ -343,10 +343,12 @@ fn cc0_shoulder_style() {
     // §20) takes the fifth weight off the top four, so a waist row that
     // carries a little arm weight (the arm hanging beside it) differs
     // between the styles by a small share there too.
-    let (heat_ns, hlab_ns) = (
-        style_s(ShoulderStyle::Heat, false, false),
-        style_s(ShoulderStyle::Hlab, false, false),
-    );
+    let no_spread = [false, true].map(|pass| {
+        (
+            style_s(ShoulderStyle::Heat, pass, false),
+            style_s(ShoulderStyle::Hlab, pass, false),
+        )
+    });
     let (heat, hlab) = (
         style(ShoulderStyle::Heat, true),
         style(ShoulderStyle::Hlab, true),
@@ -419,8 +421,10 @@ fn cc0_shoulder_style() {
             if near(v) || small_arm_only(&heat[v], &hlab[v]) {
                 continue;
             }
+            let (heat_ns, hlab_ns) = &no_spread[pass as usize];
             let by_pass = (pass && (heat[v] != heat_nc[v] || hlab[v] != hlab_nc[v]))
-                || (!pass && (heat[v] != heat_ns[v] || hlab[v] != hlab_ns[v]));
+                || heat[v] != heat_ns[v]
+                || hlab[v] != hlab_ns[v];
             let d = max_delta(&heat[v], &hlab[v]);
             assert!(
                 by_pass && d < 0.02,
