@@ -466,3 +466,32 @@ one smooth swept layer of long cards. Ours is chunky clump cards, and in the
 three-quarter view the scalp shows through the gaps between them. That is
 what is left of the still-image holes (C17x 3.51 vs 0.31). The fix is a
 smoother swept outer layer, not more inner cards.
+
+## Loop D: bob game (D1-D4, 2026-12-03)
+
+Merging builder (B7) on bob game: only still-image holes fail, 2.28 vs
+1.57 (the mean of the front, three-quarter and back views). The hole masks
+(D1, `covdbg/holes_001.png` and `holes_005.png`) put the holes at the
+front of the crown, where the fringe combs forward and the rest combs back
+and to the sides.
+
+| bob game variant | holes stills | note |
+|---|---|---|
+| B7 merging (D1) | 2.28 | |
+| fill budget 0.15 (D2a) | 2.21 | |
+| clump width x4.5 (D2c) | 2.49 | overdraw fails |
+| dense share 0.8 (D2b) | 1.92 | |
+| hybrid, 20 inner cards (D3h20) | 2.16 | |
+| **hybrid, 40 inner cards (D3h40, D4)** | **1.47** | every gate passes |
+| placement (D1p) | 0.67 | gates pass, but the front trim removes the fringe: not usable for fringe styles |
+
+Hybrid (`MF_HYBRID=N`; bob game default 40): the merging builder plus a
+flat inner layer of N placed cards. These come from placement's first
+pass, laid from the crown and never merged.
+
+D4, code c8c20b0 defaults, ours / bake:
+- bob hero passes: holes 0.97/1.11 and 0.21/0.69; cc 30300/37291; flare
+  p95 0.40/0.43, max 2.69/4.10; od 34.4/36.2; coherence p10 0.79/0.38.
+- bob game passes: holes 1.47/1.57 and 0.18/1.14; cc 2998/4278;
+  c-head>root 60/118; flare p95 0.89/1.12, max 2.88/6.85; od 15.2/16.2;
+  coherence p10 0.75/0.80 (not a gate item; just under the bake).
