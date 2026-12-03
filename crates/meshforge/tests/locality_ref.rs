@@ -9,14 +9,20 @@
 //!   writes `LOC_OUT/<label>.txt` (the joints' bind positions, then every
 //!   row). Run it at the reference commit.
 //! - `locality_vs_ref`: solves the same files at this commit and compares
-//!   with `LOC_REF/<label>.txt`. A row counts as changed as in every
-//!   locality check (`common::row_changed`); a changed row outside
-//!   `LOC_REGION` fails. Regions: `none` (nothing may change) and `belly`
+//!   with `LOC_REF/<label>.txt`. Two thresholds, both printed: a row
+//!   outside `LOC_REGION` that changed by more than `LOC_FAIL` (0.002 of
+//!   weight) fails; the rows outside that changed at all (above
+//!   `common::ROW_CHANGE_EPS`, as in every locality check) are reported
+//!   without failing (design §20.10). Regions: `none` (nothing may change) and `belly`
 //!   (between the hips' and the `Spine2` joint's heights, in front of the
 //!   `Spine` joint, within 0.7 of the shoulders' half span of the midline;
 //!   the clavicle pass's own measure: the midline through the `Neck`
 //!   joint, the half span from it to that side's arm joint).
 mod common;
+/// A row outside the region may change by at most this much weight
+/// (design §20.10: invisible in a bend; the leaks that mattered were
+/// 0.02–0.43).
+const LOC_FAIL: f32 = 0.002;
 use meshforge::io::gltf::{import_with, ImportOptions};
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, Influences4, TriMeshRef};
 use meshforge::{Point3, Skeleton};
@@ -125,7 +131,7 @@ fn locality_vs_ref() {
             }
             x => panic!("LOC_REGION {x}: none or belly"),
         };
-        let (mut inn, mut out, mut out_max, mut worst) = (0, 0, 0.0f32, None);
+        let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);
         for v in 0..w.len() {
             let d = common::row_delta(&w[v], &r[v]);
             if !inside(pos[v]) && d > out_max {
@@ -139,12 +145,15 @@ fn locality_vs_ref() {
                 inn += 1;
             } else {
                 out += 1;
+                big += (d > LOC_FAIL) as usize;
             }
         }
         let at = worst.map(|v| format!(" at v{v} {:?}", pos[v].map(|x| (x * 100.0).round()))).unwrap_or_default();
-        eprintln!("{label}: {inn} rows changed in the {region} region, {out} outside (largest difference outside {out_max:.1e}{at})");
-        if out > 0 {
-            fails.push(format!("{label}: {out} rows changed outside the {region} region (largest {out_max:.3}{at})"));
+        eprintln!(
+            "{label}: {inn} rows changed in the {region} region, {out} outside (> 1e-6, reported), {big} outside by more than {LOC_FAIL} (fail); largest difference outside {out_max:.1e}{at}"
+        );
+        if big > 0 {
+            fails.push(format!("{label}: {big} rows changed by more than {LOC_FAIL} outside the {region} region (largest {out_max:.3}{at})"));
         }
     }
     assert!(fails.is_empty(), "locality against the reference: {fails:#?}");

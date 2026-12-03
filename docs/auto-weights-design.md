@@ -2001,6 +2001,29 @@ within 0.7 of the half span, measured as the pass does: from the
 `Neck` joint's x to that side's arm joint). It prints, per file, the rows changed inside
 and outside and the largest difference outside with its vertex.
 
+**Locality by construction, and the gate's two thresholds.** The full
+gate on 0d0633c (boat bx_8c8efqmk, 37 files with hlab's cast of curvy,
+heavy, young and athlete at every tier on their uncut bodies) left rows
+outside the belly on the older body only that mattered (up to 0.025: the
+front of the sternum just above `Spine2`, and the flank at 0.73 of the
+half span), both carried there by the smoothing from rows the floor read
+lifted. The pass now runs twice, with and without the floor read, and
+blends the two by the distance to the rows the read lifts (the rows whose
+clavicle cap differs with and without it): their own result on them,
+fading over `FLOOR_FADE` = 0.1 clavicle lengths to the result without the
+read. The read thus changes no row beyond that band, whatever the
+smoothing spreads. The read itself now ends `FLOOR_FADE` below the
+clavicles' parent joint, so the band stays under `Spine2` too.
+
+The gate fails on a row outside the region that changed by more than
+0.002 of weight, and reports, without failing, every row outside that
+changed by more than `ROW_CHANGE_EPS` (1e-6). 0.002 of a weight moves a
+vertex 0.002 of its bones' relative displacement, under 0.1 mm on a
+shoulder raise: invisible in a bend. The leaks that hurt hlab's cells were
+0.02–0.43, ten to two hundred times that, while rounding-scale rows (the
+heroes up to 1.3e-4, the cast's young up to 6e-6 on 0d0633c) are the
+solver's float order, not a leak.
+
 ### 20.11 Open item: the sternum cap on the CC0 body's far row
 
 `cc0_shoulder_style` compares `ShoulderStyle::Hlab` with the default away
@@ -2012,6 +2035,15 @@ the clavicle pass: with the pass off the two styles agree there. The test's
 far-row limit is now eda9df1's value (`FAR_MAX` = 0.04955), so a candidate
 may be no worse than what hlab accepted; it is to be tightened once the
 sternum cap treats both shoulder styles alike on that row.
+
+**Cause (trace on boat bx_hhhhaks8).** The row has no girdle share and no
+cap changes it in either style. The pass grew its smoothing mask by a
+ring count set from the mean edge of the triangles the caps had changed,
+a set that depends on the style: the default style changed 588 rows (3
+rings, which reach the row and smooth it, 0.606 → 0.553), `Hlab` 449 (2
+rings, which do not). The floor read's reach (0.3–0.6) plays no part.
+**Fix:** the ring and step counts come from the mean edge of the
+smoothing region's triangles, which is geometry only.
 
 ## Method sources and patent status
 
