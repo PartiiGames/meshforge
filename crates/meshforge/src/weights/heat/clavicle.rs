@@ -140,6 +140,10 @@ const NR0: f32 = 0.35;
 const NR1: f32 = 0.8;
 const NQ0: f32 = 0.1;
 const NQ1: f32 = 0.35;
+/// The neck base cap fades out from `NT0` to `NT1` clavicle lengths over
+/// the neck joint (the crew collar sits at +0.25 on hlab's man).
+const NT0: f32 = 0.3;
+const NT1: f32 = 0.5;
 const SMOOTH_R: f32 = 0.27;
 
 struct Girdle {
@@ -160,9 +164,9 @@ struct Girdle {
 }
 
 /// Neck base cap (design §20.2): girdle cap at `p` by the horizontal
-/// distance from the neck joint (`R0`..`R1` clavicle lengths: none to no
-/// cap) and the height over the clavicle head (`Q0`..`Q1`: none to full),
-/// or `None` where there is none.
+/// distance from the neck joint (`NR0`..`NR1` clavicle lengths: nothing
+/// kept to no cap), fading in with the height over the clavicle head
+/// (`NQ0`..`NQ1`), or `None` where there is none.
 fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     let (_, np) = gd.neck?;
     let (r0, r1, q0, q1) = (tune("NR0", NR0), tune("NR1", NR1), tune("NQ0", NQ0), tune("NQ1", NQ1));
@@ -171,12 +175,18 @@ fn neck_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     if up <= 0.0 {
         return None;
     }
+    // and fades out over the neck (`NT0`..`NT1` over the neck joint), so
+    // the head's rows are never read
+    let top = 1.0 - smoothstep(((p[1] - np[1]) / gd.l - NT0) / (NT1 - NT0));
+    if top <= 0.0 {
+        return None;
+    }
     let rho = ((p[0] - np[0]).powi(2) + (p[2] - np[2]).powi(2)).sqrt() / gd.l;
     let side = smoothstep((rho - r0) / (r1 - r0));
     if side >= 1.0 {
         return None;
     }
-    Some(1.0 - up * (1.0 - side))
+    Some(1.0 - up * top * (1.0 - side))
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
