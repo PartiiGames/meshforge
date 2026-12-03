@@ -100,6 +100,10 @@ name = "chest_fold"
 required-features = ["weights", "gltf"]
 
 [[test]]
+name = "tee_fold"
+required-features = ["weights", "gltf"]
+
+[[test]]
 name = "thumb_band"
 required-features = ["weights", "gltf"]
 
