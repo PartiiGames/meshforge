@@ -9,17 +9,29 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 VER=${1:?usage: $0 <version> <release dir>}
 REL=$(cd "${2:?usage: $0 <version> <release dir>}" && pwd)
-# Some farm nodes run jobs with HOME=/nonexistent; Homebrew needs a real,
-# writable HOME (taps, cache, logs), so give it a job-local one.
-JOBHOME=$(mktemp -d)
-export HOME=$JOBHOME HOMEBREW_CACHE=$JOBHOME/cache HOMEBREW_LOGS=$JOBHOME/logs HOMEBREW_TEMP=$JOBHOME/tmp
-export XDG_CONFIG_HOME=$JOBHOME/.config XDG_CACHE_HOME=$JOBHOME/.cache XDG_DATA_HOME=$JOBHOME/.local/share
-mkdir -p "$HOMEBREW_TEMP" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
-echo "HOME=$HOME (passwd home: $(getent passwd "$(id -u)" | cut -d: -f6))"
+# Prefer the default prefix (/home/linuxbrew/.linuxbrew, needs passwordless
+# sudo once) with the user's real HOME: Homebrew's build sandbox refuses a
+# prefix that sits inside a directory it lets formulae write to (HOME, TMP).
+# Fallback (farm nodes whose job user has HOME=/nonexistent): a job-local
+# HOME and prefix, which installs only where Homebrew has no sandbox.
+PHOME=$(getent passwd "$(id -u)" | cut -d: -f6 || true)
+if sudo -n true 2>/dev/null && [ -d "$PHOME" ] && [ -w "$PHOME" ]; then
+  export HOME=$PHOME
+  sudo mkdir -p /home/linuxbrew && sudo chown "$(id -u):$(id -g)" /home/linuxbrew
+  B=/home/linuxbrew/.linuxbrew
+  # Never touch an existing Homebrew: this script is for throwaway VMs.
+  [ ! -e "$B" ] || { echo "brew-smoke: $B already exists; run it on a fresh VM"; exit 1; }
+else
+  JOBHOME=$(mktemp -d)
+  export HOME=$JOBHOME HOMEBREW_CACHE=$JOBHOME/cache HOMEBREW_LOGS=$JOBHOME/logs HOMEBREW_TEMP=$JOBHOME/tmp
+  export XDG_CONFIG_HOME=$JOBHOME/.config XDG_CACHE_HOME=$JOBHOME/.cache XDG_DATA_HOME=$JOBHOME/.local/share
+  mkdir -p "$HOMEBREW_TEMP" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+  B=$JOBHOME/brew
+fi
+echo "HOME=$HOME (passwd home: $PHOME) prefix=$B"
 # Homebrew's own Ruby: a system Ruby with another Bundler breaks `brew test`.
 export HOMEBREW_FORCE_VENDOR_RUBY=1
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_ENV_HINTS=1
-B=$JOBHOME/brew
 git clone -q --depth 1 https://github.com/Homebrew/brew "$B"
 export PATH="$B/bin:$PATH"
 brew --version
