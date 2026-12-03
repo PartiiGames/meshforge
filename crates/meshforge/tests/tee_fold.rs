@@ -815,7 +815,10 @@ fn print_profile(b: &Body, mask: &[bool], sets: &[(&str, &[Influences4])]) {
 }
 
 /// hlab's cell spots (cm, the bodies named): (body, label, point).
-const SPOTS: [(&str, &str, [f32; 3]); 12] = [
+const SPOTS: [(&str, &str, [f32; 3]); 14] = [
+    // the man's worst bow skin edges (full: upper chest front; game: belly)
+    ("man", "chest front R", [-10.5, 136.0, 14.0]),
+    ("man", "belly", [-1.5, 114.5, 14.0]),
     ("man", "collar", [-7.7, 156.5, 2.2]),
     // hlab's worst hero edges on eda9df1: shoulders back (back armpit) and
     // bow (front armpit)
