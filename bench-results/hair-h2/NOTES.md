@@ -245,3 +245,69 @@ relative to the chain root, so air moves with the body. Skinning (chain blend,
 cross-card smoothing, root pin and bind) is a convex mix of the verlet chains'
 transforms; it cannot add energy. Nothing sway-like to flag. The bake runs on
 the same verlet in the run sheets.
+
+## Loop A: hairline (LA, 2026-12-03)
+
+Code: e5bba18 + 3965469 (switches) + ab72c86 (test). Now the H2 default:
+
+1. **Baby cards.** Baby strands are spaced out to ~340 seeds at hero (24 at
+   game). Each seed gets one flat card on the baby (hairline) tile:
+   15 x 20 mm at hero, 23 x 30 mm at game, 3 rows (2 at game). Cards lie on
+   the scalp and are combed with the baby strands within the seed spacing. A
+   card whose tip would leave the wanted coverage moves back along its flow.
+   Baby strands no longer get cards of their own. (`BandOptions::baby_cards`,
+   `baby_size`; `CardKind::Baby`.)
+2. **No bands** at either tier: no hairline or parting band. The parting
+   guard stays.
+3. **Root sink.** The root row of every guide card moves 4-8 mm (game
+   2-6 mm) into the head, along the scalp normal
+   (`CardOptions::root_sink`, `cleanup::sink_roots`).
+
+Switches: `MF_HAIRLINE=bands` restores L45. `MF_LA_OFF=sink|baby|bands`
+turns one change off.
+
+Jobs:
+- LA: be1dc0f7, a2dd59e5, e73c8f77, 88878ec9 (the man, bob, long and wavy
+  cells);
+- without sink: 8173c01b, 7c30fd29;
+- bands kept: 6d478f98, 695f3d82.
+
+Outputs are in workspace `results/LA*`. Keys are in
+`scratchpad-keep/hair2-LA*`.
+
+**Structure: the targets were hit.** Hero baby cards: 340, 15 x 20 mm,
+elevation -4 deg, root on the scalp. The bake has 304-383 at 14-16 x 19-23 mm,
+-3 deg. Guide roots now sit -8/-7/-5 mm (p10/50/90) at hero and -6/-4/-2 mm at
+game; the bake has -7/-5/-3. There are no band cards. The flakes are gone on
+bob, long and wavy. Man still has 225 short guide cards standing off the
+scalp: these are its own short clumps, not baby strands.
+
+**Gates: every cell regressed.** Before (S5) 5 of 8 cells passed; after loop
+A, 0 of 8 pass. Most of the regression is holes:
+
+| holes %, stills / run | S5 | LA | LA, no sink | LA, bands kept | bake |
+|---|---|---|---|---|---|
+| man hero | 4.8 / 9.2 | 20.7 / 17.4 | 15.9 / 11.2 | 11.0 / 13.8 | 24.7 / 2.0 |
+| man game | 10.3 / 19.9 | 44.7 / 49.7 | 26.8 / 38.3 | 13.6 / 28.1 | 0.3 / 2.6 |
+| wavy hero | 0.5 / 0.7 | 16.8 / 2.8 | 13.7 / 1.9 | 1.0 / 1.0 | 11.5 / 3.8 |
+| wavy game | 0.6 / 0.7 | 1.3 / 2.3 | 0.8 / 1.3 | 1.0 / 1.3 | 2.8 / 5.2 |
+| bob hero | 0.4 / 0.4 | 1.4 / 1.0 | | | 1.1 / 0.7 |
+| bob game | 0.9 / 0.9 | 2.8 / 3.1 | | | 1.6 / 1.1 |
+| long hero | 0.4 / 0.4 | 11.2 / 6.0 | | | 17.5 / 2.4 |
+| long game | 0.3 / 0.4 | 3.5 / 2.7 | | | 1.8 / 3.1 |
+
+The bands were our base layer. Without them, scalp shows between the main
+cards, because ours have no dense inner layer under them (loop B). The sink
+adds to the holes: a sunk first segment hides the card where it leaves the
+scalp. It also raises the card-head crossing count by construction: man hero
+2026 vs 1684 for the bake, and 92 without the sink. The other gates hold:
+- stability: same as before;
+- excursion: 0 everywhere;
+- overdraw: below the bake everywhere;
+- flare: within 0.4 mm of before (bob hero p95 0.48 vs 0.43 for the bake,
+  max 4.5 vs 4.1; wavy max 4.0-5.2 vs 3.8-4.2).
+
+With bands kept (baby cards and sink on), wavy hero passes every gate,
+including the flare p95 that S5 failed (0.51 vs 0.61). Wavy game fails only
+flare max. Dropping the bands accounts for nearly all of the holes on wavy,
+and for about half of them on man.
