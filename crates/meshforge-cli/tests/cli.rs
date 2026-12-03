@@ -1458,7 +1458,10 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
         None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(r.json()["result"]["new_tags"], json!(["bottom", "cap", "side", "top"]));
+    assert_eq!(
+        r.json()["result"]["new_tags"],
+        json!(["bottom", "cap", "side", "top"])
+    );
     // Select by tag, extrude, bevel the new rim: no ids anywhere.
     let batch = r#"[
       {"op":"select","object":"mug","select":{"tag":"top"}},

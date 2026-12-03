@@ -1315,9 +1315,8 @@ impl Session {
         if edges.is_empty() {
             warnings.push("the edge selector matched no edges; nothing was cut".into());
         } else if reps.is_empty() {
-            warnings.push(
-                "none of the selected edges lies on a ring of quads; nothing was cut".into(),
-            );
+            warnings
+                .push("none of the selected edges lies on a ring of quads; nothing was cut".into());
         }
         Ok((reps, warnings))
     }
@@ -1655,10 +1654,9 @@ impl Session {
                 tags::mark_cutter(&mut other);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
-                let res =
-                    self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
-                        edit_ops::boolean(m, &other, mode, limit)
-                    })?;
+                let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
+                    edit_ops::boolean(m, &other, mode, limit)
+                })?;
                 // The result carries the operand's UVs too.
                 self.objects[idx].uv0_generated &= other_generated;
                 Ok(res)

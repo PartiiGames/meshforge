@@ -240,7 +240,11 @@ pub(crate) fn evaluate(
         Selector::Tag(name) => {
             let mask = super::tags::mask(m, name)
                 .ok_or_else(|| super::tags::unknown(m, object, "select.tag", name))?;
-            let ids = m.faces().map(|f| f.raw()).filter(|&f| mask[f as usize]).collect();
+            let ids = m
+                .faces()
+                .map(|f| f.raw())
+                .filter(|&f| mask[f as usize])
+                .collect();
             Selection::new(Domain::Faces, ids)
         }
         Selector::None => Selection {

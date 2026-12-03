@@ -293,9 +293,11 @@ impl Session {
                 let m = mesh(object)?;
                 let reps = self.loop_cut_rings(idx, sel).ok()?.0;
                 let f = predict_loop_cuts(m, &reps, cuts.unwrap_or(1));
-                Some(Prediction::grow(m, f).field("cuts").hint(
-                    "use fewer cuts, or a narrower select (each ring it touches is cut)",
-                ))
+                Some(
+                    Prediction::grow(m, f)
+                        .field("cuts")
+                        .hint("use fewer cuts, or a narrower select (each ring it touches is cut)"),
+                )
             }
             Command::LoopCut {
                 object,
@@ -699,10 +701,7 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
                 if m.face_degree(f) != 4 {
                     continue;
                 }
-                let pos = m
-                    .face_halfedges(f)
-                    .position(|x| x.raw() == h)
-                    .unwrap_or(0);
+                let pos = m.face_halfedges(f).position(|x| x.raw() == h).unwrap_or(0);
                 hits.push((f.raw(), pos % 2));
             }
         }

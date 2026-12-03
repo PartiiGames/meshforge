@@ -1144,10 +1144,7 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
                         .and_then(Value::as_object)
                         .is_some_and(|o| o.contains_key(&k))
                     {
-                        return (
-                            Some(format!("{}.{n}.{k}", f.name)),
-                            Some("selector".into()),
-                        );
+                        return (Some(format!("{}.{n}.{k}", f.name)), Some("selector".into()));
                     }
                 }
             }
@@ -1185,9 +1182,11 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
     match found.or_else(|| find_mismatch(spec.fields, obj, "")) {
         Some((p, ty)) => (Some(p), ty),
         // A selector's own check failed (e.g. no key, or two): name it.
-        None => match spec.fields.iter().find(|f| {
-            matches!(f.ty, "selector" | "edge_selector") && obj.contains_key(f.name)
-        }) {
+        None => match spec
+            .fields
+            .iter()
+            .find(|f| matches!(f.ty, "selector" | "edge_selector") && obj.contains_key(f.name))
+        {
             Some(f) => (Some(f.name.to_string()), Some(f.ty.to_string())),
             None => (None, None),
         },
@@ -1776,12 +1775,19 @@ mod tests {
                 .unwrap_or_else(|e| panic!("edge selector {}: example: {e}", k.key));
             parse(&json!({"op":"bevel","object":"a","width":0.1,"select":v})).unwrap();
         }
-        assert_eq!(declared, parser, "edge selector keys differ from the parser");
+        assert_eq!(
+            declared, parser,
+            "edge selector keys differ from the parser"
+        );
         let e = serde_json::from_value::<EdgeSelect>(json!({"edges": "__bogus__"}))
             .expect_err("unknown rule rejected")
             .to_string();
         let rules: BTreeSet<String> = EDGE_RULES.iter().map(|s| s.to_string()).collect();
-        assert_eq!(expected_names(&e), rules, "edges rules differ from the parser");
+        assert_eq!(
+            expected_names(&e),
+            rules,
+            "edges rules differ from the parser"
+        );
         for ex in edge_selector_schema()["examples"].as_array().unwrap() {
             serde_json::from_value::<EdgeSelect>(ex.clone()).unwrap();
         }
@@ -1827,7 +1833,16 @@ mod tests {
             .unwrap();
         assert_eq!(ex["fields"][2]["name"], "distance");
         assert_eq!(ex["fields"][2]["required"], true);
-        assert_eq!(s["selector"]["exactly_one_of"].as_array().unwrap().len(), 10);
-        assert_eq!(s["edge_selector"]["exactly_one_of"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            s["selector"]["exactly_one_of"].as_array().unwrap().len(),
+            10
+        );
+        assert_eq!(
+            s["edge_selector"]["exactly_one_of"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 }

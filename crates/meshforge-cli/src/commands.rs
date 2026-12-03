@@ -184,7 +184,10 @@ pub fn commands(op: Option<&str>) -> CliResult<Out> {
         let mut t = op_text(&j, true);
         for (key, title) in [
             ("selector", "selector (\"select\" holds exactly one key)"),
-            ("edge_selector", "edge selector (\"select\" holds exactly one key)"),
+            (
+                "edge_selector",
+                "edge selector (\"select\" holds exactly one key)",
+            ),
         ] {
             let Some(sel) = j[key].as_object() else {
                 continue;
