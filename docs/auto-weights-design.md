@@ -1645,7 +1645,7 @@ and sample hero-woman game 83.6° → 128.3° (125.2°). It falls on sample
 hero-man phone and game, person-1113-00 game, the baseline man's phone
 tier and the baseline woman's game tier (jobs 471b448b before, f2ddfa5c after).
 
-### 19.2 Head down: the spine cap under the chin (hlab, 2026-12-03)
+### 19.2 Head down: the spine cap under the chin, an option (hlab, 2026-12-03)
 
 hlab's report: the head-down skin fold under the chin is worse at 4eb161b
 than with MakeHuman's weights (hlab's own measure, game tier: athlete
@@ -1674,7 +1674,9 @@ MakeHuman's with 4eb161b's pass already (25.4°, 43.9°), and re-solving the
 four shipped game files gives 9–34° after; neither reproduces hlab's
 uncut-solve numbers.
 
-**Fix: the spine cap** (`throat_pass`, last in the face pass). In front of
+**The spine cap** (`throat_pass`, last in the face pass;
+`AutoWeightsOptions::face_throat_cap`, **default off**, see *Not fixed*
+below). In front of
 the neck (faded in from 0.8 `E` behind the neck chain's root over 1 `E`),
 from 0.5 `E` above the clavicles to the chin's underside (0.7 `E` under the
 seam), the share of the joints outside the head and the neck chain is at
@@ -1685,7 +1687,7 @@ the chest keep their rows (0 rows below the clavicles change on every
 probe body; the `tee-weights` track's girdle cap at the neck's base is not
 touched).
 
-**Before → after** (`face_jaw_probes`, chin fold in degrees; MakeHuman's
+**Before → with the cap** (`face_jaw_probes`, chin fold in degrees; MakeHuman's
 rows in brackets; jobs 471b448b at 4eb161b's pass, f2ddfa5c after):
 
 | body | 4eb161b | after | MakeHuman |
@@ -1709,7 +1711,7 @@ Re-solved shipped game files (`face2_shipped`, job 99afabbd): hero man
 23.4 (MakeHuman's rows 33.7), athlete 9.0 (39.9), heavy 33.5 (166.8),
 person-1113-01 24.0 (46.9).
 
-**Not fixed.** Sample person-1113-01 game gets worse (98.9° → 112.7°;
+**Not fixed, so the cap is off by default.** Sample person-1113-01 game gets worse (98.9° → 112.7°;
 MakeHuman 46.9°; the spine cap alone does it: 98.9° with the cap off, job
 1d0fc696). There the head's share falls from 0.5 to 0.1 over 1 cm, 4.5–5.4
 cm under the seam (rows hl_neck02 0.4–0.6 / Jaw 0.1–0.3), where MakeHuman

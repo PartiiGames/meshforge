@@ -83,7 +83,8 @@
 //! are never read, so the arms, the hands, the chest and the legs keep
 //! their weights bit for bit.
 //!
-//! Last, the spine cap under the chin (design §19.2, `throat_pass`): in
+//! Last, optional (`AutoWeightsOptions::face_throat_cap`, default off), the
+//! spine cap under the chin (design §19.2, `throat_pass`): in
 //! front of the neck, from `SC_C·E` above the clavicles up to the chin's
 //! underside, the trunk's share of a row may be at most a ramp from 1 to 0,
 //! and the rest goes to the neck chain. This one reads rows without head
@@ -654,6 +655,7 @@ pub(super) fn face_jaw_pass(
     skel: &Skeleton,
     stiffness: &SymCsc,
     k_out: usize,
+    throat_cap: bool,
 ) -> usize {
     let adj = Adj::new(pos.len(), tris);
     let Some(f) = face(rig, skel, pos, tris, &adj) else {
@@ -685,7 +687,11 @@ pub(super) fn face_jaw_pass(
         }
     }
     if !mask.contains(&true) || stiffness.n() != mask.len() {
-        let t = throat_pass(w, pos, &f, rig, &keep_out, k_out);
+        let t = if throat_cap {
+            throat_pass(w, pos, &f, rig, &keep_out, k_out)
+        } else {
+            0
+        };
         return mask.iter().filter(|&&m| m).count() + t;
     }
     let (mut el, mut ne) = (0f64, 0usize);
@@ -716,7 +722,11 @@ pub(super) fn face_jaw_pass(
         smooth(w, stiffness, iters, 0.5, Some(&mask));
     }
     soft_top_k(w, &mask, k_out);
-    let t = throat_pass(w, pos, &f, rig, &keep_out, k_out);
+    let t = if throat_cap {
+        throat_pass(w, pos, &f, rig, &keep_out, k_out)
+    } else {
+        0
+    };
     mask.iter().filter(|&&m| m).count() + t
 }
 

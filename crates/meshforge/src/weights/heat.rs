@@ -167,6 +167,7 @@ pub fn auto_weights_with(
             skel,
             &heat.stiffness,
             k_out,
+            opts.face_throat_cap,
         );
     }
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it

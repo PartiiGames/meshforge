@@ -540,6 +540,13 @@ pub struct AutoWeightsOptions {
     /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
     /// they are.
     pub face_jaw: bool,
+    /// Spine cap under the chin (design §19.2), part of the face pass: in
+    /// front of the neck, from 0.5 `E` above the clavicles up to the chin's
+    /// underside, the trunk's share is capped by a ramp and the excess goes
+    /// to the neck chain. Default off: it lowers the head-down chin fold on
+    /// most of hlab's bodies but raises it on person-1113-01's game tier
+    /// (98.9° → 112.7°, MakeHuman 46.9°). Needs `face_jaw`.
+    pub face_throat_cap: bool,
     /// Hair chain blend half-width as a fraction of the segment length.
     /// Default 0.25.
     pub hair_blend: f32,
@@ -617,6 +624,7 @@ impl Default for AutoWeightsOptions {
             hip_crease: true,
             clavicle_sternum: true,
             face_jaw: true,
+            face_throat_cap: false,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights

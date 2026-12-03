@@ -2351,11 +2351,14 @@ fn lip_seam(b: &Body, f: &FaceRef, w: &[Influences4]) -> (f32, f32, f32, usize, 
 /// on the 4eb161b file's mesh (nearest vertex: the reduction keeps
 /// different vertices for different weights, so the two files' meshes
 /// differ), the 4eb161b file's own rows, and the rows re-solved on the
-/// 4eb161b file's cut skin with the face pass off and on. Gate (re-solved,
-/// pass on, against MakeHuman's rows on the same mesh): head down (the fold
-/// above the clavicles, [`chin_panel`]) no more
-/// than 3° over, or under 50°; the upper lip's seam rows' mean jaw share no
-/// more than MakeHuman's + 0.05; the lower lip's at least MakeHuman's − 0.15.
+/// 4eb161b file's cut skin with the face pass off, on (the default) and on
+/// with the spine cap (`face_throat_cap`, §19.2). Gates against MakeHuman's
+/// rows on the same mesh: the default's upper lip seam rows' mean jaw share
+/// no more than MakeHuman's + 0.05, the lower lip's at least MakeHuman's −
+/// 0.15; with the spine cap, head down (the fold above the clavicles,
+/// [`chin_panel`]) no more than 3° over, or under 50°. The default's head
+/// down is reported only: hlab's own measure on their rebuilt files gates
+/// it.
 #[test]
 fn face2_shipped() {
     let Some(dir) = std::env::var_os("FACE2_DIR").map(PathBuf::from) else {
@@ -2377,8 +2380,10 @@ fn face2_shipped() {
             .collect();
         let mut off = solve(&bf, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
         let mut on = solve(&bf, &AutoWeightsOptions::default());
+        let mut cap = solve(&bf, &AutoWeightsOptions { face_throat_cap: true, ..Default::default() });
         keep_marked(&bf, &mut off, &bf.weights);
         keep_marked(&bf, &mut on, &bf.weights);
+        keep_marked(&bf, &mut cap, &bf.weights);
         let turns = vec![("Neck", X, 20.0), ("Head", X, 15.0), ("LeftShoulder", Y, -20.0), ("RightShoulder", Y, 20.0), ("Spine1", X, 8.0)];
         let row = |label: &str, b: &Body, w: &[Influences4]| -> Option<(f32, f32, f32)> {
             let f = face_ref(b, &b.weights)?;
@@ -2400,10 +2405,13 @@ fn face2_shipped() {
         let _ = row("4eb161b shipped", &bf, &bf.weights);
         let _ = row("solve pass off", &bf, &off);
         let x = row("solve default", &bf, &on);
-        if let (Some(r), Some(x)) = (r, x) {
-            if x.0 > r.0 + 3.0 && x.0 > 50.0 {
-                fails.push(format!("{who}: head down, chin {:.1} (MakeHuman's rows {:.1})", x.0, r.0));
+        let c = row("solve throat cap", &bf, &cap);
+        if let (Some(r), Some(c)) = (r, c) {
+            if c.0 > r.0 + 3.0 && c.0 > 50.0 {
+                fails.push(format!("{who}: throat cap, head down, chin {:.1} (MakeHuman's rows {:.1})", c.0, r.0));
             }
+        }
+        if let (Some(r), Some(x)) = (r, x) {
             if x.1 > r.1 + 0.05 {
                 fails.push(format!("{who}: upper lip seam jaw {:.2} (MakeHuman's {:.2})", x.1, r.1));
             }
