@@ -553,7 +553,10 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
+    let dv: Option<usize> = std::env::var("MF_DIAG_V").ok().and_then(|x| x.parse().ok());
+    if let Some(v) = dv { eprintln!("DIAG enter v{v} keep_out {} row {:?}", keep_out[v], w.get(v)); }
     let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
+    if let Some(v) = dv { eprintln!("DIAG caps changed {} region {} | v{v} changed {} region {} row {:?}", mask.iter().filter(|&&m| m).count(), region.iter().filter(|&&m| m).count(), mask[v], region[v], w.get(v)); }
     // The trunk band's top-k runs whether or not a cap bound: skipped where
     // none did, a band row's spine split would depend on how much girdle
     // reached the caps (`ShoulderStyle::Hlab` on the CC0 body binds none
@@ -589,8 +592,11 @@ pub(super) fn clavicle_sternum_pass(
             }
         }
     }
+    if let Some(v) = dv { eprintln!("DIAG smooth mask {} rings {rings} iters {iters} | v{v} in mask {}", mask.iter().filter(|&&m| m).count(), mask[v]); }
     smooth(w, stiffness, iters, 0.5, Some(&mask));
+    if let Some(v) = dv { eprintln!("DIAG after smooth v{v} row {:?} band {}", w.get(v), band[v]); }
     let rows: Vec<bool> = mask.iter().zip(&band).map(|(&m, &t)| m || t).collect();
     soft_top_k(w, &rows, k_out);
+    if let Some(v) = dv { eprintln!("DIAG after topk v{v} row {:?}", w.get(v)); }
     mask.iter().filter(|&&m| m).count()
 }

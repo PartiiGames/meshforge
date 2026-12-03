@@ -172,6 +172,7 @@ pub fn auto_weights_with(
             clavicle::soft_top_k(&mut body_w, rows, k_out);
         }
     }
+    if let Ok(v) = std::env::var("MF_DIAG_V") { if let Ok(v) = v.parse::<usize>() { if v < body_w.len() { eprintln!("DIAG style {:?} pass {} before pass v{v} row {:?}", opts.shoulder_style, opts.clavicle_sternum, body_w.get(v)); } } }
     if opts.clavicle_sternum {
         clavicle::clavicle_sternum_pass(
             &mut body_w,
