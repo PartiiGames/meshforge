@@ -125,3 +125,15 @@ test('tree batch, face budget and warnings through wasm', () => {
   const w = run(s, { op: 'extrude', object: 'box', distance: 0.2 });
   assert.match(w.result.warnings[0], /whole closed surface/);
 });
+
+test('patterns through the wasm build: grid and upright radial arrays', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'tile', size: 0.9 });
+  let r = run(s, { op: 'array', object: 'tile', count: 4, offset: [1, 0, 0], count2: 3, offset2: [0, 0, 1] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 72);
+  run(s, { op: 'create_primitive', kind: 'cylinder', name: 'leg', radius: 0.04, height: 0.6, segments: 8, center: [0.25, 0, 0] });
+  r = run(s, { op: 'array', object: 'leg', count: 4, axis: 'y', rotate_copies: false });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.counts.faces, 40);
+});
