@@ -20,7 +20,7 @@ For game code written against rc.1, the short upgrade guide is
   glyph; faces carry the built-in tags `front` / `back` / `side`
   (`{"tag":"front"}` selects the letter faces).
 - `create_text` options `bevel` / `bevel_segments` (round or chamfered edges, tagged
-  `bevel`), `font` and `curve_segments`; `load_font` loads a TrueType / OpenType font
+  `bevel`), `font` and `curve_segments`; `load_font` loads a TrueType font (CFF outlines are refused for now)
   (base64 `data`, or `path` in the CLI). The full wasm build has the new `ttf` feature.
 - `sweep`: a closed 2D profile swept along a 3D path (polyline with mitred
   corners, or a centripetal Catmull-Rom curve with `smooth`), carried by

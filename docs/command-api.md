@@ -1228,7 +1228,7 @@ Y up; the front faces +Z at `z = depth/2`, the back faces -Z (rotate it
 with `transform`, e.g. `"rotate_deg":[-90,0,0]` to lay it flat facing up).
 Glyphs come from the built-in font, a blocky geometric face drawn for
 meshforge (`A-Z a-z 0-9` and `. , ! ? - + = : ; ' " / ( ) _`), or from a
-TrueType / OpenType font you load with `load_font` (`"font":"<name>"`).
+TrueType font you load with `load_font` (`"font":"<name>"`).
 Holes (`o`, `a`, `8`, `A`) are real holes, dots (`i`, `!`, `:`) are
 separate shells, overlapping contours in a font are merged (nonzero fill),
 and every glyph is closed and manifold.
@@ -1319,20 +1319,16 @@ make no valid mesh (both name the character).
 
 ### load_font
 
-Loads a TrueType (`.ttf`) or OpenType (`.otf`, CFF outlines) font for
-`create_text`'s `font`. `data` is the file's bytes, base64; the meshforge
+Loads a TrueType font (`.ttf`, or an `.otf` with TrueType `glyf`
+outlines) for `create_text`'s `font`. Fonts with CFF (PostScript)
+outlines are not supported yet; convert them to TrueType outlines first
+(e.g. with fonttools). `data` is the file's bytes, base64; the meshforge
 CLI also takes `"path"` and reads the file for you (the library and wasm
 never touch files). `name` defaults to `font`; loading a name again
 replaces that font (with a warning). Fonts stay in the session and are
 not undo steps; a session holds at most 8 fonts of at most 32 MB each
 (reusing a name replaces that font). No fonts ship with meshforge: bring
 one whose licence lets you use it in your game.
-
-CFF fonts with heavy subroutine reuse can be slow to load; prefer
-TrueType (glyf) fonts. (A CFF glyph's drawing steps, subroutine calls
-included, are counted before it is drawn, at most 200000; a TrueType
-composite's parts are counted the same way. Past either, `create_text`
-fails with "too complex".)
 
 A server that hosts sessions for others must keep refusing `path` (the
 library does): only a local tool such as the CLI should turn a path into
@@ -1353,6 +1349,8 @@ Result: `{"op":"load_font","font":{"name":"sign","family":"My Font","glyphs":412
 
 Errors: `invalid_argument` (field `data`) for bytes that are not a font
 (WOFF / WOFF2 must be decompressed first) or a font without outlines;
+(field `font`) for a font with CFF / CFF2 outlines (the hint says how to
+convert it);
 (field `path`) when `path` reaches the library instead of the CLI; (field
 `name`) for an empty name or `builtin`, or a ninth font; (field `data`)
 for data over 32 MB. Builds without the `ttf` cargo

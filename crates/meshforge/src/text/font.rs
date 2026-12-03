@@ -1,5 +1,5 @@
 //! Fonts for [`build_text`](super::build_text): the built-in font, or a
-//! user-supplied TrueType / OpenType font parsed with `ttf-parser`
+//! user-supplied TrueType font (`glyf` outlines) parsed with `ttf-parser`
 //! (MIT OR Apache-2.0). No font files ship with meshforge.
 
 use super::builtin;
@@ -8,7 +8,7 @@ use super::TextError;
 #[cfg(feature = "ttf")]
 use std::sync::Arc;
 
-/// A parsed TrueType (`glyf`) or OpenType (`CFF`) font, from its bytes.
+/// A parsed TrueType font (`glyf` outlines), from its bytes.
 #[cfg(feature = "ttf")]
 #[derive(Clone)]
 pub struct TtfFont {
@@ -38,25 +38,60 @@ impl std::fmt::Debug for TtfFont {
     }
 }
 
+/// Why [`TtfFont::parse`] refused a font.
+#[cfg(feature = "ttf")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum FontError {
+    /// Not a usable TrueType / OpenType font (or no outlines).
+    NotAFont(String),
+    /// A real font of a kind not supported yet (CFF / CFF2 outlines).
+    Unsupported(String),
+}
+
+#[cfg(feature = "ttf")]
+impl std::fmt::Display for FontError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FontError::NotAFont(m) | FontError::Unsupported(m) => f.write_str(m),
+        }
+    }
+}
+
+#[cfg(feature = "ttf")]
+impl std::error::Error for FontError {}
+
 #[cfg(feature = "ttf")]
 impl TtfFont {
     /// Parses font bytes (a `.ttf` / `.otf`, or the first face of a
     /// collection). Fails with a readable reason.
-    pub fn parse(data: Vec<u8>) -> Result<TtfFont, String> {
+    pub fn parse(data: Vec<u8>) -> Result<TtfFont, FontError> {
         let face = ttf_parser::Face::parse(&data, 0)
-            .map_err(|e| format!("not a TrueType/OpenType font ({e})"))?;
+            .map_err(|e| FontError::NotAFont(format!("not a TrueType/OpenType font ({e})")))?;
         let upm = face.units_per_em() as f64;
         if upm <= 0.0 {
-            return Err("the font's head table has units_per_em 0".into());
+            return Err(FontError::NotAFont(
+                "the font's head table has units_per_em 0".into(),
+            ));
         }
-        // Outline tables only (no glyph is outlined here: a hostile glyph
-        // costs its time in create_text, which caps it).
-        let t = face.tables();
-        if t.glyf.is_none() && t.cff.is_none() {
-            return Err(
-                "the font has no glyph outlines (bitmap-only or empty fonts are not supported)"
-                    .into(),
-            );
+        // TrueType outlines only (no glyph is outlined here: a hostile
+        // glyph costs its time in create_text, which caps it). CFF / CFF2
+        // (PostScript) outlines are refused: their subroutine calls have no
+        // bound that can be checked before drawing.
+        let raw = face.raw_face();
+        if raw.table(ttf_parser::Tag::from_bytes(b"glyf")).is_none() {
+            let cff = [b"CFF ", b"CFF2"]
+                .iter()
+                .any(|t| raw.table(ttf_parser::Tag::from_bytes(t)).is_some());
+            return Err(if cff {
+                FontError::Unsupported(
+                    "the font has CFF (PostScript) outlines; only TrueType (glyf) outlines are supported".into(),
+                )
+            } else {
+                FontError::NotAFont(
+                    "the font has no glyph outlines (bitmap-only or empty fonts are not supported)"
+                        .into(),
+                )
+            });
         }
         // Cap height: OS/2, else the top of 'H', else 0.7 em.
         let cap = face
@@ -118,12 +153,6 @@ impl TtfFont {
 /// contours, composite parts included). Past it the glyph is reported as
 /// too complex ([`TextError::GlyphTooComplex`]).
 pub const MAX_GLYPH_POINTS: usize = 50_000;
-
-/// Most drawing steps (numbers and operators read, subroutine calls
-/// included) one CFF glyph may take ([`TextError::GlyphTooComplex`] past
-/// it). Ordinary glyphs take a few hundred.
-#[cfg(feature = "ttf")]
-pub const MAX_CFF_STEPS: u64 = 200_000;
 
 /// Collects flattened contours from `ttf-parser`, at most
 /// [`MAX_GLYPH_POINTS`] points (it keeps counting past that, storing none).
@@ -236,7 +265,7 @@ pub enum Font {
     /// The built-in blocky font ([`builtin`]).
     #[default]
     Builtin,
-    /// A parsed TrueType / OpenType font.
+    /// A parsed TrueType font.
     #[cfg(feature = "ttf")]
     Ttf(TtfFont),
 }
@@ -333,25 +362,6 @@ impl Font {
                         });
                     }
                 }
-                // A CFF glyph can call subroutines from subroutines without
-                // limit: count its drawing steps first.
-                if let Some(cff) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"CFF ")) {
-                    match super::cff_scan::glyph_steps(cff, gid.0, MAX_CFF_STEPS) {
-                        Some(n) if n > MAX_CFF_STEPS => {
-                            return Err(TextError::GlyphTooComplex {
-                                ch: c,
-                                points: n.min(usize::MAX as u64) as usize,
-                            });
-                        }
-                        Some(_) => {}
-                        None => {
-                            return Err(TextError::BadOutline {
-                                ch: c,
-                                reason: "its CFF charstring cannot be read".into(),
-                            })
-                        }
-                    }
-                }
                 let mut sink = Sink {
                     segments: curve_segments,
                     ..Sink::default()
@@ -423,15 +433,19 @@ fn glyf_points(face: &ttf_parser::Face<'_>, gid: u16) -> Option<u64> {
     let glyf = raw.table(Tag::from_bytes(b"glyf"))?;
     let loca = raw.table(Tag::from_bytes(b"loca"))?;
     let head = raw.table(Tag::from_bytes(b"head"))?;
-    let u16_at = |d: &[u8], i: usize| d.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let u16_at = |d: &[u8], i: usize| {
+        d.get(i..i.checked_add(2)?)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    };
     let long = u16_at(head, 50)? == 1;
     let offset = |g: u16| -> Option<usize> {
         let g = g as usize;
         if long {
-            loca.get(4 * g..4 * g + 4)
+            let at = g.checked_mul(4)?;
+            loca.get(at..at.checked_add(4)?)
                 .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
         } else {
-            u16_at(loca, 2 * g).map(|x| 2 * x as usize)
+            u16_at(loca, g.checked_mul(2)?).map(|x| 2 * x as usize)
         }
     };
     let data = |g: u16| -> Option<&[u8]> {
@@ -450,7 +464,8 @@ fn glyf_points(face: &ttf_parser::Face<'_>, gid: u16) -> Option<u64> {
             return n;
         }
         let be = |d: &[u8], i: usize| {
-            d.get(i..i + 2)
+            i.checked_add(2)
+                .and_then(|j| d.get(i..j))
                 .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]))
         };
         let Some(d) = data(g).filter(|d| d.len() >= 10) else {
@@ -461,25 +476,22 @@ fn glyf_points(face: &ttf_parser::Face<'_>, gid: u16) -> Option<u64> {
             if contours == 0 {
                 0
             } else {
-                be(d, 10 + 2 * (contours as usize - 1)) as u64 + 1
+                be(d, 10 + 2 * (contours as usize - 1)) as u64 + 1 // endPts[last] + 1
             }
         } else if depth >= 32 {
             0
         } else {
             let mut total = 0u64;
-            let mut i = 10;
-            loop {
+            let mut i = 10usize;
+            while let Some(end) = i.checked_add(4).filter(|&e| e <= d.len()) {
                 let (flags, child) = (be(d, i), be(d, i + 2));
-                if i + 4 > d.len() {
-                    break;
-                }
                 // Every part costs at least 1, so a fan-out of empty parts
                 // still counts (ttf-parser visits each one).
                 total = total.saturating_add(1 + count(data, child, depth + 1, memo));
                 if total > MAX_GLYPH_POINTS as u64 {
                     break;
                 }
-                i += 4 + if flags & 1 != 0 { 4 } else { 2 };
+                i = end + if flags & 1 != 0 { 4 } else { 2 };
                 i += if flags & 8 != 0 {
                     2
                 } else if flags & 0x40 != 0 {

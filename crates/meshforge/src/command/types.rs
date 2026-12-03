@@ -888,7 +888,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         curve_segments: Option<u32>,
     },
-    /// Loads a TrueType / OpenType font for `create_text`. Fonts live in
+    /// Loads a TrueType (`glyf` outlines) font for `create_text`. Fonts live in
     /// the session (not in the undo history).
     LoadFont {
         /// Name to use in `create_text`'s `font` (default `font`).

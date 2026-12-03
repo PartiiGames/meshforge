@@ -369,13 +369,19 @@ impl Session {
             ));
         }
         let bytes = super::decode_b64("data", &data)?;
-        let f = text::TtfFont::parse(bytes).map_err(|e| {
-            CommandError::invalid_with(
+        let f = text::TtfFont::parse(bytes).map_err(|e| match e {
+            text::FontError::Unsupported(m) => CommandError::invalid_with(
+                "font",
+                m,
+                "a TrueType (glyf) font",
+                "CFF/OpenType-PostScript fonts aren't supported yet; use a TrueType (glyf) font, e.g. convert with fonttools",
+            ),
+            text::FontError::NotAFont(m) => CommandError::invalid_with(
                 "data",
-                e,
-                "a TrueType (.ttf) or OpenType (.otf) file",
+                m,
+                "a TrueType (.ttf) font, or an .otf with TrueType outlines",
                 "check the file is a font; WOFF/WOFF2 must be decompressed to .ttf/.otf first",
-            )
+            ),
         })?;
         let mut warnings = Vec::new();
         let info = FontInfo {

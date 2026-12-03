@@ -8,7 +8,8 @@
 //!
 //! Fonts ([`Font`]): the [built-in font](builtin), a blocky geometric face
 //! drawn for meshforge (A-Z, a-z, 0-9 and basic punctuation), or a
-//! TrueType / OpenType font the caller supplies as bytes (feature `ttf`).
+//! TrueType font (`glyf` outlines) the caller supplies as bytes (feature
+//! `ttf`).
 //!
 //! Without a bevel, built-in glyphs are built from their cells directly
 //! (caps of quads and half-cell triangles). Otherwise each glyph's contours
@@ -19,16 +20,14 @@
 
 pub mod builtin;
 #[cfg(feature = "ttf")]
-mod cff_scan;
-#[cfg(feature = "ttf")]
 #[doc(hidden)]
 pub mod fixture;
 pub mod font;
 mod geom;
 
-#[cfg(feature = "ttf")]
-pub use font::TtfFont;
 pub use font::{Font, MAX_GLYPH_POINTS};
+#[cfg(feature = "ttf")]
+pub use font::{FontError, TtfFont};
 
 use crate::attr::{AttrData, AttrDomain, UV0};
 use crate::math::Point3;
