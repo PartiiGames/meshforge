@@ -4,7 +4,7 @@
 
 ## Start here
 
-- [README](README.md): pitch, quickstart (cargo; npx and Homebrew coming soon), benchmarks against Blender
+- [README](README.md): pitch, quickstart (cargo and Homebrew; npx coming soon), benchmarks against Blender
 - [AGENTS.md](AGENTS.md): the agent loop, budgets, errors, a complete example
 - [SKILL.md](SKILL.md): the same as a drop-in agent skill
 

@@ -22,7 +22,7 @@ meshforge ops --text                              # every command, its fields, d
 
 <!-- flip each line below to plain text when its channel is live -->
 - **npx** (coming soon: the npm package is not published yet): `npx meshforge <cmd>` will run the same CLI with zero install, through WebAssembly, on Linux, macOS and Windows.
-- **Homebrew** (coming soon: the tap is not public yet): `brew install partiigames/tap/meshforge`.
+- **Homebrew** (macOS and Linux): `brew tap partiigames/tap && brew trust partiigames/tap && brew install meshforge`. Homebrew 7 asks you to trust a third-party tap once before it loads the formula.
 
 In Rust, add the library with `cargo add meshforge`:
 
