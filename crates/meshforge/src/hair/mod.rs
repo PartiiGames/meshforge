@@ -525,6 +525,10 @@ pub struct CardOptions {
     /// Combing radius: a card takes the mean shape of the strands rooted
     /// this near (0: the nearest strand's shape).
     pub place_comb: f32,
+    /// Cards in the flat inner layer (0: none).
+    pub place_inner_cards: u32,
+    /// Inner layer lift off the scalp, metres.
+    pub place_inner_off: f32,
 }
 
 impl Default for CardOptions {
@@ -563,6 +567,8 @@ impl Default for CardOptions {
             place_step: 0.004,
             place_radius: 0.35,
             place_comb: 0.0,
+            place_inner_cards: 0,
+            place_inner_off: 0.004,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

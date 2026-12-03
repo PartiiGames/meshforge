@@ -166,93 +166,123 @@ pub(crate) fn place_units(
     order.sort_by(|&a, &b| skey[a as usize].partial_cmp(&skey[b as usize]).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
     let vb: Vec<(Point3, Point3)> = sp.iter().map(|&p| (p, p)).collect();
     let vgrid = Grid::build(&vb, 0.008);
-    let mut covered = vec![false; nsp];
     let mut units = Vec::new();
-    let cover = opts.place_cover.clamp(0.1, 1.0);
     let lift = opts.place_lift.max(0.002);
-    for &v in &order {
-        if units.len() >= max_cards {
-            break;
-        }
-        if covered[v as usize] {
+    // Two passes, each with its own coverage: a flat inner layer of wide
+    // dense cards (the bake's inner layer hides the scalp), then the clump
+    // layer on top for volume.
+    let inner_cap = if opts.place_inner_cards > 0 { (opts.place_inner_cards as usize).min(max_cards / 2) } else { 0 };
+    let mut covered_all = vec![false; nsp];
+    for pass in 0..2 {
+        let inner = pass == 0;
+        let cap = if inner { inner_cap } else { max_cards };
+        if units.len() >= cap {
             continue;
         }
-        let p = sp[v as usize];
-        let side = side_at(scalp, p);
-        let Some(si) = near_root(p, 2.0 * reach, side, &mut buf) else {
-            covered[v as usize] = true;
-            continue;
-        };
-        let s = &st[si as usize];
-        // Comb: the mean shape (root-relative) of the main strands of the
-        // same kind rooted within `comb` on this side, weighted by nearness.
-        let comb = opts.place_comb;
-        let mut acc = vec![[0.0f32; 3]; NS];
-        let mut wsum = 0.0f32;
-        if comb > 0.0 {
-            rgrid.query([p[0] - comb, p[1] - comb, p[2] - comb], [p[0] + comb, p[1] + comb, p[2] + comb], &mut buf);
-            for &k in buf.iter() {
-                let o = &st[main[k as usize] as usize];
-                let d = dist(o.samples[0], p);
-                if d > comb || o.kind != s.kind || (side != 0 && o.side != 0 && o.side != side) {
-                    continue;
-                }
-                let wt = 1.0 - d / comb;
-                for i in 0..NS {
-                    let r = sub(o.samples[i], o.samples[0]);
-                    acc[i] = [acc[i][0] + wt * r[0], acc[i][1] + wt * r[1], acc[i][2] + wt * r[2]];
-                }
-                wsum += wt;
+        let cover = if inner { 0.9 } else { opts.place_cover.clamp(0.1, 1.0) };
+        let mut covered = vec![false; nsp];
+        for &v in &order {
+            if units.len() >= cap {
+                break;
             }
-        }
-        let mut center: Vec<Point3> = if wsum > 0.0 {
-            acc.iter().map(|r| [p[0] + r[0] / wsum, p[1] + r[1] / wsum, p[2] + r[2] / wsum]).collect()
-        } else {
-            let off = sub(p, s.samples[0]);
-            s.samples.iter().map(|q| [q[0] + off[0], q[1] + off[1], q[2] + off[2]]).collect()
-        };
-        if side != 0 {
-            if let Some(pl) = scalp.plane {
-                let sg = side as f32;
-                for q in &mut center {
-                    if q[2] > pl.from_z && sg * (q[0] - pl.x) < 0.001 {
-                        q[0] = pl.x + sg * 0.001;
+            if covered[v as usize] {
+                continue;
+            }
+            let p = sp[v as usize];
+            let side = side_at(scalp, p);
+            let Some(si) = near_root(p, 2.0 * reach, side, &mut buf) else {
+                covered[v as usize] = true;
+                continue;
+            };
+            let s = &st[si as usize];
+            // Comb: the mean shape (root-relative) of the main strands
+            // rooted within `comb` on this side (the same kind for the
+            // clump layer), weighted by nearness.
+            let comb = opts.place_comb;
+            let mut acc = vec![[0.0f32; 3]; NS];
+            let mut wsum = 0.0f32;
+            if comb > 0.0 {
+                rgrid.query([p[0] - comb, p[1] - comb, p[2] - comb], [p[0] + comb, p[1] + comb, p[2] + comb], &mut buf);
+                for &k in buf.iter() {
+                    let o = &st[main[k as usize] as usize];
+                    let d = dist(o.samples[0], p);
+                    if d > comb || (!inner && o.kind != s.kind) || (side != 0 && o.side != 0 && o.side != side) {
+                        continue;
+                    }
+                    let wt = 1.0 - d / comb;
+                    for i in 0..NS {
+                        let r = sub(o.samples[i], o.samples[0]);
+                        acc[i] = [acc[i][0] + wt * r[0], acc[i][1] + wt * r[1], acc[i][2] + wt * r[2]];
+                    }
+                    wsum += wt;
+                }
+            }
+            let mut center: Vec<Point3> = if wsum > 0.0 {
+                acc.iter().map(|r| [p[0] + r[0] / wsum, p[1] + r[1] / wsum, p[2] + r[2] / wsum]).collect()
+            } else {
+                let off = sub(p, s.samples[0]);
+                s.samples.iter().map(|q| [q[0] + off[0], q[1] + off[1], q[2] + off[2]]).collect()
+            };
+            if inner {
+                // Lay it on the scalp: each sample near the scalp moves to
+                // its closest scalp point, lifted `place_inner_off` at most
+                // (ramped from the root).
+                let off = opts.place_inner_off;
+                for (i, q) in center.iter_mut().enumerate().skip(1) {
+                    let Some(h) = ss.closest(*q, &mut buf) else { continue };
+                    if dist(h.point, *q) > 0.03 {
+                        continue;
+                    }
+                    let n = ss.normal_at(h.tri, h.bary);
+                    let t = (i as f32 / (NS - 1) as f32).min(0.3) / 0.3;
+                    *q = [h.point[0] + n[0] * off * t, h.point[1] + n[1] * off * t, h.point[2] + n[2] * off * t];
+                }
+            }
+            if side != 0 {
+                if let Some(pl) = scalp.plane {
+                    let sg = side as f32;
+                    for q in &mut center {
+                        if q[2] > pl.from_z && sg * (q[0] - pl.x) < 0.001 {
+                            q[0] = pl.x + sg * 0.001;
+                        }
                     }
                 }
             }
-        }
-        let n = units.len() as u64;
-        let base = if s.kind == SKind::Dense { opts.place_width[1] } else { opts.place_width[0] };
-        let w = base * (1.0 + opts.place_jitter * (2.0 * hash01(n) - 1.0));
-        // Cover the scalp under the root part of the card.
-        let ncov = ((NS as f32 - 1.0) * cover).round() as usize;
-        let r = opts.place_radius * w;
-        covered[v as usize] = true;
-        for i in 0..=ncov.min(NS - 1) {
-            let q = center[i];
-            let Some(h) = ss.closest(q, &mut buf) else { continue };
-            if dist(h.point, q) > lift {
-                continue;
-            }
-            let c = h.point;
-            vgrid.query([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r], &mut buf);
-            for &k in buf.iter() {
-                if dist(sp[k as usize], c) <= r && side_at(scalp, sp[k as usize]) == side {
-                    covered[k as usize] = true;
+            let n = units.len() as u64;
+            let base = if inner || s.kind == SKind::Dense { opts.place_width[1] } else { opts.place_width[0] };
+            let w = base * (1.0 + opts.place_jitter * (2.0 * hash01(n) - 1.0));
+            // Cover the scalp under the root part of the card.
+            let ncov = ((NS as f32 - 1.0) * cover).round() as usize;
+            let r = opts.place_radius * w;
+            covered[v as usize] = true;
+            for i in 0..=ncov.min(NS - 1) {
+                let q = center[i];
+                let Some(h) = ss.closest(q, &mut buf) else { continue };
+                if dist(h.point, q) > lift {
+                    continue;
+                }
+                let c = h.point;
+                vgrid.query([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r], &mut buf);
+                for &k in buf.iter() {
+                    if dist(sp[k as usize], c) <= r && side_at(scalp, sp[k as usize]) == side {
+                        covered[k as usize] = true;
+                        covered_all[k as usize] = true;
+                    }
                 }
             }
+            units.push(Unit {
+                members: vec![si],
+                center,
+                clump: s.clump,
+                npts: s.points.len() as u32,
+                kind: if inner { SKind::Dense } else { s.kind },
+                side,
+                boost: 1.0,
+                fixed_w: w,
+            });
         }
-        units.push(Unit {
-            members: vec![si],
-            center,
-            clump: s.clump,
-            npts: s.points.len() as u32,
-            kind: s.kind,
-            side,
-            boost: 1.0,
-            fixed_w: w,
-        });
     }
+    let covered = covered_all;
     stats.covered = covered.iter().filter(|&&c| c).count() as u32;
     stats.cards = units.len() as u32;
     (units, stats)
