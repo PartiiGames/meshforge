@@ -148,41 +148,16 @@ const LIP_X: f32 = 0.5;
 const LIP_Y0: f32 = 0.12;
 const LIP_Y1: f32 = 0.3;
 const LIP_ZB: f32 = 0.3;
-/// Under the chin (design §19.2). Spine cap: in front of the neck (faded
-/// in from `SC_Z0·E` in front of the neck chain's root over `SC_ZW·E`), the
-/// share of the joints outside the head and the neck chain is at most
-/// `1 − smoothstep((p_y − y_c) / (M_y − SC_Y·E − y_c))`, `y_c` the
-/// clavicles' height: all of it may stay at the clavicles, none at the
-/// chin's underside, `SC_Y·E` below the seam.
+/// Under the chin (design §19.2): in front of the neck (faded in from
+/// `SC_Z0·E` in front of the neck chain's root over `SC_ZW·E`), the share
+/// of the joints outside the head and the neck chain is at most
+/// `1 − smoothstep((p_y − y_0) / (M_y − SC_Y·E − y_0))`, `y_0` being
+/// `SC_C·E` above the clavicles: all of it may stay up to `y_0`, none at
+/// the chin's underside, `SC_Y·E` below the seam.
 const SC_Y: f32 = 0.7;
+const SC_C: f32 = 0.5;
 const SC_Z0: f32 = -0.8;
 const SC_ZW: f32 = 1.0;
-/// Inside the mouth: rows in the box `MI_Y·E` under the seam, more than
-/// `MI_BACK·E` behind it, within `MI_X·E` of the middle and `MI_ZB·E` in
-/// front of the neck chain's root, more than `MI_K·E` over the surface from
-/// the throat (seeds `MI_SEED·E` to `MI_SEED·E + E/2` under the seam,
-/// within `MI_X·E` of the middle and `MI_SEEDZ·E` behind the seam; paths
-/// stay under `MI_UP·E` above the seam), lose the neck's and the trunk's
-/// shares to the head, faded in from `MI_Z0·E` in front of the neck
-/// chain's root over `MI_ZW·E`.
-const MI_Y: f32 = 0.9;
-const MI_BACK: f32 = 0.3;
-const MI_X: f32 = 0.7;
-const MI_ZB: f32 = 0.3;
-const MI_K: f32 = 2.0;
-const MI_SEED: f32 = 1.0;
-const MI_SEEDZ: f32 = 2.5;
-const MI_UP: f32 = 0.5;
-const MI_Z0: f32 = 0.5;
-const MI_ZW: f32 = 1.0;
-
-/// Development overrides (`MF_FACE2_<NAME>`); removed before merge.
-fn tun(name: &str, v: f32) -> f32 {
-    std::env::var(format!("MF_FACE2_{name}"))
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(v)
-}
 
 struct Face {
     /// Joints at or under `Head` (deforming), and those at or under `Jaw`.
@@ -414,10 +389,7 @@ fn edge_dist(pos: &[Point3], adj: &Adj, inside: &[bool], sources: &[u32]) -> Vec
 fn lip_sides(pos: &[Point3], adj: &Adj, m: Point3, e: f32) -> Vec<i8> {
     let n = pos.len();
     let mut side = vec![0i8; n];
-    if tun("LIP", 1.0) == 0.0 {
-        return side;
-    }
-    let (r, hx) = (tun("LIP_R", LIP_R) * e, tun("LIP_X", LIP_X) * H * e);
+    let (r, hx) = (LIP_R * e, LIP_X * H * e);
     let (y0, y1, zb) = (LIP_Y0 * e, LIP_Y1 * e, LIP_ZB * e);
     let inside: Vec<bool> = pos.iter().map(|p| length(sub(*p, m)) < r).collect();
     let (mut up, mut lo) = (Vec::new(), Vec::new());
@@ -682,7 +654,7 @@ pub(super) fn face_jaw_pass(
         }
     }
     if !mask.contains(&true) || stiffness.n() != mask.len() {
-        let t = throat_pass(w, pos, &adj, &f, rig, &keep_out, k_out);
+        let t = throat_pass(w, pos, &f, rig, &keep_out, k_out);
         return mask.iter().filter(|&&m| m).count() + t;
     }
     let (mut el, mut ne) = (0f64, 0usize);
@@ -713,27 +685,22 @@ pub(super) fn face_jaw_pass(
         smooth(w, stiffness, iters, 0.5, Some(&mask));
     }
     soft_top_k(w, &mask, k_out);
-    let t = throat_pass(w, pos, &adj, &f, rig, &keep_out, k_out);
+    let t = throat_pass(w, pos, &f, rig, &keep_out, k_out);
     mask.iter().filter(|&&m| m).count() + t
 }
 
-/// Under the chin (design §19.2): the spine cap and the mouth's inside
-/// (see [`SC_Y`] and [`MI_Y`]). Heat ends the head's share a centimetre or
-/// two under the chin and gives the top spine bone (which ends at the neck
-/// chain's root, at the chin's height on hlab's rigs) the throat right
-/// under it: the baseline man has `Spine2` 0.5–0.75 2–4 cm under the chin,
-/// MakeHuman 0.1–0.4. The mouth's floor and the tongue are 3–7 cm behind
-/// the lips, under the neck cap's reach, and heat gives them the neck
-/// (athlete: `hl_neck02` 0.4–0.7 on the mouth's floor, MakeHuman `Head`
-/// 1.0). In a head bend both stay back while the chin turns with the head.
-/// What the trunk loses goes to the neck chain (its top joint when the row
-/// has none); what the mouth's inside loses goes to the head's joints in
-/// their proportions (`Head` when the row has none). Returns the rows
-/// written.
+/// Under the chin (design §19.2): the spine cap (see [`SC_Y`]). Heat ends
+/// the head's share a centimetre or two under the chin and gives the top
+/// spine bone (which ends at the neck chain's root, at the chin's height
+/// on hlab's rigs) the throat right under it: the baseline man has
+/// `Spine2` 0.5–0.75 2–4 cm under the chin, MakeHuman 0.1–0.4. In a head
+/// bend that row stays with the chest while the chin turns with the head,
+/// and the chin's underside folds against the throat. What the trunk loses
+/// goes to the neck chain in its proportions (its top joint when the row
+/// has none). Returns the rows written.
 fn throat_pass(
     w: &mut SkinWeights,
     pos: &[Point3],
-    adj: &Adj,
     f: &Face,
     rig: &Rig,
     keep_out: &[bool],
@@ -747,30 +714,29 @@ fn throat_pass(
     }
     let e = f.e;
     let zr = rig.pos[root as usize][2];
-    let yc = rig
+    let y0 = rig
         .shoulders
         .iter()
         .map(|s| rig.pos[s.clavicle as usize][1])
         .sum::<f32>()
-        / rig.shoulders.len() as f32;
-    let (sc_y, sc_z0, sc_zw) = (tun("SC_Y", SC_Y), tun("SC_Z0", SC_Z0), tun("SC_ZW", SC_ZW));
-    let y1 = f.m[1] - sc_y * e;
-    let n = w.len().min(pos.len());
-    if y1 <= yc {
+        / rig.shoulders.len() as f32
+        + SC_C * e;
+    let y1 = f.m[1] - SC_Y * e;
+    if y1 <= y0 {
         return 0;
     }
-    let inside = if tun("MI", 1.0) == 0.0 {
-        vec![false; pos.len()]
-    } else {
-        mouth_inside(pos, adj, f, zr)
-    };
+    let n = w.len().min(pos.len());
     let mut mask = vec![false; w.len()];
     let mut out: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..n {
-        if keep_out[v] {
+        let p = pos[v];
+        if keep_out[v] || p[1] <= y0 {
             continue;
         }
-        let p = pos[v];
+        let fz = smoothstep((p[2] - (zr + SC_Z0 * e)) / (SC_ZW * e));
+        if fz <= 0.0 {
+            continue;
+        }
         let row = w.get(v);
         let tot: f32 = row.iter().map(|x| x.weight).sum();
         if tot <= 0.0 {
@@ -785,91 +751,31 @@ fn throat_pass(
             }
         }
         let s = (1.0 - h - nk).max(0.0);
-        // Spine cap: trunk → neck chain.
-        let mut m1 = 0.0;
-        if p[1] > yc && s > 0.0 {
-            let cap = 1.0 - smoothstep((p[1] - yc) / (y1 - yc));
-            let fz = smoothstep((p[2] - (zr + sc_z0 * e)) / (sc_zw * e));
-            m1 = ((s - cap).max(0.0) * fz).min(s);
-        }
-        // Mouth's inside: neck chain and trunk → head.
-        let a = if inside[v] {
-            smoothstep((p[2] - (zr + MI_Z0 * e)) / (MI_ZW * e))
-        } else {
-            0.0
-        };
-        if m1 <= 1e-5 && (a <= 0.0 || h >= 1.0 - 1e-5) {
+        let cap = 1.0 - smoothstep((p[1] - y0) / (y1 - y0));
+        let m1 = ((s - cap).max(0.0) * fz).min(s);
+        if m1 <= 1e-5 {
             continue;
         }
-        let nk1 = nk + m1;
-        let s1 = s - m1;
-        let to_head = a * (nk1 + s1);
-        let neck_new = nk1 * (1.0 - a);
-        let ks = if s > 0.0 { (1.0 - m1 / s) * (1.0 - a) } else { 0.0 };
+        let ks = 1.0 - m1 / s;
         out.clear();
         for x in row {
             let j = x.bone as usize;
             let x0 = x.weight / tot;
             let wv = if f.head_set[j] {
-                if h > 0.0 {
-                    x0 * (h + to_head) / h
-                } else {
-                    x0
-                }
+                x0
             } else if f.neck_set[j] {
-                if nk > 0.0 {
-                    x0 * neck_new / nk
-                } else {
-                    0.0
-                }
+                x0 * (nk + m1) / nk
             } else {
                 x0 * ks
             };
             out.push(Influence { bone: x.bone, weight: wv });
         }
-        if nk <= 0.0 && neck_new > 0.0 {
-            out.push(Influence { bone: top, weight: neck_new });
-        }
-        if h <= 0.0 && to_head > 0.0 {
-            out.push(Influence { bone: f.head, weight: to_head });
+        if nk <= 0.0 {
+            out.push(Influence { bone: top, weight: m1 });
         }
         set_row(w, v, &out);
         mask[v] = true;
     }
     soft_top_k(w, &mask, k_out);
     mask.iter().filter(|&&m| m).count()
-}
-
-/// The mouth's inside (see [`MI_Y`]): far over the surface from the throat
-/// though close to it in space (the only way out is over the lips).
-fn mouth_inside(pos: &[Point3], adj: &Adj, f: &Face, zr: f32) -> Vec<bool> {
-    let (e, m) = (f.e, f.m);
-    let reach: Vec<bool> = pos.iter().map(|p| p[1] < m[1] + MI_UP * e).collect();
-    let seeds: Vec<u32> = (0..pos.len())
-        .filter(|&v| {
-            let p = pos[v];
-            let dy = m[1] - p[1];
-            dy > MI_SEED * e
-                && dy < (MI_SEED + 0.5) * e
-                && (p[0] - m[0]).abs() < MI_X * e
-                && m[2] - p[2] < MI_SEEDZ * e
-        })
-        .map(|v| v as u32)
-        .collect();
-    if seeds.is_empty() {
-        return vec![false; pos.len()];
-    }
-    let d = edge_dist(pos, adj, &reach, &seeds);
-    pos.iter()
-        .zip(&d)
-        .map(|(p, &d)| {
-            let dy = m[1] - p[1];
-            dy > 0.0
-                && dy < MI_Y * e
-                && m[2] - p[2] > MI_BACK * e
-                && (p[0] - m[0]).abs() < MI_X * e
-                && p[2] > zr + MI_ZB * e
-                && d > MI_K * e
-        })
-        .collect()
 }

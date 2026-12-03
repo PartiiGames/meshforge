@@ -1691,35 +1691,6 @@ fn keep_marked(b: &Body, w: &mut [Influences4], refw: &[Influences4]) {
     }
 }
 
-/// Development: with `FACE2_DUMP=<dir>`, writes `b`'s positions and the
-/// rows `w` to `<dir>/<tag>.rows` (u32 count, then per vertex 3 f32, 4 u16,
-/// 4 f32) and the joint names to `<tag>.names`.
-fn dump_rows(tag: &str, b: &Body, w: &[Influences4]) {
-    let Some(dir) = std::env::var_os("FACE2_DUMP").map(PathBuf::from) else {
-        return;
-    };
-    let _ = std::fs::create_dir_all(&dir);
-    let tag = tag.replace([' ', '/'], "_");
-    let mut out = (b.pos.len() as u32).to_le_bytes().to_vec();
-    for p in &b.pos {
-        for c in p {
-            out.extend(c.to_le_bytes());
-        }
-    }
-    for v in 0..b.pos.len() {
-        let r = w.get(v).copied().unwrap_or(([0; 4], [0.0; 4]));
-        for j in r.0 {
-            out.extend((j as u16).to_le_bytes());
-        }
-        for x in r.1 {
-            out.extend(x.to_le_bytes());
-        }
-    }
-    let _ = std::fs::write(dir.join(format!("{tag}.rows")), out);
-    let names: Vec<&str> = b.skel.bones.iter().map(|x| x.name.as_str()).collect();
-    let _ = std::fs::write(dir.join(format!("{tag}.names")), names.join("\n"));
-}
-
 /// hlab's panel above the clavicles' heads: the chin, the throat and the
 /// neck (the head-down fold hlab reported sits there; the whole panel's
 /// maximum can be on the trunk when the rows are re-solved on a cut mesh).
@@ -2178,7 +2149,6 @@ fn face_jaw_probes() {
             let q = skin_lbs(&b.pos, w, &b.skel, &hd_pose);
             let (hd, at, edge) = fold_edge(&b.pos, &q, &skin_p);
             let (hc, _, _) = fold_edge(&b.pos, &q, &chin_p);
-            dump_rows(&format!("probe {} {label}", b.name), b, w);
             if std::env::var("FACE_WHERE").is_ok() {
                 if let Some((ta, tc)) = edge {
                     let mut vs: Vec<u32> = ta.iter().chain(&tc).copied().collect();
@@ -2396,7 +2366,6 @@ fn face2_shipped() {
             let q = skin_lbs(&b.pos, w, &b.skel, &pose);
             let (hd, at, _) = fold_edge(&b.pos, &q, &hlab_panel(b, &b.skin));
             let (hc, ct, _) = fold_edge(&b.pos, &q, &chin_panel(b));
-            dump_rows(&format!("face2 {who} {label}"), b, w);
             let (um, ux, lm, nu, nl) = lip_seam(b, &f, w);
             let bands = face_bands(b, &f);
             let (follow, still, jf, _) = jaw_open_metrics(b, &f, &bands, w);
