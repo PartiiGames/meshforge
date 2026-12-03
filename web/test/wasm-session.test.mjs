@@ -137,3 +137,15 @@ test('patterns through the wasm build: grid and upright radial arrays', () => {
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.result.counts.faces, 40);
 });
+
+test('STL export and import through the wasm build', () => {
+  const s = new Session();
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'box' });
+  let r = run(s, { op: 'export_stl' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.stl_bytes, 84 + 50 * 12);
+  r = run(s, { op: 'import_stl', data: r.result.stl_base64, name: 'back' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.result.import.watertight, true);
+  assert.equal(r.result.counts.vertices, 8);
+});

@@ -684,6 +684,28 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
     },
+    OpSpec {
+        op: "import_stl",
+        summary: "Imports an STL file (binary or ASCII) given as base64, as one object: corners within weld_distance are welded into a half-edge mesh. The result's import block reports format, triangles, vertices, watertight and any repair (non-manifold edges cut, vertices split, degenerate triangles dropped, open boundary edges), with a warning when the input was not a clean closed mesh.",
+        fields: &[
+            Field::req("data", "base64", "The file bytes."),
+            Field::opt("name", "string", "Object name (must be new).").def("\"stl\""),
+            Field::opt("weld_distance", "number", "Weld corners closer than this; 0 joins only identical corners.").def("1e-5").at_least(0.0),
+            Field::opt("z_up", "bool", "The file is Z-up (3D printing, CAD): turn it to Y-up.").def("false"),
+        ],
+        example: r#"{"op":"import_stl","data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri"}"#,
+    },
+    OpSpec {
+        op: "export_stl",
+        summary: "Exports objects (default all) as one binary STL (triangulated, facet normals; no materials or UVs), returned base64 in stl_base64, with stl_bytes and stats {tris, vertices, bbox}.",
+        fields: &[
+            Field::opt("objects", "string[]", "Object names. Default: all objects."),
+            Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
+            Field::opt("z_up", "bool", "Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y).").def("false"),
+            Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64)."),
+        ],
+        example: r#"{"op":"export_stl","objects":["bolt"],"z_up":true,"path":"out/bolt.stl"}"#,
+    },
 ];
 
 /// One key of the `select` selector.

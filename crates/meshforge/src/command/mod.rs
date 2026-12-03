@@ -2196,6 +2196,79 @@ impl Session {
                 res.changed_objects = vec![name];
                 Ok(res)
             }
+            Command::ImportStl {
+                data,
+                name,
+                weld_distance,
+                z_up,
+            } => {
+                let bytes = decode_b64("data", &data)?;
+                let weld = weld_distance.unwrap_or(crate::io::stl::DEFAULT_WELD_DISTANCE);
+                if !(weld.is_finite() && weld >= 0.0) {
+                    return Err(CommandError::invalid_with(
+                        "weld_distance",
+                        format!("must be a finite number >= 0, got {weld}"),
+                        ">= 0",
+                        "1e-5 welds float noise; 0 joins only identical corners",
+                    ));
+                }
+                let import_err = |e: crate::io::stl::StlError| CommandError::Import {
+                    format: "stl".into(),
+                    reason: e.to_string(),
+                };
+                let (_, tris) = crate::io::stl::stl_triangle_count(&bytes).map_err(import_err)?;
+                self.check_budget_faces(
+                    op,
+                    tris,
+                    Some("data"),
+                    "the file is too large for this session; decimate it first or raise max_faces",
+                )?;
+                let opts = crate::io::stl::StlOptions {
+                    weld_distance: weld,
+                    z_up: z_up.unwrap_or(false),
+                    ..Default::default()
+                };
+                let (mesh, rep) = crate::io::stl::import_stl(&bytes, &opts).map_err(import_err)?;
+                let name = match name {
+                    Some(n) => {
+                        self.check_new_name(&n)?;
+                        n
+                    }
+                    None => self.unique_name("stl"),
+                };
+                self.insert_object(tx, name.clone(), mesh, None);
+                let mut res = self.base_result(op, self.objects.len() - 1);
+                if let Some(p) = rep.problems() {
+                    res.warnings.push(format!(
+                        "input is not a clean closed mesh: {p}; booleans need a closed shell (try a larger weld_distance, or merge_by_distance)"
+                    ));
+                }
+                res.import = Some(ImportInfo {
+                    format: rep.format.into(),
+                    triangles: rep.triangles,
+                    vertices: rep.vertices,
+                    watertight: rep.is_watertight(),
+                    degenerate: rep.degenerate,
+                    nonmanifold_edges: rep.nonmanifold_edges,
+                    split_vertices: rep.split_vertices,
+                    boundary_edges: rep.boundary_edges,
+                });
+                res.created_objects = vec![name.clone()];
+                res.changed_objects = vec![name];
+                Ok(res)
+            }
+            Command::ExportStl {
+                objects,
+                apply_modifiers,
+                z_up,
+                path,
+            } => self.export_stl(
+                op,
+                objects,
+                apply_modifiers.unwrap_or(true),
+                z_up.unwrap_or(false),
+                path,
+            ),
             Command::ExportGlb {
                 objects,
                 apply_modifiers,
@@ -2583,9 +2656,12 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
-        Command::ImportGltf { name, .. } | Command::ImportObj { name, .. } => name.as_deref(),
+        Command::ImportGltf { name, .. }
+        | Command::ImportObj { name, .. }
+        | Command::ImportStl { name, .. } => name.as_deref(),
         Command::Query { .. }
         | Command::ExportGlb { .. }
+        | Command::ExportStl { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }
         | Command::Redo { .. } => None,

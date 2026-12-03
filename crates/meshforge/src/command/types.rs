@@ -578,6 +578,40 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         steps: Option<u32>,
     },
+    /// Imports STL bytes (base64; binary or ASCII) as one object, welding
+    /// coincident corners into a half-edge mesh. Non-manifold input is
+    /// repaired and reported in `import` and `warnings`.
+    ImportStl {
+        /// Base64 bytes (a `data:...;base64,` prefix is accepted).
+        data: String,
+        /// Object name (default `stl`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Weld corners closer than this (default 1e-5; 0 = exact matches only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weld_distance: Option<f32>,
+        /// The file is Z-up (3D printing, CAD): turn it to meshforge's Y-up
+        /// (default false: coordinates kept as they are).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+    },
+    /// Exports objects (default all) as one binary STL (triangulated),
+    /// returned base64 in `stl_base64`.
+    ExportStl {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Export the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+        /// Write Z-up (turn meshforge's Y-up to Z-up; default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+        /// Where the caller should write the file. Echoed in the result; the
+        /// core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     /// Replaces `object` by `object <mode> with`. Both must be closed; `with`
     /// is left unchanged.
     Boolean {
@@ -627,6 +661,8 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "import_stl",
+    "export_stl",
 ];
 
 impl Command {
@@ -667,6 +703,8 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::ImportStl { .. } => "import_stl",
+            Command::ExportStl { .. } => "export_stl",
         }
     }
 }
@@ -1419,6 +1457,27 @@ pub struct QueryOutput {
     pub truncated: bool,
 }
 
+/// What an import read and repaired (`import_stl`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ImportInfo {
+    /// `binary` or `ascii`.
+    pub format: String,
+    /// Triangles in the file.
+    pub triangles: usize,
+    /// Vertices after welding.
+    pub vertices: usize,
+    /// True when the result is a closed shell that needed no repair.
+    pub watertight: bool,
+    /// Degenerate triangles dropped.
+    pub degenerate: usize,
+    /// Edges used by 3+ triangles or with flipped winding (cut).
+    pub nonmanifold_edges: usize,
+    /// Vertices split where shells touch at a point.
+    pub split_vertices: usize,
+    /// Open boundary edges.
+    pub boundary_edges: usize,
+}
+
 /// Undo/redo stack depths after a command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct HistoryInfo {
@@ -1488,6 +1547,15 @@ pub struct CommandResult {
     /// `uv_unwrap` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `import_stl`: what was read and repaired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportInfo>,
+    /// `export_stl`: the binary STL, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl_base64: Option<String>,
+    /// `export_stl`: size of the STL in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl_bytes: Option<usize>,
     /// `export_glb` output, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_base64: Option<String>,
@@ -1654,7 +1722,7 @@ pub enum CommandError {
     },
     /// Import failed.
     Import {
-        /// `gltf` or `obj`.
+        /// `gltf`, `obj` or `stl`.
         format: String,
         /// Decoder message.
         reason: String,

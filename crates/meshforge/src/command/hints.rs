@@ -32,7 +32,7 @@ pub trait HintEnv {
     }
     /// Advice for an `import` error.
     fn import(&self) -> String {
-        "check the data is a valid .glb/.gltf (import_gltf) or OBJ text (import_obj), base64-encoded".into()
+        "check the data is a valid .glb/.gltf (import_gltf), OBJ text (import_obj) or binary/ASCII STL (import_stl), base64-encoded".into()
     }
     /// Advice for an `export` error.
     fn export(&self) -> String {

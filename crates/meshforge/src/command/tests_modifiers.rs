@@ -588,3 +588,65 @@ fn face_budget_covers_new_ops() {
         Some(18)
     );
 }
+
+#[test]
+fn stl_import_export_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"rod","segments":12}),
+    );
+    let r = ok(&mut s, json!({"op":"export_stl","objects":["rod"],"z_up":true,"path":"rod.stl"}));
+    // 12 side quads + two 12-gons = 24 + 20 triangles.
+    assert_eq!(r["stats"]["tris"], 44);
+    assert_eq!(r["stl_bytes"], 84 + 50 * 44);
+    assert_eq!(r["path"], "rod.stl");
+    let data = r["stl_base64"].as_str().unwrap().to_string();
+    let r = ok(
+        &mut s,
+        json!({"op":"import_stl","data":data,"name":"back","z_up":true}),
+    );
+    assert_eq!(r["import"]["format"], "binary");
+    assert_eq!(r["import"]["watertight"], true, "{r}");
+    assert_eq!(r["counts"]["vertices"], 24);
+    assert_eq!(r["counts"]["faces"], 44);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let (a, b) = (mesh_bb(&s, "rod"), mesh_bb(&s, "back"));
+    for k in 0..3 {
+        assert!((a.min[k] - b.min[k]).abs() < 1e-6 && (a.max[k] - b.max[k]).abs() < 1e-6);
+    }
+    // A watertight import works with booleans.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"block","size":0.8}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"boolean","object":"block","with":"back","mode":"difference"}),
+    );
+    // Open input is imported and reported.
+    let tri = "c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK";
+    let r = ok(&mut s, json!({"op":"import_stl","data":tri}));
+    assert_eq!(r["object"], "stl");
+    assert_eq!(r["import"]["boundary_edges"], 3);
+    assert_eq!(r["import"]["watertight"], false);
+    assert!(warnings(&r).contains("not watertight"), "{r}");
+    // Errors say what to fix.
+    let e = err(&mut s, json!({"op":"import_stl","data":"AAAA"}));
+    assert_eq!(e["code"], "import");
+    assert!(e["message"].as_str().unwrap().contains("bytes"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"import_stl","data":tri,"weld_distance":-1}),
+    );
+    assert_eq!(e["field"], "weld_distance");
+    let e = err(&mut s, json!({"op":"export_stl","objects":["nope"]}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // Budget: a file over max_faces is refused before decoding.
+    ok(&mut s, json!({"op":"set_limits","max_faces":10}));
+    let e = err(&mut s, json!({"op":"import_stl","data":data}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // Undo removes the import.
+    ok(&mut s, json!({"op":"set_limits","max_faces":200000}));
+    ok(&mut s, json!({"op":"undo"}));
+}

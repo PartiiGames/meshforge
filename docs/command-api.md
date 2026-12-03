@@ -641,6 +641,41 @@ material, with PBR `baseColorFactor`, `metallicFactor` and
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
+### import_stl
+
+Imports an STL file (binary or ASCII) given as base64, as one object
+(default name `stl`). STL repeats every corner per triangle; corners closer
+than `weld_distance` (default 1e-5; 0 = identical corners only) become one
+vertex, so the result is a proper half-edge mesh that edit ops, booleans and
+UV unwrap can use. `"z_up":true` turns a Z-up file (3D printing, CAD) to
+meshforge's Y-up. A binary file whose header starts with `solid` is still
+read as binary.
+
+```json
+{"op":"import_stl","data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri"}
+```
+
+The result's `import` block says what was read and repaired:
+`{"format":"ascii","triangles":1,"vertices":3,"watertight":false,"degenerate":0,"nonmanifold_edges":0,"split_vertices":0,"boundary_edges":3}`.
+Non-manifold input is never rejected: edges used by 3+ triangles or with
+flipped winding are cut, shells touching at one vertex are split, and
+collapsed triangles are dropped, each counted there and in a warning. A
+closed result (`watertight` true) is ready for `boolean`; for an open one try
+a larger `weld_distance`.
+
+### export_stl
+
+Exports `objects` (default all) as one binary STL: every face triangulated,
+facet normals from the triangles, no materials or UVs. Modifier stacks are
+evaluated unless `"apply_modifiers":false`. `"z_up":true` writes Z-up for
+slicers and CAD. `path` is echoed back; the CLI writes the file there.
+
+```json
+{"op":"export_stl","objects":["bolt"],"z_up":true,"path":"out/bolt.stl"}
+```
+
+Result: `{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":684,"path":"out/bolt.stl","stats":{"tris":12,"vertices":8,"bbox":{...}},...}`
+
 ### set_limits
 
 Sets the face budget `max_faces` (1..=16777216, default 200000): the

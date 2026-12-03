@@ -499,7 +499,9 @@ impl Session {
             }
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
-            Command::ImportGltf { .. } | Command::ImportObj { .. } => None,
+            Command::ImportGltf { .. } | Command::ImportObj { .. } | Command::ImportStl { .. } => {
+                None
+            }
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -513,6 +515,7 @@ impl Session {
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }
+            | Command::ExportStl { .. }
             | Command::Undo { .. }
             | Command::Redo { .. }
             | Command::SetLimits { .. }
@@ -596,7 +599,8 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
-            | Command::ImportObj { .. } => 0,
+            | Command::ImportObj { .. }
+            | Command::ImportStl { .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,
