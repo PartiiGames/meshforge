@@ -6,7 +6,6 @@
 class Meshforge < Formula
   desc "Model, edit, auto-rig and preview 3D meshes from the shell with JSON commands"
   homepage "https://github.com/PartiiGames/meshforge"
-  version "0.2.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
