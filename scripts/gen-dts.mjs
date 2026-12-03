@@ -37,6 +37,9 @@ function tsType(f, indent) {
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';
+    case 'number[2][]': return 'Array<[number, number]>';
+    case 'number[3][]': return 'Vec3[]';
+    case 'number | number[2]': return 'number | [number, number]';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'number | number[3]': return 'number | Vec3';
     case 'string | number[3]': return `${en ?? 'string'} | Vec3`;
@@ -231,6 +234,8 @@ const API = `declare module "meshforge" {
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
+    /** sweep / pipe: face id ranges [first, count] by part. */
+    face_groups?: { side: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

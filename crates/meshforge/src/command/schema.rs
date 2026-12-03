@@ -216,6 +216,9 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
+    ("number[2][]", "array of [x, y] points"),
+    ("number[3][]", "array of [x, y, z] points"),
+    ("number | number[2]", "a number, or a [start, end] array of 2 numbers"),
     (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
@@ -764,6 +767,42 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
         ],
         example: r#"{"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}"#,
+        op: "sweep",
+        summary: "Adds an object: a closed 2D profile swept along a 3D path with rotation-minimizing frames (no unwanted twist), mitred at corners. Open paths get caps; closed paths join seamlessly. The result's face_groups gives the side, cap_start and cap_end face ids. Faces: (path segments x smooth) x profile points, + 2 caps.",
+        fields: &[
+            Field::req("profile", "number[2][]", "Closed outline [[x,y],...], 3+ points, either winding, not repeating the first point; x runs across the path, y along up."),
+            Field::req("path", "number[3][]", "Path points [[x,y,z],...] in order (2+, 3+ when closed). Repeated points are dropped; turns over 175 degrees are an error."),
+            Field::opt("name", "string", "Object name (must be new). Default: sweep, made unique."),
+            Field::opt("closed", "bool", "The path is a loop (last point joins the first; no caps). Also inferred when the last point repeats the first.").def("false"),
+            Field::opt("smooth", "int", "Round the path into a Catmull-Rom curve through its points, with this many samples per segment (8 is plenty). Default: the polyline as given, with mitred corners.").range(0.0, 64.0),
+            Field::opt("twist_deg", "number", "Twist about the path from start to end, degrees (closed paths: a multiple of 360).").def("0"),
+            Field::opt("scale", "number | number[2]", "Profile scale: one number, or [start, end] for a taper (linear along the path; closed paths: one number).").def("1"),
+            Field::opt("caps", "bool", "Close the ends of an open path.").def("true"),
+            Field::opt("up", "number[3]", "Where the profile's +y points at the start (projected across the path). Default [0,1,0], or [0,0,1] when the path starts along Y."),
+            Field::opt("tight_turns", "string", "Where the profile is wider than the path's turn radius: clamp shrinks it there so the surface does not fold; warn keeps the size. Both warn.")
+                .def("\"clamp\"")
+                .enums(&["clamp", "warn"]),
+        ],
+        example: r#"{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8}"#,
+    },
+    OpSpec {
+        op: "pipe",
+        summary: "Adds an object: a circle swept along a path (a rod, or a hollow tube with inner_radius). Also accepted as op tube. Same path rules and face_groups as sweep. Faces: (path segments x smooth) x segments (x2 when hollow), + caps (2, or 2 x segments when hollow).",
+        fields: &[
+            Field::req("path", "number[3][]", "Path points [[x,y,z],...] in order (2+, 3+ when closed)."),
+            Field::req("radius", "number", "Outer radius.").positive(),
+            Field::opt("name", "string", "Object name (must be new). Default: pipe, made unique."),
+            Field::opt("inner_radius", "number", "Makes it hollow with this inner radius (below radius); the caps become rings. Default: solid.").positive(),
+            Field::opt("segments", "int", "Segments around.").def("16").range(3.0, 4096.0),
+            Field::opt("closed", "bool", "The path is a loop (no caps).").def("false"),
+            Field::opt("smooth", "int", "Catmull-Rom samples per path segment (8 is plenty). Default: the polyline, mitred at corners.").range(0.0, 64.0),
+            Field::opt("scale", "number | number[2]", "Radius scale: one number, or [start, end] for a taper (closed paths: one number).").def("1"),
+            Field::opt("caps", "bool", "Close the ends of an open path.").def("true"),
+            Field::opt("tight_turns", "string", "Where the radius is larger than the path's turn radius: clamp shrinks it there so the surface does not fold; warn keeps the size. Both warn.")
+                .def("\"clamp\"")
+                .enums(&["clamp", "warn"]),
+        ],
+        example: r#"{"op":"pipe","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"segments":12,"smooth":6}"#,
     },
 ];
 
@@ -1412,6 +1451,9 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "int[2]" => arr(v, Some(2), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
+        "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
+        "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
+        "number | number[2]" => num(v) || arr(v, Some(2), &num),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
@@ -1566,6 +1608,9 @@ mod tests {
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
             "int[2][]" => json!([[0, 1]]),
+            "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+            "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            "number | number[2]" => json!([1.0, 0.5]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

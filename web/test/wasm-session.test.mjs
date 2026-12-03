@@ -161,3 +161,29 @@ test('helix and thread through the wasm build', () => {
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.result.counts.faces, 12 * 12 * 32 + 2);
 });
+// sweep / pipe: the same vertex positions as native (libm trigonometry), see
+// `sweep_positions_hash_is_pinned` in crates/meshforge/src/command/tests_sweep.rs.
+test('sweep and pipe through wasm, native-identical positions', () => {
+  const s = new Session();
+  const r = run(s, SWEEP_HASH_BATCH);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.deepEqual(r.results[0].face_groups, { side: [0, 64], cap_start: [64, 1], cap_end: [65, 1] });
+  let h = 0xcbf29ce484222325n;
+  for (const name of ['rail', 'hoop', 'kink']) {
+    run(s, { op: 'select', object: name, select: { all: true, domain: 'vertices' } });
+    const p = new Float32Array(s.selected_vertex_positions(name));
+    for (const b of new Uint8Array(p.buffer)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  }
+  assert.equal(h.toString(16), SWEEP_POS_FNV);
+  const e = run(s, { op: 'tube', path: [[0, 0, 0], [1, 0, 0], [0, 0, 0.001]], radius: 0.1 });
+  assert.equal(e.error.code, 'invalid_argument');
+  assert.equal(e.error.field, 'path');
+  s.free();
+});
+
+const SWEEP_HASH_BATCH = [
+  { op: 'sweep', name: 'rail', profile: [[-0.03, -0.02], [0.03, -0.02], [0.03, 0.02], [-0.03, 0.02]], path: [[0, 1, 0], [1, 1, 0], [1, 1, 1]], smooth: 8, twist_deg: 45 },
+  { op: 'tube', name: 'hoop', path: [[1, 0, 0], [0, 0.3, 1], [-1, 0, 0], [0, -0.2, -1]], closed: true, smooth: 8, radius: 0.05, inner_radius: 0.04, segments: 12 },
+  { op: 'pipe', name: 'kink', path: [[0, 0, 0], [0.2, 0, 0], [0.2, 0, 0.2], [0, 0, 0.2]], radius: 0.5 },
+];
+const SWEEP_POS_FNV = 'ef7dc0109257d3c0';

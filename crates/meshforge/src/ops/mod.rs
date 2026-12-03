@@ -19,6 +19,7 @@
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
+//! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -41,6 +42,7 @@ mod mirror;
 mod normals;
 mod self_intersect;
 mod subdivide;
+pub mod sweep;
 pub(crate) mod util;
 
 #[cfg(feature = "bevel")]
@@ -69,3 +71,4 @@ pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
 pub use self_intersect::{self_intersections, SelfIntersections};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
+pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};

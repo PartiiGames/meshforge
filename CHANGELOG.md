@@ -11,6 +11,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- `sweep`: a closed 2D profile swept along a 3D path (polyline with mitred
+  corners, or a centripetal Catmull-Rom curve with `smooth`), carried by
+  rotation-minimizing frames; `twist_deg`, `scale` (taper), `up`, caps on open
+  paths, seamless closed paths, `tight_turns` clamp/warn. Results carry
+  `face_groups` (`side`, `cap_start`, `cap_end`).
+- `pipe` (also `tube`): a circle swept along a path, optionally hollow
+  (`inner_radius`, ring caps).
+
 ## [0.2.0-rc.2] - 2026-11-28
 
 ### Changed (breaking)

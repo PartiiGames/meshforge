@@ -29,7 +29,7 @@ gltf = ["dep:serde_json"]
 command = ["gltf", "modifiers", "dep:serde"]
 ## Automatic skin weights (`weights::auto_weights`) and weight transfer
 ## (`weights::transfer_weights`). Pulls in faer (sparse Cholesky).
-weights = ["dep:faer", "dep:libm"]
+weights = ["dep:faer"]
 ## UV unwrap and packing (`uv`). Pulls in faer (conformal flattening).
 uv = ["dep:faer"]
 ## Quadric edge-collapse simplification (`ops::decimate`), e.g. for LOD tiers.
@@ -59,9 +59,10 @@ serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
 # Sparse Cholesky for the weights and UV solvers (MIT). Kept behind weights::solver::SpdSolver.
-# Portable atan2/asin/cos for the weights code (MIT): std calls the platform
-# libm, whose last bits differ between native and wasm32 (determinism, §13).
-libm = { version = "0.2", optional = true }
+# Portable atan2/asin/cos for the weights code and sweep (MIT): std calls the
+# platform libm, whose last bits differ between native and wasm32
+# (determinism, §13).
+libm = "0.2"
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]
