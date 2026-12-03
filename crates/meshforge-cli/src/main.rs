@@ -7,7 +7,7 @@
 //! 0 ok, 1 command error, 2 usage error. See docs/cli.md.
 #![forbid(unsafe_code)]
 
-use meshforge_cli::{apidoc, b64, commands, error, face, hair, hair_cov, hair_cov_cli, hair_render, hints, inspect, limits, load, objwrite, render, run, session_file, weights, Out};
+use meshforge_cli::{commands, error, face, hair, hair_cov_cli, hints, inspect, load, render, run, session_file, weights, Out};
 
 use clap::{Parser, Subcommand};
 use error::{CliError, CliResult};
