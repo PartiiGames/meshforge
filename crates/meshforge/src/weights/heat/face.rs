@@ -232,7 +232,11 @@ fn seam(pos: &[Point3], tris: &[[u32; 3]], hint_xy: (f32, f32), e: f32) -> Point
         let mut b: Vec<u32> = (0..n as u32)
             .filter(|&v| length(sub(pos[v as usize], c)) < rad)
             .collect();
-        b.sort_by(|&a, &b| pos[a as usize][0].total_cmp(&pos[b as usize][0]).then(a.cmp(&b)));
+        b.sort_by(|&a, &b| {
+            pos[a as usize][0]
+                .total_cmp(&pos[b as usize][0])
+                .then(a.cmp(&b))
+        });
         b
     };
     if ball.is_empty() {
@@ -456,13 +460,7 @@ fn jaw_fraction(p: Point3, f: &Face, side: i8) -> f32 {
     R * q * (a * step + (1.0 - a) * ramp)
 }
 
-fn face(
-    rig: &Rig,
-    skel: &Skeleton,
-    pos: &[Point3],
-    tris: &[[u32; 3]],
-    adj: &Adj,
-) -> Option<Face> {
+fn face(rig: &Rig, skel: &Skeleton, pos: &[Point3], tris: &[[u32; 3]], adj: &Adj) -> Option<Face> {
     let head = rig.head? as usize;
     let jaw = rig.jaw? as usize;
     if rig.roles[head] != JointRole::Deform || rig.roles[jaw] != JointRole::Deform {
@@ -490,7 +488,9 @@ fn face(
     let mut x = skel.bones[head].parent.map(|p| p as usize);
     while let Some(j) = x.filter(|&j| j < skel.len()) {
         if neck_set[j]
-            || !base_name(&skel.bones[j].name).to_ascii_lowercase().contains("neck")
+            || !base_name(&skel.bones[j].name)
+                .to_ascii_lowercase()
+                .contains("neck")
             || !deform(j)
         {
             break;
@@ -519,13 +519,7 @@ fn face(
 }
 
 /// New row for `p` (see the module docs), or `None` where it does not change.
-fn face_row(
-    row0: &[Influence],
-    p: Point3,
-    side: i8,
-    f: &Face,
-    out: &mut Vec<Influence>,
-) -> bool {
+fn face_row(row0: &[Influence], p: Point3, side: i8, f: &Face, out: &mut Vec<Influence>) -> bool {
     let row = row0;
     let t: f32 = row
         .iter()
@@ -553,11 +547,19 @@ fn face_row(
     let row: &[Influence] = match f.neck_top {
         Some(top) if sp > 0.0 => {
             let other = |j: usize| !f.head_set[j] && !f.neck_set[j];
-            let s: f32 = row.iter().filter(|x| other(x.bone as usize)).map(|x| x.weight).sum();
+            let s: f32 = row
+                .iter()
+                .filter(|x| other(x.bone as usize))
+                .map(|x| x.weight)
+                .sum();
             if s <= 0.0 {
                 row
             } else {
-                let nk: f32 = row.iter().filter(|x| f.neck_set[x.bone as usize]).map(|x| x.weight).sum();
+                let nk: f32 = row
+                    .iter()
+                    .filter(|x| f.neck_set[x.bone as usize])
+                    .map(|x| x.weight)
+                    .sum();
                 let give = s * sp;
                 moved = row
                     .iter()
@@ -570,11 +572,17 @@ fn face_row(
                         } else {
                             x.weight
                         };
-                        Influence { bone: x.bone, weight: w }
+                        Influence {
+                            bone: x.bone,
+                            weight: w,
+                        }
                     })
                     .collect();
                 if nk <= 0.0 {
-                    moved.push(Influence { bone: top, weight: give });
+                    moved.push(Influence {
+                        bone: top,
+                        weight: give,
+                    });
                 }
                 &moved
             }
@@ -613,13 +621,22 @@ fn face_row(
         } else {
             x.weight * keep_n
         };
-        out.push(Influence { bone: x.bone, weight: w });
+        out.push(Influence {
+            bone: x.bone,
+            weight: w,
+        });
     }
     if jaw_old <= 0.0 && jaw_new > 0.0 {
-        out.push(Influence { bone: f.jaw, weight: jaw_new });
+        out.push(Influence {
+            bone: f.jaw,
+            weight: jaw_new,
+        });
     }
     if head_old <= 0.0 && head_new > 0.0 {
-        out.push(Influence { bone: f.head, weight: head_new });
+        out.push(Influence {
+            bone: f.head,
+            weight: head_new,
+        });
     }
     out.len() != row0.len()
         || out
@@ -647,11 +664,7 @@ pub(super) fn face_jaw_pass(
     let mut mask = vec![false; w.len()];
     // Rows the pass may write: some head weight, not protected.
     let region: Vec<bool> = (0..w.len())
-        .map(|v| {
-            v < n
-                && !keep_out[v]
-                && w.get(v).iter().any(|x| f.head_set[x.bone as usize])
-        })
+        .map(|v| v < n && !keep_out[v] && w.get(v).iter().any(|x| f.head_set[x.bone as usize]))
         .collect();
     let mut buf: Vec<Influence> = Vec::with_capacity(8);
     for v in 0..n {
@@ -659,7 +672,13 @@ pub(super) fn face_jaw_pass(
             continue;
         }
         let row = w.get(v).to_vec();
-        if face_row(&row, pos[v], f.side.get(v).copied().unwrap_or(0), &f, &mut buf) {
+        if face_row(
+            &row,
+            pos[v],
+            f.side.get(v).copied().unwrap_or(0),
+            &f,
+            &mut buf,
+        ) {
             let b = buf.clone();
             set_row(w, v, &b);
             mask[v] = true;
@@ -780,10 +799,16 @@ fn throat_pass(
             } else {
                 x0 * ks
             };
-            out.push(Influence { bone: x.bone, weight: wv });
+            out.push(Influence {
+                bone: x.bone,
+                weight: wv,
+            });
         }
         if nk <= 0.0 {
-            out.push(Influence { bone: top, weight: m1 });
+            out.push(Influence {
+                bone: top,
+                weight: m1,
+            });
         }
         set_row(w, v, &out);
         mask[v] = true;

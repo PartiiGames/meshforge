@@ -92,7 +92,11 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
         [b.bind[12], b.bind[13], b.bind[14]]
     };
     let (l, r) = (joint("LeftEye"), joint("RightEye"));
-    let target = [0.5 * (l[0] + r[0]), 0.5 * (l[1] + r[1]) - DROP, 0.5 * (l[2] + r[2])];
+    let target = [
+        0.5 * (l[0] + r[0]),
+        0.5 * (l[1] + r[1]) - DROP,
+        0.5 * (l[2] + r[2]),
+    ];
     let d = (SPAN / 2.0) / (FOV.to_radians() / 2.0).tan();
     let cam_z = target[2] + d;
     let mats = read_materials(bytes).unwrap();
@@ -125,12 +129,27 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
         }
         let alpha: Vec<u8> = raw
             .attribute("COLOR_0")
-            .map(|c| c.chunks_exact(4).map(|c| (c[3] * 255.0).round() as u8).collect())
+            .map(|c| {
+                c.chunks_exact(4)
+                    .map(|c| (c[3] * 255.0).round() as u8)
+                    .collect()
+            })
             .unwrap_or_default();
         let crown = |v: usize| alpha.get(v) == Some(&CROWN_ALPHA);
-        let marked = |v: usize| alpha.get(v).is_some_and(|&a| (SOFT_ALPHA..=CROWN_ALPHA).contains(&a));
+        let marked = |v: usize| {
+            alpha
+                .get(v)
+                .is_some_and(|&a| (SOFT_ALPHA..=CROWN_ALPHA).contains(&a))
+        };
         let idx = raw.indices.clone();
-        let mut kind = vec![if material.starts_with("skin") { SKIN } else { NONE }; pos.len()];
+        let mut kind = vec![
+            if material.starts_with("skin") {
+                SKIN
+            } else {
+                NONE
+            };
+            pos.len()
+        ];
         if material == "skin" && (0..pos.len()).any(crown) {
             let mut piece: Vec<usize> = (0..pos.len()).collect();
             for t in idx.chunks_exact(3) {
@@ -188,7 +207,10 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
     }
     assert!(lo[0] < hi[0], "no upper teeth");
     let (x0, y0) = (0.5 * (lo[0] + hi[0]) - HALF, lo[1] - 0.005);
-    let (w, h) = (((2.0 * HALF) / PIXEL).round() as usize, ((hi[1] + 0.005 - y0) / PIXEL) as usize);
+    let (w, h) = (
+        ((2.0 * HALF) / PIXEL).round() as usize,
+        ((hi[1] + 0.005 - y0) / PIXEL) as usize,
+    );
     let mut depth = vec![f32::MIN; w * h];
     let mut label = vec![NONE; w * h];
     let draw = |depth: &mut [f32], label: &mut [u8], which: &dyn Fn(u8) -> bool| {
@@ -204,9 +226,13 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
                     continue;
                 }
                 let i0 = ((a[0].min(b[0]).min(c[0]) - x0) / PIXEL).floor().max(0.0) as usize;
-                let i1 = ((a[0].max(b[0]).max(c[0]) - x0) / PIXEL).ceil().clamp(0.0, w as f32) as usize;
+                let i1 = ((a[0].max(b[0]).max(c[0]) - x0) / PIXEL)
+                    .ceil()
+                    .clamp(0.0, w as f32) as usize;
                 let j0 = ((a[1].min(b[1]).min(c[1]) - y0) / PIXEL).floor().max(0.0) as usize;
-                let j1 = ((a[1].max(b[1]).max(c[1]) - y0) / PIXEL).ceil().clamp(0.0, h as f32) as usize;
+                let j1 = ((a[1].max(b[1]).max(c[1]) - y0) / PIXEL)
+                    .ceil()
+                    .clamp(0.0, h as f32) as usize;
                 for j in j0..j1 {
                     for i in i0..i1 {
                         let (x, y) = (x0 + (i as f32 + 0.5) * PIXEL, y0 + (j as f32 + 0.5) * PIXEL);
@@ -238,7 +264,9 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
     }
     let (all_bare, all_seen) = sums.iter().fold((0, 0), |(b, s), c| (b + c.0, s + c.1));
     (
-        sums.iter().map(|&(b, s)| (b >= BAND_MIN).then(|| s as f32 / b as f32)).collect(),
+        sums.iter()
+            .map(|&(b, s)| (b >= BAND_MIN).then(|| s as f32 / b as f32))
+            .collect(),
         all_seen as f32 / all_bare.max(1) as f32,
     )
 }
@@ -256,22 +284,39 @@ fn snarl_gum_shipped() {
                 continue;
             };
             let (bands, whole) = snarl_view(&bytes);
-            let shown: Vec<String> = bands.iter().map(|b| b.map_or("  -  ".into(), |b| format!("{b:.3}"))).collect();
+            let shown: Vec<String> = bands
+                .iter()
+                .map(|b| b.map_or("  -  ".into(), |b| format!("{b:.3}")))
+                .collect();
             eprintln!("snarl {who} {tag}: {whole:.3} [{}]", shown.join(" "));
             // hlab's own numbers (7bfa34732's test on these files).
             let want: Option<(f32, [f32; 8])> = match (who, tag) {
-                ("hero-man", "4eb161b") => Some((0.243, [0.218, 0.246, 0.162, 0.238, 0.284, 0.221, 0.297, 0.266])),
-                ("hero-man", "makehuman") => Some((0.288, [0.260, 0.387, 0.276, 0.296, 0.295, 0.221, 0.297, 0.266])),
+                ("hero-man", "4eb161b") => Some((
+                    0.243,
+                    [0.218, 0.246, 0.162, 0.238, 0.284, 0.221, 0.297, 0.266],
+                )),
+                ("hero-man", "makehuman") => Some((
+                    0.288,
+                    [0.260, 0.387, 0.276, 0.296, 0.295, 0.221, 0.297, 0.266],
+                )),
                 _ => None,
             };
             if let Some((ww, wb)) = want {
                 let ok = (whole - ww).abs() < 0.002
-                    && bands.iter().zip(wb).all(|(b, x)| b.is_some_and(|b| (b - x).abs() < 0.002));
+                    && bands
+                        .iter()
+                        .zip(wb)
+                        .all(|(b, x)| b.is_some_and(|b| (b - x).abs() < 0.002));
                 if !ok {
-                    fails.push(format!("{who} {tag}: {whole:.3} {shown:?}, hlab {ww} {wb:?}"));
+                    fails.push(format!(
+                        "{who} {tag}: {whole:.3} {shown:?}, hlab {ww} {wb:?}"
+                    ));
                 }
             }
         }
     }
-    assert!(fails.is_empty(), "the port no longer matches hlab: {fails:#?}");
+    assert!(
+        fails.is_empty(),
+        "the port no longer matches hlab: {fails:#?}"
+    );
 }
