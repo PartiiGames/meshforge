@@ -29,8 +29,6 @@ pub struct RunArgs {
     /// `--preview` without `--no-materials`.
     pub preview_materials: bool,
     pub keep_base64: bool,
-    /// `--brief`: brief replies (the default; kept for compatibility).
-    pub brief: bool,
     /// `--full`: full replies (brief is the default for every command).
     pub full: bool,
 }

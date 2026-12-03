@@ -616,7 +616,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             highlight_selection,
             no_materials,
             keep_base64,
-            brief,
+            brief: _, // the default; kept for compatibility
             full,
         } => run::run(run::RunArgs {
             commands,
@@ -633,7 +633,6 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview_highlight: highlight_selection,
             preview_materials: !no_materials,
             keep_base64,
-            brief,
             full,
         }),
         Cmd::Info { file } => inspect::info(&file),
