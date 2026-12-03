@@ -2034,9 +2034,9 @@ fn tee_older() {
 /// it): the tee panel's largest dihedral growth in the bow pose, over the
 /// whole panel (front and back, without the sleeves). `TEE_OLDER`: hlab's
 /// older-tee hero file as shipped (MakeHuman, face identity on, the
-/// library tee-crew); `TEE_OLDER_BODY`: its uncut body. Prints, per panel
-/// floor (hips + 14 cm as ported, and hlab's "waist + 6 cm" read as each
-/// candidate joint + 6 cm, scaled by height):
+/// library tee-crew); `TEE_OLDER_BODY`: its uncut body. hlab's panel: all
+/// three rest vertices at |x| < 0.85 of the LeftUpperArm head's |x| and
+/// above the waist (Hips head y + 0.08·k) + 0.06·k. Prints:
 /// - the file's own tee rows, plain LBS and with the correctives keyed;
 /// - MakeHuman's and our body rows carried to the tee by [`tee_rows`];
 /// and for each the worst edge: where it is, its four vertices' rest
@@ -2096,13 +2096,12 @@ fn tee_older_panel() {
     let pose = hlab_pose(s, arms, turns);
     let ax = jp(s, find(s, "LeftUpperArm").unwrap())[0].abs();
     let mid_z = jp(s, find(s, "Spine2").unwrap())[2];
+    // hlab's panel floor: waist = the Hips joint head's y + 0.08·k, floor =
+    // waist + 0.06·k, k = height / 1.75 (`TEE_HEIGHT_M`, the spec's height;
+    // else the mesh's span)
+    let kh = std::env::var("TEE_HEIGHT_M").ok().and_then(|x| x.parse::<f32>().ok()).map_or(k, |h| h / 1.75);
     let hy = jp(s, find(s, "Hips").unwrap())[1];
-    let mut floors: Vec<(String, f32)> = vec![("hips+14 (port)".into(), hy + 0.14 * k)];
-    for j in ["Hips", "Spine", "Spine1"] {
-        if let Some(i) = find(s, j) {
-            floors.push((format!("{j}+6"), jp(s, i)[1] + 0.06 * k));
-        }
-    }
+    let floors: Vec<(String, f32)> = vec![(format!("hlab waist+6 (k {kh:.3})"), hy + 0.08 * kh + 0.06 * kh)];
     // the edges of a panel with floor `fy` over triangles `tris` of `pos`
     let edges_at = |pos: &[Point3], tris: &[[u32; 3]], fy: f32| -> Vec<([u32; 3], [u32; 3])> {
         let inp = |v: u32| {
@@ -2160,6 +2159,19 @@ fn tee_older_panel() {
             let src = c.rules_only(s, &pose, &f.pos);
             let keyed = skin_lbs(&src, &f.weights, s, &pose);
             report("file MH as shipped, keyed", &f.pos, &f.weights, &keyed, &fe);
+        }
+        // `TEE_OLDER_MF`: hlab's same character built with meshforge's
+        // weights; its own tee rows, on the same vertices as `TEE_OLDER`
+        if let Some(p2) = std::env::var_os("TEE_OLDER_MF") {
+            let g = load_shipped("older hero (meshforge)", &std::fs::read(p2).unwrap());
+            assert!(g.pos.len() == f.pos.len() && g.pos.iter().zip(&f.pos).all(|(a, c)| length(sub(*a, *c)) < 1e-5), "TEE_OLDER_MF: vertices differ from TEE_OLDER");
+            let plain = skin_lbs(&g.pos, &g.weights, &g.skel, &pose);
+            report("file meshforge as shipped, LBS", &g.pos, &g.weights, &plain, &fe);
+            if let Some(c) = &g.corr {
+                let src = c.rules_only(&g.skel, &pose, &g.pos);
+                let keyed = skin_lbs(&src, &g.weights, &g.skel, &pose);
+                report("file meshforge, keyed", &g.pos, &g.weights, &keyed, &fe);
+            }
         }
         let be = edges_at(&bf.pos, &bf.cloth_tris, *fy);
         for (lab, opts) in variants() {
