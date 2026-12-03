@@ -11,10 +11,15 @@ mod apidoc;
 mod b64;
 mod commands;
 mod error;
+#[cfg(feature = "experimental")]
 mod face;
+#[cfg(feature = "experimental")]
 mod hair;
+#[cfg(feature = "experimental")]
 mod hair_cov;
+#[cfg(feature = "experimental")]
 mod hair_cov_cli;
+#[cfg(feature = "experimental")]
 mod hair_render;
 mod hints;
 mod inspect;
@@ -138,8 +143,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         #[arg(long)]
         keep_base64: bool,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Open-mouth corner roundness of a head GLB (docs/face-corner-target.md).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge face-corner-metrics hero.glb
   meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
@@ -163,9 +170,11 @@ with its own unrounded build: no flips or min-angle loss, smile corner within 0.
         #[arg(long, value_name = "FULL.glb")]
         landmarks_from: Option<String>,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Hair cards from guide strands: one card per clump, tier budget, shell clamp,
     /// head push-out, coverage fill, head + hair_{k}_{i} chain weights (JSON report).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge hair-cards bob.guides.json bob.scalp.json --tier game --head bob.head.glb -o bob_game.glb
   meshforge hair-cards g.json scalp.json --tier phone --render out/phone.png --metrics
@@ -208,8 +217,10 @@ kind). Scalp: JSON with positions, triangles, coverage (and optional parting), o
         #[arg(long)]
         metrics: bool,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Hair card metrics of any card GLB (ours or another tool's bake).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge hair-metrics bob_game.glb --guides bob.guides.json --scalp bob.scalp.json --head bob.head.glb
   meshforge hair-metrics bake.glb --scalp scalp.json --object hair
@@ -236,8 +247,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 256)]
         res: usize,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Write a synthetic groom (guides, scalp, head GLB) for tests.
-    #[command(after_help = "Examples:\n  meshforge hair-synth bob --out-dir testdata/hair --strands 150 --head-segments 24\n\nStyles: short, bob, centre-part, long.")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-synth bob --out-dir testdata/hair --strands 150 --head-segments 24\n\nStyles: short, bob, centre-part, long.")]
     HairSynth {
         /// Style.
         style: String,
@@ -254,8 +267,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
-    #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
     HairBench {
         /// Output directory (hair_bench.json, hair_bench.md, one PNG per style and tier).
         #[arg(long, default_value = "bench-results/hair")]
@@ -270,8 +285,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 256)]
         res: usize,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Render-based bare scalp and holes of a hair-card bake (hlab style folder), per view and run frame.
-    #[command(after_help = "Examples:\n  meshforge hair-coverage styles/woman-bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/woman-bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-coverage styles/woman-bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/woman-bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
     HairCoverage {
         /// hlab style folder.
         dir: String,
@@ -589,10 +606,12 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
+        #[cfg(feature = "experimental")]
         Cmd::FaceCornerMetrics { file, prim, preset, landmarks_from } => {
             face::face_corner_metrics(&file, prim, &preset, landmarks_from.as_deref())
         }
         Cmd::Validate { file } => inspect::validate(&file),
+        #[cfg(feature = "experimental")]
         Cmd::HairCards { guides, scalp, tier, head, out, render, atlas, strips, no_fill, skeleton_from, metrics } => hair::cards(
             &guides,
             &scalp,
@@ -603,13 +622,17 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             skeleton_from.as_deref(),
             metrics,
         ),
+        #[cfg(feature = "experimental")]
         Cmd::HairMetrics { cards, guides, scalp, head, object, res } => {
             hair::metrics(&cards, guides.as_deref(), &scalp, head.as_deref(), &object, res)
         }
+        #[cfg(feature = "experimental")]
         Cmd::HairSynth { style, out_dir, strands, per_clump, head_segments } => {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
+        #[cfg(feature = "experimental")]
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        #[cfg(feature = "experimental")]
         Cmd::HairCoverage { dir, tiers, cards, out, debug_dir } => hair_cov_cli::coverage(&hair_cov_cli::CovArgs {
             dir,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),

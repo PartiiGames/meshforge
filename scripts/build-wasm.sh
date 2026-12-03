@@ -46,7 +46,7 @@ build() {
   cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
   "$WASM_BINDGEN" --target web --out-dir "$out" --out-name "$name" \
-    "target/wasm32-unknown-unknown/$profile/meshforge_wasm.wasm"
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/meshforge_wasm.wasm"
   local wasm="$out/${name}_bg.wasm"
   local bindgen
   bindgen=$(wc -c < "$wasm" | tr -d ' ')

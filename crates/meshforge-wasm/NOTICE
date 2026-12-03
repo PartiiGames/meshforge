@@ -1,0 +1,153 @@
+meshforge
+Copyright 2026 Partii Games. Licensed under MIT OR Apache-2.0.
+
+Third-party components (name, licence, source) are listed below as they are added.
+
+Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
+- serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
+  - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
+    memchr (Unlicense OR MIT), zmij (MIT)
+- serde 1 with derive (MIT OR Apache-2.0), https://github.com/serde-rs/serde  [feature "command", default]
+  - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
+    syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
+    none of their code is linked into the library
+- rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
+  - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
+- faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
+  features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
+  - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,
+    nano-gemm-core, nano-gemm-f32, nano-gemm-f64, nano-gemm-c32, nano-gemm-c64, pulp,
+    pulp-wasm-simd-flag, dyn-stack, dyn-stack-macros, equator, equator-macro, reborrow, qd,
+    libm, raw-cpuid, sysctl
+  - MIT OR Apache-2.0: num-complex, num-traits, generativity, bitflags, cfg-if, libc,
+    once_cell, thiserror, paste, seq-macro, enum-as-inner (and proc-macro build deps syn, quote,
+    proc-macro2, heck; unicode-ident is (MIT OR Apache-2.0) AND Unicode-3.0)
+  - Zlib OR Apache-2.0 OR MIT: bytemuck. Unlicense OR MIT: byteorder.
+  - x86_64 only: private-gemm-x86 (MIT; its build script generates Rust, no C), num_cpus
+    (MIT OR Apache-2.0), build deps defer (MIT OR Apache-2.0) and interpol (MIT).
+  - With feature "rayon": spindle (MIT), atomic-wait (BSD-2-Clause), crossbeam (MIT OR Apache-2.0).
+  - Cargo.lock also lists loom/generator/cc/tracing: they sit behind spindle's cfg(loom) and are
+    never built.
+
+Runtime dependencies of crates/meshforge-wasm (in addition to the above):
+- wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
+  - wasm-bindgen-shared, once_cell, cfg-if, rustversion (all MIT OR Apache-2.0); build time only:
+    wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
+- Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
+
+Runtime dependencies of crates/meshforge-cli (binary `meshforge`; publish = false), in addition
+to crates/meshforge with features "command" and "rayon" (listed above). All pure Rust, no C:
+- clap 4 (MIT OR Apache-2.0), https://github.com/clap-rs/clap; default features off, features
+  std, help, usage, error-context, suggestions, derive
+  - clap_builder, clap_lex, anstyle (all MIT OR Apache-2.0); strsim (MIT); build time only:
+    clap_derive, heck, syn, quote, proc-macro2 (MIT OR Apache-2.0)
+- serde_json 1 (MIT OR Apache-2.0), listed above
+- miniz_oxide 0.8 (MIT OR Zlib OR Apache-2.0), https://github.com/Frommi/miniz_oxide; zlib
+  compression for the PNG previews (PNG chunks and CRC are written by meshforge-cli itself,
+  from the PNG specification, W3C/ISO 15948)
+  - adler2 (0BSD OR MIT OR Apache-2.0)
+- image-webp 0.2 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp; decodes the WebP
+  hair atlases read by `hair-coverage`
+  - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
+- The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
+
+web/ preview page:
+- three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from
+  cdn.jsdelivr.net (pinned version); not vendored in this repository.
+
+Development-only dependencies (tests, benches, fuzzing; not shipped):
+- proptest 1 (MIT OR Apache-2.0), https://github.com/proptest-rs/proptest
+- criterion 0.5 (Apache-2.0 OR MIT), https://github.com/bheisler/criterion.rs
+- Playwright (Apache-2.0), used only by web/test/page-headless.mjs when installed globally; not a
+  dependency of the repository.
+- libfuzzer-sys 0.4 (MIT OR Apache-2.0; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception),
+  https://github.com/rust-fuzz/libfuzzer  [fuzz/ crate only]
+
+Specifications implemented from their published text (no code copied):
+- glTF 2.0 (Khronos Group).
+- EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
+  decoder in crates/meshforge/src/io/meshopt.rs was written from the specification; no
+  meshoptimizer source was used.
+
+Algorithms implemented from published papers and references (no code copied):
+- Catmull-Clark subdivision: E. Catmull, J. Clark, "Recursively generated B-spline surfaces
+  on arbitrary topological meshes", Computer-Aided Design 10(6), 1978.
+- Angle-weighted vertex normals: G. Thürmer, C. Wüthrich, "Computing vertex normals from
+  polygonal facets", Journal of Graphics Tools 3(1), 1998.
+- acos polynomial: M. Abramowitz, I. Stegun, Handbook of Mathematical Functions, 4.4.46
+  (US government work, public domain).
+- N. Sharp, K. Crane, "A Laplacian for Nonmanifold Triangle Meshes", SGP 2020: tufted cover,
+  intrinsic mollification and intrinsic Delaunay Laplacian (crates/meshforge/src/weights/laplacian.rs).
+- A. Bobenko, B. Springborn, "A Discrete Laplace-Beltrami Operator for Simplicial Surfaces", 2007:
+  intrinsic Delaunay edge flips.
+- R. Abdrashitov, K. Raichstat, J. Monsen, D. Hill, "Robust Skin Weights Transfer via Weight
+  Inpainting", SIGGRAPH Asia 2023 Technical Communications: closest-point matching with distance and
+  normal filters, inpainting of unmatched vertices, boundary smoothing
+  (crates/meshforge/src/weights/transfer.rs). Written from the paper; no implementation was read.
+- A. Jacobson, L. Kavan, O. Sorkine-Hornung, "Robust Inside-Outside Segmentation using Generalized
+  Winding Numbers", SIGGRAPH 2013: poke-through metric in the transfer tests, and shell
+  classification in auto_weights (crates/meshforge/src/weights/heat.rs).
+- A. Van Oosterom, J. Strackee, "The Solid Angle of a Plane Triangle", IEEE Trans. Biomedical
+  Engineering 30(2), 1983: per-triangle solid angle of the winding number.
+- I. Baran, J. Popović, "Automatic Rigging and Animation of 3D Characters", SIGGRAPH 2007 [BP07]:
+  bone heat, (K + M·H) w = M·H·p with H from the nearest visible bone
+  (crates/meshforge/src/weights/heat.rs). Written from the paper; no implementation (Pinocchio,
+  Blender or others) was read. Twist ramp, finger, rigid and hair passes are meshforge's own.
+- UV unwrapping (crates/meshforge/src/uv), written from the papers; no implementation (xatlas,
+  Blender, libigl, OpenNL or others) was read:
+  - B. Lévy, S. Petitjean, N. Ray, J. Maillot, "Least Squares Conformal Maps for Automatic Texture
+    Atlas Generation", SIGGRAPH 2002: LSCM energy and two-point pinning (param.rs).
+  - L. Liu, L. Zhang, Y. Xu, C. Gotsman, S. Gortler, "A Local/Global Approach to Mesh
+    Parameterization", SGP 2008: ARAP local/global iterations (param.rs).
+  - J. Smith, S. Schaefer, "Bijective Parameterization with Free Boundaries", SIGGRAPH 2015: maximal
+    inversion-free step of the line search (param.rs).
+  - D. Julius, V. Kraevoy, A. Sheffer, "D-Charts: Quasi-Developable Mesh Segmentation",
+    Eurographics 2005: developable (cone) proxies and Lloyd-style reseeding (segment.rs).
+  - P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
+    L2 / L-infinity stretch metric (metrics.rs).
+  - H. Freeman, R. Shapira, "Determining the Minimum-Area Encasing Rectangle for an Arbitrary
+    Closed Curve", CACM 1975; A. M. Andrew, "Another efficient algorithm for convex hulls in two
+    dimensions", 1979 (pack.rs). Skyline raster packing is meshforge's own.
+- M. Garland, P. Heckbert, "Surface Simplification Using Quadric Error Metrics", SIGGRAPH 1997:
+  decimation in scripts/cc0-makehuman.py (test data generation only), and the position quadrics,
+  boundary planes and edge-collapse loop of crates/meshforge/src/ops/decimate.
+- M. Garland, P. Heckbert, "Simplifying Surfaces with Color and Texture using Quadric Error
+  Metrics", IEEE Visualization 1998, and H. Hoppe, "New Quadric Metric for Simplifying Meshes with
+  Appearance Attributes", IEEE Visualization 1999: per-face linear attribute fields and the
+  memory-efficient attribute quadric, kept per wedge (crates/meshforge/src/ops/decimate/quadric.rs).
+- T. Dey, H. Edelsbrunner, S. Guha, D. Nekhayev, "Topology Preserving Edge Contraction", 1999:
+  the link condition checked before each collapse.
+- R. Klein, G. Liebich, W. Strasser, "Mesh Reduction with Error Control", IEEE Visualization
+  1996: tracking the removed input vertices on the simplified triangles and bounding each collapse
+  by their one-sided Hausdorff distance (the Hausdorff guard in crates/meshforge/src/ops/decimate/
+  engine.rs; our variant keeps the farthest points per triangle, adds probes from the new vertex
+  and edge midpoints back to the input surface, and combines the result with the quadric cost).
+- R. Ahuja, K. Mehlhorn, J. Orlin, R. Tarjan, "Faster Algorithms for the Shortest Path Problem",
+  J. ACM 37(2), 1990: the monotone radix heap of the decimation queue
+  (crates/meshforge/src/ops/decimate/heap.rs).
+- C. Ericson, "Real-Time Collision Detection", 2004, section 5.1.5: closest point on a triangle by
+  Voronoi regions (point_tri_dist2 in crates/meshforge/src/ops/decimate/engine.rs).
+- P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
+  the L2 texture stretch metric in crates/meshforge/src/ops/decimate/quality.rs.
+- meshoptimizer (MIT, Arseny Kapoulkine), https://github.com/zeux/meshoptimizer: the idea of
+  classifying vertices by their boundary/seam edges and letting seam and border vertices collapse
+  only along their line follows its publicly documented simplifier design. No meshoptimizer code
+  was read, copied or linked (it is C++).
+
+Test data:
+- testdata/cc0/makehuman: base mesh and helper geometry from MakeHuman
+  (github.com/makehumancommunity/makehuman), dedicated to the public domain under CC0 1.0 by the
+  MakeHuman team (their LICENSE.md, section C). Decimated tiers, garments and skeleton derived by
+  scripts/cc0-makehuman.py and released under CC0 as well; see testdata/cc0/makehuman/README.md.
+
+crates/meshforge-bench (publish = false) uses only rayon and serde_json, listed above, and its
+own SHA-256 (FIPS 180-4).
+
+crates/meshforge/src/ops/boolean (mesh booleans) adds no dependencies and contains no
+third-party code. It is written from published papers only: Zhou, Grinspun, Zorin, Jacobson,
+"Mesh Arrangements for Solid Geometry" (SIGGRAPH 2016); Attene, "Indirect Predicates for
+Geometric Constructions" (CAD 2020); Cherchi, Pellacini, Attene, Livesu, "Interactive and
+Robust Mesh Booleans" (SIGGRAPH Asia 2022); Shewchuk, "Adaptive Precision Floating-Point
+Arithmetic and Fast Robust Geometric Predicates" (1997); Sloan, "A fast algorithm for
+generating constrained Delaunay triangulations" (1993). No Blender, CGAL, libigl, Cork or
+Manifold source was read.

@@ -1,0 +1,41 @@
+{
+  "name": "meshforge",
+  "version": "0.0.0-set-by-scripts/npm-package.sh",
+  "description": "Modelling, rigging and mesh editing for JavaScript and AI agents: a pure-Rust, CPU-only mesh kernel compiled to wasm. JSON commands in, glTF out; `npx meshforge` runs the CLI with zero install.",
+  "license": "MIT OR Apache-2.0",
+  "author": "Partii Games",
+  "homepage": "https://github.com/PartiiGames/meshforge#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/PartiiGames/meshforge.git" },
+  "bugs": { "url": "https://github.com/PartiiGames/meshforge/issues" },
+  "keywords": ["mesh", "3d", "modeling", "gltf", "wasm", "threejs", "booleans", "uv-unwrap", "skinning", "ai-agents"],
+  "type": "module",
+  "main": "./meshforge.js",
+  "types": "./meshforge.d.ts",
+  "exports": {
+    ".": { "types": "./meshforge.d.ts", "default": "./meshforge.js" },
+    "./weights": { "types": "./meshforge.d.ts", "default": "./meshforge-weights.js" },
+    "./worker": "./meshforge-worker.js",
+    "./package.json": "./package.json"
+  },
+  "bin": { "meshforge": "bin/meshforge.mjs" },
+  "engines": { "node": ">=20" },
+  "sideEffects": false,
+  "files": [
+    "bin/meshforge.mjs",
+    "meshforge-cli.wasm",
+    "meshforge.js",
+    "meshforge-weights.js",
+    "meshforge-core.js",
+    "meshforge-worker.js",
+    "meshforge_glue.js",
+    "meshforge_bg.wasm",
+    "meshforge-weights_glue.js",
+    "meshforge-weights_bg.wasm",
+    "meshforge.d.ts",
+    "README.md",
+    "AGENTS.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ]
+}
