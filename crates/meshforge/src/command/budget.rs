@@ -417,6 +417,39 @@ impl Session {
                         .hint("lower ratio / triangles"),
                 )
             }
+            Command::Revolve {
+                profile,
+                segments,
+                angle_deg,
+                axis,
+                closed,
+                caps,
+                ..
+            } => {
+                let o = super::shapes::revolve_options(
+                    *segments, *angle_deg, *axis, *closed, *caps, None,
+                );
+                let f = crate::ops::predict_revolve_faces(profile, &o)?;
+                Some(
+                    Prediction::new_object(f)
+                        .field("segments")
+                        .hint("lower segments or use fewer profile points"),
+                )
+            }
+            Command::Loft { sections, caps, .. } => {
+                let counts = super::shapes::loft_counts(sections)?;
+                let f = crate::ops::predict_loft_faces(
+                    &counts,
+                    crate::ops::LoftOptions {
+                        caps: caps.unwrap_or(true),
+                    },
+                )?;
+                Some(
+                    Prediction::new_object(f)
+                        .field("sections")
+                        .hint("use fewer sections or fewer points per section"),
+                )
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -712,6 +745,8 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Sweep { .. }
             | Command::Pipe { .. }
+            | Command::Revolve { .. }
+            | Command::Loft { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }

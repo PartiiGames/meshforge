@@ -20,6 +20,8 @@
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
+//! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
+//! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -36,11 +38,14 @@ mod displace;
 mod extrude;
 mod inset;
 mod join;
+pub mod loft;
 mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
+pub mod revolve;
 mod self_intersect;
+pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
 pub(crate) mod util;
@@ -63,12 +68,18 @@ pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
+pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
 #[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;
 pub use loop_cut::{loop_cut, LoopCutResult};
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
+pub use revolve::{
+    predict_revolve_faces, revolve, RevolveAxis, RevolveOptions, ShapeError, ShapeOutput,
+    MAX_PROFILE_POINTS,
+};
 pub use self_intersect::{self_intersections, SelfIntersections};
+pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};
