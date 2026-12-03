@@ -93,10 +93,11 @@ publish_dry_run_single() {
   done
 }
 
-npm_install_smoke() {
+npm_install_smoke() (
   # The packed tarball in an empty project: the npx quickstart and the library.
   set -euo pipefail
-  local tgz d
+  local tgz d REPO
+  REPO=$(pwd)
   tgz=$(pwd)/dist/npm/meshforge-$VER.tgz
   d=$(mktemp -d)
   cd "$d"
@@ -117,8 +118,8 @@ const glb = s.exportGlb('crate');
 if (!(glb.length > 1000)) throw new Error('glb too small');
 console.log('npm library ok', meshforge.version, glb.length, 'bytes');
 "
-  MF="$d/node_modules/.bin/meshforge" "$OLDPWD/scripts/wasi-cli-smoke.sh"
-}
+  MF="$d/node_modules/.bin/meshforge" "$REPO/scripts/wasi-cli-smoke.sh"
+)
 
 no_hlab_in_git() {
   set -euo pipefail
