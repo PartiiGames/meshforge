@@ -746,17 +746,23 @@ fn hairline_bands() -> bool {
     std::env::var("MF_HAIRLINE").is_ok_and(|v| v == "bands")
 }
 
+/// Loop A attribution: `MF_LA_OFF=sink,baby,bands` turns single loop A
+/// changes off (`bands`: keep the L45 bands).
+fn la_off(what: &str) -> bool {
+    std::env::var("MF_LA_OFF").is_ok_and(|v| v.split(',').any(|x| x.trim() == what))
+}
+
 fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_bone: &str, tiles: Vec<AtlasTile>) -> CardOptions {
     let game = tier == Tier::Game;
     let lod = tier != Tier::Hero;
     // Loop A: no bands; baby hair as flat clumped cards and main card roots
     // sunk into the head, as the bake has them (structure study S7).
-    let bands = h2 && hairline_bands();
-    let la = h2 && !bands;
+    let la = h2 && !hairline_bands();
+    let bands = h2 && (!la || la_off("bands"));
     CardOptions {
         tier,
         head: Some(head),
-        root_sink: match (la, tier) {
+        root_sink: match (la && !la_off("sink"), tier) {
             (true, Tier::Hero) => [0.004, 0.008],
             (true, _) => [0.002, 0.006],
             _ => [0.0; 2],
@@ -787,7 +793,7 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             parting_guard: h2,
             // The bake: ~300-380 baby cards of 9-16 x 19-23 mm at hero,
             // 0-30 of ~23 x 31 mm at game.
-            baby_cards: match (la, tier) {
+            baby_cards: match (la && !la_off("baby"), tier) {
                 (true, Tier::Hero) => 340,
                 (true, _) => 24,
                 _ => 0,
