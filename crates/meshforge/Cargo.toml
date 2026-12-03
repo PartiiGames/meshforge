@@ -100,6 +100,10 @@ name = "locality_ref"
 required-features = ["weights", "gltf"]
 
 [[test]]
+name = "armpit_diag"
+required-features = ["weights", "gltf"]
+
+[[test]]
 name = "chest_fold"
 required-features = ["weights", "gltf"]
 

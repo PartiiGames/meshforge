@@ -132,6 +132,13 @@ pub fn auto_weights_with(
     // 2-4. Heat on the body.
     let heat = heat_solve(&body, &rig, opts, &mut report, &mut clock)?;
     let mut body_w = heat.weights;
+    if !DIAG_ROWS.lock().unwrap().is_empty() {
+        let mut js: Vec<u16> = (0..skel.len() as u16).collect();
+        js.retain(|_| true);
+        for j in js {
+            eprintln!("DIAG joint {j} {}", skel.bones[j as usize].name);
+        }
+    }
 
     // 5. Passes on the body.
     let shoulder_mask = (opts.shoulder_style == ShoulderStyle::Hlab)
@@ -144,6 +151,7 @@ pub fn auto_weights_with(
         opts.twist_ramp,
         arm_ramp,
     );
+    diag_rows("after-twist", &body_w, Some(skel));
     // Design §20: the trunk's share from the hip crease and clavicle
     // passes goes to the spine chain by height.
     let chain = if opts.spine_spread {
@@ -184,6 +192,7 @@ pub fn auto_weights_with(
             chain.as_ref(),
         );
     }
+    diag_rows("after-clavicle", &body_w, Some(skel));
     if opts.face_jaw {
         face::face_jaw_pass(
             &mut body_w,
@@ -258,6 +267,8 @@ pub fn auto_weights_with(
             None,
         );
     }
+    diag_rows("after-passes", &body_w, Some(skel));
+    DIAG_ROWS.lock().unwrap().clear();
     drop(heat.stiffness);
     clock.lap(&mut report, "passes");
 
@@ -924,6 +935,8 @@ fn heat_solve(
     let rig = &fitted;
     let origins = ray_origins(&body.positions, &body.tris, diag);
     clock.lap(report, "bvh");
+    let diag = diag_probe(&body.positions, &body.tris);
+    *DIAG_ROWS.lock().unwrap() = diag.clone();
     let mut att: Vec<Attach> = par_map(n, |v| {
         attach_vertex(
             body.positions[v],
@@ -983,6 +996,66 @@ fn heat_solve(
         ));
     }
     clock.lap(report, "attach");
+    if !diag.is_empty() {
+        // Attachment of each probe row, and the mesh path to the nearest
+        // vertex attached to an upper arm (BFS over edges): hops, path
+        // length and that vertex's straight-line distance.
+        let arm_bones: Vec<bool> = rig.bones.iter().map(|b| rig.shoulders.iter().any(|sh| sh.arm == b.joint)).collect();
+        let mut nbr: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for t in &body.tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                nbr[a as usize].push(b);
+                nbr[b as usize].push(a);
+            }
+        }
+        let on_arm = |u: usize| att[u].bones[..att[u].count as usize].iter().any(|&b| arm_bones[b as usize]);
+        let near_arm = (0..n).filter(|&u| on_arm(u)).collect::<Vec<_>>();
+        for &(v, k) in &diag {
+            let v = v as usize;
+            let a = &att[v];
+            let names: Vec<String> = a.bones[..a.count as usize].iter().map(|&b| rig.bones[b as usize].joint.to_string()).collect();
+            // Dijkstra by edge length to the nearest arm-attached vertex.
+            let mut dist = std::collections::HashMap::<usize, (f32, u32)>::new();
+            let mut heap = std::collections::BinaryHeap::new();
+            dist.insert(v, (0.0, 0));
+            heap.push((std::cmp::Reverse((0f32).to_bits()), v));
+            let mut found = None;
+            while let Some((std::cmp::Reverse(db), u)) = heap.pop() {
+                let d = f32::from_bits(db);
+                if dist.get(&u).is_some_and(|x| x.0 < d) {
+                    continue;
+                }
+                if on_arm(u) {
+                    found = Some((u, d, dist[&u].1));
+                    break;
+                }
+                if d > 0.3 {
+                    break;
+                }
+                for &w2 in &nbr[u] {
+                    let w2 = w2 as usize;
+                    let nd = d + length(sub(body.positions[u], body.positions[w2]));
+                    if dist.get(&w2).is_none_or(|x| nd < x.0) {
+                        dist.insert(w2, (nd, dist[&u].1 + 1));
+                        heap.push((std::cmp::Reverse(nd.to_bits()), w2));
+                    }
+                }
+            }
+            let eu = near_arm
+                .iter()
+                .map(|&u| length(sub(body.positions[u], body.positions[v])))
+                .fold(f32::INFINITY, f32::min);
+            let path = found.map_or("none within 0.3".to_string(), |(u, d, h)| {
+                format!("v{u} {h} hops path {:.1} cm straight {:.1} cm", d * 100.0, length(sub(body.positions[u], body.positions[v])) * 100.0)
+            });
+            let p = body.positions[v];
+            eprintln!(
+                "DIAG attach v{v} ring{k} at [{:.1},{:.1},{:.1}] cm: joints [{}] h {:.3e}; nearest arm-attached by mesh: {path}; by straight line {:.1} cm",
+                p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, names.join(" "), a.h, eu * 100.0
+            );
+        }
+    }
 
     // System matrix K + M·H, in place.
     let mut a = lap.stiffness;
@@ -1050,7 +1123,9 @@ fn heat_solve(
     drop(solver);
     report.negative_clamped += topk.negative_clamped;
     let mut weights = topk.into_skin_weights();
+    diag_rows("raw-heat", &weights, None);
     locality_cut(&mut weights, &body.positions, rig);
+    diag_rows("after-locality-cut", &weights, None);
     clock.lap(report, "solve");
     Ok(HeatResult {
         weights,
@@ -2569,3 +2644,56 @@ mod spine;
 
 #[cfg(test)]
 mod tests;
+
+// ---------------------------------------------------------------- DIAG
+// diag-armpit branch only (not for merge): prints, never changes a weight.
+// MF_DIAG_P="x,y,z;x,y,z" probe points (body units), MF_DIAG_R radius.
+// Rows within the radius (ring 0) and their 1- and 2-ring neighbours.
+static DIAG_ROWS: std::sync::Mutex<Vec<(u32, u8)>> = std::sync::Mutex::new(Vec::new());
+
+fn diag_probe(pos: &[Point3], tris: &[[u32; 3]]) -> Vec<(u32, u8)> {
+    let Ok(ps) = std::env::var("MF_DIAG_P") else { return Vec::new() };
+    let r: f32 = std::env::var("MF_DIAG_R").ok().and_then(|x| x.parse().ok()).unwrap_or(0.02);
+    let pts: Vec<[f32; 3]> = ps
+        .split(';')
+        .filter_map(|q| {
+            let v: Vec<f32> = q.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .collect();
+    let mut ring = vec![u8::MAX; pos.len()];
+    for (v, p) in pos.iter().enumerate() {
+        if pts.iter().any(|q| length(sub(*p, *q)) < r) {
+            ring[v] = 0;
+        }
+    }
+    for k in 1..=2u8 {
+        let prev = ring.clone();
+        for t in tris {
+            if t.iter().any(|&v| prev[v as usize] == k - 1) {
+                for &v in t {
+                    if ring[v as usize] == u8::MAX {
+                        ring[v as usize] = k;
+                    }
+                }
+            }
+        }
+    }
+    (0..pos.len()).filter(|&v| ring[v] != u8::MAX).map(|v| (v as u32, ring[v])).collect()
+}
+
+fn diag_rows(tag: &str, w: &SkinWeights, skel: Option<&Skeleton>) {
+    let rows = DIAG_ROWS.lock().unwrap().clone();
+    for (v, k) in rows {
+        let r: Vec<String> = w
+            .get(v as usize)
+            .iter()
+            .map(|x| {
+                let n = skel.map_or_else(|| x.bone.to_string(), |s| s.bones[x.bone as usize].name.rsplit(':').next().unwrap_or("").to_string());
+                format!("{n}:{:.4}", x.weight)
+            })
+            .collect();
+        let sum: f32 = w.get(v as usize).iter().map(|x| x.weight).sum();
+        eprintln!("DIAG {tag} v{v} ring{k} sum {sum:.4} [{}]", r.join(" "));
+    }
+}
