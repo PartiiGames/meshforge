@@ -142,6 +142,14 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
+        /// Brief replies for every command: one short line per command plus a final
+        /// per-object summary (tris, shells, boundary_loops, bbox); errors stay full.
+        /// The default for batches (several commands); a single command replies in full.
+        #[arg(long, conflicts_with = "full")]
+        brief: bool,
+        /// Full replies for batches too (every command's counts, selection, stats, ids).
+        #[arg(long)]
+        full: bool,
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
@@ -593,6 +601,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             highlight_selection,
             no_materials,
             keep_base64,
+            brief,
+            full,
         } => run::run(run::RunArgs {
             commands,
             exprs,
@@ -608,6 +618,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview_highlight: highlight_selection,
             preview_materials: !no_materials,
             keep_base64,
+            brief,
+            full,
         }),
         Cmd::Info { file } => inspect::info(&file),
         #[cfg(feature = "experimental")]

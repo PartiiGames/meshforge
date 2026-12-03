@@ -29,6 +29,11 @@ pub struct RunArgs {
     /// `--preview` without `--no-materials`.
     pub preview_materials: bool,
     pub keep_base64: bool,
+    /// `--brief`: brief replies (the core's `"reply":"brief"`) for every
+    /// command.
+    pub brief: bool,
+    /// `--full`: full replies for batches too (brief is their default).
+    pub full: bool,
 }
 
 /// Where the commands come from: a file, `-` (stdin) or inline JSON.
@@ -198,6 +203,11 @@ pub fn summarize(r: &Value) -> String {
             ids.unwrap_or_default()
         ));
     }
+    for (k, label) in [("new", "new"), ("deleted", "deleted")] {
+        if let Some(l) = list(k) {
+            parts.push(format!("{label}: {l}"));
+        }
+    }
     if let Some(n) = s("glb_bytes") {
         parts.push(format!("glb {n} bytes"));
     }
@@ -360,6 +370,25 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             .map_err(|e| e.hint(format!("export_glb \"path\" must end in .glb, got '{p}'")))?;
     }
 
+    // Brief replies: asked for, or the default for a batch. `--full` wins
+    // over a replayed session's `default_reply` too.
+    if a.full {
+        session.set_reply_mode(meshforge::command::ReplyMode::Full);
+    } else if a.brief || !lone {
+        session.set_reply_mode(meshforge::command::ReplyMode::Brief);
+    }
+    // The CLI writes export_glb's / export_stl's bytes itself, so it always asks for them
+    // (a brief line elides them); the base64 is dropped from the reply below.
+    for c in cmds.iter_mut() {
+        if matches!(
+            c.get("op").and_then(Value::as_str),
+            Some("export_glb" | "export_stl")
+        ) {
+            if let Some(m) = c.as_object_mut() {
+                m.insert("reply".into(), json!("full"));
+            }
+        }
+    }
     let batch = if lone {
         cmds[0].clone()
     } else {
@@ -654,8 +683,9 @@ fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
 /// Exports every session object through the API's `export_glb` (default
 /// normals). Returns the bytes and the export's `stats`.
 pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
-    let reply: Value = serde_json::from_str(&session.apply_json(r#"{"op":"export_glb"}"#))
-        .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
+    let reply: Value =
+        serde_json::from_str(&session.apply_json(r#"{"op":"export_glb","reply":"full"}"#))
+            .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
         let msg = reply["error"]["message"]
             .as_str()
@@ -673,8 +703,9 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
 /// Exports every session object through the API's `export_stl`. Returns
 /// the bytes and the export's `stats`.
 pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
-    let reply: Value = serde_json::from_str(&session.apply_json(r#"{"op":"export_stl"}"#))
-        .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
+    let reply: Value =
+        serde_json::from_str(&session.apply_json(r#"{"op":"export_stl","reply":"full"}"#))
+            .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
         let msg = reply["error"]["message"]
             .as_str()
@@ -711,6 +742,11 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
     }
     let mut body = Map::new();
+    for k in ["objects", "undo"] {
+        if let Some(v) = reply.get(k) {
+            body.insert(k.into(), v.clone());
+        }
+    }
     if let Some(r) = reply.get("results") {
         let mut r = r.clone();
         elide_base64(&mut r);

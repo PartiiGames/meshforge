@@ -861,7 +861,14 @@ fn every_command_has_a_parsing_doc_example() {
             Value::Array(a) => a,
             v => vec![v],
         };
-        for c in list {
+        for mut c in list {
+            // Keys every command accepts (schema::COMMON_FIELDS) are taken
+            // off before parsing, as apply_json does.
+            if let Some(m) = c.as_object_mut() {
+                for f in schema::COMMON_FIELDS {
+                    m.remove(f.name);
+                }
+            }
             let cmd: Command =
                 serde_json::from_value(c.clone()).unwrap_or_else(|e| panic!("{e}: {c}"));
             assert!(ALL_OPS.contains(&cmd.op_name()));

@@ -23,6 +23,7 @@ mod edit_ops;
 pub mod hints;
 mod ops_ext;
 mod preview;
+mod reply;
 pub mod schema;
 mod select;
 mod shapes;
@@ -34,6 +35,8 @@ mod tests;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_reply;
 #[cfg(test)]
 mod tests_shapes;
 #[cfg(test)]
@@ -49,6 +52,10 @@ pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
 pub use preview::{preview_buffers, PreviewBuffers};
+pub use reply::{
+    ReplyMode, BRIEF_MAX_ITEMS, BRIEF_MAX_LINES, BRIEF_MAX_OBJECTS, BRIEF_MAX_POINTS, GLB_ELIDED,
+    TRUNCATED_HINT,
+};
 pub use select::Selection;
 pub use types::*;
 
@@ -88,6 +95,9 @@ pub struct SessionOptions {
     /// `undo` / `redo` inside a batch closes the step, and the commands
     /// after it start a new one.
     pub batch_undo_step: bool,
+    /// Result form when a command has no `"reply"` key (default
+    /// [`ReplyMode::Full`]; `set_limits` `default_reply` changes it).
+    pub default_reply: ReplyMode,
 }
 
 impl Default for SessionOptions {
@@ -98,6 +108,7 @@ impl Default for SessionOptions {
             max_faces: DEFAULT_MAX_FACES,
             max_total_faces: DEFAULT_MAX_TOTAL_FACES,
             batch_undo_step: false,
+            default_reply: ReplyMode::Full,
         }
     }
 }
@@ -571,6 +582,17 @@ impl Session {
         self.object(name).map(|o| preview_buffers(&o.mesh, flat))
     }
 
+    /// Result form of commands without a `"reply"` key.
+    pub fn reply_mode(&self) -> ReplyMode {
+        self.opts.default_reply
+    }
+
+    /// Sets the result form of commands without a `"reply"` key. Same as
+    /// `{"op":"set_limits","default_reply":"brief"}`.
+    pub fn set_reply_mode(&mut self, mode: ReplyMode) {
+        self.opts.default_reply = mode;
+    }
+
     /// Undo / redo depths.
     pub fn history(&self) -> HistoryInfo {
         HistoryInfo {
@@ -589,8 +611,15 @@ impl Session {
     ///
     /// * single: `{"ok":true,"result":{..}}` / `{"ok":false,"error":{..}}`
     /// * array: `{"ok":bool,"results":[..],"error":{..},"failed_index":n}`
+    ///
+    /// With brief replies (a command's `"reply":"brief"`, or
+    /// [`SessionOptions::default_reply`]) each result is one short line and
+    /// the reply adds `"objects"` (a summary of every object touched) and
+    /// `"undo"`; errors stay full. See `reply.rs`.
     pub fn apply_json(&mut self, input: &str) -> String {
-        let out = match serde_json::from_str::<Value>(input) {
+        let mut touched = Vec::new();
+        let mut any_brief = false;
+        let mut out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
                 json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string(), field: None, expected: None })})
             }
@@ -601,8 +630,8 @@ impl Session {
                     self.batch_step = Some(false);
                 }
                 for (i, c) in cmds.into_iter().enumerate() {
-                    match self.apply_value(c) {
-                        Ok(r) => results.push(serde_json::to_value(r).unwrap_or(Value::Null)),
+                    match self.apply_value(c, &mut touched, &mut any_brief) {
+                        Ok(r) => results.push(r),
                         Err(e) => {
                             failure = Some((i, e));
                             break;
@@ -610,6 +639,9 @@ impl Session {
                     }
                 }
                 self.batch_step = None;
+                if any_brief {
+                    reply::cap_lines(&mut results);
+                }
                 match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
@@ -618,15 +650,54 @@ impl Session {
                     }),
                 }
             }
-            Ok(v) => match self.apply_value(v) {
+            Ok(v) => match self.apply_value(v, &mut touched, &mut any_brief) {
                 Ok(r) => json!({"ok": true, "result": r}),
                 Err(e) => json!({"ok": false, "error": error_json(&e)}),
             },
         };
+        if any_brief {
+            if let Value::Object(m) = &mut out {
+                m.insert("objects".into(), self.brief_summary(&touched));
+                let h = self.history();
+                m.insert("undo".into(), json!(h.undo));
+                if h.redo > 0 {
+                    m.insert("redo".into(), json!(h.redo));
+                }
+            }
+        }
         out.to_string()
     }
 
-    fn apply_value(&mut self, v: Value) -> Result<CommandResult, CommandError> {
+    /// One JSON command: its `"reply"` key (`"full"` / `"brief"`, default
+    /// [`SessionOptions::default_reply`]) picks the result's form.
+    fn apply_value(
+        &mut self,
+        mut v: Value,
+        touched: &mut Vec<String>,
+        any_brief: &mut bool,
+    ) -> Result<Value, CommandError> {
+        let mode = match v.as_object_mut().and_then(|m| m.remove("reply")) {
+            None => self.opts.default_reply,
+            Some(r) => ReplyMode::deserialize(&r).map_err(|_| {
+                CommandError::invalid_with(
+                    "reply",
+                    format!("must be \"full\" or \"brief\", got {r}"),
+                    "\"full\" | \"brief\"",
+                    "\"brief\" returns one short line per command plus a final per-object summary; errors are always full",
+                )
+            })?,
+        };
+        let r = self.apply_command_value(v)?;
+        reply::touched(&r, touched);
+        Ok(if mode == ReplyMode::Brief {
+            *any_brief = true;
+            reply::brief_line(&r)
+        } else {
+            serde_json::to_value(r).unwrap_or(Value::Null)
+        })
+    }
+
+    fn apply_command_value(&mut self, v: Value) -> Result<CommandResult, CommandError> {
         let cmd = match Command::deserialize(&v) {
             Ok(c) => c,
             Err(e) => {
@@ -2623,6 +2694,7 @@ impl Session {
             Command::SetLimits {
                 max_faces,
                 max_total_faces,
+                default_reply,
             } => {
                 if let Some(n) = max_faces {
                     if !(1..=MAX_FACES_CEILING).contains(&n) {
@@ -2643,6 +2715,9 @@ impl Session {
                             "",
                         ));
                     }
+                }
+                if let Some(m) = default_reply {
+                    self.opts.default_reply = m;
                 }
                 if let Some(n) = max_faces {
                     self.set_max_faces(n);

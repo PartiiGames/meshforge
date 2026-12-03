@@ -30,7 +30,11 @@ CLI details: [docs/cli.md](docs/cli.md).
    next `transform` moves them).
 4. **Read every reply.** Check `ok`; then `counts`, `stats.bbox` (what export
    writes), `selection.count` and `warnings` (a no-op, an empty selection, a
-   clamped width). Warnings mean "this did less than you think".
+   clamped width). Warnings mean "this did less than you think". CLI batches
+   reply brief by default: one line per command (`op`, `ok`, `new`/`deleted`,
+   `selected`, `warnings`) and a final `objects` summary (`tris`, `shells`,
+   `boundary_loops`, `bbox`); pass `--full` (or `"reply":"full"`) when you
+   need counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
    and iso views into one PNG. Back faces are hatched magenta; the reply's
    `back_faces_visible` should be 0 for a closed, correctly wound prop.

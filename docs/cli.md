@@ -79,7 +79,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection]]
-                [--keep-base64]
+                [--keep-base64] [--brief | --full]
 ```
 
 * Commands come from `FILE`, `-` (stdin) and/or `-e '<json>'` (repeatable,
@@ -124,6 +124,16 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   in the session file. The check itself is done by the core before each op
   allocates (`"code":"budget_exceeded"`, imports with `--in` included); see
   "Notes".
+* **Batches reply brief by default** (a breaking change in the next
+  release; pass `--full` for the old shape): one short line per command
+  (`op`, `object`, `ok`, `new` / `deleted` names, warnings, payload) and a
+  final `"objects"` summary of every object the batch touched (`tris`,
+  `shells`, `boundary_loops`, `bbox`), see "Brief replies" in
+  `docs/command-api.md`. `--full` gives every command's full result
+  (counts, selection, stats, ids); `--brief` makes a single command brief
+  too. `--full` also overrides a session file saved with
+  `default_reply` brief. `export_glb` always gets its bytes, so the CLI can
+  write `glb_path`. Errors are always full.
 * `--preview OUT.png` also renders the contact sheet with `preview`'s
   defaults: material colours, export shading, depth cue, no wireframe and no
   selection highlight. Add `--wireframe` and/or `--highlight-selection` to
@@ -146,7 +156,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[{"op":"create_primitive","object":"crate","created_objects":["crate"],"counts":{"vertices":8,"edges":12,"faces":6},...}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"results":[{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},...],"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":2,"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -416,7 +426,8 @@ meshforge apply --session chair.mfs -o chair.glb
 meshforge validate chair.glb --text
 ```
 
-stderr of step 1:
+stderr of step 1 (with `--full`; the default brief reply prints shorter
+lines without counts or ids):
 
 ```text
 [0] create_primitive 'chair'; created: chair; 8 verts, 12 edges, 6 faces; selection: 0 faces []
@@ -435,7 +446,7 @@ Before tags this took three calls: create and flatten the cube, `query`
 its faces to look up vertex ids, then two loop cuts named by vertex pairs
 (`"edge":[0,1]`, `"edge":[0,4]`) and the rest of the batch. The commands
 shrink from 892 to 778 bytes and the replies the agent reads from 5520 to
-4172 bytes, in one call instead of three, for the same chair (the test
+4172 bytes (full replies), in one call instead of three, for the same chair (the test
 `chair_example_with_tags_matches_the_id_version` checks it).
 
 If something goes wrong, `{"op":"undo"}` (or `{"op":"undo","steps":3}`)
