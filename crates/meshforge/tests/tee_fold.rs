@@ -615,7 +615,7 @@ fn glb_pairs() -> Option<(PathBuf, Vec<(String, String)>)> {
             if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == body || x == tier || x == format!("{body}-{tier}"))) {
                 continue;
             }
-            if dir.join(format!("{body}-tee-{tier}-makehuman.glb")).exists() {
+            if dir.join(format!("{body}-tee-{tier}-makehuman.glb")).exists() && dir.join(format!("{body}-tee-{tier}-1ee2048.glb")).exists() {
                 out.push((body.to_string(), tier.to_string()));
             }
         }
