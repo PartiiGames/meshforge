@@ -811,6 +811,48 @@ fn nearest_bones(p: Point3, rig: &Rig, c: usize, out: &mut Vec<(f32, u16)>) {
     }
 }
 
+/// DIAG (armpit-heat branch, design §20.9.1, not for merge): the arm-root
+/// plane of an upper arm's segment: its root `a`, unit direction `u`, the
+/// plane's offset towards the trunk (world units) and the arm joint's z.
+#[derive(Clone, Copy)]
+struct ArmRoot {
+    a: Point3,
+    u: [f32; 3],
+    off: f32,
+    z: f32,
+    /// `MF_PO_PLANE=sagittal`: the plane is the body's sagittal plane
+    /// through the arm joint (normal ±x), at midline x `mx`.
+    sagittal: Option<f32>,
+}
+
+/// Closest-point parameter at or below which a vertex is "at the root".
+const T_ROOT: f32 = 0.05;
+
+/// DIAG: `MF_PO` = the plane's offset in upper-arm lengths; unset = off.
+fn arm_roots(rig: &Rig) -> Vec<Option<ArmRoot>> {
+    let Some(po) = std::env::var("MF_PO").ok().and_then(|x| x.parse::<f32>().ok()) else {
+        return vec![None; rig.bones.len()];
+    };
+    rig.bones
+        .iter()
+        .map(|b| {
+            rig.shoulders.iter().find(|sh| sh.arm == b.joint).and_then(|sh| {
+                let d = sub(b.b, b.a);
+                let l = length(d);
+                let sag = std::env::var("MF_PO_PLANE").is_ok_and(|x| x == "sagittal");
+                let mx = rig.pos[sh.spine as usize][0];
+                (l > 0.0).then(|| ArmRoot {
+                    a: b.a,
+                    u: scale(d, 1.0 / l),
+                    off: po * l,
+                    z: b.a[2],
+                    sagittal: sag.then_some(mx),
+                })
+            })
+        })
+        .collect()
+}
+
 /// `origin` is where the visibility rays start: the vertex pushed slightly
 /// inside along its normal (see [`ray_origins`]).
 #[allow(clippy::too_many_arguments)]
@@ -822,6 +864,7 @@ fn attach_vertex(
     cands: usize,
     heat_c: f64,
     d_floor: f32,
+    roots: &[Option<ArmRoot>],
 ) -> Attach {
     let mut near = Vec::with_capacity(cands);
     nearest_bones(p, rig, cands.max(1), &mut near);
@@ -829,6 +872,20 @@ fn attach_vertex(
         let Some(bvh) = bvh else { return true };
         let b = &rig.bones[bi as usize];
         let (t, _) = b.closest(p);
+        if let Some(r) = roots.get(bi as usize).copied().flatten() {
+            // Behind the arm joint and on the trunk side of the arm-root
+            // plane, at the root: the upper arm is not seen (§20.9.1).
+            let q = sub(p, r.a);
+            let trunk_side = match r.sagittal {
+                Some(mx) => (p[0] - mx) * (r.a[0] - mx) > 0.0 && (p[0] - mx).abs() < (r.a[0] - mx).abs() - r.off,
+                None => q[0] * r.u[0] + q[1] * r.u[1] + q[2] * r.u[2] < -r.off,
+            };
+            // (the sagittal plane needs no root test: below the joint the
+            // arm's closest point lies past the root)
+            if (t <= T_ROOT || r.sagittal.is_some()) && p[2] < r.z && trunk_side {
+                return false;
+            }
+        }
         let c = add(b.a, scale(sub(b.b, b.a), t));
         // The far end stops just short of the bone: a bone point that lies
         // on the surface itself (a joint on a cap) still counts as seen.
@@ -923,6 +980,7 @@ fn heat_solve(
     fitted.fit_leaf_bones(&bvh, LEAF_FIT);
     let rig = &fitted;
     let origins = ray_origins(&body.positions, &body.tris, diag);
+    let roots = arm_roots(rig);
     clock.lap(report, "bvh");
     let mut att: Vec<Attach> = par_map(n, |v| {
         attach_vertex(
@@ -933,6 +991,7 @@ fn heat_solve(
             cands,
             heat_c,
             d_floor,
+            &roots,
         )
     });
     drop(bvh);
@@ -959,7 +1018,7 @@ fn heat_solve(
         }
         if !shell_ok || opts.method == Method::Heat {
             let p = body.positions[v];
-            att[v] = attach_vertex(p, p, rig, None, 1, heat_c, d_floor);
+            att[v] = attach_vertex(p, p, rig, None, 1, heat_c, d_floor, &[]);
         }
     }
     for (s, &a) in shell_attached.iter().enumerate() {
