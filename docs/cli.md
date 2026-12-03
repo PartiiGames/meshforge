@@ -408,7 +408,16 @@ meshforge validate chair.glb --text
 stderr of step 1:
 
 ```text
-@@CHAIR_LOG@@
+[0] create_primitive 'chair'; created: chair; new tags: back, bottom, front, left, right, side, top; 8 verts, 12 edges, 6 faces; selection: 0 faces []
+[1] transform 'chair'; moved 8 vertices; 8 verts, 12 edges, 6 faces; selection: 0 faces []
+[2] loop_cut 'chair'; new faces: 24; new vertices: 24; 32 verts, 60 edges, 30 faces; selection: 0 faces []
+[3] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 9 faces [2,8,9,14,15,16,17,18,19]
+[4] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 6 faces [2,8,14,15,18,19]
+[5] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 4 faces [2,8,14,18]
+[6] extrude 'chair'; new tags: extrude_wall, extruded; new faces: 16; new vertices: 16; 48 verts, 92 edges, 46 faces; selection: 4 faces [2,8,14,18]
+[7] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 9 faces [3,12,13,22,23,24,25,26,27]
+[8] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 3 faces [3,12,13]
+[9] extrude 'chair'; new faces: 8; new vertices: 8; 56 verts, 108 edges, 54 faces; selection: 3 faces [3,12,13]
 ```
 
 Before tags this took three calls: create and flatten the cube, `query`
