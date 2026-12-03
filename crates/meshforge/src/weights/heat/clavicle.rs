@@ -24,7 +24,8 @@
 //!   shoulder joint's side at every height);
 //! - `r` is the offset of `p` from the clavicle's axis, `drop = max(0, −r_y)
 //!   / L` how far below the clavicle `p` lies and `f` the cosine between `r`
-//!   and the front (+Z, the glTF facing used by the shoulder pass too);
+//!   and the front (+Z, the glTF facing used by the shoulder pass too),
+//!   read in the floor plane from `FH0`..`FH1` below the clavicle (§20.7);
 //! - `a` is the distance from `p` to the upper arm's segment, in `La`.
 //!
 //! The girdle's total weight is capped at `1 − g·(1 − m(s)·d(drop))`, where
@@ -85,6 +86,12 @@ const D1: f32 = 0.7;
 /// fades in (behind and above the clavicle it is off).
 const F0: f32 = -0.1;
 const F1: f32 = 0.4;
+/// Front read in the floor plane (design §20.7): from `FH0` to `FH1`
+/// clavicle lengths below the clavicle, where the offset to the clavicle
+/// points down and its cosine to the front shrinks even on the front of
+/// the trunk.
+const FH0: f32 = 0.7;
+const FH1: f32 = 1.1;
 /// Fade towards the shoulder cap (clavicle lengths, floor plane): full up
 /// to `S0`, off from `S1`, at the clavicle's level; this fade itself fades
 /// out with depth from `L0` to `L1` clavicle lengths below the clavicle,
@@ -147,10 +154,12 @@ const NT1: f32 = 0.5;
 /// Neck base cap floor (design §20.4): the cap never takes a row's girdle
 /// share under this (MakeHuman keeps 0.24 at 2 cm under the neck joint).
 const NK: f32 = 0.15;
-/// Back cap (design §20.5), see [`back_cap`].
+/// Back cap (design §20.5), see [`back_cap`]. The side fade `BX0..BX1`
+/// (§20.7) reaches the back of the armpit, where hlab's hero tees folded
+/// in the shoulders-back pose.
 const BZ: f32 = 0.3;
-const BX0: f32 = 0.6;
-const BX1: f32 = 1.0;
+const BX0: f32 = 0.85;
+const BX1: f32 = 1.1;
 const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
 const BU0: f32 = 0.0;
@@ -246,7 +255,10 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
     if rl <= 0.0 {
         return None;
     }
-    let f = r[2] / rl;
+    let deep = smoothstep(((-r[1]).max(0.0) / gd.l - FH0) / (FH1 - FH0));
+    let fl = (r[0] * r[0] + r[2] * r[2]).sqrt();
+    let fh = if fl > 0.0 { r[2] / fl } else { 0.0 };
+    let f = (r[2] / rl).max(fh * deep);
     if f <= F0 {
         return None;
     }

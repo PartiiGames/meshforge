@@ -1878,6 +1878,45 @@ land on hlab's exact vertices and still miss: man shoulders forward-down
 98 against the file's 131 for MakeHuman, 51 against 163 for 1ee2048). The
 gate is hlab's pipeline on each candidate commit.
 
+### 20.7 Hero cells: the back of the armpit and the belly (hlab gate, 2026-12-03)
+
+hlab's gate on eda9df1 (keep the back cap) left hero cells worse than
+MakeHuman's: shoulders back (woman 134 → 169 at the right back of the
+armpit, man 116 → 126) and bow (man 59 → 102, older 54 → 146).
+
+**Back of the armpit.** At hlab's worst shoulders-back edges our rows held
+girdle and arm 0.24–0.27 (man, (14, 137, -7)) and 0.41–0.46 (woman,
+(-13, 127, -4)) against MakeHuman's 0.06–0.12, which gives that skin to
+`UpperChest` (job 39af5cf1). Both lie at 0.74 / 0.81 of the shoulders'
+half span, inside the back cap's side fade (0.6..1.0), where it only half
+bound. The fade now runs 0.85..1.1: girdle and arm 0.02 / 0.09 (man game
+/ full) and 0.07 / 0.08 (woman), against MakeHuman's 0.06 / 0.06 and 0.12 /
+0.10 (sweep job 9474ac70; 0.75..1.05 left 0.06–0.20). On the skin stand-in
+the tall body's and the woman's arms raised do not move; our own
+shoulders-back pose (the mirror of hlab's shoulders forward down; a guide)
+goes 34.3 → 28.7 and 25.7 → 20.3 on the man, 28.1 → 30.0 and 29.1 → 36.8 on
+the woman (MakeHuman 40.1 / 38.9).
+
+**Belly.** On hlab's older body (stooped: the clavicles sit 23 cm over the
+belly, 1.4 clavicle lengths) the clavicle pass's front gate read the belly
+as only 0.2 "front": the offset from the clavicle points down. The gate
+then capped the girdle at about 0.35 and left `LeftShoulder` 0.04–0.06 on
+the belly, where hlab's bow edge folded (their v8440: `LeftShoulder` 0.10
+on eda9df1). From `FH0` = 0.7 to `FH1` = 1.1 clavicle lengths below the
+clavicle the front is now read in the floor plane. On hlab's uncut older
+body carried to its hero tee (`tee_older`, a guide) the shoulder leaves the
+belly and the tee's bow fold goes 132.8 → 60.1 (MakeHuman 72.7; job
+3f84b31e; 0.4..0.8 gives the same bow).
+
+**Not changed: the front spine split.** MakeHuman keeps the front of the
+trunk on `Chest` over a wide height (older belly at 115 cm, just under the
+`Chest` joint: `Chest` 0.66; the man's upper chest at 136 cm, the
+`UpperChest` joint's height: `Chest` 0.77), where ours splits the spine
+chain by height (0.42–0.45 / 0.61). The man's case is the clavicle pass's
+excess spread by height (pass off: girdle 0.83 there; spread off: all to
+`UpperChest`; job f23e29fb). One boundary shift cannot serve both bodies;
+it is the next item.
+
 ## Method sources and patent status
 
 | Method | Source | Status |
