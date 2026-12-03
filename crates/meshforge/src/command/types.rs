@@ -2005,7 +2005,7 @@ pub struct CommandResult {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_tags: Vec<String>,
     /// `sweep` / `pipe`: face id ranges `[first, count]` by part (`side`,
-    /// `cap_start`, `cap_end`).
+    /// `inner` for a hollow pipe, `cap_start`, `cap_end`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub face_groups: Option<std::collections::BTreeMap<String, [u32; 2]>>,
     /// Non-fatal notes.

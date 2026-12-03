@@ -767,6 +767,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
         ],
         example: r#"{"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}"#,
+    },
+    OpSpec {
         op: "sweep",
         summary: "Adds an object: a closed 2D profile swept along a 3D path with rotation-minimizing frames (no unwanted twist), mitred at corners. Open paths get caps; closed paths join seamlessly. The result's face_groups gives the side, cap_start and cap_end face ids. Faces: (path segments x smooth) x profile points, + 2 caps.",
         fields: &[

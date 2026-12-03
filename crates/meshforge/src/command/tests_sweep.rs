@@ -68,6 +68,8 @@ fn pipe_tube_alias_hollow_and_closed() {
     );
     assert_eq!(r["created_objects"][0], "pipe");
     assert_eq!(r["face_groups"]["cap_end"], json!([18 * 12 * 2 + 12, 12]));
+    assert_eq!(r["face_groups"]["side"], json!([0, 18 * 12]));
+    assert_eq!(r["face_groups"]["inner"], json!([18 * 12, 18 * 12]));
     closed_and_valid(&mut s, "pipe");
 }
 

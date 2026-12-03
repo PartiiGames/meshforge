@@ -132,7 +132,13 @@ impl Session {
         res.created_objects = vec![name.clone()];
         res.changed_objects = vec![name];
         let mut g = BTreeMap::new();
-        g.insert("side".to_string(), out.side);
+        if opts.inner.is_some() {
+            let half = out.side[1] / 2;
+            g.insert("side".to_string(), [out.side[0], half]);
+            g.insert("inner".to_string(), [out.side[0] + half, half]);
+        } else {
+            g.insert("side".to_string(), out.side);
+        }
         if out.cap_start[1] > 0 {
             g.insert("cap_start".to_string(), out.cap_start);
             g.insert("cap_end".to_string(), out.cap_end);

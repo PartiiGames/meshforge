@@ -106,7 +106,7 @@ declare module "meshforge" {
     warnings?: string[];
     renumbered?: boolean;
     /** sweep / pipe: face id ranges [first, count] by part. */
-    face_groups?: { side: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
+    face_groups?: { side: [number, number]; inner?: [number, number]; cap_start?: [number, number]; cap_end?: [number, number] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

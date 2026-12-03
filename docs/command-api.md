@@ -97,7 +97,7 @@ through JSON commands. The same contract works natively
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
-| `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, and on open paths `cap_start`, `cap_end` |
+| `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
@@ -1029,9 +1029,15 @@ instead of a chain of extrudes.
   mitred corners (the ring at a corner is stretched so the bar keeps its
   thickness). `"smooth": N` rounds it into a Catmull-Rom curve through the
   same points with N samples per segment (centripetal, so no loops or
-  cusps). Repeated points are dropped; a turn over 175 degrees is an error.
+  cusps). The curve passes through every point, so at a sharp corner it
+  bulges a little past it (about a tenth of the shorter leg; the 1 m rail
+  below reaches x = 1.10): to keep a corner exact, leave `smooth` off or
+  add points either side of it. Repeated points are dropped; a turn over
+  175 degrees is an error.
 - `closed: true` (or a last point equal to the first) makes a loop: the end
-  joins the start with no seam and no caps.
+  joins the start with no seam and no caps. A last point equal to the first
+  with a `[start, end]` scale or a twist that is not a multiple of 360 stays
+  open (with a warning), since those ends cannot meet.
 - The profile is carried by rotation-minimizing frames, so it does not spin
   around the path on its own. `up` sets where the profile's +y points at
   the start (default +Y, or +Z if the path starts along Y). `twist_deg` adds
@@ -1043,6 +1049,12 @@ instead of a chain of extrudes.
   (default) shrinks the profile at those points just enough to stop it;
   `warn` keeps the size. Both add a warning naming the path point and the
   fix (smooth the path, space its points out, or make the profile smaller).
+  The shrink tapers over 3 rings each side, so the bar narrows into the
+  bend instead of notching.
+- Not checked: a path that comes back near itself (an S that touches, a
+  coil with too little pitch) can make the surface pass through itself.
+  `query` `validate` reports self-intersections; keep the path's loops at
+  least twice the profile's size apart.
 
 Faces: path segments x `smooth` x profile points, plus 2 caps. The budget
 is checked from these numbers before anything is built. UVs: U around the
@@ -1060,7 +1072,8 @@ Result: `created_objects`, `counts`, `stats`, and `face_groups`, e.g.
 `{"side":[0,64],"cap_start":[64,1],"cap_end":[65,1]}` (face ids `first ..
 first+count`), so you can `select` `{"faces":[65]}` to inset or extrude an
 end. The faces also carry tags: `side` (walls), `cap` plus `cap_start` /
-`cap_end` (ends), and `inner` (a hollow pipe's inner wall), so
+`cap_end` (ends), and `inner` (a hollow pipe's inner wall; its range is
+`face_groups.inner`), so
 `{"select":{"tag":"cap_end"}}` works without ids. Warnings for dropped
 repeated points, an inferred closed path,
 `caps` on a closed path, and tight turns.
@@ -1090,7 +1103,10 @@ cables and hoops.
 
 Faces: path segments x `smooth` x `segments` (twice when hollow), plus
 caps (2 solid, 2 x `segments` hollow). Errors as for `sweep`, plus
-`radius` not positive and `inner_radius` not between 0 and `radius`.
+`radius` not positive and `inner_radius` not between 0 and `radius`. For
+`sweep` with a hole through the library (`ops::sweep`, `inner`), the hole
+must have the profile's points in the same order and lie strictly inside
+it.
 
 ## Batches
 

@@ -40,6 +40,10 @@ pub const MAX_PROFILE_POINTS: usize = 4096;
 pub const MAX_PATH_POINTS: usize = 65_536;
 /// Most samples per path segment.
 pub const MAX_SMOOTH: u32 = 64;
+/// cos(175 deg): sharper turns are rejected.
+const MIN_TURN_COS: f32 = -0.996_194_7;
+/// cos(87.5 deg), half the sharpest turn: the largest mitre stretch is 1/this.
+const MIN_HALF_COS: f32 = 0.043_619_38;
 
 /// What to do where the profile is wider than the path's turn radius.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -203,13 +207,25 @@ fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
     (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) && d1 != 0.0 && d2 != 0.0 && d3 != 0.0 && d4 != 0.0
 }
 
+/// Most points for which the O(n^2) self-crossing check runs.
+const MAX_CROSSING_CHECK: usize = 1024;
+
+/// A checked profile: counter-clockwise, without repeated points.
+struct Profile {
+    points: Vec<[f32; 2]>,
+    /// The input was clockwise (and was reversed).
+    reversed: bool,
+    /// Input index of each kept point (before reversing).
+    kept: Vec<usize>,
+}
+
 /// Checks a profile and returns it counter-clockwise without repeated
-/// points, plus whether it was reversed.
+/// points.
 fn clean_profile(
     field: &'static str,
     p: &[[f32; 2]],
     warnings: &mut Vec<String>,
-) -> Result<(Vec<[f32; 2]>, bool), SweepError> {
+) -> Result<Profile, SweepError> {
     if p.len() > MAX_PROFILE_POINTS {
         return Err(err(
             field,
@@ -231,7 +247,8 @@ fn clean_profile(
         .fold(0.0f32, |m, q| m.max(q[0].abs()).max(q[1].abs()));
     let eps = 1e-6 * ext.max(1e-12);
     let mut out: Vec<[f32; 2]> = Vec::with_capacity(p.len());
-    for &q in p {
+    let mut kept: Vec<usize> = Vec::with_capacity(p.len());
+    for (i, &q) in p.iter().enumerate() {
         if out
             .last()
             .is_some_and(|l: &[f32; 2]| (l[0] - q[0]).abs() <= eps && (l[1] - q[1]).abs() <= eps)
@@ -239,11 +256,13 @@ fn clean_profile(
             continue;
         }
         out.push(q);
+        kept.push(i);
     }
     while out.len() > 1 {
         let (f, l) = (out[0], out[out.len() - 1]);
         if (f[0] - l[0]).abs() <= eps && (f[1] - l[1]).abs() <= eps {
             out.pop();
+            kept.pop();
         } else {
             break;
         }
@@ -272,7 +291,11 @@ fn clean_profile(
         ));
     }
     let n = out.len();
-    if n <= 1024 {
+    if n > MAX_CROSSING_CHECK {
+        warnings.push(format!(
+            "{field}: has {n} points, so it was not checked for self-crossing edges (only outlines up to {MAX_CROSSING_CHECK} points are); make sure it goes around once"
+        ));
+    } else {
         for i in 0..n {
             for j in i + 2..n {
                 if i == 0 && j == n - 1 {
@@ -293,7 +316,29 @@ fn clean_profile(
     if reversed {
         out.reverse();
     }
-    Ok((out, reversed))
+    Ok(Profile {
+        points: out,
+        reversed,
+        kept,
+    })
+}
+
+/// Even-odd point-in-polygon test.
+fn inside(poly: &[[f32; 2]], q: [f32; 2]) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a[1] > q[1]) != (b[1] > q[1]) {
+            let x = a[0] as f64
+                + (q[1] as f64 - a[1] as f64) * (b[0] as f64 - a[0] as f64)
+                    / (b[1] as f64 - a[1] as f64);
+            if (q[0] as f64) < x {
+                c = !c;
+            }
+        }
+    }
+    c
 }
 
 /// Centripetal Catmull-Rom point between `p1` and `p2` at `u` in [0, 1]
@@ -332,28 +377,71 @@ fn reflect(v: Vec3, n: Vec3, c: f32) -> Vec3 {
 }
 
 /// Sweeps `o.profile` along `o.path`.
+///
+/// This library call has no face limit: the output has about
+/// [`predict_sweep_faces`] faces, so callers that take untrusted sizes
+/// should check that first (the command API does, against its budget).
 pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
     let mut warnings = Vec::new();
     // ---- profile -------------------------------------------------------
-    let (outer, reversed) = clean_profile("profile", o.profile, &mut warnings)?;
+    let prof = clean_profile("profile", o.profile, &mut warnings)?;
+    let reversed = prof.reversed;
+    let outer = prof.points;
     let inner = match o.inner {
         None => None,
         Some(ip) => {
             let mut w = Vec::new();
-            let (inn, rev) = clean_profile("inner", ip, &mut w)?;
-            if inn.len() != outer.len() || rev != reversed {
+            let ip_ = clean_profile("inner", ip, &mut w)?;
+            let (inn, rev) = (ip_.points, ip_.reversed);
+            if ip.len() != o.profile.len() || ip_.kept != prof.kept {
                 return Err(err(
                     "inner",
                     format!(
-                        "has {} distinct points ({}), the profile {} ({})",
+                        "has {} points ({} after dropping repeats), the profile {} ({}), so point k of the hole does not face point k of the outline",
+                        ip.len(),
                         inn.len(),
+                        o.profile.len(),
+                        outer.len()
+                    ),
+                    "as many points as the profile, repeated at the same places (best: none)",
+                    "give the hole the same number of points as the outline, in the same order, without repeats",
+                ));
+            }
+            if rev != reversed {
+                return Err(err(
+                    "inner",
+                    format!(
+                        "goes {}, the profile {}",
                         if rev { "clockwise" } else { "counter-clockwise" },
-                        outer.len(),
                         if reversed { "clockwise" } else { "counter-clockwise" }
                     ),
-                    "as many points as the profile, in the same direction",
-                    "give the hole the same point count and winding as the outline",
+                    "the same direction as the profile",
+                    "list the hole's points in the same order (direction) as the outline's",
                 ));
+            }
+            // The hole must lie strictly inside the outline.
+            let n = outer.len();
+            if let Some(k) = (0..n).find(|&k| !inside(&outer, inn[k])) {
+                return Err(err(
+                    "inner",
+                    format!("point {k} lies outside the profile"),
+                    "a hole strictly inside the profile",
+                    "shrink the hole (e.g. a smaller inner_radius) so it stays inside the outline",
+                ));
+            }
+            if n <= MAX_CROSSING_CHECK {
+                for i in 0..n {
+                    for j in 0..n {
+                        if segments_cross(outer[i], outer[(i + 1) % n], inn[j], inn[(j + 1) % n]) {
+                            return Err(err(
+                                "inner",
+                                format!("hole edge {j}-{} crosses profile edge {i}-{}", (j + 1) % n, (i + 1) % n),
+                                "a hole strictly inside the profile",
+                                "shrink the hole so its outline does not cross the outer one",
+                            ));
+                        }
+                    }
+                }
             }
             Some(inn)
         }
@@ -411,6 +499,14 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         },
     );
     let diag = if o.path.is_empty() { 0.0 } else { length(sub(hi, lo)) };
+    if !diag.is_finite() {
+        return Err(err(
+            "path",
+            "spans more than a 32-bit float can hold".into(),
+            "coordinates well below 1e19",
+            "use scene units (metres): props are a few units across",
+        ));
+    }
     let eps = 1e-6 * diag.max(1e-12);
     let mut pts: Vec<Point3> = Vec::with_capacity(o.path.len());
     let mut src: Vec<usize> = Vec::with_capacity(o.path.len());
@@ -427,8 +523,19 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
     // points remain; otherwise the turn-back check below names it).
     if pts.len() >= 4 && length(sub(pts[0], pts[pts.len() - 1])) <= eps {
         pts.pop();
-        src.pop();
-        if !closed {
+        let src_last = src.pop().expect("4+ points");
+        let turns = o.twist_deg / 360.0;
+        let tapered = (o.scale[0] - o.scale[1]).abs() > 1e-6 * o.scale[0].max(o.scale[1]);
+        let twisted = (turns - turns.round()).abs() > 1e-4;
+        if !closed && (tapered || twisted) {
+            // Keep it open: a taper or a part-turn twist cannot meet itself.
+            pts.push(o.path[src_last]);
+            src.push(src_last);
+            warnings.push(format!(
+                "path: it ends where it starts but has {}, so it stays open with caps at the shared point; pass \"closed\":true (with one scale and a whole number of turns) for a seamless loop",
+                if tapered { "a [start, end] scale" } else { "a twist that is not a multiple of 360" }
+            ));
+        } else if !closed {
             closed = true;
             warnings.push("path: it ends where it starts, so it was treated as closed (no caps; pass \"closed\":true to say so)".into());
         }
@@ -528,7 +635,7 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             (_, i) => (dir[(i + segs - 1) % segs], dir[i % segs]),
         };
         let c = dot(d0, d1);
-        if c < -0.996 {
+        if c < MIN_TURN_COS {
             return Err(err(
                 "path",
                 format!(
@@ -541,7 +648,9 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         }
         let t = normalize(add(d0, d1));
         tan.push(t);
-        half_cos.push(dot(t, d1).clamp(0.05, 1.0));
+        // At most a 175 degree turn (checked above), so cos(turn / 2) >=
+        // cos(87.5 deg); the clamp only guards rounding.
+        half_cos.push(dot(t, d1).clamp(MIN_HALF_COS, 1.0));
         bend.push(normalize(sub(d1, d0)));
     }
     // ---- rotation-minimizing frames (Wang et al. 2008, double reflection)
@@ -651,6 +760,28 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             }
         }
     }
+    // Ease each shrink over its neighbours (EASE rings each side), so a
+    // clamped bend tapers in and out instead of leaving a notch.
+    const EASE: usize = 3;
+    if factor.iter().any(|&f| f < 1.0) {
+        let base = factor.clone();
+        for (i, f) in factor.iter_mut().enumerate() {
+            for d in 1..=EASE {
+                for j in [i.checked_sub(d), Some(i + d)].into_iter().flatten() {
+                    let j = if closed { j % r } else if j < r { j } else { continue };
+                    let ease = base[j] + (1.0 - base[j]) * d as f32 / (EASE + 1) as f32;
+                    *f = f.min(ease);
+                }
+            }
+            if closed {
+                for d in 1..=EASE {
+                    let j = (i + r - d) % r;
+                    let ease = base[j] + (1.0 - base[j]) * d as f32 / (EASE + 1) as f32;
+                    *f = f.min(ease);
+                }
+            }
+        }
+    }
     let clamped = factor.iter().filter(|&&f| f < 1.0).count();
     if let Some((ratio, at)) = worst {
         let fix = "smooth the path (e.g. \"smooth\":8) and space its points further apart around the bend, or make the profile smaller";
@@ -693,7 +824,8 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         let mut acc = vec![0.0f32];
         for k in 0..n {
             let (a, b) = (p[k], p[(k + 1) % n]);
-            let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let d = (dx * dx + dy * dy).sqrt();
             acc.push(acc[k] + d);
         }
         let t = acc[n].max(1e-30);
@@ -753,7 +885,15 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             }
         }
     }
-    let mut mesh = Mesh::from_polygons(&pos, &faces).map_err(|e| {
+    if pos.iter().any(|p| !p.iter().all(|x| x.is_finite())) {
+        return Err(err(
+            "scale",
+            "the profile times scale and the mitre stretch overflows 32-bit floats".into(),
+            "profile coordinates and scale whose product stays well below 1e19",
+            "use scene units (metres): lower scale or the profile's coordinates",
+        ));
+    }
+    let (mut mesh, report) = Mesh::from_polygons_with_report(&pos, &faces).map_err(|e| {
         err(
             "path",
             format!("the swept surface could not be built: {e}"),
@@ -761,20 +901,31 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             "check the path for repeated or near-coincident points",
         )
     })?;
-    if mesh.num_faces() == faces.len() {
-        let order: Vec<usize> = mesh
-            .faces()
-            .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()))
-            .collect();
-        if order.len() == uvs.len() {
-            let layer = mesh
-                .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
-                .as_vec2_mut()
-                .expect("vec2");
-            for (k, h) in order.into_iter().enumerate() {
-                layer[h] = uvs[k];
-            }
-        }
+    if !report.is_clean() {
+        // Faces index fresh ring vertices only, so this means a bug.
+        return Err(err(
+            "path",
+            format!(
+                "the swept surface came out non-manifold ({} dropped faces, {} split vertices, {} non-manifold edges)",
+                report.dropped_faces.len(),
+                report.split_vertices,
+                report.nonmanifold_edges
+            ),
+            "a path and profile meshforge can sweep",
+            "this is a meshforge bug; please report the command",
+        ));
+    }
+    let order: Vec<usize> = mesh
+        .faces()
+        .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()))
+        .collect();
+    debug_assert_eq!(order.len(), uvs.len());
+    let layer = mesh
+        .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
+        .as_vec2_mut()
+        .expect("vec2");
+    for (k, h) in order.into_iter().enumerate() {
+        layer[h] = uvs[k];
     }
     Ok(SweepResult {
         mesh,
@@ -886,6 +1037,71 @@ mod tests {
         let f = predict_sweep_faces(16, true, 3, false, 6, true);
         assert_eq!(f, r.mesh.num_faces() as u64);
         assert!(volume(&r.mesh) > 0.0);
+    }
+
+    #[test]
+    fn hollow_straight_tube_volume_is_the_annulus_times_length() {
+        let (n, rr, ri, l) = (16usize, 0.2f64, 0.1f64, 1.5f64);
+        let o_ = circle_profile(rr as f32, n as u32);
+        let i_ = circle_profile(ri as f32, n as u32);
+        let path = [[0.0, 0.0, 0.0], [0.0, 0.0, l as f32]];
+        let mut o = SweepOptions::new(&o_, &path);
+        o.inner = Some(&i_);
+        let r = sweep(&o).unwrap();
+        // Polygon area of a regular n-gon: n/2 R^2 sin(2 pi / n).
+        let k = n as f64 / 2.0 * (std::f64::consts::TAU / n as f64).sin();
+        let want = k * (rr * rr - ri * ri) * l;
+        let got = volume(&r.mesh);
+        assert!((got - want).abs() < 1e-5 * want.max(1.0), "{got} vs {want}");
+    }
+
+    #[test]
+    fn inner_must_pair_up_and_stay_inside() {
+        let sq = |h: f32| vec![[-h, -h], [h, -h], [h, h], [-h, h]];
+        let path = [[0.0; 3], [0.0, 0.0, 1.0]];
+        // Each outline drops a different repeated point: same count, wrong pairing.
+        let outer = vec![[-0.5, -0.5], [0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+        let inner = vec![[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [0.2, 0.2], [-0.2, 0.2]];
+        let mut o = SweepOptions::new(&outer, &path);
+        o.inner = Some(&inner);
+        let e = sweep(&o).unwrap_err();
+        assert_eq!(e.field, "inner");
+        assert!(e.reason.contains("does not face"), "{e}");
+        // The same repeats in both are fine.
+        let inner2 = vec![[-0.2, -0.2], [0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]];
+        o.inner = Some(&inner2);
+        assert!(sweep(&o).is_ok());
+        // Outside, or crossing the outline.
+        let (out, big) = (sq(0.5), sq(0.7));
+        let mut o = SweepOptions::new(&out, &path);
+        o.inner = Some(&big);
+        assert!(sweep(&o).unwrap_err().reason.contains("outside"));
+        let cross = vec![[-0.2, -0.2], [0.9, -0.2], [0.2, 0.2], [-0.2, 0.2]];
+        o.inner = Some(&cross);
+        assert_eq!(sweep(&o).unwrap_err().field, "inner");
+    }
+
+    #[test]
+    fn a_tapered_path_back_to_its_start_stays_open() {
+        let prof = square();
+        let path = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]];
+        let mut o = SweepOptions::new(&prof, &path);
+        o.scale = [1.0, 0.5];
+        let r = sweep(&o).unwrap();
+        assert!(!r.closed);
+        assert_eq!(r.cap_start[1], 1);
+        assert!(r.warnings.iter().any(|w| w.contains("stays open")), "{:?}", r.warnings);
+        let r = sweep(&SweepOptions::new(&prof, &path)).unwrap();
+        assert!(r.closed);
+    }
+
+    #[test]
+    fn clamp_eases_over_neighbouring_rings() {
+        let prof = circle_profile(0.3, 8);
+        let path: Vec<Point3> = (0..12).map(|i| [i as f32 * 0.2, 0.0, 0.0]).chain([[2.2, 0.0, 0.2], [2.2, 0.0, 2.0]]).collect();
+        let r = sweep(&SweepOptions::new(&prof, &path)).unwrap();
+        assert!(r.clamped_points >= 3, "{}", r.clamped_points);
+        assert!(r.mesh.validate().is_ok());
     }
 
     #[test]
