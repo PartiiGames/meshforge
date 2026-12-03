@@ -18,6 +18,7 @@ echo "== head $(git rev-parse HEAD), $(nproc) CPUs, ${DUR}s per target"
 if [ -z "${CARGO_HOME:-}" ] && [ -x /usr/local/cargo/bin/rustup ]; then export CARGO_HOME=/usr/local/cargo; fi
 rustup toolchain install nightly --profile minimal -c llvm-tools-preview >/dev/null
 command -v cargo-fuzz >/dev/null || cargo +nightly install cargo-fuzz --locked -q
+rm -rf target  # never reuse a stale fuzz target dir from the warm image
 cargo +nightly run -q --example seeds
 TARGETS=${*:-$(cargo +nightly fuzz list)}
 FZ=(-a -s none)
