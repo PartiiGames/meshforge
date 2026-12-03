@@ -216,6 +216,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
+    ("number[2][]", "array of 2D points, each [a, b] numbers"),
+    (
+        "section[]",
+        "array of loft sections {points?: [[x,z],...], y?: number, offset?: [x,y,z], scale?: number | [sx,sz], rotate_deg?: number | [rx,ry,rz]}",
+    ),
     (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
@@ -764,6 +769,32 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("center", "number[3]", "Moves the result here.").def("[0,0,0]"),
         ],
         example: r#"{"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05}"#,
+    },
+    OpSpec {
+        op: "revolve",
+        summary: "Spins a 2D profile of [r, y] points around an axis into a new object (lathe; \"op\":\"lathe\" also works): vases, mugs, lamp posts, pawns, barrels. r = 0 ends become poles, other open ends get caps; faces are tagged side, inner, cap_bottom (bottom + cap), cap_top (top + cap): select them with {\"tag\":\"cap_top\"}.",
+        fields: &[
+            Field::req("profile", "number[2][]", "Outline as [r, y] points, r = distance from the axis (>= 0), y = height along it. Only the first and last point may have r = 0. Direction does not matter."),
+            Field::opt("name", "string", "Object name. Default: revolve, made unique."),
+            Field::opt("segments", "int", "Steps around.").def("24").range(1.0, 4096.0),
+            Field::opt("angle_deg", "number", "Sweep angle; below 360 the two ends stay open.").def("360").range(0.01, 360.0),
+            Field::opt("axis", "string", "Axis the profile's y runs along.").def("\"y\"").enums(&["x", "y", "z"]),
+            Field::opt("closed", "bool", "The profile is a closed loop (a ring, or a solid closed along one axis segment).").def("false"),
+            Field::opt("caps", "bool", "Cap open ends that are off the axis (full turns only).").def("true"),
+            Field::opt("sharp", "int[]", "Profile point indices with a hard crease; stores normals (export_glb with normals keep uses them; auto picks creases by angle)."),
+            Field::opt("center", "number[3]", "Translation applied after construction.").def("[0,0,0]"),
+        ],
+        example: r#"{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24}"#,
+    },
+    OpSpec {
+        op: "loft",
+        summary: "Skins two or more closed cross-sections into a new object: sword blades, tree trunks, bottles, table legs. Sections with fewer points are resampled to match (corners kept); faces are tagged side, cap_start and cap_end (both also cap): select them with {\"tag\":\"cap_end\"}.",
+        fields: &[
+            Field::req("sections", "section[]", "At least 2 sections in order, each {points?, y?, offset?, scale?, rotate_deg?}: points = closed [x, z] outline (default: the previous section's; the first must give it), y = height (default the index), offset = [x,y,z] added, scale = number or [sx, sz] (default 1, != 0), rotate_deg = twist around Y in degrees, or [rx,ry,rz] Euler degrees to tilt."),
+            Field::opt("name", "string", "Object name. Default: loft, made unique."),
+            Field::opt("caps", "bool", "Close both ends with flat polygons.").def("true"),
+        ],
+        example: r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
     },
 ];
 
@@ -1412,6 +1443,8 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "int[2]" => arr(v, Some(2), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
+        "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
+        "section[]" => arr(v, None, &|x: &Value| x.is_object()),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
@@ -1566,6 +1599,8 @@ mod tests {
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
             "int[2][]" => json!([[0, 1]]),
+            "number[2][]" => json!([[0.5, 0.0], [0.5, 1.0]]),
+            "section[]" => json!([{"points": [[0, 0], [1, 0], [0, 1]]}, {"y": 1}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

@@ -726,6 +726,95 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
     },
+    /// Spins a 2D profile of `[r, y]` points around an axis into a new
+    /// object (lathe): vases, mugs, lamp posts, pawns, barrels. Also
+    /// accepted as `"op":"lathe"`.
+    #[serde(alias = "lathe")]
+    Revolve {
+        /// Outline as `[r, y]` points: `r` = distance from the axis (>= 0),
+        /// `y` = position along it. `r = 0` ends become poles.
+        profile: Vec<[f32; 2]>,
+        /// Object name. Default `revolve`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Steps around (default 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Sweep angle in degrees, (0, 360] (default 360). Partial sweeps are open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Axis the profile's `y` runs along (default y).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// The profile is a closed loop (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closed: Option<bool>,
+        /// Cap open ends that are off the axis (default true; full turns only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+        /// Profile point indices with a hard crease; stores normals
+        /// (export with `"normals":"keep"` to use them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sharp: Option<Vec<u32>>,
+        /// Translation applied after construction (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+    },
+    /// Skins two or more closed cross-sections into a new object: sword
+    /// blades, tree trunks, bottles, table legs.
+    Loft {
+        /// Sections in order, at least 2.
+        sections: Vec<LoftSectionArg>,
+        /// Object name. Default `loft`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Close both ends with flat polygons (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+    },
+}
+
+/// One `loft` cross-section.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoftSectionArg {
+    /// Closed outline as `[x, z]` points in the section's plane. Default:
+    /// the previous section's points (the first section must give them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 2]>>,
+    /// Height (default: the section's index, 0, 1, 2, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f32>,
+    /// Translation added after `y` (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 3]>,
+    /// Scale in the section's plane: a number or `[sx, sz]` (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<SectionScale>,
+    /// Rotation: a number twists around Y (degrees); `[rx, ry, rz]` Euler
+    /// degrees X then Y then Z tilts the section (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_deg: Option<SectionRotate>,
+}
+
+/// `loft` section scale: uniform or per axis in the section plane.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SectionScale {
+    /// Same in x and z.
+    Uniform(f32),
+    /// `[sx, sz]`.
+    Xz([f32; 2]),
+}
+
+/// `loft` section rotation: a twist around Y, or Euler angles.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SectionRotate {
+    /// Degrees around Y.
+    Twist(f32),
+    /// Euler degrees, X then Y then Z.
+    Euler([f32; 3]),
 }
 
 /// Every `op` name, in declaration order. Keep in sync with [`Command::op_name`]
@@ -771,6 +860,8 @@ pub const ALL_OPS: &[&str] = &[
     "export_stl",
     "helix",
     "thread",
+    "revolve",
+    "loft",
 ];
 
 impl Command {
@@ -817,6 +908,8 @@ impl Command {
             Command::ExportStl { .. } => "export_stl",
             Command::Helix { .. } => "helix",
             Command::Thread { .. } => "thread",
+            Command::Revolve { .. } => "revolve",
+            Command::Loft { .. } => "loft",
         }
     }
 }
@@ -1901,6 +1994,9 @@ pub struct CommandResult {
     /// documented positional tags out, to keep replies short.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_tags: Vec<String>,
+    /// Whether a built shape is closed (watertight).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

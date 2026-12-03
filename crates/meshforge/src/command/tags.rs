@@ -134,9 +134,14 @@ pub(crate) fn mask(m: &Mesh, name: &str) -> Option<Vec<bool>> {
     if let Some(l) = user_layer(m, name) {
         return Some((0..n).map(|i| l[i] != 0).collect());
     }
-    let bit = builtin_bit(name)?;
+    // Compound names the shape builders document: a cap facing up / down.
+    let bit = match name {
+        "cap_top" => TOP | CAP,
+        "cap_bottom" => BOTTOM | CAP,
+        _ => builtin_bit(name)?,
+    };
     Some(match layer(m) {
-        Some(l) => (0..n).map(|i| l[i] as u32 & bit != 0).collect(),
+        Some(l) => (0..n).map(|i| l[i] as u32 & bit == bit).collect(),
         None => vec![false; n],
     })
 }

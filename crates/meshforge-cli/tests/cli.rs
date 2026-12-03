@@ -1609,3 +1609,56 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
     let e = assert_fixable(&r, 1);
     assert_eq!(e["error"]["field"], "select.tag");
 }
+
+#[test]
+fn revolve_and_lathe_round_trip() {
+    let d = tmpdir("revolve");
+    let cmds = r#"[{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24},{"op":"lathe","name":"mug","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":16,"center":[1,0,0]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "vase.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["results"][0]["counts"]["faces"], 97, "{j}");
+    assert_eq!(j["results"][0]["closed"], true, "{j}");
+    assert_eq!(j["results"][1]["op"], "revolve");
+    assert_eq!(j["results"][1]["closed"], true, "{j}");
+    // The exported file reads back closed (welded by position).
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "vase.glb"],
+        Some(r#"{"op":"query","include":["objects"]}"#),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A bad profile fails with a fix hint.
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"revolve","profile":[[0.5,0],[0,0.5],[0.5,1]]}"#),
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "profile[1]", "{j}");
+    // `ops` lists it.
+    let r = run_in(&d, &["ops", "revolve"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("profile"), "{}", r.stdout);
+    // loft: blade.
+    let r = run_in(
+        &d,
+        &["apply", "-", "-o", "blade.glb"],
+        Some(
+            r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
+        ),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["counts"]["faces"], 10, "{j}");
+    assert_eq!(j["result"]["closed"], true, "{j}");
+    assert!(d.join("blade.glb").exists());
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"loft","sections":[{"y":0},{"y":1}]}"#),
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "sections[0].points", "{j}");
+}

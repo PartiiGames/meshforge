@@ -11,6 +11,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- `revolve` command (alias `lathe`): spins an `[r, y]` profile around an axis
+  into a closed, tagged solid (vases, mugs, pawns, barrels): `{"tag":"inner"}`,
+  `{"tag":"cap_top"}` select its parts. Replies carry `closed`.
+- `loft` command: skins 2+ closed cross-sections (resampled to match) into a
+  closed, tagged solid (sword blades, tree trunks).
+
 ## [0.2.0-rc.2] - 2026-11-28
 
 ### Changed (breaking)
