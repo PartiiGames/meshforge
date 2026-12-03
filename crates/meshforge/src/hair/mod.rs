@@ -537,6 +537,8 @@ pub struct CardOptions {
     pub place_trim_front: bool,
     /// No card roots within this of the parting plane (a clean parting).
     pub place_part_gap: f32,
+    /// Clump cards rooted on the inner layer start on top of it.
+    pub place_rest_on_inner: bool,
 }
 
 impl Default for CardOptions {
@@ -581,6 +583,7 @@ impl Default for CardOptions {
             place_part_zone: 0.0,
             place_trim_front: false,
             place_part_gap: 0.0,
+            place_rest_on_inner: false,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

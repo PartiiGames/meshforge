@@ -468,6 +468,33 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         ribbon(&mut out, u, &keeps[ui], &st, scalp, &scalp_s, center, w, strip_of[ui], ui as u32, opts, &mut buf);
     }
     clock.lap("ribbons", &mut timings);
+    // Clump cards rooted on the inner layer start on top of it (lifted,
+    // not sunk), so their roots do not come up through it.
+    let mut rest = vec![false; out.cards.len()];
+    if let (Some(ps), true) = (placed, opts.place_rest_on_inner) {
+        let ni = ps.inner as usize;
+        let np = ps.cards as usize;
+        let iv: Vec<(Point3, Point3)> = out.cards[..ni.min(out.cards.len())]
+            .iter()
+            .flat_map(|c| (c.first_vertex..c.first_vertex + 2 * c.rows).map(|v| out.positions[v as usize]))
+            .map(|p| (p, p))
+            .collect();
+        let g = super::geom::Grid::build(&iv, 0.01);
+        let r = 0.008;
+        for ci in ni..np.min(out.cards.len()) {
+            let (f, croot) = (out.cards[ci].first_vertex as usize, out.cards[ci].root);
+            let r0 = lerp3(out.positions[f], out.positions[f + 1], 0.5);
+            g.query([r0[0] - r, r0[1] - r, r0[2] - r], [r0[0] + r, r0[1] + r, r0[2] + r], &mut buf);
+            if buf.iter().any(|&k| dist(iv[k as usize].0, r0) <= r) {
+                rest[ci] = true;
+                let n = scalp_s.normal_at(croot.tri, croot.bary);
+                let lift = opts.place_inner_off + 0.0015;
+                for v in f..f + 2 {
+                    out.positions[v] = add(out.positions[v], scale(n, lift));
+                }
+            }
+        }
+    }
 
     // Cleanup: shell clamp, then head push-out, then fill cards.
     let shell = GuideShell::new(&st, opts.shell_offset);
@@ -519,7 +546,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         cleanup::tuck_strays(&mut out, opts.tuck, &eligible);
     }
     if opts.root_sink[1] > 0.0 {
-        cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink, opts.root_sink_back);
+        cleanup::sink_roots(&mut out, &scalp_s, opts.root_sink, opts.root_sink_back, &rest);
     }
     if opts.place && opts.place_trim_front {
         // Last, after the sink (which moves front roots down the forehead).

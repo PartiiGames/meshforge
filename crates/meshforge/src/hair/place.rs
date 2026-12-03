@@ -22,6 +22,8 @@ pub(crate) struct PlaceStats {
     pub target: u32,
     pub covered: u32,
     pub cards: u32,
+    /// Inner layer cards (the first ones).
+    pub inner: u32,
 }
 
 #[derive(PartialEq)]
@@ -298,6 +300,7 @@ pub(crate) fn place_units(
         }
     }
     let covered = covered_all;
+    stats.inner = units.iter().filter(|u| u.kind == SKind::Dense).count().min(inner_cap) as u32;
     stats.covered = covered.iter().filter(|&&c| c).count() as u32;
     stats.cards = units.len() as u32;
     (units, stats)

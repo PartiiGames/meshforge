@@ -104,10 +104,10 @@ fn is_root_row(c: &Card, v: u32) -> bool {
 /// normal at its root, each card `range[0]..range[1]` deep (a fixed hash
 /// of its index), so the cards grow out of the scalp with no root line.
 /// Returns how many cards moved.
-pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2], back: f32) -> u32 {
+pub(crate) fn sink_roots(out: &mut HairCards, scalp: &Surface, range: [f32; 2], back: f32, skip: &[bool]) -> u32 {
     let mut n = 0;
     for (ci, c) in out.cards.iter().enumerate() {
-        if c.kind != CardKind::Guide || c.rows < 2 {
+        if c.kind != CardKind::Guide || c.rows < 2 || skip.get(ci).copied().unwrap_or(false) {
             continue;
         }
         let nrm = scalp.normal_at(c.root.tri, c.root.bary);
