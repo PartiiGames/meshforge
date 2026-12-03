@@ -464,8 +464,33 @@ fn truetype_font_glyphs_are_closed_with_holes_and_kerning() {
     assert!(TtfFont::parse(b"not a font".to_vec()).is_err());
 }
 
+/// Reproducible proptest config: `PROPTEST_CASES` (default 48) sets the case
+/// count, `PROPTEST_RNG_SEED` the seed. Without a seed one is drawn and
+/// printed, so a failing run's log says how to replay it exactly.
+fn replayable_config() -> proptest::prelude::ProptestConfig {
+    use std::hash::{BuildHasher, Hasher};
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48);
+    let seed = std::env::var("PROPTEST_RNG_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| {
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+        });
+    eprintln!("proptest: replay with PROPTEST_RNG_SEED={seed} PROPTEST_CASES={cases}");
+    proptest::prelude::ProptestConfig {
+        cases,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(seed),
+        ..Default::default()
+    }
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+    #![proptest_config(replayable_config())]
     /// Random strings, sizes and bevels: always closed, manifold, outward.
     #[test]
     fn random_text_is_always_a_closed_solid(
@@ -486,7 +511,7 @@ proptest::proptest! {
         };
         let b = bt(&t, &Font::Builtin, &o);
         if let Some(m) = b.meshes.first() {
-            check_solid(m, &t);
+            check_solid(m, &format!("{t:?} {o:?}"));
             proptest::prop_assert!(m.num_faces() as u64 <= pf(&t, &Font::Builtin, &o));
             proptest::prop_assert_eq!(b.forced_triangles, 0);
         }
