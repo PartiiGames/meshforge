@@ -72,13 +72,14 @@ for t in $TARGETS; do
 done
 
 echo "== coverage (llvm-cov line/region totals over the corpus)"
+SRC=$(cd ../crates/meshforge/src && pwd)
 COV=$(rustc +"$TC" --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-cov
 for t in $TARGETS; do
   ( timeout 1200 cargo +"$TC" fuzz coverage -s none "$t" >"logs/$t.cov.log" 2>&1 &&
-    "$COV" report --summary-only --ignore-filename-regex='(\.cargo|rustc|fuzz_targets)' \
+    "$COV" report --summary-only \
       --instr-profile="coverage/$t/coverage.profdata" \
-      "target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/$t" 2>/dev/null |
-      grep TOTAL | sed "s|^|COV $t |" ) &
+      "target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/$t" "$SRC" 2>/dev/null |
+      grep TOTAL | awk -v t="$t" '{printf "COV %-24s meshforge regions %s (%s of %s), lines %s (%s of %s)\n", t, $4, $2-$3, $2, $10, $8-$9, $8}' ) &
 done
 wait
 
