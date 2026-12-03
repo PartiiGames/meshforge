@@ -7,6 +7,8 @@
 //! * [`cff_font`]: OpenType with CFF outlines; 'I' (a rectangle) and 'O'
 //!   (cubic ring with a hole).
 //! * [`stress_font`]: TrueType with hostile glyphs for the complexity caps.
+//! * [`cff_stress_font`]: OpenType (CFF) with a glyph built from one
+//!   subroutine called thousands of times.
 
 fn be16(v: &mut Vec<u8>, x: u16) {
     v.extend_from_slice(&x.to_be_bytes());
@@ -359,15 +361,68 @@ pub fn cff_font() -> Vec<u8> {
             RRCURVETO,
         ),
     ]);
-    let charstrings = cff_index(&[notdef, i, o]);
+    otf(
+        &[notdef, i, o],
+        &[],
+        &[500, 200, 700],
+        &[('I', 1), ('O', 2)],
+    )
+}
+
+/// An OpenType (CFF) font with a glyph 'S' that calls one global
+/// subroutine 2500 times, each drawing 24 lines: 60 000 points from a few
+/// kilobytes (past [`MAX_GLYPH_POINTS`](super::MAX_GLYPH_POINTS)); and an
+/// ordinary 'I'.
+pub fn cff_stress_font() -> Vec<u8> {
+    const RMOVETO: u8 = 21;
+    const RLINETO: u8 = 5;
+    const CALLGSUBR: u8 = 29;
+    const RETURN: u8 = 11;
+    // The subroutine: 24 short lines (a staircase), then return.
+    let mut subr = Vec::new();
+    for k in 0..24 {
+        let (dx, dy) = if k % 2 == 0 { (1, 0) } else { (0, 1) };
+        cs_num(&mut subr, dx);
+        cs_num(&mut subr, dy);
+    }
+    subr.push(RLINETO);
+    subr.push(RETURN);
+    let i = charstring(&[(&[0, 0], RMOVETO), (&[100, 0, 0, 700, -100, 0], RLINETO)]);
+    let mut s = Vec::new();
+    cs_num(&mut s, 0);
+    cs_num(&mut s, 0);
+    s.push(RMOVETO);
+    for _ in 0..2500 {
+        // Subroutine 0: with fewer than 1240 subroutines the bias is 107.
+        cs_num(&mut s, -107);
+        s.push(CALLGSUBR);
+    }
+    s.push(14); // endchar
+    otf(
+        &[charstring(&[]), i, s],
+        &[subr],
+        &[500, 200, 700],
+        &[('I', 1), ('S', 2)],
+    )
+}
+
+/// An OpenType font from CFF charstrings and global subroutines.
+fn otf(
+    glyphs: &[Vec<u8>],
+    gsubrs: &[Vec<u8>],
+    advances: &[u16],
+    groups: &[(char, u32)],
+) -> Vec<u8> {
+    let charstrings = cff_index(glyphs);
+    let gsubr_index = cff_index(gsubrs);
     // Private DICT: defaultWidthX 0 (operand 0 is byte 139).
     let private = vec![139u8, 20];
     // Layout: header 4, Name INDEX, Top DICT INDEX (fixed size), String
-    // INDEX (empty), Global Subr INDEX (empty), CharStrings, Private.
+    // INDEX (empty), Global Subr INDEX, CharStrings, Private.
     let name = cff_index(&[b"T".to_vec()]);
     let top_len = 5 + 1 + 5 + 5 + 1; // CharStrings op 17, Private op 18
     let top_index_len = 2 + 1 + 2 * 2 + top_len;
-    let cs_off = (4 + name.len() + top_index_len + 2 + 2) as i32;
+    let cs_off = (4 + name.len() + top_index_len + 2 + gsubr_index.len()) as i32;
     let pr_off = cs_off + charstrings.len() as i32;
     let mut top = Vec::new();
     let int5 = |v: &mut Vec<u8>, x: i32| {
@@ -384,11 +439,11 @@ pub fn cff_font() -> Vec<u8> {
     cff.extend(name);
     cff.extend(cff_index(&[top]));
     cff.extend(cff_index(&[]));
-    cff.extend(cff_index(&[]));
+    cff.extend(gsubr_index);
     assert_eq!(cff.len() as i32, cs_off);
     cff.extend(charstrings);
     cff.extend(private);
-    let mut t = common_tables(&[500, 200, 700], &[('I', 1), ('O', 2)]);
+    let mut t = common_tables(advances, groups);
     t.push((b"CFF ", cff));
     sfnt(0x4F54_544F, t)
 }

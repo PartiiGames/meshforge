@@ -550,6 +550,14 @@ fn hostile_glyphs_are_refused_in_bounded_time() {
         Err(e) => panic!("unexpected {e}"),
     }
     check_solid(&bt("I", &font, &opts()).meshes[0], "I");
+    // CFF: a subroutine called 2500 times (60 000 points) hits the same cap.
+    let cff = Font::Ttf(TtfFont::parse(fixture::cff_stress_font()).expect("parses"));
+    let e = build_text("S", &cff, &opts()).unwrap_err();
+    assert!(
+        matches!(e, TextError::GlyphTooComplex { ch: 'S', points } if points > MAX_GLYPH_POINTS),
+        "{e}"
+    );
+    check_solid(&bt("I", &cff, &opts()).meshes[0], "CFF I");
     let secs = t0.elapsed().as_secs_f64();
     // Generous for debug builds and slow machines; the release build takes
     // a fraction of this.

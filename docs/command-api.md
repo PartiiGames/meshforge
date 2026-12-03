@@ -1019,6 +1019,11 @@ not undo steps; a session holds at most 8 fonts of at most 32 MB each
 (reusing a name replaces that font). No fonts ship with meshforge: bring
 one whose licence lets you use it in your game.
 
+CFF fonts with heavy subroutine reuse can be slow to load; prefer
+TrueType (glyf) fonts. (Glyphs past the point cap still fail with "too
+complex", but a CFF glyph's subroutines are only counted while it is
+drawn, whereas TrueType composites are counted before.)
+
 A server that hosts sessions for others must keep refusing `path` (the
 library does): only a local tool such as the CLI should turn a path into
 `data`, or a client could make the server read its files.
