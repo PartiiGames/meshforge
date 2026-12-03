@@ -202,7 +202,7 @@ pub struct TransferOptions {
     pub max_influences: u8,
     /// Influences below this are dropped. Default 0.01.
     pub min_weight: f32,
-    /// Per-part handling, applied in order after the transfer (hlab answer 5:
+    /// Per-part handling, applied in order after the transfer (for example
     /// bracers rigid to a joint, chains keep skin weights, mantles capped,
     /// helmets blended into the head). Empty by default.
     pub parts: Vec<PartRule>,
@@ -241,7 +241,7 @@ pub struct TransferOptions {
 pub struct CuffCap {
     /// The skeleton the source weights index (the body's).
     pub skeleton: Skeleton,
-    /// Role per joint; `None` = the built-in Mixamo/hlab name table (as for
+    /// Role per joint; `None` = the built-in joint name table (as for
     /// [`AutoWeightsOptions::joint_roles`]).
     pub joint_roles: Option<Vec<JointRole>>,
     /// Largest total hand + finger share at the cuff, in [0, 1]; 1 turns
@@ -260,8 +260,8 @@ impl TransferOptions {
     /// source weights index. Everything else is [`Self::default`].
     ///
     /// Use it when the body and the garment are weighted in separate
-    /// calls (one body, many library garments). On hlab's baseline
-    /// (design §15) the plain default gave the hero woman's sweater cuff up
+    /// calls (one body, many library garments). On our character test set
+    /// (design §15) the plain default gave a sweater cuff up
     /// to 0.89 hand weight, and its hem stretched 1.98× under a forearm
     /// twist (1.01× with this preset, as in the combined call).
     pub fn for_garments(skel: &Skeleton) -> Self {
@@ -294,7 +294,7 @@ const SLEEVE_HAND_CAP: f32 = 0.45;
 pub enum PartSelector {
     /// Whole shells, as for `rigid_shells`.
     Shell(ShellSelector),
-    /// These input vertices (hlab's `extras.hlab_parts` `[first, count]`).
+    /// These input vertices (a `[first, count]` sub-range of a merged mesh).
     VertexRange(Range<u32>),
     /// Every vertex (a part passed on its own).
     All,
@@ -372,13 +372,20 @@ pub enum ShoulderStyle {
     /// upper-arm twist ramps over (0.15, 0.85) of the upper arm.
     #[default]
     Heat,
-    /// hlab's falloff, for bodies that ship hlab's shoulder correctives:
+    /// A wider falloff, for bodies that ship shoulder corrective shapes:
     /// the clavicle keeps about half its heat share, the rest goes to the
     /// upper arm (top and front, near the joint), the clavicle's parent
     /// (back, armpit) and the neck (far behind the joint); the armpit and
     /// the front of the arm near the joint share the upper arm with the
     /// spine; the upper-arm twist ramps over (−0.05, 0.5) of the upper arm.
-    Hlab,
+    Correctives,
+}
+
+impl ShoulderStyle {
+    /// Old name of [`ShoulderStyle::Correctives`], kept so existing code builds.
+    #[doc(hidden)]
+    #[allow(non_upper_case_globals)]
+    pub const Hlab: Self = Self::Correctives;
 }
 
 /// Options of `auto_weights_with` (design §4, §7).
@@ -397,7 +404,7 @@ pub struct AutoWeightsOptions {
     pub unattached_fallback_ratio: f32,
     /// Weld tolerance relative to the bbox diagonal. Default 1e-5.
     pub weld_epsilon_rel: f32,
-    /// Role per skeleton joint; `None` = the built-in Mixamo/hlab name table.
+    /// Role per skeleton joint; `None` = the built-in joint name table (Mixamo-style names).
     pub joint_roles: Option<Vec<JointRole>>,
     /// Shells weighted by heat; `None` = auto-detect.
     pub body_shells: Option<Vec<ShellSelector>>,
@@ -474,7 +481,7 @@ pub struct AutoWeightsOptions {
     /// the metacarpal. Dense thumb chains only (game, hero and full hands).
     /// Clamped to [0, 0.5]. Default 0.5: the blend starts
     /// at the root joint, so the skin across the thumb's base keeps the
-    /// hand (hlab's band gate: Thumb1 ≥ 0.1 within 6 mm of the joint on 1-2
+    /// hand (a test gate: Thumb1 ≥ 0.1 within 6 mm of the joint on 1-2
     /// vertices, MakeHuman 3-5). [`Self::for_correctives_runtime`] uses
     /// 0.25: the blend starts a quarter metacarpal behind the joint, and
     /// the thumb's base carries 0.12-0.30 metacarpal there, as MakeHuman's
@@ -499,17 +506,17 @@ pub struct AutoWeightsOptions {
     /// around the wrist (sleeve cuffs, design §12): the cuff follows the
     /// forearm twist instead of rolling with the hand. Default 0.45 (design
     /// §13, council 5: with 1.0 the cuff lip took hand 0.65 and flared into
-    /// a fin under a forearm roll; at 0.45 hlab's woman cuff folds on 2
+    /// a fin under a forearm roll; at 0.45 a test character's cuff folds on 2
     /// edges vs 10, and pokes 6 vertices / 2.4 mm through the wrist skin vs
-    /// hlab's 10 / 7.3 mm). 1 turns it off.
+    /// 10 / 7.3 mm for the reference weights). 1 turns it off.
     pub sleeve_hand_cap: f32,
     /// Twist ramp `(t0, t1)` along the limb (design §4.3). Default (0.15, 0.85).
     pub twist_ramp: (f32, f32),
     /// Hip crease pass (design §16): caps the upper legs' weight above the
     /// groin crease so the lower belly stays with the torso when the thigh
     /// flexes. Default on: heat alone leaves 0.65–0.75 leg weight on the
-    /// lower belly of hlab's bodies (MakeHuman's: 0.02–0.06), which then
-    /// follows the thighs in a squat (hlab's hero-man game, belly skin
+    /// lower belly of our test bodies (MakeHuman's: 0.02–0.06), which then
+    /// follows the thighs in a squat (one test body: belly skin
     /// 129 mm vs 5.5 mm). Rigs without a `Hips`/`Pelvis` joint with two
     /// downward deforming children are left as they are.
     pub hip_crease: bool,
@@ -520,9 +527,9 @@ pub struct AutoWeightsOptions {
     /// when the shoulders move. Faded out towards the shoulder cap, the arm
     /// and the back, which keep their weights; the neck keeps its own.
     /// Default on: heat alone gives the clavicles 0.8–1.0 of the sternum
-    /// and 0.4–0.6 of the pectorals on hlab's bodies (MakeHuman's: 0.1–0.2
+    /// and 0.4–0.6 of the pectorals on our test bodies (MakeHuman's: 0.1–0.2
     /// and 0), and the chest folds over when the shoulders roll forward
-    /// (hlab's baseline hero man: 104° against MakeHuman's 23°). Rigs
+    /// (one test body: 104° against MakeHuman's 23°). Rigs
     /// without the shoulder joints (see
     /// [`super::skeleton_roles::Shoulder`]) are left as they are.
     pub clavicle_sternum: bool,
@@ -531,11 +538,11 @@ pub struct AutoWeightsOptions {
     /// down the cheek) and nothing above the lip seam; the neck's share is
     /// taken off the lips and everything above them, and wherever the head
     /// already holds most of a row; under the jaw the spine's share moves to
-    /// the neck where the head holds part of the row. Default on: heat alone gives hlab's
+    /// the neck where the head holds part of the row. Default on: heat alone gives a
     /// `Jaw` (a stub in the middle of the head) 0.1–0.3 of the nose, the
     /// upper lip and the cheeks and 0–0.3 of the chin (MakeHuman's: 0 and
     /// 0.7–0.9), and leaves 0.2–0.3 neck weight up to the eyes, which folds
-    /// the face when the head bends (hlab's athlete, head down forward: the
+    /// the face when the head bends (one test body, head down forward: the
     /// eye corner, 107° re-solved on the cut game mesh, 65° with the pass).
     /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
     /// they are.
@@ -556,24 +563,20 @@ pub struct AutoWeightsOptions {
 }
 
 impl AutoWeightsOptions {
-    /// The finger profile for runtimes that apply hlab's corrective shapes
-    /// (three.js / Partii, Godot, Blender): the default plus
-    /// [`Self::finger_root_smoothing`] 32, [`Self::finger_axial_widen`] 1 and
-    /// [`Self::finger_thumb_base`] 0.25 (design §17: hlab's thumb band gate).
-    /// All three act on dense finger chains only (3+ rings per phalanx: game,
-    /// hero and full hands), so phone hands come out identical to the
-    /// default when the weights are solved on the phone mesh itself. A
-    /// phone tier reduced from a full-density body weighted with this
-    /// preset inherits its changes (hlab's pipeline). Build the plain glTF export for engines without the
-    /// correctives (Unity, Unreal, raw glTF) with [`Self::default`]: hlab
-    /// solves weights once per generate run, so each correctives tier uses
-    /// this preset and the plain export (and `hlab new --lods`, all levels
-    /// from one run) uses the default, at no extra cost.
+    /// The finger profile for characters whose runtime applies corrective
+    /// shapes (pose-driven blend shapes, e.g. in three.js, Godot or Blender):
+    /// the default plus [`Self::finger_root_smoothing`] 32,
+    /// [`Self::finger_axial_widen`] 1 and [`Self::finger_thumb_base`] 0.25
+    /// (design §17). All three act on dense finger chains only (3+ rings per
+    /// phalanx), so low-poly hands come out identical to the default when the
+    /// weights are solved on the low-poly mesh itself. A low-poly tier reduced
+    /// from a full-density body weighted with this preset inherits its
+    /// changes. For engines without the correctives (Unity, Unreal, plain
+    /// glTF) use [`Self::default`].
     ///
-    /// Council 8 (blind, hlab grip_fist and the bend tests, rebuilt
-    /// correctives): game ours 23, hlab 1; hero tier ours 20, hlab 3, tie 1.
-    /// In plain skinning it loses the grip fist (0-9-3), hence not the
-    /// default (design §14).
+    /// With the correctives applied, blind reviews of fist and bend poses
+    /// preferred this preset; in plain skinning it gives a worse fist, hence
+    /// not the default (design §14).
     pub fn for_correctives_runtime() -> Self {
         AutoWeightsOptions {
             finger_root_smoothing: 32,

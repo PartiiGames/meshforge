@@ -209,7 +209,7 @@ fn unit_or_zero(n: Vec3) -> Vec3 {
 }
 
 /// A transfer source prepared once (BVH, normals, size) and reused for
-/// every destination: hlab transfers one body onto many garments, hair and
+/// every destination: a character pipeline transfers one body onto many garments, hair and
 /// accessories, and the BVH is the largest fixed cost of a call.
 pub struct TransferSource<'a> {
     positions: &'a [Point3],

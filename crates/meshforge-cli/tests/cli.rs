@@ -1609,3 +1609,27 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
     let e = assert_fixable(&r, 1);
     assert_eq!(e["error"]["field"], "select.tag");
 }
+
+/// The crate ships a copy of docs/command-api.md (the `ops` help text) and of
+/// the licence files, so `cargo publish` packages them; the copies must match.
+#[test]
+fn packaged_copies_match_the_repository() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pairs = [
+        ("docs/command-api.md", "crates/meshforge-cli/command-api.md"),
+        ("NOTICE", "crates/meshforge-cli/NOTICE"),
+        ("NOTICE", "crates/meshforge/NOTICE"),
+        ("NOTICE", "crates/meshforge-wasm/NOTICE"),
+        ("LICENSE-MIT", "crates/meshforge-cli/LICENSE-MIT"),
+        ("LICENSE-APACHE", "crates/meshforge-cli/LICENSE-APACHE"),
+        ("LICENSE-MIT", "crates/meshforge-wasm/LICENSE-MIT"),
+        ("LICENSE-APACHE", "crates/meshforge-wasm/LICENSE-APACHE"),
+        ("LICENSE-MIT", "crates/meshforge/LICENSE-MIT"),
+        ("LICENSE-APACHE", "crates/meshforge/LICENSE-APACHE"),
+    ];
+    for (a, b) in pairs {
+        let x = std::fs::read(root.join(a)).unwrap();
+        let y = std::fs::read(root.join(b)).unwrap();
+        assert!(x == y, "{b} differs from {a}: copy it again (cp {a} {b})");
+    }
+}

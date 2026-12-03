@@ -828,7 +828,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "meshforge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "faer",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "meshforge",
  "miniz_oxide",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "image-webp",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-lab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "meshforge",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "meshforge",
  "serde_json",

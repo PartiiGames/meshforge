@@ -110,12 +110,27 @@ impl SessionFile {
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
             "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log": self.log,
         });
-        let tmp = format!("{}.tmp{}", self.path, std::process::id());
+        let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             CliError::io(format!("cannot write session '{}': {e}", self.path))
                 .hint("check that the directory is writable")
         })
+    }
+}
+
+/// A suffix that keeps concurrent writers' temp files apart: the process id
+/// natively; under WASI (no process ids) the clock's nanoseconds.
+fn tmp_suffix() -> u128 {
+    #[cfg(not(target_os = "wasi"))]
+    {
+        u128::from(std::process::id())
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
     }
 }

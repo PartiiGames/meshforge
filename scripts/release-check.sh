@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# The release gate: every check a release candidate must pass, in one run.
+# Exits non-zero if any step fails (every step runs; the summary lists each).
+#
+#   scripts/release-check.sh 0.2.0
+#
+# Steps: tests, clippy -D warnings (default and CLI without default features),
+# the feature matrix, both wasm targets (wasm-bindgen builds + the WASI CLI),
+# node tests of the preview page and the runtime, determinism (native vs
+# wasm32-wasip1 hashes), the npm package (+ WASI CLI smoke), the release
+# folder, crate file lists (no hlab data), cargo publish dry runs, licences.
+#
+# Farm (Linux x86_64):
+#   --needs "rust@1.100.1+target:wasm32-unknown-unknown+target:wasm32-wasip1,node@22"
+# The wasm-bindgen CLI is installed with `cargo install` at the pinned version
+# when it is missing.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+VER=${1:?usage: $0 <version>}
+# `cargo install` puts tools (wasm-bindgen) in $CARGO_HOME/bin.
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+TD=${CARGO_TARGET_DIR:-target}
+LOG=dist/release-check
+rm -rf "$LOG" && mkdir -p "$LOG"
+RESULTS=()
+FAILED=0
+
+step() {
+  local name=$1
+  shift
+  local t0=$SECONDS
+  echo "=== $name: $*"
+  if "$@" > "$LOG/$name.log" 2>&1; then
+    RESULTS+=("ok     $name ($((SECONDS - t0)) s)")
+  else
+    RESULTS+=("FAILED $name ($((SECONDS - t0)) s; $LOG/$name.log)")
+    FAILED=1
+    tail -40 "$LOG/$name.log"
+  fi
+}
+
+wasm_bindgen() {
+  local want
+  want=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)
+  command -v wasm-bindgen >/dev/null && [ "$(wasm-bindgen --version | awk '{print $2}')" = "$want" ] && return 0
+  cargo install --locked wasm-bindgen-cli --version "$want"
+}
+
+det_hashes() {
+  set -euo pipefail
+  cargo run --release -q --manifest-path bench-weights/Cargo.toml -- --det-hash | grep '("cc0' > "$LOG/det-native.txt"
+  CARGO_TARGET_DIR="$TD/det-wasm" cargo build --release -q --manifest-path bench-weights/Cargo.toml --target wasm32-wasip1
+  node --no-warnings bench-weights/run-wasm.mjs "$TD/det-wasm/wasm32-wasip1/release/bench-weights.wasm" testdata/hlab --det-hash \
+    | grep '("cc0' > "$LOG/det-wasm.txt"
+  [ -s "$LOG/det-native.txt" ] || { echo "no native hashes"; exit 1; }
+  diff "$LOG/det-native.txt" "$LOG/det-wasm.txt"
+  # and both equal the hashes recorded in tests/determinism.rs (native column)
+  while read -r line; do
+    case=$(echo "$line" | sed -E 's/.*\("([^"]+)", (0x[0-9a-f]+)\).*/\1/')
+    hash=$(echo "$line" | sed -E 's/.*\("([^"]+)", (0x[0-9a-f]+)\).*/\2/')
+    grep -q "(\"$case\", $hash" crates/meshforge/tests/determinism.rs || { echo "hash for $case ($hash) is not the recorded one"; exit 1; }
+  done < "$LOG/det-native.txt"
+  echo "determinism: $(wc -l < "$LOG/det-native.txt") CC0 hashes equal on native and wasm32-wasip1 and as recorded"
+}
+
+package_lists() {
+  set -euo pipefail
+  for c in meshforge meshforge-cli meshforge-wasm; do
+    cargo package --list --allow-dirty -p "$c" > "$LOG/package-$c.txt"
+    echo "--- $c ($(wc -l < "$LOG/package-$c.txt") files)"
+    cat "$LOG/package-$c.txt"
+    if grep -n -i -E 'hlab|testdata|\.glb$|\.blend|human|tests/|\.png$' "$LOG/package-$c.txt"; then
+      echo "$c: the package holds test data or hlab files"; exit 1
+    fi
+  done
+}
+
+publish_dry_run() {
+  set -euo pipefail
+  # All three at once: cargo resolves the local dependency graph (meshforge
+  # first) without anything on crates.io yet.
+  cargo publish --dry-run --locked -p meshforge -p meshforge-cli -p meshforge-wasm
+}
+
+publish_dry_run_single() {
+  # The order the maintainer runs, one crate at a time. Until meshforge 0.2.0
+  # is on crates.io the dependents' dry runs cannot resolve it: reported, not failed.
+  set -uo pipefail
+  cargo publish --dry-run --locked -p meshforge || exit 1
+  for c in meshforge-cli meshforge-wasm; do
+    if cargo publish --dry-run --locked -p "$c"; then echo "$c: dry run ok"
+    else echo "$c: dry run needs meshforge $VER on crates.io first (expected before publish)"; fi
+  done
+}
+
+npm_install_smoke() (
+  # The packed tarball in an empty project: the npx quickstart and the library.
+  set -euo pipefail
+  local tgz d REPO
+  REPO=$(pwd)
+  tgz=$(pwd)/dist/npm/meshforge-$VER.tgz
+  d=$(mktemp -d)
+  cd "$d"
+  npm init -y > /dev/null
+  npm install --no-audit --no-fund "$tgz"
+  npx meshforge --version
+  npx meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
+  npx meshforge preview crate.glb -o crate.png
+  test -s crate.png
+  npx meshforge ops --text > /dev/null
+  node --input-type=module -e "
+import meshforge from 'meshforge';
+await meshforge.init();
+const s = meshforge.session();
+const r = s.apply([{op:'create_primitive',kind:'cube',name:'crate'},{op:'bevel',object:'crate',select:{sharper_than_deg:30},width:0.05,segments:3}]);
+if (!r.ok) throw new Error(JSON.stringify(r));
+const glb = s.exportGlb('crate');
+if (!(glb.length > 1000)) throw new Error('glb too small');
+console.log('npm library ok', meshforge.version, glb.length, 'bytes');
+"
+  MF="$d/node_modules/.bin/meshforge" "$REPO/scripts/wasi-cli-smoke.sh"
+)
+
+no_hlab_in_git() {
+  set -euo pipefail
+  git check-ignore -q testdata/hlab
+  if git ls-files | grep -E '^testdata/hlab/|\.blend$|HumanGenerator|human_generator'; then
+    echo "tracked hlab / Human Generator files"; exit 1
+  fi
+  echo "testdata/hlab is ignored; no hlab or Human Generator files are tracked"
+}
+
+step no-hlab no_hlab_in_git
+step test cargo test --workspace --release --locked --no-fail-fast
+step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-features --locked -- -D warnings
+step features scripts/check-features.sh
+step wasm-bindgen-cli wasm_bindgen
+step wasm-build scripts/build-wasm.sh all
+step wasip1-cli cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features --locked
+step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs
+step release-folder env FORCE=1 SKIP_BUILD=1 scripts/partii-release.sh "$VER"
+step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test web/runtime/test/runtime.test.mjs
+step determinism det_hashes
+step npm env SKIP_BUILD=1 scripts/npm-package.sh "$VER"
+step npm-cli-smoke scripts/wasi-cli-smoke.sh dist/npm/meshforge
+step npm-install-smoke npm_install_smoke
+step package-lists package_lists
+step publish-dry-run publish_dry_run
+step publish-dry-run-single publish_dry_run_single
+step licenses node scripts/licenses.mjs
+
+echo
+echo "release-check $VER at $(git rev-parse --short HEAD):"
+for r in "${RESULTS[@]}"; do echo "  $r"; done
+# A step can exit 0 and still print a failure; look for one in every log.
+if grep -l -E 'FAILED|panicked at|^error(\[E[0-9]+\])?:|test result: FAILED' "$LOG"/*.log 2>/dev/null | grep -v -E 'publish-dry-run-single'; then
+  echo "failure markers in the logs above"
+  FAILED=1
+fi
+du -sh "dist/partii/meshforge/$VER" 2>/dev/null
+exit $FAILED

@@ -17,6 +17,11 @@
 #   meshforge.d.ts             declare module "meshforge" / "meshforge-weights"
 #   LICENSE-MIT, LICENSE-APACHE, NOTICE
 #   partii-runtime.md          the runtime guide for Lindii (docs/partii-runtime.md)
+#   index.html, app.js, core.js  the three.js preview page (web/), over the same
+#                              glue and wasm: open <folder>/index.html. Relative
+#                              paths only, so the folder works under any prefix
+#                              (partii.games/_partii/meshforge/<ver>/); three.js
+#                              0.170.0 comes from cdn.jsdelivr.net (import map)
 #   PIN.json                   version, git commit, sha256 + raw/gzip size per file
 #   SHA256SUMS                 sha256sum -c format
 #
@@ -55,6 +60,13 @@ cp web/pkg/meshforge_wasm_bg.wasm "$OUT/meshforge_bg.wasm"
 sed 's/meshforge_weights_bg\.wasm/meshforge-weights_bg.wasm/' web/pkg-weights/meshforge_weights.js > "$OUT/meshforge-weights_glue.js"
 cp web/pkg-weights/meshforge_weights_bg.wasm "$OUT/meshforge-weights_bg.wasm"
 cp LICENSE-MIT LICENSE-APACHE NOTICE docs/partii-runtime.md "$OUT/"
+# The preview page, pointed at the release's glue (same wasm, no second copy).
+cp web/index.html web/core.js "$OUT/"
+sed "s#from './pkg/meshforge_wasm.js'#from './meshforge_glue.js'#" web/app.js > "$OUT/app.js"
+grep -q "from './meshforge_glue.js'" "$OUT/app.js" || { echo "could not point app.js at meshforge_glue.js" >&2; exit 1; }
+if grep -n -E "(src|href)=\"/|from '/|import\('/" "$OUT/index.html" "$OUT/app.js" "$OUT/core.js"; then
+  echo "absolute paths in the preview page; it must work under any prefix" >&2; exit 1
+fi
 
 COMMIT=$(git rev-parse HEAD)
 DIRTY=$(git status --porcelain --untracked-files=no | head -1)

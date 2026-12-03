@@ -1,23 +1,33 @@
 [package]
 name = "meshforge-cli"
-description = "meshforge command-line tool: run JSON commands on glTF/OBJ files, inspect, validate, auto-weight, transfer weights and render CPU previews."
+description = "The meshforge command-line tool: model, edit, auto-rig and preview glTF/OBJ meshes from the shell with JSON commands (pure Rust, CPU only). Installs the `meshforge` binary."
+readme = "README.md"
+documentation = "https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md"
+keywords = ["mesh", "3d", "gltf", "cli", "modeling"]
+categories = ["command-line-utilities", "graphics", "game-development"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "command-api.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-# Reads docs/command-api.md at build time (help text for `meshforge commands`),
-# which lives outside this crate; publishing needs that file vendored first.
-publish = false
 
 [[bin]]
 name = "meshforge"
 path = "src/main.rs"
 
+# `parallel`: multithreaded kernels (rayon). `experimental`: the hidden
+# face-corner-metrics and hair-* subcommands (character pipeline tools; not part of
+# the stable CLI, see docs/cli.md). The npm/WASI build turns both off.
+[features]
+default = ["parallel", "experimental"]
+parallel = ["meshforge/rayon"]
+experimental = ["meshforge/face", "meshforge/hair", "dep:image-webp"]
+
 [dependencies]
-meshforge = { path = "../meshforge", features = ["command", "rayon", "face", "hair"] }
+meshforge = { path = "../meshforge", version = "=0.2.0", features = ["command"] }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
 # WebP decoding for hair atlases in `hair-coverage` (pure Rust, MIT OR Apache-2.0).
-image-webp = "0.2"
+image-webp = { version = "0.2", optional = true }

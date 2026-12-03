@@ -63,8 +63,8 @@ pub use transfer::{
 /// A borrowed indexed triangle list: the input of every weights entry point.
 ///
 /// Why not [`TriMesh`]: `TriMesh` owns its vectors. Callers of the weights API
-/// (hlab, the wasm bindings) already hold positions and indices in their own
-/// buffers, often as sub-ranges of a merged mesh (`extras.hlab_parts`), and a
+/// (character generators, the wasm bindings) already hold positions and indices in their own
+/// buffers, often as sub-ranges of a merged mesh, and a
 /// 110k-triangle mesh should not be copied just to be read. A borrowed view
 /// costs nothing and `TriMeshRef::from(&tri_mesh)` covers the owned case.
 #[derive(Clone, Copy, Debug)]

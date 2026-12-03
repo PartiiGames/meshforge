@@ -1,10 +1,16 @@
 [package]
 name = "meshforge-wasm"
-description = "wasm-bindgen bindings for meshforge: the command API, fast preview buffers and skin weights."
+description = "wasm-bindgen bindings for meshforge: the JSON command API, fast three.js preview buffers, skin weights and decimation in the browser."
+readme = "README.md"
+documentation = "https://github.com/PartiiGames/meshforge/blob/main/crates/meshforge-wasm/README.md"
+keywords = ["mesh", "3d", "wasm", "gltf", "threejs"]
+categories = ["graphics", "wasm", "game-development"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+repository.workspace = true
+rust-version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -32,7 +38,7 @@ bevel = ["meshforge/bevel"]
 modifiers = ["meshforge/modifiers"]
 
 [dependencies]
-meshforge = { path = "../meshforge", default-features = false }
+meshforge = { path = "../meshforge", version = "=0.2.0", default-features = false }
 # Already compiled into meshforge by `gltf`; used here for the weights options
 # and reports.
 serde_json = { version = "1", optional = true }

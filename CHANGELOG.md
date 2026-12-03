@@ -1,15 +1,74 @@
 # Changelog
 
-All notable changes to meshforge's browser runtime releases (the folders Partii
-hosts at `/_partii/meshforge/<version>/`) are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); release versions
-follow [Semantic Versioning](https://semver.org/). The Rust crate inside a
-release has its own version (`info.crateVersion`, `0.1.0` in both releases below).
+All notable changes to meshforge are listed here: the crates (`meshforge`,
+`meshforge-cli`, `meshforge-wasm`), the npm package and the browser runtime
+folders Partii hosts at `/_partii/meshforge/<version>/`. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/). From 0.2.0 on, the crates, the
+npm package and the runtime share one version; the runtime release
+candidates below carried crate version `0.1.0` (`info.crateVersion`).
 
 For game code written against rc.1, the short upgrade guide is
 "Changes in 0.2.0-rc.2" at the top of [docs/partii-runtime.md](docs/partii-runtime.md).
 
 ## [Unreleased]
+
+## [0.2.0] - unreleased (release candidate)
+
+The first "try it" release: the crates, the CLI, the wasm runtime and an npm
+package with the same version. Release notes: [docs/releases/0.2.0.md](docs/releases/0.2.0.md).
+
+### Added
+
+- **Booleans** (`ops::boolean`, `boolean` command): union, difference,
+  intersection on closed meshes with exact predicates; watertight output with
+  sliver clean-up. 17.9x / 27.6x Blender's Exact solver on the benchmark
+  (farm job 48c2ebf1), same surface.
+- **Bevel** of edges and vertices (`bevel` command; segments, profile, width
+  modes, clamp, harden normals) with harmonic corner patches.
+- **Modifier stack**: subdivide, mirror, bevel, array, solidify, evaluated
+  non-destructively (`add_modifier`, `set_modifier`, `move_modifier`,
+  `apply_modifier`, ...).
+- **UV unwrap and packing** (`uv_unwrap`): LSCM + ARAP charts, or a fast
+  planar `project` mode; stretch, flips and packing reported.
+- **Decimate** (`decimate`): quadric edge collapse that keeps UV seams,
+  normals, colours and skin weights, with a Hausdorff guard (default) and a
+  fast quadric-only mode.
+- Commands `inset`, `displace`, `set_material`, `duplicate`, `join`,
+  `delete_faces`, `set_limits`; per-object and per-session face budgets
+  checked before allocating; `warnings` on no-ops; richer errors with `hint`,
+  `field`, `valid_range`.
+- **Rigging**: `auto_weights` with the `AutoWeightsOptions::for_correctives_runtime()`
+  preset, deterministic across native and wasm32; `transfer_weights` with
+  `TransferOptions::for_garments`.
+- **CLI** (`meshforge-cli`, binary `meshforge`): `apply` with session files,
+  `preview` (CPU 4-view PNG with materials, depth cue, back-face hatching, UV
+  layouts), `info`, `validate`, `ops` (schema from the core), `weights`,
+  `transfer`. Publishable now (`cargo install meshforge-cli`).
+- **npm package `meshforge`** (coming soon: built and tested, not published
+  yet): the wasm runtime for browsers and node, plus the CLI compiled to
+  `wasm32-wasip1` and run by Node's WASI (`npx meshforge`).
+- The three.js preview page ships inside the runtime release folder
+  (`index.html`), with relative paths only.
+- `AGENTS.md`, `SKILL.md` and `llms.txt` for agents; a new README with a
+  benchmark table against headless Blender (speed and quality, job ids).
+- Release tooling: `scripts/npm-package.sh`, `scripts/release-binaries.sh`
+  (Linux, macOS and Windows CLI binaries via cargo-zigbuild),
+  `scripts/release-check.sh`, `scripts/licenses.mjs`, a Homebrew formula
+  template (`packaging/homebrew/meshforge.rb`).
+
+### Experimental
+
+- Cargo features `face` and `hair` of `meshforge` (off by default) and the
+  `experimental` feature of `meshforge-cli` (on by default; its
+  `face-corner-metrics` and `hair-*` subcommands are hidden from `--help`).
+  They serve one character pipeline and may change in any release.
+
+### Changed
+
+- Workspace version 0.2.0; `meshforge-cli` and `meshforge-wasm` are no longer
+  `publish = false`. `meshforge-cli` has cargo features `parallel` (rayon) and
+  `experimental`, both default.
 
 ## [0.2.0-rc.2] - 2026-11-28
 

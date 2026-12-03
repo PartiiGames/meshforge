@@ -11,10 +11,15 @@ mod apidoc;
 mod b64;
 mod commands;
 mod error;
+#[cfg(feature = "experimental")]
 mod face;
+#[cfg(feature = "experimental")]
 mod hair;
+#[cfg(feature = "experimental")]
 mod hair_cov;
+#[cfg(feature = "experimental")]
 mod hair_cov_cli;
+#[cfg(feature = "experimental")]
 mod hair_render;
 mod hints;
 mod inspect;
@@ -138,14 +143,16 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         #[arg(long)]
         keep_base64: bool,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Open-mouth corner roundness of a head GLB (docs/face-corner-target.md).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge face-corner-metrics hero.glb
   meshforge face-corner-metrics game.glb --landmarks-from hero.glb --text
 
 Poses: jawOpen at 0.5 and 0.8, the --preset expression and smile (from
-/meshes/0/extras/hlab_expressions, when present). Per pose: corner opening angle
+the file's expression presets in /meshes/0/extras, when present). Per pose: corner opening angle
 (pinched V small, round U towards 180), RMS deviation from the target quarter
 ellipse, and the corner patch's min angle and flipped triangles. Compare a build
 with its own unrounded build: no flips or min-angle loss, smile corner within 0.2 mm.")]
@@ -163,9 +170,11 @@ with its own unrounded build: no flips or min-angle loss, smile corner within 0.
         #[arg(long, value_name = "FULL.glb")]
         landmarks_from: Option<String>,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Hair cards from guide strands: one card per clump, tier budget, shell clamp,
     /// head push-out, coverage fill, head + hair_{k}_{i} chain weights (JSON report).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge hair-cards bob.guides.json bob.scalp.json --tier game --head bob.head.glb -o bob_game.glb
   meshforge hair-cards g.json scalp.json --tier phone --render out/phone.png --metrics
@@ -208,8 +217,10 @@ kind). Scalp: JSON with positions, triangles, coverage (and optional parting), o
         #[arg(long)]
         metrics: bool,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Hair card metrics of any card GLB (ours or another tool's bake).
-    #[command(after_help = "\
+    #[command(hide = true, after_help = "\
 Examples:
   meshforge hair-metrics bob_game.glb --guides bob.guides.json --scalp bob.scalp.json --head bob.head.glb
   meshforge hair-metrics bake.glb --scalp scalp.json --object hair
@@ -236,8 +247,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 256)]
         res: usize,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Write a synthetic groom (guides, scalp, head GLB) for tests.
-    #[command(after_help = "Examples:\n  meshforge hair-synth bob --out-dir testdata/hair --strands 150 --head-segments 24\n\nStyles: short, bob, centre-part, long.")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-synth bob --out-dir testdata/hair --strands 150 --head-segments 24\n\nStyles: short, bob, centre-part, long.")]
     HairSynth {
         /// Style.
         style: String,
@@ -254,8 +267,10 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
     },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
     /// Benchmark hair cards on every synthetic style and tier: time, metrics, renders.
-    #[command(after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-bench --out-dir bench-results/hair --repeat 5")]
     HairBench {
         /// Output directory (hair_bench.json, hair_bench.md, one PNG per style and tier).
         #[arg(long, default_value = "bench-results/hair")]
@@ -270,10 +285,12 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         #[arg(long, default_value_t = 256)]
         res: usize,
     },
-    /// Render-based bare scalp and holes of a hair-card bake (hlab style folder), per view and run frame.
-    #[command(after_help = "Examples:\n  meshforge hair-coverage styles/woman-bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/woman-bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
+    /// Render-based bare scalp and holes of a hair-card bake (hair style folder), per view and run frame.
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-coverage styles/bob-fringe --tiers hero,game --out bob.cov.json\n  meshforge hair-coverage styles/bob-fringe --tiers game --cards my_cards.json --debug-dir dbg\n\nThe folder holds scalp.json, template_head.glb, hero.glb, game.glb (for --tiers game),\nand optionally forge.log and cast.spec.json. See docs/hair-coverage.md.")]
     HairCoverage {
-        /// hlab style folder.
+        /// Hair style folder.
         dir: String,
         /// Tiers (hero, game).
         #[arg(long, default_value = "hero,game")]
@@ -321,9 +338,13 @@ All meshes of the first file are weighted together. The skeleton is the first gl
         /// Which skin of that file (default 0).
         #[arg(long, default_value_t = 0)]
         skin: usize,
-        /// Shoulder weighting: heat (default) or hlab (hlab's falloff, for
-        /// bodies that ship hlab's shoulder correctives).
-        #[arg(long, value_name = "STYLE", default_value = "heat", value_parser = ["heat", "hlab"])]
+        /// Shoulder weighting: heat (default) or correctives (a wider
+        /// falloff, for bodies that ship shoulder corrective shapes).
+        #[arg(long, value_name = "STYLE", default_value = "heat", value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("heat"),
+            clap::builder::PossibleValue::new("correctives"),
+            clap::builder::PossibleValue::new("hlab").hide(true),
+        ]))]
         shoulder_style: String,
         /// Write the skinned result here.
         #[arg(long, short = 'o', value_name = "OUT.glb")]
@@ -589,10 +610,12 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             keep_base64,
         }),
         Cmd::Info { file } => inspect::info(&file),
+        #[cfg(feature = "experimental")]
         Cmd::FaceCornerMetrics { file, prim, preset, landmarks_from } => {
             face::face_corner_metrics(&file, prim, &preset, landmarks_from.as_deref())
         }
         Cmd::Validate { file } => inspect::validate(&file),
+        #[cfg(feature = "experimental")]
         Cmd::HairCards { guides, scalp, tier, head, out, render, atlas, strips, no_fill, skeleton_from, metrics } => hair::cards(
             &guides,
             &scalp,
@@ -603,13 +626,17 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             skeleton_from.as_deref(),
             metrics,
         ),
+        #[cfg(feature = "experimental")]
         Cmd::HairMetrics { cards, guides, scalp, head, object, res } => {
             hair::metrics(&cards, guides.as_deref(), &scalp, head.as_deref(), &object, res)
         }
+        #[cfg(feature = "experimental")]
         Cmd::HairSynth { style, out_dir, strands, per_clump, head_segments } => {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
+        #[cfg(feature = "experimental")]
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
+        #[cfg(feature = "experimental")]
         Cmd::HairCoverage { dir, tiers, cards, out, debug_dir } => hair_cov_cli::coverage(&hair_cov_cli::CovArgs {
             dir,
             tiers: tiers.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
@@ -687,6 +714,16 @@ fn print_stdout(s: &str) {
 }
 
 fn main() -> ExitCode {
+    // Under WASI (the npm package runs this binary in Node's WASI) the
+    // launcher mounts the host file system and passes the host's working
+    // directory here, so relative, parent and absolute paths all behave as
+    // they do natively.
+    #[cfg(target_os = "wasi")]
+    if let Ok(dir) = std::env::var("MESHFORGE_WASI_CWD") {
+        if let Err(e) = std::env::set_current_dir(&dir) {
+            eprintln!("meshforge: cannot enter the working directory {dir}: {e}");
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let wants_json = !args.iter().any(|a| a == "--text")
         && args.iter().any(|a| {

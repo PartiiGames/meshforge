@@ -11,7 +11,7 @@ use meshforge::command::{Command, ALL_OPS};
 use serde_json::{json, Value};
 
 /// The command API reference, compiled into the binary.
-pub const DOC: &str = include_str!("../../../docs/command-api.md");
+pub const DOC: &str = include_str!("../command-api.md");
 
 #[derive(Clone, Debug)]
 pub struct OpDoc {

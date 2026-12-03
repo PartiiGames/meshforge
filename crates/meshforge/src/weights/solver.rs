@@ -108,7 +108,7 @@ impl LltAnalysis {
     /// target and SIMD level. The supernodal path runs faer's dense SIMD
     /// kernels, which fuse multiply-adds where the target has FMA
     /// (aarch64, x86-64 with FMA) and not on wasm32: the last bits would
-    /// differ between targets (design §13). On hlab's bodies (up to 18.6k
+    /// differ between targets (design §13). On our character test bodies (up to 18.6k
     /// vertices) faer picks simplicial anyway.
     pub fn portable(a: &SymCsc) -> Result<Self, SolverError> {
         Self::with_threshold(a, SupernodalThreshold::FORCE_SIMPLICIAL)
