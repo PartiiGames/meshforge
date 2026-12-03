@@ -93,16 +93,7 @@ pub(crate) fn place_units(
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)))
             .map(|x| x.1)
     };
-    // Target: scalp the groom covers (wanted coverage, main strands near).
-    let reach = opts.place_reach.max(0.005);
-    let target: Vec<bool> = (0..nv)
-        .map(|v| {
-            let c = scalp.coverage.get(v).copied().unwrap_or(1.0);
-            c >= 0.35 && near_root(pos[v], reach, 0, &mut buf).is_some()
-        })
-        .collect();
-    stats.target = target.iter().filter(|&&t| t).count() as u32;
-    // Order: distance over the scalp from the parting and the crown.
+    // Scalp vertex adjacency, for the order.
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
     for t in &scalp.triangles {
         for k in 0..3 {
@@ -111,16 +102,19 @@ pub(crate) fn place_units(
             adj[b as usize].push(a);
         }
     }
+    // Order: distance over the scalp from the parting and the crown.
+    let reach = opts.place_reach.max(0.005);
+    let cov = |v: usize| scalp.coverage.get(v).copied().unwrap_or(1.0);
     let mut key = vec![f32::INFINITY; nv];
     let mut heap = BinaryHeap::new();
-    let top = (0..nv).filter(|&v| target[v]).max_by(|&a, &b| pos[a][1].partial_cmp(&pos[b][1]).unwrap_or(Ordering::Equal));
+    let top = (0..nv).filter(|&v| cov(v) >= 0.35).max_by(|&a, &b| pos[a][1].partial_cmp(&pos[b][1]).unwrap_or(Ordering::Equal));
     if let Some(t) = top {
         key[t] = 0.0;
         heap.push(Item(0.0, t as u32));
     }
     if let Some(pl) = scalp.plane {
         for v in 0..nv {
-            if pos[v][2] > pl.from_z && (pos[v][0] - pl.x).abs() < 0.004 {
+            if pos[v][2] > pl.from_z && (pos[v][0] - pl.x).abs() < 0.008 {
                 key[v] = 0.0;
                 heap.push(Item(0.0, v as u32));
             }
@@ -138,11 +132,41 @@ pub(crate) fn place_units(
             }
         }
     }
-    let mut order: Vec<u32> = (0..nv as u32).filter(|&v| target[v as usize]).collect();
-    order.sort_by(|&a, &b| key[a as usize].partial_cmp(&key[b as usize]).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
-    let vb: Vec<(Point3, Point3)> = pos.iter().map(|&p| (p, p)).collect();
+    // Target: points spread over the scalp (the scalp mesh is coarse)
+    // where the groom wants coverage and main strands root near.
+    let step = opts.place_step.max(0.001);
+    let mut sp: Vec<Point3> = Vec::new();
+    let mut skey: Vec<f32> = Vec::new();
+    for t in &scalp.triangles {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let e = dist(a, b).max(dist(b, c)).max(dist(c, a));
+        let n = (e / step).ceil().max(1.0) as u32;
+        for i in 0..=n {
+            for j in 0..=(n - i) {
+                // Interior and two edges only, so shared edges are not doubled.
+                if i + j == n && n > 0 && j == 0 {
+                    continue;
+                }
+                let (u, w) = (i as f32 / n as f32, j as f32 / n as f32);
+                let z = 1.0 - u - w;
+                let p = [a[0] * z + b[0] * u + c[0] * w, a[1] * z + b[1] * u + c[1] * w, a[2] * z + b[2] * u + c[2] * w];
+                let cv = cov(t[0] as usize) * z + cov(t[1] as usize) * u + cov(t[2] as usize) * w;
+                if cv < 0.35 || near_root(p, reach, 0, &mut buf).is_none() {
+                    continue;
+                }
+                sp.push(p);
+                let k = [key[t[0] as usize], key[t[1] as usize], key[t[2] as usize]];
+                skey.push(if k.iter().all(|x| x.is_finite()) { k[0] * z + k[1] * u + k[2] * w } else { k.iter().copied().fold(f32::INFINITY, f32::min) });
+            }
+        }
+    }
+    let nsp = sp.len();
+    stats.target = nsp as u32;
+    let mut order: Vec<u32> = (0..nsp as u32).collect();
+    order.sort_by(|&a, &b| skey[a as usize].partial_cmp(&skey[b as usize]).unwrap_or(Ordering::Equal).then(a.cmp(&b)));
+    let vb: Vec<(Point3, Point3)> = sp.iter().map(|&p| (p, p)).collect();
     let vgrid = Grid::build(&vb, 0.008);
-    let mut covered = vec![false; nv];
+    let mut covered = vec![false; nsp];
     let mut units = Vec::new();
     let cover = opts.place_cover.clamp(0.1, 1.0);
     let lift = opts.place_lift.max(0.002);
@@ -153,7 +177,7 @@ pub(crate) fn place_units(
         if covered[v as usize] {
             continue;
         }
-        let p = pos[v as usize];
+        let p = sp[v as usize];
         let side = side_at(scalp, p);
         let Some(si) = near_root(p, 2.0 * reach, side, &mut buf) else {
             covered[v as usize] = true;
@@ -188,7 +212,7 @@ pub(crate) fn place_units(
             let c = h.point;
             vgrid.query([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r], &mut buf);
             for &k in buf.iter() {
-                if dist(pos[k as usize], c) <= r && side_at(scalp, pos[k as usize]) == side {
+                if dist(sp[k as usize], c) <= r && side_at(scalp, sp[k as usize]) == side {
                     covered[k as usize] = true;
                 }
             }
@@ -204,7 +228,7 @@ pub(crate) fn place_units(
             fixed_w: w,
         });
     }
-    stats.covered = (0..nv).filter(|&v| target[v] && covered[v]).count() as u32;
+    stats.covered = covered.iter().filter(|&&c| c).count() as u32;
     stats.cards = units.len() as u32;
     (units, stats)
 }

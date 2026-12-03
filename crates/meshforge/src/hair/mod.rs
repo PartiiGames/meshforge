@@ -518,6 +518,8 @@ pub struct CardOptions {
     pub place_lift: f32,
     /// Scalp counts as groomed where a main strand roots within this.
     pub place_reach: f32,
+    /// Spacing of the scalp sample points the placement covers, metres.
+    pub place_step: f32,
 }
 
 impl Default for CardOptions {
@@ -553,6 +555,7 @@ impl Default for CardOptions {
             place_cover: 0.6,
             place_lift: 0.04,
             place_reach: 0.015,
+            place_step: 0.004,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,
