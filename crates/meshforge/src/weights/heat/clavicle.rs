@@ -155,11 +155,11 @@ const NT1: f32 = 0.5;
 /// share under this (MakeHuman keeps 0.24 at 2 cm under the neck joint).
 const NK: f32 = 0.15;
 /// Back cap (design §20.5), see [`back_cap`]. The side fade `BX0..BX1`
-/// (§20.7) reaches the back of the armpit, where hlab's hero tees folded
-/// in the shoulders-back pose.
+/// ends at the shoulder joint: wider fades reach the arm's root and crease
+/// the back in shoulders-back poses (§20.7).
 const BZ: f32 = 0.3;
-const BX0: f32 = 0.85;
-const BX1: f32 = 1.1;
+const BX0: f32 = 0.6;
+const BX1: f32 = 1.0;
 const BD0: f32 = 1.0;
 const BD1: f32 = 1.5;
 const BU0: f32 = 0.0;

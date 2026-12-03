@@ -1878,24 +1878,32 @@ land on hlab's exact vertices and still miss: man shoulders forward-down
 98 against the file's 131 for MakeHuman, 51 against 163 for 1ee2048). The
 gate is hlab's pipeline on each candidate commit.
 
-### 20.7 Hero cells: the back of the armpit and the belly (hlab gate, 2026-12-03)
+### 20.7 Hero cells: the belly (and the back of the armpit, not kept) (hlab gate, 2026-12-03)
 
 hlab's gate on eda9df1 (keep the back cap) left hero cells worse than
 MakeHuman's: shoulders back (woman 134 → 169 at the right back of the
 armpit, man 116 → 126) and bow (man 59 → 102, older 54 → 146).
 
-**Back of the armpit.** At hlab's worst shoulders-back edges our rows held
-girdle and arm 0.24–0.27 (man, (14, 137, -7)) and 0.41–0.46 (woman,
-(-13, 127, -4)) against MakeHuman's 0.06–0.12, which gives that skin to
-`UpperChest` (job 39af5cf1). Both lie at 0.74 / 0.81 of the shoulders'
-half span, inside the back cap's side fade (0.6..1.0), where it only half
-bound. The fade now runs 0.85..1.1: girdle and arm 0.02 / 0.09 (man game
-/ full) and 0.07 / 0.08 (woman), against MakeHuman's 0.06 / 0.06 and 0.12 /
-0.10 (sweep job 9474ac70; 0.75..1.05 left 0.06–0.20). On the skin stand-in
-the tall body's and the woman's arms raised do not move; our own
-shoulders-back pose (the mirror of hlab's shoulders forward down; a guide)
-goes 34.3 → 28.7 and 25.7 → 20.3 on the man, 28.1 → 30.0 and 29.1 → 36.8 on
-the woman (MakeHuman 40.1 / 38.9).
+**Back of the armpit: tried, not kept.** At hlab's worst shoulders-back
+edges our rows held girdle and arm 0.24–0.27 (man, (14, 137, -7)) and
+0.41–0.46 (woman, (-13, 127, -4)) against MakeHuman's 0.06–0.12, which gives
+that skin to `UpperChest` (job 39af5cf1). Both lie at 0.74 / 0.81 of the
+shoulders' half span, inside the back cap's side fade (0.6..1.0), where it
+only half binds. Widening the fade to 0.85..1.1 brought those rows to
+MakeHuman's (sweep job 9474ac70) but leaked: it changed rows on the arm's
+root past the shoulder joint (x 17–21 cm, 1.28–1.48 m, the back of the
+deltoid and the armpit's rim), handing them 0.04–0.20 spine weight
+(chest_fold locality: 2–17 rows per hlab body; farm jobs 52928371,
+b35e8231), and it regressed the hero man's idle-gesture balloon and the
+hero woman's shoulders-back-20° ridge. Ending the fade at the joint
+(0.85..1.0, 0.75..1.0, 0.7..1.0; boat sandboxes bx_x2cn8dvr, bx_dc6zaazp,
+bx_cxp9jcec) removes the arm-root rows but creases the back in shoulders
+back 20° (ridge 0 → 2–16, MakeHuman 0) and moves 4 hand rows on the
+woman's transferred shells; in tee_fold the man's tee in our own
+shoulders-back pose goes 22.7 → 93.5–98.7 (game, MakeHuman 33.9; boat
+bx_tjcshnqp, bx_kcn7a79p against bx_evg3nd6u). The fade stays 0.6..1.0.
+The back of the armpit needs a different read than the distance from the
+midline.
 
 **Belly.** On hlab's older body (stooped: the clavicles sit 23 cm over the
 belly, 1.4 clavicle lengths) the clavicle pass's front gate read the belly
