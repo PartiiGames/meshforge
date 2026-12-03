@@ -347,3 +347,33 @@ Tried and dropped: one card per guide strand at hero (`KEEP`, B5: long
 hero cc 208k vs 155k); subsampled LOD instead of merging (`SUB`, B5s:
 game holes much worse); game fill budget 0.25 (B4f: helps long game
 holes, worse for man game); clearance cap 4 (B4c).
+
+## Loop C: game builder by placement (man game, 2026-12-03)
+
+`MF_PLACE=1` (off by default; `place.rs`, `place_opts` in hair_h2.rs). Game
+cards are laid, not merged:
+- Scalp samples every 4 mm (the scalp mesh is coarse). Only scalp the groom
+  covers counts: coverage >= 0.35 and a main strand rooted within 15 mm.
+- Order: distance over the scalp from the parting line and the crown.
+- Two passes. First a flat inner layer of up to 100 wide cards (dense width),
+  laid on the scalp 0-4 mm up. Then the clump layer, until the budget runs out.
+- Each card takes the mean shape of the strands rooted within 30 mm on its
+  side of the parting, moved to its root. It covers the scalp under its
+  root part only, narrowing with the card's taper, so rows shingle.
+- Width and card count per style are the bake's game medians (man 23/45 mm,
+  327 cards). Baby cards are off at game (`MF_PC_BABY=0`).
+
+Man game, ours / bake: B7 (merging) vs C7 (placement).
+
+| | B7 | C7 | bake |
+|---|---|---|---|
+| holes stills | 9.52 | 4.88 | 0.31 |
+| holes run | 11.31 | 4.53 | 2.56 |
+| cc pairs | 1492 | 1357 | 866 |
+| c-head>root | 13 | 27 | 26 |
+| od mean | 6.57 | 6.96 | 9.1 |
+| coherence p10 | 0.11 | -0.31 | 0.64 |
+
+Run log: C1 to C2 placed on scalp vertices only (80% holes). C3 to C4
+tightened the cover and combed the cards. C5 added the inner layer, C6
+taper-aware cover, C7 no baby cards.
