@@ -68,6 +68,12 @@
 //!   `L = L1·E + KL·e`: a centimetre or two at the corners and several
 //!   centimetres down the cheek (MakeHuman: the jaw rises from 0 at the
 //!   corners' height to 0.8 at the jaw line, 4 cm beyond the corners).
+//!   Within `LIP_R·E` of the seam, the step reads which lip a vertex is
+//!   on instead of its height (design §19.1): the lip whose anchors (front
+//!   vertices a few millimetres over and under the seam) are nearer over
+//!   the surface. hlab's lips do not meet on a level line, so a height step
+//!   gave the upper lip's edge 0.04–0.38 jaw and left 0.2–0.5 head on the
+//!   lower lip's (MakeHuman: 0 and 0.7–0.9).
 //!
 //! Then the changed rows, grown by `RING_R·E` within the head's rows, are
 //! smoothed with the cotan Laplacian (`2·(SMOOTH_R·E/ē)²` Jacobi steps, the
@@ -76,6 +82,12 @@
 //! written (see `clavicle::protected_rows`), and rows with no head weight
 //! are never read, so the arms, the hands, the chest and the legs keep
 //! their weights bit for bit.
+//!
+//! Last, the spine cap under the chin (design §19.2, `throat_pass`): in
+//! front of the neck, from `SC_C·E` above the clavicles up to the chin's
+//! underside, the trunk's share of a row may be at most a ramp from 1 to 0,
+//! and the rest goes to the neck chain. This one reads rows without head
+//! weight too, but never below `SC_C·E` above the clavicles.
 
 use super::clavicle::{hand_joints, protected_rows, soft_top_k};
 use super::set_row;

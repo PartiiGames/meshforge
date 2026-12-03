@@ -2219,7 +2219,13 @@ fn face_jaw_probes() {
                 let any = |r: &Influences4, m: &[bool]| wsum(r, |j| m[j]) > 0.0;
                 hand += (any(&on[v], &u.in_hand) || any(&off[v], &u.in_hand)) as usize;
                 leg += (any(&on[v], &u.in_leg) || any(&off[v], &u.in_leg)) as usize;
-                low += (b.pos[v][1] < u.cy) as usize;
+                if b.pos[v][1] < u.cy {
+                    low += 1;
+                    if low <= 3 {
+                        let p = b.pos[v];
+                        eprintln!("    below the clavicles: v{v} [{:.1},{:.1},{:.1}] skin {}", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, b.skin[v]);
+                    }
+                }
             }
         }
         eprintln!("  locality: pass changed {changed} of {} rows; {hand} hand/finger, {leg} leg/hip, {low} below the clavicles", b.solve_n);
