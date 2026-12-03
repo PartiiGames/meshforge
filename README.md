@@ -40,19 +40,21 @@ assert!(reply.contains(r#""ok":true"#));
 
 Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), the [command API](docs/command-api.md), and the [browser runtime](docs/partii-runtime.md) (three.js, workers, budgets).
 
-## What is in 0.2.0
+## What is in 0.3.0
 
 | Stable | |
 |---|---|
-| Command API | JSON in, JSON out; selection by direction, box or topology; undo/redo; face budgets; errors with a `hint` |
-| Edit ops | extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate |
+| Command API | JSON in, JSON out; selection by direction, box, topology or tag; undo/redo; named checkpoints; face budgets; errors with a `hint`; brief replies by default in CLI batches (`--full` for everything) |
+| Tags and selectors | built-in face tags on everything generated (`top`, `front`, `side`, `cap`, ...), user tags (`tag` / `untag`), `{"tag":...}` selector, edge selectors (`border`, `between`, `vertical`, `horizontal`, `boundary`, `sharper_than_deg`) |
+| Edit ops | extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate; `array` (linear, radial, grids) |
+| Shapes | primitives; `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
 | Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify |
 | UVs | unwrap (LSCM + ARAP charts, or fast planar projection) and packing |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
-| glTF | glTF 2.0 import and export (.glb, .gltf), OBJ import, `EXT_meshopt_compression` decoding |
+| Files | glTF 2.0 import and export (.glb, .gltf), STL import (binary, ASCII) and export (binary), OBJ import, `EXT_meshopt_compression` decoding |
 | Rigging | `auto_weights` (bone heat; `AutoWeightsOptions::for_correctives_runtime()` for runtimes that apply corrective shapes), `transfer_weights` (robust weight inpainting) |
-| CLI | `apply`, session files, `preview` (4-view PNG), `info`, `validate`, `ops`, `weights`, `transfer` |
+| CLI | `apply`, session files, `preview` (4-view PNG), `info`, `validate`, `ops` (also as JSON Schema or a GBNF grammar: `--format json-schema\|gbnf`), `weights`, `transfer` |
 | wasm | `meshforge-wasm` (wasm-bindgen) and the ES-module runtime in `web/runtime/` |
 
 **Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`, on by default), and garment fitting. They are not part of the stable API.

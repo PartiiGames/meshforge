@@ -25,5 +25,6 @@
 ## Optional
 
 - [Changelog](CHANGELOG.md)
+- [Release notes 0.3.0](docs/releases/0.3.0.md)
 - [Release notes 0.2.0](docs/releases/0.2.0.md)
 - [NOTICE](NOTICE): third-party licences and the papers each algorithm comes from

@@ -25,7 +25,7 @@ parallel = ["meshforge/rayon"]
 experimental = ["meshforge/face", "meshforge/hair", "dep:image-webp"]
 
 [dependencies]
-meshforge = { path = "../meshforge", version = "=0.2.0", features = ["command"] }
+meshforge = { path = "../meshforge", version = "=0.3.0", features = ["command"] }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
