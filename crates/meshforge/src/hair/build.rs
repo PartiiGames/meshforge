@@ -482,14 +482,15 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         let g = super::geom::Grid::build(&iv, 0.01);
         let r = 0.008;
         for ci in ni..np.min(out.cards.len()) {
-            let (f, croot) = (out.cards[ci].first_vertex as usize, out.cards[ci].root);
+            let (f, croot, rows) = (out.cards[ci].first_vertex as usize, out.cards[ci].root, out.cards[ci].rows as usize);
             let r0 = lerp3(out.positions[f], out.positions[f + 1], 0.5);
             g.query([r0[0] - r, r0[1] - r, r0[2] - r], [r0[0] + r, r0[1] + r, r0[2] + r], &mut buf);
             if buf.iter().any(|&k| dist(iv[k as usize].0, r0) <= r) {
                 rest[ci] = true;
                 let n = scalp_s.normal_at(croot.tri, croot.bary);
                 let lift = opts.place_inner_off + 0.0015;
-                for v in f..f + 2 {
+                // The whole card, so it keeps its shape (root lowest).
+                for v in f..f + 2 * rows {
                     out.positions[v] = add(out.positions[v], scale(n, lift));
                 }
             }
@@ -550,7 +551,7 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
     }
     if opts.place && opts.place_trim_front {
         // Last, after the sink (which moves front roots down the forehead).
-        place::clamp_front(&mut out, scalp, 0.045, 0.004);
+        place::clamp_front(&mut out, scalp, 0.045, 0.0);
     }
     clock.lap("fill", &mut timings);
 
