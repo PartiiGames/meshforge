@@ -237,17 +237,14 @@ pub struct IntersectionReport {
     /// Cards with a triangle crossing the head.
     pub card_head_cards: u32,
     /// Card triangles crossing the head away from the card's root: a
-    /// triangle with a vertex within [`ROOT_ZONE`] of the card's deepest
-    /// vertex (its root, sunk up to 8 mm by design) does not count.
+    /// triangle touching the card's sunk root (its vertices inside the head
+    /// that connect to the card's deepest vertex through inside vertices)
+    /// does not count; sunk roots go through the head by design.
     pub card_head_tris_above: u32,
     /// Cards with such a triangle.
     pub card_head_cards_above: u32,
 }
 
-/// Radius around a card's deepest vertex where crossing the head is the
-/// root going in, not a fault (metres): the deepest root sink, 8 mm, plus
-/// 4 mm.
-pub const ROOT_ZONE: f32 = 0.012;
 
 /// Card-card and card-head crossings (edges through triangles).
 pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&TriSurface>) -> IntersectionReport {
@@ -293,15 +290,41 @@ pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&
             .collect();
         let hg = Grid::build(&hb, 0.0);
         let hs = Surface::new(&h.positions, &h.triangles);
-        // Each card's deepest vertex (most inside the head).
-        let mut deep: Vec<(f32, Point3)> = vec![(f32::INFINITY, [0.0; 3]); n as usize];
+        // Each card's sunk root: its deepest vertex, if inside the head,
+        // and the inside vertices joined to it by card edges.
+        let sd: Vec<f32> = card_pos.iter().map(|&p| hs.signed(p, &mut buf).map_or(f32::INFINITY, |x| x.0)).collect();
+        let mut deep: Vec<(f32, u32)> = vec![(0.0, u32::MAX); n as usize];
         for (i, t) in card_tris.iter().enumerate() {
             for &v in t {
-                let p = card_pos[v as usize];
-                let d = hs.signed(p, &mut buf).map_or(f32::INFINITY, |x| x.0);
                 let e = &mut deep[ids[i] as usize];
-                if d < e.0 {
-                    *e = (d, p);
+                if sd[v as usize] < e.0 {
+                    *e = (sd[v as usize], v);
+                }
+            }
+        }
+        let mut adj: Vec<Vec<u32>> = vec![Vec::new(); card_pos.len()];
+        for t in card_tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if sd[a as usize] < 0.0 && sd[b as usize] < 0.0 {
+                    adj[a as usize].push(b);
+                    adj[b as usize].push(a);
+                }
+            }
+        }
+        let mut root = vec![false; card_pos.len()];
+        for &(_, v) in &deep {
+            if v == u32::MAX || root[v as usize] {
+                continue;
+            }
+            let mut stack = vec![v];
+            root[v as usize] = true;
+            while let Some(x) = stack.pop() {
+                for &y in &adj[x as usize] {
+                    if !root[y as usize] {
+                        root[y as usize] = true;
+                        stack.push(y);
+                    }
                 }
             }
         }
@@ -316,8 +339,7 @@ pub fn intersections(card_pos: &[Point3], card_tris: &[[u32; 3]], head: Option<&
             }) {
                 rep.card_head_tris += 1;
                 hit[ids[i] as usize] = true;
-                let root = deep[ids[i] as usize].1;
-                if ti.iter().all(|&p| super::geom::dist(p, root) > ROOT_ZONE) {
+                if !card_tris[i].iter().any(|&v| root[v as usize]) {
                     rep.card_head_tris_above += 1;
                     hit_above[ids[i] as usize] = true;
                 }

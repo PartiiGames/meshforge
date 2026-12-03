@@ -77,7 +77,7 @@ pub(crate) fn natural_segments(u: &Unit, tol: f32) -> usize {
     (k.len() - 1).clamp(1, cap.max(1))
 }
 
-fn merge_cost(a: &Unit, b: &Unit, by_layer: bool) -> f32 {
+fn merge_cost(a: &Unit, b: &Unit, by_layer: bool, turn: f32) -> f32 {
     if a.side != 0 && b.side != 0 && a.side != b.side {
         return f32::INFINITY;
     }
@@ -87,8 +87,15 @@ fn merge_cost(a: &Unit, b: &Unit, by_layer: bool) -> f32 {
     const S: [usize; 5] = [0, 4, 8, 12, NS - 1];
     let d: f32 = S.iter().map(|&i| dist(a.center[i], b.center[i])).sum::<f32>() / S.len() as f32;
     let (na, nb) = (a.members.len() as f32, b.members.len() as f32);
+    let bend = if turn > 0.0 {
+        let da = crate::math::normalize(crate::math::sub(a.center[NS - 1], a.center[0]));
+        let db = crate::math::normalize(crate::math::sub(b.center[NS - 1], b.center[0]));
+        1.0 + turn * (1.0 - crate::math::dot(da, db)).max(0.0)
+    } else {
+        1.0
+    };
     // Ward-like weighting keeps merges balanced.
-    d * (na * nb / (na + nb)).sqrt()
+    d * bend * (na * nb / (na + nb)).sqrt()
 }
 
 fn merge(a: &Unit, b: &Unit) -> Unit {
@@ -114,7 +121,7 @@ fn merge(a: &Unit, b: &Unit) -> Unit {
 }
 
 /// Merges units, nearest pairs first, until `k` remain.
-pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize, by_layer: bool) -> Vec<Unit> {
+pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize, by_layer: bool, turn: f32) -> Vec<Unit> {
     let n = units.len();
     if n <= k.max(1) {
         return units;
@@ -125,7 +132,7 @@ pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize, by_layer: bool) -> Vec<Un
         let mut best = (f32::INFINITY, usize::MAX);
         for j in 0..units.len() {
             if j != i && alive[j] {
-                let c = merge_cost(&units[i], &units[j], by_layer);
+                let c = merge_cost(&units[i], &units[j], by_layer, turn);
                 if c < best.0 {
                     best = (c, j);
                 }
@@ -163,7 +170,7 @@ pub(crate) fn merge_to(mut units: Vec<Unit>, k: usize, by_layer: bool) -> Vec<Un
             if nn[x].1 == lo || nn[x].1 == hi {
                 nn[x] = scan(x, &units, &alive);
             } else {
-                let c = merge_cost(&units[x], &units[lo], by_layer);
+                let c = merge_cost(&units[x], &units[lo], by_layer, turn);
                 if c < nn[x].0 || (c == nn[x].0 && lo < nn[x].1) {
                     nn[x] = (c, lo);
                 }
@@ -231,7 +238,7 @@ pub(crate) fn allocate_min(nat: &[usize], min: &[usize], segments: usize) -> Vec
 /// Plans a tier: how many cards to keep for `segments` strip segments
 /// (budget / 2) and `max_cards`. Splits the reduction between fewer cards
 /// and fewer points per card (cards take two thirds of it, in log terms).
-pub(crate) fn plan_cards(nat: &[usize], segments: usize, max_cards: usize) -> usize {
+pub(crate) fn plan_cards(nat: &[usize], segments: usize, max_cards: usize, pref: usize) -> usize {
     let n = nat.len();
     let total: usize = nat.iter().sum();
     if n == 0 {
@@ -242,7 +249,11 @@ pub(crate) fn plan_cards(nat: &[usize], segments: usize, max_cards: usize) -> us
     }
     let avg = total as f64 / n as f64;
     let ratio = (segments as f64 / total as f64).min(1.0);
-    let s_pref = (avg * ratio.cbrt()).ceil().clamp(2.0f64.min(avg.max(1.0)), avg.max(1.0));
+    let s_pref = if pref > 0 {
+        (pref as f64).min(avg.max(1.0))
+    } else {
+        (avg * ratio.cbrt()).ceil().clamp(2.0f64.min(avg.max(1.0)), avg.max(1.0))
+    };
     let k = (segments as f64 / s_pref).floor() as usize;
     k.clamp(1, n.min(max_cards).min(segments.max(1)))
 }
@@ -285,8 +296,8 @@ mod tests {
                 side: 0,
             })
             .collect();
-        let a = merge_to(units.clone(), 6, false);
-        let b = merge_to(units, 6, false);
+        let a = merge_to(units.clone(), 6, false, 0.0);
+        let b = merge_to(units, 6, false, 0.0);
         assert_eq!(a.len(), 6);
         let ma: Vec<_> = a.iter().map(|u| u.members.clone()).collect();
         let mb: Vec<_> = b.iter().map(|u| u.members.clone()).collect();

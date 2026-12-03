@@ -470,14 +470,27 @@ pub struct CardOptions {
     pub min_strand_length: f32,
     /// Card width as a multiple of the strand width for clump, edge and
     /// other non-dense, non-fly cards (the guides' width is the hair
-    /// bundle's, the card spans the clump around it).
+    /// bundle's, the card spans the clump around it). Short strands get
+    /// less: the scale times `clamp(0.55 + length / clump_width_length, 0.55, 1)`
+    /// (the bake's short-hair clumps are ~2.8x, long ones ~4x).
     pub clump_width_scale: f32,
+    /// See `clump_width_scale` (metres; 0: no length term).
+    pub clump_width_length: f32,
     /// Budget merges never mix dense (inner layer) and outer cards, so the
     /// dense layer survives at low tiers.
     pub merge_by_layer: bool,
     /// Fill and baby cards take their direction from the clump and dense
     /// strands around them (the main flow), not from baby or fly strands.
     pub main_flow: bool,
+    /// Preferred segments per card when the budget is short (0: from the
+    /// budget). The bake's game cards have 3-4.
+    pub seg_pref: u32,
+    /// Most segments the head clearance may ask of one card (0: no cap):
+    /// over it the card may cross the head near its root, as the bake's do.
+    pub max_clear_segments: u32,
+    /// Budget merges weigh direction too: merging units whose root-to-tip
+    /// directions differ costs `1 + merge_turn * (1 - cos)` times more.
+    pub merge_turn: f32,
 }
 
 impl Default for CardOptions {
@@ -498,8 +511,12 @@ impl Default for CardOptions {
             root_sink_back: 0.0,
             min_strand_length: 0.0,
             clump_width_scale: 1.0,
+            clump_width_length: 0.0,
             merge_by_layer: false,
             main_flow: false,
+            seg_pref: 0,
+            max_clear_segments: 0,
+            merge_turn: 0.0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

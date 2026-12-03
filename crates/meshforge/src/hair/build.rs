@@ -365,18 +365,25 @@ pub fn cards_from_guides(guides: &Guides, scalp: &Scalp, opts: &CardOptions) -> 
         split_to(&mut us, &st, target);
     }
     let nat: Vec<usize> = us.iter().map(|u| lod::natural_segments(u, opts.point_tolerance)).collect();
-    let mut k = lod::plan_cards(&nat, guide_segments, max_cards);
+    let mut k = lod::plan_cards(&nat, guide_segments, max_cards, opts.seg_pref as usize);
     let mut buf = Vec::new();
     let mut nat;
     let mut mins;
     let mut rounds = 0;
     loop {
         if k < us.len() {
-            us = lod::merge_to(us, k, opts.merge_by_layer);
+            us = lod::merge_to(us, k, opts.merge_by_layer, opts.merge_turn);
         }
         mins = us
             .iter()
-            .map(|u| min_segments(u, head, center, opts.head_clearance, &mut buf))
+            .map(|u| {
+                let m = min_segments(u, head, center, opts.head_clearance, &mut buf);
+                if opts.max_clear_segments > 0 {
+                    m.min(opts.max_clear_segments as usize)
+                } else {
+                    m
+                }
+            })
             .collect::<Vec<_>>();
         nat = us
             .iter()
@@ -667,9 +674,16 @@ fn ribbon(
         // Width across the card: the members' spread along `side`.
         let ks = keep[j];
         let mut half = 0.0f32;
-        let ws = if matches!(u.kind, SKind::Dense | SKind::Fly) { 1.0 } else { opts.clump_width_scale.max(0.0) };
+        let cs = opts.clump_width_scale.max(0.0);
         for &m in &u.members {
             let s = &st[m as usize];
+            let ws = if matches!(u.kind, SKind::Dense | SKind::Fly) {
+                1.0
+            } else if opts.clump_width_length > 0.0 {
+                cs * (0.55 + s.length / opts.clump_width_length).clamp(0.55, 1.0)
+            } else {
+                cs
+            };
             let d = dot(sub(s.samples[ks], u.center[ks]), side).abs();
             half = half.max(d + 0.5 * ws * s.width[ks]);
         }

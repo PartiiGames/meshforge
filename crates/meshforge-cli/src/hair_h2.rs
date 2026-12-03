@@ -784,7 +784,13 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
         max_card_width: if width { lb_num("MAXW", 0.05) } else { 0.022 },
         dense_max_width: if width { lb_num("DENSEW", 0.06) } else { 0.03 },
         clump_width_scale: if width { lb_num("SCALE", 3.5) } else { 1.0 },
+        clump_width_length: if width { lb_num("SCALELEN", 0.25) } else { 0.0 },
         merge_by_layer: lb && !lb_off("merge"),
+        // The bake's game cards have 3-4 segments: more, shorter-segmented
+        // cards cover more (B2).
+        seg_pref: if lb && lod && !lb_off("segs") { lb_num("SEGS", 3.0) as u32 } else { 0 },
+        max_clear_segments: if lb && lod && !lb_off("segs") { lb_num("CLEARSEGS", 3.0) as u32 } else { 0 },
+        merge_turn: if lb && !lb_off("turn") { lb_num("TURN", 2.0) } else { 0.0 },
         main_flow: lb && !lb_off("flow"),
         min_strand_length: if lb && !lb_off("short") { 0.010 } else { 0.0 },
         root_sink_back: if lb && !lb_off("back") { lb_num("BACK", 1.5) } else { 0.0 },
@@ -844,7 +850,7 @@ fn tier_opts(tier: Tier, h2: bool, head: TriSurface, sk: Option<Skeleton>, head_
             // moving vertices only, so pinned roots don't hold the hair
             // lying over them (L22); sparser game cards smooth wider.
             root_pin: if h2 { 0.015 } else { 0.0 },
-            smooth_radius: if lod { 0.036 } else { 0.02 },
+            smooth_radius: if lod { 0.036 } else if lb { lb_num("SMOOTH", 0.02) } else { 0.02 },
             // Sparse game cards: more passes close the odd pair of
             // neighbouring cards that skin apart (wavy game, L41).
             smooth_passes: if h2 && lod { 8 } else { 3 },
