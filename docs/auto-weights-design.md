@@ -1941,6 +1941,47 @@ by more than 1e-6. Each check also prints the largest difference it saw
 outside its region, counted or not, so growing noise shows. The counts
 themselves were not loosened: any changed row outside the region still fails.
 
+### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
+
+hlab's gate on b9719a6 fixed the older body's bow but worsened cells
+elsewhere (older right arm twist, front of the neck socket, other bodies'
+bows). A row diff of the default weights against eda9df1 on every body and
+tier we hold (25 files: hlab's older, hero man and woman baselines at
+phone / game / full, the rc samples at every tier, the athlete and heavy
+game files; boat sandboxes bx_ydxruwtn, bx_5n22gjr6, bx_pk2k26qp,
+bx_*) found two causes, neither in the belly:
+
+- **The smoothing seed (d04843a, §20.5).** Seeding the clavicle pass's
+  smoothing from every region row where any cap applies smoothed far more
+  rows than before: 47,000 rows changed outside the belly across the 25
+  files, up to 0.43 (the front of the neck: `hl_neck02` +0.43 on the
+  athlete; the back's spine split; the arm twist's neighbours). Seeding it
+  from the clavicle cap alone, the back cap alone or with a threshold left
+  19,000–47,000. It goes back to the rows the caps changed.
+- **The floor-plane read (c8fbcea, §20.7).** `f = max(f3D, fh·deep)` with
+  `deep` = 0 lifted every row behind the clavicle from f < 0 to 0, which
+  let the clavicle cap reach the whole back and the shoulder tops. The read
+  now raises `f` only in front (`fh` > 0). In front it also reached the
+  trunk's sides by the arm's root; it now fades out from `FHX` = 0.5 to
+  0.7 of the shoulders' half span.
+
+With both (sanity: seed reverted and the read off reproduces eda9df1 on
+all 25 files, 0 rows), the rows changed outside the belly drop from
+47,838 (largest 0.43) to: the heroes' baselines 0–142 rows, largest
+0.001; the rc samples 0; the older body 36–289 rows, largest 0.066
+(its front flank at 0.76–0.82 of its narrow half span, just outside the
+gate's belly). The older bow stays fixed (tee_older 71.0, MakeHuman 72.7,
+eda9df1 150.2). `cc0_shoulder_style` fails again (0.053 at one far row;
+eda9df1 failed it at 0.020): the seed change was what had passed it.
+
+**Gate.** `tests/locality_ref.rs`: `locality_dump` writes every row of
+each listed GLB at a reference commit (the last build hlab gated),
+`locality_vs_ref` solves the same files at the head and fails on any row
+changed (`common::row_changed`, §20.8) outside `LOC_REGION` (`none`, or
+`belly`: between the hips' and `Spine2`'s heights, in front of `Spine`,
+within 0.7 of the half span). It prints, per file, the rows changed inside
+and outside and the largest difference outside with its vertex.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

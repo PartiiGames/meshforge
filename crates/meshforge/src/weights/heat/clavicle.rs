@@ -92,6 +92,9 @@ const F1: f32 = 0.4;
 /// the trunk.
 const FH0: f32 = 0.7;
 const FH1: f32 = 1.1;
+/// The floor-plane read's reach from the midline (design §20.10), in the
+/// shoulders' half span: full to `FHX`, gone at `FHX` + 0.2.
+const FHX: f32 = 0.5;
 /// Fade towards the shoulder cap (clavicle lengths, floor plane): full up
 /// to `S0`, off from `S1`, at the clavicle's level; this fade itself fades
 /// out with depth from `L0` to `L1` clavicle lengths below the clavicle,
@@ -255,10 +258,20 @@ fn cap(p: Point3, gd: &Girdle) -> Option<(f32, bool)> {
     if rl <= 0.0 {
         return None;
     }
-    let deep = smoothstep(((-r[1]).max(0.0) / gd.l - FH0) / (FH1 - FH0));
+    // The floor-plane read (§20.7, §20.10): only in front (`fh` > 0, so
+    // rows behind the clavicle keep their 3D cosine), below the chest
+    // (`FH0`..`FH1`) and near the midline (fading out from `FHX` to
+    // `FHX` + 0.2 of the shoulders' half span, away from the arm's root).
+    let mut deep = smoothstep(((-r[1]).max(0.0) / gd.l - FH0) / (FH1 - FH0));
+    if let Some((_, np)) = gd.neck {
+        let hx = (gd.arm.0[0] - np[0]).abs();
+        if hx > 0.0 {
+            deep *= 1.0 - smoothstep(((p[0] - np[0]).abs() / hx - FHX) / 0.2);
+        }
+    }
     let fl = (r[0] * r[0] + r[2] * r[2]).sqrt();
     let fh = if fl > 0.0 { r[2] / fl } else { 0.0 };
-    let f = (r[2] / rl).max(fh * deep);
+    let f = if fh > 0.0 { (r[2] / rl).max(fh * deep) } else { r[2] / rl };
     if f <= F0 {
         return None;
     }
@@ -397,8 +410,7 @@ pub(super) fn protected_rows(
 /// rows. The excess goes to the clavicles' parent, or with `spread` to the
 /// spine chain by height; with `neck_base`, the neck base cap (design
 /// §20.2) then takes what it caps to the neck. Returns which rows it
-/// changed, which rows lie in the smoothing region, and the rows where a
-/// cap applies (below 1), whether or not it changed them.
+/// changed and which rows lie in the smoothing region.
 fn cap_rows(
     w: &mut SkinWeights,
     pos: &[Point3],
@@ -406,10 +418,9 @@ fn cap_rows(
     keep_out: &[bool],
     spread: Option<&SpineChain>,
     neck_base: bool,
-) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
+) -> (Vec<bool>, Vec<bool>) {
     let mut changed = vec![false; w.len()];
     let mut region = vec![false; w.len()];
-    let mut applies = vec![false; w.len()];
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
     for v in 0..w.len().min(pos.len()) {
         if keep_out[v] {
@@ -427,7 +438,6 @@ fn cap_rows(
                 continue;
             }
             region[v] |= c.is_some_and(|c| c.1) || nc.is_some() || bc.is_some();
-            applies[v] |= c.is_some_and(|c| c.0 < 1.0) || nc.is_some_and(|n| n < 1.0) || bc.is_some_and(|b| b < 1.0);
             let g: f32 = row
                 .iter()
                 .filter(|x| gd.member[x.bone as usize])
@@ -471,7 +481,7 @@ fn cap_rows(
         set_row(w, v, &buf);
         changed[v] = true;
     }
-    (changed, region, applies)
+    (changed, region)
 }
 
 /// Continuous top-`k` on `rows`: where a row has more than `k` influences,
@@ -568,15 +578,7 @@ pub(super) fn clavicle_sternum_pass(
     let keep_out = protected_rows(w, tris, stiffness, &hand_joints(rig, skel));
     // Never in the region, so the smoothing and the top-k leave them too.
     let spread = spread.filter(|c| gs.iter().all(|g| c.contains(g.spine)));
-    let (mut mask, region, applies) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
-    // The smoothing grows from every region row where a cap applies, not
-    // only the rows it changed: grown from those, the smoothed set would
-    // depend on how much girdle reached the caps (`ShoulderStyle::Heat` on
-    // the CC0 body smoothed the lower chest, `Hlab` did not: 0.05 apart on
-    // the spine split there; design §20.5).
-    for v in 0..mask.len() {
-        mask[v] |= applies[v] && region[v];
-    }
+    let (mut mask, region) = cap_rows(w, pos, &gs, &keep_out, spread, spread.is_some());
     if !mask.contains(&true) || stiffness.n() != mask.len() {
         return mask.iter().filter(|&&m| m).count();
     }
