@@ -823,35 +823,35 @@ an object whose stack depends on position (a `mirror` modifier mirrors
 about the origin) gets a warning.
 
 ```json
-{"op":"create_primitive","kind":"cube","name":"chest","size":1,"center":[0,0.5,4]}
+{"op":"create_primitive","kind":"cube","name":"toybox","size":1,"center":[0,0.5,4]}
 ```
 
 ```json
-{"op":"create_primitive","kind":"cube","name":"chest_lid","size":1.1}
+{"op":"create_primitive","kind":"cube","name":"toybox_lid","size":1.1}
 ```
 
 ```json
-{"op":"transform","object":"chest_lid","target":"object","scale":[1,0.1,1]}
+{"op":"transform","object":"toybox_lid","target":"object","scale":[1,0.1,1]}
 ```
 
 ```json
-{"op":"place","object":"chest_lid","target":"chest","mode":"on"}
+{"op":"place","object":"toybox_lid","target":"toybox","mode":"on"}
 ```
 
 Result: `placement.moved` is the translation of each moved object, and
 `placement.contact` the point where the surfaces touch:
-`{"op":"place","object":"chest_lid","changed_objects":["chest_lid"],"placement":{"moved":{"chest_lid":[0,1.055,4]},"contact":[-0.5,1,3.5]},"stats":{...},...}`
+`{"op":"place","object":"toybox_lid","changed_objects":["toybox_lid"],"placement":{"moved":{"toybox_lid":[0,1.055,4]},"contact":[x,1,z]},"stats":{...},...}`
 
 ```json
-{"op":"create_primitive","kind":"cube","name":"guard","size":0.2}
+{"op":"create_primitive","kind":"cube","name":"knob","size":0.2}
 ```
 
 ```json
-{"op":"place","object":"guard","target":"chest","mode":"against","side":"+x","gap":0.05}
+{"op":"place","object":"knob","target":"toybox","mode":"against","side":"+x","gap":0.05}
 ```
 
 ```json
-{"op":"place","object":"guard","target":"chest","mode":"align","axes":"y","anchor":"min"}
+{"op":"place","object":"knob","target":"toybox","mode":"align","axes":"y","anchor":"min"}
 ```
 
 ### ground
@@ -862,7 +862,7 @@ the lowest point of them all goes to y = 0, so a chair's legs touch the
 ground and the seat stays on them).
 
 ```json
-{"op":"ground","object":"chest","group":["chest_lid","guard"]}
+{"op":"ground","object":"toybox","group":["toybox_lid","knob"]}
 ```
 
 ### distribute
@@ -874,7 +874,7 @@ stays) or `between` (`[first, last]` centre positions, evenly in between).
 Other axes are unchanged.
 
 ```json
-{"op":"distribute","objects":["chest","chest_lid","guard"],"axis":"x","gap":0.5}
+{"op":"distribute","objects":["toybox","toybox_lid","knob"],"axis":"x","gap":0.5}
 ```
 
 ### clearance
@@ -884,7 +884,7 @@ are, or how deep they overlap. Distances are exact (vertex against face
 both ways and edge against edge, through the BVH).
 
 ```json
-{"op":"clearance","object":"chest","with":"guard"}
+{"op":"clearance","object":"toybox","with":"knob"}
 ```
 
 Result `clearance`:
