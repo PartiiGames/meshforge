@@ -93,6 +93,33 @@ publish_dry_run_single() {
   done
 }
 
+npm_install_smoke() {
+  # The packed tarball in an empty project: the npx quickstart and the library.
+  set -euo pipefail
+  local tgz d
+  tgz=$(pwd)/dist/npm/meshforge-$VER.tgz
+  d=$(mktemp -d)
+  cd "$d"
+  npm init -y > /dev/null
+  npm install --no-audit --no-fund "$tgz"
+  npx meshforge --version
+  npx meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
+  npx meshforge preview crate.glb -o crate.png
+  test -s crate.png
+  npx meshforge ops --text > /dev/null
+  node --input-type=module -e "
+import meshforge from 'meshforge';
+await meshforge.init();
+const s = meshforge.session();
+const r = s.apply([{op:'create_primitive',kind:'cube',name:'crate'},{op:'bevel',object:'crate',select:{sharper_than_deg:30},width:0.05,segments:3}]);
+if (!r.ok) throw new Error(JSON.stringify(r));
+const glb = s.exportGlb('crate');
+if (!(glb.length > 1000)) throw new Error('glb too small');
+console.log('npm library ok', meshforge.version, glb.length, 'bytes');
+"
+  MF="$d/node_modules/.bin/meshforge" "$OLDPWD/scripts/wasi-cli-smoke.sh"
+}
+
 no_hlab_in_git() {
   set -euo pipefail
   git check-ignore -q testdata/hlab
@@ -116,6 +143,7 @@ step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test w
 step determinism det_hashes
 step npm env SKIP_BUILD=1 scripts/npm-package.sh "$VER"
 step npm-cli-smoke scripts/wasi-cli-smoke.sh dist/npm/meshforge
+step npm-install-smoke npm_install_smoke
 step package-lists package_lists
 step publish-dry-run publish_dry_run
 step publish-dry-run-single publish_dry_run_single
