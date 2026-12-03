@@ -1941,6 +1941,63 @@ by more than 1e-6. Each check also prints the largest difference it saw
 outside its region, counted or not, so growing noise shows. The counts
 themselves were not loosened: any changed row outside the region still fails.
 
+### 20.9 Back of the armpit: what MakeHuman does, and a proposal (design note, no runs yet)
+
+**Tried and dropped (§20.7, three sweeps).** Widening the back cap's side
+fade, by the distance from the midline (0.85..1.1, 0.7–0.85..1.0) or by the
+depth behind the shoulder joint (0.1–0.2 .. 0.3–0.5 behind, start 0.85 or
+0.9; boat bx_yqbngu6d), always brought the armpit rows' girdle share
+towards MakeHuman's (0.24–0.46 → 0.02–0.27) and always creased the back in
+shoulders back 20° (ridge 0 → 3–18, MakeHuman 0) and folded the man's tee
+in our shoulders-back pose (22.7 → 90–101, MakeHuman 33.9). Those fades
+move the capped share down the spine chain by height (§20.3).
+
+**What MakeHuman gives these rows** (hlab's shipped weights on the hero
+baselines' uncut bodies, read along a horizontal line across the back at
+the armpit's height, x as a fraction of the half span from the neck joint
+to the arm joint):
+
+| x / half span | woman, y 127 cm, z −2..−6 | man, y 137 cm, z −4..−9 |
+|---|---|---|
+| 0.3–0.7 | UpperChest 0.46–0.65, Chest 0.29–0.35, arm 0.02–0.25 | UpperChest 0.57–0.71, Chest 0.21–0.39, arm 0.02–0.09 |
+| 0.8 | UpperChest 0.44, Chest 0.43, arm 0.13 | UpperChest 0.54, Chest 0.26, arm 0.20 |
+| 0.9–1.0 | arm 0.60, UpperChest 0.33, Chest 0.07 | arm 0.30, UpperChest 0.58, Chest 0.11 |
+| 1.1–1.3 | arm 0.71–0.76, UpperChest 0.18–0.24, clavicle 0–0.06 | arm 0.89, clavicle 0.07, UpperChest 0.03 |
+
+4 cm higher (woman 131 cm) the pattern is the same: the spine alone to
+0.7 (UpperChest 0.83–0.95), the arm 0.13 → 0.31 → 0.49 → 0.69 from 0.8 to
+1.1, the clavicle at most 0.14 and only from 0.9 out.
+
+So MakeHuman does not cap a girdle total here. The **upper arm** stops
+at a line just inside the shoulder joint (0.8–0.9 of the half span) and
+ramps up over 0.8 → 1.2; the **clavicle** has almost nothing on the back;
+and what the arm leaves goes to the **spine joint at the armpit's height**
+(`UpperChest`, its parent), not spread down the chain. Ours at hlab's worst
+cell (woman, (−12, 127, −4)) is about 0.5 upper arm and 0.25 Chest
+(hlab's gate on b9719a6): the arm's heat reaches 0.75 of the half span
+onto the back.
+
+**Proposal.** An arm-root boundary on the back, separate from the back
+cap:
+
+- It acts on the **upper arm's own share** (the arm joint and its twist
+  joints), not the girdle total, and leaves the clavicle's share alone.
+- Behind the shoulder joint's coronal plane (z below the arm joint's z,
+  fading in over 0.1 clavicle lengths), the upper arm's share is capped
+  by a ramp in `x / half span` (the same span measure as the floor-plane
+  read, §20.10): 0.1 up to 0.8, rising to 1 at 1.1 (from the table).
+- The excess goes to the clavicles' parent spine joint (`UpperChest`), as
+  MakeHuman does, not by height (by-height spreading put Chest under
+  UpperChest-led neighbours, which is the crease we saw).
+- Heights: from the arm joint down to the armpit's floor (the back cap's
+  `BD0`..`BD1` band); above the arm joint the shoulder cap rules.
+
+**What would show it works** (one boat run, after review): the armpit
+spots' arm share (target: MakeHuman's within 0.1), chest_fold's ridge in
+shoulders back 20° no worse than today (0), tee_fold's shoulders-back
+and shoulders-forward-down cells on the man and woman, and the locality
+gate against eda9df1 with a `back-armpit` region (behind the arm joint's
+z, 0.6..1.2 of the half span, the armpit's band of heights).
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
