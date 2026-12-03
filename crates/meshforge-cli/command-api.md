@@ -172,13 +172,13 @@ A batch (a single command keeps its line):
 
 ```json
 [
-  {"op":"create_primitive","kind":"cube","name":"box"},
-  {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}},
-  {"op":"extrude","object":"box","distance":0.5}
+  {"op":"create_primitive","kind":"cube","name":"step_demo"},
+  {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
+  {"op":"extrude","object":"step_demo","distance":0.5}
 ]
 ```
 
-Reply (the CLI's default for batches): `{"ok":true,"results":[{"op":"select","object":"box","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"box","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default for batches): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
 4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
