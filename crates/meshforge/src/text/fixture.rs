@@ -4,13 +4,9 @@
 //! * [`font`]: TrueType; glyphs .notdef, 'O' (quadratic ring with a hole),
 //!   'H' (three overlapping rectangles, unioned by the nonzero rule), 'I';
 //!   a kern pair H-O of -100 units. 1000 units per em; cap height 700.
-//! * [`cff_font`]: OpenType with CFF outlines; 'I' (a rectangle) and 'O'
-//!   (cubic ring with a hole).
+//! * [`cff_font`]: OpenType with CFF outlines, which `load_font` refuses
+//!   (only TrueType outlines are supported).
 //! * [`stress_font`]: TrueType with hostile glyphs for the complexity caps.
-//! * [`cff_stress_font`]: OpenType (CFF) with a glyph built from one
-//!   subroutine called thousands of times.
-//! * [`cff_fanout_font`]: OpenType (CFF) with subroutines calling
-//!   subroutines 30 times each, 9 levels deep.
 
 fn be16(v: &mut Vec<u8>, x: u16) {
     v.extend_from_slice(&x.to_be_bytes());
@@ -411,85 +407,6 @@ pub fn cff_font() -> Vec<u8> {
         &[],
         &[500, 200, 700],
         &[('I', 1), ('O', 2)],
-    )
-}
-
-/// An OpenType (CFF) font with a glyph 'S' that calls one global
-/// subroutine 2500 times, each drawing 24 lines: 60 000 points from a few
-/// kilobytes (past [`MAX_GLYPH_POINTS`](super::MAX_GLYPH_POINTS)); and an
-/// ordinary 'I'.
-pub fn cff_stress_font() -> Vec<u8> {
-    const RMOVETO: u8 = 21;
-    const RLINETO: u8 = 5;
-    const CALLGSUBR: u8 = 29;
-    const RETURN: u8 = 11;
-    // The subroutine: 24 short lines (a staircase), then return.
-    let mut subr = Vec::new();
-    for k in 0..24 {
-        let (dx, dy) = if k % 2 == 0 { (1, 0) } else { (0, 1) };
-        cs_num(&mut subr, dx);
-        cs_num(&mut subr, dy);
-    }
-    subr.push(RLINETO);
-    subr.push(RETURN);
-    let i = charstring(&[(&[0, 0], RMOVETO), (&[100, 0, 0, 700, -100, 0], RLINETO)]);
-    let mut s = Vec::new();
-    cs_num(&mut s, 0);
-    cs_num(&mut s, 0);
-    s.push(RMOVETO);
-    for _ in 0..2500 {
-        // Subroutine 0: with fewer than 1240 subroutines the bias is 107.
-        cs_num(&mut s, -107);
-        s.push(CALLGSUBR);
-    }
-    s.push(14); // endchar
-    otf(
-        &[charstring(&[]), i, s],
-        &[subr],
-        &[500, 200, 700],
-        &[('I', 1), ('S', 2)],
-    )
-}
-
-/// An OpenType (CFF) font whose glyph 'F' calls global subroutine 0, which
-/// calls subroutine 1 thirty times, and so on 9 levels down (30^8 calls,
-/// each final one drawing a line): a few hundred bytes, unbounded work for
-/// a plain interpreter. And an ordinary 'I'.
-pub fn cff_fanout_font() -> Vec<u8> {
-    const RMOVETO: u8 = 21;
-    const RLINETO: u8 = 5;
-    const CALLGSUBR: u8 = 29;
-    const RETURN: u8 = 11;
-    let levels = 9i16;
-    let mut subrs = Vec::new();
-    for k in 0..levels {
-        let mut sub = Vec::new();
-        if k + 1 < levels {
-            for _ in 0..30 {
-                cs_num(&mut sub, k + 1 - 107);
-                sub.push(CALLGSUBR);
-            }
-        } else {
-            cs_num(&mut sub, 1);
-            cs_num(&mut sub, 0);
-            sub.push(RLINETO);
-        }
-        sub.push(RETURN);
-        subrs.push(sub);
-    }
-    let i = charstring(&[(&[0, 0], RMOVETO), (&[100, 0, 0, 700, -100, 0], RLINETO)]);
-    let mut f = Vec::new();
-    cs_num(&mut f, 0);
-    cs_num(&mut f, 0);
-    f.push(RMOVETO);
-    cs_num(&mut f, -107);
-    f.push(CALLGSUBR);
-    f.push(14);
-    otf(
-        &[charstring(&[]), i, f],
-        &subrs,
-        &[500, 200, 700],
-        &[('I', 1), ('F', 2)],
     )
 }
 

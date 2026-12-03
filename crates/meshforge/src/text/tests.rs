@@ -493,28 +493,13 @@ proptest::proptest! {
     }
 }
 
+/// CFF (PostScript-outline) fonts are refused when loaded.
 #[cfg(feature = "ttf")]
 #[test]
-fn cff_font_glyphs_are_closed_with_holes() {
-    let f = TtfFont::parse(fixture::cff_font()).expect("generated CFF font parses");
-    assert_eq!(f.glyph_count(), 3);
-    let font = Font::Ttf(f);
-    for o in [
-        opts(),
-        TextOptions {
-            bevel: 0.01,
-            bevel_segments: 2,
-            ..opts()
-        },
-    ] {
-        for (t, chi) in [("I", 2), ("O", 0), ("IO", 2)] {
-            let b = bt(t, &font, &o);
-            assert_eq!(b.forced_triangles, 0, "{t}");
-            check_solid(&b.meshes[0], t);
-            assert_eq!(euler(&b.meshes[0]), chi, "{t}");
-            assert_eq!(b.meshes[0].num_faces() as u64, pf(t, &font, &o), "{t}");
-        }
-    }
+fn cff_fonts_are_refused() {
+    let e = TtfFont::parse(fixture::cff_font()).unwrap_err();
+    assert!(matches!(e, FontError::Unsupported(_)), "{e}");
+    assert!(e.to_string().contains("CFF"), "{e}");
 }
 
 /// Hostile glyphs fail fast with a clear error; ordinary glyphs of the same
@@ -550,24 +535,6 @@ fn hostile_glyphs_are_refused_in_bounded_time() {
         Err(e) => panic!("unexpected {e}"),
     }
     check_solid(&bt("I", &font, &opts()).meshes[0], "I");
-    // CFF: a subroutine called 2500 times (60 000 points) hits the same cap.
-    let cff = Font::Ttf(TtfFont::parse(fixture::cff_stress_font()).expect("parses"));
-    let e = build_text("S", &cff, &opts()).unwrap_err();
-    assert!(
-        matches!(e, TextError::GlyphTooComplex { ch: 'S', points } if points > MAX_GLYPH_POINTS),
-        "{e}"
-    );
-    check_solid(&bt("I", &cff, &opts()).meshes[0], "CFF I");
-    // CFF subroutines fanning out 30 ways per level: refused by the step
-    // count before drawing.
-    let fan = Font::Ttf(TtfFont::parse(fixture::cff_fanout_font()).expect("parses"));
-    let e = build_text("F", &fan, &opts()).unwrap_err();
-    assert!(
-        matches!(e, TextError::GlyphTooComplex { ch: 'F', .. }),
-        "{e}"
-    );
-    assert_eq!(predict_faces("F", &fan, &opts()).unwrap_err(), e);
-    check_solid(&bt("I", &fan, &opts()).meshes[0], "fan-out font I");
     // Many distinct glyphs: the points loaded per call are capped, so the
     // memory stays bounded. Map 10 000 characters to one big glyph.
     let big = Font::Ttf(TtfFont::parse(fixture::many_big_glyphs_font()).expect("parses"));
@@ -593,11 +560,10 @@ proptest::proptest! {
     /// or report an error.
     #[test]
     fn damaged_fonts_never_panic(
-        cff in proptest::bool::ANY,
         flips in proptest::collection::vec((0usize..4096, proptest::num::u8::ANY), 1..16),
         bevel in proptest::bool::ANY,
     ) {
-        let mut data = if cff { fixture::cff_font() } else { fixture::font() };
+        let mut data = fixture::font();
         let n = data.len();
         for (i, b) in flips {
             data[i % n] = b;

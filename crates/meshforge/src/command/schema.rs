@@ -859,7 +859,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "load_font",
-        summary: "Loads a TrueType (.ttf) or OpenType (.otf) font for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.",
+        summary: "Loads a TrueType font (.ttf, or .otf with TrueType outlines; CFF outlines are refused) for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.",
         fields: &[
             Field::opt("name", "string", "Name for create_text's font (not builtin); loading the same name again replaces it.").def("\"font\""),
             Field::opt("data", "base64", "The font file's bytes. Required unless path is given to the CLI."),

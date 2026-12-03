@@ -335,22 +335,14 @@ fn load_font_limits_and_hostile_fonts() {
         json!({"op":"create_text","text":"II","font":"x","name":"t"}),
     );
     assert_eq!(r["text"]["glyphs"], 2);
-    // A CFF (OpenType) font works the same way.
-    ok(
+    // CFF (PostScript-outline) fonts are refused, with a way out.
+    let e = err(
         &mut s,
         json!({"op":"load_font","name":"cff","data":b64(crate::text::fixture::cff_font())}),
     );
-    let r = ok(
-        &mut s,
-        json!({"op":"create_text","text":"OI","font":"cff","name":"c","bevel":0.01}),
-    );
-    assert!(r.get("warnings").is_none(), "{r}");
-    let q = ok(
-        &mut s,
-        json!({"op":"query","object":"c","include":["validate","counts"]}),
-    );
-    assert_eq!(q["query"]["validate"]["valid"], true, "{q}");
-    assert_eq!(q["query"]["counts"]["boundary_loops"], 0, "{q}");
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "font", "{e}");
+    assert!(e["hint"].as_str().unwrap().contains("fonttools"), "{e}");
 }
 
 #[test]
