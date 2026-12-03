@@ -74,7 +74,15 @@ class MeshforgeSurface:
         except subprocess.TimeoutExpired:
             return f"error: meshforge did not finish within {self.timeout_s} s; nothing changed", False
         out = p.stdout.strip() or p.stderr.strip() or f"(no output, exit {p.returncode})"
-        return truncate(out, limit), p.returncode == 0
+        shown = truncate(out, limit)
+        # keep what was sent and what came back, as the Blender surface does
+        n = len([f for f in os.listdir(self.workdir) if f.startswith("call_") and f.endswith(".in.json")]) + 1
+        with open(os.path.join(self.workdir, f"call_{n:02d}.in.json"), "w") as f:
+            f.write(cmds)
+        with open(os.path.join(self.workdir, f"call_{n:02d}.out.json"), "w") as f:
+            json.dump({"ok": p.returncode == 0, "exit": p.returncode, "reply": out, "shown": shown,
+                       "truncated": shown != out, "stderr": p.stderr[-4000:]}, f)
+        return shown, p.returncode == 0
 
     def export(self, out_glb):
         if not os.path.exists(self.session):

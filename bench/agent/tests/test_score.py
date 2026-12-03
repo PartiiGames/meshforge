@@ -147,6 +147,23 @@ class GlbTests(unittest.TestCase):
             self.assertTrue(r["passed"], r["checks"])
             self.assertAlmostEqual(r["metrics"]["volume"], 16.0, places=4)
 
+    def test_two_material_closed_cube_is_one_closed_part(self):
+        # exporters write one primitive per material, each with its own (duplicated) vertices
+        p, t = glb.box(0, 0.5, 0, 1, 1, 1)
+        parts = []
+        for tris in (t[:4], t[4:]):            # 2 faces "glass", 4 faces "iron"
+            used = sorted({v for tri in tris for v in tri})
+            remap = {v: i for i, v in enumerate(used)}
+            parts.append(([p[v] for v in used], [tuple(remap[v] for v in tri) for tri in tris]))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.glb")
+            glb.write_glb_multi(path, [("cube", parts, None), ("other", [glb.box(3, 0.5, 0, 1, 1, 1)], None)])
+            prims = glb.load_glb(path)
+            self.assertEqual(len(prims), 2)          # one entry per node, primitives merged
+            r = score_glb(path, {"watertight": True, "components": {"eq": 2}, "genus": {"eq": 0}})
+            self.assertTrue(r["passed"], r["checks"])
+            self.assertAlmostEqual(r["metrics"]["volume"], 2.0, places=4)
+
     def test_garbage_file_fails_cleanly(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "x.glb")

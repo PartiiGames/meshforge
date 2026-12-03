@@ -2,9 +2,10 @@
 """Minimal GLB (glTF 2.0 binary) reader and writer, standard library only.
 
 The reader flattens every triangle primitive of every mesh instance in the
-default scene into world space (node TRS / matrix hierarchy applied). Each
-primitive instance is kept separate, so the scorer can weld vertices inside a
-primitive without fusing two objects that merely touch.
+default scene into world space (node TRS / matrix hierarchy applied). The
+primitives of one mesh node (exporters write one per material) are merged into
+one entry, and separate nodes stay separate, so the scorer welds each object as
+one surface without fusing two objects that merely touch.
 """
 from __future__ import annotations
 
@@ -105,7 +106,8 @@ def _accessor(js, binchunk, idx):
 
 
 def load_glb(path_or_bytes):
-    """Returns a list of primitive instances: {"name", "positions", "triangles"} in world space."""
+    """Returns one entry per mesh node instance (its primitives merged): {"name", "positions", "triangles"},
+    world space."""
     data = path_or_bytes if isinstance(path_or_bytes, (bytes, bytearray)) else open(path_or_bytes, "rb").read()
     js, binchunk = parse_glb(bytes(data))
     for ext in js.get("extensionsRequired", []):
@@ -127,20 +129,22 @@ def load_glb(path_or_bytes):
         if "mesh" in node:
             mesh = js["meshes"][node["mesh"]]
             flip = _det3(m) < 0
-            for pi, prim in enumerate(mesh.get("primitives", [])):
+            # One entry per mesh node: all its primitives (one per material) are merged, so a
+            # multi-material object is welded as one surface. Separate nodes stay separate.
+            pos, tris = [], []
+            for prim in mesh.get("primitives", []):
                 mode = prim.get("mode", 4)
                 if mode != 4 or "POSITION" not in prim["attributes"]:
                     continue
-                pos = [_apply(m, p) for p in _accessor(js, binchunk, prim["attributes"]["POSITION"])]
-                if "indices" in prim:
-                    idx = _accessor(js, binchunk, prim["indices"])
-                else:
-                    idx = list(range(len(pos)))
-                tris = []
+                base = len(pos)
+                p = [_apply(m, q) for q in _accessor(js, binchunk, prim["attributes"]["POSITION"])]
+                idx = _accessor(js, binchunk, prim["indices"]) if "indices" in prim else list(range(len(p)))
+                pos += p
                 for t in range(0, len(idx) - 2, 3):
-                    a, b, c = idx[t], idx[t + 1], idx[t + 2]
+                    a, b, c = idx[t] + base, idx[t + 1] + base, idx[t + 2] + base
                     tris.append((a, c, b) if flip else (a, b, c))
-                prims.append({"name": f"{node.get('name', mesh.get('name', 'mesh'))}#{pi}", "positions": pos, "triangles": tris})
+            if tris:
+                prims.append({"name": f"{node.get('name', mesh.get('name', 'mesh'))}#{i}", "positions": pos, "triangles": tris})
         for c in node.get("children", []):
             visit(c, m, depth + 1)
 
@@ -151,25 +155,34 @@ def load_glb(path_or_bytes):
 
 def write_glb(path, meshes):
     """Writes a GLB with one node per mesh. meshes: [(name, positions, triangles, translation|None)]."""
+    write_glb_multi(path, [(name, [(pos, tris)], tr) for name, pos, tris, tr in meshes])
+
+
+def write_glb_multi(path, meshes):
+    """One node per mesh, several primitives per mesh (each with its own vertices, as exporters
+    write one primitive per material). meshes: [(name, [(positions, triangles), ...], translation|None)]."""
     binbuf = bytearray()
     js = {"asset": {"version": "2.0", "generator": "agentbench test writer"}, "scenes": [{"nodes": []}], "scene": 0,
           "nodes": [], "meshes": [], "accessors": [], "bufferViews": []}
-    for name, pos, tris, tr in meshes:
-        po = len(binbuf)
-        for p in pos:
-            binbuf += struct.pack("<3f", *p)
-        io = len(binbuf)
-        for t in tris:
-            binbuf += struct.pack("<3I", *t)
-        mins = [min(p[k] for p in pos) for k in range(3)]
-        maxs = [max(p[k] for p in pos) for k in range(3)]
-        bv0 = len(js["bufferViews"])
-        js["bufferViews"] += [{"buffer": 0, "byteOffset": po, "byteLength": io - po},
-                              {"buffer": 0, "byteOffset": io, "byteLength": len(binbuf) - io}]
-        a0 = len(js["accessors"])
-        js["accessors"] += [{"bufferView": bv0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": mins, "max": maxs},
-                            {"bufferView": bv0 + 1, "componentType": 5125, "count": len(tris) * 3, "type": "SCALAR"}]
-        js["meshes"].append({"name": name, "primitives": [{"attributes": {"POSITION": a0}, "indices": a0 + 1}]})
+    for name, parts, tr in meshes:
+        prims = []
+        for pos, tris in parts:
+            po = len(binbuf)
+            for p in pos:
+                binbuf += struct.pack("<3f", *p)
+            io = len(binbuf)
+            for t in tris:
+                binbuf += struct.pack("<3I", *t)
+            mins = [min(p[k] for p in pos) for k in range(3)]
+            maxs = [max(p[k] for p in pos) for k in range(3)]
+            bv0 = len(js["bufferViews"])
+            js["bufferViews"] += [{"buffer": 0, "byteOffset": po, "byteLength": io - po},
+                                  {"buffer": 0, "byteOffset": io, "byteLength": len(binbuf) - io}]
+            a0 = len(js["accessors"])
+            js["accessors"] += [{"bufferView": bv0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": mins, "max": maxs},
+                                {"bufferView": bv0 + 1, "componentType": 5125, "count": len(tris) * 3, "type": "SCALAR"}]
+            prims.append({"attributes": {"POSITION": a0}, "indices": a0 + 1})
+        js["meshes"].append({"name": name, "primitives": prims})
         node = {"name": name, "mesh": len(js["meshes"]) - 1}
         if tr:
             node["translation"] = list(tr)

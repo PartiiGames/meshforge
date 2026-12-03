@@ -78,6 +78,9 @@ def main():
                 print(f"[{surface} {task} call {i + 1}] exit {code}\n{txt[:1500]}")
                 if code:
                     failures.append(f"{surface} {task} call {i + 1} failed: {txt[-500:]}")
+            logged = [f for f in os.listdir(os.path.join(run, "state")) if f.endswith(".out.json")]
+            if len(logged) != len(steps):
+                failures.append(f"{surface} {task}: {len(logged)} logged replies for {len(steps)} calls")
             glb = os.path.join(out, "glb", f"{surface}__{task}.glb")
             code, txt = sh(["--run", run, "export", "--out", glb])
             print(f"[{surface} {task} export] exit {code}: {txt[:600]}")
