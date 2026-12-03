@@ -122,3 +122,66 @@ impl SpineChain {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::MAT4_IDENTITY;
+    use crate::weights::skeleton_roles::default_roles;
+
+    fn chain_skel() -> Skeleton {
+        let mut s = Skeleton::new();
+        let mut add = |n: &str, p: Option<u16>, y: f32| {
+            let mut m = MAT4_IDENTITY;
+            m[13] = y;
+            s.add_bone(n, p, m).unwrap()
+        };
+        let h = add("Hips", None, 1.0);
+        let a = add("Spine", Some(h), 1.1);
+        let b = add("Spine1", Some(a), 1.2);
+        let c = add("Chest", Some(b), 1.3);
+        add("Neck", Some(c), 1.5);
+        s
+    }
+
+    #[test]
+    fn split_is_continuous_and_sums() {
+        let s = chain_skel();
+        let rig = Rig::new(&s, &default_roles(&s));
+        let c = SpineChain::new(&rig, &s, 3).unwrap();
+        assert!(c.contains(0) && c.contains(3) && !c.contains(4));
+        let mut last: Option<[f32; 4]> = None;
+        for i in 0..=400 {
+            let y = 0.9 + 0.5 * i as f32 / 400.0;
+            let mut out = Vec::new();
+            c.push([0.0, y, 0.0], 0.5, &mut out);
+            let mut w = [0.0f32; 4];
+            out.iter().for_each(|x| w[x.bone as usize] += x.weight);
+            assert!((w.iter().sum::<f32>() - 0.5).abs() < 1e-5, "y {y}: {w:?}");
+            assert!(out.len() <= 2, "y {y}: {out:?}");
+            if let Some(l) = last {
+                for k in 0..4 {
+                    assert!((w[k] - l[k]).abs() < 0.02, "jump at y {y}: {l:?} -> {w:?}");
+                }
+            }
+            last = Some(w);
+        }
+        // a row at a joint's height between the blends belongs to it alone
+        let mut out = Vec::new();
+        c.push([0.0, 1.15, 0.0], 1.0, &mut out);
+        assert!(out.iter().any(|x| x.bone == 1 && x.weight > 0.5), "{out:?}");
+        let mut out = Vec::new();
+        c.push([0.0, 0.9, 0.0], 1.0, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].bone, 0);
+    }
+
+    #[test]
+    fn no_hips_no_chain() {
+        let mut s = Skeleton::new();
+        let r = s.add_bone("Root", None, MAT4_IDENTITY).unwrap();
+        s.add_bone("Spine", Some(r), MAT4_IDENTITY).unwrap();
+        let rig = Rig::new(&s, &default_roles(&s));
+        assert!(SpineChain::new(&rig, &s, 1).is_none());
+    }
+}

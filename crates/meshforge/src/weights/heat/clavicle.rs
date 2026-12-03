@@ -38,7 +38,11 @@
 //! near the upper arm (`a`: the arm keeps its weights), out below the chest
 //! (the waist beside the elbows) and out above the neck's base. The girdle's joints keep their
 //! proportions; the excess goes to the clavicle's parent, the spine's top
-//! joint, and the neck keeps its weight. The far clavicle (across the
+//! joint (with `spine_spread`, design §20: to the spine chain by height, so
+//! the lower chest goes to `Chest` and `Spine2` as MakeHuman's does), and
+//! the neck keeps its weight. With `spine_spread` the girdle is also capped
+//! beside the neck's base ([`neck_cap`], §20.2), and that share goes to the
+//! neck. The far clavicle (across the
 //! midline, `m = 0`) is removed from the whole front of the chest: in a
 //! pose that moves both shoulders, rows that mix the two tear.
 //!

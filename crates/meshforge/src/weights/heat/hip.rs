@@ -28,7 +28,11 @@
 //! `smoothstep((c − S0) / (S1 − S0))`, and the excess goes to the hips
 //! joint. Spreading it over the row's torso joints instead puts spine weight
 //! on the front of the pelvis, which then pinches into the hip crease when
-//! the spine flexes (hlab's `jump` clip). The cap and the heat weights are
+//! the spine flexes (hlab's `jump` clip). With `spine_spread` (design §20)
+//! the excess goes to the spine chain by height instead: the pelvis below
+//! the `Hips`|`Spine` blend still goes to the hips joint alone, and the
+//! belly above it to the spine joint at its height, so a bow no longer
+//! leaves the belly behind on `Hips` (hlab's tee report). The cap and the heat weights are
 //! both continuous, so their minimum is too: no smoothing is needed. In
 //! fact, smoothing pulls leg weight back up the belly and folds more
 //! triangles in a squat.
