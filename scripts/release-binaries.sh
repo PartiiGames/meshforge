@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Builds `meshforge` CLI binaries for a GitHub release (draft; nothing is uploaded).
+#
+#   scripts/release-binaries.sh 0.2.0                      # every target below
+#   scripts/release-binaries.sh 0.2.0 x86_64-unknown-linux-gnu aarch64-apple-darwin
+#
+# Output: dist/release/meshforge-<ver>-<target>.{tar.gz,zip} (binary, README.md,
+# LICENSE-MIT, LICENSE-APACHE, NOTICE), dist/release/SHA256SUMS and
+# dist/release/targets.txt (one line per target: built / FAILED and why).
+#
+# The native target builds with plain cargo. Every other target is cross-built
+# with cargo-zigbuild (zig as the linker; Linux binaries against glibc 2.17 so
+# they run on old distros, Windows through zig's MinGW, macOS through zig's
+# libSystem stubs; macOS binaries are ad-hoc signed by zig's linker and not
+# notarized). Run on a Linux x86_64 farm node with
+#   --needs "rust@1.100.1+target:aarch64-unknown-linux-gnu+target:x86_64-pc-windows-gnu+target:aarch64-apple-darwin+target:x86_64-apple-darwin,zig"
+# cargo-zigbuild is installed with `cargo install --locked` when missing.
+#
+# Exit status: non-zero if any REQUIRED target (default: the two Linux ones)
+# failed; the others are reported in targets.txt.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+VER=${1:-}
+[ -n "$VER" ] || { echo "usage: $0 <version> [target...]" >&2; exit 2; }
+shift
+TARGETS=("$@")
+[ ${#TARGETS[@]} -gt 0 ] || TARGETS=(
+  x86_64-unknown-linux-gnu
+  aarch64-unknown-linux-gnu
+  x86_64-pc-windows-gnu
+  aarch64-apple-darwin
+  x86_64-apple-darwin
+)
+REQUIRED=${REQUIRED:-"x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"}
+TARGET_DIR=${CARGO_TARGET_DIR:-target}
+OUT=dist/release
+rm -rf "$OUT" && mkdir -p "$OUT"
+HOST=$(rustc -vV | awk '/^host:/ {print $2}')
+: > "$OUT/targets.txt"
+
+need_zigbuild() {
+  command -v cargo-zigbuild >/dev/null && return 0
+  command -v zig >/dev/null || { echo "zig not found" >&2; return 1; }
+  cargo install --locked cargo-zigbuild >&2
+}
+
+status=0
+for t in "${TARGETS[@]}"; do
+  echo "=== $t" >&2
+  log="$OUT/build-$t.log"
+  if [ "$t" = "$HOST" ] && [[ "$t" != *-linux-gnu ]]; then
+    cargo build --release --locked -p meshforge-cli --target "$t" >"$log" 2>&1
+  elif [[ "$t" == *-linux-gnu ]]; then
+    # glibc 2.17 floor for every Linux binary, native one included.
+    need_zigbuild && cargo zigbuild --release --locked -p meshforge-cli --target "$t.2.17" >"$log" 2>&1
+  else
+    need_zigbuild && cargo zigbuild --release --locked -p meshforge-cli --target "$t" >"$log" 2>&1
+  fi
+  rc=$?
+  exe=meshforge; [[ "$t" == *windows* ]] && exe=meshforge.exe
+  bin="$TARGET_DIR/$t/release/$exe"
+  if [ $rc -ne 0 ] || [ ! -f "$bin" ]; then
+    echo "$t FAILED (exit $rc): $(grep -m1 -E '^error' "$log" || tail -1 "$log")" | tee -a "$OUT/targets.txt" >&2
+    for r in $REQUIRED; do [ "$r" = "$t" ] && status=1; done
+    continue
+  fi
+  name="meshforge-$VER-$t"
+  stage="$OUT/$name"
+  mkdir -p "$stage"
+  cp "$bin" README.md LICENSE-MIT LICENSE-APACHE NOTICE "$stage/"
+  if [[ "$t" == *windows* ]]; then
+    (cd "$OUT" && { command -v zip >/dev/null && zip -qr "$name.zip" "$name" || python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[1])" "$name"; })
+    art="$name.zip"
+  else
+    tar -C "$OUT" -czf "$OUT/$name.tar.gz" "$name"
+    art="$name.tar.gz"
+  fi
+  rm -rf "$stage"
+  desc=$(file -b "$bin" 2>/dev/null | cut -c1-90)
+  echo "$t built $art ($(wc -c < "$bin" | tr -d ' ') bytes; $desc)" | tee -a "$OUT/targets.txt" >&2
+  # Run what this machine can run.
+  if [ "$t" = "$HOST" ] || { [ "$HOST" = x86_64-unknown-linux-gnu ] && [ "$t" = x86_64-unknown-linux-gnu ]; }; then
+    "$bin" --version >&2 || { echo "$t: the binary does not run" | tee -a "$OUT/targets.txt" >&2; status=1; }
+  fi
+done
+
+(cd "$OUT" && sha256sum ./*.tar.gz ./*.zip 2>/dev/null | sed 's#  \./#  #' > SHA256SUMS)
+echo >&2
+cat "$OUT/targets.txt" >&2
+cat "$OUT/SHA256SUMS" >&2
+exit $status
