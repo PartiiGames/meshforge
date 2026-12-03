@@ -217,7 +217,12 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     if back <= 0.0 {
         return None;
     }
-    let side = smoothstep(((p[0] - np[0]).abs() / hx - BX0) / (BX1 - BX0));
+    static BXS: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    let &(bx0, bx1) = BXS.get_or_init(|| {
+        let f = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        (f("MF_BX0", BX0), f("MF_BX1", BX1))
+    });
+    let side = smoothstep(((p[0] - np[0]).abs() / hx - bx0) / (bx1 - bx0));
     if side >= 1.0 {
         return None;
     }
