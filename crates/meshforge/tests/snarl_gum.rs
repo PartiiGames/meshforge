@@ -40,6 +40,9 @@ const GUM: u8 = 2;
 const CROWN: u8 = 3;
 const OTHER: u8 = 4;
 
+/// One drawn primitive: positions (posed), indices and per-vertex kind.
+type Drawn = (Vec<[f32; 3]>, Vec<u32>, Vec<u8>);
+
 fn glb_json(bytes: &[u8]) -> Value {
     let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     serde_json::from_slice(&bytes[20..20 + n]).unwrap()
@@ -93,7 +96,7 @@ pub fn snarl_view(bytes: &[u8]) -> (Vec<Option<f32>>, f32) {
     let d = (SPAN / 2.0) / (FOV.to_radians() / 2.0).tan();
     let cam_z = target[2] + d;
     let mats = read_materials(bytes).unwrap();
-    let mut drawn: Vec<(Vec<[f32; 3]>, Vec<u32>, Vec<u8>)> = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
     for (pi, p) in mesh["primitives"].as_array().unwrap().iter().enumerate() {
         let material = p["material"]
             .as_u64()

@@ -1661,6 +1661,12 @@ fn hlab_pose(s: &Skeleton, arms: Option<(f32, f32)>, turns: &[(&str, [f32; 3], f
 /// itself (one joint each, or the tongue chain), so a re-solve of a cut
 /// file (where our shell classifier may miss the teeth) copies the file's
 /// rows there, as hlab's export does.
+#[cfg(not(feature = "face"))]
+fn hlab_marked(b: &Body) -> Vec<bool> {
+    vec![false; b.pos.len()]
+}
+
+#[cfg(feature = "face")]
 fn hlab_marked(b: &Body) -> Vec<bool> {
     let key = |p: [f32; 3]| [(p[0] * 1e5).round() as i64, (p[1] * 1e5).round() as i64, (p[2] * 1e5).round() as i64];
     let mut set = std::collections::HashSet::new();
