@@ -1998,6 +1998,68 @@ shoulders back 20° no worse than today (0), tee_fold's shoulders-back
 and shoulders-forward-down cells on the man and woman, and the locality
 gate against eda9df1 with a `back-armpit` region (behind the arm joint's
 z, 0.6..1.2 of the half span, the armpit's band of heights).
+**Runs of the cap (boat bx_kv6qk9hx, bx_5c3rn76s): flat.** Capping the
+upper arm's share after the solve (behind the arm joint's plane, then near
+the trunk's back surface with a 0.1-clavicle-length blend) moved the
+spots' girdle share only from 0.24–0.46 to 0.16–0.43 (MakeHuman
+0.06–0.12), leaked to side rows (up to 0.15), and the second form brought
+the shoulders-back-20° ridge back (man game 0 → 4). With the two depth
+sweeps of §20.7 that is four flat runs: a cap after the solve fights the
+heat the solve already spread, and the smoothing that hides its edge also
+carries it away.
+
+#### 20.9.1 Next approach: move the heat boundary itself (design note, no runs)
+
+The arm's share on the back of the armpit comes from the attachment step
+(§4.1, [BP07]): those rows are nearest to the upper arm's root and can see
+it, so the solve heats them with the arm and diffusion spreads it 0.75 of
+the half span onto the back. MakeHuman's boundary is close to a plane
+through the arm root: the arm has 0.02–0.13 up to 0.8 of the half span and
+0.3–0.6 at 0.9–1.0 (table above).
+
+**Proposal: an arm-root plane in the attachment.** For the upper arm's
+segment, a vertex counts as not seeing it when its closest point on the
+segment is the root end (parameter t ≤ `T_ROOT`, about 0.05) and the
+vertex lies on the trunk side of the plane through the arm joint
+perpendicular to the upper arm, offset `PO` upper-arm lengths towards the
+trunk. Such a vertex then attaches to its next visible candidate (the
+spine joint at its height, as MakeHuman), and the diffusion places the
+boundary at the plane instead of a cap cutting it afterwards. Nothing
+after the solve changes, so there is no new smoothing and no blend to
+leak; the twist ramp and the clavicle pass run on the new solve as today.
+First only behind the arm joint's coronal plane (the back of the armpit);
+the front (the bow cells, §20.7) only if the back works.
+
+**Data to measure it on** (all in the gate's 37 files, with hlab's tee
+and fold data):
+- the arm share along the armpit line, x from 0.3 to 1.3 of the half span
+  at the armpit's height, on the hero man and woman baselines (phone,
+  game, full) against MakeHuman's (the table above), and the cast's
+  curvy, heavy, young and athlete (uncut bodies) for spread across shapes;
+- chest_fold shoulders back 20° (ridge 0 now) and tee_fold's cells
+  (shoulders back, shoulders forward-down, arms raise, big shrug, reach)
+  on the man and woman, older and tall;
+- locality against `leak-fix-b` with a `back-armpit` region on all 37
+  files (fail above 0.002 outside it), plus the CC0 tests (fist, twist,
+  bulge metrics) since the arm's attachment changes everywhere its root
+  is nearest.
+
+**What a first run decides** (one xlarge, the plane offset `PO` at 0,
+0.1 and 0.2 through a diagnostic hook, never in a gate):
+1. whether moving the attachment moves the boundary at all: the arm share
+   at 0.6–0.8 of the half span within 0.1 of MakeHuman's on both heroes;
+2. whether it keeps the back smooth: ridge 0 in shoulders back 20° and no
+   tee cell worse than `leak-fix-b` by more than 5;
+3. whether raised-arm poses survive (arms raise, big shrug, reach: the
+   arm root's skin now diffuses from the trunk side), and which `PO` does
+   best;
+4. whether it stays local: rows outside the back-armpit region within
+   0.002 of `leak-fix-b`.
+If 1 fails, the attachment is not where the arm's heat comes from and the
+approach goes back to design; if 1 passes and 2–4 fail, the plane's
+orientation (perpendicular to the arm vs. the body's sagittal plane) is
+the next thing to try.
+
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
