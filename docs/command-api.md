@@ -100,9 +100,64 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
+| `objects`, `undo` | brief replies only, at the top level: see "Brief replies" |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
 
 Fields that do not apply are left out.
+
+### Brief replies
+
+Full results repeat counts, selection, stats and history for every
+command, which adds up in a batch. For agent loops, add `"reply":"brief"`
+to a command (or set it for the session with
+`{"op":"set_limits","default_reply":"brief"}`; the CLI uses brief replies
+for batches by default). Then:
+
+* each command's result is **one short line**: `op`, `object`, `"ok":true`,
+  `new` / `deleted` (object names), `selected` (a count only, such as
+  `{"faces":4}`, when the selection is not empty), `new_tags` (when
+  non-empty), `closed`, `warnings`,
+  `renumbered`, and the payload the command
+  exists for: `query`, `uv`, `limits`, `import`, `points`, `path_length`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `glb_bytes`, `stl_bytes`,
+  `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
+  `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
+  `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
+  left out: select parts by tag;
+* the reply ends with **one summary per object** the command or batch
+  touched, as it is afterwards: `"objects":[{"name","tris","shells",
+  "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
+  modifiers evaluated; the box rounded to 4 decimals), or
+  `{"name","deleted":true}`; then `undo` (and `redo` when non-zero).
+
+Id lists, counts and selections are left out: chain with selections (an
+edit selects its result) or `query` when you need them. **Errors are
+always full**, with every field and the message; a failed batch also
+carries the lines and the summary of what ran before it. `"reply":"full"`
+on a command overrides a brief session.
+
+Brief replies stay small however long the batch:
+
+* a batch keeps its **last 50 lines**, plus every line with `warnings`;
+  when lines are left out, the list starts with
+  `{"truncated":n,"hint":"reply full, or query"}` and each kept line
+  carries its `index` in the batch;
+* `objects` keeps the **last 32 summaries**, after the same marker;
+* each list in a `query` payload (`objects`, `skeletons`, `faces`,
+  `vertices`, `selection.ids`) keeps its first 32 entries, and the payload
+  gets `"brief_truncated":{"truncated":n,"hint":"reply full, or query"}`.
+
+`error` and `warnings` are never cut.
+
+```json
+{"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
+```
+
+Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":1}`
+
+A 10-command chair batch (seat, bevel, four legs, back, join) replies in
+4,642 bytes in full and 946 bytes brief (about 1,160 vs 240 tokens,
+estimated as bytes / 4).
 
 ## Commands
 

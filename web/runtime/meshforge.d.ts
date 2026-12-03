@@ -652,7 +652,7 @@ declare module "meshforge" {
     /** How many steps. Default 1. Range >= 1. */
     steps?: number;
   }
-  /** Sets the face budgets, checked before allocating: max_faces (default 200000), the largest face count one object may reach through any command, and max_total_faces (default 1000000), the most faces all objects may have together. Without fields it reports the limits and the current total_faces. Not recorded in undo history.
+  /** Sets the face budgets, checked before allocating: max_faces (default 200000), the largest face count one object may reach through any command, and max_total_faces (default 1000000), the most faces all objects may have together. Without fields it reports the limits and the current total_faces. Also sets default_reply, the session's result form. Not recorded in undo history.
    *  @example {"max_faces":500000,"op":"set_limits"} */
   export interface SetLimitsCommand {
     op: "set_limits";
@@ -660,6 +660,8 @@ declare module "meshforge" {
     max_faces?: number;
     /** Face budget for all objects together. Omitted: unchanged. Range >= 1, <= 67108864. */
     max_total_faces?: number;
+    /** Session-wide result form for commands without a "reply" key: full, or brief (one short line per command plus a final per-object summary: tris, shells, boundary_loops, bbox; errors stay full). Omitted: unchanged. */
+    default_reply?: "full" | "brief";
   }
   /** Shrinks faces inside their outline by thickness, joined by a ring of quads, then moves them depth along their normals; selects the inset faces.
    *  @example {"depth":-0.03,"faces":[3],"object":"crate","op":"inset","thickness":0.08} */

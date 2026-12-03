@@ -1,0 +1,284 @@
+//! Brief replies: shape, per-request and session modes, errors stay full,
+//! and full vs brief sizes on a 10-op prop batch (a chair).
+
+use super::*;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: &Value) -> (Value, usize) {
+    let out = s.apply_json(&cmd.to_string());
+    let n = out.len();
+    (serde_json::from_str(&out).unwrap(), n)
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let (out, _) = run(s, &cmd);
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out
+}
+
+fn brief(cmd: &Value) -> Value {
+    let mut c = cmd.clone();
+    match &mut c {
+        Value::Array(a) => a.iter_mut().for_each(|x| x["reply"] = json!("brief")),
+        x => x["reply"] = json!("brief"),
+    }
+    c
+}
+
+/// A 10-op prop batch: a chair.
+fn chair() -> Value {
+    json!([
+        {"op":"create_primitive","kind":"cube","name":"seat"},
+        {"op":"transform","object":"seat","target":"object","scale":[1,0.1,1],"translate":[0,0.5,0]},
+        {"op":"bevel","object":"seat","width":0.02,"select":{"all":true}},
+        {"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.05,"height":0.5,"center":[0.4,0.25,0.4]},
+        {"op":"duplicate","object":"leg","name":"leg2","translate":[-0.8,0,0]},
+        {"op":"duplicate","object":"leg","name":"leg3","translate":[0,0,-0.8]},
+        {"op":"duplicate","object":"leg","name":"leg4","translate":[-0.8,0,-0.8]},
+        {"op":"create_primitive","kind":"cube","name":"back"},
+        {"op":"transform","object":"back","target":"object","scale":[1,0.8,0.1],"translate":[0,0.95,-0.45]},
+        {"op":"join","objects":["seat","leg","leg2","leg3","leg4","back"],"name":"chair"}
+    ])
+}
+
+#[test]
+fn brief_single_command_shape() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","reply":"brief"}),
+    );
+    assert_eq!(
+        r,
+        json!({"ok":true,"result":{"op":"create_primitive","object":"box","ok":true,"new":["box"]},
+            "objects":[{"name":"box","tris":12,"shells":1,"boundary_loops":0,
+                "bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"undo":1})
+    );
+    // Deleted objects, undo labels and the redo depth.
+    ok(&mut s, json!({"op":"duplicate","object":"box","name":"b2"}));
+    let r = ok(
+        &mut s,
+        json!({"op":"delete_object","object":"b2","reply":"brief"}),
+    );
+    assert_eq!(r["result"]["deleted"], json!(["b2"]));
+    assert_eq!(r["objects"], json!([{"name":"b2","deleted":true}]));
+    let r = ok(&mut s, json!({"op":"undo","reply":"brief"}));
+    assert_eq!(r["result"]["reverted"], json!(["delete_object b2"]));
+    assert_eq!(r["redo"], 1);
+    assert_eq!(r["objects"][0]["name"], "b2");
+    // The payload of read commands is kept.
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"box","include":["counts"],"reply":"brief"}),
+    );
+    assert_eq!(r["result"]["query"]["counts"]["faces"], 6);
+    let r = ok(&mut s, json!({"op":"export_glb","reply":"brief"}));
+    assert_eq!(r["result"]["glb_base64"], GLB_ELIDED);
+    let r = ok(&mut s, json!({"op":"export_glb","reply":"full"}));
+    assert!(r["result"]["glb_base64"].as_str().unwrap().len() > 100);
+    assert!(r["result"]["stats"]["tris"].as_u64().unwrap() > 0);
+    // An open object reports its boundary loops.
+    let r = ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"sheet","reply":"brief"}),
+    );
+    assert_eq!(r["objects"][0]["boundary_loops"], 1);
+}
+
+#[test]
+fn brief_errors_stay_full() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    let (e, _) = run(
+        &mut s,
+        &json!({"op":"query","object":"box","reply":"short"}),
+    );
+    assert_eq!(e["error"]["code"], "invalid_argument");
+    assert_eq!(e["error"]["field"], "reply");
+    let (e, _) = run(
+        &mut s,
+        &json!({"op":"extrude","object":"nope","distance":1,"reply":"brief"}),
+    );
+    assert_eq!(e["error"]["code"], "unknown_object");
+    assert_eq!(e["error"]["available"], json!(["box"]));
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not exist"));
+    // A failed brief batch: lines for what ran, the full error, and the
+    // summary of what the batch touched.
+    let (e, _) = run(
+        &mut s,
+        &brief(&json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"transform","object":"zz","translate":[1,0,0]}
+        ])),
+    );
+    assert_eq!(e["ok"], false);
+    assert_eq!(e["failed_index"], 1);
+    assert_eq!(e["results"][0]["new"], json!(["a"]));
+    assert_eq!(e["error"]["code"], "unknown_object");
+    assert_eq!(e["objects"][0]["name"], "a");
+}
+
+#[test]
+fn session_default_reply() {
+    let mut s = Session::new();
+    let r = ok(&mut s, json!({"op":"set_limits","default_reply":"brief"}));
+    assert!(r["result"].get("limits").is_some());
+    assert_eq!(s.reply_mode(), ReplyMode::Brief);
+    let (out, _) = run(
+        &mut s,
+        &json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"create_primitive","kind":"cube","name":"b","reply":"full"}
+        ]),
+    );
+    assert!(
+        out["results"][0].get("counts").is_none(),
+        "brief by default"
+    );
+    assert!(
+        out["results"][1].get("counts").is_some(),
+        "per-request full"
+    );
+    assert_eq!(out["objects"].as_array().unwrap().len(), 2);
+    s.set_reply_mode(ReplyMode::Full);
+    let r = ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
+    assert!(r["result"].get("counts").is_some());
+    assert!(r.get("objects").is_none());
+}
+
+/// Full vs brief bytes on the chair batch and per command. Tokens are an
+/// estimate (bytes / 4). Run with `--nocapture` to print the table.
+#[test]
+fn brief_reply_sizes() {
+    let batch = chair();
+    let mut full = Session::new();
+    let mut short = Session::new();
+    let (a, nf) = run(&mut full, &batch);
+    let (b, nb) = run(&mut short, &brief(&batch));
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(b["ok"], true, "{b}");
+    println!("chair batch (10 ops): full {nf} bytes (~{} tokens est.), brief {nb} bytes (~{} tokens est.)", nf / 4, nb / 4);
+    println!("brief reply: {b}");
+    // The summary: the joined chair (6 closed parts) and the joined-away
+    // sources.
+    let objs = b["objects"].as_array().unwrap();
+    let chair = objs.iter().find(|o| o["name"] == "chair").unwrap();
+    assert_eq!(chair["shells"], 6);
+    assert_eq!(chair["boundary_loops"], 0);
+    assert!(objs
+        .iter()
+        .any(|o| o["name"] == "leg2" && o["deleted"] == true));
+    assert!(
+        nb * 4 < nf,
+        "brief {nb} should be under a quarter of full {nf}"
+    );
+    assert!(nb <= 1100, "brief chair reply is {nb} bytes, over 1,100");
+    // Both sessions hold the same scene: brief changes only the reply.
+    assert_eq!(full.objects, short.objects);
+    // Per command.
+    println!("| command | full bytes | brief bytes |");
+    let mut f2 = Session::new();
+    let mut b2 = Session::new();
+    for c in batch.as_array().unwrap() {
+        let (_, x) = run(&mut f2, c);
+        let (_, y) = run(&mut b2, &brief(c));
+        println!("| {} | {x} | {y} |", c["op"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn brief_reports_selection_counts() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"faces_facing":[0,1,0]},"reply":"brief"}),
+    );
+    assert_eq!(r["result"]["selected"], json!({"faces": 1}));
+    assert!(r["result"].get("selection").is_none());
+}
+
+#[test]
+fn brief_batch_is_bounded() {
+    let mut s = Session::new();
+    let mut cmds = vec![json!({"op":"create_primitive","kind":"cube","name":"box"})];
+    for _ in 0..499 {
+        cmds.push(
+            json!({"op":"transform","object":"box","target":"object","translate":[0.001,0,0]}),
+        );
+    }
+    // A line with warnings early on is never cut.
+    cmds[3] = json!({"op":"set_limits","max_total_faces":1});
+    let (out, n) = run(&mut s, &brief(&Value::Array(cmds)));
+    assert_eq!(out["ok"], true, "{out}");
+    let lines = out["results"].as_array().unwrap();
+    assert_eq!(
+        lines[0],
+        json!({"truncated": 449, "hint": TRUNCATED_HINT}),
+        "marker first"
+    );
+    assert_eq!(lines.len(), 1 + BRIEF_MAX_LINES + 1);
+    assert_eq!(lines[1]["index"], 3);
+    assert!(lines[1]["warnings"].is_array());
+    assert_eq!(lines.last().unwrap()["index"], 499);
+    assert!(n < 8_000, "500-step brief batch is {n} bytes");
+
+    // Many objects: the summary keeps the last BRIEF_MAX_OBJECTS.
+    let mut s = Session::new();
+    let cmds: Vec<Value> = (0..40)
+        .map(|i| json!({"op":"create_primitive","kind":"cube","name":format!("c{i}")}))
+        .collect();
+    let (out, _) = run(&mut s, &brief(&Value::Array(cmds)));
+    let objs = out["objects"].as_array().unwrap();
+    assert_eq!(objs.len(), BRIEF_MAX_OBJECTS + 1);
+    assert_eq!(objs[0], json!({"truncated": 8, "hint": TRUNCATED_HINT}));
+    assert_eq!(objs.last().unwrap()["name"], "c39");
+}
+
+#[test]
+fn brief_query_lists_are_capped() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":10,"ny":10}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"select","object":"g","select":{"all":true}}),
+    );
+    let q = json!({"op":"query","object":"g","include":["selection","faces"]});
+    let full = ok(&mut s, q.clone());
+    let nfaces = full["result"]["query"]["faces"].as_array().unwrap().len();
+    assert!(nfaces > BRIEF_MAX_ITEMS);
+    let r = ok(&mut s, brief(&q));
+    let qb = &r["result"]["query"];
+    assert_eq!(qb["faces"].as_array().unwrap().len(), BRIEF_MAX_ITEMS);
+    assert!(qb["selection"]["ids"].as_array().unwrap().len() <= BRIEF_MAX_ITEMS);
+    assert_eq!(qb["brief_truncated"]["hint"], TRUNCATED_HINT);
+    assert!(
+        qb["brief_truncated"]["truncated"].as_u64().unwrap() >= (nfaces - BRIEF_MAX_ITEMS) as u64
+    );
+}
+
+#[test]
+fn set_limits_rejects_before_changing_reply() {
+    let mut s = Session::new();
+    let (out, _) = run(
+        &mut s,
+        &json!({"op":"set_limits","default_reply":"brief","max_faces":0}),
+    );
+    assert_eq!(out["ok"], false);
+    assert_eq!(s.reply_mode(), ReplyMode::Full);
+}

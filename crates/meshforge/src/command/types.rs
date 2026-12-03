@@ -486,6 +486,9 @@ pub enum Command {
         /// Largest face count of all objects together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_total_faces: Option<u64>,
+        /// Result form of later commands without a `"reply"` key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_reply: Option<super::ReplyMode>,
     },
     /// Insets faces inside their outline, joined by a ring of quads.
     Inset {

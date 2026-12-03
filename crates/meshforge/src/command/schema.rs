@@ -262,6 +262,15 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Keys every command accepts besides its own fields (taken off before the
+/// command is parsed).
+pub const COMMON_FIELDS: &[Field] = &[Field::opt(
+    "reply",
+    "string",
+    "Result form: full (default, or the session's set_limits default_reply), or brief: one short line {\"op\",\"object\",\"ok\",\"new\",\"deleted\",\"warnings\"} plus the command's own payload (query, uv, limits, export), and the reply ends with \"objects\": [{\"name\",\"tris\",\"shells\",\"boundary_loops\",\"bbox\":[min,max]}] for every object touched, and \"undo\". Errors are always full.",
+)
+.enums(&["full", "brief"])];
+
 const OBJECT: Field = Field::req("object", "string", "Object name.");
 const FACES_SEL: Field = Field::opt(
     "faces",
@@ -605,10 +614,12 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_limits",
-        summary: "Sets the face budgets, checked before allocating: max_faces (default 200000), the largest face count one object may reach through any command, and max_total_faces (default 1000000), the most faces all objects may have together. Without fields it reports the limits and the current total_faces. Not recorded in undo history.",
+        summary: "Sets the face budgets, checked before allocating: max_faces (default 200000), the largest face count one object may reach through any command, and max_total_faces (default 1000000), the most faces all objects may have together. Without fields it reports the limits and the current total_faces. Also sets default_reply, the session's result form. Not recorded in undo history.",
         fields: &[
             Field::opt("max_faces", "int", "Face budget per object. Omitted: unchanged.").range(1.0, 16777216.0),
             Field::opt("max_total_faces", "int", "Face budget for all objects together. Omitted: unchanged.").range(1.0, 67108864.0),
+            Field::opt("default_reply", "string", "Session-wide result form for commands without a \"reply\" key: full, or brief (one short line per command plus a final per-object summary: tris, shells, boundary_loops, bbox; errors stay full). Omitted: unchanged.")
+                .enums(&["full", "brief"]),
         ],
         example: r#"{"op":"set_limits","max_faces":500000}"#,
     },
@@ -1613,6 +1624,7 @@ pub fn ops_schema() -> Value {
         "selector": selector_schema(),
         "edge_selector": edge_selector_schema(),
         "modifier": modifier_schema(),
+        "common_fields": COMMON_FIELDS.iter().map(field_json).collect::<Vec<_>>(),
         "error_codes": error_codes(),
         "types": types,
     });

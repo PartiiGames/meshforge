@@ -103,7 +103,7 @@ fn apply_file_and_stdin_write_glb() {
         r#"[{CUBE},{{"op":"select","object":"box","select":{{"faces_facing":[0,1,0]}}}},{{"op":"extrude","object":"box","distance":0.5}}]"#
     );
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "box.glb"], None);
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "box.glb", "--full"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["ok"], Value::Bool(true));
@@ -387,7 +387,11 @@ fn array_grid_and_upright_radial_cli() {
 {"op":"create_primitive","kind":"cube","name":"tile","size":0.9},
 {"op":"array","object":"tile","count":4,"offset":[1,0,0],"count2":3,"offset2":[0,0,1]}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.obj"], None);
+    let r = run_in(
+        &d,
+        &["apply", "cmds.json", "-o", "props.obj", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["results"][1]["counts"]["faces"], 40);
@@ -457,7 +461,11 @@ fn helix_and_thread_to_stl_cli() {
     let cmds = r#"[{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":4,"tube_radius":0.03,"segments_per_turn":16,"tube_segments":6},
 {"op":"thread","name":"bolt","radius":0.1,"length":0.4,"pitch":0.05,"segments":16,"rows_per_pitch":8,"center":[1,0,0]}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "parts.stl"], None);
+    let r = run_in(
+        &d,
+        &["apply", "cmds.json", "-o", "parts.stl", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["results"][0]["counts"]["faces"], 4 * 16 * 6 + 2);
@@ -1121,7 +1129,11 @@ fn docs_worked_chair_example() {
     let json = &json[..json.find("```").unwrap()];
     let d = tmpdir("chair");
     std::fs::write(d.join("chair.json"), json).unwrap();
-    let r = run_in(&d, &["apply", "chair.json", "--session", "chair.mfs"], None);
+    let r = run_in(
+        &d,
+        &["apply", "chair.json", "--session", "chair.mfs", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["results"][9]["counts"]["faces"], 54);
@@ -1451,7 +1463,11 @@ fn bbox_is_evaluated_in_info_and_replies() {
     let d = tmpdir("bbox-eval");
     // A radial fence: one post at x=2, eight copies around the origin.
     let batch = r#"[{"op":"create_primitive","kind":"cube","name":"fence","size":0.2,"center":[2,0,0]},{"op":"add_modifier","object":"fence","modifier":{"type":"array","count":8,"axis":"y"}}]"#;
-    let r = run_in(&d, &["apply", "-e", batch, "--session", "f.mfs"], None);
+    let r = run_in(
+        &d,
+        &["apply", "-e", batch, "--session", "f.mfs", "--full"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     let st = &j["results"][1]["stats"];
@@ -1640,7 +1656,7 @@ fn sweep_and_pipe_round_trip() {
     let cmds = r#"[{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8},
 {"op":"tube","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"inner_radius":0.03,"segments":12,"smooth":6}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb"], None);
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "props.glb", "--full"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(
@@ -1670,7 +1686,7 @@ fn revolve_and_lathe_round_trip() {
     let d = tmpdir("revolve");
     let cmds = r#"[{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24},{"op":"lathe","name":"mug","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":16,"center":[1,0,0]}]"#;
     std::fs::write(d.join("cmds.json"), cmds).unwrap();
-    let r = run_in(&d, &["apply", "cmds.json", "-o", "vase.glb"], None);
+    let r = run_in(&d, &["apply", "cmds.json", "-o", "vase.glb", "--full"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["results"][0]["counts"]["faces"], 97, "{j}");
@@ -1722,7 +1738,7 @@ fn revolve_and_lathe_round_trip() {
 fn create_text_round_trip() {
     let d = tmpdir("text");
     let cmds = r#"[{"op":"create_text","text":"OPEN\nDaily","name":"sign","size":0.3,"depth":0.05},{"op":"select","object":"sign","select":{"tag":"front"}},{"op":"set_material","object":"sign","name":"paint","color":[0.9,0.2,0.1],"target":"selection"}]"#;
-    let r = run_in(&d, &["apply", "-", "-o", "sign.glb"], Some(cmds));
+    let r = run_in(&d, &["apply", "-", "-o", "sign.glb", "--full"], Some(cmds));
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     assert_eq!(j["ok"], Value::Bool(true), "{j}");
@@ -1761,4 +1777,41 @@ fn load_font_from_a_path() {
     );
     assert_ne!(r.code, 0);
     assert!(r.stdout.contains("missing.ttf") || r.stderr.contains("missing.ttf"));
+}
+
+#[test]
+fn apply_batches_reply_brief_by_default() {
+    let d = tmpdir("brief");
+    let batch = format!(
+        r#"[{CUBE},{{"op":"select","object":"box","select":{{"faces_facing":[0,1,0]}}}},{{"op":"extrude","object":"box","distance":0.5}}]"#
+    );
+    let brief = run_in(&d, &["apply", "-e", &batch], None);
+    let full = run_in(&d, &["apply", "--full", "-e", &batch], None);
+    assert_eq!(brief.code, 0, "{}", brief.stderr);
+    let j = brief.json();
+    assert_eq!(j["results"][0]["new"], serde_json::json!(["box"]));
+    assert!(j["results"][2].get("counts").is_none());
+    assert_eq!(j["objects"][0]["name"], "box");
+    assert_eq!(j["objects"][0]["tris"], 20);
+    assert_eq!(j["objects"][0]["shells"], 1);
+    assert_eq!(j["undo"], 2);
+    assert!(full.json()["results"][2]["counts"].is_object());
+    assert!(brief.stdout.len() * 2 < full.stdout.len());
+    assert_eq!(brief.stdout.trim().lines().count(), 1, "one line");
+    // A single command replies in full unless --brief.
+    let one = run_in(&d, &["apply", "-e", CUBE], None);
+    assert!(one.json()["result"]["counts"].is_object());
+    let one = run_in(&d, &["apply", "--brief", "-e", CUBE], None);
+    assert_eq!(one.json()["result"]["new"], serde_json::json!(["box"]));
+    // Errors stay full; the summary of what ran comes along.
+    let bad = format!(r#"[{CUBE},{{"op":"extrude","object":"zz","distance":1}}]"#);
+    let e = run_in(&d, &["apply", "-e", &bad], None);
+    assert_eq!(e.code, 1);
+    let j = e.json();
+    assert_eq!(j["error"]["code"], "unknown_object");
+    assert!(j["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not exist"));
+    assert_eq!(j["objects"][0]["name"], "box");
 }

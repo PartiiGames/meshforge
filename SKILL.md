@@ -26,7 +26,9 @@ meshforge --version || cargo install meshforge-cli
    `{"op":"select","object":"o","select":{"faces_facing":[0,1,0]}}` then
    `{"op":"extrude","object":"o","distance":0.2}` (the new caps are selected).
 4. Read the reply: `ok`, `counts`, `stats.bbox`, `selection.count`,
-   `warnings`. On `"ok":false`, nothing changed: follow `error.hint`.
+   `warnings`. Batches reply brief by default (one line per command plus an
+   `objects` summary: `tris`, `shells`, `boundary_loops`, `bbox`); `--full`
+   gives every field. On `"ok":false`, nothing changed: follow `error.hint`.
 5. Look: `meshforge preview NAME.mfs -o shot.png` (4 views; magenta hatching
    = back faces, should be 0 on a closed prop). Open the PNG and check it.
 6. Fix with `{"op":"undo"}` rather than stacking corrections.

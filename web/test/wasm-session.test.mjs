@@ -126,6 +126,26 @@ test('tree batch, face budget and warnings through wasm', () => {
   assert.match(w.result.warnings[0], /whole closed surface/);
 });
 
+test('brief replies through the wasm build', () => {
+  const s = new Session();
+  const r = run(s, [
+    { op: 'create_primitive', kind: 'cube', name: 'seat', reply: 'brief' },
+    { op: 'bevel', object: 'seat', width: 0.02, select: { all: true }, reply: 'brief' },
+  ]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.results[0], { op: 'create_primitive', object: 'seat', ok: true, new: ['seat'] });
+  assert.equal(r.results[1].counts, undefined);
+  assert.equal(r.objects.length, 1);
+  assert.equal(r.objects[0].name, 'seat');
+  assert.equal(r.objects[0].shells, 1);
+  assert.equal(r.objects[0].boundary_loops, 0);
+  // Errors stay full.
+  const e = run(s, { op: 'extrude', object: 'nope', distance: 1, reply: 'brief' });
+  assert.equal(e.ok, false);
+  assert.equal(e.error.code, 'unknown_object');
+  assert.deepEqual(e.error.available, ['seat']);
+});
+
 test('patterns through the wasm build: grid and upright radial arrays', () => {
   const s = new Session();
   run(s, { op: 'create_primitive', kind: 'cube', name: 'tile', size: 0.9 });
