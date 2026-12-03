@@ -232,7 +232,7 @@ fn back_cap(p: Point3, gd: &Girdle) -> Option<f32> {
     if g <= 0.0 {
         return None;
     }
-    Some(1.0 - g)
+    Some(1.0 - g * (1.0 - tv("FL", 0.0)))
 }
 
 /// Girdle weight cap at `p` and whether `p` is in the smoothing region, or
