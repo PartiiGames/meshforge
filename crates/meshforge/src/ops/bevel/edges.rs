@@ -185,6 +185,7 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         // offset lines (each in the face on the run side of its edge) meet
         // in one point that replaces the vertex for the whole run.
         let mut meet: Vec<Option<Vec3>> = vec![None; k_n];
+        let mut no_meet: Vec<(usize, usize, Vec3)> = Vec::new();
         let bl: Vec<usize> = (0..k_n).filter(|&k| bev[k]).collect();
         if bl.len() >= 2 {
             for i in 0..bl.len() {
@@ -206,23 +207,46 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
                 // Closest points of the lines p0 + s u0 and p1 + t u1.
                 let b = dot(u0, u1);
                 let den = 1.0 - b * b;
-                if den < 0.05 {
+                let y = if den < 0.05 {
+                    None
+                } else {
+                    let r = sub(p0, p1);
+                    let (dd, ee) = (dot(u0, r), dot(u1, r));
+                    let s_ = (b * ee - dd) / den;
+                    let t_ = (ee - b * dd) / den;
+                    let y = scale(add(add(p0, scale(u0, s_)), add(p1, scale(u1, t_))), 0.5);
+                    (length(y) <= 4.0 * d0.max(d1) && y.iter().all(|c| c.is_finite())).then_some(y)
+                };
+                let Some(y) = y else {
+                    // No usable meeting point (nearly parallel bevelled
+                    // edges, e.g. at a steep cone apex). A run of 3+ kept
+                    // edges then keeps the vertex in its chain; see below.
+                    if kept >= 3 {
+                        no_meet.push((b0, b1, scale(add(p0, p1), 0.5)));
+                    }
                     continue;
-                }
-                let r = sub(p0, p1);
-                let (dd, ee) = (dot(u0, r), dot(u1, r));
-                let s_ = (b * ee - dd) / den;
-                let t_ = (ee - b * dd) / den;
-                let y = scale(add(add(p0, scale(u0, s_)), add(p1, scale(u1, t_))), 0.5);
-                if length(y) > 4.0 * d0.max(d1) || !y.iter().all(|c| c.is_finite()) {
-                    continue;
-                }
+                };
                 let mut s = b0;
                 while s != b1 {
                     meet[s] = Some(y);
                     s = (s + 1) % k_n;
                     if s != b1 {
                         edge_t[s] = -1.0;
+                    }
+                }
+            }
+            // Two or more such runs would each keep the vertex in their
+            // chain, and the corner patch would pinch at it (an open hole):
+            // give each of them one node between the two offset points.
+            if no_meet.len() >= 2 {
+                for &(b0, b1, y) in &no_meet {
+                    let mut s = b0;
+                    while s != b1 {
+                        meet[s] = Some(y);
+                        s = (s + 1) % k_n;
+                        if s != b1 {
+                            edge_t[s] = -1.0;
+                        }
                     }
                 }
             }
