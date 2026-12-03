@@ -280,6 +280,20 @@ impl Session {
                 "bevel narrowed (or dropped) on {reduced:?}: their strokes are too thin for it; lower bevel or raise size (only the full-width bevel ring is checked; the rings between are not validated)"
             ));
         }
+        let dropped: String = built.bevel_dropped.iter().collect();
+        if !dropped.is_empty() {
+            warnings.push(format!(
+                "bevel {bevel} left out on {dropped:?}: narrower than the text grid (1/7168 of the cap height in the built-in font); raise bevel or leave it at 0"
+            ));
+        }
+        if let Some(used) = built.bevel_segments_used {
+            if used < o.bevel_segments.max(1) {
+                warnings.push(format!(
+                    "bevel_segments {} lowered to {used}: bevel too narrow for the grid (raise bevel or lower bevel_segments)",
+                    o.bevel_segments
+                ));
+            }
+        }
         if built.forced_triangles > 0 {
             warnings.push(format!(
                 "{} cap triangles had to be forced (the outline touches itself); query validate and check the caps",

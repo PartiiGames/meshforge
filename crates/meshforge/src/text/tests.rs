@@ -464,8 +464,70 @@ fn truetype_font_glyphs_are_closed_with_holes_and_kerning() {
     assert!(TtfFont::parse(b"not a font".to_vec()).is_err());
 }
 
+/// Regression (minimised by the proptest): a bevel under one grid unit
+/// rounded every bevel ring onto the side wall's ring, so "bevel" faces
+/// stood vertical. Sub-grid bevels are now left out and narrow ones get
+/// fewer rings.
+#[test]
+fn sub_grid_bevels_leave_no_vertical_bevel_faces() {
+    for (t, depth_f, bevel_f, segs) in [
+        ("'", 0.05, 0.000_402_081_85, 1),
+        ("0", 0.05, 0.000_616_405_2, 1),
+        ("(", 0.075_234_72, 0.000_402_081_85, 3),
+        ("0", 0.05, 0.003, 3),
+        ("H", 0.5, 0.004, 16),
+        ("H", 0.5, 0.02, 16),
+    ] {
+        let size = 0.05;
+        let o = TextOptions {
+            size,
+            depth: size * depth_f,
+            bevel: size * depth_f * bevel_f,
+            bevel_segments: segs,
+            letter_spacing: 0.0,
+            ..opts()
+        };
+        let b = bt(t, &Font::Builtin, &o);
+        let m = b.meshes.first().expect("a mesh");
+        check_solid(m, &format!("{t:?} {o:?}"));
+    }
+    assert_eq!(bevel_segments_for(0.5, 3), 1);
+    assert_eq!(bevel_segments_for(2.0, 3), 1);
+    assert_eq!(bevel_segments_for(8.0, 3), 3);
+    assert_eq!(bevel_segments_for(8.0, 16), 3);
+    assert_eq!(bevel_segments_for(1000.0, 16), 16);
+}
+
+/// Reproducible proptest config: `PROPTEST_CASES` (default 48) sets the case
+/// count, `PROPTEST_RNG_SEED` the seed. Without a seed one is drawn and
+/// printed, so a failing run's log says how to replay it exactly.
+fn replayable_config() -> proptest::prelude::ProptestConfig {
+    use std::hash::{BuildHasher, Hasher};
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48);
+    let seed = std::env::var("PROPTEST_RNG_SEED")
+        .ok()
+        .map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("PROPTEST_RNG_SEED={v:?} is not a u64"))
+        })
+        .unwrap_or_else(|| {
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+        });
+    eprintln!("proptest: replay with PROPTEST_RNG_SEED={seed} PROPTEST_CASES={cases}");
+    proptest::prelude::ProptestConfig {
+        cases,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(seed),
+        ..Default::default()
+    }
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+    #![proptest_config(replayable_config())]
     /// Random strings, sizes and bevels: always closed, manifold, outward.
     #[test]
     fn random_text_is_always_a_closed_solid(
@@ -486,7 +548,7 @@ proptest::proptest! {
         };
         let b = bt(&t, &Font::Builtin, &o);
         if let Some(m) = b.meshes.first() {
-            check_solid(m, &t);
+            check_solid(m, &format!("{t:?} {o:?}"));
             proptest::prop_assert!(m.num_faces() as u64 <= pf(&t, &Font::Builtin, &o));
             proptest::prop_assert_eq!(b.forced_triangles, 0);
         }
