@@ -117,3 +117,48 @@ over the bake is at y1480-1520, where our bulk motion already matches the
 bake's (14.2 vs 15.1, 9.0 vs 8.1 mm). Neighbouring cards there move apart more
 than the bake's do (0.68/0.60 vs 0.54/0.49): it is neighbour coherence at
 mid-height, not crown motion.
+
+## Neighbour coherence (L48-L49, 2026-12-03): wavy hero passes only at bob hero's cost
+
+Neighbour drift is what flare measures: each vertex's displacement minus the
+mean of up to 12 vertices of other cards within 15 mm (head frame). By band:
+| run | job | wavy hero p95 | y1480 | y1520 | other |
+|---|---|---|---|---|---|
+| default | e1c53f9e (L45c) | 0.67 | 0.68 | 0.60 | |
+| chain field sigma 15 mm | 2d35d039 | 0.95 | 1.16 | 0.82 | game max 6.58 |
+| sigma 25 | 788d2717 | 0.79 | 0.91 | 0.70 | game max 5.99 |
+| sigma 40 | 24a241e8 | 0.65 | 0.71 | 0.61 | game max 4.74 |
+| hero smoothing 20 mm x8 | 2a170dc7 | 0.62 | 0.68 | 0.57 | |
+| x12 | 6a035048 | 0.61 PASS | 0.67 | 0.57 | bob hero max 4.46 (a58e9780) |
+| x16 | 2ce2f384 | 0.60 PASS | 0.66 | 0.57 | |
+| 25 mm x10 | 43d077e9 | 0.62 | | | |
+| x8 + sigma 40 | 0e8dafbd | 0.62 | | | |
+| bob hero x8 | b02ff639 | | | | bob hero max 4.43 vs 4.10 |
+(bake: p95 0.61; y1480 0.54, y1520 0.49)
+
+- The Gaussian chain field (`--chain-sigma`) is worse: mixing up to 8 chains
+  into 4 bone influences truncates more, and bulk motion rises (y1440 25 vs 21 mm).
+- More hero smoothing passes bring p95 to 0.60-0.61, but drift at y1480-1520
+  barely moves (0.66-0.67 vs bake 0.54). The pass comes from small reductions
+  everywhere, not from the target band.
+- The same passes break bob hero max (4.43-4.46 vs 4.10). Local cause: v5118 on
+  nape card 240, row 7. It is a short card, mostly inside the root pin and
+  rigid zone, so it stays on the head (own 0.7 mm) while smoothing draws its
+  long neighbours into motion (5.1 mm).
+- Defaults unchanged. Options added, off: `--chain-sigma`, `--crown-hold`.
+
+## Ship per cell (code b879bc0 defaults; head cc94c37, options off)
+
+| style | tier | gate | job | ship |
+|---|---|---|---|---|
+| woman-long-straight | hero | PASS | 0599dc24 (L45), 62f422cb (L45c) | ours |
+| woman-long-straight | game | PASS | 0599dc24, 62f422cb | ours |
+| man-side-part | hero | PASS | 29b330df, 94f18265 | ours |
+| man-side-part | game | PASS | 29b330df, 94f18265 | ours |
+| woman-bob-fringe | hero | PASS | 6621761c, b01267d1 | ours |
+| woman-bob-fringe | game | PASS | 6621761c, b01267d1 | ours |
+| woman-wavy-shoulder | game | PASS (max 4.17 vs 4.23) | 2a5f1627, e1c53f9e | ours |
+| woman-wavy-shoulder | hero | FAIL (flare p95 0.67 vs 0.61) | 2a5f1627, e1c53f9e | hlab bake |
+
+Council packet at these defaults: `council/L45c/sheets` (workspace), keys in
+`scratchpad-keep/hair2-L45c/` (with the stills rename map).
