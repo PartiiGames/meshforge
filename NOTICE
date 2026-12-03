@@ -46,6 +46,9 @@ to crates/meshforge with features "command" and "rayon" (listed above). All pure
   compression for the PNG previews (PNG chunks and CRC are written by meshforge-cli itself,
   from the PNG specification, W3C/ISO 15948)
   - adler2 (0BSD OR MIT OR Apache-2.0)
+- image-webp 0.2 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp; decodes the WebP
+  hair atlases read by `hair-coverage`
+  - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
 - The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
 
 web/ preview page:
