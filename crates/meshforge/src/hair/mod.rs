@@ -522,6 +522,9 @@ pub struct CardOptions {
     pub place_step: f32,
     /// Scalp covered around a card's root part: this times its width.
     pub place_radius: f32,
+    /// Combing radius: a card takes the mean shape of the strands rooted
+    /// this near (0: the nearest strand's shape).
+    pub place_comb: f32,
 }
 
 impl Default for CardOptions {
@@ -559,6 +562,7 @@ impl Default for CardOptions {
             place_reach: 0.015,
             place_step: 0.004,
             place_radius: 0.35,
+            place_comb: 0.0,
             point_tolerance: 0.0008,
             shell_offset: 0.008,
             head_clearance: 0.0015,

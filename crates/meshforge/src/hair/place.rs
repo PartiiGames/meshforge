@@ -184,8 +184,33 @@ pub(crate) fn place_units(
             continue;
         };
         let s = &st[si as usize];
-        let off = sub(p, s.samples[0]);
-        let mut center: Vec<Point3> = s.samples.iter().map(|q| [q[0] + off[0], q[1] + off[1], q[2] + off[2]]).collect();
+        // Comb: the mean shape (root-relative) of the main strands of the
+        // same kind rooted within `comb` on this side, weighted by nearness.
+        let comb = opts.place_comb;
+        let mut acc = vec![[0.0f32; 3]; NS];
+        let mut wsum = 0.0f32;
+        if comb > 0.0 {
+            rgrid.query([p[0] - comb, p[1] - comb, p[2] - comb], [p[0] + comb, p[1] + comb, p[2] + comb], &mut buf);
+            for &k in buf.iter() {
+                let o = &st[main[k as usize] as usize];
+                let d = dist(o.samples[0], p);
+                if d > comb || o.kind != s.kind || (side != 0 && o.side != 0 && o.side != side) {
+                    continue;
+                }
+                let wt = 1.0 - d / comb;
+                for i in 0..NS {
+                    let r = sub(o.samples[i], o.samples[0]);
+                    acc[i] = [acc[i][0] + wt * r[0], acc[i][1] + wt * r[1], acc[i][2] + wt * r[2]];
+                }
+                wsum += wt;
+            }
+        }
+        let mut center: Vec<Point3> = if wsum > 0.0 {
+            acc.iter().map(|r| [p[0] + r[0] / wsum, p[1] + r[1] / wsum, p[2] + r[2] / wsum]).collect()
+        } else {
+            let off = sub(p, s.samples[0]);
+            s.samples.iter().map(|q| [q[0] + off[0], q[1] + off[1], q[2] + off[2]]).collect()
+        };
         if side != 0 {
             if let Some(pl) = scalp.plane {
                 let sg = side as f32;
