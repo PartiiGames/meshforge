@@ -1243,6 +1243,9 @@ fn body_report(b: &Body, tier: &str) {
             rows += &format!(" {f:5.1}");
         }
         rows += &format!("   worst @{}\n", cm(fs.iter().max_by(|a, c| a.0.total_cmp(&c.0)).unwrap().1));
+        if std::env::var("TEE_WHERE").is_ok() {
+            rows += &format!("        @ {}\n", fs.iter().map(|x| cm(x.1)).collect::<Vec<_>>().join(" "));
+        }
         if has_top {
             let tw = tee_rows(b, w);
             let ft = pose_folds(b, &tw, &e_tee);
