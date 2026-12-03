@@ -3,26 +3,40 @@
 # prop. Sizes and memory are gated on every node. Timings (keys ending in
 # _ms / .ms) are gated only on [timing].nodes, against budget x tolerance;
 # elsewhere they are recorded as info (shared farm nodes are noisy).
+# Limits: about 1.25-1.3x the numbers measured at the first run (job
+# 5daf87ee, ohanarestore), capped by partii-backend's suggestion (full wasm
+# 1 MB gz, init 20 ms, native cold start 20 ms, 64 MB per prop, 256 MB per
+# body). Raise a limit only with a measured reason in the commit message.
 # Bytes: 1 MiB = 1048576.
 
 [timing]
-nodes = ["hatlab"]
+# ohanarestore: Intel Xeon E-2236, 4 job CPUs. Pin the job there (or set
+# BUDGETS_NODE) to gate timings.
+nodes = ["ohanarestore"]
 tolerance = 1.25
 
 [budgets]
-# wasm download size (wasm-opt -Oz, gzip -9)
-"wasm.full.gzip_bytes" = 1048576
-"wasm.weights.gzip_bytes" = 524288
-# wasm compile + instantiate + our init, node, median of fresh processes
-"wasm.full.init_ms" = 20
-"wasm.weights.init_ms" = 20
-# wasm linear memory high-water mark (it never shrinks)
-"wasm.full.prop.*.linear_memory_bytes" = 67108864
-"wasm.full.body.linear_memory_bytes" = 268435456
-"wasm.weights.body.linear_memory_bytes" = 268435456
-# native CLI: process start to exit of a one-cube apply, median
-"native.start_cube_ms" = 20
-"native.start_cube_cold_ms" = 40
+# wasm download size, as shipped (wasm-opt -Oz), gzip -9
+"wasm.full.gzip_bytes" = 942080            # 920 KiB (now 737 KiB)
+"wasm.weights.gzip_bytes" = 368640         # 360 KiB (now 284 KiB)
+# compile + instantiate + our init, node 22, median of 20 fresh processes
+"wasm.full.init_ms" = 8                    # now 5.96
+"wasm.weights.init_ms" = 5                 # now 3.83
+# wasm linear memory high-water mark (it never shrinks) and peak V8 heap
+"wasm.full.prop.*.linear_memory_bytes" = 4194304     # 4 MiB (now 2.6-3.1 MiB)
+"wasm.full.prop.*.js_heap_peak_bytes" = 7340032      # 7 MiB (now 5.1 MiB, node's own heap included)
+"wasm.*.body.linear_memory_bytes" = 25165824         # 24 MiB (now 18.3 MiB)
+"wasm.*.body.js_heap_peak_bytes" = 7340032           # 7 MiB (now 5.0 MiB)
+# wasm work time, node, one run
+"wasm.full.prop.*.ms" = 160                # now 59-120
+"wasm.*.body.ms" = 900                     # now 707-712 (CC0 full body + base layer, 26.8k + 2.1k tris)
+# native CLI: spawn to exit, median of 50 warm runs / 10 cold-binary runs
+"native.start_cube_ms" = 1.5               # now 1.17
+"native.start_ops_ms" = 5                  # now 3.89
+"native.start_cube_cold_ms" = 14           # now 10.9
+"native.prop.*.ms" = 25                    # now 7-19
+"native.body.ms" = 200                     # now 160
 # native peak RSS
+"native.start_cube.rss_bytes" = 67108864
 "native.prop.*.rss_bytes" = 67108864
 "native.body.rss_bytes" = 268435456

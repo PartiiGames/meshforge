@@ -13,3 +13,6 @@ meshforge = { path = "../meshforge", features = ["rayon", "gltf", "face"] }
 rayon = "1"
 serde_json = "1"
 miniz_oxide = "0.8"
+# wait4 for the peakrss helper (scripts/budgets). MIT OR Apache-2.0.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

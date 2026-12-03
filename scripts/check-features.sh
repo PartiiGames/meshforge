@@ -7,6 +7,8 @@
 #
 #   scripts/check-features.sh          # the matrix (clippy + wasm32 check)
 #   scripts/check-features.sh --test   # also `cargo test --lib` per combination
+#   scripts/check-features.sh --budgets  # then the start-up/memory budgets
+#                                        # (scripts/budgets.sh, docs/budgets.md)
 #
 # Run it after adding a feature or a cfg; CI-style, exits non-zero on the
 # first failure and prints a summary.
@@ -14,7 +16,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 RUN_TESTS=0
-[ "${1:-}" = "--test" ] && RUN_TESTS=1
+RUN_BUDGETS=0
+for a in "$@"; do
+  case "$a" in
+    --test) RUN_TESTS=1 ;;
+    --budgets) RUN_BUDGETS=1 ;;
+    *) echo "usage: $0 [--test] [--budgets]" >&2; exit 2 ;;
+  esac
+done
 
 # One combination per line: a label and the --features list ("" = none).
 COMBOS=(
@@ -72,6 +81,10 @@ for c in "full|" "weights-only|--no-default-features --features weights-only" \
     step "meshforge-wasm test [$label]" cargo test -p meshforge-wasm ${extra[@]+"${extra[@]}"} --release -q
   fi
 done
+
+if [ "$RUN_BUDGETS" = 1 ]; then
+  step "budgets" scripts/budgets.sh
+fi
 
 echo
 echo "check-features: ${#PASSED[@]} steps passed"

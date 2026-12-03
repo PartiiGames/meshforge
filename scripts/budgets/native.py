@@ -4,15 +4,19 @@
 exits 1 if any run fails.
 
     native.py --bin target/release/meshforge --props scripts/budgets/props \
-        --body body.glb --tmp DIR [--runs 50] [--cold-runs 10]
+        --peakrss target/release/peakrss --body body.glb --tmp DIR [--runs 50] [--cold-runs 10]
 
-Start-up: wall time from fork to exit of a trivial command, `meshforge ops`
+Every run goes through the peakrss helper (crates/meshforge-bench, bin
+peakrss), which times it and reads its ru_maxrss with wait4: forked from
+python itself, a child's RSS high-water mark would start at python's size.
+
+Start-up: wall time from spawn to exit of a trivial command, `meshforge ops`
 and a one-cube `apply`, the median of --runs runs after one warm-up (page
 cache warm). Cold: before each run the binary's pages are dropped from the
 page cache with posix_fadvise(DONTNEED) (no root needed); shared libraries
 stay cached, so this is "cold binary", not a cold machine.
 
-Peak RSS: ru_maxrss of each child from wait4 (Linux: KiB), for the same
+Peak RSS: ru_maxrss of each run (floor: the helper's ~2 MB), for the same
 start-up commands, each prop batch (`apply <props/x.json> -o x.glb`) and
 auto weights on the body (`weights body.glb --out ...`).
 """
@@ -23,23 +27,22 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
+
+
+PEAKRSS = None
 
 
 def run(argv):
-    """(wall ms, peak RSS bytes) of one child run; exits on failure."""
+    """(wall ms, peak RSS bytes) of one run through the peakrss helper; exits on failure."""
     with tempfile.TemporaryFile() as errf:
-        t0 = time.perf_counter_ns()
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=errf)
-        _, status, ru = os.wait4(p.pid, 0)
-        ms = (time.perf_counter_ns() - t0) / 1e6
-        p.returncode = code = os.waitstatus_to_exitcode(status)
-        if code != 0:
+        p = subprocess.run([PEAKRSS] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=errf)
+        r = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+        if r is None or r["exit"] != 0:
             errf.seek(0)
             err = errf.read().decode("utf-8", "replace")
-            sys.exit(f"native.py: {' '.join(argv)} exited {code}:\n{err[-2000:]}")
-    return ms, ru.ru_maxrss * 1024
+            sys.exit(f"native.py: {' '.join(argv)} failed ({r or p.returncode}):\n{err[-2000:]}")
+    return r["ms"], r["maxrss_bytes"]
 
 
 def evict(path):
@@ -72,12 +75,15 @@ def series(argv, runs, cold=False, binary=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
+    ap.add_argument("--peakrss", required=True)
     ap.add_argument("--props", required=True)
     ap.add_argument("--body", required=True)
     ap.add_argument("--tmp", required=True)
     ap.add_argument("--runs", type=int, default=50)
     ap.add_argument("--cold-runs", type=int, default=10)
     a = ap.parse_args()
+    global PEAKRSS
+    PEAKRSS = os.path.abspath(a.peakrss)
     b = os.path.abspath(a.bin)
     os.makedirs(a.tmp, exist_ok=True)
 

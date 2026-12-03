@@ -23,7 +23,7 @@ ROOT=$(pwd)
 TD=${CARGO_TARGET_DIR:-$ROOT/target}
 SHA=$(git rev-parse --short=12 HEAD)
 NODE=${BUDGETS_NODE:-$(hostname -s)}
-JOB=${BUDGETS_JOB:-${K2_JOB_ID:-}}
+JOB=${BUDGETS_JOB:-${K2_COMPUTE_JOB:-}}
 OUT=$ROOT/bench-results/budgets-$SHA.json
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/meshforge-budgets.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -35,6 +35,7 @@ step() { echo "==> $*" >&2; }
 if [ "${BUDGETS_SKIP_BUILD:-0}" != 1 ]; then
   step "build native CLI (release)"
   cargo build --release -p meshforge-cli
+  cargo build --release -p meshforge-bench --bin peakrss
   step "build wasm (full, weights)"
   scripts/build-wasm.sh full
   scripts/build-wasm.sh weights
@@ -48,7 +49,7 @@ FULL_JS=web/pkg/meshforge_wasm.js
 FULL_WASM=web/pkg/meshforge_wasm_bg.wasm
 W_JS=web/pkg-weights/meshforge_weights.js
 W_WASM=web/pkg-weights/meshforge_weights_bg.wasm
-for f in "$FULL_JS" "$FULL_WASM" "$W_JS" "$W_WASM" "$TD/release/meshforge"; do
+for f in "$FULL_JS" "$FULL_WASM" "$W_JS" "$W_WASM" "$TD/release/meshforge" "$TD/release/peakrss"; do
   [ -f "$f" ] || { echo "budgets: missing $f (build first)" >&2; exit 1; }
 done
 
@@ -70,7 +71,8 @@ node scripts/budgets/wasm.mjs body "$FULL_JS" "$FULL_WASM" "$BODY" | tee -a "$M/
 node scripts/budgets/wasm.mjs body "$W_JS" "$W_WASM" "$BODY" | tee -a "$M/wasm-weights.json"
 
 step "native CLI start-up and peak RSS"
-python3 scripts/budgets/native.py --bin "$TD/release/meshforge" --props scripts/budgets/props \
+python3 scripts/budgets/native.py --bin "$TD/release/meshforge" --peakrss "$TD/release/peakrss" \
+  --props scripts/budgets/props \
   --body "$BODY" --tmp "$WORK/native" --runs "${BUDGETS_START_RUNS:-50}" \
   --cold-runs "${BUDGETS_COLD_RUNS:-10}" | tee "$M/native.json"
 
