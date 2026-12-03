@@ -113,6 +113,8 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `decimate_50pct` / `decimate_10pct` | UV sphere 1024 x 512 (1,046,528 triangles) | Collapse decimate to 50 % / 10 % of the triangles | Decimate modifier (Collapse) + `bpy.ops.object.modifier_apply` |
 | `bevel` | cube n=64 (24576 quads) | bevel the edges sharper than 30 degrees (the 768 cube-edge segments), offset 0.02, 3 segments, profile 0.5, clamp on | Bevel modifier (limit method Angle) + `bpy.ops.object.modifier_apply` |
 
+0.3.0 cases (`revolve_vase`, `loft_circle_square`, `sweep_pipe_knot`, `helix_spring`, `text_ttf`, `array_linear`, `array_linear_merge`, `array_radial`, `stl_export`, `stl_import`): see "New ops (0.3.0)" below.
+
 Planned: `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
@@ -148,6 +150,9 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 
 - **`uv_sphere_pair`** `{segments, rings, radius, offset}` (boolean cases): A = `uv_sphere`, B = the same sphere translated by `offset`.
 - **`sphere_cylinder_grid`** `{segments, rings, radius, grid_n, spacing, cyl_segments, cyl_radius, cyl_height}` (boolean cases): A = `uv_sphere`; B = one mesh holding `grid_n²` disjoint `cylinder`s, row-major over `j` then `i`, centred at `((i - (n-1)/2)·spacing, (j - (n-1)/2)·spacing, 0)`.
+- **`none`** (0.3.0 shape builders): no input mesh; the op builds from `op_params`.
+- **`cylinder`** `{segments, radius, height, center}`: the `cylinder` below as a case input (`array_radial`).
+- **`stl_file`** `{mesh: {generator, params}}`: the inner generator's mesh, each face fan-triangulated from its first corner; `stl_import` writes it as one binary STL (80-byte header `meshforge-bench stl input` padded with spaces, zero facet normals, attribute 0) with each side's own code, and both record the file's sha256.
 - **`obj_file`** `{path}`: a mesh file in the repository, path relative to the repository root (the parent of `bench-blender/`): `v` lines are the vertices in order, `f` lines the polygons with their corners in order (only the vertex index of `v/vt/vn` is used; negative indices count back from the last vertex). Nothing else in the file is read.
 - **`cylinder`** `{segments s, radius r, height h, center}` (part of the above): along z; bottom ring vertex `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then the top ring at `+h/2`; faces: s side quads `[b_j, b_j+1, t_j+1, t_j]`, the bottom cap `[b_s-1, ..., b_0]`, the top cap `[t_0, ..., t_s-1]`.
 
@@ -156,6 +161,56 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 ### Expected output counts
 
 Each active case has `expect` in `cases.json`. Both sides record `output_counts` and the Blender side sets `expect_match`. All M1 cases match on Blender 5.0.1. Edges are unique undirected edges; faces are polygons (not triangles). For `gltf_export` the counts are the scene mesh's (the export does not change it); file-level counts are in `extra`.
+
+## New ops (0.3.0): revolve, loft, sweep, helix, text, array, STL
+
+Ten cases cover the ops added for 0.3.0 (`"phase": "0.3.0"` in `cases.json`). Shape builders have no input mesh: their input generator is `none` and their input is `op_params`, computed in f64 by the same formulas on both sides (`blender_bench.py`: `vase_profile`, `loft_sections`, `torus_knot_path`, `helix_path`, `stl_bytes`; `crates/meshforge-bench/src/shapes.rs` mirrors them) and stored as f32.
+
+| case | input | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|---|
+| `revolve_vase` | profile: pole (0,0), 129 points `r = 0.6 + 0.15 sin(4πt) - 0.2t`, `y = 2t`, pole (0,2) | `ops::revolve`, axis Z, 512 segments, full turn | Screw modifier on the profile as an edge polyline in the XZ plane: axis Z, angle 360°, steps = render steps = 512, offset 0, merge on (1e-5), applied | same profile points, same 512 steps; both put ring k at angle 2πk/512 from +X, so vertices coincide; Blender's `use_normal_flip` is chosen untimed so the solid faces out (a user's check) |
+| `loft_circle_square` | 16 sections of 256 points, circle / square alternating, y = 0 .. 3.75, scale 1.0 .. 0.4 | `ops::loft`, caps | bmesh: section loops, `bridge_loops` per neighbouring pair, `contextual_create` on both end loops (n-gon caps), `recalc_face_normals` | same points; point 0 of each section at +X so both pair point k with point k (Blender's bridge picks the same pairing, checked by identical counts and H) |
+| `sweep_pipe_knot` | closed (2,3) torus knot, R 1, r 0.4, 1024 samples; tube radius 0.05, 48 around | `ops::sweep`, circle profile, closed path, polyline (smooth 0), no caps | POLY curve through the same points, cyclic, Bevel Round depth 0.05, resolution 22, twist Minimum; evaluated + `meshes.new_from_object` | ring size: a round bevel of resolution k has 2k + 4 vertices (measured on 5.0.1), so 22 gives 48; ring phase differs by construction, which the reference check absorbs |
+| `helix_spring` | meshforge's helix: radius 1, pitch 0.3, 6 turns, 64 per turn (385 points); tube 0.08, 48 around, capped | `helix::helix_tube` | POLY curve through the same 385 points, Bevel Round resolution 22, fill caps, twist Minimum; evaluated + `new_from_object` | as for the pipe; Blender's points are computed untimed |
+| `text_ttf` | "MESHFORGE 3D 08", `testdata/fonts/syncopate/Syncopate-Regular.ttf` (Apache-2.0), cap height 1, depth 0.2, 8 pieces per curve | `text::build_text`, left aligned, first baseline at y = 0; font parsed once, untimed | text object, same font file (loaded once, untimed), `align_x` LEFT, `extrude` = depth / 2, `resolution_u` 8; evaluated + `new_from_object` | Blender's `size` is not the cap height: at size 1 its H is 0.588 tall (the font's cap height is 1374/2048 = 0.671 em; 0.588 = 2048 / (winAscent + winDescent) × 0.671, measured, not read from source), so the script measures H at size 1 (untimed) and sets size = 1 / 0.588; depth checked the same way (extrude 0.1 gives 0.2) |
+| `array_linear` | UV sphere 32 x 16, r 0.4 | `modifiers::array`, 64 copies, offset (1, 0, 0), no merge | Array modifier: fixed count 64, constant offset (1, 0, 0), relative offset off, merge off; applied | identical copies expected |
+| `array_linear_merge` | grid n = 32, size 1 | same, merge distance 1e-4 | same, merge on, threshold 1e-4, first/last merge off | copies touch at x = ±0.5: 63 seams of 33 vertices welded |
+| `array_radial` | cylinder 32 segments, r 0.1, h 0.5, centred at (1, 0, 0) | `modifiers::array` radial: 24 copies about +Z through the origin, 360°, each copy turned | Array modifier with an object offset: an empty at the origin rotated 15° about Z (copy k = that rotation k times) | same 24 angles |
+| `stl_export` | UV sphere 512 x 256 (131,072 faces) | `io::stl::export_stl` (binary, axes unchanged) + write | `bpy.ops.wm.stl_export` (binary, all objects, forward Y / up Z, i.e. no conversion, scale 1) | both files go to the mesh dir and are read back by bench-quality's own reader |
+| `stl_import` | the same sphere, fan-triangulated (261,120 triangles), written untimed as one binary STL (fixed header, zero facet normals) | read + `io::stl::import_stl`, exact weld | `bpy.ops.wm.stl_import` (no facet normals, no axis change, scale 1) | both sides build the file with their own code and record its sha256; bench-quality checks the two are equal |
+
+### Reference surfaces
+
+Two tools that sample a shape differently (ring phase, cap construction) never "match" vertex for vertex, so every 0.3.0 case except `stl_export` also has a **reference**: `meshforge-bench --mesh-out` writes `<case>.reference.mfbq` (untimed), and `bench-quality` measures both results against it with the same `compare` as above (two-sided sampled Hausdorff and mean distance in % of the reference's bounding-box diagonal, normal deviation, faces facing away, volume error when closed). References are built in `shapes.rs` in f64 by code that does not call the op under test:
+
+- `revolve_vase`: the surface of revolution of the profile polyline, 8192 steps around (chord error 7e-8 of the radius).
+- `loft_circle_square`: the ruled surface, each side quad as an 8 x 8 bilinear patch (so neither tool's choice of quad diagonal is favoured), flat caps.
+- `sweep_pipe_knot`: the tube of radius 0.05 around the smooth knot (not the sampled polyline), 8192 rings of 128, Frenet frames.
+- `helix_spring`: the tube around the smooth helix, 1024 rings of 128 per turn, Frenet frames, flat end caps.
+- `text_ttf`: there is no outline apart from the font itself, so the reference is meshforge's own build of the same text at 64 pieces per curve (8x the case's). This is our construction; a systematic error of ours in the outline would not show against it, only against Blender.
+- `array_*`: the exact copies, transformed in f64 (not welded).
+- `stl_import`: the input triangle mesh.
+
+Verdict: **match** when the two results match each other (the thresholds above). Otherwise **within tolerance** when ours is no worse than Blender's against the reference: Hausdorff, mean distance and normal mean at most `tol_vs_reference_ratio` (default 1.05) times Blender's plus the match floor, no more open / non-manifold / mis-wound edges, no more faces facing away, volume error no larger. Else **differs**, with the reason.
+
+`stl_export` is checked as files: both read back with bench-quality's own binary STL reader (not meshforge's importer), every corner checked to be exactly an input vertex, the soup welded by exact position and compared with the input (Hausdorff, winding, closedness, vertex count), the stored facet normals against the triangles' (max angle, zero normals), and the file sizes. **match** when both reproduce the input exactly.
+
+Speed: these rows' times come from the same runs, but the quality runs are on boat.dev VMs (shared hardware), so their speed numbers are indicative only; the published speed-ups need quiet same-machine timing on the farm.
+
+### Results: quality (2026-12-03, boat.dev xlarge run, sandbox bx_4ktt663j, 16 vCPU, branch `bench-new-ops` at a5987ad)
+
+Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--threads 16`, warm-up 1 + 5 repeats. Speed: pending quiet same-machine farm timing (boat VMs are shared hardware).
+
+| case | verdict | ours vs Blender | vs reference (ours / Blender) | notes |
+|---|---|---|---|---|
+| revolve_vase | **match** | H 2.5e-6 %, vol Δ 2e-15 | H 4.8e-4 % / 4.8e-4 % | identical vertices; both closed |
+| loft_circle_square | **match** | H 3.1e-6 % | H 0.081 % / 0.082 % (the quad-diagonal error, same for both) | both closed |
+| sweep_pipe_knot | within tolerance | H 0.002 % (ring phase) | H 0.004 % / 0.004 %, normal mean 1.96° / 1.96° | both closed; no clamping |
+| helix_spring | within tolerance | H 0.002 % | H 0.108 % / 0.108 % (the 64-per-turn path's chord error) | Blender's caps are not welded: 192 open edges; ours closed |
+| text_ttf | within tolerance | H 0.084 % | H 0.003 % / 0.085 %, normal mean 0.27° / 1.88° | Blender's caps are not welded to the walls: 10,012 open edges; ours closed. The reference is our own 64-piece build (see above) |
+| array_linear, array_linear_merge, array_radial | **match** | identical faces and vertex order (max Δ 0 / 0 / 7e-7) | equal | 2,079 seam vertices welded by both |
+| stl_export | **match** | both files: every corner an input vertex, 261,120 triangles, 0 flipped, facet normals within 7e-6°, 13.06 MB each | – | |
+| stl_import | **match** | identical faces and vertex order | H 1.9e-6 % both | same input file (sha256 c1da9634...) |
 
 ## Quality check (`bench-quality`, every case)
 
