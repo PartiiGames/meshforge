@@ -112,6 +112,9 @@ fn locality_vs_ref() {
         // setting), matched by rest position; every other row must stay
         // within ROW_CHANGE_EPS.
         let mut mask: std::collections::HashSet<[i64; 3]> = Default::default();
+        // the body shell's rows (the rest are shells weighted after the
+        // passes, by transfer from the body)
+        let mut body: std::collections::HashSet<[i64; 3]> = Default::default();
         let key = |p: Point3| p.map(|x| (x as f64 * 1e5).round() as i64);
         if mask_mode {
             let tmp = std::env::temp_dir().join(format!("clavmask-{label}"));
@@ -138,6 +141,13 @@ fn locality_vs_ref() {
                 mask.insert(key([a[0], a[1], a[2]]));
             }
             std::env::remove_var("MF_CLAV_MASK_OUT");
+            let mut bt = tmp.clone().into_os_string();
+            bt.push(".body");
+            body.clear();
+            for l in std::fs::read_to_string(&bt).unwrap_or_default().lines() {
+                let a: Vec<f32> = l.split_whitespace().map(|x| x.parse().unwrap()).collect();
+                body.insert(key([a[0], a[1], a[2]]));
+            }
             let n = pos.iter().filter(|&&p| mask.contains(&key(p))).count();
             eprintln!("{label}: the clavicle pass's mask covers {n} of {} rows ({:.1}%)", pos.len(), 100.0 * n as f32 / pos.len().max(1) as f32);
         }
@@ -151,6 +161,7 @@ fn locality_vs_ref() {
             x => panic!("LOC_REGION {x}: none, belly, front-chest or pass-mask"),
         };
         let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);
+        let (mut out_body, mut out_other, mut out_body_max, mut out_other_max, mut body_ex, mut other_ex) = (0, 0, 0.0f32, 0.0f32, None::<usize>, None::<usize>);
         for v in 0..w.len() {
             let d = common::row_delta(&w[v], &r[v]);
             if !inside(pos[v]) && d > out_max {
@@ -165,12 +176,31 @@ fn locality_vs_ref() {
             } else {
                 out += 1;
                 big += (d > fail_at) as usize;
+                if mask_mode && d > fail_at {
+                    if body.contains(&key(pos[v])) {
+                        out_body += 1;
+                        out_body_max = out_body_max.max(d);
+                        if body_ex.is_none() {
+                            body_ex = Some(v);
+                        }
+                    } else {
+                        out_other += 1;
+                        if other_ex.is_none() || d > out_other_max {
+                            other_ex = Some(v);
+                        }
+                        out_other_max = out_other_max.max(d);
+                    }
+                }
             }
         }
         let at = worst.map(|v| format!(" at v{v} {:?}", pos[v].map(|x| (x * 100.0).round()))).unwrap_or_default();
         eprintln!(
             "{label}: {inn} rows changed in the {region} region, {out} outside (> 1e-6, reported), {big} outside by more than {fail_at} (fail); largest difference outside {out_max:.1e}{at}"
         );
+        if mask_mode && big > 0 {
+            let ex = |v: Option<usize>| v.map(|v| format!(" e.g. v{v} {:?} (change {:.3})", pos[v].map(|x| (x * 100.0).round()), common::row_delta(&w[v], &r[v]))).unwrap_or_default();
+            eprintln!("{label}:   of the rows outside: {out_body} body-shell rows (largest {out_body_max:.1e}){}, {out_other} rows of other shells (weighted by transfer from the body after the passes; largest {out_other_max:.1e}){}", ex(body_ex), ex(other_ex));
+        }
         if big > 0 {
             fails.push(format!("{label}: {big} rows changed by more than {fail_at} outside the {region} region (largest {out_max:.3}{at})"));
         }

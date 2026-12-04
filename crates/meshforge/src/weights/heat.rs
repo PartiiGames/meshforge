@@ -204,7 +204,16 @@ pub fn auto_weights_with(
                 text.push_str(&format!("{:e} {:e} {:e}\n", p[0], p[1], p[2]));
             }
         }
-        let _ = std::fs::write(path, text);
+        let _ = std::fs::write(&path, text);
+        // and every body-shell row, so the test can tell body rows from
+        // rows the shell transfer derives from them later
+        let mut all = String::new();
+        for p in &body.positions {
+            all.push_str(&format!("{:e} {:e} {:e}\n", p[0], p[1], p[2]));
+        }
+        let mut bp = path.clone();
+        bp.push(".body");
+        let _ = std::fs::write(bp, all);
     }
     if opts.face_jaw {
         face::face_jaw_pass(
