@@ -1,7 +1,7 @@
 //! hlab's cast probe cells, read from hlab's own files (design §20.14).
 //!
 //! hlab wrote each probe character as the measure saw it
-//! (`<body>_tee_<tier>_<weights>.glb`: body and garments, the default joint
+//! (`<body>_tee_<tier>_<weights>.glb`: body and garments (`clothes` at game), the default joint
 //! names, one `probe_<pose>` clip per located cell with its corrective
 //! weights keyed). This test reproduces hlab's tee fold measure on those
 //! files (largest growth of a welded garments edge's dihedral, posed against
@@ -57,7 +57,7 @@ impl Char {
         let glb = Glb::parse(&bytes).expect("glb");
         let mats: Vec<String> = glb.json["materials"].as_array().map(|a| a.iter().map(|m| m["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
         let prims = glb.json["meshes"][0]["primitives"].as_array().expect("primitives").clone();
-        let pi = prims.iter().position(|p| p["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| n == "garments")).expect("a garments primitive");
+        let pi = prims.iter().position(|p| p["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| n == "garments" || n == "clothes")).expect("a garments or clothes primitive");
         let prim = meshforge::io::gltf::read_primitive(&bytes, 0, pi).expect("garments primitive");
         let pos = prim.attribute("POSITION").expect("POSITION");
         let raw: Vec<P3> = pos.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
