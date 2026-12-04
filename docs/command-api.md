@@ -817,8 +817,10 @@ what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
 `faces`, `vertices`, `modifiers` and `tags` need one object. One call
 checks a whole build. A brief reply rounds the rows like any query and
-keeps the first 32 (then `brief_truncated`). `["objects"]` without an
-object still lists the objects and skeletons (counts, selection size).
+keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
+session holding only skeletons gets an empty `scene`): `["objects"]`
+without an object lists the objects and skeletons (counts, selection
+size).
 
 ```json
 {"op":"query"}
@@ -1338,9 +1340,12 @@ it. Options: `segments` (24) steps around; `angle_deg` (360) sweep, below
 only); `sharp` (none) lists profile point indices with a hard crease and
 stores normals for them (`export_glb` with `"normals":"keep"` writes them;
 the default `auto` picks creases by angle); `center` moves the result;
-`name` defaults to `revolve`, made unique. A profile whose last point
-repeats its first (an outline drawn back to its start) is read as closed:
-the repeat is dropped, `closed` set, and a warning says so.
+`name` defaults to `revolve`, made unique. When `closed` is not given, a
+profile whose last point repeats its first (within 1e-6 of its largest
+coordinate; an outline drawn back to its start) loses the repeat, with a
+warning: off the axis it is read as closed (`closed` set), on the axis
+(r = 0) it stays open, from the axis back to the axis. An explicit
+`"closed": false` keeps the old error.
 
 * Points with `r = 0` become a single pole vertex with a triangle fan (no
   degenerate faces). Only the first and last point of an open profile may

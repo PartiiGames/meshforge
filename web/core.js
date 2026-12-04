@@ -91,7 +91,7 @@ export const EXAMPLES = [
   ['cylinder', { op: 'create_primitive', kind: 'cylinder', name: 'pillar', radius: 0.25, height: 2, segments: 24, center: [-2, 1, 0] }],
   ['grid 200x200 (40k quads)', { op: 'create_primitive', kind: 'grid', name: 'plane', nx: 200, ny: 200, size_x: 6, size_y: 6, center: [0, -1, 0] }],
   ['query box', { op: 'query', object: 'box', include: ['counts', 'bbox', 'selection'] }],
-  ['list objects', { op: 'query' }],
+  ['list objects', { op: 'query', include: ['objects'] }],
   ['bevel sharp edges', { op: 'bevel', object: 'box', select: { sharper_than_deg: 30 }, width: 0.05, segments: 3 }],
   ['bevel selected faces outline', { op: 'bevel', object: 'box', width: 0.03, segments: 2 }],
   ['array: 4 copies along x', { op: 'array', object: 'box', count: 4, offset: [1.5, 0, 0] }],

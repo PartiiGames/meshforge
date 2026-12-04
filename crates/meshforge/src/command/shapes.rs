@@ -26,25 +26,21 @@ pub(super) fn revolve_axis(a: Option<Axis>) -> RevolveAxis {
     }
 }
 
-/// The kernel options of a `revolve` command.
-#[allow(clippy::too_many_arguments)]
-/// The warning when [`close_repeated_start`] closes a profile.
-pub(super) const REVOLVE_CLOSED_WARNING: &str =
-    "revolve: the last point repeats the first: read as closed (point dropped)";
-
 /// A `revolve` profile whose last point repeats its first (within 1e-6 of
-/// its size) describes a closed outline: drop the repeat and set `closed`
-/// (a `sharp` index on the dropped point moves to point 0). True when it
-/// did. An explicit `closed: true` profile, or one under 4 points, is left
-/// alone.
+/// its largest coordinate) is an outline drawn back to its start: the
+/// repeat is dropped. Off the axis it is a closed loop (`closed` set; a
+/// `sharp` index on the dropped point moves to point 0); on the axis
+/// (r = 0) it already runs axis to axis, so it stays open. Returns the
+/// warning to give when it did. Applies only when `closed` is unset and the
+/// profile has 4 points or more.
 pub(super) fn close_repeated_start(
     profile: &mut Vec<[f32; 2]>,
     closed: &mut Option<bool>,
     sharp: &mut Option<Vec<u32>>,
-) -> bool {
+) -> Option<&'static str> {
     let n = profile.len();
-    if *closed == Some(true) || n < 4 {
-        return false;
+    if closed.is_some() || n < 4 {
+        return None;
     }
     let scale = profile
         .iter()
@@ -53,10 +49,9 @@ pub(super) fn close_repeated_start(
     let eps = scale * 1e-6;
     let (f, l) = (profile[0], profile[n - 1]);
     if (f[0] - l[0]).abs() > eps || (f[1] - l[1]).abs() > eps {
-        return false;
+        return None;
     }
     profile.pop();
-    *closed = Some(true);
     if let Some(s) = sharp {
         for i in s.iter_mut() {
             if *i as usize == n - 1 {
@@ -66,9 +61,16 @@ pub(super) fn close_repeated_start(
         s.sort_unstable();
         s.dedup();
     }
-    true
+    if f[0] <= eps {
+        // On the axis: an open profile from the axis back to the axis.
+        return Some("revolve: the last point repeats the first, on the axis: dropped (an open profile, axis to axis)");
+    }
+    *closed = Some(true);
+    Some("revolve: the last point repeats the first: read as closed (point dropped)")
 }
 
+/// The kernel options of a `revolve` command.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn revolve_options(
     segments: Option<u32>,
     angle_deg: Option<f32>,

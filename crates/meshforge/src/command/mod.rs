@@ -1927,7 +1927,7 @@ impl Session {
                 mut sharp,
                 center,
             } => {
-                let closed_up = shapes::close_repeated_start(&mut profile, &mut closed, &mut sharp);
+                let repeat = shapes::close_repeated_start(&mut profile, &mut closed, &mut sharp);
                 let opts = shapes::revolve_options(
                     segments,
                     angle_deg,
@@ -1937,8 +1937,8 @@ impl Session {
                     sharp.as_deref(),
                 );
                 let mut r = self.revolve_cmd(tx, op, &profile, name, opts, center)?;
-                if closed_up {
-                    r.warnings.push(shapes::REVOLVE_CLOSED_WARNING.into());
+                if let Some(w) = repeat {
+                    r.warnings.push(w.into());
                 }
                 Ok(r)
             }

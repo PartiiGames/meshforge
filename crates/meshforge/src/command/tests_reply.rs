@@ -658,4 +658,34 @@ fn revolve_profile_closed_by_repeating_its_start() {
         json!({"op":"query","object":"ring","include":["closed"]}),
     );
     assert_eq!(q["result"]["query"]["closed"], true, "{q}");
+    // A solid outline back to its start on the axis: the repeat is dropped
+    // and the profile stays open, axis to axis.
+    let r = ok(
+        &mut s,
+        json!({"op":"revolve","name":"puck","profile":[[0,0],[1,0],[1,1],[0,1],[0,0]],"segments":16}),
+    );
+    let w = r["result"]["warnings"][0].as_str().unwrap();
+    assert!(w.contains("axis to axis"), "{r}");
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"puck","include":["volume"]}),
+    );
+    assert_eq!(q["result"]["query"]["closed"], true, "{q}");
+    assert!(
+        q["result"]["query"]["volume"].as_f64().unwrap() > 3.0,
+        "{q}"
+    );
+    // An explicit closed: false is left alone (the old error).
+    let (e, _) = run(
+        &mut s,
+        &json!({"op":"revolve","profile":[[15,0],[45,0],[45,10],[15,10],[15,0]],"closed":false}),
+    );
+    assert_eq!(e["ok"], false, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("same point"),
+        "{e}"
+    );
 }
