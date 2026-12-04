@@ -2804,3 +2804,71 @@ clavicles, taking the clavicle share off the side of the chest and the
 back hurts. The pass should probably act on `UpperChest` (finding 3) and
 leave the clavicle share alone, or act on the front only. That is the
 next note.
+
+#### 20.14.3 Ablation: which part of the pass helps (boat bx_9x6vfk7n)
+
+Branch `trunk-ablate` 6dbcd91 (DIAG `MF_TP_PARTS`): A = UpperChest only,
+front and back; B = UpperChest only, front; C = clavicle only, front;
+D = A + C. Clippy over the workspace passed first. Cells more than 10°
+worse than MakeHuman, of 26 (bf7ce02: 23):
+
+| variant | 0.5 | 1.0 |
+|---|---|---|
+| A (UpperChest, front and back) | 19 | 15 |
+| B (UpperChest, front only) | 20 | 18 |
+| C (clavicle, front only) | 19 | 17 |
+| D (A + C) | 17 | 12 |
+| (the full pass, §20.14.2) | 16 | 13 |
+
+- **Older hero bow:** 85.5 at best (A or B at either strength, D at 0.5)
+  against MakeHuman's 58.9. No variant brings it within 10°.
+- **Shoulders back 20° ridge:** 0 for every variant at 0.5, and for B and
+  C at 1.0. A and D at 1.0 give 2–3.
+- **The port's hero man shoulders-back tee cell (bf7ce02 19–21):** A and B
+  leave it at 19–21. Every variant with the clavicle part (C, D) gives
+  103–122. The clavicle part is what breaks the shoulders-back poses.
+- **Body-row locality:**
+  - outside the pass's own rows, 33 of 37 files are clean for every
+    variant;
+  - the older's tiers move 1–24 rows by at most 0.0043;
+  - hlab's woman crowd sample moves 7–8 rows by at most 0.018.
+  - Two passes read the changed rows (trace, `MF_TP_TRACE`, strength
+    1.0):
+    - *The face pass* (`face_jaw_pass`) rewrites the under-chin rows. For
+      example older full v806 (−1.2, 139.9, 19.2) cm is not written by
+      the profile, but the face pass turns its Spine2 0.723 into 0.824,
+      reading neighbours the profile changed. That gives a difference
+      from bf7ce02 of up to 0.002.
+    - *The final body smoothing* (`opts.smoothing`, after the finger
+      pass) moves woman crowd v629 (−19.8, 119.5, 3.2) cm, an arm-root
+      row the profile did not write: RightArmTwist 0.239 → 0.271 and
+      Chest 0.140 → 0.115.
+    - A profile kept to rows at least a ring away from both regions, or
+      run after them, would be local.
+
+**Cells no variant fixes** (10), with bf7ce02 against MakeHuman at the
+worst edge:
+- the collar and neck base, outside the pass's region:
+  - curvy hero arms out 90 / elbows 140 (−7.2, 127.7, 6.7): clavicle
+    0.60–0.67 against 0.45–0.49, neck 0.03–0.05 against 0.02–0.19, arm
+    0.03–0.04 against 0.11–0.12;
+  - tall game big shrug (6.8, 158.1, 4.6): clavicle 0.36–0.52 against
+    0.30–0.46, neck 0.08–0.26 against 0.20–0.36.
+  - Both are the neck-base mechanism of §20.13.
+- the upper chest near the clavicle line, where the pass fades out:
+  - tall game reach to camera / shoulders forward-down (9.8, 143.9,
+    13.5): clavicle 0.17 against 0.03.
+  - curvy game reach forward / reach to camera (−10.8, 115.9, 14.0):
+    clavicle 0.18 against 0.04, UpperChest 0.13 against 0.22. Low on the
+    chest; the pass helps but not enough.
+- below `Chest`'s head on the back: r51_random1 game reach to camera
+  (7.3, 109.8, −5.9). Arm 0.15 against 0.07, UpperChest 0.05 against
+  0.24, under the region.
+- older hero bow (85.5 at best) and woman hero shoulders back (148.8 at
+  best, MakeHuman 134.7). The rows move toward MakeHuman's and the folds
+  stay over.
+
+**Reading.** The UpperChest part (A) helps without hurting the
+shoulders-back poses. The clavicle part (C) fixes the bow and
+forward-down cells it touches, but breaks every shoulders-back pose that
+moves the clavicles. No variant clears hlab's bar on these 26 cells.
