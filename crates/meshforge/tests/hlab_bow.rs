@@ -850,6 +850,80 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         }
     }
     let names: Vec<String> = topc.glb.animation_names();
+    // HLAB_GK_CUT=<cut kit dir> (design §21.6): neck-through at game and
+    // phone on hlab's cut tops (`cut_<tier>.glb`, with its map to this
+    // uncut top), hero_tee's measure: skin vertices drawn at the tier
+    // within 0.14·k of the neck joint, whose posed normal ray hits the
+    // uncut top within 2 cm but not the cut top within 3 mm. Ours carries
+    // our uncut rows through hlab's map (hlab re-cuts with our weights, so
+    // its own numbers are the reference). Both tops without their
+    // correctives, the body with its own.
+    if tier == "game" {
+        if let Some(cdir) = std::env::var_os("HLAB_GK_CUT") {
+            for ct in ["game", "phone"] {
+                let cp = PathBuf::from(&cdir).join("glb").join(body).join(top).join(format!("cut_{ct}.glb"));
+                if !cp.exists() {
+                    continue;
+                }
+                let cut = Char::load_parts(&cp, &["mh_*"]);
+                let cbody = Char::load_parts(&cp, &["skin"]);
+                let cex = &cut.glb.json["scenes"][0]["extras"]["hlab_modelii_garments_cut"];
+                let map: Vec<usize> = cex["cut_to_uncut"].as_array().expect("cut_to_uncut").iter().map(|x| x.as_u64().unwrap() as usize).collect();
+                assert_eq!(map.len(), cut.raw.len(), "{body} {top} {ct}: map length");
+                let sp = cex["body_primitive"].as_array().unwrap().iter().find(|p| p["part"] == "skin").expect("skin part").clone();
+                let nst_c = sp["triangles"].as_u64().unwrap() as usize;
+                let kc = cex["spec"]["body"]["height_m"].as_f64().unwrap_or(1.75) as f32 / 1.75;
+                // the kit file's joints -> the cut file's, by name
+                let to_cut: Vec<usize> = topc.names.iter().map(|n| cut.names.iter().position(|m| m == n).unwrap_or(0)).collect();
+                let crest_b = cbody.posed(None);
+                let neck = cut.joint_pos("mixamorig:Neck");
+                let mut used = vec![false; crest_b.len()];
+                for t in &cbody.tris[..nst_c] {
+                    for &v in t {
+                        used[v as usize] = true;
+                    }
+                }
+                let zone: Vec<usize> = (0..crest_b.len()).filter(|&v| used[v] && length(sub(crest_b[v], neck)) < 0.14 * kc).collect();
+                let cnames = cut.glb.animation_names();
+                for (ai, clip) in cnames.iter().enumerate() {
+                    let Some(pose) = clip.strip_prefix("probe_") else { continue };
+                    let Some(ki) = names.iter().position(|n| n == clip) else { continue };
+                    let pb = cbody.posed(Some(ai));
+                    // posed vertex normals of the drawn skin
+                    let mut nb = vec![[0.0f32; 3]; pb.len()];
+                    for t in &cbody.tris[..nst_c] {
+                        let n = cross(sub(pb[t[1] as usize], pb[t[0] as usize]), sub(pb[t[2] as usize], pb[t[0] as usize]));
+                        for &v in t {
+                            for c in 0..3 {
+                                nb[v as usize][c] += n[c];
+                            }
+                        }
+                    }
+                    let count = |pw: &[P3], pc: &[P3]| -> usize {
+                        let gw = TriGrid::new(pw, &topc.tris, 0.02);
+                        let gc = TriGrid::new(pc, &cut.tris, 0.02);
+                        zone.iter()
+                            .filter(|&&v| {
+                                let Some(n) = normalize3(nb[v]) else { return false };
+                                gw.hit(pw, &topc.tris, pb[v], n, 0.0, 0.02) && !gc.hit(pc, &cut.tris, pb[v], n, 0.0, 0.003)
+                            })
+                            .count()
+                    };
+                    let hw = topc.posed_rows_nomorph(Some(ki), &topc.joints, &topc.weights);
+                    let hc = cut.posed_rows_nomorph(Some(ai), &cut.joints, &cut.weights);
+                    let nh = count(&hw, &hc);
+                    for (var, oj, ow, _) in &ours {
+                        let pw = topc.posed_rows_nomorph(Some(ki), oj, ow);
+                        let cj: Vec<[usize; 4]> = map.iter().map(|&u| oj[u].map(|j| to_cut[j])).collect();
+                        let cw: Vec<[f32; 4]> = map.iter().map(|&u| ow[u]).collect();
+                        let pc = cut.posed_rows_nomorph(Some(ai), &cj, &cw);
+                        println!("GN\t{body}\t{top}\t{ct}\t{pose}\t{nh}\t{}\t{var}\t{}", count(&pw, &pc), zone.len());
+                    }
+                }
+            }
+        }
+    }
+
     let mut lines = Vec::new();
     for (ai, clip) in names.iter().enumerate() {
         let Some(pose) = clip.strip_prefix("probe_") else { continue };
