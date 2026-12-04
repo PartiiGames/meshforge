@@ -37,6 +37,20 @@
 //! proportion. A continuous top-`k` follows on the rows it wrote.
 //!
 //! No diffusion: rows outside the region are never written.
+//!
+//! Design §20.14.4 (the combined form): only `UpperChest`'s share moves on
+//! the trunk (the clavicle part broke every pose that moves the
+//! clavicles, §20.14.3), a second table moves the clavicles' and the neck's
+//! shares at the neck base (h 1.5–2.25, |x| 0–0.6 of the half span, front
+//! or back of the neck joint), and a slot rule keeps every other column
+//! exact: weight moves only within a pool (`Chest`, the joint below it and
+//! `UpperChest` on the trunk; the clavicles, the neck joints and
+//! `UpperChest` at the neck base), a joint new to the row takes a slot only
+//! from the pool's own joints (the smallest pool joint is merged into the
+//! largest one first), and a row with no slot to give is left as it is.
+//! There is no top-`k` cut afterwards: it would move arm and clavicle
+//! weight. The pass runs last among the body passes (after the face pass
+//! and the final smoothing), so no later pass reads its rows.
 
 use super::clavicle::soft_top_k;
 use super::set_row;
@@ -85,6 +99,72 @@ const UPPER_CHEST: [[[f32; 5]; 5]; 2] = [
         [0.807, 0.713, 0.585, 0.573, 0.355],
     ],
 ];
+
+/// MakeHuman's clavicle share (both clavicles) at the neck base,
+/// `[front, back][band][bin]` (front or back of the neck joint). Bands: h
+/// 1.5–1.75, 1.75–2, 2–2.25; bins: `|x|` / half span 0–0.15 … 0.45–0.6.
+/// Same source as [`CLAV`].
+#[rustfmt::skip]
+const NB_CLAV: [[[f32; 4]; 3]; 2] = [
+    [
+        [0.124, 0.263, 0.417, 0.476],
+        [0.027, 0.083, 0.215, 0.390],
+        [0.000, 0.000, 0.010, 0.075],
+    ],
+    [
+        [0.013, 0.097, 0.097, 0.184],
+        [0.005, 0.065, 0.180, 0.306],
+        [0.000, 0.011, 0.081, 0.081],
+    ],
+];
+
+/// MakeHuman's neck share (the neck joints and the head), same layout as
+/// [`NB_CLAV`].
+#[rustfmt::skip]
+const NB_NECK: [[[f32; 4]; 3]; 2] = [
+    [
+        [0.109, 0.132, 0.067, 0.056],
+        [0.427, 0.522, 0.524, 0.304],
+        [0.402, 0.598, 0.794, 0.808],
+    ],
+    [
+        [0.016, 0.004, 0.004, 0.004],
+        [0.273, 0.270, 0.342, 0.218],
+        [0.698, 0.739, 0.627, 0.627],
+    ],
+];
+
+/// Bilinear read of the neck-base `[band][bin]` tables.
+fn read_nb(t: &[[f32; 4]; 3], h: f32, xr: f32) -> f32 {
+    let fb = ((h - 1.625) / 0.25).clamp(0.0, 2.0);
+    let fx = ((xr - 0.075) / 0.15).clamp(0.0, 3.0);
+    let (b0, x0) = (fb.floor() as usize, fx.floor() as usize);
+    let (b1, x1) = ((b0 + 1).min(2), (x0 + 1).min(3));
+    let (tb, tx) = (fb - b0 as f32, fx - x0 as f32);
+    let a = t[b0][x0] * (1.0 - tx) + t[b0][x1] * tx;
+    let c = t[b1][x0] * (1.0 - tx) + t[b1][x1] * tx;
+    a * (1.0 - tb) + c * tb
+}
+
+/// Rebuilds a row: `keep` (entries outside the pool, unchanged) plus the
+/// pool's new entries, within `k` slots. A pool joint that is new to the
+/// row needs a free slot; while the row is over `k`, the pool's smallest
+/// entry is merged into its largest one. `None` when the row cannot fit
+/// (the caller leaves the row as it was).
+fn fit(keep: &[Influence], mut pool: Vec<Influence>, k: usize) -> Option<Vec<Influence>> {
+    pool.retain(|x| x.weight > 0.0);
+    pool.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+    while keep.len() + pool.len() > k && pool.len() > 1 {
+        let last = pool.pop().unwrap();
+        pool[0].weight += last.weight;
+    }
+    if keep.len() + pool.len() > k {
+        return None;
+    }
+    let mut out = keep.to_vec();
+    out.extend(pool);
+    Some(out)
+}
 
 /// Bilinear read of a `[band][bin]` table at height `h` and `xr`, between
 /// bin centres (clamped at the edges).
