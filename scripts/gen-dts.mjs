@@ -43,6 +43,7 @@ function tsType(f, indent) {
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
+    case 'string | string[]': return 'string | string[]';
     case 'number | number[3]': return 'number | Vec3';
     case 'string | number[3]': return `${en ?? 'string'} | Vec3`;
     case 'base64': return 'string';

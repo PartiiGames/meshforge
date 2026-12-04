@@ -426,8 +426,13 @@ pub enum Command {
         /// Object name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         object: Option<String>,
-        /// What to report (default `["counts","bbox","selection"]`, or
-        /// `["objects"]` without an object).
+        /// A scene table: `"*"` (every object) or object names; one row per
+        /// object (see [`SceneRow`]). The default without `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<NameList>,
+        /// What to report (default `["counts","bbox","selection"]` for one
+        /// object, `["bbox","closed"]` for a scene table; `["objects"]`
+        /// lists objects and skeletons).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include: Option<Vec<QueryItem>>,
         /// Faces for `faces` detail; default: current face selection.
@@ -1957,6 +1962,45 @@ impl From<Selector> for SelectorWire {
     }
 }
 
+/// `"*"`, one object name, or a list of names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NameList {
+    /// `"*"` (every object) or one name.
+    One(String),
+    /// Object names.
+    Many(Vec<String>),
+}
+
+/// One row of a scene `query` (`"objects":"*"`): the fields `include`
+/// asked for, of what export writes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SceneRow {
+    /// Object name.
+    pub name: String,
+    /// `bbox`: `[min, max]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[[f32; 3]; 2]>,
+    /// `counts`: triangles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tris: Option<usize>,
+    /// `counts`: connected shells (separate parts).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shells: Option<usize>,
+    /// `volume`: enclosed volume, when closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// `volume` / `area`: surface area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// `closed`, `volume`, `area`: no boundary loops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// `validate`: passes validation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid: Option<bool>,
+}
+
 /// Items a `query` can report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2255,6 +2299,9 @@ pub struct ModifiersInfo {
 /// Output of `query`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct QueryOutput {
+    /// Scene table (`"objects":"*"`, or no `object`): one row per object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<Vec<SceneRow>>,
     /// Objects in the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub objects: Option<Vec<ObjectSummary>>,

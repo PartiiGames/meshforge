@@ -395,7 +395,7 @@ fn query_items() {
         &mut s,
         json!({"op":"create_primitive","kind":"grid","name":"g"}),
     );
-    let r = ok(&mut s, json!({"op":"query"}));
+    let r = ok(&mut s, json!({"op":"query","include":["objects"]}));
     let objs = r["query"]["objects"].as_array().unwrap();
     assert_eq!(objs.len(), 2);
     assert_eq!(objs[0]["name"], "a");
@@ -433,7 +433,11 @@ fn query_items() {
         .unwrap()
         .iter()
         .all(|v| v["position"][1] == 0.5));
-    let e = err(&mut s, json!({"op":"query","include":["counts"]}));
+    // Without an object, counts is a scene-table column; per-face detail
+    // needs one object.
+    let r = ok(&mut s, json!({"op":"query","include":["counts"]}));
+    assert_eq!(r["query"]["scene"][0]["tris"], 12);
+    let e = err(&mut s, json!({"op":"query","include":["faces"]}));
     assert_eq!(e["field"], "include");
     assert_eq!(s.history().undo, 2);
 }
@@ -498,7 +502,7 @@ fn import_skinned_creates_skeletons_and_undo_removes_them() {
         json!({"op":"import_gltf","data":base64::encode(&glb),"name":"hero"}),
     );
     assert_eq!(r["created_objects"], json!(["hero/body", "hero/hat"]));
-    let q = ok(&mut s, json!({"op":"query"}));
+    let q = ok(&mut s, json!({"op":"query","include":["objects"]}));
     assert_eq!(q["query"]["skeletons"], json!([{"name":"hero","bones":1}]));
     assert_eq!(
         s.object("hero/body").unwrap().skeleton.as_deref(),
@@ -730,6 +734,7 @@ fn command_json_roundtrip() {
         },
         Command::Query {
             object: Some("p".into()),
+            objects: None,
             include: Some(vec![QueryItem::Faces, QueryItem::Validate]),
             faces: None,
             vertices: None,

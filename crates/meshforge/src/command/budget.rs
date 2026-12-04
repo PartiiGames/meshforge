@@ -426,10 +426,12 @@ impl Session {
                 caps,
                 ..
             } => {
+                let (mut profile, mut closed) = (profile.clone(), *closed);
+                super::shapes::close_repeated_start(&mut profile, &mut closed, &mut None);
                 let o = super::shapes::revolve_options(
-                    *segments, *angle_deg, *axis, *closed, *caps, None,
+                    *segments, *angle_deg, *axis, closed, *caps, None,
                 );
-                let f = crate::ops::predict_revolve_faces(profile, &o)?;
+                let f = crate::ops::predict_revolve_faces(&profile, &o)?;
                 Some(
                     Prediction::new_object(f)
                         .field("segments")

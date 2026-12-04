@@ -1917,16 +1917,17 @@ impl Session {
             }
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
             Command::Revolve {
-                profile,
+                mut profile,
                 name,
                 segments,
                 angle_deg,
                 axis,
-                closed,
+                mut closed,
                 caps,
-                sharp,
+                mut sharp,
                 center,
             } => {
+                let repeat = shapes::close_repeated_start(&mut profile, &mut closed, &mut sharp);
                 let opts = shapes::revolve_options(
                     segments,
                     angle_deg,
@@ -1935,7 +1936,11 @@ impl Session {
                     caps,
                     sharp.as_deref(),
                 );
-                self.revolve_cmd(tx, op, &profile, name, opts, center)
+                let mut r = self.revolve_cmd(tx, op, &profile, name, opts, center)?;
+                if let Some(w) = repeat {
+                    r.warnings.push(w.into());
+                }
+                Ok(r)
             }
             Command::Loft {
                 sections,
@@ -2534,11 +2539,26 @@ impl Session {
             }
             Command::Query {
                 object,
+                objects,
                 include,
                 faces,
                 vertices,
                 limit,
-            } => self.query(object, include, faces, vertices, limit),
+            } => match (object, objects, include) {
+                (None, objects, include)
+                    if objects.is_some()
+                        || !include
+                            .as_ref()
+                            .is_some_and(|i| i.contains(&QueryItem::Objects)) =>
+                {
+                    self.scene_query(objects, include)
+                }
+                (Some(_), Some(_), _) => Err(CommandError::invalid(
+                    "objects",
+                    "give object (one object's detail) or objects (a scene table), not both",
+                )),
+                (object, _, include) => self.query(object, include, faces, vertices, limit),
+            },
             Command::ImportGltf { data, name } => {
                 let bytes = decode_b64("data", &data)?;
                 if let Ok(tris) = gltf::estimate_triangles(&bytes) {
@@ -3105,6 +3125,83 @@ impl Session {
         res.changed_objects = vec![object];
         res.warnings = warnings;
         Ok(res)
+    }
+
+    /// A scene table: one [`SceneRow`] per object (`objects`: `"*"` or
+    /// absent for all, else the names), with what `include` asks for
+    /// (default bbox and closed).
+    fn scene_query(
+        &self,
+        objects: Option<NameList>,
+        include: Option<Vec<QueryItem>>,
+    ) -> Result<CommandResult, CommandError> {
+        let include = include.unwrap_or_else(|| vec![QueryItem::Bbox, QueryItem::Closed]);
+        if let Some(bad) = include.iter().find(|i| {
+            !matches!(
+                i,
+                QueryItem::Bbox
+                    | QueryItem::Counts
+                    | QueryItem::Volume
+                    | QueryItem::Area
+                    | QueryItem::Closed
+                    | QueryItem::Validate
+            )
+        }) {
+            let name = serde_json::to_value(bad).unwrap_or(Value::Null);
+            return Err(CommandError::invalid(
+                "include",
+                format!(
+                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed and validate per object; {name} needs one object"
+                ),
+            ));
+        }
+        let idx: Vec<usize> = match objects {
+            None => (0..self.objects.len()).collect(),
+            Some(NameList::One(n)) if n == "*" => (0..self.objects.len()).collect(),
+            Some(NameList::One(n)) => vec![self.require(&n)?],
+            Some(NameList::Many(ns)) => ns
+                .iter()
+                .map(|n| self.require(n))
+                .collect::<Result<_, _>>()?,
+        };
+        let has = |i: QueryItem| include.contains(&i);
+        let mut rows = Vec::with_capacity(idx.len());
+        for i in idx {
+            let o = &self.objects[i];
+            let ev = o.evaluated();
+            let mut row = SceneRow {
+                name: o.name.clone(),
+                ..Default::default()
+            };
+            if has(QueryItem::Bbox) {
+                row.bbox = object_bboxes(o).0.map(|b| [b.min, b.max]);
+            }
+            if has(QueryItem::Counts) {
+                row.tris = Some(mesh_tris(&ev));
+                row.shells = Some(ev.shell_ids().1);
+            }
+            let closed = ev.boundary_loops().is_empty();
+            if has(QueryItem::Volume) || has(QueryItem::Area) {
+                let (v, a) = volume_area(&ev);
+                row.volume = closed.then_some(v);
+                row.area = Some(a);
+            }
+            if has(QueryItem::Volume) || has(QueryItem::Area) || has(QueryItem::Closed) {
+                row.closed = Some(closed);
+            }
+            if has(QueryItem::Validate) {
+                row.valid = Some(ops_ext::validate_info(&ev).valid);
+            }
+            rows.push(row);
+        }
+        Ok(CommandResult {
+            op: "query".into(),
+            query: Some(QueryOutput {
+                scene: Some(rows),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
     }
 
     fn query(

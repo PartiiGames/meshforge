@@ -100,7 +100,7 @@ fn create_skeleton_adds_tips_and_is_undoable() {
     assert_eq!(sk.bones[2].name, "lower_end");
     assert_eq!(sk.bones[2].parent, Some(1));
     assert_eq!(&sk.bones[2].bind[12..15], &[0.0, 2.0, 0.0]);
-    let q = ok(&mut s, json!({"op":"query"}));
+    let q = ok(&mut s, json!({"op":"query","include":["objects"]}));
     assert_eq!(
         q["query"]["skeletons"],
         json!([{"name":"arm_rig","bones":3}])

@@ -582,3 +582,110 @@ fn brief_query_keeps_a_lone_bbox() {
     );
     assert!(r["results"][0]["query"]["bbox"].is_object(), "{r}");
 }
+
+#[test]
+fn scene_query_table() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","size":2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"sheet"}),
+    );
+    // Default: bbox and closed per object, no object needed.
+    let r = ok(&mut s, json!({"op":"query"}));
+    let rows = r["result"]["query"]["scene"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{r}");
+    assert_eq!(
+        rows[0]["bbox"],
+        json!([[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]])
+    );
+    assert_eq!(rows[1]["closed"], false);
+    let r = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["volume","closed","counts","validate"]}),
+    );
+    let rows = &r["result"]["query"]["scene"];
+    assert_eq!(rows[0]["volume"], 8.0, "{r}");
+    assert_eq!(rows[0]["tris"], 12, "{r}");
+    assert_eq!(rows[0]["valid"], true, "{r}");
+    assert!(rows[1].get("volume").is_none(), "open: no volume: {r}");
+    // A list of names; an unknown name fails; per-object detail needs one object.
+    let r = ok(&mut s, json!({"op":"query","objects":["sheet"]}));
+    assert_eq!(r["result"]["query"]["scene"][0]["name"], "sheet");
+    let (e, _) = run(&mut s, &json!({"op":"query","objects":["nope"]}));
+    assert_eq!(e["error"]["code"], "unknown_object", "{e}");
+    let (e, _) = run(
+        &mut s,
+        &json!({"op":"query","objects":"*","include":["faces"]}),
+    );
+    assert_eq!(e["error"]["field"], "include", "{e}");
+    let (e, _) = run(&mut s, &json!({"op":"query","object":"box","objects":"*"}));
+    assert_eq!(e["error"]["field"], "objects", "{e}");
+    // The old listing.
+    let r = ok(&mut s, json!({"op":"query","include":["objects"]}));
+    assert!(r["result"]["query"]["objects"].is_array(), "{r}");
+    // Brief: rows rounded, capped at 32 with a marker.
+    for i in 0..40 {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":format!("c{i}"),"center":[i as f32 * 1.1, 0, 0]}),
+        );
+    }
+    let (r, _) = run(&mut s, &json!({"op":"query","reply":"brief"}));
+    let q = &r["result"]["query"];
+    assert_eq!(q["scene"].as_array().unwrap().len(), BRIEF_MAX_ITEMS, "{r}");
+    assert_eq!(
+        q["brief_truncated"]["truncated"],
+        42 - BRIEF_MAX_ITEMS,
+        "{r}"
+    );
+}
+
+#[test]
+fn revolve_profile_closed_by_repeating_its_start() {
+    let mut s = Session::new();
+    let r = ok(
+        &mut s,
+        json!({"op":"revolve","name":"ring","profile":[[15,0],[45,0],[45,10],[15,10],[15,0]],"segments":16}),
+    );
+    let w = r["result"]["warnings"][0].as_str().unwrap();
+    assert!(w.contains("read as closed"), "{r}");
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"ring","include":["closed"]}),
+    );
+    assert_eq!(q["result"]["query"]["closed"], true, "{q}");
+    // A solid outline back to its start on the axis: the repeat is dropped
+    // and the profile stays open, axis to axis.
+    let r = ok(
+        &mut s,
+        json!({"op":"revolve","name":"puck","profile":[[0,0],[1,0],[1,1],[0,1],[0,0]],"segments":16}),
+    );
+    let w = r["result"]["warnings"][0].as_str().unwrap();
+    assert!(w.contains("axis to axis"), "{r}");
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"puck","include":["volume"]}),
+    );
+    assert_eq!(q["result"]["query"]["closed"], true, "{q}");
+    assert!(
+        q["result"]["query"]["volume"].as_f64().unwrap() > 3.0,
+        "{q}"
+    );
+    // An explicit closed: false is left alone (the old error).
+    let (e, _) = run(
+        &mut s,
+        &json!({"op":"revolve","profile":[[15,0],[45,0],[45,10],[15,10],[15,0]],"closed":false}),
+    );
+    assert_eq!(e["ok"], false, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("same point"),
+        "{e}"
+    );
+}

@@ -15,6 +15,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (breaking)
 
+- `revolve` without `closed`: a profile whose last point repeats its first
+  (an outline drawn back to its start) no longer fails. The repeat is
+  dropped with a warning; off the axis the profile is read as closed, on
+  the axis (r = 0) it stays open, axis to axis. `"closed": false` still
+  fails as before.
+- `{"op":"query"}` without `object` returns the scene table (below; one
+  row per object with `bbox` and `closed`) instead of the objects and
+  skeletons listing; `"include":["objects"]` still gives the listing.
 - Brief `query` replies are leaner: `counts` keeps `vertices`, `faces`,
   `triangles`, `shells` and `boundary_loops` (no `edges`; `vertex_slots`
   and `face_slots` only when deleted ids leave holes; `evaluated` without
@@ -30,6 +38,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- `query` scene table: `"objects":"*"` (or a list of names, or no
+  `object`) returns `query.scene`, one row per object with what `include`
+  asks for (`bbox` as `[min, max]`, `counts` as `tris` / `shells`,
+  `volume`, `area`, `closed`, `validate` as `valid`; default `bbox` and
+  `closed`), so one call checks a whole build. Brief replies keep the
+  first 32 rows. Schema type `string | string[]`.
 - A selector key put next to `"op"` (`{"op":"select","faces_facing":[0,1,0]}`)
   fails as before, and the hint now shows the command with it moved
   inside `"select"`.

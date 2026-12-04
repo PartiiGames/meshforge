@@ -215,6 +215,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int[]", "array of non-negative integer ids"),
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
+    ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
     ("number[2][]", "array of [x, y] points"),
     ("number[3][]", "array of [x, y, z] points"),
@@ -604,10 +605,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "query",
-        summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
+        summary: "Reads information without changing anything. Without object (or with objects), a scene table: one row per object with what include asks for (default bbox and closed).",
         fields: &[
-            Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+            Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
+            Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default [\"bbox\",\"closed\"])."),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
                 .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
@@ -1705,6 +1707,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
+        "string | string[]" => v.is_string() || arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
@@ -1864,6 +1867,7 @@ mod tests {
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
+            "string | string[]" => json!("*"),
             "int[2][]" => json!([[0, 1]]),
             "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
