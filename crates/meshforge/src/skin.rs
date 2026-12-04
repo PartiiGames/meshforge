@@ -6,7 +6,7 @@
 //! produces that, and [`quantize_weights_u8`] produces `u8` weights that sum to
 //! exactly 255 for compact web export.
 
-use crate::math::{mat4_inverse, mat4_mul, Mat4, MAT4_IDENTITY};
+use crate::math::{mat4_inverse, mat4_mul, mat4_transform_point, Mat4, Point3, MAT4_IDENTITY};
 use std::fmt;
 
 /// Hard upper bound of influences per vertex.
@@ -493,6 +493,92 @@ impl Skeleton {
             }
         }
         Ok(())
+    }
+}
+
+/// Rotation (column-major, about the origin) for Euler angles in degrees,
+/// applied about X, then Y, then Z: `R = Rz · Ry · Rx`. Trigonometry comes
+/// from the `libm` crate, so native and wasm32 give the same bits.
+pub fn euler_xyz_degrees(deg: [f32; 3]) -> Mat4 {
+    let r = deg.map(|d| d * (std::f32::consts::PI / 180.0));
+    let (sx, cx) = (libm::sinf(r[0]), libm::cosf(r[0]));
+    let (sy, cy) = (libm::sinf(r[1]), libm::cosf(r[1]));
+    let (sz, cz) = (libm::sinf(r[2]), libm::cosf(r[2]));
+    // Columns of Rz·Ry·Rx.
+    [
+        cy * cz,
+        cy * sz,
+        -sy,
+        0.0,
+        sx * sy * cz - cx * sz,
+        sx * sy * sz + cx * cz,
+        sx * cy,
+        0.0,
+        cx * sy * cz + sx * sz,
+        cx * sy * sz - sx * cz,
+        cx * cy,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+impl Skeleton {
+    /// Posed model-space matrices: bone `j` gets its local bind times
+    /// `local[j]` (a rotation in the bone's own bind frame, about its own
+    /// origin; `None` or a missing entry keeps the bind), chained from the
+    /// root, so children follow their parents.
+    pub fn pose_world(&self, local: &[Option<Mat4>]) -> Vec<Mat4> {
+        let mut world: Vec<Mat4> = Vec::with_capacity(self.bones.len());
+        for (j, b) in self.bones.iter().enumerate() {
+            let lb = self.local_bind(j).unwrap_or(b.bind);
+            let l = match local.get(j).copied().flatten() {
+                Some(r) => mat4_mul(&lb, &r),
+                None => lb,
+            };
+            let w = match b.parent {
+                Some(p) if (p as usize) < j => mat4_mul(&world[p as usize], &l),
+                _ => l,
+            };
+            world.push(w);
+        }
+        world
+    }
+
+    /// Skinning matrices `posed_j · bind_j⁻¹` for [`skin_positions`], from
+    /// the local rotations of [`Skeleton::pose_world`].
+    pub fn skin_matrices(&self, local: &[Option<Mat4>]) -> Vec<Mat4> {
+        self.pose_world(local)
+            .iter()
+            .enumerate()
+            .map(|(j, w)| mat4_mul(w, &self.inverse_bind(j).unwrap_or(MAT4_IDENTITY)))
+            .collect()
+    }
+}
+
+/// Linear blend skinning in place: each vertex with influences moves to
+/// `Σ w_j · skin[j] · p / Σ w_j`. Vertices without influences, slots past
+/// the weights and influences on bones past `skin` stay where they are.
+pub fn skin_positions(positions: &mut [Point3], weights: &SkinWeights, skin: &[Mat4]) {
+    for (v, p) in positions.iter_mut().enumerate().take(weights.len()) {
+        let inf = weights.get(v);
+        let mut acc = [0f32; 3];
+        let mut total = 0f32;
+        for i in inf {
+            let Some(m) = skin.get(i.bone as usize) else {
+                continue;
+            };
+            let q = mat4_transform_point(m, *p);
+            for k in 0..3 {
+                acc[k] += i.weight * q[k];
+            }
+            total += i.weight;
+        }
+        if total > 0.0 {
+            *p = acc.map(|x| x / total);
+        }
     }
 }
 

@@ -181,6 +181,10 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "modifier" => json!({"$ref": "#/$defs/modifier"}),
         "modifier[]" => array(json!({"$ref": "#/$defs/modifier"}), None, None),
         "modifier keys" => json!({"type": "object"}),
+        "joint rotations" => json!({
+            "type": "object",
+            "additionalProperties": type_schema("number[3]", &plain),
+        }),
         "selector" => json!({"$ref": "#/$defs/selector"}),
         "edge_selector" => json!({"$ref": "#/$defs/edge_selector"}),
         t if t.starts_with('{') => {
@@ -527,6 +531,10 @@ impl Gbnf {
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
             "modifier keys" => "json-object".into(),
+            "joint rotations" => self.add(
+                "joint-rotations".into(),
+                r#""{" ws ( string ws ":" ws number3 ( ws "," ws string ws ":" ws number3 )* )? ws "}""#.into(),
+            ),
             "selector" => "selector".into(),
             "edge_selector" => "edge-selector".into(),
             t if t.starts_with('{') => {

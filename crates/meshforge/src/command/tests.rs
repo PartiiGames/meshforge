@@ -753,6 +753,7 @@ fn command_json_roundtrip() {
             angle_deg: None,
             path: Some("out/p.glb".into()),
             apply_modifiers: None,
+            pose_clip: None,
         },
         Command::Displace {
             object: "p".into(),
