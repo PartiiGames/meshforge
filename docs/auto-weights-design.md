@@ -2443,6 +2443,38 @@ front-chest region spanning the clavicle pass's region (fail above 0.002).
 That region still has to be defined in `locality_ref.rs` and committed
 before the bundle.
 
+**First run (boat bx_dc9dbfmg, branch `front-split` 63c9e31, hook `MF_SD`,
+clavicle pass only; δ 0 reproduces bf7ce02: locality 0 rows outside on all
+37 files).** The table counts cells more than 10° worse than MakeHuman,
+on our port, 7 bodies (athlete and r51 not in it):
+
+| δ | cells | front band | neck/collar | side/underarm | upper back | older bow (panel, MH port 73.6, file 58.9) | shoulders back 20° ridge | locality outside front-chest (rows > 0.002, max) |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 39 | 16 (sum 631) | 8 (305) | 12 (260) | 3 (138) | 68.7 | 0 | 0 |
+| 0.08 | 36 | 13 (485) | 8 (289) | 12 (260) | 3 (140) | 72.2 | 0 | 276, 0.12 |
+| 0.12 | 36 | 13 (472) | 8 (285) | 12 (261) | 3 (140) | 61.8 | 0 | 305, 0.18 |
+| 0.16 | 32 | 9 (280) | 8 (287) | 12 (286) | 3 (139) | 91.7 | 0 | 323, 0.27 |
+
+- At 0.12, the older bow's worst edge rows move from Chest 0.40–0.53 /
+  Spine2 0.38–0.44 to 0.51–0.64 / 0.27–0.34 (MakeHuman 0.66–0.72 /
+  0.15–0.20).
+- Cells cleared at every δ: hero man full shoulders forward-down (+40.8)
+  and reach to camera (+31.5), older game head down forward (+43.1) and
+  hunch (+14.0), older full shoulders forward-down (+17.0). Curvy game
+  reach forward drops +77.0 → +46.3.
+- Cells worse: older game shoulders forward-down +59.5 → +72.8 (0.12; it
+  clears at 0.16). Older phone bow +40.3 → +46.8 (0.12; +20.3 at 0.16).
+  New: hero man full bow +12.8 (0.12) and older phone arms raised +12.3
+  (0.08 and 0.12).
+- Locality: the rows outside the region sit at its side edge (|x| 15–22
+  cm, just past the arm joints' x; z 0–13; y 116–142), the front of the
+  underarm, at most 78 rows per file. The test's region (|x| below the arm
+  joint's) is narrower than the clavicle pass's own reach. As defined, the
+  check fails; widening it would need the pass's own region mask, not a
+  wider box.
+- The front-midline profile against MakeHuman did not run (the VM had no
+  numpy: a staging error).
+
 **Still open until hlab's files arrive:** whether hlab's 111° is this
 edge. Our port's tee reaches only 68.7° there. Measuring hlab's own
 bf7ce02 tee rows (`TEE_OLDER_MF`) settles it.
