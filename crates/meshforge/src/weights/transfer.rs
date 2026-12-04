@@ -783,6 +783,7 @@ fn neck_collar(
     band: Option<&Option<Vec<f32>>>,
     rounds: usize,
     v5: bool,
+    glue5: bool,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -912,7 +913,7 @@ fn neck_collar(
         }
         let dn = length(sub(pos[v], np));
         let mut zg = 1.0 - ss((dn - glue_inner) / (glue_reach - glue_inner));
-        if !v5 {
+        if !glue5 {
             if let Some(Some(_)) = band {
                 // with the band, only cloth in the collar zone is glued
                 zg = zg.min(zone[v]);
@@ -925,7 +926,7 @@ fn neck_collar(
         let d = hit.dist2.sqrt();
         gl[v] = zg * (1.0 - ss((d - off0) / (off1 - off0)));
     }
-    if v5 {
+    if glue5 {
         // the glue share evened over the mesh (6 rounds, rigid rows fixed)
         let (off, nb) = adjacency(n, tris);
         for _ in 0..6 {
@@ -950,9 +951,9 @@ fn neck_collar(
         let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
         let ss_: f32 = skin.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
         let mut out: Vec<Influence> = row.iter().map(|x| Influence { bone: x.bone, weight: (1.0 - g) * x.weight / s }).collect();
-        // the target: the skin's row, or with v5 the collar's own neck share
+        // the target: the skin's row, or with the v5 glue the collar's own neck share
         // plus the skin's trunk share scaled to the rest
-        let target: Vec<Influence> = if v5 {
+        let target: Vec<Influence> = if glue5 {
             let own_neck: f32 = row.iter().filter(|x| neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| x.weight / s).sum();
             let skin_trunk: f32 = skin.iter().filter(|x| !neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| x.weight / ss_).sum();
             let mut t: Vec<Influence> = row.iter().filter(|x| neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| Influence { bone: x.bone, weight: x.weight / s }).collect();
@@ -969,7 +970,7 @@ fn neck_collar(
             skin.clone()
         };
         for x in &target {
-            let add = if v5 { g * x.weight } else { g * x.weight / ss_ };
+            let add = if glue5 { g * x.weight } else { g * x.weight / ss_ };
             match out.iter_mut().find(|o| o.bone == x.bone) {
                 Some(o) => o.weight += add,
                 None => out.push(Influence { bone: x.bone, weight: add }),
@@ -1405,12 +1406,12 @@ pub fn transfer_weights_prepared(
         }
         if opts.neck_collar {
             if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
-                let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&source, &w.positions, &w.tris, opts.collar_v5, opts.collar_standoff)) } else { None };
+                let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&source, &w.positions, &w.tris, opts.collar_v5 || opts.collar_sphere, opts.collar_standoff)) } else { None };
                 if let Some(Some(b)) = &band {
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);
