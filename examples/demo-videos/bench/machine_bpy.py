@@ -80,6 +80,9 @@ def boolean(a, b, op):
     m = a.modifiers.new("bool", "BOOLEAN")
     m.operation = op
     m.solver = "EXACT"
+    # Faces from `b` keep b's material, as meshforge's boolean does (the
+    # default, INDEX, would give them a's material by slot number).
+    m.material_mode = "TRANSFER"
     m.object = b
     apply_mod(a, m)
     bpy.data.objects.remove(b, do_unlink=True)
@@ -284,5 +287,20 @@ for o in bpy.data.objects:
         objs[o.name] = len(o.data.loop_triangles)
         tris += objs[o.name]
 if OUT:
+    # Shading for the export (untimed), the rule meshforge's export_glb uses
+    # (normals "auto"): smooth, with hard edges where faces meet at more
+    # than 30 degrees. Blender's primitives come flat and the Screw modifier
+    # smooth everywhere, so set it on every object the same way.
+    for o in bpy.data.objects:
+        if o.type != "MESH":
+            continue
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        for f in bm.faces:
+            f.smooth = True
+        for e in bm.edges:
+            e.smooth = not (len(e.link_faces) == 2 and e.calc_face_angle(0) > math.radians(30))
+        bm.to_mesh(o.data)
+        bm.free()
     bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=False, export_apply=True)
 print("BLENDER_RESULT " + json.dumps({"build_ms": build_ms, "steps": steps, "tris": tris, "objects": objs, "version": bpy.app.version_string}))
