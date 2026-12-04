@@ -665,6 +665,8 @@ impl Session {
             Command::Shrinkwrap { .. }
             | Command::SnapToSurface { .. }
             | Command::CheckPokeThrough { .. } => None,
+            // Placement moves whole objects; the contact lint only reads.
+            Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

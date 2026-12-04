@@ -20,10 +20,12 @@
 
 mod budget;
 mod checkpoints;
+mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
 pub mod hints;
 mod ops_ext;
+mod place_cmd;
 mod preview;
 mod reply;
 mod rig_cmd;
@@ -43,6 +45,8 @@ mod tests_fit;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_place;
 #[cfg(test)]
 mod tests_reply;
 #[cfg(test)]
@@ -3138,6 +3142,43 @@ impl Session {
                 clearance,
                 limit,
             } => self.check_poke_through(op, object, against, clearance, limit),
+            Command::Place {
+                object,
+                on,
+                at,
+                sink,
+                align_normal,
+                direction,
+                contact,
+                with,
+            } => self.place(
+                tx,
+                op,
+                object,
+                on,
+                at,
+                sink,
+                align_normal,
+                direction,
+                contact,
+                with,
+            ),
+            Command::Align {
+                object,
+                to,
+                axis,
+                mode,
+                target_mode,
+                offset,
+                with,
+            } => self.align(tx, op, object, to, axis, mode, target_mode, offset, with),
+            Command::CheckContacts {
+                objects,
+                ground,
+                tolerance,
+                require,
+                limit,
+            } => self.check_contacts(op, objects, ground, tolerance, require, limit),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3539,7 +3580,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TransferWeights { object, .. }
         | Command::Shrinkwrap { object, .. }
         | Command::SnapToSurface { object, .. }
-        | Command::CheckPokeThrough { object, .. } => Some(object),
+        | Command::CheckPokeThrough { object, .. }
+        | Command::Place { object, .. }
+        | Command::Align { object, .. } => Some(object),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {
@@ -3554,6 +3597,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
         Command::Query { .. }
+        | Command::CheckContacts { .. }
         | Command::LoadFont { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }

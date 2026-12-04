@@ -6,7 +6,8 @@
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
-//!   `detail`, `fit`, `snap`, `poke_through`, export fields, `reverted` / `reapplied`).
+//!   `detail`, `fit`, `snap`, `poke_through`, `placement`, `contacts` without its `pairs`,
+//!   export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
 //!   are dropped; the reply's `"applied"` counts the commands that ran and
@@ -88,6 +89,8 @@ const PAYLOAD: &[&str] = &[
     "fit",
     "snap",
     "poke_through",
+    "placement",
+    "contacts",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`
@@ -299,6 +302,10 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
         );
     }
     // Skinning: the counts only (per-joint detail is for full replies).
+    if let Some(Value::Object(c)) = out.get_mut("contacts") {
+        // The pair list is for full replies; counts and floating stay.
+        c.remove("pairs");
+    }
     if let Some(Value::Object(skin)) = out.get_mut("skin") {
         skin.remove("detail");
     }

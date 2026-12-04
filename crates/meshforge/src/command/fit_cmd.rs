@@ -325,7 +325,7 @@ impl Session {
 
 /// The rotation (row-major) turning unit `a` onto the direction of `b`, and
 /// its angle in degrees, computed in `f64`. `None` if `b` is zero.
-fn rotation_between(a: Vec3, b: Vec3) -> Option<([[f32; 3]; 3], f32)> {
+pub(super) fn rotation_between(a: Vec3, b: Vec3) -> Option<([[f32; 3]; 3], f32)> {
     let a = a.map(f64::from);
     let b = b.map(f64::from);
     let bl = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();

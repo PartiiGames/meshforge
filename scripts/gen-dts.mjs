@@ -32,6 +32,7 @@ function tsType(f, indent) {
     case 'number':
     case 'int': return 'number';
     case 'bool': return 'boolean';
+    case 'number[2]': return '[number, number]';
     case 'number[3]': return 'Vec3';
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
     case 'int[]': return 'number[]';
@@ -112,6 +113,7 @@ const ERROR_FIELDS = {
   checkpoints: ['{ name: string; objects: number; bytes: number }[]', 'Existing checkpoints, largest first: drop one with drop_checkpoint.'],
   feature: ['string', 'The cargo feature the op needs.'],
   format: ['string', 'The file format being decoded.'],
+  failures: ['{ object: string; problem: "floating" | "intersecting"; detail: string; fix?: Command | Command[] }[]', 'check_failed: one entry per failing object; detail says what to do, fix is a ready command (or batch) to run.'],
 };
 
 // Error codes the runtime wrapper itself uses (thrown as MeshforgeError or
@@ -254,6 +256,10 @@ const API = `declare module "meshforge" {
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
     poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[]; complete?: false };
+    /** place, align: the move (place adds gap_closed before sink, contact_points, embed_max, missed overhanging corners, rotation_deg). */
+    placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
+    /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
+    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number }[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

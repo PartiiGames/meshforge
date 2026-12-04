@@ -267,6 +267,46 @@ const FIT_HASH_BATCH = [
 ];
 const FIT_POS_FNV = '4e9523856822b92a';
 
+// place / align / check_contacts: the same vertex positions as native, see
+// `place_positions_hash_is_pinned` in crates/meshforge/src/command/tests_place.rs
+// (HASH_TERRAIN_OBJ there is this text).
+const HASH_TERRAIN_OBJ = 'v -2 0.1 -2\nv 0 0.4 -2\nv 2 0.2 -2\nv -2 0.3 0\nv 0 0.9 0\nv 2 0.5 0\nv -2 0 2\nv 0 0.6 2\nv 2 0.35 2\nf 1 5 2\nf 1 4 5\nf 2 6 3\nf 2 5 6\nf 4 8 5\nf 4 7 8\nf 5 9 6\nf 5 8 9\n';
+const PLACE_HASH_BATCH = [
+  { op: 'import_obj', name: 'terrain', data: Buffer.from(HASH_TERRAIN_OBJ).toString('base64') },
+  { op: 'create_primitive', kind: 'cube', name: 'house', size: [1.2, 0.8, 1], center: [0.3, 3, -0.4] },
+  { op: 'place', object: 'house', on: 'terrain', sink: 0.03 },
+  { op: 'create_primitive', kind: 'cube', name: 'rock', size: 0.3, center: [0, 3, 0] },
+  { op: 'place', object: 'rock', on: 'terrain', at: [-1.1, 0.9], align_normal: true, contact: 'first' },
+  { op: 'create_primitive', kind: 'cube', name: 'lid', size: [1.3, 0.1, 1.1], center: [2, 2, 2] },
+  { op: 'align', object: 'lid', to: 'house', axis: 'y', mode: 'min', target_mode: 'max' },
+  { op: 'align', object: 'lid', to: 'house', axis: 'x' },
+  { op: 'align', object: 'lid', to: 'house', axis: 'z' },
+  { op: 'check_contacts', ground: 'terrain', require: { floating: 0 } },
+];
+const PLACE_POS_FNV = '0';
+
+test('place ops through wasm, native-identical positions', () => {
+  const s = new Session();
+  const r = run(s, PLACE_HASH_BATCH);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(r.results[2].placement.sink, 0.03);
+  let h = 0xcbf29ce484222325n;
+  for (const name of ['house', 'rock', 'lid']) {
+    run(s, { op: 'select', object: name, select: { all: true, domain: 'vertices' } });
+    const p = new Float32Array(s.selected_vertex_positions(name));
+    for (const b of new Uint8Array(p.buffer)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  }
+  console.log(`PLACE_POS_FNV ${h.toString(16)}`);
+  assert.equal(h.toString(16), PLACE_POS_FNV);
+  // The lint fails through wasm too, with a fix.
+  run(s, { op: 'transform', object: 'lid', target: 'object', translate: [0, 0.05, 0] });
+  const e = run(s, { op: 'check_contacts', ground: 'terrain', require: { floating: 0 } });
+  assert.equal(e.ok, false);
+  assert.equal(e.error.code, 'check_failed');
+  assert.ok(e.error.failures.some((f) => f.object === 'lid' && f.fix), JSON.stringify(e.error));
+  s.free();
+});
+
 // Pinned in tests_rig.rs too (native); measured equal on both.
 const RIG_SKIN_FNV = '86adef3cbb73bcd0';
 

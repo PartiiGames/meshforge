@@ -259,6 +259,39 @@ pub fn summarize(r: &Value) -> String {
             )
         });
     }
+    if let Some(p) = s("placement") {
+        let on: Vec<&str> = p["on"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let mut line = format!("placed on '{}': moved {}", on.join("', '"), p["moved"]);
+        if p.get("gap_closed").is_some() {
+            line.push_str(&format!(
+                ", gap closed {}, sink {}",
+                p["gap_closed"], p["sink"]
+            ));
+        }
+        parts.push(line);
+    }
+    if let Some(c) = s("contacts") {
+        let floating: Vec<&str> = c["floating"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f["object"].as_str()).collect())
+            .unwrap_or_default();
+        parts.push(format!(
+            "contacts ({} objects, ground {}): {} touching, {} intersecting, {} gaps; {}",
+            c["objects"],
+            c["ground"].as_str().unwrap_or(""),
+            c["contact"],
+            c["intersecting"],
+            c["gap"],
+            if floating.is_empty() {
+                "nothing floats".to_string()
+            } else {
+                format!("FLOATING: {}", floating.join(", "))
+            }
+        ));
+    }
     if s("renumbered") == Some(&json!(true)) {
         parts.push("RENUMBERED: old ids are void, query again".into());
     }

@@ -20,21 +20,20 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
    faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
    presentation render (no hatch, no depth cue).
 
-Y up, front +Z, metres; a prop sits on y = 0. Every object is exported:
-delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select again.
+Y up, front +Z, metres; a prop sits on y = 0. After `boolean`, `subdivide`,
+`decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
 
 - `create_primitive` kind, name?, center?=[0,0,0]. `cube`
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
-  capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5
-  minor_radius?=0.15; `capsule`
-  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
+  capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5 minor_radius?=0.15;
+  `capsule` radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
   nothing selected: the whole object.
-  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0],"pivot":"origin"}`
+  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0]}`
 - `boolean` object, with, mode union|difference|intersection; closed
   operands; `with` stays: delete it.
 - `delete_object` object. `duplicate` object, name?, translate?.
@@ -43,20 +42,22 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   rotate_copies?=true.
 - `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
   center?. Axis to axis, or capped: closed.
-- `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
-  in_box {min,max}, tag ("top","side","cap"), all true,
-  faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
+- `select` object, select: one of faces_facing [x,y,z], in_box {min,max},
+  tag ("top","side","cap"), all true, faces [ids], grow n, invert true;
+  mode?=replace|add|subtract|intersect.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30} or
   `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
-- `query` object, include: list of counts, bbox, volume (adds area, closed),
-  closed, validate, selection, tags. Bboxes: in `objects`.
-  Final check: `{"op":"query","objects":"*","include":["volume","closed"]}`
+- `query` object or objects "*", include [counts,bbox,volume,closed,
+  validate,selection,tags].
 - `pipe` path [[x,y,z],...], radius, name?, inner_radius?,
   smooth? n.
 - `export_glb` path?, objects?.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
   `transfer_weights` object, from.
-- Fit: `shrinkwrap` object, target, offset?; `snap_to_surface` object, target,
-  align_normal?; `check_poke_through` object, against.
+- Fit: `shrinkwrap`/`snap_to_surface` object, target; `check_poke_through`
+  object, against.
+- `place` object, on, at? [x,z], sink? (house 0.05), contact?=full|first(span);
+  `align` object, to, axis, mode?/target_mode? min|center|max.
+- Finish: `{"op":"check_contacts","require":{"floating":0}}` (ground: terrain).

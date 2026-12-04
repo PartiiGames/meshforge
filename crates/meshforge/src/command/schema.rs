@@ -211,6 +211,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("number", "JSON number (finite)"),
     ("int", "non-negative integer"),
     ("bool", "true or false"),
+    ("number[2]", "[x, z] array of 2 numbers"),
     ("number[3]", "[x, y, z] array of 3 numbers"),
     ("int[]", "array of non-negative integer ids"),
     ("int[2]", "array of 2 non-negative integer ids"),
@@ -1034,6 +1035,54 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"check_poke_through","object":"shirt","against":"body","clearance":0.004}"#,
     },
+    OpSpec {
+        op: "place",
+        summary: "Drops object (and with) along direction (default down) until it rests on on. contact full (default): its base reaches the lowest surface under its footprint, so no corner floats (a house on uneven terrain; higher ground goes into it); first: stops at the first touch (a deck across two banks, a lid). sink pushes it further in. Unlike snap_to_surface (one anchor to the closest point), place rests the whole footprint. Returns placement {on, moved, gap_closed, sink, contact_points, embed_max, missed, rotation_deg}.",
+        fields: &[
+            Field::req("object", "string", "The object to move."),
+            Field::req("on", "string | string[]", "The surface(s) to rest on: terrain, a deck, [\"bank_l\",\"bank_r\"]."),
+            Field::opt("at", "number[2]", "[x, z] for the centre of object's box before dropping (vertical direction only); default: where it is."),
+            Field::opt("sink", "number", "How far to push it in past the contact (houses on terrain: a few cm; negative leaves a gap).").def("0"),
+            Field::opt("align_normal", "bool", "Also tilt it so its up side follows the surface normal under its footprint.").def("false"),
+            Field::opt("direction", "number[3]", "Direction to drop along.").def("[0,-1,0]"),
+            Field::opt("contact", "string", "full: nothing of the footprint floats; first: the first touch (spans).")
+                .def("\"full\"")
+                .enums(&["full", "first"]),
+            Field::opt("with", "string[]", "More objects moved the same way (rails on a deck)."),
+        ],
+        example: r#"{"op":"place","object":"house","on":"terrain","sink":0.03}"#,
+    },
+    OpSpec {
+        op: "align",
+        summary: "Moves object (and with) along axis so its box's mode side (min, center, max) lines up with to's target_mode side, plus offset: a lid's bottom on a box's top (mode min, target_mode max), a door centred on a wall. Returns placement {on, moved}.",
+        fields: &[
+            Field::req("object", "string", "The object to move."),
+            Field::req("to", "string", "The object to line up with (does not move)."),
+            Field::req("axis", "string", "The axis to move along.").enums(&["x", "y", "z"]),
+            Field::opt("mode", "string", "object's box anchor.")
+                .def("\"center\"")
+                .enums(&["min", "center", "max"]),
+            Field::opt("target_mode", "string", "to's box anchor; default: the same as mode.").enums(&["min", "center", "max"]),
+            Field::opt("offset", "number", "Extra distance along the axis.").def("0"),
+            Field::opt("with", "string[]", "More objects moved by the same amount."),
+        ],
+        example: r#"{"op":"align","object":"lid","to":"box","axis":"y","mode":"min","target_mode":"max"}"#,
+    },
+    OpSpec {
+        op: "check_contacts",
+        summary: "Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {\"floating\":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies)}.",
+        fields: &[
+            Field::opt("objects", "string | string[]", "\"*\" (every object) or object names.").def("\"*\""),
+            Field::opt("ground", "string", "The ground object (terrain); default: the plane y = 0."),
+            Field::opt("tolerance", "number", "Surfaces closer than this touch.").def("0.002").at_least(0.0),
+            Field::opt("require", "object", "Most allowed; more fails with check_failed.").children(&[
+                Field::opt("floating", "int", "Floating objects allowed (0: everything stands on something)."),
+                Field::opt("intersecting", "int", "Intersecting pairs allowed (pairs with the ground do not count)."),
+            ]),
+            Field::opt("limit", "int", "Pairs listed (counts cover all).").def("64").range(1.0, 1024.0),
+        ],
+        example: r#"{"op":"check_contacts","ground":"terrain","require":{"floating":0}}"#,
+    },
 ];
 
 /// One key of the `select` selector.
@@ -1380,6 +1429,8 @@ errors! {
         "this meshforge build was compiled without the cargo feature the op needs (see unavailable_ops); nothing changed";
     OpFailed { op: String::new(), reason: String::new() } =>
         "the kernel refused the edit; reason says why";
+    CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), hint: String::new() } =>
+        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch)";
     Import { format: String::new(), reason: String::new() } =>
         "decoding an imported file failed";
     Export { reason: String::new() } =>
@@ -1768,6 +1819,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number" => num(v),
         "int" => int(v),
         "bool" => v.is_boolean(),
+        "number[2]" => arr(v, Some(2), &num),
         "number[3]" => arr(v, Some(3), &num),
         "number[3|4]" => arr(v, None, &num),
         "int[]" => arr(v, None, &int),
@@ -1929,6 +1981,7 @@ mod tests {
             "number" => json!(1.5),
             "int" => json!(1),
             "bool" => json!(true),
+            "number[2]" => json!([0.0, 0.0]),
             "number[3]" => json!([0.0, 1.0, 0.0]),
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
