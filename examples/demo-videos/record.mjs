@@ -26,7 +26,7 @@ const fps = +opt('--fps', '30');
 // --segment NAME: record only from the page's segments[NAME] (seconds) to the end, to <base>-seg-NAME.mp4.
 const segment = opt('--segment', null);
 const mfDir = process.env.MESHFORGE_DIR || '/home/k2/k2-agents/shared/modelii/meshforge-partii-0.3.1';
-const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2', 6: '6-weights' };
+const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2', 6: '6-weights', '6s': '6s-shoulder' };
 
 const roots = {
   '/mf/': mfDir,
@@ -59,7 +59,7 @@ const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, de
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto(`http://127.0.0.1:${port}/index.html?video=${video}`);
+await page.goto(`http://127.0.0.1:${port}/index.html?video=${video}${process.env.QS || ''}`);
 await page.waitForFunction(() => window.demoReady === true);
 const report = await page.evaluate(() => window.prepare());
 report.video = video;

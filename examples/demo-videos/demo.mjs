@@ -1383,10 +1383,49 @@ async function prepare6() {
   };
 }
 
+// 6s (stills only): new default weights, arm raised 150 degrees two ways:
+// upper arm only, or with the shoulder (clavicle) joint taking part of it.
+async function prepare6s() {
+  const solids = figureObjects.filter((o) => o !== 'collar' && o !== 'buttons');
+  const s = meshforge.session({});
+  for (const st of figureSteps) check(s.apply(st.cmds), st.caption);
+  check(s.apply({ op: 'create_skeleton', name: 'rig', joints: figureJoints }), 'create_skeleton');
+  check(s.apply([
+    ...solids.map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })),
+    { op: 'transfer_weights', object: 'collar', from: 'shirt' },
+    { op: 'transfer_weights', object: 'buttons', from: 'shirt' },
+  ]), 'auto_weights');
+  const glb = s.exportGlb(figureObjects);
+  const figs = [];
+  for (const x of [-0.45, 0.45]) {
+    const { root } = await loadGlb(glb);
+    root.position.x = x;
+    scene.add(root);
+    figs.push(bonesByName(root));
+  }
+  const sh = +(params.get('sh') || 35);
+  const T = 150;
+  return {
+    duration: 4,
+    renderAt(t) {
+      const k = Math.min(1, t / 3);
+      applyPose(figs[0], { L_upperarm: [0, 0, T * k], R_upperarm: [0, 0, -T * k] });
+      applyPose(figs[1], { L_shoulder: [0, 0, sh * k], R_shoulder: [0, 0, -sh * k], L_upperarm: [0, 0, (T - sh) * k], R_upperarm: [0, 0, -(T - sh) * k] });
+      setTitle('arm raised 150°, new default weights', 'left: upper arm only · right: shoulder joint takes ' + sh + '°, upper arm ' + (T - sh) + '°');
+      setCaption('');
+      setStep('');
+      const tg = new THREE.Vector3(0, 1.32, 0);
+      camera.position.set(0.25, 1.55, 2.3);
+      camera.lookAt(tg);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- entry ---
 window.prepare = async () => {
   const info = await meshforge.init();
-  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2, 6: prepare6 };
+  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2, 6: prepare6, '6s': prepare6s };
   const demo = await demos[VIDEO]();
   window.renderAt = demo.renderAt;
   demo.renderAt(0);
