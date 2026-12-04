@@ -265,7 +265,7 @@ const FIT_HASH_BATCH = [
   { op: 'create_primitive', kind: 'cube', name: 'stud', size: 0.1, center: [0.9, 0.3, 0.4] },
   { op: 'snap_to_surface', object: 'stud', target: 'rod', align_normal: true },
 ];
-const FIT_POS_FNV = '7f50305e5fe71383';
+const FIT_POS_FNV = '4e9523856822b92a';
 
 // Pinned in tests_rig.rs too (native); measured equal on both.
 const RIG_SKIN_FNV = '86adef3cbb73bcd0';

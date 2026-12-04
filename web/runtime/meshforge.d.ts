@@ -119,11 +119,11 @@ declare module "meshforge" {
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
-    fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number };
+    fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
-    poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[] };
+    poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[]; complete?: false };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1071,7 +1071,7 @@ declare module "meshforge" {
     /** Joint name prefixes the result must not use (e.g. hair_). */
     exclude_joints?: string[];
   }
-  /** Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed}.
+  /** Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Past an edge or corner of the target the offset follows the direction from the surface (the shell rounds creases). Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed, degenerate (zero-area faces), self_intersections (face pairs the wrap made cross)}.
    *  @example {"object":"shirt","offset":0.005,"op":"shrinkwrap","smooth":2,"target":"body"} */
   export interface ShrinkwrapCommand {
     op: "shrinkwrap";
@@ -1105,7 +1105,7 @@ declare module "meshforge" {
     /** Distance from the surface along its normal. Default 0. */
     offset?: number;
   }
-  /** Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0.
+  /** Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0; complete:false when the crossing count hit its work cap. Reads the garment's own mesh (its cage, so sample vertex ids are its ids) against the body's evaluated mesh (modifiers applied).
    *  @example {"against":"body","clearance":0.004,"object":"shirt","op":"check_poke_through"} */
   export interface CheckPokeThroughCommand {
     op: "check_poke_through";

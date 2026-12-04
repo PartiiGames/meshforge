@@ -723,7 +723,7 @@ mod tests {
     fn poke_through_pair_cap() {
         let body = FitTarget::new(&sphere(1.0, 64, 32)).unwrap();
         let g = Mesh::from_polygons(
-            &[[-5.0, 0.0, -5.0], [5.0, 0.0, -5.0], [0.0, 0.0, 5.0]],
+            &[[-5.0, 0.03, -5.0], [5.0, 0.03, -5.0], [0.0, 0.03, 5.0]],
             &[vec![0, 1, 2]],
         )
         .unwrap();

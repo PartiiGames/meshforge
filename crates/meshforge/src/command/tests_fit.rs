@@ -462,7 +462,7 @@ fn fit_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), FIT_POS_FNV);
 }
 
-const FIT_POS_FNV: &str = "7f50305e5fe71383";
+const FIT_POS_FNV: &str = "4e9523856822b92a";
 
 /// The committed mannequin is the one the batch builds: closed, valid,
 /// under 10k triangles.
