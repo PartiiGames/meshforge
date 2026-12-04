@@ -23,6 +23,8 @@ const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] :
 const outDir = opt('--out', join(here, 'out'));
 const stills = opt('--stills', null);
 const fps = +opt('--fps', '30');
+// --segment NAME: record only from the page's segments[NAME] (seconds) to the end, to <base>-seg-NAME.mp4.
+const segment = opt('--segment', null);
 const mfDir = process.env.MESHFORGE_DIR || '/home/k2/k2-agents/shared/modelii/meshforge-partii-0.3.1';
 const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2' };
 
@@ -82,12 +84,14 @@ if (stills) {
   }
 } else {
   const total = Math.round(report.duration * fps);
-  const sheetAt = new Set(Array.from({ length: 6 }, (_, i) => Math.round(((i + 0.5) / 6) * (total - 1))));
+  const first = segment ? Math.ceil(report.segments[segment] * fps - 1e-6) : 0;
+  report.first_frame = first;
+  const sheetAt = segment ? new Set() : new Set(Array.from({ length: 6 }, (_, i) => Math.round(((i + 0.5) / 6) * (total - 1))));
   const ff = spawn('nice', ['-n', '10', 'ffmpeg', '-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', '2', '-an', '-movflags', '+faststart', `${base}.mp4`], { stdio: ['pipe', 'inherit', 'inherit'] });
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', '2', '-an', '-movflags', '+faststart', segment ? `${base}-seg-${segment}.mp4` : `${base}.mp4`], { stdio: ['pipe', 'inherit', 'inherit'] });
   const done = new Promise((r, j) => ff.on('close', (c) => (c === 0 ? r() : j(new Error(`ffmpeg exit ${c}`)))));
   const sheet = [];
-  for (let i = 0; i < total; i++) {
+  for (let i = first; i < total; i++) {
     const img = await frame(i / fps);
     if (!ff.stdin.write(img)) await new Promise((r) => ff.stdin.once('drain', r));
     if (sheetAt.has(i)) {
@@ -100,7 +104,7 @@ if (stills) {
   ff.stdin.end();
   await done;
   // 6 frames, 3 x 2, each 640 x 360.
-  await new Promise((r, j) => {
+  if (!segment) await new Promise((r, j) => {
     const p = spawn('ffmpeg', ['-y', '-loglevel', 'error', ...sheet.flatMap((f) => ['-i', f]), '-filter_complex',
       `${sheet.map((_, i) => `[${i}:v]scale=640:360[v${i}]`).join(';')};${sheet.map((_, i) => `[v${i}]`).join('')}xstack=inputs=6:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0`, `${base}-sheet.png`], { stdio: 'inherit' });
     p.on('close', (c) => (c === 0 ? r() : j(new Error(`sheet exit ${c}`))));
@@ -111,7 +115,7 @@ if (stills) {
   report.fps = fps;
 }
 report.console_errors = errors;
-await writeFile(`${base}.json`, JSON.stringify(report, null, 1));
+await writeFile(segment ? `${base}-seg-${segment}.json` : `${base}.json`, JSON.stringify(report, null, 1));
 if (errors.length) console.error('console errors:', errors);
 await browser.close();
 server.close();

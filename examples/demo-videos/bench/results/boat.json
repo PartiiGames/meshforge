@@ -6,122 +6,123 @@
   "kernel": "6.8.0-117-generic"
  },
  "runs": 15,
- "load_start": 0.97,
- "load_end": 0.98,
+ "load_start": 0.85,
+ "load_end": 0.89,
  "meshforge_in_process_ms": {
-  "median": 16.32,
-  "min": 14.68,
-  "max": 21.72,
+  "median": 15.27,
+  "min": 15.06,
+  "max": 21.71,
   "tris": 6290,
   "steps": [
    {
-    "median_ms": 0.125,
+    "median_ms": 0.09,
     "step": "base: revolve a stepped profile"
    },
    {
-    "median_ms": 0.101,
+    "median_ms": 0.074,
     "step": "bolts: array a cylinder round the rim"
    },
    {
-    "median_ms": 0.958,
+    "median_ms": 0.914,
     "step": "turret: cylinder, bevel, union a shoulder axle"
    },
    {
-    "median_ms": 0.174,
+    "median_ms": 0.129,
     "step": "upper arm: a box, loop cuts, bevel"
    },
    {
-    "median_ms": 1.048,
+    "median_ms": 1.042,
     "step": "elbow: a torus and an axle, boolean union"
    },
    {
-    "median_ms": 0.082,
+    "median_ms": 0.049,
     "step": "forearm: loft a tapered section"
    },
    {
-    "median_ms": 0.138,
+    "median_ms": 0.106,
     "step": "wrist and gripper: cylinder, extruded fingers"
    },
    {
-    "median_ms": 7.888,
+    "median_ms": 7.613,
     "step": "a 24-tooth gear: cylinder + arrayed teeth, union, bore"
    },
    {
-    "median_ms": 5.156,
+    "median_ms": 5.064,
     "step": "a 15-tooth gear, the same way"
    },
    {
-    "median_ms": 0.239,
+    "median_ms": 0.156,
     "step": "a frame for the gears: box, inset, bevel, two axles"
    }
   ]
  },
  "meshforge_cli_process_ms": {
-  "median": 26.11
+  "median": 20.83
  },
  "meshforge_cli_startup_ms": {
-  "median": 3.27
+  "median": 2.17
  },
  "blender_in_script_ms": {
-  "median": 285.38,
-  "min": 263.57,
-  "max": 315.26,
+  "median": 215.7,
+  "min": 205.24,
+  "max": 237.19,
   "tris": 3674,
   "steps": [
    {
     "step": "base",
-    "median_ms": 5.36
+    "median_ms": 2.22
    },
    {
     "step": "bolts",
-    "median_ms": 11.97
+    "median_ms": 5.4
    },
    {
     "step": "turret",
-    "median_ms": 20.58
+    "median_ms": 15.24
    },
    {
     "step": "upper",
-    "median_ms": 1.71
+    "median_ms": 1.19
    },
    {
     "step": "elbow",
-    "median_ms": 37.29
+    "median_ms": 29.93
    },
    {
     "step": "forearm",
-    "median_ms": 1.62
+    "median_ms": 1.17
    },
    {
     "step": "hand",
-    "median_ms": 2.59
+    "median_ms": 2.17
    },
    {
     "step": "gearA",
-    "median_ms": 113.39
+    "median_ms": 91.9
    },
    {
     "step": "gearB",
-    "median_ms": 80.1
+    "median_ms": 65.93
    },
    {
     "step": "frame",
-    "median_ms": 4.34
+    "median_ms": 3.62
    }
   ]
  },
  "blender_process_ms": {
-  "median": 638.14
+  "median": 478.45
  },
  "blender_startup_ms": {
-  "median": 359.39
+  "median": 255.0
  },
  "blender_version": "5.0.1",
- "meshforge_sha": "dd22682b93181a202fbde90b5021b72f6d472bf2",
+ "meshforge_sha": "7043d131f2853cdfd7840e856402dd8eb03ca24c",
  "threads_note": "meshforge single thread; Blender default threads",
  "boat": {
   "size": "xlarge",
-  "sandbox": "bx_7zu4cecy",
-  "date": "2026-12-04"
+  "sandbox": "bx_azakhpf6",
+  "date": "2026-12-04",
+  "note": "re-timed after the Blender script fix (boolean material TRANSFER)"
  }
 }

@@ -1180,6 +1180,7 @@ async function prepare5v2() {
 
   return {
     duration: T.d1,
+    segments: { side_by_side: T.d0 },
     times: { per_command_sum_ms: +total.toFixed(2), full_build_median_ms: +fullMedian.toFixed(2), full_build_runs_ms: fulls.map((x) => +x.toFixed(2)), commands: frames.length, slowest: frames.map((f) => ({ op: f.cmd.op, ms: +f.ms.toFixed(2) })).sort((a, b2) => b2.ms - a.ms).slice(0, 5), blender_glb_tris: blTris, bench },
     renderAt(t) {
       let camA = 0.35 + t * 0.012;
