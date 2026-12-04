@@ -250,6 +250,14 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cc0/transfer/top", 0x241a33acd71a838d, 0x241a33acd71a838d),
     ("cc0/transfer/shorts/garments", 0xb1decc41b8f74613, 0),
     ("cc0/transfer/top/garments", 0x6d4122ef7e949b9c, 0),
+    // The W2 garment rules and the generated garments (design §21.4, §21.5):
+    // wasm32 measured equal to native, simd128 on and off (boat bx_gu3uh6j7).
+    ("cc0/transfer/shorts/v2", 0x5a26acce11bc09da, 0x5a26acce11bc09da),
+    ("cc0/transfer/top/v2", 0x6a867b5a12d040d2, 0x6a867b5a12d040d2),
+    ("cc0/garment/tee/v2", 0x28db76e7fa9c5483, 0x28db76e7fa9c5483),
+    ("cc0/garment/skirt/v2", 0x449f51ea08bcc20b, 0x449f51ea08bcc20b),
+    ("cc0/garment/cape/v2", 0xa278874fc5e48c24, 0xa278874fc5e48c24),
+    ("cc0/garment/hooded/v2", 0xed1426cf45bdb5f1, 0xed1426cf45bdb5f1),
 ];
 
 fn expected(name: &str) -> Option<u64> {
