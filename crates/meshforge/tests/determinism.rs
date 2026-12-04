@@ -24,6 +24,8 @@
 #![allow(clippy::needless_range_loop)]
 
 mod common;
+#[path = "support/garments.rs"]
+mod garments;
 use common::*;
 use meshforge::weights::{
     auto_weights_with, transfer_weights_with, AutoWeightsOptions, Influences4, ShoulderStyle,
@@ -187,6 +189,37 @@ fn cases() -> Vec<Case> {
                 };
                 let opts = TransferOptions::for_garments(&sk);
                 let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &opts).unwrap();
+                hash_out(&out)
+            }),
+        });
+        // The W2 garment rules (design §21.4).
+        let (gp, gt) = load_obj(&std::fs::read_to_string(cc0_dir().join(format!("{g}.obj"))).unwrap());
+        let (bp, bi, bw, sk) = (b.positions.clone(), idx.clone(), body_w.clone(), b.skel.clone());
+        v.push(Case {
+            name: format!("cc0/transfer/{g}/v2"),
+            run: Box::new(move || {
+                let gi = flat(&gt);
+                let src = SkinnedMeshRef {
+                    mesh: TriMeshRef::new(&bp, &bi),
+                    weights: &bw,
+                };
+                let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &TransferOptions::for_garments_v2(&sk)).unwrap();
+                hash_out(&out)
+            }),
+        });
+    }
+    // Generated garments fitted to the game body (design §21.5).
+    for g in garments::synth_garments(&b.positions, &b.skel) {
+        let (bp, bi, bw, sk) = (b.positions.clone(), idx.clone(), body_w.clone(), b.skel.clone());
+        v.push(Case {
+            name: format!("cc0/garment/{}/v2", g.name),
+            run: Box::new(move || {
+                let gi = flat(&g.tris);
+                let src = SkinnedMeshRef {
+                    mesh: TriMeshRef::new(&bp, &bi),
+                    weights: &bw,
+                };
+                let out = transfer_weights_with(&src, &TriMeshRef::new(&g.positions, &gi), &TransferOptions::for_garments_v2(&sk)).unwrap();
                 hash_out(&out)
             }),
         });

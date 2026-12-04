@@ -80,6 +80,10 @@ name = "determinism"
 required-features = ["weights"]
 
 [[test]]
+name = "garment_synth"
+required-features = ["weights"]
+
+[[test]]
 name = "auto_weights_hlab"
 required-features = ["weights", "gltf"]
 

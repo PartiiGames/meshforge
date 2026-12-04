@@ -12,6 +12,9 @@ use meshforge::weights::{
 use meshforge::{Point3, Skeleton};
 use std::path::PathBuf;
 
+#[path = "../../crates/meshforge/tests/support/garments.rs"]
+mod garments;
+
 fn fnv(h: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *h ^= b as u64;
@@ -132,5 +135,18 @@ pub fn run() {
         let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &TransferOptions::default())
             .unwrap();
         println!("    (\"cc0/transfer/{g}\", 0x{:016x}),", hash_out(&out));
+        // the W2 garment rules (design §21.4)
+        let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &TransferOptions::for_garments_v2(&skel)).unwrap();
+        println!("    (\"cc0/transfer/{g}/v2\", 0x{:016x}),", hash_out(&out));
+    }
+    // generated garments fitted to the game body (tests/support/garments.rs)
+    for g in garments::synth_garments(&bp, &skel) {
+        let gi: Vec<u32> = g.tris.iter().flatten().copied().collect();
+        let src = SkinnedMeshRef {
+            mesh: TriMeshRef::new(&bp, &bi),
+            weights: &bw,
+        };
+        let out = transfer_weights_with(&src, &TriMeshRef::new(&g.positions, &gi), &TransferOptions::for_garments_v2(&skel)).unwrap();
+        println!("    (\"cc0/garment/{}/v2\", 0x{:016x}),", g.name, hash_out(&out));
     }
 }

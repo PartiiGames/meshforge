@@ -146,7 +146,7 @@ fn neck_opening_finds_the_loop_nearest_the_neck() {
     // a top: an open tube from the waist (1.0) to the neck opening (1.45)
     let (pos, tris) = tube(0.15, 1.0, 1.45, 24, 9, false);
     let neck = [0.0, 1.55, 0.0];
-    let l = neck_opening(&pos, &tris, neck, 0.25).expect("an opening at the neck");
+    let l = neck_opening(&pos, &tris, neck, 0.25, 0.1).expect("an opening at the neck");
     assert_eq!(l.len(), 24);
     assert!(l.iter().all(|&v| (pos[v as usize][1] - 1.45).abs() < 1e-5), "the top loop, not the hem");
     // the band: 0 along the opening, growing down the tube
@@ -161,12 +161,24 @@ fn neck_opening_finds_the_loop_nearest_the_neck() {
 fn neck_opening_none_for_a_closed_garment() {
     // a closed piece (hood or stand collar sewn shut): no boundary at all
     let (pos, tris) = tube(0.15, 1.0, 1.45, 24, 9, true);
-    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25).is_none());
+    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25, 0.1).is_none());
 }
 
 #[test]
 fn neck_opening_none_for_an_opening_far_from_the_neck() {
     // a skirt: open at the waist (0.95) and the hem (0.55), far below the neck
     let (pos, tris) = tube(0.2, 0.55, 0.95, 24, 8, false);
-    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25).is_none());
+    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25, 0.1).is_none());
+}
+
+#[test]
+fn neck_opening_on_an_open_sheet_keeps_only_the_part_near_the_neck() {
+    // a cape: half a tube (one boundary loop round its top, sides and hem);
+    // only the top edge is the opening
+    let (pos, tris) = tube(0.15, 1.0, 1.45, 24, 9, false);
+    let keep: Vec<bool> = pos.iter().map(|p| p[2] <= 1e-6).collect();
+    let tris: Vec<[u32; 3]> = tris.into_iter().filter(|t| t.iter().all(|&v| keep[v as usize])).collect();
+    let l = neck_opening(&pos, &tris, [0.0, 1.55, -0.05], 0.25, 0.1).expect("the cape's top edge");
+    assert!(!l.is_empty());
+    assert!(l.iter().all(|&v| pos[v as usize][1] > 1.3), "only vertices near the neck: {:?}", l.iter().map(|&v| pos[v as usize][1]).collect::<Vec<_>>());
 }

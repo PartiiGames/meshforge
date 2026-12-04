@@ -319,6 +319,27 @@ impl TransferOptions {
     }
 }
 
+impl TransferOptions {
+    /// The garment preset with the garment rules of design §21.4 ("W2"):
+    /// [`Self::for_garments`] plus 8 rounds of garment smoothing (scaled by
+    /// the mesh's edge length), the collar rule as a band from the neck
+    /// opening, and arm-dominant rows held near the skin. Every rule is
+    /// derived from the skeleton and the garment's geometry, so it suits
+    /// any garment, generated ones included. On hlab's 96 library tops
+    /// (35 poses each, against hlab's own weights) it halves the folds over
+    /// 80° compared with [`Self::for_garments`] and keeps skin-through at
+    /// about half of hlab's.
+    pub fn for_garments_v2(skel: &Skeleton) -> Self {
+        TransferOptions {
+            garment_smoothing: 8,
+            neck_collar: true,
+            garment_band: true,
+            hold_arm_rows: true,
+            ..Self::for_garments(skel)
+        }
+    }
+}
+
 /// Default of [`AutoWeightsOptions::sleeve_hand_cap`] and of the cap in
 /// [`TransferOptions::for_garments`].
 const SLEEVE_HAND_CAP: f32 = 0.45;

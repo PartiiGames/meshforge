@@ -78,6 +78,10 @@ pub struct TransferStats {
     pub exact_distance: f32,
     /// Match distance used (model units).
     pub max_distance: f32,
+    /// Welded vertices in the collar zone ([`TransferOptions::neck_collar`]
+    /// with [`TransferOptions::garment_band`]); 0 when the garment has no
+    /// neck opening (no collar rule ran) or the rule is off.
+    pub collar_vertices: usize,
 }
 
 /// Transfers skin weights from `src` onto `dst` (design §7 customer
@@ -658,7 +662,7 @@ impl GarmentCtx {
     /// `0.10·k`. `None` when there is no such opening.
     fn collar_band(&self, pos: &[Point3], tris: &[[u32; 3]]) -> Option<Vec<f32>> {
         let neck = self.neck?;
-        let loop_v = neck_opening(pos, tris, neck, 0.15 * self.k)?;
+        let loop_v = neck_opening(pos, tris, neck, 0.15 * self.k, 0.10 * self.k)?;
         let d = geodesic_from(pos, tris, &loop_v, 0.10 * self.k);
         let (a, b) = (0.05 * self.k, 0.10 * self.k);
         Some(
@@ -680,10 +684,10 @@ impl GarmentCtx {
 
 /// The boundary loop of `tris` nearest `neck` (by its closest vertex),
 /// when that vertex is within `max_d`: the vertices of a garment's neck
-/// opening. `None` for a closed garment or an opening far from the neck (a
+/// opening, those within `spread` of the closest one's distance. `None` for a closed garment or an opening far from the neck (a
 /// skirt's waist). Boundary edges are those used by exactly one triangle;
 /// loops are their connected components.
-pub(crate) fn neck_opening(pos: &[Point3], tris: &[[u32; 3]], neck: Point3, max_d: f32) -> Option<Vec<u32>> {
+pub(crate) fn neck_opening(pos: &[Point3], tris: &[[u32; 3]], neck: Point3, max_d: f32, spread: f32) -> Option<Vec<u32>> {
     let mut count: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
     for t in tris {
         for q in 0..3 {
@@ -721,7 +725,9 @@ pub(crate) fn neck_opening(pos: &[Point3], tris: &[[u32; 3]], neck: Point3, max_
             best = Some((d, comp));
         }
     }
-    best.map(|b| b.1)
+    // only the loop's part near the neck: on an open sheet (a cape) the
+    // one boundary loop also runs down the sides and the hem
+    best.map(|(d, comp)| comp.into_iter().filter(|&v| length(sub(pos[v as usize], neck)) <= d + spread).collect())
 }
 
 /// Distance along the mesh's edges from `seeds` (Dijkstra), capped at
@@ -1325,6 +1331,9 @@ pub fn transfer_weights_prepared(
         if opts.neck_collar {
             if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
                 let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&w.positions, &w.tris)) } else { None };
+                if let Some(Some(b)) = &band {
+                    stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
+                }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
                 neck_collar(&source, cc, rig, &w.positions, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds);
             }

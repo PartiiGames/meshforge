@@ -883,12 +883,55 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         let (sh0, sha0) = skin_out(&ph0);
         for (var, oj, ow, _) in &ours {
             let po0 = topc.posed_rows_nomorph(Some(ai), oj, ow);
-            let fo0 = f(&po0);
+            let (fo0, edge, at, _) = fold(&trest, &po0, &topc.tris, &panel);
             let (so0, soa0) = skin_out(&po0);
-            lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}\t{var}"));
+            // the worst edge's rest centre (cm), for the triage by region
+            lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}\t{var}\t{:.1},{:.1},{:.1}", at[0] * 100.0, at[1] * 100.0, at[2] * 100.0));
+            // HLAB_GK_DUMP="body/top/tier/pose;…": the worst edge's rows,
+            // ours against hlab's, and the nearest skin vertex's
+            let want = format!("{body}/{top}/{tier}/{pose}");
+            if var == "w2" && std::env::var("HLAB_GK_DUMP").is_ok_and(|d| d.split(';').any(|x| x == want)) {
+                let key = |p: P3| p.map(|x| (x * 1e5).round() as i32);
+                let (ka, kb) = (key(trest[edge.0 as usize]), key(trest[edge.1 as usize]));
+                let mut vs: Vec<usize> = Vec::new();
+                for t in &topc.tris {
+                    let ks: Vec<[i32; 3]> = t.iter().map(|&v| key(trest[v as usize])).collect();
+                    if ks.contains(&ka) && ks.contains(&kb) {
+                        vs.extend(t.iter().map(|&v| v as usize).filter(|v| !vs.contains(v)).collect::<Vec<_>>());
+                    }
+                }
+                let row = |j: &[usize; 4], w: &[f32; 4]| -> String {
+                    let mut r: Vec<(usize, f32)> = (0..4).map(|q| (j[q], w[q])).filter(|x| x.1 > 0.0).collect();
+                    r.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    r.iter().map(|(j, w)| format!("{} {w:.2}", short(&topc.names[*j]))).collect::<Vec<_>>().join(", ")
+                };
+                eprintln!("DUMP {want}: ours {fo0:.1} (hlab {fh0:.1}) at [{:.1},{:.1},{:.1}]", at[0] * 100.0, at[1] * 100.0, at[2] * 100.0);
+                for v in vs {
+                    let (si, sd) = (0..nsv).map(|i| (i, length(sub(srest[i], trest[v])))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                    eprintln!("DUMP   v{v} {} moved ours {} hlab {} | ours {} | hlab {} | skin {} ({:.1} cm) {}", cm(trest[v]), cm(sub(po0[v], trest[v])), cm(sub(ph0[v], trest[v])), row(&oj[v], &ow[v]), row(&topc.joints[v], &topc.weights[v]), cm(srest[si]), sd * 100.0, row(&skin_all.joints[si], &skin_all.weights[si]));
+                }
+            }
         }
     }
     eprintln!("== {body} {top} {tier}: skin {nsv} v / top {} v, k {k:.3}, transfer {} ms, {} covered skin triangles", trest.len(), ours.iter().map(|o| format!("{} {:.0}", o.0, o.3)).collect::<Vec<_>>().join(" / "), covered.len());
+    // joints for the triage (cm): neck, left upper arm, hips
+    let jn = |n: &str| topc.joint_pos(n).map(|x| x * 100.0);
+    println!("GJ\t{body}\t{top}\t{tier}\t{:?}\t{:?}\t{:?}", jn("mixamorig:Neck"), jn("mixamorig:LeftArm"), jn("mixamorig:Hips"));
+    // HLAB_GK_WRITE=<dir>: the w2 weights for hlab's tool (design §21.5;
+    // the format is a guess at WEIGHTS_FORMAT.md until it arrives): per
+    // vertex of the top primitive, in its order, 4 joint names and 4
+    // weights, tab separated
+    if let (Some(dir), Some((_, oj, ow, _))) = (std::env::var_os("HLAB_GK_WRITE"), ours.iter().find(|o| o.0 == "w2")) {
+        let d = PathBuf::from(dir).join(body).join(top);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut text = format!("# meshforge garment weights (TransferOptions::for_garments_v2), {body} {top} {tier}, {} vertices\n# j0\tj1\tj2\tj3\tw0\tw1\tw2\tw3\n", oj.len());
+        for v in 0..oj.len() {
+            let mut r: Vec<(usize, f32)> = (0..4).map(|q| (oj[v][q], ow[v][q])).collect();
+            r.sort_by(|a, b| b.1.total_cmp(&a.1));
+            text += &format!("{}\t{}\n", r.iter().map(|x| topc.names[x.0].clone()).collect::<Vec<_>>().join("\t"), r.iter().map(|x| format!("{:.6}", x.1)).collect::<Vec<_>>().join("\t"));
+        }
+        std::fs::write(d.join(format!("{tier}.weights.tsv")), text).unwrap();
+    }
     for l in lines {
         println!("{l}");
     }
