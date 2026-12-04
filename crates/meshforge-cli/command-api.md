@@ -528,7 +528,7 @@ edges meet get a patch of quads. Name the edges with exactly one of:
   `{"edges":"vertical"}`, `{"edges":"horizontal"}` or `{"edges":"boundary"}`;
 * nothing: the current selection (a face selection bevels its border).
 
-`width` is the bevel size, measured per `width_mode`: `offset` (default:
+`width` (0 to 1000000) is the bevel size, measured per `width_mode`: `offset` (default:
 from the old edge along each face), `width` (across the new strip), `depth`
 (from the old edge in to the strip) or `percent` (of the neighbouring edge
 lengths). `clamp` (default true) shrinks the width where bevels would
@@ -1509,7 +1509,8 @@ from the text without whitespace, i.e. when some characters are missing.
 
 Errors: `invalid_argument` (field `text`) for text with nothing to draw
 (only spaces, or no character the font has) or over 10000 characters;
-(field `size`, `depth`, `line_spacing`) for values that are not > 0;
+(field `size`, `depth`) outside 0.0001..=10000, (field `line_spacing`)
+for values that are not > 0;
 `object_exists` if `name` (or one of `name/0`, `name/1`, ...) is taken;
 `budget_exceeded` (field `text`) when the text has more faces than
 `max_faces`; `invalid_argument` (field `font`) for a font that is not

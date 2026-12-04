@@ -1,8 +1,10 @@
 //! Regression tests for bugs the fuzz targets (`fuzz/`) found, each built
 //! from the minimised input.
 
+#[cfg(feature = "bevel")]
 use meshforge::{EdgeId, Mesh, VertId};
 
+#[cfg(feature = "bevel")]
 fn edges(m: &Mesh, pairs: &[(u32, u32)]) -> Vec<EdgeId> {
     m.edges()
         .filter(|&e| {
@@ -94,7 +96,7 @@ fn create_text_rejects_extreme_size_and_depth() {
 /// fuzz target `bevel_inset_extrude`: widths near `f32::MAX` (1e37 and up)
 /// overflowed to infinite or NaN positions and UVs, or an internal error.
 /// Widths are now limited to 0..=1000000 (kernel, command and modifier).
-#[cfg(feature = "command")]
+#[cfg(all(feature = "command", feature = "bevel"))]
 #[test]
 fn bevel_rejects_overflowing_width() {
     use meshforge::command::Session;
