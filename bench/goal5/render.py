@@ -13,7 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 VIEWS = {  # file: preview arguments
     "sheet.png": ["--size", "512"],                                   # front, side, top, iso, labelled
     "hero.png": ["--views", "iso", "--size", "1024", "--no-labels"],  # large 3/4 view
-    "distance.png": ["--views", "iso,front", "--size", "128", "--no-labels"],  # game distance
+    "distance.png": ["--views", "iso,front", "--size", "128", "--no-labels", "--no-depth-cue"],  # game distance (the depth cue turns small tiles dark: pass 1 judges read a black seat)
     "wire.png": ["--views", "iso", "--size", "768", "--wireframe", "--no-labels"],  # topology
 }
 
