@@ -230,6 +230,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of skeleton joints {name: string, parent?: string, head: [x,y,z], tail?: [x,y,z]}, parents first",
     ),
     (
+        "joint rotations",
+        "object of joint name -> [rx, ry, rz] Euler angles, e.g. {\"knee\": [60, 0, 0]}",
+    ),
+    (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
     ),
@@ -656,6 +660,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("angle_deg", "number", "auto only: edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
+            Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -827,6 +832,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
             Field::opt("z_up", "bool", "Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y).").def("false"),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64)."),
+            Field::opt("posed", "bool", "Write posed objects (see pose) in their pose, for a 3D print of a posed figure (false: the bind pose).").def("false"),
         ],
         example: r#"{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}"#,
     },
@@ -1083,6 +1089,19 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("limit", "int", "Pairs listed (counts cover all).").def("64").range(1.0, 1024.0),
         ],
         example: r#"{"op":"check_contacts","ground":"terrain","require":{"floating":0}}"#,
+    },
+    OpSpec {
+        op: "pose",
+        summary: "Poses a skinned object to see it bend: rotations per joint, stored on the object (the bind mesh, its skin and what edits act on are unchanged). Preview shows the posed mesh (linear blend skinning) and query adds pose (posed bbox, volume, closed); export_glb writes the bind mesh and skin (pose_clip adds the pose as an animation). Returns pose {skeleton, rotations, bbox, bind_bbox, max_offset, volume, closed, objects}; bbox elsewhere (query, the objects summary) stays the bind pose.",
+        fields: &[
+            Field::opt("object", "string", "A skinned object (auto_weights, transfer_weights, or an imported rigged .glb). Required unless skeleton."),
+            Field::opt("skeleton", "string", "Instead of object: pose every object bound to this skeleton (a body and its clothes) in one undo step."),
+            Field::opt("rotations", "joint rotations", "Joint name -> [rx, ry, rz]: Euler angles applied about X, then Y, then Z, in the joint's own bind frame (create_skeleton joints: the world axes), about the joint, on top of its bind; children follow. Joints not named stay in bind pose. Required unless reset."),
+            Field::opt("degrees", "bool", "Angles in degrees; false: radians.").def("true"),
+            Field::opt("merge", "bool", "Keep the joints already posed and change only these (false: these rotations replace the whole pose).").def("false"),
+            Field::opt("reset", "bool", "Back to the bind pose (alone, without rotations).").def("false"),
+        ],
+        example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
     },
 ];
 
@@ -1832,6 +1851,9 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
         "section[]" | "joint[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "joint rotations" => v
+            .as_object()
+            .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
@@ -2004,6 +2026,7 @@ mod tests {
             "number[3|4]" => json!([0.5, 0.5, 0.5]),
             "object" => json!({}),
             "modifier keys" => json!({"enabled": true}),
+            "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
             t => panic!("type {t:?} is not in TYPES' sample list"),

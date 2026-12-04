@@ -102,8 +102,8 @@ impl Session {
     /// Indexed render data for `object` (normals as `export_glb`: `"auto"`
     /// with `angle_deg`, `"flat"`, `"smooth"` or `"keep"`), triangles grouped
     /// by material. `cage`: the object's own mesh instead of its evaluated
-    /// modifier stack. `undefined` if the object does not exist; throws on a
-    /// bad `normals` / `angle_deg`.
+    /// modifier stack (and pose). `undefined` if the object does not exist;
+    /// throws on a bad `normals` / `angle_deg`.
     pub fn render_data(
         &self,
         object: &str,
@@ -115,10 +115,14 @@ impl Session {
             crate::render::parse_normals(normals, angle_deg).map_err(|e| JsError::new(&e))?;
         Ok(self.inner.object(object).map(|o| {
             let mats = self.inner.materials();
-            if cage || o.modifiers.is_empty() {
+            if cage || (o.modifiers.is_empty() && o.pose().is_none()) {
                 crate::render::render_data(&o.mesh, mats, mode)
             } else {
-                crate::render::render_data(&o.evaluated(), mats, mode)
+                let m = self
+                    .inner
+                    .display_mesh(object)
+                    .unwrap_or_else(|| o.evaluated());
+                crate::render::render_data(&m, mats, mode)
             }
         }))
     }
@@ -143,7 +147,8 @@ impl Session {
         reply.to_string()
     }
 
-    /// Render buffers for `object` with its modifier stack evaluated, or
+    /// Render buffers for `object` with its modifier stack evaluated (and
+    /// its pose applied, see the `pose` command), or
     /// `undefined` if it does not exist. `flat`: faceted, one render vertex
     /// per triangle corner, with UVs; otherwise smooth, one render vertex per
     /// mesh vertex. With modifiers, `tri_faces` index the evaluated mesh.

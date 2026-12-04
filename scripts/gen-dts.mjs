@@ -43,6 +43,7 @@ function tsType(f, indent) {
     case 'number | number[2]': return 'number | [number, number]';
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
+    case 'joint rotations': return 'Record<string, Vec3>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'string | string[]': return 'string | string[]';
     case 'number | number[3]': return 'number | Vec3';
@@ -260,6 +261,8 @@ const API = `declare module "meshforge" {
     placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
     /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
+    /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
+    pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

@@ -114,3 +114,126 @@ fn cc0_attachment_ratio() {
         .count();
     assert!((un as f32) < 0.08 * p.len() as f32, "{un} of {}", p.len());
 }
+
+/// The risky direction of the surface-joint rule (design §20): garments
+/// over an UNCUT body that enclose a joint the body also holds deep
+/// inside (a helmet over the head, a glove over the hand and fingers, a
+/// shoe over the foot and toes) stay garments, weighted by transfer from
+/// the body, and never become body shells.
+#[test]
+fn garments_over_an_uncut_body_stay_transferred() {
+    let Some((p0, t0, skel)) = cc0("game") else {
+        return;
+    };
+    let idx0: Vec<u32> = t0.iter().flatten().copied().collect();
+    let wd = weld(&TriMeshRef::new(&p0, &idx0), 1e-5);
+    let (pos, tris) = (wd.positions.clone(), wd.tris.clone());
+    let shells = Shells::new(&pos, &tris);
+    let skin = shells.largest().unwrap();
+    let rig = Rig::new(&skel, &default_roles(&skel));
+    let joint = |n: &str| {
+        let j = skel.bones.iter().position(|b| b.name == n).unwrap();
+        rig.pos[j]
+    };
+    let nearest = |p: Point3| -> &str {
+        let b = rig
+            .bones
+            .iter()
+            .min_by(|a, b| a.closest(p).1.total_cmp(&b.closest(p).1))
+            .unwrap();
+        skel.bones[b.joint as usize].name.as_str()
+    };
+    // Area-weighted vertex normals of the skin.
+    let mut nrm = vec![[0f32; 3]; pos.len()];
+    for &t in shells.shell_tris(skin) {
+        let [a, b, c] = tris[t as usize];
+        let f = cross(
+            sub(pos[b as usize], pos[a as usize]),
+            sub(pos[c as usize], pos[a as usize]),
+        );
+        for v in [a, b, c] {
+            nrm[v as usize] = add(nrm[v as usize], f);
+        }
+    }
+    // (name, key joint, chain name parts, extra radius around the key
+    // joint, offset off the skin).
+    let garments = [
+        ("helmet", "mixamorig:Head", &["Head", "Neck"][..], 0.06, 0.015),
+        ("glove", "mixamorig:LeftHand", &["LeftHand"][..], 0.05, 0.004),
+        ("shoe", "mixamorig:LeftFoot", &["LeftFoot", "LeftToe"][..], 0.06, 0.008),
+    ];
+    let (mut gp, mut gt) = (pos.clone(), tris.clone());
+    let mut built = Vec::new();
+    for (name, key, chain, r, off) in garments {
+        let kp = joint(key);
+        let inside: Vec<bool> = pos
+            .iter()
+            .map(|&p| {
+                let n = nearest(p);
+                chain.iter().any(|c| n.contains(c)) || length(sub(p, kp)) < r
+            })
+            .collect();
+        // The patch of skin under the garment: its largest connected piece
+        // (stray bits, such as the inside of the mouth, are no garment).
+        let patch: Vec<[u32; 3]> = shells
+            .shell_tris(skin)
+            .iter()
+            .map(|&t| tris[t as usize])
+            .filter(|tri| tri.iter().all(|&v| inside[v as usize]))
+            .collect();
+        let ps = Shells::new(&pos, &patch);
+        let keep = ps.largest().unwrap();
+        let base = gp.len() as u32;
+        let mut map = vec![u32::MAX; pos.len()];
+        let mut g_tris = Vec::new();
+        for &t in ps.shell_tris(keep) {
+            let tri = patch[t as usize];
+            g_tris.push(tri.map(|v| {
+                if map[v as usize] == u32::MAX {
+                    map[v as usize] = gp.len() as u32;
+                    let l = length(nrm[v as usize]).max(1e-20);
+                    gp.push(add(pos[v as usize], scale(nrm[v as usize], off / l)));
+                }
+                map[v as usize]
+            }));
+        }
+        // The garment really encloses its key joint.
+        let w = winding_number(
+            kp,
+            &gp,
+            &g_tris,
+            &(0..g_tris.len() as u32).collect::<Vec<_>>(),
+        );
+        assert!(w > 0.5, "{name} does not enclose {key} (winding {w})");
+        built.push((name, base, gp.len() as u32 - base));
+        gt.extend(g_tris);
+    }
+    let idx: Vec<u32> = gt.iter().flatten().copied().collect();
+    let out = auto_weights_with(
+        &TriMeshRef::new(&gp, &idx),
+        &skel,
+        &AutoWeightsOptions::default(),
+    )
+    .unwrap();
+    // Shells are numbered by first triangle: the body's come first.
+    let body_shells = shells.count();
+    let rep = &out.report.shells;
+    assert!(rep.len() > body_shells, "{} shells", rep.len());
+    for (i, s) in rep.iter().enumerate().skip(body_shells) {
+        assert_ne!(
+            s.role,
+            ShellRole::Body,
+            "garment shell {i} ({} vertices; garments {built:?}) became body",
+            s.vertices
+        );
+        assert_eq!(
+            s.method,
+            ShellMethod::Transfer,
+            "garment shell {i}: {s:?}; all garment shells {:?}",
+            &rep[body_shells..]
+        );
+    }
+    let garment_verts: usize = rep.iter().skip(body_shells).map(|s| s.vertices).sum();
+    let built_verts: u32 = built.iter().map(|b| b.2).sum();
+    assert_eq!(garment_verts, built_verts as usize, "{built:?}");
+}

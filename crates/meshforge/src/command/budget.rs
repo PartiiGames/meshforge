@@ -667,6 +667,8 @@ impl Session {
             | Command::CheckPokeThrough { .. } => None,
             // Placement moves whole objects; the contact lint only reads.
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
+            // A pose moves vertices only (in the preview, never the mesh).
+            Command::Pose { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

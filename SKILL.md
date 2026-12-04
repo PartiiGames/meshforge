@@ -5,22 +5,22 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
+JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
 
 ## Loop
 
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
-   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` steps back.
+   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
 2. Replies list only news (payloads, select counts, `warnings`), `applied`
    and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
    per changed object.
-3. Ops not below: `meshforge ops OP1 OP2` (one line each); unknown fields
-   are errors. Index: `meshforge ops`.
+3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
+   fields are errors.
 4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
    faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
-   render.
+   render; `--skeleton`: bones.
 
-Y up, front +Z, metres; a prop sits on y = 0. After `boolean`, `subdivide`,
+Y up, front +Z, metres; props sit on y = 0. After `boolean`, `subdivide`,
 `decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
@@ -55,10 +55,11 @@ Y up, front +Z, metres; a prop sits on y = 0. After `boolean`, `subdivide`,
   smooth? n.
 - `export_glb` path?, objects?.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from.
+  `transfer_weights` object, from; `pose` object, rotations {"knee":[60,0,0]}
+  or reset.
 - Fit: `shrinkwrap`/`snap_to_surface` object, target; `check_poke_through`
   object, against.
-- `place` object, on, at? [x,z], sink? (house 0.05), contact?=full|first;
-  `align` object, to, axis, mode?/target_mode? min|center|max.
+- `place` object, on, at? [x,z], sink?, contact?=full|first;
+  `align` object, to, axis, mode?/target_mode?.
 - Finish: `{"op":"check_contacts","require":{"floating":0}}` (ground: terrain).
-  Every object is exported: delete cutters, helpers.
+  All objects export: delete cutters, helpers.

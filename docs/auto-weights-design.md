@@ -1579,6 +1579,45 @@ hashes (job e901def4, luzz).
 - clippy with `-D warnings`;
 - `scripts/check-features.sh`.
 
+## 20. Separate parts, and the armpit (demo mannequin, 2026-12-04)
+
+Input: the demo mannequin (`testdata/synth/rig_mannequin.json`, meshforge
+commands only, mirror-built and dressed; tests in
+`command/tests_rig_multipart.rs`).
+
+**Separate parts in one call.** The hands are separate capsules; each wrist
+joint sits exactly on the end cap of the shirt's sleeve. §3.1 makes a small
+shell body only if it encloses a joint that no large body shell encloses,
+tested by the winding number. On the cap the shirt's winding number is
+about 0.5 (1.000 on the left wrist, 0.755 on the right: the mirrored
+triangulations round differently), so both hands, or only one, were taken
+as held by the shirt and got the forearm's weights by transfer (0 hand
+vertices; a per-part call gives 66). Fix: a large shell holds such a joint
+only if the joint lies deeper below its surface than
+`SURFACE_JOINT_FRAC` (0.25) of its depth in the small shell. A joint on a
+surface is ambiguous for the winding number but not for the distance, and
+jeans over an uncut leg (the knee deep in both) keep their old role.
+
+**The armpit.** Attachment is by straight-line distance to the nearest
+bone that a ray from the vertex reaches without crossing the body's own
+surface (§4.1); the heat then diffuses along the connected surface. No
+torso vertex below the armpit attaches to the upper arm (they attach to
+the spine, hips and thighs), but the shirt is one surface with its
+sleeves, and the torso sits far from every bone (0.15 to 0.2 m), so its
+attachment (`1/d²`) is weak and the upper arm's heat flows over the seam
+and down the torso side (raw heat 0.06 to 0.25 there). Measured on the
+shirt, torso vertices below the lowest seam point, both arms raised 150°
+at the upper-arm joints:
+
+| weights | torso verts below seam | upper-arm w > 0.05 | sleeve distance of those (min/median/max m) | max arm w | displacement max / mean (m) | moved > 1 mm |
+|---|---|---|---|---|---|---|
+| meshforge, per part | 112 | 52 | 0.005 / 0.107 / 0.195 | 0.62 | 0.102 / 0.026 | 62 |
+| meshforge, one call | 112 | 62 | 0.005 / 0.110 / 0.195 | 0.58 | 0.095 / 0.032 | 62 |
+| Blender 5.0.1 automatic weights | 112 | 26 | 0.005 / 0.063 / 0.112 | 0.71 | 0.117 / 0.012 | 40 |
+
+Not fixed here: a fix changes the single-body solve (and the pinned
+hashes), so it waits for a decision.
+
 ## Method sources and patent status
 
 | Method | Source | Status |

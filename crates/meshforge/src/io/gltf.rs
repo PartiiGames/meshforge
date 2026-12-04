@@ -83,6 +83,8 @@ pub struct ExportOptions {
     /// glTF materials, indexed by the face `material` layer. Indices without
     /// an entry get a plain placeholder material.
     pub materials: Vec<Material>,
+    /// A pose to write as a one-key animation clip (default none).
+    pub pose_clip: Option<PoseClip>,
 }
 
 impl Default for ExportOptions {
@@ -91,7 +93,100 @@ impl Default for ExportOptions {
             max_influences: 4,
             normals: ExportNormals::Keep,
             materials: Vec::new(),
+            pose_clip: None,
         }
+    }
+}
+
+/// A static pose exported as a glTF animation with one keyframe (time 0)
+/// per posed joint, so viewers (three.js `AnimationMixer`, Blender) show
+/// it. The joints it rotates are written with `translation` / `rotation` /
+/// `scale` instead of `matrix` (glTF animates only those); the mesh, the
+/// skin and the inverse bind matrices are unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseClip {
+    /// Animation name.
+    pub name: String,
+    /// Per scene skeleton, per bone: a rotation applied in the bone's bind
+    /// frame on top of its bind ([`Skeleton::pose_world`] convention), or
+    /// `None` to leave the bone at bind.
+    pub rotations: Vec<Vec<Option<Mat4>>>,
+}
+
+/// `(translation, rotation quaternion [x, y, z, w], scale)` of an affine
+/// matrix without shear. A negative determinant flips the X scale.
+fn decompose_trs(m: &Mat4) -> ([f32; 3], [f32; 4], [f32; 3]) {
+    let col = |c: usize| [m[c * 4], m[c * 4 + 1], m[c * 4 + 2]];
+    let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let (c0, c1, c2) = (col(0), col(1), col(2));
+    let mut sc = [len(c0), len(c1), len(c2)];
+    let det = c0[0] * (c1[1] * c2[2] - c1[2] * c2[1]) - c1[0] * (c0[1] * c2[2] - c0[2] * c2[1])
+        + c2[0] * (c0[1] * c1[2] - c0[2] * c1[1]);
+    if det < 0.0 {
+        sc[0] = -sc[0];
+    }
+    let n = |v: [f32; 3], k: f32| if k != 0.0 { v.map(|x| x / k) } else { v };
+    let r = [n(c0, sc[0]), n(c1, sc[1]), n(c2, sc[2])];
+    ([m[12], m[13], m[14]], quat_from_rot(&r), sc)
+}
+
+/// Unit quaternion `[x, y, z, w]` of a rotation given by its columns.
+fn quat_from_rot(c: &[[f32; 3]; 3]) -> [f32; 4] {
+    // e(row, col)
+    let e = |r: usize, k: usize| c[k][r];
+    let tr = e(0, 0) + e(1, 1) + e(2, 2);
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            (e(2, 1) - e(1, 2)) / s,
+            (e(0, 2) - e(2, 0)) / s,
+            (e(1, 0) - e(0, 1)) / s,
+            0.25 * s,
+        ]
+    } else if e(0, 0) > e(1, 1) && e(0, 0) > e(2, 2) {
+        let s = (1.0 + e(0, 0) - e(1, 1) - e(2, 2)).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (e(0, 1) + e(1, 0)) / s,
+            (e(0, 2) + e(2, 0)) / s,
+            (e(2, 1) - e(1, 2)) / s,
+        ]
+    } else if e(1, 1) > e(2, 2) {
+        let s = (1.0 + e(1, 1) - e(0, 0) - e(2, 2)).sqrt() * 2.0;
+        [
+            (e(0, 1) + e(1, 0)) / s,
+            0.25 * s,
+            (e(1, 2) + e(2, 1)) / s,
+            (e(0, 2) - e(2, 0)) / s,
+        ]
+    } else {
+        let s = (1.0 + e(2, 2) - e(0, 0) - e(1, 1)).sqrt() * 2.0;
+        [
+            (e(0, 2) + e(2, 0)) / s,
+            (e(1, 2) + e(2, 1)) / s,
+            0.25 * s,
+            (e(1, 0) - e(0, 1)) / s,
+        ]
+    };
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if l > 0.0 && l.is_finite() {
+        q.map(|x| x / l)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Writes `trs` on a node as glTF `translation` / `rotation` / `scale`,
+/// leaving out identity parts.
+fn put_trs(n: &mut Value, (t, q, sc): ([f32; 3], [f32; 4], [f32; 3])) {
+    if t != [0.0; 3] {
+        n["translation"] = json!(t.to_vec());
+    }
+    if q != [0.0, 0.0, 0.0, 1.0] {
+        n["rotation"] = json!(q.to_vec());
+    }
+    if sc != [1.0; 3] {
+        n["scale"] = json!(sc.to_vec());
     }
 }
 
@@ -158,6 +253,10 @@ pub struct ExportStats {
     pub vertices: usize,
     /// Triangles written.
     pub triangles: usize,
+    /// Joints of a [`PoseClip`] whose bind has a non-uniform scale: glTF
+    /// applies TRS as `T * R * S`, so their animated rotation is only
+    /// approximately the pose.
+    pub nonuniform_pose_joints: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -337,6 +436,8 @@ fn build_document(
 
     // Skeletons -> joint nodes + skins.
     let mut skin_of_skeleton: Vec<Option<usize>> = vec![None; scene.skeletons.len()];
+    // Pose clip keys: (joint node, rotation quaternion).
+    let mut keys: Vec<(usize, [f32; 4])> = Vec::new();
     for (si, sk) in scene.skeletons.iter().enumerate() {
         if sk.is_empty() {
             continue;
@@ -356,7 +457,25 @@ fn build_document(
                 .local_bind(i)
                 .ok_or_else(|| GltfError::Invalid(format!("bone {i} bind not invertible")))?;
             let mut n = json!({ "name": b.name });
-            if local != MAT4_IDENTITY {
+            let posed = opts
+                .pose_clip
+                .as_ref()
+                .and_then(|c| c.rotations.get(si))
+                .and_then(|r| r.get(i).copied().flatten());
+            if let Some(r) = posed {
+                // Animated joints carry TRS (glTF animates nothing else).
+                let trs = decompose_trs(&local);
+                let sc = trs.2.map(f32::abs);
+                if (sc[0] - sc[1]).abs() > 1e-4 * sc[0].max(sc[1])
+                    || (sc[0] - sc[2]).abs() > 1e-4 * sc[0].max(sc[2])
+                {
+                    stats.nonuniform_pose_joints += 1;
+                }
+                let (_, rq, _) =
+                    decompose_trs(&mat4_mul(&mat4_from_trs([0.0; 3], trs.1, [1.0; 3]), &r));
+                keys.push((base + i, rq));
+                put_trs(&mut n, trs);
+            } else if local != MAT4_IDENTITY {
                 n["matrix"] = json!(local.to_vec());
             }
             if !children[i].is_empty() {
@@ -636,6 +755,18 @@ fn build_document(
     }
     if !skins.is_empty() {
         doc["skins"] = json!(skins);
+    }
+    if let (Some(clip), false) = (&opts.pose_clip, keys.is_empty()) {
+        let time = bin.floats(&[[0.0f32]], "SCALAR", None, true);
+        let mut samplers = Vec::with_capacity(keys.len());
+        let mut channels = Vec::with_capacity(keys.len());
+        for (k, (node, q)) in keys.iter().enumerate() {
+            let out = bin.floats(&[*q], "VEC4", None, false);
+            samplers.push(json!({ "input": time, "output": out, "interpolation": "STEP" }));
+            channels.push(json!({ "sampler": k, "target": { "node": node, "path": "rotation" } }));
+        }
+        doc["animations"] =
+            json!([{ "name": clip.name, "samplers": samplers, "channels": channels }]);
     }
     if max_material > 0 {
         // Indices without a material in the options get a placeholder so they stay valid.

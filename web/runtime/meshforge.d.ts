@@ -130,6 +130,8 @@ declare module "meshforge" {
     placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
     /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
+    /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
+    pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -670,6 +672,8 @@ declare module "meshforge" {
     path?: string;
     /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
     apply_modifiers?: boolean;
+    /** Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones. Default false. */
+    pose_clip?: boolean;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -868,6 +872,8 @@ declare module "meshforge" {
     z_up?: boolean;
     /** Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64). */
     path?: string;
+    /** Write posed objects (see pose) in their pose, for a 3D print of a posed figure (false: the bind pose). Default false. */
+    posed?: boolean;
   }
   /** A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output "path" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.
    *  @example {"name":"spring","op":"helix","pitch":0.15,"radius":0.3,"tube_radius":0.03,"turns":6} */
@@ -1194,6 +1200,22 @@ declare module "meshforge" {
       };
     /** Pairs listed (counts cover all). Default 64. Range >= 1, <= 1024. */
     limit?: number;
+  /** Poses a skinned object to see it bend: rotations per joint, stored on the object (the bind mesh, its skin and what edits act on are unchanged). Preview shows the posed mesh (linear blend skinning) and query adds pose (posed bbox, volume, closed); export_glb writes the bind mesh and skin (pose_clip adds the pose as an animation). Returns pose {skeleton, rotations, bbox, bind_bbox, max_offset, volume, closed, objects}; bbox elsewhere (query, the objects summary) stays the bind pose.
+   *  @example {"object":"arm","op":"pose","rotations":{"lower":[60,0,0]}} */
+  export interface PoseCommand {
+    op: "pose";
+    /** A skinned object (auto_weights, transfer_weights, or an imported rigged .glb). Required unless skeleton. */
+    object?: string;
+    /** Instead of object: pose every object bound to this skeleton (a body and its clothes) in one undo step. */
+    skeleton?: string;
+    /** Joint name -> [rx, ry, rz]: Euler angles applied about X, then Y, then Z, in the joint's own bind frame (create_skeleton joints: the world axes), about the joint, on top of its bind; children follow. Joints not named stay in bind pose. Required unless reset. */
+    rotations?: Record<string, Vec3>;
+    /** Angles in degrees; false: radians. Default true. */
+    degrees?: boolean;
+    /** Keep the joints already posed and change only these (false: these rotations replace the whole pose). Default false. */
+    merge?: boolean;
+    /** Back to the bind pose (alone, without rotations). Default false. */
+    reset?: boolean;
   }
   /** Any command (the "op" field picks the variant). */
   export type Command =
@@ -1257,6 +1279,7 @@ declare module "meshforge" {
     | PlaceCommand
     | AlignCommand
     | CheckContactsCommand;
+    | PoseCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
