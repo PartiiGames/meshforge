@@ -819,6 +819,7 @@ fn neck_collar(
     glue5: bool,
     drop_above: bool,
     skin_cap: bool,
+    fold_parent: u8,
     tr: &mut Tracer,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
@@ -863,7 +864,40 @@ fn neck_collar(
         }
         above = keep;
     }
-    let fold = |row: &[Influence]| -> Vec<Influence> {
+    // design §21.14: with `fold_parent`, the above-neck share goes to the
+    // neck joint's parent (1: everywhere; 2: only ahead of the neck joint's
+    // coronal plane, the front read off the feet: toes stand ahead of the shins)
+    let parent = skel.bones.get(neck as usize).and_then(|b| b.parent).unwrap_or(neck);
+    let n0 = weights.len().min(pos.len());
+    let to_parent: Vec<bool> = match fold_parent {
+        0 => vec![false; n0],
+        1 => vec![true; n0],
+        _ => {
+            let side = rig.shoulders.get(1).map_or([1.0, 0.0, 0.0], |s1| sub(rig.pos[rig.shoulders[0].arm as usize], rig.pos[s1.arm as usize]));
+            let up = sub(rig.pos[neck as usize], rig.pos[parent as usize]);
+            let f = cross(side, up);
+            let fl = length(f).max(1e-12);
+            let mut fwd = f.map(|x| x / fl);
+            // the sign: the lowest 3% of the body (the feet) against the band above them
+            let (lo, hi) = source.positions.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+            let h = hi - lo;
+            let mean_at = |a: f32, b: f32| -> f32 {
+                let (mut s_, mut c) = (0.0f32, 0.0f32);
+                for p in source.positions.iter().filter(|p| p[1] >= lo + a * h && p[1] < lo + b * h) {
+                    s_ += dot(*p, fwd);
+                    c += 1.0;
+                }
+                if c > 0.0 { s_ / c } else { 0.0 }
+            };
+            if mean_at(0.0, 0.03) < mean_at(0.08, 0.14) {
+                fwd = fwd.map(|x| -x);
+            }
+            let np0 = rig.pos[neck as usize];
+            (0..n0).map(|v| dot(sub(pos[v], np0), fwd) > 0.0).collect()
+        }
+    };
+    let fold_v = |row: &[Influence], v: Option<usize>| -> Vec<Influence> {
+        let into = if v.is_some_and(|v| to_parent.get(v).copied().unwrap_or(false)) { parent } else { into };
         let mut out: Vec<Influence> = Vec::with_capacity(row.len());
         if drop_above {
             // design §21.9: the joints above the neck leave the garment and
@@ -904,10 +938,10 @@ fn neck_collar(
         if rigid[v] {
             continue;
         }
-        let r = fold(weights.get(v));
+        let r = fold_v(weights.get(v), Some(v));
         super::heat::set_row(weights, v, &r);
     }
-    tr.rec("collar 1 fold", weights, |v| rigid[v] as u8 as f32);
+    tr.rec("collar 1 fold (value: 1 = into the neck's parent)", weights, |v| to_parent.get(v).copied().unwrap_or(false) as u8 as f32);
     // 2. the collar zone, blended toward its mean: the band from the neck
     // opening when given (no opening = no collar rule), else a sphere round
     // the neck joint
@@ -1001,7 +1035,7 @@ fn neck_collar(
         if rigid[v] || g <= 0.0 {
             continue;
         }
-        let skin = fold(&source.closest_copy(pos[v], &mut b).as_influences());
+        let skin = fold_v(&source.closest_copy(pos[v], &mut b).as_influences(), Some(v));
         let row = weights.get(v);
         let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
         let ss_: f32 = skin.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
@@ -1508,7 +1542,7 @@ pub fn transfer_weights_prepared(
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop, opts.collar_skin_cap, &mut tr);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop, opts.collar_skin_cap, opts.neck_fold_parent, &mut tr);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);

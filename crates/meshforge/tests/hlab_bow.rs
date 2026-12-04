@@ -780,7 +780,7 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             "w1" => (8, true, true, false, false),
             "w2" => (8, true, true, true, false),
             "w3" => (8, true, true, true, true),
-            "w5" | "w5a" | "w6" | "w7" | "w8" | "w9" => (8, true, true, true, false),
+            "w5" | "w5a" | "w6" | "w7" | "w8" | "w9" | "w10" | "w10f" => (8, true, true, true, false),
             _ => (0, false, false, false, false),
         };
         // w5 = w2 + the collar rules v5 and the standoff band; w5a without
@@ -798,6 +798,10 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         // w9 = w6 with the collar's neck share capped at the skin's (design §21.12)
         topts.collar_sphere |= var == "w9";
         topts.collar_skin_cap = var == "w9";
+        // w10 / w10f = w6 with the above-neck share folded into the neck's parent,
+        // everywhere / in front of the neck only (design §21.14)
+        topts.collar_sphere |= var == "w10" || var == "w10f";
+        topts.neck_fold_parent = match var.as_str() { "w10" => 1, "w10f" => 2, _ => 0 };
         topts.garment_smoothing = sm;
         topts.neck_collar = nc;
         topts.garment_band = band;

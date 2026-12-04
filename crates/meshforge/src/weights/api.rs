@@ -286,6 +286,11 @@ pub struct TransferOptions {
     /// the skin under it (its joints above the neck dropped, renormalised);
     /// the excess goes to the row's other joints. Default off.
     pub collar_skin_cap: bool,
+    /// With [`Self::neck_collar`] (design §21.14): where the collar's first
+    /// step folds the share of the joints above the neck, it goes to the neck
+    /// joint's parent instead of the neck: 0 off (default), 1 everywhere,
+    /// 2 only in front of the neck joint (the front read off the feet).
+    pub neck_fold_parent: u8,
     /// Diagnostics only: input vertices whose row is recorded after each
     /// step in `TransferStats::trace`. Empty by default.
     #[doc(hidden)]
@@ -464,6 +469,7 @@ impl Default for TransferOptions {
             glue_trunk: false,
             neck_drop: false,
             collar_skin_cap: false,
+            neck_fold_parent: 0,
             trace_vertices: Vec::new(),
         }
     }
