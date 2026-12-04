@@ -166,6 +166,11 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
                     (a == c) as usize + (a == d) as usize + (b == c) as usize + (b == d) as usize;
                 let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
                 let (o3, o4) = (sgn(orient(c, d, a)), sgn(orient(c, d, b)));
+                if o1 * o2 > 0 || o3 * o4 > 0 {
+                    // One segment lies strictly on one side of the other's
+                    // line: no crossing and no touching.
+                    continue;
+                }
                 if o1 * o2 < 0 && o3 * o4 < 0 {
                     // Proper crossing: round the exact point to the grid.
                     let r = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64];
@@ -186,13 +191,15 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
                     }
                     continue;
                 }
-                for (p, (s0, s1), k) in [
-                    (c, (a, b), i),
-                    (d, (a, b), i),
-                    (a, (c, d), j),
-                    (b, (c, d), j),
+                // A point off the other's line (orientation known) is
+                // not on it.
+                for (o, p, (s0, s1), k) in [
+                    (o1, c, (a, b), i),
+                    (o2, d, (a, b), i),
+                    (o3, a, (c, d), j),
+                    (o4, b, (c, d), j),
                 ] {
-                    if on_segment_interior(s0, s1, p) {
+                    if o == 0 && on_segment_interior(s0, s1, p) {
                         add_cut(&mut cuts, k, p);
                         any = true;
                     }
