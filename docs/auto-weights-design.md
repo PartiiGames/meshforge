@@ -3181,3 +3181,115 @@ Findings:
   to pass.
 
 No tuning run before the fair table (step 1).
+
+### 21.2 Step 1: the fair table on hlab's garment kit, and step 2 against TRANSFER.md
+
+**The kit** (hlab 97538972c, git-ignored, measure only) has:
+- 12 bodies (the 10 cast bodies, plus the two heroes as hero_tee's own
+  tests build them, `_htpack`) × tee, sweatshirt, hoodie and bomber ×
+  hero and game. Phone's uncut top is the game one.
+- The whole skin with MakeHuman's rows (primitive 0).
+- The uncut top with hlab's 8-bit rows and 10 corrective shapes
+  (primitive 1).
+- The 35 probe clips.
+
+**Harness** (`tests/hlab_bow.rs` `hlab_garment_table`, `garment-transfer`
+f1155ac):
+- *ours:* `transfer_weights_with` with `TransferOptions::for_garments`
+  (meshforge's garment preset, untuned), from the skin part (joints
+  mapped to meshforge's skeleton by name) onto the uncut top's rest mesh.
+- *scored like for like without the top's correctives:* hlab builds them
+  from its final weights and our weights would need their own. hlab's
+  rows as shipped (with correctives) are printed beside. The body is
+  skinned with its keyed correctives, as hlab does.
+- *fold:* hero_tee's chest-panel measure, on the **uncut** top.
+- *skin-out:* hero_tee's `stray` and `stray_arm`, with the uncut top as
+  both the "should be" and the "is" covered. The kit's bodies carry the
+  whole skin, so the triangles the shipped body culls count too: the
+  values are larger than hlab's and compare only between weight sets.
+- *not scored:*
+  - neck-through, which needs the cut top;
+  - hero_tee's fold bound (≤ 80°), which is asserted on the cut top at
+    game and phone. On the uncut top, hlab's own rows go over 80 in 21
+    of the 140 hero_tee cells (htpack heroes, tee and sweatshirt, game).
+
+**Table** (boat bx_7t8v83e5; 3,360 cells = 96 files × 35 poses; the
+transfer takes 15–47 ms per top). Each line gives the cells where ours is
+more than 10° worse / better than hlab's rows, then folds over 80 (hlab
+shipped / hlab without correctives / ours without), then skin-out trunk
+and arm in cm² (hlab / ours):
+
+| top | tier | worse / better | folds > 80 | mean fold hlab / ours | skin-out trunk | skin-out arm |
+|---|---|---|---|---|---|---|
+| tee | hero | 154 / 141 | 367 / 369 / 366 | 116.9 / 116.4 | 203.5 / 79.1 | 70.7 / 76.3 |
+| tee | game | 297 / 37 | 100 / 98 / 208 | 62.2 / 77.4 | 208.5 / 100.4 | 129.4 / 95.7 |
+| sweatshirt | hero | 217 / 124 | 287 / 281 / 373 | 107.9 / 115.3 | 161.0 / 73.7 | 65.1 / 73.8 |
+| sweatshirt | game | 179 / 82 | 86 / 62 / 76 | 52.8 / 56.7 | 181.1 / 95.5 | 100.0 / 86.6 |
+| hoodie | hero | 310 / 27 | 278 / 279 / 395 | 103.1 / 138.0 | 167.0 / 67.3 | 50.8 / 62.3 |
+| hoodie | game | 245 / 73 | 292 / 287 / 329 | 101.8 / 121.6 | 178.9 / 85.7 | 90.0 / 84.4 |
+| bomber | hero | 231 / 102 | 221 / 187 / 300 | 86.0 / 104.9 | 96.2 / 50.5 | 42.3 / 50.4 |
+| bomber | game | 137 / 137 | 75 / 65 / 107 | 50.4 / 56.5 | 124.0 / 64.4 | 79.6 / 68.2 |
+
+- **Overall:** ours is more than 10° worse in 1,770 cells and better in
+  723. Over 80: hlab 1,628, ours 2,154 (without correctives).
+- **Skin-out:** ours is lower in 3,021 of the 3,360 cells (mean 152
+  against 244 cm²). The exact band copies the skin under the cloth, so
+  the cloth moves with it.
+- **By pose:** the head poses are worst for ours (head turn 89 of 96
+  cells worse, head down 81, head tilt 71), then arms raised and arms
+  down (66–67) and lean. Ours is best in the reach and forward-down
+  poses (reach forward 53 better against 25 worse, reach to camera 45
+  against 29, shoulders forward-down 43 against 31, squat 46 against 37).
+- **Worst cells:**
+  - curvy tee game bow 14.4 → 167.1;
+  - the bomber at game in head turn / head down on six bodies
+    (25–37 → 154–174);
+  - the hoodie at hero in head tilt and arms down ahead (40–52 → 170–178).
+- **Best cells:** athlete sweatshirt game across the chest (163.3 → 23.9),
+  squat and reach on several bodies (130–155 → 20–50).
+
+**Step 2: hlab's pipeline (TRANSFER.md) beside ours.**
+
+| hlab, per top (rounds are half-self / half-neighbour means over the garment's edges, 8 kept between rounds, top 4 at the end) | meshforge `for_garments` |
+|---|---|
+| Source: MakeHuman weights on every pack vertex, through a forge-time **binding to the tights proxy** (3 vertices, barycentric, unclamped); not a nearest-skin lookup | closest point on the skin surface, within 5% of the bbox diagonal and 35° of normal; inside 5 mm it is an exact copy |
+| 1. Sleeve tube: within 0.11–0.14 m of the arm bone line, past the shoulder by 0.015–0.06 m, the arm's skin read at the nearest arm vertex 4.5 cm out | none (closest point everywhere; cuff cap on the hand share only) |
+| 2. Copy the binding's weights | match + exact band |
+| 3. Smooth the whole top, 8 rounds | none on matched vertices (boundary smoothing only between matched and inpainted, 10 iterations) |
+| 4. Armpits: 80 rounds within 0.12 m of a point 7 cm under each upper arm head | none |
+| 5–6. Collar: within 0.15 m of the neck joint, blended to the zone's mean (rigid inside 0.6 of the reach), then 40 rounds | none |
+| 7. Hood front: 40 rounds (hoodie) | none |
+| 8. Neck glue (tee, sweatshirt): cloth 8–22 mm off the skin within 0.19 m of the neck takes the skin under it (8 nearest, Gaussian 12 mm); `Neck1`/`Head` and up stay the collar's own; 6 rounds | the exact band does a plain copy of any joint, `Neck1` included (§21.1 finding 2) |
+| 9–10. Elbows 40 rounds, sleeves 20 rounds | none |
+| 11. Hem rides the trousers: leg weight to `Hips`, then the hem takes the nearest trouser vertex's skin (thigh × 0.6) and blends up to 0.3 m; 6 rounds | none (the top copies the thigh rows under its hem) |
+| Correctives built from the final weights | none: hlab's `musculature::carry`; new weights need them rebuilt |
+
+So hlab's tops are deliberately smooth (8 rounds everywhere, 20–80 in
+the hard zones), with the collar rigid, the neck glued, the sleeves on
+the arm and the hem on the trousers. Ours is an exact surface copy. That
+is why ours wins skin-out and some reach and squat folds, and loses the
+head, armpit and bow folds.
+
+**Tuning plan** (no runs until approved). Each step is one change, one
+run on the fair table. The gate: fewer cells more than 10° worse than
+hlab's rows, no more folds over 80, skin-out no worse than hlab's (ours
+is far under it today, so there is room).
+1. **Collar and neck.** Head poses are the worst, and the bomber and
+   hoodie are worst of all. Add a garment part rule like steps 5–8: a
+   collar zone blended toward its mean, `Neck1` and above folded into the
+   neck, and the glue for cloth close to the skin.
+2. **Whole-top smoothing.** Smooth the transferred rows over the garment
+   mesh, about 8 rounds, keeping the exact band out of it near the skin
+   where skin-out needs it. This is a trade: try 4 and 8 rounds with the
+   exact band held, and with it released.
+3. **Armpits, elbows, sleeves:** zone smoothing like steps 4, 9 and 10,
+   and the sleeve tube (1) for the cuff and sleeve folds.
+4. **Hem to the trousers** (step 11), for the bow and squat cells.
+5. Then the correctives: score ours with correctives rebuilt by hlab's
+   `musculature::carry` (only hlab can run it), or keep scoring both
+   without them.
+
+**Missing for a full gate:**
+- the cut tops at game and phone, for neck-through and for hero_tee's
+  fold bound, which is asserted on the cut top;
+- a way to rebuild the correctives for our weights (hlab's code).
