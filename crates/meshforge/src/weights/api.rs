@@ -253,6 +253,19 @@ pub struct TransferOptions {
     /// smoothing (scaled as for [`Self::garment_band`]). Needs
     /// [`Self::cuff_cap`]. Default off.
     pub sleeve_rule: bool,
+    /// Collar rules v5 (design §21.6), with [`Self::neck_collar`] and
+    /// [`Self::garment_band`]: the band is also cut to a sphere of `0.15·k`
+    /// round the neck joint (wide openings stop at the shoulders); only the
+    /// head and the joints above it are folded into the joint under the
+    /// head (the neck chain's own joints stay on the collar); the glue acts
+    /// in its whole sphere, blends toward the skin's trunk share only (the
+    /// collar keeps its own neck share), and its share is evened over the
+    /// mesh (6 rounds). Default off.
+    pub collar_v5: bool,
+    /// With [`Self::collar_v5`]: where the cloth stands off the skin (more
+    /// than 20 mm·k: hood roots, stand collars) the band reaches `0.15·k`
+    /// from the opening instead of `0.10·k`. Default off.
+    pub collar_standoff: bool,
     /// Sleeve cuffs on the transfer path (design §15): caps the hand and
     /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
     /// does for garment shells in the combined body + garment call. It
@@ -421,6 +434,8 @@ impl Default for TransferOptions {
             garment_band: false,
             hold_arm_rows: false,
             sleeve_rule: false,
+            collar_v5: false,
+            collar_standoff: false,
         }
     }
 }

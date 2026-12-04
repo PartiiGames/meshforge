@@ -780,8 +780,13 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             "w1" => (8, true, true, false, false),
             "w2" => (8, true, true, true, false),
             "w3" => (8, true, true, true, true),
+            "w5" | "w5a" => (8, true, true, true, false),
             _ => (0, false, false, false, false),
         };
+        // w5 = w2 + the collar rules v5 and the standoff band; w5a without
+        // the standoff (design §21.6)
+        topts.collar_v5 = var == "w5" || var == "w5a";
+        topts.collar_standoff = var == "w5";
         topts.garment_smoothing = sm;
         topts.neck_collar = nc;
         topts.garment_band = band;
@@ -921,16 +926,39 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
     // the format is a guess at WEIGHTS_FORMAT.md until it arrives): per
     // vertex of the top primitive, in its order, 4 joint names and 4
     // weights, tab separated
-    if let (Some(dir), Some((_, oj, ow, _))) = (std::env::var_os("HLAB_GK_WRITE"), ours.iter().find(|o| o.0 == "w2")) {
-        let d = PathBuf::from(dir).join(body).join(top);
-        std::fs::create_dir_all(&d).unwrap();
-        let mut text = format!("# meshforge garment weights (TransferOptions::for_garments_v2), {body} {top} {tier}, {} vertices\n# j0\tj1\tj2\tj3\tw0\tw1\tw2\tw3\n", oj.len());
-        for v in 0..oj.len() {
-            let mut r: Vec<(usize, f32)> = (0..4).map(|q| (oj[v][q], ow[v][q])).collect();
-            r.sort_by(|a, b| b.1.total_cmp(&a.1));
-            text += &format!("{}\t{}\n", r.iter().map(|x| topc.names[x.0].clone()).collect::<Vec<_>>().join("\t"), r.iter().map(|x| format!("{:.6}", x.1)).collect::<Vec<_>>().join("\t"));
+    // HLAB_GK_WRITE=<dir> (and HLAB_GK_WRITE_VARIANTS, default w2):
+    // <dir>/<variant>/<body>/<top>/<tier>.weights.tsv, hlab's
+    // WEIGHTS_FORMAT: one row per vertex of the GLB's primitive 1 in its
+    // order, 4 joint names then 4 weights. Seam copies (split vertices at the
+    // same position) must carry identical rows: checked, a failure panics.
+    if let Some(dir) = std::env::var_os("HLAB_GK_WRITE") {
+        let wv = std::env::var("HLAB_GK_WRITE_VARIANTS").unwrap_or_else(|_| "w2".into());
+        for (var, oj, ow, _) in ours.iter().filter(|o| wv.split(',').any(|x| x == o.0)) {
+            let rows: Vec<Vec<(usize, f32)>> = (0..oj.len())
+                .map(|v| {
+                    let mut r: Vec<(usize, f32)> = (0..4).map(|q| (oj[v][q], ow[v][q])).collect();
+                    r.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                    r
+                })
+                .collect();
+            let mut seam: HashMap<[u32; 3], usize> = HashMap::new();
+            for v in 0..rows.len() {
+                let key = topc.raw[v].map(f32::to_bits);
+                if let Some(&u) = seam.get(&key) {
+                    let same = rows[u].iter().zip(&rows[v]).all(|(a, b)| (a.1 == 0.0 && b.1 == 0.0) || (a.0 == b.0 && a.1.to_bits() == b.1.to_bits()));
+                    assert!(same, "{body} {top} {tier} {var}: seam copies v{u} and v{v} differ: {:?} vs {:?}", rows[u], rows[v]);
+                } else {
+                    seam.insert(key, v);
+                }
+            }
+            let d = PathBuf::from(&dir).join(var).join(body).join(top);
+            std::fs::create_dir_all(&d).unwrap();
+            let mut text = String::new();
+            for r in &rows {
+                text += &format!("{}\t{}\n", r.iter().map(|x| topc.names[x.0].clone()).collect::<Vec<_>>().join("\t"), r.iter().map(|x| format!("{:.6}", x.1)).collect::<Vec<_>>().join("\t"));
+            }
+            std::fs::write(d.join(format!("{tier}.weights.tsv")), text).unwrap();
         }
-        std::fs::write(d.join(format!("{tier}.weights.tsv")), text).unwrap();
     }
     for l in lines {
         println!("{l}");

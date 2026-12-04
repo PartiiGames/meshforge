@@ -660,22 +660,30 @@ impl GarmentCtx {
     /// the neck joint, if one comes within `0.15·k` of it ([`neck_opening`]);
     /// the zone is 1 within `0.05·k` along the mesh from it, fading to 0 at
     /// `0.10·k`. `None` when there is no such opening.
-    fn collar_band(&self, pos: &[Point3], tris: &[[u32; 3]]) -> Option<Vec<f32>> {
+    fn collar_band(&self, source: &Source, pos: &[Point3], tris: &[[u32; 3]], v5: bool, standoff: bool) -> Option<Vec<f32>> {
         let neck = self.neck?;
         let loop_v = neck_opening(pos, tris, neck, 0.15 * self.k, 0.10 * self.k)?;
-        let d = geodesic_from(pos, tris, &loop_v, 0.10 * self.k);
-        let (a, b) = (0.05 * self.k, 0.10 * self.k);
+        let far = if standoff { 0.15 * self.k } else { 0.10 * self.k };
+        let d = geodesic_from(pos, tris, &loop_v, far);
+        let a = 0.05 * self.k;
+        let ss = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let off = 0.02 * self.k;
         Some(
             d.iter()
-                .map(|&x| {
-                    if x <= a {
-                        1.0
-                    } else if x >= b {
-                        0.0
-                    } else {
-                        let t = (x - a) / (b - a);
-                        1.0 - t * t * (3.0 - 2.0 * t)
+                .enumerate()
+                .map(|(v, &x)| {
+                    // rule 4: cloth standing off the skin reaches farther
+                    let b = if standoff && x < far && source.bvh.closest_point(pos[v], off * off).is_none() { 0.15 * self.k } else { 0.10 * self.k };
+                    let mut z = if x <= a { 1.0 } else if x >= b { 0.0 } else { 1.0 - ss((x - a) / (b - a)) };
+                    if v5 {
+                        // rule 1: and within a sphere round the neck joint
+                        let r = 0.15 * self.k;
+                        z *= 1.0 - ss((length(sub(pos[v], neck)) - 0.6 * r) / (0.4 * r));
                     }
+                    z
                 })
                 .collect(),
         )
@@ -768,11 +776,13 @@ fn neck_collar(
     c: &CuffCap,
     rig: &Rig,
     pos: &[Point3],
+    tris: &[[u32; 3]],
     rigid: &[bool],
     stiffness: &super::sparse::SymCsc,
     weights: &mut SkinWeights,
     band: Option<&Option<Vec<f32>>>,
     rounds: usize,
+    v5: bool,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -789,10 +799,37 @@ fn neck_collar(
             p = skel.bones[q as usize].parent;
         }
     }
+    // the neck group: the neck and its descendants (the collar's own share)
+    let mut neck_group = above.clone();
+    if (neck as usize) < nj {
+        neck_group[neck as usize] = true;
+    }
+    // v5 (rule 3): only the head and above fold, into the joint under the
+    // head; the head is the eyes' parent (their roles), else nothing folds
+    let mut into = neck;
+    if v5 {
+        let roles = c.joint_roles.clone().unwrap_or_else(|| default_roles(skel));
+        let head = (0..nj).find(|&j| roles[j] == super::api::JointRole::Eye).and_then(|e| skel.bones[e].parent);
+        let mut keep = vec![false; nj];
+        if let Some(h) = head {
+            into = skel.bones[h as usize].parent.unwrap_or(neck);
+            for j in 0..nj {
+                let mut p = Some(j as u16);
+                while let Some(q) = p {
+                    if q == h {
+                        keep[j] = true;
+                        break;
+                    }
+                    p = skel.bones[q as usize].parent;
+                }
+            }
+        }
+        above = keep;
+    }
     let fold = |row: &[Influence]| -> Vec<Influence> {
         let mut out: Vec<Influence> = Vec::with_capacity(row.len());
         for x in row {
-            let b = if (x.bone as usize) < nj && above[x.bone as usize] { neck } else { x.bone };
+            let b = if (x.bone as usize) < nj && above[x.bone as usize] { into } else { x.bone };
             match out.iter_mut().find(|o| o.bone == b) {
                 Some(o) => o.weight += x.weight,
                 None => out.push(Influence { bone: b, weight: x.weight }),
@@ -868,24 +905,44 @@ fn neck_collar(
         smooth(weights, stiffness, rounds, 0.5, Some(&mask));
     }
     // 3. the glue: cloth close to the skin near the neck takes the skin's row
-    let mut b = Blend::default();
+    let mut gl = vec![0.0f32; n];
     for v in 0..n {
         if rigid[v] {
             continue;
         }
         let dn = length(sub(pos[v], np));
         let mut zg = 1.0 - ss((dn - glue_inner) / (glue_reach - glue_inner));
-        if let Some(Some(_)) = band {
-            // with the band, only cloth in the collar zone is glued
-            zg = zg.min(zone[v]);
+        if !v5 {
+            if let Some(Some(_)) = band {
+                // with the band, only cloth in the collar zone is glued
+                zg = zg.min(zone[v]);
+            }
         }
         if zg <= 0.0 {
             continue;
         }
         let Some(hit) = source.bvh.closest_point(pos[v], off1 * off1) else { continue };
         let d = hit.dist2.sqrt();
-        let g = zg * (1.0 - ss((d - off0) / (off1 - off0)));
-        if g <= 0.0 {
+        gl[v] = zg * (1.0 - ss((d - off0) / (off1 - off0)));
+    }
+    if v5 {
+        // the glue share evened over the mesh (6 rounds, rigid rows fixed)
+        let (off, nb) = adjacency(n, tris);
+        for _ in 0..6 {
+            let prev = gl.clone();
+            for v in 0..n {
+                let ns = &nb[off[v] as usize..off[v + 1] as usize];
+                if rigid[v] || ns.is_empty() {
+                    continue;
+                }
+                gl[v] = 0.5 * prev[v] + 0.5 * ns.iter().map(|&o| prev[o as usize]).sum::<f32>() / ns.len() as f32;
+            }
+        }
+    }
+    let mut b = Blend::default();
+    for v in 0..n {
+        let g = gl[v];
+        if rigid[v] || g <= 0.0 {
             continue;
         }
         let skin = fold(&source.closest_copy(pos[v], &mut b).as_influences());
@@ -893,8 +950,25 @@ fn neck_collar(
         let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
         let ss_: f32 = skin.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
         let mut out: Vec<Influence> = row.iter().map(|x| Influence { bone: x.bone, weight: (1.0 - g) * x.weight / s }).collect();
-        for x in &skin {
-            let add = g * x.weight / ss_;
+        // the target: the skin's row, or with v5 the collar's own neck share
+        // plus the skin's trunk share scaled to the rest
+        let target: Vec<Influence> = if v5 {
+            let own_neck: f32 = row.iter().filter(|x| neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| x.weight / s).sum();
+            let skin_trunk: f32 = skin.iter().filter(|x| !neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| x.weight / ss_).sum();
+            let mut t: Vec<Influence> = row.iter().filter(|x| neck_group.get(x.bone as usize).copied().unwrap_or(false)).map(|x| Influence { bone: x.bone, weight: x.weight / s }).collect();
+            if skin_trunk > 1e-6 {
+                for x in skin.iter().filter(|x| !neck_group.get(x.bone as usize).copied().unwrap_or(false)) {
+                    t.push(Influence { bone: x.bone, weight: x.weight / ss_ / skin_trunk * (1.0 - own_neck) });
+                }
+            } else {
+                t = skin.iter().map(|x| Influence { bone: x.bone, weight: x.weight / ss_ }).collect();
+            }
+            t
+        } else {
+            skin.iter().map(|x| Influence { bone: x.bone, weight: x.weight / ss_ }).collect()
+        };
+        for x in &target {
+            let add = g * x.weight;
             match out.iter_mut().find(|o| o.bone == x.bone) {
                 Some(o) => o.weight += add,
                 None => out.push(Influence { bone: x.bone, weight: add }),
@@ -1330,12 +1404,12 @@ pub fn transfer_weights_prepared(
         }
         if opts.neck_collar {
             if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
-                let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&w.positions, &w.tris)) } else { None };
+                let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&source, &w.positions, &w.tris, opts.collar_v5, opts.collar_standoff)) } else { None };
                 if let Some(Some(b)) = &band {
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);

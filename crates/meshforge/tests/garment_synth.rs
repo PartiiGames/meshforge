@@ -159,7 +159,13 @@ fn generated_garments_take_the_body_weights() {
         let gi = flat(tris);
         let dst = TriMeshRef::new(pos, &gi);
         let t0 = std::time::Instant::now();
-        let (out, stats) = transfer_weights_detailed(&src, &dst, &TransferOptions::for_garments_v2(&b.skel)).unwrap();
+        // GS_VARIANT (diagnostic): w2 (the default, `for_garments_v2`), or
+        // w5 / w5a (+ the collar rules v5, with / without the standoff band)
+        let mut opts = TransferOptions::for_garments_v2(&b.skel);
+        let var = std::env::var("GS_VARIANT").unwrap_or_default();
+        opts.collar_v5 = var == "w5" || var == "w5a";
+        opts.collar_standoff = var == "w5";
+        let (out, stats) = transfer_weights_detailed(&src, &dst, &opts).unwrap();
         let ms = t0.elapsed().as_secs_f32() * 1e3;
         let (base, _) = transfer_weights_detailed(&src, &dst, &TransferOptions::for_garments(&b.skel)).unwrap();
         check_rows(&out.weights, b.skel.len());
