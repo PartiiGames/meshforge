@@ -180,6 +180,10 @@ pub fn auto_weights_with(
         None => None,
     };
     let chain = clav_chain.or(chain);
+    // DIAG (front-split, not for merge): `MF_CLAV_MASK_OUT` = a file that
+    // gets the rest positions of the rows the clavicle pass changes.
+    let mask_out = std::env::var_os("MF_CLAV_MASK_OUT");
+    let before = mask_out.as_ref().map(|_| body_w.clone());
     if opts.clavicle_sternum {
         clavicle::clavicle_sternum_pass(
             &mut body_w,
@@ -191,6 +195,16 @@ pub fn auto_weights_with(
             k_out,
             chain.as_ref(),
         );
+    }
+    if let (Some(path), Some(b)) = (mask_out, before) {
+        let mut text = String::new();
+        for v in 0..body.positions.len().min(b.len()) {
+            if b.get(v) != body_w.get(v) {
+                let p = body.positions[v];
+                text.push_str(&format!("{:e} {:e} {:e}\n", p[0], p[1], p[2]));
+            }
+        }
+        let _ = std::fs::write(path, text);
     }
     if opts.face_jaw {
         face::face_jaw_pass(

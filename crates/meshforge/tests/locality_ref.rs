@@ -104,15 +104,51 @@ fn locality_vs_ref() {
     let (Some(fs), Ok(rf)) = (files(), std::env::var("LOC_REF")) else { return };
     let region = std::env::var("LOC_REGION").unwrap_or_else(|_| "none".into());
     let mut fails = Vec::new();
+    let mask_mode = region == "pass-mask";
+    let fail_at = if mask_mode { common::ROW_CHANGE_EPS } else { LOC_FAIL };
     for (label, path) in fs {
+        // `pass-mask` (design §20.12, front-split): the rows the clavicle
+        // pass changes, with `MF_SD` unset (bf7ce02) and as set (the run's
+        // setting), matched by rest position; every other row must stay
+        // within ROW_CHANGE_EPS.
+        let mut mask: std::collections::HashSet<[i64; 3]> = Default::default();
+        let key = |p: Point3| p.map(|x| (x as f64 * 1e5).round() as i64);
+        if mask_mode {
+            let tmp = std::env::temp_dir().join(format!("clavmask-{label}"));
+            let sd = std::env::var("MF_SD").ok();
+            std::env::remove_var("MF_SD");
+            std::env::set_var("MF_CLAV_MASK_OUT", &tmp);
+            let _ = solve(&path);
+            let read = |m: &mut std::collections::HashSet<[i64; 3]>| {
+                for l in std::fs::read_to_string(&tmp).unwrap_or_default().lines() {
+                    let a: Vec<f32> = l.split_whitespace().map(|x| x.parse().unwrap()).collect();
+                    m.insert(key([a[0], a[1], a[2]]));
+                }
+            };
+            read(&mut mask);
+            if let Some(sd) = &sd {
+                std::env::set_var("MF_SD", sd);
+            }
+        }
         let (pos, skel, w) = solve(&path);
+        if mask_mode {
+            let tmp = std::env::temp_dir().join(format!("clavmask-{label}"));
+            for l in std::fs::read_to_string(&tmp).unwrap_or_default().lines() {
+                let a: Vec<f32> = l.split_whitespace().map(|x| x.parse().unwrap()).collect();
+                mask.insert(key([a[0], a[1], a[2]]));
+            }
+            std::env::remove_var("MF_CLAV_MASK_OUT");
+            let n = pos.iter().filter(|&&p| mask.contains(&key(p))).count();
+            eprintln!("{label}: the clavicle pass's mask covers {n} of {} rows ({:.1}%)", pos.len(), 100.0 * n as f32 / pos.len().max(1) as f32);
+        }
         let r = read_ref(&PathBuf::from(&rf).join(format!("{label}.txt")));
         assert_eq!(r.len(), w.len(), "{label}: row count differs from the reference");
         let inside: Box<dyn Fn(Point3) -> bool> = match region.as_str() {
+            "pass-mask" => Box::new(|p: Point3| mask.contains(&key(p))),
             "none" => Box::new(|_| false),
             "belly" => Box::new(common::belly_region(&skel)),
             "front-chest" => Box::new(front_chest_region(&skel)),
-            x => panic!("LOC_REGION {x}: none, belly or front-chest"),
+            x => panic!("LOC_REGION {x}: none, belly, front-chest or pass-mask"),
         };
         let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);
         for v in 0..w.len() {
@@ -128,15 +164,15 @@ fn locality_vs_ref() {
                 inn += 1;
             } else {
                 out += 1;
-                big += (d > LOC_FAIL) as usize;
+                big += (d > fail_at) as usize;
             }
         }
         let at = worst.map(|v| format!(" at v{v} {:?}", pos[v].map(|x| (x * 100.0).round()))).unwrap_or_default();
         eprintln!(
-            "{label}: {inn} rows changed in the {region} region, {out} outside (> 1e-6, reported), {big} outside by more than {LOC_FAIL} (fail); largest difference outside {out_max:.1e}{at}"
+            "{label}: {inn} rows changed in the {region} region, {out} outside (> 1e-6, reported), {big} outside by more than {fail_at} (fail); largest difference outside {out_max:.1e}{at}"
         );
         if big > 0 {
-            fails.push(format!("{label}: {big} rows changed by more than {LOC_FAIL} outside the {region} region (largest {out_max:.3}{at})"));
+            fails.push(format!("{label}: {big} rows changed by more than {fail_at} outside the {region} region (largest {out_max:.3}{at})"));
         }
     }
     assert!(fails.is_empty(), "locality against the reference: {fails:#?}");
