@@ -277,6 +277,36 @@ impl<'m> Out<'m> {
     }
 }
 
+/// Vertex layers and skin weights of a vertex added with the recipe
+/// `[(v, 1.0)]` for every vertex `v` of `m`, exactly as [`Out::finish`]
+/// computes them (array copies after the first).
+#[cfg(feature = "modifiers")]
+pub(crate) fn copied_vertex_layers(m: &Mesh) -> (AttrLayers, Option<SkinWeights>) {
+    let nv = m.vertex_slots();
+    let rec: Vec<(u32, f32)> = (0..nv as u32).map(|v| (v, 1.0)).collect();
+    let mut layers = map_layers(&m.vattrs, nv, |i| Src::Blend(&rec[i..i + 1]));
+    for (name, d) in &mut layers.layers {
+        if name == NORMAL {
+            if let AttrData::Vec3(v) = d {
+                for n in v.iter_mut() {
+                    *n = normalize(*n);
+                }
+            }
+        }
+    }
+    let weights = m.weights.as_ref().map(|w| {
+        let mut out = SkinWeights::new(0);
+        for v in 0..nv {
+            let mut acc = WeightAcc::new();
+            acc.add(1.0, w.get(v));
+            let (b, k) = acc.finish();
+            out.push(&b[..k as usize]).ok();
+        }
+        out
+    });
+    (layers, weights)
+}
+
 static IDENT: [(u32, f32); 1] = [(0, 1.0)];
 
 enum Src<'a> {

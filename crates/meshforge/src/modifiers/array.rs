@@ -305,7 +305,8 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
             && n0.dead_v == 0
             && n0.dead_e == 0
             && n0.dead_f == 0)
-            .then(|| repeat_tiles(&n0, &xf))
+            .then(|| repeat_tiles(m, &n0, &xf))
+            .flatten()
     } else {
         None
     };
@@ -386,10 +387,15 @@ fn build_soup(m: &Mesh, xf: &[Rigid]) -> Result<(Mesh, Vec<u32>), ArrayError> {
 /// `n0` (copy 0, no tombstones) repeated once per transform: copy k is
 /// `n0` with every index shifted by k copies and positions moved by
 /// `xf[k]`; every layer and the skin weights are repeated unchanged.
-fn repeat_tiles(n0: &Mesh, xf: &[Rigid]) -> Mesh {
-    use crate::mesh::{HalfEdge, NONE};
+fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
+    use crate::mesh::{HalfEdge, DEAD, NONE};
     let t = xf.len();
     let (nv, nh, nf) = (n0.v_he.len(), n0.he.len(), n0.f_he.len());
+    // The soup builder's size limit (it reports TooLarge).
+    let lim = (DEAD / 4) as usize;
+    if nv.checked_mul(t)? >= lim || nh.checked_mul(t)? >= lim {
+        return None;
+    }
     let sh = |x: u32, d: usize| if x == NONE { NONE } else { x + d as u32 };
     let mut v_he = Vec::with_capacity(nv * t);
     let mut he = Vec::with_capacity(nh * t);
@@ -411,32 +417,67 @@ fn repeat_tiles(n0: &Mesh, xf: &[Rigid]) -> Mesh {
             pos.extend(n0.pos.iter().map(|&p| x.point(p)));
         }
     }
-    let rep = |l: &crate::attr::AttrLayers| crate::attr::AttrLayers {
-        layers: l
-            .layers
-            .iter()
-            .map(|(name, d)| {
-                let d = match d {
-                    AttrData::F32(v) => AttrData::F32(v.repeat(t)),
-                    AttrData::Vec2(v) => AttrData::Vec2(v.repeat(t)),
-                    AttrData::Vec3(v) => AttrData::Vec3(v.repeat(t)),
-                    AttrData::Vec4(v) => AttrData::Vec4(v.repeat(t)),
-                    AttrData::I32(v) => AttrData::I32(v.repeat(t)),
+    // A copy moved past f32 range: the soup builder reports it.
+    if !pos.iter().all(|p| p.iter().all(|c| c.is_finite())) {
+        return None;
+    }
+    // Layer data: copy 0 as built, then `t - 1` times `rest`.
+    fn cat(first: &AttrData, rest: Option<&AttrData>, t: usize) -> AttrData {
+        macro_rules! go {
+            ($k:ident, $a:expr) => {{
+                let r = match rest {
+                    Some(AttrData::$k(r)) => r,
+                    _ => $a,
                 };
-                (name.clone(), d)
-            })
-            .collect(),
-    };
-    let weights = n0.weights.as_ref().map(|w| {
-        let mut out = crate::skin::SkinWeights::new(0);
-        for _ in 0..t {
-            for v in 0..nv {
-                out.push(w.get(v)).ok();
-            }
+                let mut v = Vec::with_capacity($a.len() + r.len() * (t - 1));
+                v.extend_from_slice($a);
+                for _ in 1..t {
+                    v.extend_from_slice(r);
+                }
+                AttrData::$k(v)
+            }};
         }
-        out
-    });
-    Mesh {
+        match first {
+            AttrData::F32(a) => go!(F32, a),
+            AttrData::Vec2(a) => go!(Vec2, a),
+            AttrData::Vec3(a) => go!(Vec3, a),
+            AttrData::Vec4(a) => go!(Vec4, a),
+            AttrData::I32(a) => go!(I32, a),
+        }
+    }
+    let rep = |l: &crate::attr::AttrLayers, rest: Option<&crate::attr::AttrLayers>| {
+        crate::attr::AttrLayers {
+            layers: l
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(i, (name, d))| {
+                    let r = rest.and_then(|r| r.layers.get(i)).map(|x| &x.1);
+                    (name.clone(), cat(d, r, t))
+                })
+                .collect(),
+        }
+    };
+    // Copies 1.. are new vertices with the recipe [(v, 1.0)]: their vertex
+    // layers and weights come out of the blend path (weights sorted and
+    // renormalised, -0 becomes +0), as the soup builder makes them.
+    let (vrest, wrest) = crate::ops::bevel::assemble::copied_vertex_layers(m);
+    let weights = match (&n0.weights, &wrest) {
+        (Some(w0), Some(w1)) => {
+            let mut out = crate::skin::SkinWeights::new(0);
+            for v in 0..nv {
+                out.push(w0.get(v)).ok();
+            }
+            for _ in 1..t {
+                for v in 0..nv {
+                    out.push(w1.get(v)).ok();
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    };
+    Some(Mesh {
         v_he,
         pos,
         he,
@@ -444,11 +485,11 @@ fn repeat_tiles(n0: &Mesh, xf: &[Rigid]) -> Mesh {
         dead_v: 0,
         dead_e: 0,
         dead_f: 0,
-        vattrs: rep(&n0.vattrs),
-        cattrs: rep(&n0.cattrs),
-        fattrs: rep(&n0.fattrs),
+        vattrs: rep(&n0.vattrs, Some(&vrest)),
+        cattrs: rep(&n0.cattrs, None),
+        fattrs: rep(&n0.fattrs, None),
         weights,
-    }
+    })
 }
 
 /// Vertices of the tiled `nm` (`t` copies of equal size) that may lie
@@ -606,16 +647,22 @@ mod tests {
                 *x = (i % 3) as i32;
             }
         }
+        if let AttrData::F32(d) = base.add_attr(AttrDomain::Vertex, "signed", AttrKind::F32) {
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = if i % 2 == 0 { -0.0 } else { i as f32 * -0.5 };
+            }
+        }
+        // Unsorted, not summing to 1: the blend path sorts and renormalises.
         let mut w = SkinWeights::new(0);
         for v in 0..nv {
             w.push(&[
                 Influence {
-                    bone: (v % 4) as u16,
-                    weight: 0.75,
+                    bone: 3,
+                    weight: 0.2,
                 },
                 Influence {
-                    bone: 5,
-                    weight: 0.25,
+                    bone: (v % 3) as u16,
+                    weight: 0.3,
                 },
             ])
             .unwrap();
@@ -636,8 +683,20 @@ mod tests {
             let (mut soup, _) = build_soup(&base, &xf).unwrap();
             rotate_normals(&mut soup, &xf, nv, base.faces().count(), base.face_slots());
             assert_eq!(fast, soup, "{o:?}");
+            // Bit for bit (PartialEq takes -0 for +0).
+            assert_eq!(format!("{fast:?}"), format!("{soup:?}"), "{o:?}");
             fast.validate().unwrap();
         }
+        // A copy past f32 range: both paths refuse it.
+        let mut far = Mesh::cube(1.0);
+        for p in far.positions_mut() {
+            p[0] += 3e38;
+        }
+        let o = ArrayOptions::linear(3, [1e38, 0.0, 0.0]);
+        assert!(array(&mut far.clone(), &o).is_err());
+        let xf = transforms(&o, [0.0; 3]).unwrap();
+        assert!(build_soup(&far, &xf).is_err());
+        {}
     }
 
     /// Merging over the candidate vertices only gives the mesh a merge over
