@@ -48,6 +48,8 @@ mod tests_reply;
 #[cfg(test)]
 mod tests_rig;
 #[cfg(test)]
+mod tests_rig_multipart;
+#[cfg(test)]
 mod tests_shapes;
 #[cfg(test)]
 mod tests_sweep;

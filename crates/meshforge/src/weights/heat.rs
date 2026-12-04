@@ -54,6 +54,11 @@ const T_END: f32 = 1e-3;
 /// surface ([`Rig::fit_leaf_bones`]).
 const LEAF_FIT: f32 = 0.75;
 
+/// A large body shell holds a joint that a small shell also encloses only
+/// if the joint lies deeper than this fraction of its depth in the small
+/// shell below the large shell's surface ([`classify_shells`]).
+const SURFACE_JOINT_FRAC: f32 = 0.25;
+
 /// Locality cut (a meshforge addition to [BP07]): heat decays only
 /// exponentially, so a bone that owns a large region leaves ~1% weight far
 /// away (an arm on the hip; see the T-shape test). Influences below [`LOCAL_SMALL`] whose bone is
@@ -444,6 +449,18 @@ fn winding_number(p: Point3, pos: &[Point3], tris: &[[u32; 3]], tri_ids: &[u32])
     sum / (4.0 * std::f64::consts::PI)
 }
 
+/// Distance from `p` to the surface of shell `s` (brute force).
+fn shell_distance(p: Point3, wd: &Weld, shells: &Shells, s: usize) -> f32 {
+    shells
+        .shell_tris(s)
+        .iter()
+        .map(|&t| {
+            let v = wd.tris[t as usize].map(|i| wd.positions[i as usize]);
+            length(sub(super::bvh::closest_on_tri(p, &v).0, p))
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 fn shell_aabb(s: usize, wd: &Weld, shells: &Shells) -> Aabb {
     Aabb::from_points(
         shells
@@ -616,21 +633,38 @@ fn classify_shells(
             // large body shell encloses: the hands and head of a body cut
             // under its clothes, but not jeans fused over an uncut leg.
             // Eyes, teeth and tongue enclose no deforming joint.
+            //
+            // A joint on a large shell's surface (a wrist joint at the end
+            // cap of a sleeve, with the hand a separate part) is not held
+            // by that shell: the winding number there is near the 0.5
+            // threshold and unstable, so a mirrored copy could classify the
+            // other way. The large shell holds the joint only when it lies
+            // at least `SURFACE_JOINT_FRAC` of its depth in the small shell
+            // below the large shell's surface. A joint on BOTH surfaces
+            // (depth 0 in each) is not covered: 0 > 0.25 * 0 is false, so
+            // the small shell claims it whenever its own winding number
+            // passes 0.5, which is as unstable as before.
             let tri_ids = shells.shell_tris(s);
             let diag = length(boxes[s].size());
             if tri_ids.len() < 8 || diag <= 0.0 {
                 continue;
             }
             let inside = body_joints.iter().any(|&p| {
-                in_box(&boxes[s], p, 0.0)
-                    && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5
-                    && !big.iter().any(|&b| {
-                        roles[b] == ShellRole::Body
-                            && in_box(&boxes[b], p, 0.0)
-                            && winding_number(p, &wd.positions, &wd.tris, shells.shell_tris(b))
-                                .abs()
-                                > 0.5
-                    })
+                if !(in_box(&boxes[s], p, 0.0)
+                    && winding_number(p, &wd.positions, &wd.tris, tri_ids).abs() > 0.5)
+                {
+                    return false;
+                }
+                let depth = std::cell::OnceCell::new();
+                !big.iter().any(|&b| {
+                    roles[b] == ShellRole::Body
+                        && in_box(&boxes[b], p, 0.0)
+                        && winding_number(p, &wd.positions, &wd.tris, shells.shell_tris(b)).abs()
+                            > 0.5
+                        && shell_distance(p, wd, shells, b)
+                            > SURFACE_JOINT_FRAC
+                                * *depth.get_or_init(|| shell_distance(p, wd, shells, s))
+                })
             });
             if inside {
                 roles[s] = ShellRole::Body;
