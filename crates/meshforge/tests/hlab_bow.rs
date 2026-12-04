@@ -768,16 +768,25 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
     let mut ours: Vec<(String, Vec<[usize; 4]>, Vec<[f32; 4]>, f32)> = Vec::new();
     for var in &variants {
         let mut topts = meshforge::weights::TransferOptions::for_garments(&skel);
-        let (sm, nc) = match var.as_str() {
-            "v1" => (0, true),
-            "v2" => (4, false),
-            "v3" => (8, false),
-            "v4a" => (4, true),
-            "v4b" => (8, true),
-            _ => (0, false),
+        // w1 = collar band from the neck opening + 8 rounds, both scaled by
+        // the edge length; w2 = w1 + arm rows held near the skin; w3 = w2 +
+        // sleeves and armpits (design §21.4)
+        let (sm, nc, band, hold, sleeve) = match var.as_str() {
+            "v1" => (0, true, false, false, false),
+            "v2" => (4, false, false, false, false),
+            "v3" => (8, false, false, false, false),
+            "v4a" => (4, true, false, false, false),
+            "v4b" => (8, true, false, false, false),
+            "w1" => (8, true, true, false, false),
+            "w2" => (8, true, true, true, false),
+            "w3" => (8, true, true, true, true),
+            _ => (0, false, false, false, false),
         };
         topts.garment_smoothing = sm;
         topts.neck_collar = nc;
+        topts.garment_band = band;
+        topts.hold_arm_rows = hold;
+        topts.sleeve_rule = sleeve;
         let t0 = std::time::Instant::now();
         let out = meshforge::weights::transfer_weights_with(
             &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },

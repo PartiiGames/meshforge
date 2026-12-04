@@ -107,3 +107,66 @@ fn adjacency_is_deduplicated() {
     assert_eq!(&nb[off[0] as usize..off[1] as usize], &[1, 2, 3]);
     assert_eq!(&nb[off[1] as usize..off[2] as usize], &[0, 2]);
 }
+
+/// An open tube round the y axis (radius `r`, from `y0` to `y1`, `seg`
+/// around, `rings` along), with its ends `capped` or open.
+fn tube(r: f32, y0: f32, y1: f32, seg: usize, rings: usize, capped: bool) -> (Vec<Point3>, Vec<[u32; 3]>) {
+    let mut pos = Vec::new();
+    for i in 0..=rings {
+        let y = y0 + (y1 - y0) * i as f32 / rings as f32;
+        for s in 0..seg {
+            let a = std::f32::consts::TAU * s as f32 / seg as f32;
+            pos.push([r * a.cos(), y, r * a.sin()]);
+        }
+    }
+    let mut tris = Vec::new();
+    for i in 0..rings {
+        for s in 0..seg {
+            let (a, b) = ((i * seg + s) as u32, (i * seg + (s + 1) % seg) as u32);
+            let (c, d) = (a + seg as u32, b + seg as u32);
+            tris.push([a, b, d]);
+            tris.push([a, d, c]);
+        }
+    }
+    if capped {
+        for (ring, y) in [(0usize, y0), (rings, y1)] {
+            let centre = pos.len() as u32;
+            pos.push([0.0, y, 0.0]);
+            for s in 0..seg {
+                let (a, b) = ((ring * seg + s) as u32, (ring * seg + (s + 1) % seg) as u32);
+                tris.push(if ring == 0 { [centre, b, a] } else { [centre, a, b] });
+            }
+        }
+    }
+    (pos, tris)
+}
+
+#[test]
+fn neck_opening_finds_the_loop_nearest_the_neck() {
+    // a top: an open tube from the waist (1.0) to the neck opening (1.45)
+    let (pos, tris) = tube(0.15, 1.0, 1.45, 24, 9, false);
+    let neck = [0.0, 1.55, 0.0];
+    let l = neck_opening(&pos, &tris, neck, 0.25).expect("an opening at the neck");
+    assert_eq!(l.len(), 24);
+    assert!(l.iter().all(|&v| (pos[v as usize][1] - 1.45).abs() < 1e-5), "the top loop, not the hem");
+    // the band: 0 along the opening, growing down the tube
+    let d = geodesic_from(&pos, &tris, &l, 0.1);
+    assert!(l.iter().all(|&v| d[v as usize] == 0.0));
+    let one_ring_down = 8 * 24; // the ring at y = 1.40
+    assert!((d[one_ring_down] - 0.05).abs() < 1e-4, "{}", d[one_ring_down]);
+    assert_eq!(d[0], f32::MAX, "the hem is beyond the cap");
+}
+
+#[test]
+fn neck_opening_none_for_a_closed_garment() {
+    // a closed piece (hood or stand collar sewn shut): no boundary at all
+    let (pos, tris) = tube(0.15, 1.0, 1.45, 24, 9, true);
+    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25).is_none());
+}
+
+#[test]
+fn neck_opening_none_for_an_opening_far_from_the_neck() {
+    // a skirt: open at the waist (0.95) and the hem (0.55), far below the neck
+    let (pos, tris) = tube(0.2, 0.55, 0.95, 24, 8, false);
+    assert!(neck_opening(&pos, &tris, [0.0, 1.55, 0.0], 0.25).is_none());
+}

@@ -547,10 +547,216 @@ fn cap_cuffs(c: &CuffCap, rig: &Rig, pos: &[Point3], rigid: &[bool], weights: &m
     }
 }
 
+/// The garment rules' context (design §21.4): the body scale, the mean
+/// edge length and the arm joints, all from the source, the skeleton and
+/// the destination mesh.
+struct GarmentCtx {
+    /// Body height / 1.75 (the source's vertical extent).
+    k: f32,
+    /// Mean edge length of the destination.
+    edge: f32,
+    /// Joints of the arms: each upper arm joint and its descendants.
+    arm: Vec<bool>,
+    /// The upper arm joints' heads.
+    upper_arms: Vec<Point3>,
+    /// The neck joint's head.
+    neck: Option<Point3>,
+}
+
+impl GarmentCtx {
+    fn new(source: &Source, opts: &TransferOptions, rig: Option<&Rig>, pos: &[Point3], tris: &[[u32; 3]]) -> Option<GarmentCtx> {
+        let (cc, rig) = (opts.cuff_cap.as_ref()?, rig?);
+        let skel = &cc.skeleton;
+        let (lo, hi) = source.positions.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+        let k = ((hi - lo) / 1.75).clamp(0.3, 3.0);
+        let (mut sum, mut cnt) = (0.0f64, 0usize);
+        for t in tris {
+            for q in 0..3 {
+                sum += length(sub(pos[t[q] as usize], pos[t[(q + 1) % 3] as usize])) as f64;
+                cnt += 1;
+            }
+        }
+        let edge = if cnt > 0 { (sum / cnt as f64) as f32 } else { 0.016 * k };
+        let nj = skel.len();
+        let mut arm = vec![false; nj];
+        for sh in &rig.shoulders {
+            for j in 0..nj {
+                let mut cur = Some(j as u16);
+                while let Some(c) = cur {
+                    if c == sh.arm {
+                        arm[j] = true;
+                        break;
+                    }
+                    cur = skel.bones[c as usize].parent;
+                }
+            }
+        }
+        Some(GarmentCtx {
+            k,
+            edge: edge.max(1e-6),
+            arm,
+            upper_arms: rig.shoulders.iter().map(|s| rig.pos[s.arm as usize]).collect(),
+            neck: rig.shoulders.first().and_then(|s| s.neck).map(|j| rig.pos[j as usize]),
+        })
+    }
+
+    /// Rounds for `r` given at 16 mm·k edges, scaled when `scale` so the
+    /// smoothing reaches the same distance on any mesh (diffusion reach goes
+    /// as edge·√rounds).
+    fn rounds(&self, r: u32, scale: bool) -> usize {
+        if !scale {
+            return r as usize;
+        }
+        let f = (0.016 * self.k / self.edge).powi(2);
+        ((r as f32 * f).round() as usize).clamp(1, 8 * r as usize)
+    }
+
+    fn arm_share(&self, row: &[Influence]) -> f32 {
+        let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+        row.iter().filter(|x| self.arm.get(x.bone as usize).copied().unwrap_or(false)).map(|x| x.weight).sum::<f32>() / s
+    }
+
+    /// Sleeves: vertices whose closest body row is half or more on an arm
+    /// take that row and are held.
+    fn sleeves(&self, source: &Source, pos: &[Point3], rigid: &[bool], weights: &mut SkinWeights, held: &mut [bool]) {
+        let mut b = Blend::default();
+        for v in 0..weights.len().min(pos.len()) {
+            if rigid[v] {
+                continue;
+            }
+            let row = source.closest_copy(pos[v], &mut b).as_influences();
+            if self.arm_share(&row) >= 0.5 {
+                super::heat::set_row(weights, v, &row);
+                held[v] = true;
+            }
+        }
+    }
+
+    /// Holds arm-dominant rows within 15 mm·k of the skin.
+    fn hold_arm(&self, source: &Source, pos: &[Point3], weights: &SkinWeights, held: &mut [bool]) {
+        let r = 0.015 * self.k;
+        for v in 0..weights.len().min(pos.len()) {
+            if held[v] || self.arm_share(weights.get(v)) < 0.5 {
+                continue;
+            }
+            if source.bvh.closest_point(pos[v], r * r).is_some() {
+                held[v] = true;
+            }
+        }
+    }
+
+    /// The armpit zone: within 0.12·k of a point 0.07·k under each upper
+    /// arm joint.
+    fn armpits(&self, pos: &[Point3]) -> Vec<bool> {
+        let c: Vec<Point3> = self.upper_arms.iter().map(|a| [a[0], a[1] - 0.07 * self.k, a[2]]).collect();
+        pos.iter().map(|p| c.iter().any(|q| length(sub(*p, *q)) < 0.12 * self.k)).collect()
+    }
+
+    /// The collar band (design §21.4): the garment's boundary loop nearest
+    /// the neck joint, if one comes within `0.15·k` of it ([`neck_opening`]);
+    /// the zone is 1 within `0.05·k` along the mesh from it, fading to 0 at
+    /// `0.10·k`. `None` when there is no such opening.
+    fn collar_band(&self, pos: &[Point3], tris: &[[u32; 3]]) -> Option<Vec<f32>> {
+        let neck = self.neck?;
+        let loop_v = neck_opening(pos, tris, neck, 0.15 * self.k)?;
+        let d = geodesic_from(pos, tris, &loop_v, 0.10 * self.k);
+        let (a, b) = (0.05 * self.k, 0.10 * self.k);
+        Some(
+            d.iter()
+                .map(|&x| {
+                    if x <= a {
+                        1.0
+                    } else if x >= b {
+                        0.0
+                    } else {
+                        let t = (x - a) / (b - a);
+                        1.0 - t * t * (3.0 - 2.0 * t)
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The boundary loop of `tris` nearest `neck` (by its closest vertex),
+/// when that vertex is within `max_d`: the vertices of a garment's neck
+/// opening. `None` for a closed garment or an opening far from the neck (a
+/// skirt's waist). Boundary edges are those used by exactly one triangle;
+/// loops are their connected components.
+pub(crate) fn neck_opening(pos: &[Point3], tris: &[[u32; 3]], neck: Point3, max_d: f32) -> Option<Vec<u32>> {
+    let mut count: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+    for t in tris {
+        for q in 0..3 {
+            let (a, b) = (t[q], t[(q + 1) % 3]);
+            *count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let mut adj: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let mut edges: Vec<(u32, u32)> = count.into_iter().filter(|e| e.1 == 1).map(|e| e.0).collect();
+    edges.sort_unstable();
+    for &(a, b) in &edges {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    let mut verts: Vec<u32> = adj.keys().copied().collect();
+    verts.sort_unstable();
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut best: Option<(f32, Vec<u32>)> = None;
+    for &s in &verts {
+        if !seen.insert(s) {
+            continue;
+        }
+        let mut comp = vec![s];
+        let mut stack = vec![s];
+        while let Some(v) = stack.pop() {
+            for &o in &adj[&v] {
+                if seen.insert(o) {
+                    comp.push(o);
+                    stack.push(o);
+                }
+            }
+        }
+        let d = comp.iter().map(|&v| length(sub(pos[v as usize], neck))).fold(f32::MAX, f32::min);
+        if d <= max_d && best.as_ref().is_none_or(|b| d < b.0) {
+            best = Some((d, comp));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Distance along the mesh's edges from `seeds` (Dijkstra), capped at
+/// `cap` (farther vertices get `f32::MAX`).
+pub(crate) fn geodesic_from(pos: &[Point3], tris: &[[u32; 3]], seeds: &[u32], cap: f32) -> Vec<f32> {
+    let n = pos.len();
+    let (off, nb) = adjacency(n, tris);
+    let mut d = vec![f32::MAX; n];
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u32, u32)>> = std::collections::BinaryHeap::new();
+    // distances as f32 bits are ordered for non-negative values
+    for &s in seeds {
+        d[s as usize] = 0.0;
+        heap.push(std::cmp::Reverse((0f32.to_bits(), s)));
+    }
+    while let Some(std::cmp::Reverse((db, v))) = heap.pop() {
+        let dv = f32::from_bits(db);
+        if dv > d[v as usize] || dv > cap {
+            continue;
+        }
+        for &o in &nb[off[v as usize] as usize..off[v as usize + 1] as usize] {
+            let nd = dv + length(sub(pos[o as usize], pos[v as usize]));
+            if nd < d[o as usize] && nd <= cap {
+                d[o as usize] = nd;
+                heap.push(std::cmp::Reverse((nd.to_bits(), o)));
+            }
+        }
+    }
+    d
+}
+
 /// The collar rule ([`TransferOptions::neck_collar`], design §21.3), all
 /// of it derived from the skeleton and the geometry: the neck joint is the
 /// rig's (the upper spine's child towards the head), the zone a distance
 /// from it scaled by the source's height.
+#[allow(clippy::too_many_arguments)]
 fn neck_collar(
     source: &Source,
     c: &CuffCap,
@@ -559,6 +765,8 @@ fn neck_collar(
     rigid: &[bool],
     stiffness: &super::sparse::SymCsc,
     weights: &mut SkinWeights,
+    band: Option<&Option<Vec<f32>>>,
+    rounds: usize,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -606,8 +814,14 @@ fn neck_collar(
         let r = fold(weights.get(v));
         super::heat::set_row(weights, v, &r);
     }
-    // 2. the collar zone, blended toward its mean
-    let zone: Vec<f32> = (0..n).map(|v| if rigid[v] { 0.0 } else { 1.0 - ss((length(sub(pos[v], np)) - inner) / (reach - inner)) }).collect();
+    // 2. the collar zone, blended toward its mean: the band from the neck
+    // opening when given (no opening = no collar rule), else a sphere round
+    // the neck joint
+    let zone: Vec<f32> = match band {
+        Some(Some(b)) => (0..n).map(|v| if rigid[v] { 0.0 } else { b[v] }).collect(),
+        Some(None) => return,
+        None => (0..n).map(|v| if rigid[v] { 0.0 } else { 1.0 - ss((length(sub(pos[v], np)) - inner) / (reach - inner)) }).collect(),
+    };
     let mut mean: Vec<(u16, f32)> = Vec::new();
     let mut cnt = 0.0f32;
     for v in 0..n {
@@ -645,7 +859,7 @@ fn neck_collar(
         }
         // smoothed over the zone, as one piece
         let mask: Vec<bool> = zone.iter().map(|&t| t > 0.0).collect();
-        smooth(weights, stiffness, 40, 0.5, Some(&mask));
+        smooth(weights, stiffness, rounds, 0.5, Some(&mask));
     }
     // 3. the glue: cloth close to the skin near the neck takes the skin's row
     let mut b = Blend::default();
@@ -654,7 +868,11 @@ fn neck_collar(
             continue;
         }
         let dn = length(sub(pos[v], np));
-        let zg = 1.0 - ss((dn - glue_inner) / (glue_reach - glue_inner));
+        let mut zg = 1.0 - ss((dn - glue_inner) / (glue_reach - glue_inner));
+        if let Some(Some(_)) = band {
+            // with the band, only cloth in the collar zone is glued
+            zg = zg.min(zone[v]);
+        }
         if zg <= 0.0 {
             continue;
         }
@@ -1070,9 +1288,10 @@ pub fn transfer_weights_prepared(
         clock.lap("cuff cap", &mut report.timings_ms);
     }
 
-    // --- Garment rules (design §21.3), opt-in: smoothing over the garment
-    // with the exact band held, then the collar rule.
-    if opts.garment_smoothing > 0 || opts.neck_collar {
+    // --- Garment rules (design §21.3, §21.4), opt-in: the sleeves, the
+    // smoothing over the garment (exact band, sleeves and held arm rows
+    // fixed), the armpits, then the collar.
+    if opts.garment_smoothing > 0 || opts.neck_collar || opts.sleeve_rule {
         let lap_owned;
         let lap_ref = match lap.as_ref() {
             Some(l) => l,
@@ -1081,13 +1300,33 @@ pub fn transfer_weights_prepared(
                 &lap_owned
             }
         };
+        let g = GarmentCtx::new(&source, opts, cuff_rig.as_ref(), &w.positions, &w.tris);
+        let mut held: Vec<bool> = (0..n).map(|v| status[v] == Status::Exact || rigid_vertex[v]).collect();
+        if let (true, Some(gc)) = (opts.sleeve_rule, g.as_ref()) {
+            gc.sleeves(&source, &w.positions, &rigid_vertex, &mut weights, &mut held);
+        }
+        if opts.hold_arm_rows {
+            if let Some(gc) = g.as_ref() {
+                gc.hold_arm(&source, &w.positions, &weights, &mut held);
+            }
+        }
         if opts.garment_smoothing > 0 {
-            let mask: Vec<bool> = (0..n).map(|v| status[v] != Status::Exact && !rigid_vertex[v]).collect();
-            smooth(&mut weights, &lap_ref.stiffness, opts.garment_smoothing as usize, 0.5, Some(&mask));
+            let rounds = g.as_ref().map_or(opts.garment_smoothing as usize, |gc| gc.rounds(opts.garment_smoothing, opts.garment_band));
+            let mask: Vec<bool> = held.iter().map(|&h| !h).collect();
+            smooth(&mut weights, &lap_ref.stiffness, rounds, 0.5, Some(&mask));
+        }
+        if let (true, Some(gc)) = (opts.sleeve_rule, g.as_ref()) {
+            let zone = gc.armpits(&w.positions);
+            let mask: Vec<bool> = (0..n).map(|v| zone[v] && !held[v]).collect();
+            if mask.iter().any(|&m| m) {
+                smooth(&mut weights, &lap_ref.stiffness, gc.rounds(80, true), 0.5, Some(&mask));
+            }
         }
         if opts.neck_collar {
             if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
-                neck_collar(&source, cc, rig, &w.positions, &rigid_vertex, &lap_ref.stiffness, &mut weights);
+                let band = if opts.garment_band { g.as_ref().map(|gc| gc.collar_band(&w.positions, &w.tris)) } else { None };
+                let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
+                neck_collar(&source, cc, rig, &w.positions, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);

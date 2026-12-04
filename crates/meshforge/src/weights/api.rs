@@ -233,6 +233,26 @@ pub struct TransferOptions {
     /// of that), and cloth 8–22 mm·k off the skin within `0.19·k` of the
     /// neck takes the skin's row back (the glue). Default off.
     pub neck_collar: bool,
+    /// Garment rules v2 (design §21.4): the collar zone is a band measured
+    /// along the garment from the neck opening (the boundary loop nearest
+    /// the neck joint, within `0.15·k`; no opening there = no collar rule)
+    /// instead of a sphere round the joint, and the smoothing rounds (the
+    /// garment's and the collar's) are scaled by the mean edge length so a
+    /// coarse and a fine mesh smooth over the same distance (the given
+    /// rounds are for 16 mm·k edges). Needs [`Self::cuff_cap`]. Default off.
+    pub garment_band: bool,
+    /// Hold arm-dominant rows near the skin (design §21.4): rows with half
+    /// or more of their weight on an arm (the upper arm and below) within
+    /// 15 mm·k of the skin are not smoothed. Needs [`Self::cuff_cap`].
+    /// Default off.
+    pub hold_arm_rows: bool,
+    /// Sleeves and armpits (design §21.4): garment vertices whose closest
+    /// body row is half or more on an arm take that row outright (and are
+    /// held), and the band between them and the trunk within `0.12·k` of a
+    /// point `0.07·k` under each upper arm joint gets 80 more rounds of
+    /// smoothing (scaled as for [`Self::garment_band`]). Needs
+    /// [`Self::cuff_cap`]. Default off.
+    pub sleeve_rule: bool,
     /// Sleeve cuffs on the transfer path (design §15): caps the hand and
     /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
     /// does for garment shells in the combined body + garment call. It
@@ -377,6 +397,9 @@ impl Default for TransferOptions {
             cuff_cap: None,
             garment_smoothing: 0,
             neck_collar: false,
+            garment_band: false,
+            hold_arm_rows: false,
+            sleeve_rule: false,
         }
     }
 }
