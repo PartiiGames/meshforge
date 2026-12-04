@@ -120,6 +120,19 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             ));
             s
         }
+        // A loft section value of the wrong shape: say which shapes the key
+        // takes and show a whole correct section.
+        "parse"
+            if op == Some("loft")
+                && !err["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("unknown field")) =>
+        {
+            match err["field"].as_str().and_then(|f| section_hint(f, cmd, env)) {
+                Some(h) => h,
+                None => parse_hint(err["detail"].as_str().unwrap_or(""), cmd, env),
+            }
+        }
         // The message names the field and what it takes; the hint adds
         // the fix.
         "parse" => parse_hint(err["detail"].as_str().unwrap_or(""), cmd, env),
@@ -141,6 +154,13 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
                 s
             }
         }
+        // Renaming onto a taken name: deleting the other object is rarely
+        // what was meant.
+        "object_exists" if op == Some("rename_object") => format!(
+            "pick a \"name\" no other object has ({{\"op\":\"query\"}} lists the names in use), e.g. {{\"op\":\"rename_object\",\"object\":{},\"name\":{}}}",
+            js(object),
+            js(&format!("{}.1", err["name"].as_str().unwrap_or("NAME")))
+        ),
         "object_exists" => format!(
             "choose a new \"name\", or remove the old one first with {{\"op\":\"delete_object\",\"object\":{}}}",
             js(err["name"].as_str().unwrap_or("NAME"))
@@ -259,6 +279,10 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
         let bad = first_backticked(detail).unwrap_or_default();
         let mut s = String::new();
         if op.is_some_and(|o| !ALL_OPS.contains(&o)) {
+            // A primitive's name used as the op (`{"op":"torus"}`).
+            if let Some(h) = primitive_instead(&bad, cmd) {
+                return format!("{h} (more: {})", env.ops_ref(Some("create_primitive")));
+            }
             // The op name itself (the message lists the valid ops).
             let near = nearest(&bad, ALL_OPS.iter().copied(), 3);
             if !near.is_empty() {
@@ -320,6 +344,108 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
         Some(e) => format!("check the value types. {e}"),
         None => format!("check the command against {}", env.ops_ref(None)),
     }
+}
+
+/// A correct loft section with every key, for hints.
+pub const LOFT_SECTION_EXAMPLE: &str =
+    r#"{"y":1,"offset":[0.1,0,0],"scale":[0.9,0.8],"rotate_deg":15}"#;
+
+/// The fix for a loft section key of the wrong shape (`field` is
+/// `sections[2].offset`): the shapes it takes, the value sent turned into
+/// one when the meaning is clear (`[x, z]` for offset), and a whole correct
+/// section.
+fn section_hint(field: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> Option<String> {
+    let rest = field.strip_prefix("sections[")?;
+    let (i, key) = rest.split_once("].")?;
+    let i: usize = i.parse().ok()?;
+    let shape = match key {
+        "points" => "[[x, z], ...]: 3 or more [x, z] points of a closed outline",
+        "y" => "a number: the section's height",
+        "offset" => "[x, y, z]: 3 numbers added to the section's position",
+        "scale" => "a number, or [sx, sz]: 2 numbers (not 0)",
+        "rotate_deg" => {
+            "a number (a twist around Y in degrees), or [rx, ry, rz]: 3 numbers (Euler degrees)"
+        }
+        _ => return None,
+    };
+    let mut s = format!("{field} takes {shape}. ");
+    let sent = cmd
+        .and_then(|c| c.get("sections"))
+        .and_then(|a| a.get(i))
+        .and_then(|sec| sec.get(key));
+    if let Some(v) = sent {
+        s.push_str(&format!("Section {i} has \"{key}\":{v}"));
+        let nums: Option<Vec<&Value>> = v
+            .as_array()
+            .map(|a| a.iter().collect())
+            .filter(|a: &Vec<&Value>| a.iter().all(|x| x.is_number()));
+        match (key, nums.as_deref()) {
+            ("offset", Some([x, z])) => s.push_str(&format!(
+                "; for a shift in the section's plane ([x, z]) write \"offset\":[{x},0,{z}]"
+            )),
+            ("offset", Some([y])) => s.push_str(&format!(
+                "; to move it up write \"offset\":[0,{y},0] (or change \"y\")"
+            )),
+            _ => {}
+        }
+        s.push_str(". ");
+    }
+    s.push_str(&format!(
+        "A correct section: {LOFT_SECTION_EXAMPLE}; the first section also needs \"points\" (more: {})",
+        env.ops_ref(Some("loft"))
+    ));
+    Some(s)
+}
+
+/// Names that are `create_primitive` kinds rather than ops, with the kind
+/// each means: the kinds themselves and common other names for them.
+pub const PRIMITIVE_OP_NAMES: &[(&str, &str)] = &[
+    ("cube", "cube"),
+    ("box", "cube"),
+    ("grid", "grid"),
+    ("plane", "grid"),
+    ("uv_sphere", "uv_sphere"),
+    ("sphere", "uv_sphere"),
+    ("cylinder", "cylinder"),
+    ("cone", "cone"),
+    ("torus", "torus"),
+    ("donut", "torus"),
+    ("capsule", "capsule"),
+];
+
+/// The `create_primitive` kind an op name like `torus` or `sphere` means.
+pub fn primitive_kind_of(name: &str) -> Option<&'static str> {
+    let n = name.to_ascii_lowercase();
+    PRIMITIVE_OP_NAMES
+        .iter()
+        .find(|(a, _)| *a == n)
+        .map(|(_, k)| *k)
+}
+
+/// When `name` (an unknown op) is a primitive: `'torus' is a shape kind,
+/// not an op: use {"op":"create_primitive","kind":"torus",...}`, with the
+/// other keys of `cmd` (if given) carried over.
+pub fn primitive_instead(name: &str, cmd: Option<&Value>) -> Option<String> {
+    let kind = primitive_kind_of(name)?;
+    let mut fixed = format!(r#"{{"op":"create_primitive","kind":{}"#, js(kind));
+    let rest: Vec<(&String, &Value)> = cmd
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .filter(|(k, _)| *k != "op" && *k != "kind")
+                .collect()
+        })
+        .unwrap_or_default();
+    if rest.is_empty() {
+        fixed.push_str(",...");
+    }
+    for (k, v) in rest {
+        fixed.push_str(&format!(",{}:{v}", js(k)));
+    }
+    fixed.push('}');
+    Some(format!(
+        "'{name}' is a shape kind of create_primitive, not an op: use {fixed} (kinds: cube, grid, uv_sphere, cylinder, cone, torus, capsule)"
+    ))
 }
 
 /// `cmd` with a top-level selector key `key` moved into its `"select"`,
@@ -598,5 +724,130 @@ mod tests {
         );
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(h.contains("change 'size'") && h.contains("Example:"), "{h}");
+    }
+
+    #[test]
+    fn a_primitive_name_as_the_op_points_to_create_primitive() {
+        let mut s = Session::new();
+        // The bare kind: the example with "..." for the rest.
+        let r = fail(&mut s, json!({"op":"torus"}));
+        assert_eq!(r["error"]["code"], "parse", "{r}");
+        assert_eq!(r["error"]["field"], "op", "{r}");
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(
+            h.starts_with("'torus' is a shape kind of create_primitive, not an op: use {\"op\":\"create_primitive\",\"kind\":\"torus\",...}"),
+            "{h}"
+        );
+        assert!(h.ends_with("(more: ops(create_primitive))"), "{h}");
+        // Other keys are carried over, and the fixed command runs; an
+        // alias maps to its kind.
+        let r = fail(&mut s, json!({"op":"sphere","name":"ball","radius":0.3}));
+        let h = r["error"]["hint"].as_str().unwrap();
+        let start = h.find('{').unwrap();
+        let end = h.find(" (kinds:").unwrap();
+        let fixed: Value = serde_json::from_str(&h[start..end]).unwrap();
+        assert_eq!(
+            fixed,
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.3}),
+            "{h}"
+        );
+        let ok: Value = serde_json::from_str(&s.apply_json(&fixed.to_string())).unwrap();
+        assert_eq!(ok["ok"], true, "{ok}");
+        // Every kind is recognised; a near-miss op still gets "did you mean".
+        for k in [
+            "cube",
+            "grid",
+            "uv_sphere",
+            "cylinder",
+            "cone",
+            "torus",
+            "capsule",
+        ] {
+            assert_eq!(primitive_kind_of(k), Some(k));
+        }
+        assert_eq!(primitive_kind_of("Box"), Some("cube"));
+        assert_eq!(primitive_kind_of("extrude"), None);
+        let r = fail(&mut s, json!({"op":"extrud"}));
+        assert!(r["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("did you mean 'extrude'"));
+    }
+
+    #[test]
+    fn rename_onto_a_taken_name_suggests_another_name() {
+        let mut s = Session::new();
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"a"}"#);
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"b"}"#);
+        let r = fail(
+            &mut s,
+            json!({"op":"rename_object","object":"a","name":"b"}),
+        );
+        assert_eq!(r["error"]["code"], "object_exists", "{r}");
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(
+            h.contains(r#"{"op":"rename_object","object":"a","name":"b.1"}"#),
+            "{h}"
+        );
+        assert!(!h.contains("delete_object"), "{h}");
+        // Other ops keep the delete_object hint.
+        let r = fail(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"b"}),
+        );
+        assert!(r["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("delete_object"));
+    }
+
+    #[test]
+    fn loft_section_shape_hint_shows_a_correct_section() {
+        let mut s = Session::new();
+        let sq = json!([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]);
+        let r = fail(
+            &mut s,
+            json!([
+                {"op":"create_primitive","kind":"cube","name":"x"},
+                {"op":"loft","name":"hull","sections":[{"points":sq,"y":0},{"y":1,"offset":[0,-0.04]}]}
+            ]),
+        );
+        let e = &r["error"];
+        assert_eq!(e["field"], "sections[1].offset", "{r}");
+        let m = e["message"].as_str().unwrap();
+        assert!(
+            m.starts_with("command 1 (loft) failed: invalid command: sections[1].offset: "),
+            "{m}"
+        );
+        let h = e["hint"].as_str().unwrap();
+        assert!(
+            h.starts_with("sections[1].offset takes [x, y, z]: 3 numbers"),
+            "{h}"
+        );
+        assert!(h.contains(r#"Section 1 has "offset":[0,-0.04]"#), "{h}");
+        assert!(h.contains(r#"write "offset":[0,0,-0.04]"#), "{h}");
+        assert!(
+            h.contains(LOFT_SECTION_EXAMPLE) && h.ends_with("(more: ops(loft))"),
+            "{h}"
+        );
+        // The example section is a valid section.
+        serde_json::from_str::<crate::command::LoftSectionArg>(LOFT_SECTION_EXAMPLE).unwrap();
+        // rotate_deg: both shapes named.
+        let r = fail(
+            &mut s,
+            json!({"op":"loft","sections":[{"points":sq},{"y":1,"rotate_deg":[0,10]}]}),
+        );
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(
+            h.starts_with("sections[1].rotate_deg takes a number (a twist around Y in degrees), or [rx, ry, rz]"),
+            "{h}"
+        );
+        // An unknown section key keeps the "did you mean" hint.
+        let r = fail(
+            &mut s,
+            json!({"op":"loft","sections":[{"points":sq},{"offest":[0,0,1]}]}),
+        );
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(h.starts_with("did you mean 'offset'?"), "{h}");
     }
 }

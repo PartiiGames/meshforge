@@ -2332,3 +2332,182 @@ fn skill_md_common_ops_are_valid_commands() {
         }
     }
 }
+
+#[test]
+fn rename_object_round_trip_through_a_session() {
+    let d = tmpdir("rename");
+    let apply = |args: &[&str]| {
+        let mut a = vec!["apply", "--session", "s.mfs"];
+        a.extend_from_slice(args);
+        run_in(&d, &a, None)
+    };
+    assert_eq!(apply(&["-e", CUBE]).code, 0);
+    // Brief (the default): the new name and the old one.
+    let r = apply(&[
+        "-e",
+        r#"{"op":"rename_object","object":"box","name":"crate"}"#,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["object"], "crate", "{j}");
+    assert_eq!(j["result"]["new"], json!(["crate"]), "{j}");
+    assert_eq!(j["result"]["deleted"], json!(["box"]), "{j}");
+    assert!(
+        r.stdout.len() < 500,
+        "{} bytes: {}",
+        r.stdout.len(),
+        r.stdout
+    );
+    // The session file replays it: the new name works, the old one not.
+    let r = apply(&[
+        "--full",
+        "-e",
+        r#"{"op":"query","object":"crate","include":["counts"]}"#,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["result"]["query"]["counts"]["faces"], 6);
+    let r = apply(&["-e", r#"{"op":"query","object":"box"}"#]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert_eq!(r.json()["error"]["code"], "unknown_object");
+    // A taken name: object_exists, with a rename hint.
+    assert_eq!(
+        apply(&[
+            "-e",
+            r#"{"op":"create_primitive","kind":"cube","name":"lid"}"#
+        ])
+        .code,
+        0
+    );
+    let r = apply(&[
+        "-e",
+        r#"{"op":"rename_object","object":"crate","name":"lid"}"#,
+    ]);
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "object_exists", "{j}");
+    assert!(
+        j["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains(r#""op":"rename_object""#),
+        "{j}"
+    );
+    // Undo the cube and the rename: the old name is back.
+    let r = apply(&["-e", r#"{"op":"undo","steps":2}"#]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = apply(&[
+        "--full",
+        "-e",
+        r#"{"op":"query","object":"box","include":["counts"]}"#,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json()["result"]["object"], "box");
+    // `meshforge ops rename_object` documents it with its example.
+    let r = run_in(&d, &["ops", "rename_object", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("rename_object"), "{}", r.stdout);
+}
+
+#[test]
+fn ops_on_a_primitive_name_points_to_create_primitive() {
+    let d = tmpdir("opsprim");
+    for args in [
+        &["ops", "torus", "--json"][..],
+        &["ops", "torus", "--format", "json-schema"][..],
+    ] {
+        let r = run_in(&d, args, None);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(r.stderr.contains("unknown op 'torus'"), "{}", r.stderr);
+        assert!(
+            r.stderr
+                .contains(r#"{"op":"create_primitive","kind":"torus",...}"#),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    let j = assert_fixable(&run_in(&d, &["ops", "sphere", "--json"], None), 2);
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(h.contains(r#""kind":"uv_sphere""#), "{h}");
+    // Through apply: the same pointer, with the command's keys kept.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"torus","name":"ring","radius":0.4}"#,
+        ],
+        None,
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["code"], "parse", "{j}");
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.contains(r#"{"op":"create_primitive","kind":"torus","name":"ring","radius":0.4}"#),
+        "{h}"
+    );
+    // A near-miss op still suggests the nearest op.
+    let j = assert_fixable(&run_in(&d, &["ops", "extrdue", "--json"], None), 2);
+    assert!(
+        j["error"]["hint"].as_str().unwrap().contains("extrude"),
+        "{j}"
+    );
+}
+
+#[test]
+fn preview_beauty_style_round_trip() {
+    let d = tmpdir("beauty");
+    // An inward extrusion: the debug style hatches its walls, beauty draws
+    // them in their material colour; both count them, with the same fields.
+    let bad = r#"[{"op":"create_primitive","kind":"cube","name":"kart"},{"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]},{"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},{"op":"extrude","object":"kart","distance":-0.4}]"#;
+    let r = run_in(&d, &["apply", "-e", bad, "--session", "bad.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let args = |out: &'static str, style: &'static str| {
+        vec![
+            "preview", "bad.mfs", "-o", out, "--size", "128", "--style", style, "--json",
+        ]
+    };
+    let dbg = run_in(&d, &args("d.png", "debug"), None);
+    let bea = run_in(&d, &args("b.png", "beauty"), None);
+    assert_eq!(
+        (dbg.code, bea.code),
+        (0, 0),
+        "{} {}",
+        dbg.stderr,
+        bea.stderr
+    );
+    let (jd, jb) = (dbg.json(), bea.json());
+    assert_eq!(jd["style"], "debug");
+    assert_eq!(jb["style"], "beauty");
+    assert_eq!(jd["depth_cue"], true);
+    assert_eq!(jb["depth_cue"], false);
+    let keys = |j: &Value| {
+        let mut k: Vec<String> = j.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&jd), keys(&jb), "same reply fields");
+    assert!(jb["back_faces_visible"].as_u64().unwrap() > 0, "{jb}");
+    let hatch = |file: &str| {
+        let (w, h, rgb) = decode_png(&std::fs::read(d.join(file)).unwrap());
+        assert_eq!((w, h), (256, 256));
+        rgb.chunks_exact(3)
+            .filter(|p| p[0] == 255 && p[1] == 0 && p[2] == 255)
+            .count()
+    };
+    assert!(hatch("d.png") > 100);
+    assert_eq!(hatch("b.png"), 0);
+    // Deterministic.
+    let again = run_in(&d, &args("b2.png", "beauty"), None);
+    assert_eq!(again.code, 0);
+    assert_eq!(
+        std::fs::read(d.join("b.png")).unwrap(),
+        std::fs::read(d.join("b2.png")).unwrap()
+    );
+    // A typo is a usage error with a suggestion.
+    let r = run_in(
+        &d,
+        &["preview", "bad.mfs", "-o", "x.png", "--style", "beuty"],
+        None,
+    );
+    assert_eq!(r.code, 2, "{} {}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("beauty"), "{}", r.stderr);
+}

@@ -204,6 +204,9 @@ enum Saved {
     },
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
+    /// A rename (`rename_object`): the object now called `to` is called
+    /// `from` again. Only the name changes, so nothing else is kept.
+    Rename { from: String, to: String },
     /// The whole scene (`restore`): objects are shared, so this costs one
     /// pointer per object. `bytes`: objects not shared with the live scene.
     Scene {
@@ -282,6 +285,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
         Saved::Scene { bytes, .. } => *bytes,
+        Saved::Rename { from, to } => from.len() + to.len() + 64,
     }
 }
 
@@ -942,6 +946,11 @@ impl Session {
                 Saved::Modifiers { name, entries: cur }
             }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
+            Saved::Rename { from, to } => {
+                let i = self.find(&to).expect("history is linear: object exists");
+                self.obj_mut(i).name = from.clone();
+                Saved::Rename { from: to, to: from }
+            }
             Saved::Scene {
                 objects,
                 skeletons,
@@ -1088,6 +1097,7 @@ impl Session {
                     | Saved::Positions { name, .. }
                     | Saved::Modifiers { name, .. } => vec![name.clone()],
                     Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
+                    Saved::Rename { from, to } => vec![to.clone(), from.clone()],
                     Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
                 };
                 back.push(self.swap(item));
@@ -1159,6 +1169,44 @@ impl Session {
             return Err(CommandError::ObjectExists { name: name.into() });
         }
         Ok(())
+    }
+
+    /// `rename_object`: only the name changes. Nothing else in a session
+    /// holds an object's name: modifiers, materials, tags, selections and
+    /// skins live on the object itself, a skin names its skeleton (not the
+    /// other way round), and ops that take a second object (`boolean`'s
+    /// `with`, `transfer_weights`' `from`, `join`) read it when they run.
+    /// Checkpoints keep the name the object had when they were made (a
+    /// `restore` brings that name back), and older undo steps are reached
+    /// only after this rename is undone.
+    fn rename_object(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        name: String,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        if name == object {
+            let mut res = self.base_result(op, idx);
+            res.warnings.push(format!(
+                "rename_object: the object is already called '{name}'; nothing changed"
+            ));
+            return Ok(res);
+        }
+        self.check_new_name(&name)?;
+        self.obj_mut(idx).name = name.clone();
+        tx.push(Saved::Rename {
+            from: object.clone(),
+            to: name.clone(),
+        });
+        let mut res = self.base_result(op, idx);
+        // Under the old name the object is gone, under the new one it is
+        // new: a viewer drops the old mesh and draws the new one.
+        res.created_objects = vec![name.clone()];
+        res.deleted_objects = vec![object];
+        res.changed_objects = vec![name];
+        Ok(res)
     }
 
     fn base_result(&self, op: &str, idx: usize) -> CommandResult {
@@ -1791,6 +1839,7 @@ impl Session {
                     ..Default::default()
                 })
             }
+            Command::RenameObject { object, name } => self.rename_object(tx, op, object, name),
             Command::Extrude {
                 object,
                 faces,
@@ -3376,6 +3425,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Revolve { name, .. }
         | Command::Loft { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
+        | Command::RenameObject { object, .. }
         | Command::Extrude { object, .. }
         | Command::Subdivide { object, .. }
         | Command::Mirror { object, .. }

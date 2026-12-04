@@ -268,6 +268,28 @@ Rather than relying on that, select by tag: every primitive tags its faces
 {"op":"delete_object","object":"pillar"}
 ```
 
+### rename_object
+
+Renames an object; its geometry, selection, modifiers, materials, tags and
+skin stay as they are, and later commands use the new name. Undoable
+(`undo` brings the old name back). The new `name` must not be empty, and
+no other object may have it (`object_exists`: pick another name);
+renaming to the name the object already has changes nothing and adds a
+warning. Nothing else holds an object's name: ops that take a second
+object (`boolean` `with`, `transfer_weights` `from`, `join`) read it when
+they run, and a skinned object keeps its skeleton (the skin names the
+skeleton, not the object). A checkpoint keeps the name the object had when
+it was made: `restore` brings that name back.
+
+```json
+{"op":"rename_object","object":"box","name":"crate"}
+```
+
+Result: `{"op":"rename_object","object":"crate","created_objects":["crate"],"deleted_objects":["box"],"changed_objects":["crate"],"counts":{...},...}`
+(the new name in `created_objects`, the old one in `deleted_objects`, so
+a viewer redraws the object under its new name); brief:
+`{"op":"rename_object","object":"crate","ok":true,"new":["crate"],"deleted":["box"]}`.
+
 ### select
 
 Sets the object's selection. `select` holds exactly one of:
@@ -1438,7 +1460,9 @@ Errors (`invalid_argument`, `field` names the section): fewer than 2
 sections; a first section without `points`; an outline with fewer than 3
 points, a repeated point, or no area (`sections[k].points`); a scale of 0
 (`sections[k]`); a section at the same place as the previous one
-(`sections[k]`); sections that enclose no volume (`sections`).
+(`sections[k]`); sections that enclose no volume (`sections`). A key of
+the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
+takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### create_text
 

@@ -23,6 +23,17 @@ pub struct Sv {
     pub z: f32,
 }
 
+/// Twice the signed area of (p, q, (x, y)), computed from the edge's
+/// endpoints in a fixed order, so `edge(p, q) == -edge(q, p)` exactly.
+#[inline]
+fn edge(p: Sv, q: Sv, x: f32, y: f32) -> f32 {
+    if (p.x, p.y) <= (q.x, q.y) {
+        (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)
+    } else {
+        -((p.x - q.x) * (y - q.y) - (p.y - q.y) * (x - q.x))
+    }
+}
+
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -92,9 +103,14 @@ impl Canvas {
             let fy = py as f32 + 0.5;
             for px in minx..=maxx {
                 let fx = px as f32 + 0.5;
-                let w0 = ((c.x - b.x) * (fy - b.y) - (c.y - b.y) * (fx - b.x)) * inv;
-                let w1 = ((a.x - c.x) * (fy - c.y) - (a.y - c.y) * (fx - c.x)) * inv;
-                let w2 = 1.0 - w0 - w1;
+                // Edge functions evaluated the same way (bit for bit) by
+                // both triangles sharing an edge, with opposite signs, so a
+                // pixel centre on a shared edge belongs to at least one of
+                // them: no cracks for the background or a back face to
+                // show through (the old `1 - w0 - w1` rounded both ways).
+                let w0 = edge(b, c, fx, fy) * inv;
+                let w1 = edge(c, a, fx, fy) * inv;
+                let w2 = edge(a, b, fx, fy) * inv;
                 if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                     continue;
                 }
@@ -181,5 +197,75 @@ impl Canvas {
             }
             x += 6 * scale;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_edges_leave_no_cracks() {
+        // Quads split along diagonals of many slopes: every pixel centre
+        // inside the quad is covered (the old rasteriser missed pixel
+        // centres lying exactly on some diagonals).
+        for (w, h) in [
+            (5.0f32, 3.0f32),
+            (7.0, 2.0),
+            (3.3, 4.7),
+            (1.0, 1.0),
+            (9.0, 6.0),
+        ] {
+            let mut cv = Canvas::new(200, 200, [0, 0, 0]).with_ids();
+            let s = 160.0 / w.max(h);
+            let (x0, y0) = (100.0 - w * s / 2.0, 100.0 - h * s / 2.0);
+            let p = |x: f32, y: f32| Sv {
+                x: x0 + x * s,
+                y: y0 + y * s,
+                z: 0.0,
+            };
+            let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(w, h), p(0.0, h));
+            cv.triangle_id([a, b, c], 1, |_, _, _| [1.0; 3]);
+            cv.triangle_id([a, c, d], 2, |_, _, _| [1.0; 3]);
+            for y in 0..200 {
+                for x in 0..200 {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let inside = fx > a.x && fx < c.x && fy > a.y && fy < c.y;
+                    if inside {
+                        assert_ne!(cv.id[y * 200 + x], NO_ID, "{w}x{h}: crack at {x},{y}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            edge(
+                Sv {
+                    x: 0.3,
+                    y: 0.1,
+                    z: 0.0
+                },
+                Sv {
+                    x: 7.7,
+                    y: 3.9,
+                    z: 0.0
+                },
+                2.5,
+                1.5
+            ),
+            -edge(
+                Sv {
+                    x: 7.7,
+                    y: 3.9,
+                    z: 0.0
+                },
+                Sv {
+                    x: 0.3,
+                    y: 0.1,
+                    z: 0.0
+                },
+                2.5,
+                1.5
+            )
+        );
     }
 }

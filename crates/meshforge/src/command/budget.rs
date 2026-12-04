@@ -668,6 +668,7 @@ impl Session {
                 Some(Prediction::grow(m, m.num_faces() as u64))
             }
             Command::DeleteObject { .. }
+            | Command::RenameObject { .. }
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }

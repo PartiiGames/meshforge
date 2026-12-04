@@ -360,6 +360,15 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"delete_object","object":"box"}"#,
     },
     OpSpec {
+        op: "rename_object",
+        summary: "Renames an object (undoable); its geometry, selection, modifiers, materials, tags and skin stay. The reply lists the new name in created_objects and the old one in deleted_objects.",
+        fields: &[
+            Field::req("object", "string", "The object's current name."),
+            Field::req("name", "string", "The new name: not empty, not taken by another object (object_exists). The same name is a no-op with a warning."),
+        ],
+        example: r#"{"op":"rename_object","object":"box","name":"crate"}"#,
+    },
+    OpSpec {
         op: "extrude",
         summary: "Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.",
         fields: &[
@@ -1590,6 +1599,20 @@ fn nested<'a>(
             Some(v @ Value::Object(o)) => {
                 if let Some(c) = nested_fields(f, v) {
                     out.push((c, o, join_path(prefix, f.name)));
+                }
+            }
+            // Loft sections and skeleton joints: `sections[2].offset`, the
+            // form loft's own errors use.
+            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]") => {
+                let el = if f.ty == "section[]" {
+                    LOFT_SECTION_FIELDS
+                } else {
+                    JOINT_FIELDS
+                };
+                for (i, v) in a.iter().enumerate() {
+                    if let Value::Object(o) = v {
+                        out.push((el, o, format!("{}[{i}]", join_path(prefix, f.name))));
+                    }
                 }
             }
             Some(Value::Array(a)) if f.ty == "modifier[]" => {
