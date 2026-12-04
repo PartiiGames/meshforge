@@ -3374,3 +3374,72 @@ collar zone's shape:
 4. When a variant leads on our table, write its weights in hlab's
    WEIGHTS_FORMAT.md for all 96 tops. hlab's tool rebuilds the correctives
    and gives the authoritative fold, neck-through and skin-out.
+
+### 21.4 Collar band, scaled smoothing, arm rows held, sleeves (boat bx_rss3tu5y)
+
+**Rules** (`TransferOptions`, opt-in, defaults off; default hashes
+unchanged, determinism passed; branch `garment-transfer` 061ceb0). All of
+them are derived from the skeleton and the geometry:
+- `garment_band`:
+  - the collar zone is a band along the garment's edges from the neck
+    opening: the boundary loop nearest the neck joint, if it comes within
+    0.15·k. The band is full to 0.05·k and gone at 0.10·k.
+  - no such loop (a closed garment, or an opening far from the neck, such
+    as a skirt's waist) means no collar rule.
+  - the smoothing rounds, the garment's and the collar's, are scaled by
+    (16 mm·k / mean edge)², so a coarse and a fine mesh smooth over the
+    same distance.
+  - unit tests on synthetic tubes: an open top finds its neck loop, not
+    its hem; a closed piece has none; a skirt has none.
+- `hold_arm_rows`: rows half or more on an arm (the upper arm joint and
+  below), within 15 mm·k of the skin, are not smoothed.
+- `sleeve_rule`:
+  - garment vertices whose closest body row is half or more on an arm
+    take that row and are held;
+  - an armpit band within 0.12·k of a point 0.07·k under each upper arm
+    joint gets 80 more (scaled) rounds.
+
+**Results** (3,360 cells each, both weight sets without correctives;
+hlab: folds over 80 1,628, skin-out trunk / arm 165.0 / 78.5 cm²):
+
+| variant | ours > 10° worse | better | folds > 80 | skin-out trunk / arm | head poses worse / better (of 288) | hero_tee cells over 80 (hlab 21) |
+|---|---|---|---|---|---|---|
+| base | 1,770 | 723 | 2,154 | 77.1 / 74.7 | 241 / 11 | 35 |
+| v4b (reference) | 1,129 | 1,193 | 1,664 | 85.0 / 85.5 | 151 / 53 | 16 |
+| w1 band + scaled smoothing | 582 | 1,808 | 1,129 | 82.3 / 82.1 | 82 / 105 | 6 |
+| **w2** w1 + arm rows held | **581** | **1,805** | 1,134 | **82.3 / 79.2** | 82 / 105 | **6** |
+| w3 w2 + sleeves, armpits | 660 | 1,604 | 1,196 | 135.0 / 58.2 | 82 / 98 | 9 |
+
+**W2 per top and tier** (worse / better; folds over 80 hlab / ours):
+- tee: hero 52 / 271 (369 / 279); game 84 / 99 (98 / 104).
+- sweatshirt: hero 90 / 189 (281 / 265); game 140 / 113 (62 / 47).
+- hoodie: hero 90 / 243 (279 / 202); game 82 / 259 (287 / 172).
+- bomber: hero 16 / 348 (187 / 46); game 27 / 283 (65 / 19).
+
+Over 80: W2 alone in 187 cells, hlab alone in 681. The transfer takes
+12–77 ms per top (w3 up to 101).
+
+- **W1 is the step:** the band (off the shoulder tops) and the scaled
+  rounds (game reaching as far as hero) halve the cells worse again and
+  put the folds over 80 well under hlab's.
+- **W2** brings arm skin-out down to hlab's level (79.2 against 78.5)
+  and changes nothing else.
+- **W3 is worse.** Taking the arm row outright doubles trunk skin-out
+  toward hlab's (82 → 135) and adds cells worse. The closest arm row
+  under a sleeve root pulls the cloth with the arm past the trunk. The
+  sleeve rule as written is dropped.
+- **Left for W2:**
+  - head turn (net 15 worse) and arms raised (net 3);
+  - the sweatshirt at game (140 worse against 113 better);
+  - the worst cells: older sweatshirt game arms raised (56 → 170) and
+    head down (41 → 147); woman_htpack hoodie game squat (44 → 155);
+    woman hoodie hero twist (21 → 125); the bomber at hero, arms raised,
+    on athlete and r51_random1 (57–63 → 156–166).
+
+**Candidate: W2** (`garment_smoothing` 8, `neck_collar`, `garment_band`,
+`hold_arm_rows`, with `for_garments`). Its weights for all 96 tops go to
+hlab's tool in WEIGHTS_FORMAT.md as soon as that format arrives. The tool
+rebuilds the correctives and measures on the cut tops: fold, neck-through
+and skin-out with correctives, which are the authoritative numbers.
+**Next, after hlab's numbers:** the arms-raised and head-turn cells on the
+sleeve root and the stand collar, and the hem.
