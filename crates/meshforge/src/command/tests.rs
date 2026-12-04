@@ -1037,6 +1037,21 @@ fn uv_unwrap_command() {
         let out: Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
         assert_eq!(out["ok"], false, "{bad}");
     }
+    // A margin too wide for the charts is lowered with a warning that says
+    // what was kept and what to ask for (72 one-face charts: at most 0.105).
+    s.apply_json(
+        r#"{"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":12,"rings":6}"#,
+    );
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"{"op":"uv_unwrap","object":"ball","method":"project","angle_limit_deg":5,"margin":0.2}"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let w = out["result"]["warnings"].to_string();
+    assert!(
+        w.contains("margin 0.2 is too wide") && w.contains("packed with margin"),
+        "{w}"
+    );
     // Project mode: a cube projects into its six faces without stretch.
     let out: Value = serde_json::from_str(&s.apply_json(
         r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"area_weight":0.5,"layer":"uv2"}"#,

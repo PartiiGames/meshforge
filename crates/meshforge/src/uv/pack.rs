@@ -18,6 +18,13 @@
 //! chart and the atlas border) is at least `margin` apart after the final
 //! scale to `[0, 1]`. A bisection on the chart scale finds the largest
 //! scale whose layout fits in `R × R`.
+//!
+//! Wide margins: this packer cannot keep a margin of `1 / (1 + √n)` or
+//! more between `n` charts ([`max_margin`]), so such a margin is lowered
+//! before any layout is tried. A margin wider than [`MAX_MARGIN_TEXELS`] texels makes the raster
+//! coarser, which keeps the layout cost about the same at any margin, and a
+//! margin the layout cannot keep is retried narrower (at most
+//! [`MARGIN_ATTEMPTS`] searches); the caller warns with the margin kept.
 
 use super::geom::*;
 
@@ -56,6 +63,12 @@ pub(crate) struct PackOutput {
     pub uvs: Vec<Vec<V2>>,
     /// True if the requested margin could not be honoured.
     pub margin_reduced: bool,
+    /// The margin every pair of charts (and every chart and the border)
+    /// keeps: the requested one unless `margin_reduced`.
+    pub margin: f64,
+    /// Skyline columns compared by the raster layouts (their cost; 0 for
+    /// rectangle packing).
+    pub work: u64,
 }
 
 /// Per-orientation column profiles of a rasterised chart.
@@ -84,6 +97,19 @@ const BOX_MIN_CHARTS: usize = 128;
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
 
+/// Margins tried before giving up on keeping one: the requested margin,
+/// then narrower ones (see [`pack`]).
+const MARGIN_ATTEMPTS: usize = 3;
+
+/// Largest margin, in texels, the raster layout works with. The local x
+/// search in [`layout`] costs about `(chart width + 2 m)² / stride_div` per
+/// chart and orientation, so a margin of hundreds of texels made packing
+/// slow (152 one-face charts at margin 0.15 took 24 s, mostly in layouts
+/// thousands of texels wide). Above this the charts are rasterised at a
+/// coarser scale instead: when the margin is that wide, chart detail finer
+/// than 1/128 of it barely changes the layout.
+const MAX_MARGIN_TEXELS: f64 = 128.0;
+
 pub(crate) fn pack(
     charts: &mut [PackChart<'_>],
     margin: f64,
@@ -95,6 +121,8 @@ pub(crate) fn pack(
         return PackOutput {
             uvs: Vec::new(),
             margin_reduced: false,
+            margin,
+            work: 0,
         };
     }
     // 1. Normalise scale and orientation; move each bbox to the origin
@@ -185,8 +213,17 @@ pub(crate) fn pack(
             }
         }
     }
+    // A margin this packer cannot keep between this many charts (see
+    // `max_margin`): pack with a narrower one instead of searching for a
+    // layout it cannot make.
+    let mut mu = margin;
+    let mut reduced = false;
+    if mu > 0.0 && mu >= max_margin(nc) {
+        mu = fallback_margin(nc);
+        reduced = true;
+    }
     if effort == PackEffort::Fast && nc >= BOX_MIN_CHARTS {
-        if let Some(l) = super::boxpack::pack_boxes(&size, margin, rotation != PackRotation::None) {
+        if let Some(l) = super::boxpack::pack_boxes(&size, mu, rotation != PackRotation::None) {
             let s = l.side;
             let uvs = charts
                 .iter()
@@ -206,10 +243,13 @@ pub(crate) fn pack(
                 .collect();
             return PackOutput {
                 uvs,
-                margin_reduced: false,
+                margin_reduced: reduced,
+                margin: mu,
+                work: 0,
             };
         }
     }
+    let charts: &[PackChart<'_>] = charts;
     let rots: &[u8] = if rotation == PackRotation::None {
         &[0]
     } else {
@@ -229,35 +269,65 @@ pub(crate) fn pack(
     if max_side > 0.0 {
         k = k.min(MAX_RASTER / max_side);
     }
-    let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
-    let texels: Vec<f64> = rasters
-        .iter()
-        .map(|(_, _, p)| {
-            p[0].iter()
-                .zip(&p[1])
-                .filter(|(b, _)| **b != i32::MAX)
-                .map(|(b, t)| (t - b + 1) as f64)
-                .sum()
-        })
-        .collect();
-    let tex_total: f64 = texels.iter().sum();
-
-    let by = |key: &dyn Fn(usize) -> f64| -> Vec<usize> {
-        let mut o: Vec<usize> = (0..nc).collect();
-        o.sort_by(|&a, &b| key(b).total_cmp(&key(a)).then(a.cmp(&b)));
-        o
+    // A layout that keeps the margin, else (rarely, wide margins) one with
+    // a narrower margin: the geometric mean of the margin and `low`, then
+    // `low` itself; then the first width.
+    let low = if fallback_margin(nc) < mu {
+        fallback_margin(nc)
+    } else {
+        0.5 * mu
     };
-    let orders: Vec<Vec<usize>> = vec![
-        by(&|i| rasters[i].0.max(rasters[i].1) as f64),
-        by(&|i| texels[i]),
-        by(&|i| rasters[i].0.min(rasters[i].1) as f64),
-    ];
+    let mut work = 0u64;
+    let mut try_mu = mu;
+    let mut found = None;
+    for attempt in 0..MARGIN_ATTEMPTS {
+        let last = attempt + 1 == MARGIN_ATTEMPTS;
+        let (r, ok, w) = search(charts, k, try_mu, rots, effort, last);
+        work += w;
+        if ok || try_mu <= 0.0 || last {
+            found = r.map(|r| (r, ok, try_mu));
+            break;
+        }
+        reduced = true;
+        try_mu = if attempt == 0 { (mu * low).sqrt() } else { low };
+    }
+    let ((l, k, m), ok, used) = found.expect("the last search returns a layout");
+    reduced |= !ok;
+    // (A layout that keeps `used` may round it down by 1e-9 texels.)
+    let kept = if ok || used <= 0.0 {
+        used
+    } else {
+        (m as f64 / l.side.max(1) as f64).min(used)
+    };
+    let mut out = finish(charts, l, k, reduced, kept);
+    out.work = work;
+    out
+}
+
+/// Searches for the smallest layout of `charts` that keeps margin `mu`:
+/// every (order, scoring) strategy at a first width, then width
+/// refinements of the best. Returns the layout, its raster scale and
+/// margin in texels, whether it keeps `mu`, and the work done. A layout
+/// that does not keep `mu` (the first width) is only made if `degrade`.
+#[allow(clippy::type_complexity)]
+fn search(
+    charts: &[PackChart<'_>],
+    k: f64,
+    mu: f64,
+    rots: &[u8],
+    effort: PackEffort,
+    degrade: bool,
+) -> (Option<(Layout, f64, usize)>, bool, u64) {
+    let k_first = k;
+    let mut g = Grid::new(charts, k);
+    let mut grid_work = g.work;
     // Evaluate every (order, scoring) at the first width, then refine the
     // width with the best one.
-    let mut best: Option<(f64, Layout, usize)> = None; // (side, layout, m)
-    let w0 = (tex_total / 0.6).sqrt().max(1.0);
+    // (side in chart units, layout, raster scale, margin in texels)
+    let mut best: Option<(f64, Layout, f64, usize)> = None;
+    let mut w0 = (g.tex_total / 0.6).sqrt().max(1.0);
     let mut strategies: Vec<(usize, Scoring)> = Vec::new();
-    for oi in 0..orders.len() {
+    for oi in 0..g.orders.len() {
         for sc in [Scoring::Growth, Scoring::LowestTop] {
             strategies.push((oi, sc));
         }
@@ -271,35 +341,66 @@ pub(crate) fn pack(
         }
     };
     let margin_texels = |w: f64, ratio: f64| -> usize {
-        if margin > 0.0 {
-            (margin * w * ratio).ceil() as usize
+        if mu > 0.0 {
+            (mu * w * ratio).ceil() as usize
         } else {
             0
         }
     };
-    let orient_all = |m: usize| -> Vec<Vec<Orient>> {
-        super::par_map(&rasters, |(cw, ch, p)| orientations(*cw, *ch, p, rots, m))
+    // Coarser raster when the margin would span too many texels (see
+    // MAX_MARGIN_TEXELS): returns the factor `w` scales by.
+    let coarsen = |g: &mut Grid, w: f64, ratio: f64| -> f64 {
+        let mt = mu * w * ratio;
+        if mt <= MAX_MARGIN_TEXELS {
+            return 1.0;
+        }
+        let f = MAX_MARGIN_TEXELS / mt;
+        *g = Grid::new(charts, g.k * f);
+        f
     };
-    let run = |ors: &[Vec<Orient>], w: f64, m: usize, oi: usize, sc: Scoring| -> (Layout, bool) {
-        let l = layout(ors, &orders[oi], rots, w.ceil() as usize, m, sc, stride_div);
-        let ok = margin <= 0.0 || m as f64 >= margin * l.side as f64 - 1e-9;
+    // (Coarsening rebuilds the grid: its rasterising counts as work too.)
+    let orient_all = |g: &Grid, m: usize| -> Vec<Vec<Orient>> {
+        super::par_map(&g.rasters, |(cw, ch, p)| orientations(*cw, *ch, p, rots, m))
+    };
+    let run = |g: &Grid,
+               ors: &[Vec<Orient>],
+               w: f64,
+               m: usize,
+               oi: usize,
+               sc: Scoring|
+     -> (Layout, bool) {
+        let l = layout(
+            ors,
+            &g.orders[oi],
+            rots,
+            w.ceil() as usize,
+            m,
+            sc,
+            stride_div,
+        );
+        let ok = mu <= 0.0 || m as f64 >= mu * l.side as f64 - 1e-9;
         (l, ok)
     };
+    if coarsen(&mut g, w0, 1.05) < 1.0 {
+        grid_work += g.work;
+        w0 = (g.tex_total / 0.6).sqrt().max(1.0);
+    }
     // Every strategy at the first width (in parallel; same result as in
     // sequence), then refine the width with the best one.
     let m0 = margin_texels(w0, 1.05);
-    let mut ors = orient_all(m0);
+    let mut ors = orient_all(&g, m0);
     let mut ors_m = m0;
     let first: Vec<(Layout, bool)> =
-        super::par_map(&strategies, |&(oi, sc)| run(&ors, w0, m0, oi, sc));
+        super::par_map(&strategies, |&(oi, sc)| run(&g, &ors, w0, m0, oi, sc));
+    let mut work: u64 = grid_work + first.iter().map(|(l, _)| l.work).sum::<u64>();
     // (strategy, side, height, ok) of the best strategy at w0.
     let mut best_strategy = (strategies[0], usize::MAX, 0usize, false);
     for (&st, (l, ok)) in strategies.iter().zip(first) {
         if l.side < best_strategy.1 {
             best_strategy = (st, l.side, l.height, ok);
         }
-        if ok && best.as_ref().is_none_or(|b| (l.side as f64) < b.0) {
-            best = Some((l.side as f64, l, m0));
+        if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
+            best = Some((l.side as f64 / g.k, l, g.k, m0));
         }
     }
     let ((oi, sc), _, h0, ok0) = best_strategy;
@@ -311,15 +412,22 @@ pub(crate) fn pack(
         let (h, ok) = match cached.take() {
             Some(c) => c,
             None => {
+                let f = coarsen(&mut g, w, ratio);
+                if f < 1.0 {
+                    work += g.work;
+                    w *= f;
+                    ors_m = usize::MAX;
+                }
                 let m = margin_texels(w, ratio);
                 if m != ors_m {
-                    ors = orient_all(m);
+                    ors = orient_all(&g, m);
                     ors_m = m;
                 }
-                let (l, ok) = run(&ors, w, m, oi, sc);
+                let (l, ok) = run(&g, &ors, w, m, oi, sc);
+                work += l.work;
                 let h = l.height as f64;
-                if ok && best.as_ref().is_none_or(|b| (l.side as f64) < b.0) {
-                    best = Some((l.side as f64, l, m));
+                if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
+                    best = Some((l.side as f64 / g.k, l, g.k, m));
                 }
                 (h, ok)
             }
@@ -333,15 +441,83 @@ pub(crate) fn pack(
         }
         w *= adj;
     }
-    let reduced = best.is_none();
-    let l = match best {
-        Some((_, l, _)) => l,
-        None => {
-            let m = margin_texels(w0, 1.0);
-            run(&orient_all(m), w0, m, oi, sc).0
+    match best {
+        Some((_, l, k, m)) => (Some((l, k, m)), true, work),
+        None if degrade => {
+            // No layout kept the margin: the first width on the current
+            // raster, with the margin it gives.
+            let w = w0 * g.k / k_first;
+            let m = margin_texels(w, 1.0);
+            let l = run(&g, &orient_all(&g, m), w, m, oi, sc).0;
+            work += l.work;
+            (Some((l, g.k, m)), false, work)
         }
-    };
-    finish(charts, l, k, reduced)
+        None => (None, false, work),
+    }
+}
+
+/// Charts at one raster scale: profiles, texel counts and the three
+/// placement orders.
+struct Grid {
+    k: f64,
+    rasters: Vec<(usize, usize, [Vec<i32>; 4])>,
+    orders: Vec<Vec<usize>>,
+    tex_total: f64,
+    /// Profile entries made (the cost of rasterising, as layout work).
+    work: u64,
+}
+
+impl Grid {
+    fn new(charts: &[PackChart<'_>], k: f64) -> Grid {
+        let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
+        let texels: Vec<f64> = rasters
+            .iter()
+            .map(|(_, _, p)| {
+                p[0].iter()
+                    .zip(&p[1])
+                    .filter(|(b, _)| **b != i32::MAX)
+                    .map(|(b, t)| (t - b + 1) as f64)
+                    .sum()
+            })
+            .collect();
+        let tex_total: f64 = texels.iter().sum();
+        let by = |key: &dyn Fn(usize) -> f64| -> Vec<usize> {
+            let mut o: Vec<usize> = (0..charts.len()).collect();
+            o.sort_by(|&a, &b| key(b).total_cmp(&key(a)).then(a.cmp(&b)));
+            o
+        };
+        let orders = vec![
+            by(&|i| rasters[i].0.max(rasters[i].1) as f64),
+            by(&|i| texels[i]),
+            by(&|i| rasters[i].0.min(rasters[i].1) as f64),
+        ];
+        let work = rasters.iter().map(|(w, h, _)| 2 * (w + h) as u64).sum();
+        Grid {
+            k,
+            rasters,
+            orders,
+            tex_total,
+            work,
+        }
+    }
+}
+
+/// The smallest margin this packer cannot keep between `n` charts. Its
+/// margin is a Chebyshev (square) gap: each chart grown by `μ/2` in the
+/// max norm holds a `μ × μ` square, the grown charts are disjoint and lie
+/// in a square of side `1 - μ`, so `n μ² < (1 - μ)²`, i.e.
+/// `μ < 1 / (1 + √n)`. (This bounds square gaps only: a hexagonal layout
+/// of near-point charts can keep a slightly wider Euclidean margin.)
+pub(crate) fn max_margin(n: usize) -> f64 {
+    1.0 / (1.0 + (n as f64).sqrt())
+}
+
+/// The margin used instead of one at or above [`max_margin`] (and the
+/// last a retry asks for): the gaps alone then take about a ninth of the atlas,
+/// `n μ² = (1 - μ)² / 9`, which leaves the charts room to fill a useful
+/// part of it.
+fn fallback_margin(n: usize) -> f64 {
+    1.0 / (1.0 + 3.0 * (n as f64).sqrt())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,9 +535,11 @@ struct Layout {
     dims: Vec<(usize, usize)>,
     height: usize,
     side: usize,
+    /// Skyline columns compared while placing (the layout's cost).
+    work: u64,
 }
 
-fn finish(charts: &[PackChart<'_>], l: Layout, k: f64, reduced: bool) -> PackOutput {
+fn finish(charts: &[PackChart<'_>], l: Layout, k: f64, reduced: bool, margin: f64) -> PackOutput {
     let s = l.side.max(1) as f64;
     let uvs = charts
         .iter()
@@ -384,6 +562,8 @@ fn finish(charts: &[PackChart<'_>], l: Layout, k: f64, reduced: bool) -> PackOut
     PackOutput {
         uvs,
         margin_reduced: reduced,
+        margin,
+        work: 0,
     }
 }
 
@@ -648,6 +828,7 @@ fn layout(
     let mut blk = vec![0i64; width.div_ceil(BLOCK)];
     let mut height = 0i64;
     let mut used_w = 0i64;
+    let work = std::cell::Cell::new(0u64);
     for &ci in order {
         let mut best: Option<(i64, i64, i64, i64, usize)> = None;
         for (i, s) in sky.iter().enumerate() {
@@ -696,6 +877,7 @@ fn layout(
                 // giving up as soon as the partial maximum is already worse.
                 let mut y = lb;
                 for (sc, dc) in sky[xl..xl + span].chunks(32).zip(o.dbot64.chunks(32)) {
+                    work.set(work.get() + sc.len() as u64);
                     for (s, d) in sc.iter().zip(dc) {
                         y = y.max(s - d);
                     }
@@ -757,6 +939,7 @@ fn layout(
         dims,
         height: height as usize,
         side: height.max(used_w) as usize,
+        work: work.get(),
     }
 }
 
@@ -914,6 +1097,86 @@ mod tests {
             }
         }
         assert!(area > 0.6, "fill {area}");
+    }
+
+    /// `n` one-triangle charts of mixed size and shape (counter-clockwise).
+    fn triangles(n: usize) -> Vec<PackChart<'static>> {
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|_| {
+                let s = 0.05 + 0.3 * rnd();
+                let mut uv = vec![
+                    [0.0, 0.0],
+                    [s * (0.3 + rnd()), s * 0.2 * rnd()],
+                    [s * rnd(), s * (0.3 + rnd())],
+                ];
+                if orient2(uv[0], uv[1], uv[2]) < 0.0 {
+                    uv.swap(1, 2);
+                }
+                let area3d = 0.5 * orient2(uv[0], uv[1], uv[2]);
+                PackChart {
+                    uv,
+                    tris: &[[0, 1, 2]],
+                    boundary: &[[0, 1], [1, 2], [2, 0]],
+                    area3d,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wide_margin_work_is_bounded() {
+        // Found by fuzzing: 152 one-face charts at margin 0.15 took 24 s
+        // (layouts tens of thousands of texels wide with margins of
+        // thousands of texels). The layout work must stay about the same
+        // at any margin, and a margin this packer cannot keep is lowered up front.
+        let work = |n: usize, margin: f64, effort: PackEffort| {
+            let mut cs = triangles(n);
+            let out = pack(&mut cs, margin, PackRotation::Arbitrary, effort);
+            assert_eq!(out.margin_reduced, out.margin < margin);
+            if margin >= max_margin(n) {
+                assert!(out.margin_reduced && out.margin <= fallback_margin(n));
+            }
+            for u in &out.uvs {
+                for p in u {
+                    assert!(p.iter().all(|x| (0.0..=1.0).contains(x)));
+                }
+            }
+            out.work
+        };
+        // (Fast packs rectangles from BOX_MIN_CHARTS charts on, so it gets
+        // fewer charts to test its raster layout.)
+        let mut bad = Vec::new();
+        for (n, effort) in [(152, PackEffort::Full), (100, PackEffort::Fast)] {
+            let normal = work(n, 0.005, effort);
+            for margin in [0.02, 0.05, 0.07, 0.1, 0.15, 0.2] {
+                let w = work(n, margin, effort);
+                println!("{effort:?} {n} charts, margin {margin}: {w} columns compared ({normal} at 0.005)");
+                // At most MARGIN_ATTEMPTS searches, each about as much work
+                // as one at an ordinary margin (before the fix: ~1000x).
+                if w > (MARGIN_ATTEMPTS as u64 + 2) * normal {
+                    bad.push((effort, margin, w, normal));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "too much work vs margin 0.005: {bad:?}");
+    }
+
+    #[test]
+    fn max_margin_bound() {
+        // n zero-size charts on a regular grid: the best layout keeps a
+        // margin of 1 / (√n + 1); max_margin may not be below it.
+        for side in 1..12usize {
+            let n = side * side;
+            assert!(max_margin(n) >= 1.0 / (side as f64 + 1.0) - 1e-12);
+            assert!(fallback_margin(n) < max_margin(n));
+        }
     }
 
     #[test]

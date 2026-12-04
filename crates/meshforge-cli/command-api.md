@@ -742,6 +742,9 @@ not change.
   `{"edges":"border","of":{"tag":"cap"}}` cuts a cylinder's rims.
 * `keep_seams`: also keep the seams already in `layer` (default false).
 * `margin`: gap between charts and to the border, UV units (default 0.005, max 0.2).
+  The packer cannot keep a margin of `1 / (1 + sqrt(n))` or more between `n`
+  charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
+  warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
