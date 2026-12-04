@@ -3,13 +3,36 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.3.0**.
+This page documents **meshforge 0.3.1**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.3.1 (upgrading from 0.3.0)
+
+New: rigging commands (`create_skeleton`, `auto_weights`,
+`transfer_weights`; see `docs/command-api.md`), cube `size: [x, y, z]`,
+`query` `include: ["volume"]` (area, closed, volume) and `"valid"`. What
+can break a 0.3.0 game:
+
+* **Brief replies changed shape** (only with `reply: "brief"` or
+  `default_reply: "brief"`; runtime replies stay full by default). Floats
+  are rounded (5 digits; 7 in `query`; boxes outwards); `objects` lists
+  only objects the call changed (none after a `query` or `select`); in a
+  batch, lines that only echo the request are dropped, `applied` counts
+  the commands that ran and each kept line has its `index`; `undo` (the
+  undo depth) is gone. Fix: compare floats with a tolerance, read sizes
+  from `query`, find lines by `index`.
+* **A failed brief batch keeps what ran before the failing command** and
+  says `rolled_back: false` (see "Short replies"). Fix: `s.undo()` it if
+  you want none of it.
+* **`transform` with nothing selected** (no `target`, `faces` or
+  `vertices`) moves the whole object and warns, where it failed with
+  `empty_selection`.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.1"`.
 
 ## Changes in 0.3.0 (upgrading from 0.2.0)
 
@@ -52,22 +75,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.3.0):
+the Rust crate inside, the same for 0.3.1):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.3.0" "0.3.0"
-console.log(meshforge.version === "0.3.0"); // true
+console.log(info.version, info.crateVersion); // "0.3.1" "0.3.1"
+console.log(meshforge.version === "0.3.1"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.3.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.3.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.3.1/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.3.1/meshforge-weights.js"
 ```
 
 ### If init fails

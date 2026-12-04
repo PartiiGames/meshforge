@@ -13,6 +13,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-04
+
+Fewer tokens per agent call, and rigging as JSON commands: compact `ops`
+listings, shorter brief replies (rounded floats, only the objects a call
+changed, no echo lines), slimmer errors, `create_skeleton` /
+`auto_weights` / `transfer_weights` in the command API, cube `size`
+`[x, y, z]` and `query` volume / area / closed. Brief replies changed
+shape: see "Changed (breaking)". Release notes:
+[docs/releases/0.3.1.md](docs/releases/0.3.1.md).
+
 ### Changed (breaking)
 
 - Brief replies round floats: 5 significant digits on a line, 7 in a
@@ -39,7 +49,6 @@ For game code written against rc.1, the short upgrade guide is
   CLI and browser runtime leave out `detail` (the parser's text, which the
   message carries) and an `expected` that is a `one of ...` list.
   Unknown enum values now set `field` (`include`, `select.edges`).
-
 - Brief replies (all front ends) drop lines that only echo the request: a
   batch keeps a line only when it has news (warnings, a payload such as
   `query`, a `select` count, `closed: false`, `assigned_faces: 0`); the
@@ -101,6 +110,20 @@ For game code written against rc.1, the short upgrade guide is
 - `query` `include` `volume` (synonym `area`): `area`, `closed` (no
   boundary loops) and, when closed, `volume` (signed; shells summed) of
   what export writes.
+- Blender comparison: quality rows for the 0.3.0 ops (`revolve`, `loft`,
+  `sweep`, `helix`, `create_text`, `array`, STL) in `bench-blender/` and
+  `meshforge-bench` (repository only; not part of the crates).
+
+### Fixed
+
+- `create_text` with a `bevel` narrower than the font grid no longer makes
+  vertical faces tagged `bevel`: a bevel under one grid unit is left out
+  and a narrow one gets fewer rings, each with a warning (`bevel_dropped`,
+  `bevel_segments_used` on the Rust `TextBuild`).
+
+### Changed
+
+- Workspace version 0.3.1 (crates, npm package and runtime folder).
 
 ## [0.3.0] - 2026-12-03
 
