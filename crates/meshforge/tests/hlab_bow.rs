@@ -63,7 +63,9 @@ impl Char {
         let glb = Glb::parse(&bytes).expect("glb");
         let mats: Vec<String> = glb.json["materials"].as_array().map(|a| a.iter().map(|m| m["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
         let prims = glb.json["meshes"][0]["primitives"].as_array().expect("primitives").clone();
-        let pis: Vec<usize> = (0..prims.len()).filter(|&i| prims[i]["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| want.contains(&n.as_str()))).collect();
+        // `want` entries ending in `*` match a material name prefix
+        let hit = |n: &str| want.iter().any(|w| *w == n || (w.ends_with('*') && n.starts_with(&w[..w.len() - 1])));
+        let pis: Vec<usize> = (0..prims.len()).filter(|&i| prims[i]["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| hit(n))).collect();
         assert!(!pis.is_empty(), "{}: no primitive with material {want:?}", path.display());
         let (mut raw, mut joints, mut weights, mut tris) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut morphs: Vec<Vec<(u32, P3)>> = Vec::new();
@@ -102,6 +104,27 @@ impl Char {
     /// weights applied first.
     fn posed(&self, ai: Option<usize>) -> Vec<P3> {
         self.posed_with(ai, &self.joints, &self.weights)
+    }
+
+    /// Skinned positions at `ai` with other rows and no morph targets.
+    fn posed_rows_nomorph(&self, ai: Option<usize>, joints: &[[usize; 4]], weights: &[[f32; 4]]) -> Vec<P3> {
+        let world = self.glb.world_at(ai, 0.0).expect("world_at");
+        let sk: Vec<Mat4> = (0..self.nodes.len()).map(|j| mat4_mul(&world[self.nodes[j]], &self.ibm[j])).collect();
+        (0..self.raw.len())
+            .map(|v| {
+                let mut o = [0.0f32; 3];
+                for q in 0..4 {
+                    let w = weights[v][q];
+                    if w > 0.0 {
+                        let p = xf(&sk[joints[v][q]], self.raw[v]);
+                        for c in 0..3 {
+                            o[c] += w * p[c];
+                        }
+                    }
+                }
+                o
+            })
+            .collect()
     }
 
     /// [`Char::posed`] with other rows.
@@ -587,4 +610,256 @@ fn hlab_garment_transfer() {
     }
     eprintln!("== {n} cells; ours more than 10 deg worse than hlab's rows: {worse_m}; hlab's more than 10 deg worse than ours: {worse_h}");
     assert!(n > 0, "no cell measured");
+}
+
+// ------------------------------------------------------------ §21 step 1
+
+/// A hash grid of triangles for segment tests (hlab's `Grid::hit`).
+struct TriGrid {
+    cell: f32,
+    map: HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl TriGrid {
+    fn new(p: &[P3], tris: &[[u32; 3]], cell: f32) -> TriGrid {
+        let mut map: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+        for (i, t) in tris.iter().enumerate() {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for &v in t {
+                for c in 0..3 {
+                    lo[c] = lo[c].min(p[v as usize][c]);
+                    hi[c] = hi[c].max(p[v as usize][c]);
+                }
+            }
+            let a = lo.map(|x| (x / cell).floor() as i32);
+            let b = hi.map(|x| (x / cell).floor() as i32);
+            for x in a[0]..=b[0] {
+                for y in a[1]..=b[1] {
+                    for z in a[2]..=b[2] {
+                        map.entry([x, y, z]).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+        TriGrid { cell, map }
+    }
+
+    /// Whether the segment `o + h·d`, `from < h <= to` (`d` unit), crosses a
+    /// triangle.
+    fn hit(&self, p: &[P3], tris: &[[u32; 3]], o: P3, d: P3, from: f32, to: f32) -> bool {
+        let n = (((to - from) / (0.5 * self.cell)).ceil() as usize).max(1);
+        let mut seen: Vec<u32> = Vec::new();
+        for s in 0..=n {
+            let h = from + (to - from) * s as f32 / n as f32;
+            let q = [0, 1, 2].map(|c| ((o[c] + h * d[c]) / self.cell).floor() as i32);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(list) = self.map.get(&[q[0] + dx, q[1] + dy, q[2] + dz]) else { continue };
+                        for &t in list {
+                            if seen.contains(&t) {
+                                continue;
+                            }
+                            seen.push(t);
+                            let [a, b, c] = tris[t as usize].map(|v| p[v as usize]);
+                            // Möller–Trumbore
+                            let (e1, e2) = (sub(b, a), sub(c, a));
+                            let pv = cross(d, e2);
+                            let det = dot(e1, pv);
+                            if det.abs() < 1e-12 {
+                                continue;
+                            }
+                            let tv = sub(o, a);
+                            let u = dot(tv, pv) / det;
+                            if !(0.0..=1.0).contains(&u) {
+                                continue;
+                            }
+                            let qv = cross(tv, e1);
+                            let v = dot(d, qv) / det;
+                            if v < 0.0 || u + v > 1.0 {
+                                continue;
+                            }
+                            let hh = dot(e2, qv) / det;
+                            if hh > from && hh <= to {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn normalize3(v: P3) -> Option<P3> {
+    let l = length(v);
+    (l > 1e-12).then(|| v.map(|x| x / l))
+}
+
+/// The fair table (design §21 step 1): hlab's garment kit (`HLAB_GK_DIR`,
+/// `glb/<body>/<top>/<hero|game>.glb`), every probe clip, hlab's top rows
+/// against meshforge's untuned `transfer_weights_with` (preset
+/// `TransferOptions::for_garments`) from the file's MakeHuman skin rows onto
+/// the uncut top. Scored like for like without the top's correctives (they
+/// are built from hlab's final weights; hlab's as shipped, with them, is
+/// printed beside), the body skinned with its keyed correctives as hlab does:
+/// - the chest fold (hero_tee's measure, on the uncut top);
+/// - skin-out (`stray`, `stray_arm`, hero_tee's measure with the uncut top
+///   as both "should be" and "is" covered, every skin triangle: the kit's
+///   bodies carry the whole skin, so the culled triangles count too).
+///
+/// Neck-through needs the cut top and is not scored. `HLAB_GK_BODIES`
+/// (comma list) limits the bodies.
+#[test]
+fn hlab_garment_table() {
+    let Some(dir) = std::env::var_os("HLAB_GK_DIR").map(PathBuf::from) else {
+        eprintln!("hlab_garment_table: HLAB_GK_DIR unset; skipped");
+        return;
+    };
+    let only = std::env::var("HLAB_GK_BODIES").ok();
+    let mut bodies: Vec<String> = std::fs::read_dir(dir.join("glb")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with("._")).collect();
+    bodies.sort();
+    let mut n_files = 0;
+    for body in bodies.iter().filter(|b| only.as_ref().is_none_or(|o| o.split(',').any(|x| x == b.as_str()))) {
+        for top in ["tee-crew", "sweatshirt-crew", "hoodie-pullover", "jacket-bomber"] {
+            for tier in ["hero", "game"] {
+                let path = dir.join("glb").join(body).join(top).join(format!("{tier}.glb"));
+                if !path.exists() {
+                    continue;
+                }
+                n_files += 1;
+                garment_file(body, top, tier, &path);
+            }
+        }
+    }
+    assert!(n_files > 0, "no kit file");
+}
+
+fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
+    let bytes = std::fs::read(path).unwrap();
+    let topc = Char::load_parts(path, &["mh_*"]);
+    let skin_all = Char::load_parts(path, &["skin"]);
+    let ex = &topc.glb.json["scenes"][0]["extras"]["hlab_modelii_garments"];
+    let parts = ex["body_primitive"].as_array().expect("body_primitive");
+    let sp = parts.iter().find(|p| p["part"] == "skin").expect("skin part");
+    let (nsv, nst) = (sp["vertices"].as_u64().unwrap() as usize, sp["triangles"].as_u64().unwrap() as usize);
+    let height = ex["spec"]["body"]["height_m"].as_f64().unwrap_or(1.75) as f32;
+    let k = height / 1.75;
+    // rest
+    let trest = topc.posed(None);
+    let srest_all = skin_all.posed(None);
+    let srest: Vec<P3> = srest_all[..nsv].to_vec();
+    let stris: Vec<[u32; 3]> = skin_all.tris[..nst].to_vec();
+    // meshforge's skeleton and the skin joint -> bone map
+    let (scene, _) = meshforge::io::gltf::import_with(&bytes, &meshforge::io::gltf::ImportOptions::default(), None).expect("import");
+    let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).unwrap();
+    let skel = scene.skeletons[o.skeleton.unwrap()].clone();
+    let bone_of: Vec<u16> = topc.names.iter().map(|n| skel.bones.iter().position(|b| b.name == *n).unwrap_or_else(|| panic!("joint {n}")) as u16).collect();
+    let back: HashMap<u16, usize> = bone_of.iter().enumerate().map(|(j, &b)| (b, j)).collect();
+    // ours: the untuned transfer from the MakeHuman skin rows
+    let srows: Vec<meshforge::weights::Influences4> = (0..nsv).map(|v| (skin_all.joints[v].map(|j| bone_of[j]), skin_all.weights[v])).collect();
+    let sidx: Vec<u32> = stris.iter().flatten().copied().collect();
+    let tidx: Vec<u32> = topc.tris.iter().flatten().copied().collect();
+    let topts = meshforge::weights::TransferOptions::for_garments(&skel);
+    let t0 = std::time::Instant::now();
+    let out = meshforge::weights::transfer_weights_with(
+        &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },
+        &meshforge::weights::TriMeshRef::new(&trest, &tidx),
+        &topts,
+    )
+    .expect("transfer");
+    let ms = t0.elapsed().as_secs_f32() * 1e3;
+    let oj: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|b| *back.get(&b).unwrap_or(&0))).collect();
+    let ow: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
+    // joint sets: descendants of Head and the hands (skip), of the upper arms (arm)
+    let nodes_children: Vec<Vec<usize>> = topc.glb.json["nodes"].as_array().unwrap().iter().map(|n| n["children"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap() as usize).collect()).unwrap_or_default()).collect();
+    let all_names = topc.glb.node_names();
+    let under = |roots: &[&str]| -> Vec<bool> {
+        let mut mark = vec![false; all_names.len()];
+        let mut stack: Vec<usize> = (0..all_names.len()).filter(|&i| roots.contains(&short(&all_names[i]).as_str())).collect();
+        while let Some(i) = stack.pop() {
+            if !mark[i] {
+                mark[i] = true;
+                stack.extend(nodes_children[i].iter().copied());
+            }
+        }
+        topc.nodes.iter().map(|&nd| mark[nd]).collect()
+    };
+    let head_hands = under(&["Head", "LeftHand", "RightHand"]);
+    let upper_arms = under(&["LeftArm", "RightArm"]);
+    let share = |c: &Char, v: usize, m: &[bool]| -> f32 { (0..4).filter(|&q| m[c.joints[v][q]]).map(|q| c.weights[v][q]).sum() };
+    let hips_y = topc.joint_pos("mixamorig:Hips")[1];
+    let arm_x = topc.joint_pos("mixamorig:LeftArm")[0].abs();
+    let waist = hips_y + 0.08 * k;
+    let panel = move |p: P3| p[0].abs() < 0.85 * arm_x && p[1] > waist + 0.06 * k;
+    // skin-out: the body triangles looked at and their samples meant to be
+    // covered (the uncut top at rest within (-0.03k, 0.06k] along the rest normal)
+    let rest_grid = TriGrid::new(&trest, &topc.tris, 0.03 * k);
+    const BARY: [(f32, f32); 7] = [(0.6, 0.2), (0.2, 0.6), (0.2, 0.2), (1.0 / 3.0, 1.0 / 3.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)];
+    let mut covered: Vec<(usize, Vec<(f32, f32)>, bool)> = Vec::new();
+    for (ti, t) in stris.iter().enumerate() {
+        let c = t.map(|v| srest[v as usize]);
+        if c.iter().any(|p| p[1] < waist) || t.iter().any(|&v| share(&skin_all, v as usize, &head_hands) > 0.5) {
+            continue;
+        }
+        let Some(nu0) = normalize3(cross(sub(c[1], c[0]), sub(c[2], c[0]))) else { continue };
+        let samples: Vec<(f32, f32)> = BARY
+            .iter()
+            .copied()
+            .filter(|&(u, v)| {
+                let p0 = [0, 1, 2].map(|q| c[0][q] + u * (c[1][q] - c[0][q]) + v * (c[2][q] - c[0][q]));
+                rest_grid.hit(&trest, &topc.tris, p0, nu0, -0.03 * k, 0.06 * k)
+            })
+            .collect();
+        if !samples.is_empty() {
+            let arm = t.iter().map(|&v| share(&skin_all, v as usize, &upper_arms)).sum::<f32>() / 3.0 > 0.5;
+            covered.push((ti, samples, arm));
+        }
+    }
+    let names: Vec<String> = topc.glb.animation_names();
+    let mut lines = Vec::new();
+    for (ai, clip) in names.iter().enumerate() {
+        let Some(pose) = clip.strip_prefix("probe_") else { continue };
+        let pb_all = skin_all.posed(Some(ai));
+        // the top three ways: hlab's rows with the top's correctives (as
+        // shipped), hlab's rows without, ours without
+        let ph = topc.posed(Some(ai));
+        let ph0 = topc.posed_rows_nomorph(Some(ai), &topc.joints, &topc.weights);
+        let po0 = topc.posed_rows_nomorph(Some(ai), &oj, &ow);
+        let f = |pt: &[P3]| fold(&trest, pt, &topc.tris, &panel).0;
+        let (fh, fh0, fo0) = (f(&ph), f(&ph0), f(&po0));
+        let skin_out = |pt: &[P3]| -> (f32, f32) {
+            let grid = TriGrid::new(pt, &topc.tris, 0.03 * k);
+            let (mut s, mut sa) = (0.0f32, 0.0f32);
+            for (ti, samples, arm) in &covered {
+                let t = stris[*ti];
+                let c = t.map(|v| pb_all[v as usize]);
+                let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+                let area = length(n) / 2.0;
+                let Some(nu) = normalize3(n) else { continue };
+                let out = samples
+                    .iter()
+                    .filter(|&&(u, v)| {
+                        let p = [0, 1, 2].map(|q| c[0][q] + u * (c[1][q] - c[0][q]) + v * (c[2][q] - c[0][q]));
+                        !grid.hit(pt, &topc.tris, p, nu, 0.0, 0.06 * k)
+                    })
+                    .count();
+                let a = area * out as f32 / 7.0;
+                if *arm {
+                    sa += a;
+                } else {
+                    s += a;
+                }
+            }
+            (s / (k * k) * 1e4, sa / (k * k) * 1e4)
+        };
+        let (sh0, sha0) = skin_out(&ph0);
+        let (so0, soa0) = skin_out(&po0);
+        lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}"));
+    }
+    eprintln!("== {body} {top} {tier}: skin {nsv} v / top {} v, k {k:.3}, transfer {ms:.0} ms, {} covered skin triangles", trest.len(), covered.len());
+    for l in lines {
+        println!("{l}");
+    }
 }
