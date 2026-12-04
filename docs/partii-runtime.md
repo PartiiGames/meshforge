@@ -421,6 +421,8 @@ by material, modifiers applied; `unknown_object` throws). `toThree` makes a
 `THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
 pass in.
 
+Light the scene from every side, or faces seen from below render black: a `HemisphereLight` with a light ground colour (e.g. `0xe6ebf5, 0x8c8a84`), a sun, a soft fill `DirectionalLight` from below and behind, and for metals an environment (`RoomEnvironment` through `PMREMGenerator`, where `three/addons/` is available), as `examples/partii-jam/game.js` and `web/app.js` do.
+
 ```js
 const scene = new THREE.Scene();
 let crateMesh = meshforge.toThree(THREE, s.meshData("crate"));

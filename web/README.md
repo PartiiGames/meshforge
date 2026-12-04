@@ -39,5 +39,6 @@ game: `examples/partii-jam/`.
 scripts/partii-release.sh 0.2.0-rc.1          # -> dist/partii/meshforge/0.2.0-rc.1/
 node --test web/runtime/test/*.test.mjs       # node tests against that folder
 node web/runtime/test/jam-headless.mjs        # Chromium: jam, docs blocks, PERF lines
+node web/runtime/test/lighting-headless.mjs   # Chromium: preview page lit from every side
 python3 -m http.server                        # then open /examples/partii-jam/
 ```
