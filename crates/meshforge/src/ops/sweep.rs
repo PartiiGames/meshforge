@@ -32,7 +32,7 @@
 
 use crate::attr::{AttrDomain, AttrKind, UV0};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
-use crate::mesh::Mesh;
+use crate::mesh::{HalfEdge, Mesh, DEAD, NONE};
 
 /// Most profile points.
 pub const MAX_PROFILE_POINTS: usize = 4096;
@@ -382,6 +382,12 @@ fn reflect(v: Vec3, n: Vec3, c: f32) -> Vec3 {
 /// [`predict_sweep_faces`] faces, so callers that take untrusted sizes
 /// should check that first (the command API does, against its budget).
 pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
+    sweep_with(o, false)
+}
+
+/// [`sweep`]; `reference` builds the mesh with the general polygon builder
+/// instead of [`grid_mesh`] (tests compare the two).
+fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepError> {
     let mut warnings = Vec::new();
     // ---- profile -------------------------------------------------------
     let prof = clean_profile("profile", o.profile, &mut warnings)?;
@@ -737,14 +743,19 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         let w = add(scale(rg.side, outer[k][0]), scale(rg.up, outer[k][1]));
         (dot(w, bend[i]) * rg.s).max(0.0) * tan_halves[i]
     };
+    // Each ring's reach per profile point, once (every ring borders two
+    // segments).
+    let reaches: Vec<f32> = (0..r)
+        .flat_map(|i| (0..n).map(move |k| (i, k)))
+        .map(|(i, k)| reach(&rings[i], i, k))
+        .collect();
     let mut factor = vec![1.0f32; r];
     let mut worst: Option<(f32, usize)> = None;
     let mut folded = 0usize;
     for j in 0..segs {
         let (a, b) = (j, next(j));
-        let need = (0..n)
-            .map(|k| reach(&rings[a], a, k) + reach(&rings[b], b, k))
-            .fold(0.0f32, f32::max);
+        let (ra, rb) = (&reaches[a * n..(a + 1) * n], &reaches[b * n..(b + 1) * n]);
+        let need = ra.iter().zip(rb).map(|(x, y)| x + y).fold(0.0f32, f32::max);
         if need >= seg_len[j] * 0.999 {
             let ratio = need / seg_len[j];
             let at = if tan_half(a) >= tan_half(b) { a } else { b };
@@ -904,7 +915,244 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             "use scene units (metres): lower scale or the profile's coordinates",
         ));
     }
-    let (mut mesh, report) = Mesh::from_flat_polygons(&pos, &corners, &offsets).map_err(|e| {
+    debug_assert_eq!(corners.len(), uvs.len());
+    let cap_kind = match (caps, &inner) {
+        (false, _) => CapKind::None,
+        (true, None) => CapKind::Solid,
+        (true, Some(_)) => CapKind::Hollow,
+    };
+    let grid = Grid { n, segs, loops: loops.len(), closed, caps: cap_kind };
+    // Past the builder's index range it reports the error.
+    let too_big = pos.len() >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize;
+    let mesh = if reference || too_big {
+        reference_mesh(&pos, &corners, &offsets, &uvs)?
+    } else {
+        grid_mesh(pos, &corners, &offsets, &uvs, &grid)
+    };
+    Ok(SweepResult {
+        mesh,
+        side: [0, side_count],
+        cap_start: [side_count, cs],
+        cap_end: [side_count + cs, ce],
+        clamped_points: clamped,
+        folded_points: folded,
+        closed,
+        warnings,
+    })
+}
+
+/// What closes the ends of an open sweep.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CapKind {
+    None,
+    /// One n-gon per end.
+    Solid,
+    /// A ring of quads per end (hollow profile).
+    Hollow,
+}
+
+/// The face layout [`sweep`] emits: per loop (outer, then inner) `segs`
+/// rows of `n` side quads (outer corners `[a, b, c, d]` = ring i point k,
+/// ring i point k+1, ring i+1 point k+1, ring i+1 point k; inner ones in the
+/// reverse order `[a, d, c, b]`), then the caps.
+struct Grid {
+    n: usize,
+    segs: usize,
+    loops: usize,
+    closed: bool,
+    caps: CapKind,
+}
+
+impl Grid {
+    /// Corner of side quad (loop `l`, row `i`, column `k mod n`), corner `j`.
+    #[inline]
+    fn side(&self, l: usize, i: usize, k: usize, j: usize) -> u32 {
+        (4 * (l * self.segs * self.n + i * self.n + k % self.n) + j) as u32
+    }
+
+    /// The corner running along the same edge the other way (`NONE` on the
+    /// open rims), for every corner of the layout. Equal to what the general
+    /// builder's edge pairing finds: every edge here is used once each way.
+    fn partners(&self, nc: usize) -> Vec<u32> {
+        let (n, segs) = (self.n, self.segs);
+        let cb = 4 * self.loops * segs * n;
+        let mut p = Vec::with_capacity(nc);
+        for l in 0..self.loops {
+            for i in 0..segs {
+                // The neighbouring rows (wrapping on a closed path).
+                let below = if i > 0 { Some(i - 1) } else if self.closed { Some(segs - 1) } else { None };
+                let above = if i + 1 < segs { Some(i + 1) } else if self.closed { Some(0) } else { None };
+                for k in 0..n {
+                    let (kp, kn) = (k + n - 1, k + 1);
+                    if l == 0 {
+                        // Bottom (ring i, k -> k+1).
+                        p.push(match (below, self.caps) {
+                            (Some(b), _) => self.side(0, b, k, 2),
+                            (None, CapKind::Solid) => (cb + (2 * n - 2 - k) % n) as u32,
+                            (None, CapKind::Hollow) => (cb + 4 * k + 3) as u32,
+                            (None, CapKind::None) => NONE,
+                        });
+                        p.push(self.side(0, i, kn, 3));
+                        // Top (ring i+1, k+1 -> k).
+                        p.push(match (above, self.caps) {
+                            (Some(a), _) => self.side(0, a, k, 0),
+                            (None, CapKind::Solid) => (cb + n + k) as u32,
+                            (None, CapKind::Hollow) => (cb + 4 * n + 4 * k) as u32,
+                            (None, CapKind::None) => NONE,
+                        });
+                        p.push(self.side(0, i, kp, 1));
+                    } else {
+                        p.push(self.side(1, i, kp, 2));
+                        // Top (ring i+1, k -> k+1).
+                        p.push(match (above, self.caps) {
+                            (Some(a), _) => self.side(1, a, k, 3),
+                            (None, CapKind::Hollow) => (cb + 4 * n + 4 * k + 2) as u32,
+                            _ => NONE,
+                        });
+                        p.push(self.side(1, i, kn, 0));
+                        // Bottom (ring i, k+1 -> k).
+                        p.push(match (below, self.caps) {
+                            (Some(b), _) => self.side(1, b, k, 1),
+                            (None, CapKind::Hollow) => (cb + 4 * k + 1) as u32,
+                            _ => NONE,
+                        });
+                    }
+                }
+            }
+        }
+        let last = segs - 1;
+        match self.caps {
+            CapKind::None => {}
+            CapKind::Solid => {
+                // Start cap: ring 0 points n-1 .. 0; end cap: ring last 0 .. n-1.
+                for j in 0..n {
+                    p.push(self.side(0, 0, (2 * n - 2 - j) % n, 0));
+                }
+                for k in 0..n {
+                    p.push(self.side(0, last, k, 2));
+                }
+            }
+            CapKind::Hollow => {
+                let e = cb + 4 * n;
+                for k in 0..n {
+                    p.push((cb + 4 * ((k + n - 1) % n) + 2) as u32);
+                    p.push(self.side(1, 0, k, 3));
+                    p.push((cb + 4 * ((k + 1) % n)) as u32);
+                    p.push(self.side(0, 0, k, 0));
+                }
+                for k in 0..n {
+                    p.push(self.side(0, last, k, 2));
+                    p.push((e + 4 * ((k + 1) % n) + 3) as u32);
+                    p.push(self.side(1, last, k, 1));
+                    p.push((e + 4 * ((k + n - 1) % n) + 1) as u32);
+                }
+            }
+        }
+        debug_assert_eq!(p.len(), nc);
+        p
+    }
+}
+
+/// The half-edge mesh of the sweep's faces with its UV layer, built straight
+/// from the known layout. It follows the general builder's steps on a clean
+/// soup (edges numbered in corner order, each vertex's fan walked from its
+/// first corner) with the edge pairing taken from [`Grid::partners`] instead
+/// of a sort, so the result is identical to [`reference_mesh`].
+fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]], g: &Grid) -> Mesh {
+    let nc = corners.len();
+    let nv = pos.len();
+    let nf = offsets.len() - 1;
+    let partner = g.partners(nc);
+    // Edges in corner order.
+    let mut c2h: Vec<u32> = vec![NONE; nc];
+    let mut ne: u32 = 0;
+    for c in 0..nc {
+        if c2h[c] == NONE {
+            c2h[c] = 2 * ne;
+            if partner[c] != NONE {
+                c2h[partner[c] as usize] = 2 * ne + 1;
+            }
+            ne += 1;
+        }
+    }
+    let nh = 2 * ne as usize;
+    let blank = HalfEdge { from: NONE, next: NONE, prev: NONE, face: NONE };
+    let mut he: Vec<HalfEdge> = vec![blank; nh];
+    let mut first: Vec<u32> = vec![NONE; nv];
+    for f in 0..nf {
+        let (s, e) = (offsets[f] as usize, offsets[f + 1] as usize);
+        for c in s..e {
+            let cn = if c + 1 == e { s } else { c + 1 };
+            let cp = if c == s { e - 1 } else { c - 1 };
+            let v = corners[c];
+            he[c2h[c] as usize] = HalfEdge { from: v, next: c2h[cn], prev: c2h[cp], face: f as u32 };
+            if partner[c] == NONE {
+                he[(c2h[c] ^ 1) as usize].from = corners[cn];
+            }
+            if first[v as usize] == NONE {
+                first[v as usize] = c2h[c];
+            }
+        }
+    }
+    drop(partner);
+    // Vertex fans: one per vertex (the layout is manifold), from the vertex's
+    // first corner.
+    let mut v_he: Vec<u32> = vec![NONE; nv];
+    for v in 0..nv {
+        let h0 = first[v];
+        if h0 == NONE {
+            continue;
+        }
+        let mut h = h0;
+        let (last, closed) = loop {
+            let t = he[h as usize].prev ^ 1;
+            if he[t as usize].face == NONE {
+                break (h, false);
+            }
+            if t == h0 {
+                break (h, true);
+            }
+            h = t;
+        };
+        if closed {
+            v_he[v] = h0;
+        } else {
+            let mut start = h0;
+            loop {
+                let t = (start ^ 1) as usize;
+                if he[t].face == NONE {
+                    break;
+                }
+                start = he[t].next;
+            }
+            let bo = he[last as usize].prev ^ 1;
+            let bi = start ^ 1;
+            he[bo as usize].from = v as u32;
+            he[bi as usize].next = bo;
+            he[bo as usize].prev = bi;
+            v_he[v] = bo;
+        }
+    }
+    let f_he: Vec<u32> = (0..nf).map(|f| c2h[offsets[f] as usize]).collect();
+    let mut mesh = Mesh { v_he, pos, he, f_he, ..Mesh::default() };
+    let layer = mesh
+        .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
+        .as_vec2_mut()
+        .expect("vec2");
+    for (c, &h) in c2h.iter().enumerate() {
+        layer[h as usize] = uvs[c];
+    }
+    mesh
+}
+
+/// The same mesh through the general polygon builder.
+fn reference_mesh(
+    pos: &[Point3],
+    corners: &[u32],
+    offsets: &[u32],
+    uvs: &[[f32; 2]],
+) -> Result<Mesh, SweepError> {
+    let (mut mesh, report) = Mesh::from_flat_polygons(pos, corners, offsets).map_err(|e| {
         err(
             "path",
             format!("the swept surface could not be built: {e}"),
@@ -930,7 +1178,6 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         .faces()
         .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()))
         .collect();
-    debug_assert_eq!(order.len(), uvs.len());
     let layer = mesh
         .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
         .as_vec2_mut()
@@ -938,16 +1185,7 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
     for (k, h) in order.into_iter().enumerate() {
         layer[h] = uvs[k];
     }
-    Ok(SweepResult {
-        mesh,
-        side: [0, side_count],
-        cap_start: [side_count, cs],
-        cap_end: [side_count + cs, ce],
-        clamped_points: clamped,
-        folded_points: folded,
-        closed,
-        warnings,
-    })
+    Ok(mesh)
 }
 
 /// `segments` points on a circle of `radius` in the profile plane,
@@ -964,6 +1202,99 @@ pub fn circle_profile(radius: f32, segments: u32) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The direct grid build gives exactly the general builder's mesh (half-edge
+    /// arrays, vertex/face links, UVs) on every layout sweep emits.
+    #[test]
+    fn grid_build_matches_general_builder() {
+        let tri = vec![[0.0, 0.0], [0.2, 0.0], [0.1, 0.15]];
+        let sq = square();
+        let mut sq_cw = square();
+        sq_cw.reverse();
+        let circ = circle_profile(0.1, 7);
+        let hole = circle_profile(0.05, 7);
+        let sq_hole: Vec<[f32; 2]> = sq.iter().map(|p| [p[0] * 0.5, p[1] * 0.5]).collect();
+        let paths: Vec<(Vec<Point3>, bool)> = vec![
+            (vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], false),
+            (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.3]], false),
+            (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], true),
+            (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], false),
+            (
+                (0..37)
+                    .map(|i| {
+                        let t = i as f32 * 0.37;
+                        [libm::cosf(t), 0.2 * t, libm::sinf(t)]
+                    })
+                    .collect(),
+                false,
+            ),
+            (
+                (0..29)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / 29.0;
+                        let r = 1.0 + 0.4 * libm::cosf(3.0 * t);
+                        [r * libm::cosf(2.0 * t), r * libm::sinf(2.0 * t), 0.4 * libm::sinf(3.0 * t)]
+                    })
+                    .collect(),
+                true,
+            ),
+        ];
+        let profiles: Vec<(&[[f32; 2]], Option<&[[f32; 2]]>)> = vec![
+            (&tri, None),
+            (&sq, None),
+            (&sq_cw, None),
+            (&circ, None),
+            (&circ, Some(&hole)),
+            (&sq, Some(&sq_hole)),
+        ];
+        let mut checked = 0;
+        for (path, closed) in &paths {
+            for &(prof, inner) in &profiles {
+                for smooth in [0, 3] {
+                    for caps in [true, false] {
+                        for tight in [TightTurns::Clamp, TightTurns::Warn] {
+                            let mut o = SweepOptions::new(prof, path);
+                            o.inner = inner;
+                            o.closed = *closed;
+                            o.smooth = smooth;
+                            o.caps = caps;
+                            o.tight_turns = tight;
+                            if !*closed {
+                                o.twist_deg = 90.0;
+                                o.scale = [1.0, 0.5];
+                            }
+                            let (a, b) = (sweep_with(&o, false), sweep_with(&o, true));
+                            match (a, b) {
+                                (Ok(a), Ok(b)) => {
+                                    assert!(a.mesh == b.mesh, "mesh differs: {path:?} {prof:?} {inner:?} smooth {smooth} caps {caps}");
+                                    assert_eq!((a.side, a.cap_start, a.cap_end), (b.side, b.cap_start, b.cap_end));
+                                    assert!(a.mesh.validate().is_ok());
+                                    checked += 1;
+                                }
+                                (Err(a), Err(b)) => assert_eq!(a, b),
+                                (a, b) => panic!("one failed: {:?} / {:?}", a.err(), b.err()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked >= 200, "{checked}");
+        // The benchmark's size: a 1024-point knot, 48-point tube.
+        let knot: Vec<Point3> = (0..1024)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 1024.0;
+                let r = 1.0 + 0.4 * libm::cosf(3.0 * t);
+                [r * libm::cosf(2.0 * t), r * libm::sinf(2.0 * t), 0.4 * libm::sinf(3.0 * t)]
+            })
+            .collect();
+        let prof = circle_profile(0.05, 48);
+        let mut o = SweepOptions::new(&prof, &knot);
+        o.closed = true;
+        o.caps = false;
+        let (a, b) = (sweep_with(&o, false).unwrap(), sweep_with(&o, true).unwrap());
+        assert!(a.mesh == b.mesh);
+    }
 
     fn volume(m: &Mesh) -> f64 {
         let mut v = 0.0f64;
