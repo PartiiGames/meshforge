@@ -106,7 +106,7 @@ def preload(cfg, run_dir):
 
 
 def cmd_ops(a, cfg, log):
-    """meshforge's own discovery (`meshforge ops [OP...] [--sig|--all] [--text]`), output capped like a call.
+    """meshforge's own discovery (`meshforge ops [OP...] [--sig|--long|--all] [--text]`), output capped like a call.
     Counts against max_calls, as Blender's discovery (introspection inside a `call`) does."""
     import subprocess
     calls = sum(1 for e in log if e["kind"] in ("call", "ops", "weights"))
@@ -117,7 +117,7 @@ def cmd_ops(a, cfg, log):
         print(f"error: this run's limit of {cfg['max_calls']} calls is used up; run export to finish")
         return 2, {"kind": "ops", "refused": True}
     from agentbench.surfaces import truncate
-    args = list(a.op) + [f for f, on in (("--sig", a.sig), ("--all", a.all), ("--text", a.text)) if on]
+    args = list(a.op) + [f for f, on in (("--sig", a.sig), ("--long", a.long), ("--all", a.all), ("--text", a.text)) if on]
     argv = [cfg["meshforge_bin"], "ops"] + args
     p = subprocess.run(argv, text=True, capture_output=True, timeout=60)
     out = truncate(p.stdout.strip() or p.stderr.strip() or f"(no output, exit {p.returncode})", cfg["max_chars"])
@@ -217,6 +217,7 @@ def main():
     o.add_argument("--text", action="store_true")
     o.add_argument("--sig", action="store_true")
     o.add_argument("--all", action="store_true")
+    o.add_argument("--long", action="store_true")
     i = sub.add_parser("init")
     i.add_argument("--run", dest="run_init", required=True)
     i.add_argument("--surface", required=True, choices=["meshforge", "blender"])

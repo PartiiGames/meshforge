@@ -92,10 +92,10 @@ SUB2 = os.path.join(SUB, "v2")
 DISCOVERY = {
     "meshforge": ("To look up ops that SKILL.md does not cover, use meshforge's own discovery, `meshforge ops` "
                   "(each lookup is a tool call; the same {max_chars}-character cut applies):\n\n"
-                  "```bash\npython3 {tool} --run {run_dir} ops inset bevel --sig\n```\n\n"
-                  "`ops` alone lists every op name; `ops OP [OP...]` shows those ops in full (typed fields, defaults, "
-                  "ranges, examples); `--sig` gives one line of fields per op plus an example; `--all` prints the "
-                  "whole API (long); `--text` for plain text instead of JSON."),
+                  "```bash\npython3 {tool} --run {run_dir} ops inset bevel\n```\n\n"
+                  "`ops` alone lists every op name; `ops OP` shows one op in full (typed fields, defaults, ranges, "
+                  "examples); several names give one line of fields per op plus an example (`--long`: in full); "
+                  "`--all` prints the whole API (long); `--text` for plain text instead of JSON."),
     "blender": ("To look up the API, use Python introspection inside a `call` (Blender's own discovery; it is a "
                 "tool call like any other), for example:\n\n"
                 "```python\nprint(bpy.ops.mesh.primitive_cylinder_add.__doc__)\n"
