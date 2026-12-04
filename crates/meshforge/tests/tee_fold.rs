@@ -1345,6 +1345,26 @@ fn body_report(b: &Body, tier: &str) {
             if std::env::var("TEE_WHERE").is_ok() {
                 rows += &format!("        tee @ {}\n", ft.iter().map(|x| cm(x.1)).collect::<Vec<_>>().join(" "));
             }
+            // TEE_TEE_EDGE=<pose>: the worst tee edge's rows in that pose,
+            // beside the skin row nearest each vertex
+            if let Ok(pn) = std::env::var("TEE_TEE_EDGE") {
+                if let Some(i) = POSES.iter().position(|p| p.0 == pn) {
+                    let (fd, ed) = worst_edge(b, &tw, &e_tee, i);
+                    if let Some((a, c)) = ed {
+                        let mut vs: Vec<u32> = a.iter().chain(c.iter()).copied().collect();
+                        vs.sort_unstable();
+                        vs.dedup();
+                        let sg = Grid::new(&b.pos, (0..b.solve_n).filter(|&v| b.skin[v]), 0.02);
+                        let tw_mh = tee_rows(b, &b.weights);
+                        rows += &format!("        {pn} worst tee edge {fd:.1}:\n");
+                        for v in vs {
+                            let p = b.pos[v as usize];
+                            let sk = sg.knn(&b.pos, p, 1).first().map(|x| x.1 as usize).unwrap();
+                            rows += &format!("          v{v} {}: {} | MH port {} || skin {} ({:.1} cm): {} | MH skin {}\n", cm(p), row_names(s, &tw[v as usize]), row_names(s, &tw_mh[v as usize]), cm(b.pos[sk]), length(sub(b.pos[sk], p)) * 100.0, row_names(s, &w[sk]), row_names(s, &b.weights[sk]));
+                        }
+                    }
+                }
+            }
             if *nm == "MH" {
                 let fs = pose_folds(b, &b.weights, &e_tee);
                 rows += "   tee  MH file   ";
