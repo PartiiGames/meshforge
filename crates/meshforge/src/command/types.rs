@@ -2393,6 +2393,14 @@ pub struct ValidateInfo {
     /// lower bound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_intersections_sampled: Option<String>,
+    /// Vertex pairs of one closed surface that sit at (almost) the same
+    /// position without sharing an edge: the surface pinches onto itself
+    /// (welding them would make edges with 3+ faces). An error.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub touching_vertices: usize,
+    /// Some of them (at most 16), lower vertex id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub touching_vertex_pairs: Vec<[u32; 2]>,
 }
 
 fn is_zero(x: &usize) -> bool {

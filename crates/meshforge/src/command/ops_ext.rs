@@ -38,6 +38,9 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             }
         }
     }
+    let pairs = touching_vertices(m, eps);
+    info.touching_vertices = pairs.len();
+    info.touching_vertex_pairs = pairs.into_iter().take(16).collect();
     let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
     info.self_intersections = si.within_shell;
     info.self_intersection_pairs = si.within_shell_pairs;
@@ -61,6 +64,12 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             info.degenerate_edges, info.degenerate_edge_ids
         ));
     }
+    if info.touching_vertices > 0 {
+        info.errors.push(format!(
+            "{} vertex pairs of one surface touch without sharing an edge (e.g. {:?}): it pinches onto itself, not watertight (often a boolean of parts that only touch along a face); redo the boolean with the parts overlapping a little (move one by 0.001)",
+            info.touching_vertices, info.touching_vertex_pairs
+        ));
+    }
     if info.self_intersections > 0 {
         info.errors.push(format!(
             "{} face pairs pass through each other (e.g. {:?}); an unclamped bevel or an inset that folds over does this: undo it and use clamp: true or a smaller width",
@@ -75,6 +84,67 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     }
     info.valid = info.errors.is_empty();
     info
+}
+
+/// Pairs `[a, b]` (`a < b`, sorted) of interior vertices of one shell
+/// within `eps` of each other that share no edge: the closed surface
+/// touches itself there. Boundary vertices are left out (seams cut on
+/// import, open cards), and so are vertices of different shells (parts
+/// that touch: kitbashing).
+fn touching_vertices(m: &Mesh, eps: f32) -> Vec<[u32; 2]> {
+    use std::collections::HashMap;
+    let (shell, _) = m.shell_ids();
+    let shell_of = |v: VertId| -> Option<u32> {
+        let h = m.vertex_halfedge(v)?;
+        let f = m.face(h).or_else(|| m.face(m.twin(h)))?;
+        shell.get(f.index()).copied()
+    };
+    let eps = eps.max(f32::MIN_POSITIVE);
+    let cell = |p: [f32; 3]| p.map(|x| (x / eps).floor() as i64);
+    let mut grid: HashMap<[i64; 3], Vec<VertId>> = HashMap::new();
+    let mut verts: Vec<(VertId, u32)> = Vec::new();
+    for v in m.vertices() {
+        let p = m.position(v);
+        if p.iter().any(|x| !x.is_finite()) || m.is_boundary_vertex(v) {
+            continue;
+        }
+        let Some(s) = shell_of(v) else { continue };
+        verts.push((v, s));
+        grid.entry(cell(p)).or_default().push(v);
+    }
+    let mut out = Vec::new();
+    for &(v, s) in &verts {
+        let p = m.position(v);
+        let c = cell(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
+                        continue;
+                    };
+                    for &w in list {
+                        if w.raw() <= v.raw()
+                            || length(sub(p, m.position(w))) > eps
+                            || shell_of(w) != Some(s)
+                            || m.vertex_neighbors(v).any(|n| n == w)
+                        {
+                            continue;
+                        }
+                        out.push([v.raw(), w.raw()]);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// True if any face of `m` has a material.
+fn has_material(m: &Mesh) -> bool {
+    m.attr(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32())
+        .is_some_and(|l| m.faces().any(|f| l.get(f.index()).is_some_and(|&k| k >= 0)))
 }
 
 /// Triangles `validate` probes for self-intersections before it samples.
@@ -793,12 +863,35 @@ impl Session {
         let generated = objects
             .iter()
             .all(|n| self.object(n).is_some_and(|o| o.uv0_generated));
+        // Each part keeps its own material, so parts never painted stay
+        // grey next to painted ones: say which, before they surprise.
+        let painted: Vec<bool> = parts.iter().map(|m| has_material(m)).collect();
+        let unpainted: Vec<&str> = objects
+            .iter()
+            .zip(&painted)
+            .filter(|(_, &p)| !p)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let join_warning = (painted.contains(&true) && !unpainted.is_empty()).then(|| {
+            let list = unpainted
+                .iter()
+                .take(8)
+                .map(|n| format!("'{n}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if unpainted.len() > 8 { ", ..." } else { "" };
+            let (verb, it) = if unpainted.len() == 1 { ("stays", "it") } else { ("stay", "them") };
+            format!(
+                "join: {list}{more} had no material and {verb} grey (each part keeps its own); set_material {it} before joining (set_material on the joined object without faces repaints every part)"
+            )
+        });
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
         };
+        res.warnings.extend(join_warning);
         if !keep_sources {
             for n in &objects {
                 self.save_object(tx, n);

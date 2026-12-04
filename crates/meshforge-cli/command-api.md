@@ -813,6 +813,11 @@ ids, tags), `vertices` (id, position), `validate` (topology, plus
 `self_intersections`: the number of face pairs of one connected shell that
 pass through each other (the surface crosses itself), with up to 16
 `self_intersection_pairs`; `valid` is false if there are any.
+`touching_vertices` counts vertex pairs of one closed shell within the
+weld tolerance (1e-6 of the bbox diagonal) that share no edge: the surface
+pinches onto itself (a boolean of parts that only touch along a face can
+leave such a zero-thickness wall), with up to 16 `touching_vertex_pairs`;
+also an error.
 `overlapping_parts` counts pairs from different shells (separate parts
 overlapping in one object, normal for kitbashed props), with up to 16
 `overlapping_part_pairs` and a note in `warnings`; they leave `valid` true.
@@ -1110,7 +1115,10 @@ their materials, UVs and other attributes. The sources are removed unless
 ```
 
 Result: `created_objects` `["crates"]`, `deleted_objects` (the sources),
-`counts` of the result.
+`counts` of the result. When some parts have a material and others have
+none, `warnings` names the unpainted ones: they stay grey in the joined
+object. `set_material` them before joining (a `set_material` on the joined
+object without `faces` repaints every part).
 
 ### undo / redo
 

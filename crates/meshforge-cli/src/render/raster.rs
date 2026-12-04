@@ -116,8 +116,40 @@ impl Canvas {
         &mut self,
         v: [Sv; 3],
         id: u32,
+        zoff: impl FnMut(f32, f32, f32) -> f32,
+        shade: impl FnMut(f32, f32, f32) -> Rgb,
+    ) {
+        self.raster(v, id, zoff, shade, None);
+    }
+
+    /// A see-through triangle: blended over the canvas with opacity
+    /// `alpha` where it is more than `bias` in front of what is drawn (so
+    /// glass resting on a surface does not speckle along the contact),
+    /// leaving the depth and id buffers alone (draw these after every
+    /// opaque triangle, back to front).
+    pub fn triangle_blend(
+        &mut self,
+        v: [Sv; 3],
+        alpha: f32,
+        bias: f32,
+        shade: impl FnMut(f32, f32, f32) -> Rgb,
+    ) {
+        self.raster(
+            v,
+            NO_ID,
+            |_, _, _| -bias,
+            shade,
+            Some(alpha.clamp(0.0, 1.0)),
+        );
+    }
+
+    fn raster(
+        &mut self,
+        v: [Sv; 3],
+        id: u32,
         mut zoff: impl FnMut(f32, f32, f32) -> f32,
         mut shade: impl FnMut(f32, f32, f32) -> Rgb,
+        blend: Option<f32>,
     ) {
         let [a, b, c] = v;
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -166,7 +198,16 @@ impl Canvas {
                 let [w0, w1, w2] = w;
                 let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
                 let i = py as usize * self.w + px as usize;
-                if z > self.z[i] {
+                if let Some(a) = blend {
+                    if z > self.z[i] {
+                        let col = shade(w0, w1, w2);
+                        let j = i * 3;
+                        for k in 0..3 {
+                            let dst = self.rgb[j + k] as f32 / 255.0;
+                            self.rgb[j + k] = to_u8(col[k] * a + dst * (1.0 - a));
+                        }
+                    }
+                } else if z > self.z[i] {
                     self.z[i] = z;
                     if let Some(slot) = self.id.get_mut(i) {
                         *slot = id;

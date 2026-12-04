@@ -766,3 +766,87 @@ fn boolean_walls_take_the_target_material_when_the_cutter_has_none() {
     let m = mats(&s, "b2");
     assert!(m.contains(&0) && m.contains(&1), "{m:?}");
 }
+
+#[test]
+fn join_warns_about_unpainted_parts() {
+    // Goal 5: a chair apron and a boat rail came out grey because their
+    // parts had no material; the join reply names them.
+    let mut s = Session::new();
+    for (n, c) in [("seat", 0.0), ("apron", 1.0), ("rail", 2.0)] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":n,"center":[c,0,0]}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"seat","name":"oak","color":[0.5,0.3,0.1]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"join","objects":["seat","apron","rail"],"name":"chair"}),
+    );
+    let w = r["warnings"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(w.len(), 1, "{r}");
+    let w = w[0].as_str().unwrap();
+    assert!(
+        w.contains("'apron', 'rail'") && w.contains("set_material") && !w.contains("'seat'"),
+        "{w}"
+    );
+    // All painted, or none painted: nothing to say.
+    for paint in [true, false] {
+        let mut s = Session::new();
+        for n in ["a", "b"] {
+            ok(
+                &mut s,
+                json!({"op":"create_primitive","kind":"cube","name":n}),
+            );
+            if paint {
+                ok(
+                    &mut s,
+                    json!({"op":"set_material","object":n,"name":"red","color":[1,0,0]}),
+                );
+            }
+        }
+        let r = ok(&mut s, json!({"op":"join","objects":["a","b"]}));
+        assert!(r.get("warnings").is_none(), "paint {paint}: {r}");
+    }
+}
+
+#[test]
+fn validate_reports_vertices_touching_on_one_surface() {
+    // A cube whose corner 0 is moved onto the opposite corner: one closed
+    // surface meeting itself at a point (no shared edge).
+    let mut m = Mesh::cube(1.0);
+    let (a, b) = {
+        let vs: Vec<VertId> = m.vertices().collect();
+        let p0 = m.position(vs[0]);
+        let far = *vs
+            .iter()
+            .max_by(|x, y| {
+                let d = |v: VertId| crate::math::length(sub(m.position(v), p0));
+                d(**x).total_cmp(&d(**y))
+            })
+            .unwrap();
+        (vs[0], far)
+    };
+    let target = m.position(b);
+    m.set_position(a, target);
+    let info = ops_ext::validate_info(&m);
+    assert_eq!(info.touching_vertices, 1, "{info:?}");
+    let pair = [a.raw().min(b.raw()), a.raw().max(b.raw())];
+    assert_eq!(info.touching_vertex_pairs, vec![pair]);
+    assert!(!info.valid);
+    assert!(info.errors.iter().any(|e| e.contains("touch")), "{info:?}");
+    // A plain cube, and two cubes touching at a corner (separate shells,
+    // kitbashing), have none.
+    let cube = Mesh::cube(1.0);
+    assert_eq!(ops_ext::validate_info(&cube).touching_vertices, 0);
+    let mut moved = Mesh::cube(1.0);
+    for v in moved.vertices().collect::<Vec<_>>() {
+        let p = moved.position(v);
+        moved.set_position(v, [p[0] + 1.0, p[1] + 1.0, p[2] + 1.0]);
+    }
+    let both = crate::ops::join_meshes(&[&cube, &moved]).unwrap();
+    assert_eq!(ops_ext::validate_info(&both).touching_vertices, 0);
+}

@@ -220,7 +220,12 @@ no depth cue. Its JSON reply has the same fields, `"style":"beauty"` and
 `"depth_cue":false`; `apply --preview OUT.png --style beauty` renders the
 same way. Back faces are still counted
 (`back_faces_visible`, ...) the same way, only not drawn. Use the debug
-style to find inside-out faces; a beauty sheet hides them.
+style to find inside-out faces; a beauty sheet hides them. **Transparency:**
+the beauty style blends faces whose material alpha is below 1 (glass at
+0.3) over what is behind them, back to front after every opaque face, so
+a candle shows through a lantern's panes; they hide nothing, so back faces
+behind them still count. The debug style draws them opaque, so flipped or
+open glass is hatched and counted like any other face.
 
 A CPU software renderer: orthographic views framed on the geometry, a rim
 light, labels, a world-axis gizmo (X red,
@@ -270,8 +275,12 @@ more than 30 degrees, smooth elsewhere), so a crate looks crisp and a
 sphere round, as in the game. `--shading flat` shows every facet,
 `smooth` and `keep` (normals stored by an unedited import) match the
 export options of the same name, and `--angle-deg N` changes the `auto`
-threshold. The JSON reply (`--json`) says what was used:
-`"shading":"auto","angle_deg":30`.
+threshold. A model file (`.glb`/`.gltf`/`.obj`) whose objects all carry
+normals is drawn with **the file's own normals** (`keep`), so an asset
+exported with `"normals":"flat"` previews faceted, as the game shows it;
+pass `--shading auto` (or `flat`, `smooth`) to recompute them instead. The
+JSON reply (`--json`) says what was used:
+`"shading":"auto","angle_deg":30` (or `"shading":"keep"`).
 
 **Modifiers are drawn evaluated**, as `export_glb` writes them (its
 `apply_modifiers` default): an object with an `array` modifier shows every
@@ -401,7 +410,11 @@ other (`self_intersection`, an error: an unclamped bevel, a folded inset, an
 over-thick solidify; the fix names `clamp`, `boolean` and solidify
 `thickness`), separate parts of one object overlapping (`overlapping_parts`,
 a warning: normal for kitbashed game props, the file stays valid; boolean
-union them only if they must be one watertight surface), broken connectivity
+union them only if they must be one watertight surface), vertices of one
+closed surface touching without sharing an edge (`touching_vertices`, an
+error: the surface pinches onto itself, typically a zero-thickness wall left
+by a boolean of parts that only touch along a face; tools that weld by
+distance count non-manifold edges there), broken connectivity
 (`invalid_topology`, a meshforge bug: report the file),
 suspicious scale, skin problems (no skeleton, joints out of range, unweighted
 vertices, weights not summing to 1), and morph targets/animations that a

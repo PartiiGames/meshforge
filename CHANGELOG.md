@@ -76,7 +76,17 @@ For game code written against rc.1, the short upgrade guide is
   UVs. `BevelError::BadWidth` covers the new range.
 
 ### Added
-
+- `validate` / `query` `validate`: `touching_vertices` (an error, with up
+  to 16 `touching_vertex_pairs`): vertices of one closed surface at the same
+  spot without a shared edge, where the surface pinches onto itself. A
+  union of parts that only touch along a face can leave this (goal 5's
+  treasure chest lid); tools that weld by distance count non-manifold
+  edges there. The CLI's `validate` lists it with a fix.
+- `join` warns when some parts have a material and others none, naming the
+  unpainted parts (they stay grey) and pointing at `set_material`.
+- `preview --style beauty` blends see-through materials (alpha < 1) over
+  what is behind them, back to front after the opaque faces; the debug
+  style keeps drawing them opaque, so back-face checks are unchanged.
 - `rename_object` (`{"op":"rename_object","object":"a","name":"b"}`):
   undoable, `object_exists` if the name is taken (the hint suggests a free
   name).
@@ -131,6 +141,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- `preview` of a `.glb`/`.gltf`/`.obj` whose objects all carry normals
+  draws the file's own normals (`"shading":"keep"`) unless `--shading` is
+  given, so a flat-shaded export previews faceted.
 - `uv_unwrap`: a margin of `1 / (1 + sqrt(charts))` or more, which this
   packer cannot keep between that many charts, is lowered before packing.
 - `uv_unwrap`: the margin warning is now `margin M is too wide for N charts
