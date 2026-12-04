@@ -685,6 +685,9 @@ impl Session {
         // The objects as the call found them (shared, so this copies
         // pointers): the brief summary lists only what changed.
         let before = self.objects.clone();
+        // Object names the commands gave (`"name"`): a made-and-deleted
+        // object is listed only when the caller named it.
+        let mut named: Vec<String> = Vec::new();
         let mut summary = None;
         let mut out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
@@ -698,6 +701,9 @@ impl Session {
                     self.batch_step = Some(false);
                 }
                 for (i, c) in cmds.into_iter().enumerate() {
+                    if let Some(n) = c.get("name").and_then(Value::as_str) {
+                        named.push(n.to_string());
+                    }
                     let mut b = false;
                     let r = self.apply_value(c, &mut touched, &mut b);
                     any_brief |= b;
@@ -715,8 +721,8 @@ impl Session {
                 self.batch_step = None;
                 let applied = results.len();
                 let mut cut = Vec::new();
-                if any_brief && failure.is_none() {
-                    let (objs, c) = self.brief_summary(&touched, &before);
+                if any_brief {
+                    let (objs, c) = self.brief_summary(&touched, &before, &named);
                     summary = Some(objs);
                     cut = c;
                 }
@@ -733,22 +739,24 @@ impl Session {
                 }
                 out
             }
-            Ok(v) => match self.apply_value(v, &mut touched, &mut any_brief) {
-                Ok(r) => json!({"ok": true, "result": r}),
-                Err(e) => json!({"ok": false, "error": error_json(&e)}),
-            },
-        };
-        let brief = any_brief || self.opts.default_reply == ReplyMode::Brief;
-        if brief && out["ok"] == json!(false) {
-            // A failed batch was rolled back: what ran before it, and the
-            // objects it touched, are no longer news.
-            if let Value::Object(m) = &mut out {
-                m.remove("results");
-                m.remove("applied");
+            Ok(v) => {
+                if let Some(n) = v.get("name").and_then(Value::as_str) {
+                    named.push(n.to_string());
+                }
+                match self.apply_value(v, &mut touched, &mut any_brief) {
+                    Ok(r) => json!({"ok": true, "result": r}),
+                    Err(e) => json!({"ok": false, "error": error_json(&e)}),
+                }
             }
-        } else if any_brief {
-            let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before).0);
+        };
+        if any_brief {
+            let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before, &named).0);
             if let Value::Object(m) = &mut out {
+                // A failed batch keeps what ran before the failing command
+                // (`undo` reverts it; the CLI does not save it): say so.
+                if m.contains_key("failed_index") {
+                    m.insert("rolled_back".into(), json!(false));
+                }
                 // Only objects the call changed; none when it changed none.
                 if !objs.is_empty() {
                     m.insert("objects".into(), Value::Array(objs));

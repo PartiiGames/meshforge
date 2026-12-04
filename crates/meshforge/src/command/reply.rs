@@ -86,49 +86,157 @@ const PAYLOAD: &[&str] = &[
     "skin",
 ];
 
-/// Significant digits of a float in a brief reply (`"reply":"full"` keeps
-/// every digit).
+/// Significant digits of a float in a brief reply line (`"reply":"full"`
+/// keeps every digit).
 pub const BRIEF_SIG_DIGITS: usize = 5;
-/// In a brief reply, a vector component (a number in a 3-number array:
-/// a position, size, normal, bbox corner) smaller than this reads 0.
+/// Significant digits in a brief `query` payload (positions, volumes, ...):
+/// about what an `f32` holds.
+pub const BRIEF_QUERY_DIGITS: usize = 7;
+/// In a brief reply, a component of a named vector (`position`, `normal`,
+/// `centroid`, `center`, `size`, `min`, `max`, `bbox`, `points`) smaller
+/// than this reads 0.
 pub const BRIEF_VEC_EPS: f64 = 1e-6;
+/// Keys whose 3-number arrays are vectors (see [`BRIEF_VEC_EPS`]).
+const VEC_KEYS: &[&str] = &[
+    "position",
+    "positions",
+    "normal",
+    "normals",
+    "centroid",
+    "center",
+    "size",
+    "min",
+    "max",
+    "bbox",
+    "cage_bbox",
+    "points",
+];
 
-/// `x` to [`BRIEF_SIG_DIGITS`] significant digits; an integer when whole.
-fn sig(x: f64) -> Value {
+/// `x` to `digits` significant digits, written as an integer only when
+/// `x` is whole (beyond `f32` noise: 0.15f32 is 0.150000006 and still
+/// reads 0.15), so a rounded `12346` reads `12346.0`.
+fn sig(x: f64, digits: usize) -> Value {
     if x == 0.0 {
         return json!(0);
     }
     if !x.is_finite() {
         return json!(x);
     }
-    let r: f64 = format!("{:.*e}", BRIEF_SIG_DIGITS - 1, x)
-        .parse()
-        .unwrap_or(x);
-    if r.fract() == 0.0 && r.abs() < 1e15 {
+    let r: f64 = format!("{:.*e}", digits - 1, x).parse().unwrap_or(x);
+    if r.fract() == 0.0 && r.abs() < 1e15 && (x - x.round()).abs() <= x.abs() * 1e-6 {
         json!(r as i64)
     } else {
         json!(r)
     }
 }
 
-/// Rounds every float in a brief line (see [`sig`], [`BRIEF_VEC_EPS`]).
-/// Integers (ids, counts) are left alone.
-pub(super) fn round_floats(v: &mut Value) {
+/// A box's corners rounded outwards (min down, max up, beyond `f32`
+/// noise) to `digits` significant digits of the box's largest extent, so a
+/// small part far from the origin keeps its size: a 1.2 m box at x = 12345
+/// reads 12345.07..12346.27, not 12345..12347. Components under
+/// [`BRIEF_VEC_EPS`] read 0. `None` when the corners are not number
+/// triples.
+fn round_box(lo: &Value, hi: &Value, digits: usize) -> Option<(Value, Value)> {
+    let get = |v: &Value| -> Option<Vec<f64>> {
+        let a = v.as_array()?;
+        (a.len() == 3).then_some(())?;
+        a.iter().map(Value::as_f64).collect()
+    };
+    let (lo, hi) = (get(lo)?, get(hi)?);
+    let extent = lo
+        .iter()
+        .zip(&hi)
+        .map(|(a, b)| (b - a).abs())
+        .fold(0.0, f64::max);
+    let mag = lo.iter().chain(&hi).map(|x| x.abs()).fold(0.0, f64::max);
+    // Decimal places: `digits` of the extent (of the magnitude for a flat
+    // or empty box), at most 9.
+    let base = if extent > 0.0 { extent } else { mag };
+    let dec = if base > 0.0 {
+        (digits as i32 - 1 - base.log10().floor() as i32).clamp(0, 9)
+    } else {
+        0
+    };
+    let q = 10f64.powi(-dec);
+    let side = |v: &[f64], up: bool| -> Value {
+        Value::Array(
+            v.iter()
+                .map(|&x| {
+                    if x.abs() < BRIEF_VEC_EPS {
+                        return json!(0);
+                    }
+                    let tol = x.abs() * 2e-7;
+                    let r = if up {
+                        ((x - tol) / q).ceil() * q
+                    } else {
+                        ((x + tol) / q).floor() * q
+                    };
+                    let r: f64 = format!("{r:.*}", dec as usize).parse().unwrap_or(r);
+                    if r == 0.0 {
+                        json!(0)
+                    } else if r.fract() == 0.0 && r.abs() < 1e15 && (x - x.round()).abs() <= tol {
+                        json!(r as i64)
+                    } else {
+                        json!(r)
+                    }
+                })
+                .collect(),
+        )
+    };
+    Some((side(&lo, false), side(&hi, true)))
+}
+
+/// Rounds every float in `v` to `digits` significant digits; a 3-number
+/// array under a [`VEC_KEYS`] key has components under [`BRIEF_VEC_EPS`]
+/// read 0, and a box (`min` / `max`, or a `bbox` `[min, max]` pair) is
+/// rounded outwards by [`round_box`]. Integers (ids, counts) are left
+/// alone.
+pub(super) fn round_floats(v: &mut Value, digits: usize) {
+    round_in(v, digits, false);
+}
+
+fn round_in(v: &mut Value, digits: usize, vector: bool) {
     match v {
         Value::Number(n) if n.is_f64() => {
-            *v = sig(n.as_f64().unwrap_or(0.0));
+            *v = sig(n.as_f64().unwrap_or(0.0), digits);
         }
         Value::Array(a) => {
-            let vec3 = a.len() == 3 && a.iter().all(Value::is_number);
+            let vec3 = vector && a.len() == 3 && a.iter().all(Value::is_number);
             for x in a.iter_mut() {
                 if vec3 && x.as_f64().is_some_and(|f| f.abs() < BRIEF_VEC_EPS) {
                     *x = json!(0);
                 } else {
-                    round_floats(x);
+                    round_in(x, digits, vector);
                 }
             }
         }
-        Value::Object(m) => m.values_mut().for_each(round_floats),
+        Value::Object(m) => {
+            // A query box: {min, max, center, size}.
+            let mut boxed = false;
+            if let (Some(lo), Some(hi)) = (m.get("min"), m.get("max")) {
+                if let Some((lo, hi)) = round_box(lo, hi, digits) {
+                    m.insert("min".into(), lo);
+                    m.insert("max".into(), hi);
+                    boxed = true;
+                }
+            }
+            for (k, x) in m.iter_mut() {
+                let vector = vector || VEC_KEYS.contains(&k.as_str());
+                match (k.as_str(), x) {
+                    ("min" | "max", _) if boxed => {}
+                    // A summary box: [[min], [max]].
+                    ("bbox" | "cage_bbox", Value::Array(a))
+                        if a.len() == 2 && a.iter().all(Value::is_array) =>
+                    {
+                        if let Some((lo, hi)) = round_box(&a[0], &a[1], digits) {
+                            a[0] = lo;
+                            a[1] = hi;
+                        }
+                    }
+                    (_, x) => round_in(x, digits, vector),
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -203,8 +311,14 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     if !r.warnings.is_empty() {
         out.insert("warnings".into(), json!(r.warnings));
     }
+    // The query payload keeps more digits (positions, volumes).
+    let query = out.remove("query");
     let mut out = Value::Object(out);
-    round_floats(&mut out);
+    round_floats(&mut out, BRIEF_SIG_DIGITS);
+    if let Some(mut q) = query {
+        round_floats(&mut q, BRIEF_QUERY_DIGITS);
+        out["query"] = q;
+    }
     out
 }
 
@@ -319,15 +433,18 @@ pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], cut: &[Stri
 impl Session {
     /// The final summary of `names` (objects the results named) that the
     /// call changed, against `before` (the objects as the call found
-    /// them): one entry per object made or whose entry differs, and
-    /// `{"name","deleted":true}` for one that is gone now. An object made
-    /// and removed in the same call is left out. Also returns the names
-    /// the summary had no room for (it keeps the last
+    /// them): one entry per object made or whose mesh or modifiers changed
+    /// (a rotation or a UV edit counts even when the entry reads the
+    /// same), and `{"name","deleted":true}` for one that is gone now. An
+    /// object made and removed in the same call is listed (as deleted)
+    /// only when a command gave it its `"name"` (`named`). Also returns
+    /// the names the summary had no room for (it keeps the last
     /// [`BRIEF_MAX_OBJECTS`]).
     pub(super) fn brief_summary(
         &self,
         names: &[String],
         before: &[Arc<SessionObject>],
+        named: &[String],
     ) -> (Vec<Value>, Vec<String>) {
         let mut objs = Vec::new();
         let mut listed = Vec::new();
@@ -335,16 +452,16 @@ impl Session {
             let old = before.iter().find(|o| &o.name == n);
             let now = self.objects.iter().find(|o| &o.name == n);
             let entry = match (old, now) {
+                (None, None) if named.contains(n) => json!({"name": n, "deleted": true}),
                 (None, None) => continue,
                 (Some(_), None) => json!({"name": n, "deleted": true}),
-                (Some(a), Some(b)) if Arc::ptr_eq(a, b) => continue,
-                (old, Some(o)) => {
-                    let e = summary_entry(o);
-                    if old.is_some_and(|a| summary_entry(a) == e) {
-                        continue;
-                    }
-                    e
+                (Some(a), Some(b))
+                    if Arc::ptr_eq(a, b)
+                        || (a.mesh == b.mesh && a.modifiers.entries() == b.modifiers.entries()) =>
+                {
+                    continue
                 }
+                (_, Some(o)) => summary_entry(o),
             };
             objs.push(entry);
             listed.push(n.clone());
@@ -379,6 +496,6 @@ fn summary_entry(o: &SessionObject) -> Value {
         );
     }
     let mut v = Value::Object(m);
-    round_floats(&mut v);
+    round_floats(&mut v, BRIEF_SIG_DIGITS);
     v
 }

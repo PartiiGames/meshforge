@@ -1488,7 +1488,9 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
             .or_else(|| {
                 let names = super::hints::expected_names(detail);
                 let one_of = (!names.is_empty()).then(|| format!("one of {}", names.join(", ")));
-                value_path(obj, &k, "").map(|p| (p, one_of))
+                enum_path(spec.fields, obj, &k, "")
+                    .or_else(|| value_path(obj, &k, ""))
+                    .map(|p| (p, one_of))
             })
     } else if let Some(k) = named("unknown field ") {
         find_key(spec.fields, obj, "", &|fields, o, key| {
@@ -1512,6 +1514,33 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
             None => (None, None),
         },
     }
+}
+
+/// The dotted path of a field with allowed values (`enum_values`) whose
+/// value in `obj` is, or (an array) holds, `s`, searching nested fields
+/// too. Preferred over [`value_path`], which takes any key.
+fn enum_path(
+    fields: &'static [Field],
+    obj: &Map<String, Value>,
+    s: &str,
+    prefix: &str,
+) -> Option<String> {
+    let has = |v: &Value| match v {
+        Value::String(x) => x == s,
+        Value::Array(a) => a.iter().any(|x| x.as_str() == Some(s)),
+        _ => false,
+    };
+    for f in fields {
+        if !f.enum_values.is_empty() && obj.get(f.name).is_some_and(has) {
+            return Some(join_path(prefix, f.name));
+        }
+    }
+    for (fs, o, p) in nested(fields, obj, prefix) {
+        if let Some(found) = enum_path(fs, o, s, &p) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The dotted key path of the first string value `s` in `obj` (an array

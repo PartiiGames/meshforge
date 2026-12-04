@@ -13,8 +13,7 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
    changes nothing: fix it from `error.hint`, resend.
 2. The reply lists only lines with news (payloads, select counts, `warnings`),
    `applied` (commands run) and `objects`: `tris`, `shells`,
-   `boundary_loops` (0 = closed), `bbox` per object changed. 5 digits;
-   `--full`: everything.
+   `boundary_loops` (0 = closed), `bbox` per object changed. `--full`: all.
 3. Ops not below: `meshforge ops OP1 OP2 --sig` (one line each); unknown
    fields are errors. Index: `meshforge ops`.
 4. `meshforge preview S.mfs -o shot.png` (magenta: back faces); write with
@@ -49,9 +48,9 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30}.
-- `query` object, include: list of counts, bbox, volume (gives volume, area,
-  closed), closed, validate, selection, tags.
+- `query` object, include: list of counts, bbox, volume (adds area, closed),
+  closed, validate, selection, tags.
   `{"op":"query","object":"top","include":["bbox","volume"]}`
 - `export_glb` objects?, path?, normals?=auto|flat|smooth.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from.
+  `transfer_weights` object, from. Files: `meshforge weights --help`.

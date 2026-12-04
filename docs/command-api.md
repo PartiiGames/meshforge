@@ -141,22 +141,27 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose
-  summary is the same as before the call (a `query`, a `select`, a
-  `set_material`) is left out, and so is one made and deleted in the same
-  call (a cutter); with nothing changed there is no `objects`. Then `redo`
-  when there are steps to redo. The undo depth is not in brief replies
-  (full results carry `history`);
-* **floats have 5 significant digits** (`1.2385`, `0.96282`), whole ones
-  are written as integers, and in a 3-number array (a position, size,
-  normal or box corner) a value under 1e-6 reads `0`. Full results keep
-  every digit.
+  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  and modifiers did not change (a `query`, a `select`, a `tag`) is left
+  out; one made and deleted in the same call is listed as deleted only
+  when a command gave it its `"name"`; with nothing changed there is no
+  `objects`. Then `redo` when there are steps to redo. The undo depth is
+  not in brief replies (full results carry `history`);
+* **floats are rounded**: 5 significant digits on a line (`0.96282`), 7 in
+  a `query` payload; a box (`bbox`, or `min` / `max`) is rounded outwards
+  (min down, max up) to the digits of its own extent, so a 1.2 m part at
+  x = 12345 reads `12345.0727..12346.2671`; a value is written as an
+  integer only when it is whole; a component of a named vector
+  (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
+  `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed
-batch** was rolled back, so its brief reply is only `failed_index`, the
-`error` and (CLI) a `note`: no lines or summary of what ran before it.
-The error keeps `code`, `message`, `field` and the fix in `hint`; a parse
+batch** in a `Session` keeps what ran before the failing command (`undo`
+reverts it): its brief reply has the lines, `applied` and `objects` of
+that, `failed_index`, the `error` and `"rolled_back": false`. The CLI
+saves nothing on failure, so there the batch is rolled back and the
+reply is only `failed_index`, the `error` and a `note`. The error keeps `code`, `message`, `field` and the fix in `hint`; a parse
 error names the field and lists what it takes once, in `message` (the
 parser's `detail` and a `one of ...` `expected` are left out, as they
 repeated it). `"reply":"full"` on a command overrides a brief session.

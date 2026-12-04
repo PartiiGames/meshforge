@@ -500,7 +500,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
 
     if !ok {
         // A failed batch leaves the session file as it was (and creates none).
-        let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx);
+        let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx, a.full);
         if let Some(f) = &sfile {
             if !brief_reply {
                 e.body.insert("session".into(), json!(f.path));
@@ -761,7 +761,7 @@ pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
-fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliError {
+fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
     let api_msg = err["message"]
@@ -787,16 +787,20 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
     }
     let mut body = Map::new();
-    for k in ["objects", "applied", "redo"] {
-        if let Some(v) = reply.get(k) {
-            body.insert(k.into(), v.clone());
+    // The CLI saves nothing on failure, so what ran before the failing
+    // command is gone: its lines, `applied` and `objects` are not news.
+    // `--full` keeps them (and every field).
+    if full {
+        for k in ["objects", "applied", "redo"] {
+            if let Some(v) = reply.get(k) {
+                body.insert(k.into(), v.clone());
+            }
         }
-    }
-    // A brief failed batch carries no `results` (it was rolled back).
-    if let Some(r) = reply.get("results") {
-        let mut r = r.clone();
-        elide_base64(&mut r);
-        body.insert("results".into(), r);
+        if let Some(r) = reply.get("results") {
+            let mut r = r.clone();
+            elide_base64(&mut r);
+            body.insert("results".into(), r);
+        }
     }
     if let Some(i) = reply.get("failed_index").filter(|_| failed_cmd.is_some()) {
         body.insert("failed_index".into(), i.clone());

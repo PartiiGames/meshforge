@@ -1906,6 +1906,10 @@ fn apply_batches_reply_brief_by_default() {
     );
     assert_eq!(j["error"]["available"], json!(["box"]), "{j}");
     assert!(j.get("objects").is_none(), "{j}");
+    assert!(j.get("rolled_back").is_none(), "nothing was saved: {j}");
+    // --full keeps what ran before the failing command.
+    let f = run_in(&d, &["apply", "--full", "-e", &bad], None).json();
+    assert_eq!(f["results"][0]["op"], "create_primitive", "{f}");
     assert!(
         e.stdout.len() < 450,
         "{} bytes: {}",

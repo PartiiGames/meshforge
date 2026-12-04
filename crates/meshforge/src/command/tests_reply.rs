@@ -108,8 +108,8 @@ fn brief_errors_stay_full() {
         .as_str()
         .unwrap()
         .contains("does not exist"));
-    // A failed brief batch was rolled back: the error only, no lines or
-    // summary of what ran before it.
+    // A failed brief batch: what ran before it stays applied (a Session
+    // does not roll back; `undo` does), and the reply says so.
     let (e, _) = run(
         &mut s,
         &brief(&json!([
@@ -120,9 +120,11 @@ fn brief_errors_stay_full() {
     assert_eq!(e["ok"], false);
     assert_eq!(e["failed_index"], 1);
     assert_eq!(e["error"]["code"], "unknown_object");
-    for k in ["results", "applied", "objects"] {
-        assert!(e.get(k).is_none(), "{k}: {e}");
-    }
+    assert_eq!(e["rolled_back"], false, "{e}");
+    assert_eq!(e["applied"], 1, "{e}");
+    assert_eq!(e["results"], json!([]), "the create line only echoed: {e}");
+    assert_eq!(e["objects"][0]["name"], "a", "{e}");
+    assert!(s.object("a").is_some(), "still applied");
 }
 
 #[test]
@@ -168,13 +170,16 @@ fn brief_reply_sizes() {
     assert_eq!(b["ok"], true, "{b}");
     println!("chair batch (10 ops): full {nf} bytes (~{} tokens est.), brief {nb} bytes (~{} tokens est.)", nf / 4, nb / 4);
     println!("brief reply: {b}");
-    // The summary: the joined chair (6 closed parts); the sources were
-    // made and joined away in the same batch, so they are left out.
+    // The summary: the joined chair (6 closed parts) and the named sources
+    // joined away in the same batch.
     let objs = b["objects"].as_array().unwrap();
     let chair = objs.iter().find(|o| o["name"] == "chair").unwrap();
     assert_eq!(chair["shells"], 6);
     assert_eq!(chair["boundary_loops"], 0);
-    assert_eq!(objs.len(), 1, "{b}");
+    assert_eq!(objs.len(), 7, "{b}");
+    assert!(objs
+        .iter()
+        .any(|o| o["name"] == "leg2" && o["deleted"] == true));
     assert!(
         nb * 4 < nf,
         "brief {nb} should be under a quarter of full {nf}"
@@ -342,11 +347,12 @@ fn brief_batch_drops_echo_lines() {
     assert_eq!(kept, [("select", 4), ("query", 6)], "{out}");
     assert_eq!(lines[0]["selected"], json!({"faces": 1}));
     assert_eq!(lines[1]["query"]["counts"]["faces"], 6);
-    // The summary names what changed: `a`; `b` was made and deleted in
-    // the batch, so it is left out.
+    // The summary names what changed: `a`, and `b` (made and deleted in
+    // the batch, listed because the batch named it).
     let objs = out["objects"].as_array().unwrap();
-    assert_eq!(objs.len(), 1, "{out}");
+    assert_eq!(objs.len(), 2, "{out}");
     assert!(objs[0]["name"] == "a" && objs[0]["shells"] == 1);
+    assert_eq!(objs[1], json!({"name":"b","deleted":true}));
     assert!(out.get("undo").is_none(), "no undo depth in brief replies");
     assert!(n < 900, "{n} bytes: {out}");
 
@@ -447,7 +453,8 @@ fn brief_summary_lists_changed_objects_and_rounds() {
     );
     assert!(r.get("objects").is_none(), "{r}");
     let q = &r["result"]["query"];
-    assert_eq!(q["volume"], json!(0.972), "{r}");
+    // 7 digits in a query payload (f32 data: 0.9720001).
+    assert!((q["volume"].as_f64().unwrap() - 0.972).abs() < 1e-6, "{r}");
     assert_eq!(q["bbox"]["center"], json!([0, 0, 0]), "{r}");
     let (r, _) = run(
         &mut s,
@@ -470,4 +477,31 @@ fn brief_summary_lists_changed_objects_and_rounds() {
         (x + 1.2385).abs() > 1e-6 && (x + 1.2385).abs() < 1e-4,
         "{f}"
     );
+    // A turn in place changes the mesh, not the summary: still listed.
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"transform","object":"b","target":"object","rotate_deg":[0,90,0],"pivot":"bbox_center"}),
+    );
+    assert_eq!(r["objects"][0]["name"], "b", "{r}");
+    // A small part far from the origin keeps its size: the box is rounded
+    // outwards to the digits of its extent, and a rounded large value is
+    // not written as a whole number.
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"create_primitive","kind":"cube","name":"far","size":[1.2,0.3,2.7],"center":[12345.67,0,0]}),
+    );
+    let bb = &r["objects"][0]["bbox"];
+    let (lo, hi) = (bb[0][0].as_f64().unwrap(), bb[1][0].as_f64().unwrap());
+    // f32 holds these to about 0.001.
+    assert!(lo > 12345.06 && lo < 12345.08, "{r}");
+    assert!(hi > 12346.26 && hi < 12346.28, "{r}");
+    assert!(hi - lo > 1.19 && hi - lo < 1.21, "{r}");
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"query","object":"far","include":["bbox"]}),
+    );
+    let q = &r["result"]["query"]["bbox"];
+    let w = q["max"][0].as_f64().unwrap() - q["min"][0].as_f64().unwrap();
+    assert!(w > 1.19 && w < 1.21, "{r}");
+    assert!(q["center"][0].is_f64(), "{r}");
 }

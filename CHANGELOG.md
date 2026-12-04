@@ -15,16 +15,23 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (breaking)
 
-- Brief replies: floats have 5 significant digits (whole ones are written
-  as integers; in a 3-number array a value under 1e-6 reads 0); full
-  results keep every digit. The `objects` summary lists only objects the
-  call changed: one whose summary is the same as before (after a `query`,
-  `select` or `set_material`) is left out, as is one made and deleted in
-  the same call; with nothing changed there is no `objects`.
-- A failed brief batch replies only `failed_index` and the `error` (the
-  CLI adds a short `note`): the batch was rolled back, so the lines,
-  `applied` and `objects` of what ran before it are left out. Full
-  replies are unchanged.
+- Brief replies round floats: 5 significant digits on a line, 7 in a
+  `query` payload; boxes (`bbox`, `min` / `max`) are rounded outwards to
+  the digits of their own extent, so a small part far from the origin
+  keeps its size; a value is written as an integer only when it is whole;
+  a component of a named vector (`position`, `normal`, `centroid`,
+  `center`, `size`, `min`, `max`, `bbox`, `points`) under 1e-6 reads 0.
+  Full results keep every digit.
+- The brief `objects` summary lists only objects the call changed (mesh
+  or modifiers, so a rotation in place counts): a `query`, `select` or
+  `tag` leaves an object out, and with nothing changed there is no
+  `objects`. An object made and deleted in the same call is listed as
+  deleted only when a command gave it its `"name"`.
+- A failed brief batch says `"rolled_back": false`: the commands before
+  the failing one stay applied in a `Session` (Rust, JS); `undo` reverts
+  them. The CLI saves nothing on failure, so its failed batch replies
+  only `failed_index`, a `note` and the `error` (no lines, `applied` or
+  `objects`; `--full` keeps them).
 - Parse errors say each thing once: the message names the field and the
   values it takes (`include: unknown variant `x` (expected one of counts,
   bbox, ...)`); the hint is the fix ("did you mean ...?" and an example)
