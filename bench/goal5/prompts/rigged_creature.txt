@@ -1,0 +1,1 @@
+A simple cartoon four-legged animal like a friendly dog: body, head, four legs and a tail, rigged with a skeleton and skin weights. Show it in a bind pose and with the legs and tail bent. Under 6k triangles.
