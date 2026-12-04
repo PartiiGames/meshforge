@@ -744,23 +744,7 @@ impl Modifier for ModifierKind {
                         r.skipped_edges
                     ));
                 }
-                if r.clamp_factor < 1.0 {
-                    out.warnings.push(
-                        if r.clamped_edges > 0 && r.clamped_edges < r.bevelled_edges {
-                            format!(
-                                "width clamped to {:.0}% on {} of {} edges to avoid overlap",
-                                r.clamp_factor * 100.0,
-                                r.clamped_edges,
-                                r.bevelled_edges
-                            )
-                        } else {
-                            format!(
-                                "width clamped to {:.0}% to avoid overlap",
-                                r.clamp_factor * 100.0
-                            )
-                        },
-                    );
-                }
+                out.warnings.extend(crate::ops::bevel::clamp_warning(&r));
             }
             ModifierKind::Merge { distance } => {
                 let r = ops::merge_by_distance(mesh, *distance);

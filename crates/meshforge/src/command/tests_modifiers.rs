@@ -868,7 +868,9 @@ fn bevel_clamp_is_local_bench_bracket() {
         &mut s,
         json!({"op":"bevel","object":"bracket","select":{"edges":"between","a":{"faces_facing":[0,1,0]},"b":{"faces_facing":[0,0,1]}},"width":4,"segments":16,"profile":0.5}),
     );
+    assert_eq!(r["edges"], 16, "the selector's edge count is in the reply");
     let w = warnings(&r);
+    assert!(w.contains("clamped to as little as"), "{w}");
     assert!(w.contains("on 15 of the 16 bevelled edges"), "{w}");
     assert!(w.contains("the other 1 keeps the full width"), "{w}");
     // The top edge got the full 4 mm round: the corner is cut away, the
@@ -917,4 +919,33 @@ fn bevel_clamp_is_local_square_hole() {
     // 1 mm in from both faces is cut; 3 mm in from both is kept.
     assert!(winding(&s, "bracket", [10.0, 59.0, 29.0]) < 0.5);
     assert!(winding(&s, "bracket", [10.0, 57.5, 27.5]) > 0.5);
+}
+
+/// Every edge bevel reply says how many edges it bevelled, brief ones too
+/// (a brief bevel line is no longer dropped as an echo).
+#[test]
+fn bevel_reply_counts_edges() {
+    let mut s = Session::new();
+    cube(&mut s, "box");
+    let r = run(
+        &mut s,
+        json!({"op":"bevel","object":"box","select":{"edges":"vertical"},"width":0.1,"reply":"brief"}),
+    );
+    assert_eq!(r["result"]["edges"], 4, "{r}");
+    let r = run(
+        &mut s,
+        json!([{"op":"create_primitive","kind":"cube","name":"b2","reply":"brief"},
+               {"op":"bevel","object":"b2","select":{"edges":"vertical"},"width":0.1,"reply":"brief"}]),
+    );
+    let lines = r["results"].as_array().expect("results");
+    assert!(
+        lines.iter().any(|l| l["op"] == "bevel" && l["edges"] == 4),
+        "{r}"
+    );
+    // Vertex bevels have no edge count.
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"box","select":{"edges":"vertical"},"affect":"vertices","width":0.05}),
+    );
+    assert!(r.get("edges").is_none(), "{r}");
 }

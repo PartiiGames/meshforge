@@ -569,16 +569,82 @@ fn clamp_is_local_to_interacting_edges() {
     assert_eq!((r2.clamp_factor, r2.clamped_edges), (1.0, 0));
 }
 
-/// Two bevelled edges of one cube that meet at a corner form one cluster:
-/// when one of them cannot take the width, both shrink (each strip keeps
-/// one width and the corner stays consistent).
+/// Two bevelled edges that meet at a corner form one cluster: edge A is
+/// tight on its own (its end slides 0.6 along a 0.5 edge), edge B is not,
+/// yet both get A's reduced width. A tiny cube in the same mesh is clamped
+/// harder on its own.
 #[test]
 fn clamp_shrinks_a_connected_cluster_together() {
-    let mut m = Mesh::cube(2.0);
-    let all = all_edges(&m);
-    let r = bevel_edges(&mut m, &all, 1.5, 1, 0.5, &opts()).unwrap();
+    let mut big = Mesh::cube(2.0);
+    for p in big.pos.iter_mut() {
+        p[2] *= 0.25; // 2 x 2 x 0.5
+    }
+    let mut small = Mesh::cube(0.1);
+    for p in small.pos.iter_mut() {
+        p[0] += 5.0;
+    }
+    let mut m = crate::ops::join_meshes(&[&big, &small]).unwrap();
+    let nv_big = big.vertex_slots() as u32;
+    // A: y = 1, z = 0.25 along x (vertices 6-7). B: x = 1, y = 1 along z
+    // (vertices 3-7). Tiny cube: one edge.
+    let (a, b) = (edge(&m, 6, 7), edge(&m, 3, 7));
+    let t = edge(&m, nv_big, nv_big + 2);
+    let r = bevel_edges(&mut m, &[a, b, t], 0.6, 1, 0.5, &opts()).unwrap();
     m.validate().unwrap();
-    assert_eq!(r.clamped_edges, r.bevelled_edges);
-    assert!(r.clamp_factor < 1.0);
+    assert_eq!((r.bevelled_edges, r.clamped_edges), (3, 3));
+    assert!(r.clamp_varies, "two clusters, two scales");
+    assert!(r.clamp_factor < 0.34, "tiny cube: {}", r.clamp_factor);
+    // Width below y = 1 on the front face (A) and on the side face (B).
+    let drop = |on: &dyn Fn([f32; 3]) -> bool| -> Vec<f32> {
+        let mut d: Vec<f32> = m
+            .vertices()
+            .map(|v| m.pos[v.index()])
+            .filter(|p| on(*p) && p[1] > 0.0 && p[1] < 1.0 - 1e-4)
+            .map(|p| 1.0 - p[1])
+            .collect();
+        d.sort_by(f32::total_cmp);
+        d.dedup_by(|x, y| (*x - *y).abs() < 1e-5);
+        d
+    };
+    let wa = drop(&|p| (p[2] - 0.25).abs() < 1e-5 && p[0] < 4.0);
+    let wb = drop(&|p| (p[0] - 1.0).abs() < 1e-5);
+    assert_eq!(
+        (wa.len(), wb.len()),
+        (1, 1),
+        "one width each: {wa:?} {wb:?}"
+    );
+    assert!((wa[0] - wb[0]).abs() < 1e-5, "same width: {wa:?} {wb:?}");
+    let c = wa[0] / 0.6;
+    assert!(
+        c > 0.5 && c < 0.9,
+        "big cluster scale {c} (A alone: 0.99 * 0.5 / 0.6)"
+    );
+    assert!(c > 2.0 * r.clamp_factor, "not the tiny cube's scale");
+}
+
+/// Clamping still crosses from one face's edges to the other's when they
+/// can meet: on a 2 x 2 x 0.1 slab with every top and bottom edge bevelled
+/// at 0.3, the 0.1 side edges carry nodes from both, so all 8 edges form one
+/// cluster and shrink together.
+#[test]
+fn clamp_joins_clusters_across_a_thin_slab() {
+    let mut m = Mesh::cube(2.0);
+    for p in m.pos.iter_mut() {
+        p[2] *= 0.05;
+    }
+    let rim: Vec<EdgeId> = m
+        .edges()
+        .filter(|&e| {
+            let h = m.he[2 * e.index()].from as usize;
+            let t = m.he[2 * e.index() + 1].from as usize;
+            m.pos[h][2] == m.pos[t][2]
+        })
+        .collect();
+    assert_eq!(rim.len(), 8);
+    let r = bevel_edges(&mut m, &rim, 0.3, 1, 0.5, &opts()).unwrap();
+    m.validate().unwrap();
+    assert_eq!((r.bevelled_edges, r.clamped_edges), (8, 8));
+    assert!(!r.clamp_varies);
+    assert!(r.clamp_factor < 0.2, "{}", r.clamp_factor);
     outward(&m, [0.0; 3]);
 }

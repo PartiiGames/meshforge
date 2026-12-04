@@ -28,6 +28,12 @@
 //! tiny facets of a drilled hole's rim) shrinks only its own cluster, not a
 //! long edge elsewhere on the part. A bevelled edge's two ends are always
 //! in one cluster, so each strip keeps one width.
+//!
+//! Limitation (as before clusters): only nodes on a shared edge are
+//! compared. Offset lines that cross inside one face without a node on a
+//! common edge (an hourglass-shaped n-gon whose waist is narrower than two
+//! widths, bevelled on both sides) are not detected; the flipped-face
+//! fallback in `mod.rs` catches only the cases that turn a face over.
 
 use super::assemble::Out;
 use super::patch::{self, Patch};
@@ -84,6 +90,8 @@ pub(super) struct EdgePlanOut {
     pub(super) clamp_factor: f32,
     /// Bevelled edges in clusters scaled below 1.
     pub(super) clamped_edges: usize,
+    /// Whether clamped clusters got different scales.
+    pub(super) clamp_varies: bool,
 }
 
 fn find(parent: &mut [u32], mut i: u32) -> u32 {
@@ -608,9 +616,11 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         }
         patch::fill(out, &pt, p.table);
     }
+    let lo = cs.iter().copied().fold(1.0, f32::min);
     EdgePlanOut {
-        clamp_factor: cs.iter().copied().fold(1.0, f32::min),
+        clamp_factor: lo,
         clamped_edges,
+        clamp_varies: cs.iter().any(|&c| c < 1.0 && c != lo),
     }
 }
 

@@ -5,7 +5,7 @@
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
-//!   (`query`, `uv`, `limits`, `checkpoints`, `skeleton`, `skin` without its
+//!   (`query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
 //!   `detail`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
@@ -65,6 +65,7 @@ pub(super) fn truncated_marker(n: usize) -> Value {
 const PAYLOAD: &[&str] = &[
     "query",
     "uv",
+    "edges",
     "limits",
     "checkpoints",
     "glb_bytes",

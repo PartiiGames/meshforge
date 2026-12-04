@@ -20,6 +20,9 @@
 //!   a tight spot does not shrink unrelated edges; vertex bevels scale
 //!   uniformly. [`BevelResult::clamp_factor`] reports the smallest scale
 //!   used, [`BevelResult::clamped_edges`] how many edges it shrank.
+//!   Limitation: only new vertices on a shared edge are compared, so
+//!   offsets that cross inside one face with no such edge (an hourglass
+//!   n-gon bevelled on both sides of a narrow waist) are not clamped.
 //! * **Harden normals** writes a corner `normal` layer: original faces flat,
 //!   bevel faces blending from the adjacent faces' normals.
 //!
@@ -99,6 +102,7 @@ impl Default for BevelOptions {
 
 /// What a bevel did.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct BevelResult {
     /// New faces: edge strips and corner patches.
     pub new_faces: Vec<FaceId>,
@@ -117,6 +121,9 @@ pub struct BevelResult {
     /// Bevelled edges whose width clamping shrank (edge bevels only; the
     /// others keep the full width).
     pub clamped_edges: usize,
+    /// Whether clusters were clamped to different scales (so
+    /// `clamp_factor` is only the smallest).
+    pub clamp_varies: bool,
     /// Set if the input had tombstones and was compacted first.
     pub remap: Option<Remap>,
 }
@@ -272,25 +279,61 @@ fn finish(
 /// came out flipped (the local edge-length clamp is not enough on narrow
 /// faces, e.g. pole triangles with every edge bevelled), again with smaller
 /// scales until no original face flips. The returned clamp factor includes
-/// the scale; the second value is the planner's, or `usize::MAX` once the
-/// fallback scale shrank everything.
+/// the scale; the clamped-edge count is the planner's, or `usize::MAX` once
+/// the fallback scale shrank everything.
+/// A planner's clamp report: smallest scale, clamped edges, scales vary.
+type ClampInfo = (f32, usize, bool);
+
 fn clamped(
     m: &Mesh,
     opts: &BevelOptions,
-    plan: impl Fn(&mut Out<'_>, f32) -> (f32, usize),
-) -> Result<(Mesh, Vec<bool>, usize, f32, usize), BevelError> {
+    plan: impl Fn(&mut Out<'_>, f32) -> ClampInfo,
+) -> Result<(Mesh, Vec<bool>, usize, ClampInfo), BevelError> {
     let mut k = 1.0f32;
     let mut attempt = 0;
     loop {
-        let (nm, removed, nv, (c, n)) = run_plan(m, opts.harden_normals, |out| plan(out, k))?;
+        let (nm, removed, nv, (c, n, varies)) =
+            run_plan(m, opts.harden_normals, |out| plan(out, k))?;
         if !opts.clamp_overlap || attempt >= 48 || !flips_original(m, &nm) {
-            return Ok((nm, removed, nv, c * k, if k < 1.0 { usize::MAX } else { n }));
+            let n = if k < 1.0 { usize::MAX } else { n };
+            return Ok((nm, removed, nv, (c * k, n, varies)));
         }
         // Gentle steps first; widths far too large (e.g. depth mode on a
         // flat edge) shrink fast afterwards.
         k *= if attempt < 6 { 0.8 } else { 0.5 };
         attempt += 1;
     }
+}
+
+/// The warning for a clamped bevel, or `None` at full width. One text for
+/// the `bevel` command and the bevel modifier.
+pub(crate) fn clamp_warning(r: &BevelResult) -> Option<String> {
+    if r.clamp_factor >= 1.0 {
+        return None;
+    }
+    let pct = r.clamp_factor * 100.0;
+    let to = if r.clamp_varies {
+        format!("to as little as {pct:.1}%")
+    } else {
+        format!("to {pct:.1}%")
+    };
+    Some(
+        if r.clamped_edges > 0 && r.clamped_edges < r.bevelled_edges {
+            let rest = r.bevelled_edges - r.clamped_edges;
+            format!(
+            "width clamped {to} on {} of the {} bevelled edges so the bevels do not overlap; the other {}",
+            r.clamped_edges,
+            r.bevelled_edges,
+            if rest == 1 {
+                "1 keeps the full width".to_string()
+            } else {
+                format!("{rest} keep the full width")
+            }
+        )
+        } else {
+            format!("width clamped {to} so the bevels do not overlap")
+        },
+    )
 }
 
 /// Whether an original face that survived points the other way now.
@@ -407,7 +450,7 @@ pub fn bevel_edges(
         })
         .collect();
     let table = ProfileTable::new(profile, segments);
-    let (nm, removed, nv, c, n) = clamped(m, opts, |out, k| {
+    let (nm, removed, nv, (c, n, varies)) = clamped(m, opts, |out, k| {
         let ds: Vec<f32> = d.iter().map(|x| x * k).collect();
         let o = edges::plan(
             out,
@@ -418,13 +461,14 @@ pub fn bevel_edges(
                 clamp: opts.clamp_overlap,
             },
         );
-        (o.clamp_factor, o.clamped_edges)
+        (o.clamp_factor, o.clamped_edges, o.clamp_varies)
     })?;
     let mut r = finish(mesh, nm, removed, nv, remap);
     r.bevelled_edges = count;
     r.skipped_edges = skipped;
     r.clamp_factor = c;
     r.clamped_edges = n.min(count);
+    r.clamp_varies = varies;
     Ok(r)
 }
 
@@ -478,7 +522,7 @@ pub fn bevel_vertices(
             width
         }
     };
-    let (nm, removed, nv, c, _) = clamped(m, opts, |out, k| {
+    let (nm, removed, nv, (c, _, _)) = clamped(m, opts, |out, k| {
         let dk = |e: usize, v: u32| dist(e, v) * k;
         let c = verts::plan(
             out,
@@ -489,7 +533,7 @@ pub fn bevel_vertices(
                 clamp: opts.clamp_overlap,
             },
         );
-        (c, 0)
+        (c, 0, false)
     })?;
     let mut r = finish(mesh, nm, removed, nv, remap);
     r.clamp_factor = c;

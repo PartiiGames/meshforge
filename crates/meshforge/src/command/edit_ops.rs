@@ -49,6 +49,8 @@ pub(crate) struct OpOutcome {
     pub keep_normals: bool,
     /// `uv_unwrap` statistics.
     pub uv: Option<super::types::UvInfo>,
+    /// `bevel` of edges: edges bevelled.
+    pub edges: Option<usize>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -209,26 +211,9 @@ pub(crate) fn bevel(
             r.skipped_edges
         ));
     }
-    if r.clamp_factor < 1.0 {
-        if r.clamped_edges > 0 && r.clamped_edges < r.bevelled_edges {
-            warnings.push(format!(
-                "width clamped to {:.1}% on {} of the {} bevelled edges so the bevels do not overlap; the other {} the full width",
-                r.clamp_factor * 100.0,
-                r.clamped_edges,
-                r.bevelled_edges,
-                match r.bevelled_edges - r.clamped_edges {
-                    1 => "1 keeps".to_string(),
-                    n => format!("{n} keep"),
-                }
-            ));
-        } else {
-            warnings.push(format!(
-                "width clamped to {:.1}% so the bevels do not overlap",
-                r.clamp_factor * 100.0
-            ));
-        }
-    }
+    warnings.extend(crate::ops::bevel::clamp_warning(&r));
     Ok(OpOutcome {
+        edges: matches!(target, BevelTarget::Edges(_)).then_some(r.bevelled_edges),
         select_faces: Some(r.new_faces),
         remap: r.remap,
         warnings,

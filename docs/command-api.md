@@ -119,7 +119,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   `{"faces":4}`, when the selection is not empty), `new_tags` (when
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
-  exists for: `query`, `uv`, `limits`, `checkpoints`, `import`, `points`, `path_length`,
+  exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
   `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
@@ -536,7 +536,10 @@ overlap, with a warning. Only edges that can meet are shrunk together (a
 chain of bevelled edges and the faces between them): a tight spot such as
 the tiny facets of a hole's rim clamps that rim, and the other bevelled
 edges keep the full width (the warning then says `on 8 of the 16 bevelled
-edges`). With `"clamp":false` a width past what fits is kept
+edges`; when clamped parts got different widths, `clamped to as little as
+X%`). Only new vertices on a shared edge are compared: offsets that cross
+inside one face with no such edge between them (an hourglass-shaped n-gon
+bevelled on both sides of a narrow waist) are not clamped. With `"clamp":false` a width past what fits is kept
 and the bevels overlap, so the mesh crosses itself; the result then warns
 `"clamp is false and the width is 162% of what fits: the bevels overlap, so
 the mesh crosses itself (query validate reports self_intersections); use
@@ -561,7 +564,9 @@ faces are selected.
 {"op":"bevel","object":"chest","select":{"edges":"border","of":{"tag":"top"}},"width":0.02,"segments":2}
 ```
 
-Result: `new_faces` (strips and corner patches), `new_vertices`,
+Result: `edges` (how many edges the target matched and bevelled, also in
+brief replies: check it when a selector may catch more than you meant),
+`new_faces` (strips and corner patches), `new_vertices`,
 `deleted_vertices` (the bevelled corners), `selection` = new faces,
 `warnings`.
 
