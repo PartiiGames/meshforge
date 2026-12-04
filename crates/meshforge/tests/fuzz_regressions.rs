@@ -259,7 +259,8 @@ fn ttf_cmap_count_past_the_table_is_an_error() {
 fn decimate_keeps_the_shell_of_a_degenerate_pentagon() {
     use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
     use meshforge::Mesh;
-    let cases: [(Vec<[f32; 3]>, Vec<Vec<u32>>); 3] = [
+    type Soup = (Vec<[f32; 3]>, Vec<Vec<u32>>);
+    let cases: [Soup; 3] = [
         (
             vec![
                 [-0.375, -1.0, -1.0],
