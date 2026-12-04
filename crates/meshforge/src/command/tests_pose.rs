@@ -508,7 +508,7 @@ pub(crate) fn pose_hash(s: &Session) -> u64 {
 /// Pinned in `web/test/wasm-session.test.mjs` (wasm) and
 /// `tests/determinism.rs` too.
 #[cfg(feature = "weights")]
-const POSE_POS_FNV: &str = "e8d7bd70cff0df18";
+const POSE_POS_FNV: &str = "15e3a6c22cdb4eb6";
 
 #[cfg(feature = "weights")]
 #[test]

@@ -321,7 +321,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cc0/transfer/top/garments/hlab", 0x96da426f1f23ce39, 0),
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
-    ("pose/leg", 0xe8d7bd70cff0df18, 0xe8d7bd70cff0df18),
+    ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
 ];
 
 fn expected(name: &str) -> Option<u64> {

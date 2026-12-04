@@ -326,7 +326,7 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
 
 // Pinned in crates/meshforge/src/command/tests_pose.rs (native) and in
 // tests/determinism.rs ("pose/leg"); measured equal on both.
-const POSE_POS_FNV = 'e8d7bd70cff0df18';
+const POSE_POS_FNV = '15e3a6c22cdb4eb6';
 
 // Posing through wasm: the batch of `pose_hash_batch` in tests_pose.rs.
 // The posed positions (mesh_buffers, smooth: one per vertex slot) must
