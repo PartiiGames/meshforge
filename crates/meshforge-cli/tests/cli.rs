@@ -2119,11 +2119,18 @@ fn fit_ops_batch_round_trip() {
       {"op":"shrinkwrap","object":"shirt","target":"body","offset":0.01,"smooth":2},
       {"op":"check_poke_through","object":"shirt","against":"body","clearance":0.005}
     ]"#;
-    let r = run_in(&d, &["apply", "-e", batch, "--in", &arg, "-o", "shirt.glb"], None);
+    let r = run_in(
+        &d,
+        &["apply", "-e", batch, "--in", &arg, "-o", "shirt.glb"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     let lines = j["results"].as_array().unwrap();
-    let fit = lines.iter().find(|l| l["op"] == "shrinkwrap").expect("fit line");
+    let fit = lines
+        .iter()
+        .find(|l| l["op"] == "shrinkwrap")
+        .expect("fit line");
     assert_eq!(fit["fit"]["target"], "body", "{j}");
     assert_eq!(fit["fit"]["flipped"], 0, "{j}");
     let poke = lines
@@ -2137,7 +2144,13 @@ fn fit_ops_batch_round_trip() {
     // Errors carry a fix.
     let r = run_in(
         &d,
-        &["apply", "-e", r#"{"op":"shrinkwrap","object":"body","target":"body"}"#, "--in", &arg],
+        &[
+            "apply",
+            "-e",
+            r#"{"op":"shrinkwrap","object":"body","target":"body"}"#,
+            "--in",
+            &arg,
+        ],
         None,
     );
     let e = assert_fixable(&r, 1);
