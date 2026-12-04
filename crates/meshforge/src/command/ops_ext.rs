@@ -89,6 +89,13 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     info
 }
 
+/// SWEEP ONLY: (count, capped, examples).
+pub(super) fn validate_info_touching_only(m: &Mesh) -> (usize, bool, Vec<[u32; 2]>) {
+    let diag = m.bounding_box().map_or(0.0, |b| length(b.size()));
+    let t = touching_vertices(m, 1e-6 * diag.max(1e-6));
+    (t.count, t.capped, t.examples)
+}
+
 /// Most touching pairs `validate` counts before it stops ("10000+").
 const TOUCHING_MAX_PAIRS: usize = 10_000;
 /// Most candidate pairs it compares before it stops (a mesh scaled to a

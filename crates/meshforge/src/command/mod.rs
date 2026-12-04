@@ -876,7 +876,46 @@ impl Session {
             }
         };
         res.history = self.history();
+        self.touching_sweep(&res);
         Ok(res)
+    }
+
+    /// SWEEP ONLY (branch g5-touching-sweep, never merged): with
+    /// MESHFORGE_TOUCHING_SWEEP=FILE, appends one line per changed or
+    /// created object: op, object, touching count, capped, vertices, who.
+    fn touching_sweep(&self, res: &CommandResult) {
+        let Ok(path) = std::env::var("MESHFORGE_TOUCHING_SWEEP") else {
+            return;
+        };
+        let mut names: Vec<&String> = res.changed_objects.iter().collect();
+        names.extend(res.created_objects.iter());
+        names.sort();
+        names.dedup();
+        let who = std::thread::current()
+            .name()
+            .map(str::to_string)
+            .unwrap_or_else(|| std::env::args().skip(1).take(2).collect::<Vec<_>>().join(" "));
+        let mut out = String::new();
+        for n in names {
+            let Some(o) = self.object(n) else { continue };
+            let info = ops_ext::validate_info_touching_only(&o.mesh);
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{:?}\t{}\n",
+                res.op,
+                n,
+                info.0,
+                info.1,
+                o.mesh.num_vertices(),
+                info.2,
+                who.replace('\t', " ")
+            ));
+        }
+        if !out.is_empty() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(out.as_bytes());
+            }
+        }
     }
 
     // ----- undo machinery ---------------------------------------------
