@@ -16,6 +16,7 @@
 mod font;
 pub mod png;
 mod raster;
+mod rig;
 pub mod uv;
 
 use crate::apidoc::nearest;
@@ -366,6 +367,11 @@ pub struct RenderOptions {
     /// Debug (hatch, depth cue) or beauty (presentation). Beauty never
     /// draws the depth cue, whatever `depth_cue` says.
     pub style: Style,
+    /// Overlay each skinned object's skeleton (in its pose): joints as dots,
+    /// bones as lines, drawn over the mesh.
+    pub skeleton: bool,
+    /// Colour skinned objects' faces by this joint's weight (blue 0 to red 1).
+    pub weights: Option<String>,
 }
 
 impl RenderOptions {
@@ -383,6 +389,8 @@ impl RenderOptions {
             depth_cue: true,
             materials: true,
             style: Style::Debug,
+            skeleton: false,
+            weights: None,
         }
     }
 }
@@ -413,6 +421,8 @@ struct Item {
     nbr: Vec<[u32; 3]>,
     edges: Vec<[u32; 2]>,
     sel_verts: Vec<u32>,
+    /// `--skeleton`: bones and joints drawn over the mesh.
+    rig: rig::Overlay,
 }
 
 pub struct Png {
@@ -486,6 +496,11 @@ fn srgb(c: f32) -> f32 {
 }
 
 fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Vec<Item>> {
+    let drawn: Vec<&meshforge::command::SessionObject> =
+        names.iter().filter_map(|n| session.object(n)).collect();
+    if let Some(j) = &opts.weights {
+        rig::check_weights_joint(session, &drawn, j)?;
+    }
     let mut out = Vec::new();
     for n in names {
         let Some(o) = session.object(n) else {
@@ -493,15 +508,15 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             return Err(CliError::usage(format!("no object named '{n}'"))
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
-        // What export writes: the modifier stack evaluated (unless --cage).
-        // Selection ids name cage elements, so they are only highlighted
-        // when the drawn mesh is the cage.
+        // What export writes: the modifier stack evaluated (unless --cage),
+        // in the object's pose (`pose`). Selection ids name cage elements,
+        // so they are only highlighted when the drawn mesh is the cage.
         let evaluated;
-        let on_cage = opts.cage || o.modifiers.is_empty();
+        let on_cage = opts.cage || (o.modifiers.is_empty() && o.pose().is_none());
         let m: &Mesh = if on_cage {
             &o.mesh
         } else {
-            evaluated = o.evaluated();
+            evaluated = session.display_mesh(n).unwrap_or_else(|| o.evaluated());
             &evaluated
         };
         let pos: Vec<[f32; 3]> = m.positions().to_vec();
@@ -553,6 +568,10 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                     .unzip(),
                 _ => (vec![None; tris.len()], vec![1.0; tris.len()]),
             };
+        let tri_color = match &opts.weights {
+            Some(j) => rig::weight_colors(session, o, m, &tris, j).unwrap_or(tri_color),
+            None => tri_color,
+        };
         let (mut tri_sel, mut sel_verts) = (vec![false; tris.len()], Vec::new());
         if opts.highlight && on_cage {
             match o.selection.domain {
@@ -578,6 +597,11 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             }
         }
         let nbr = tri_neighbours(&tris);
+        let rig = if opts.skeleton {
+            rig::object_overlay(session, o)
+        } else {
+            rig::Overlay::default()
+        };
         out.push(Item {
             pos,
             nrm,
@@ -588,7 +612,16 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             nbr,
             edges,
             sel_verts,
+            rig,
         });
+    }
+    // Skeletons no drawn object is bound to ride on the first item.
+    if opts.skeleton {
+        let extra = rig::unbound_overlay(session, &drawn);
+        if let Some(first) = out.first_mut() {
+            first.rig.bones.extend(extra.bones);
+            first.rig.joints.extend(extra.joints);
+        }
     }
     Ok(out)
 }
@@ -909,6 +942,9 @@ fn render_view(
             if let Some(&p) = sv.get(v as usize) {
                 cv.dot(p, rad, bias, VERT_SEL);
             }
+        }
+        if !it.rig.is_empty() {
+            rig::draw(&mut cv, &it.rig, size, &|p| project(p, 1.0));
         }
     }
 

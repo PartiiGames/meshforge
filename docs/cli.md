@@ -205,7 +205,7 @@ meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,to
                   [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
                   [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
                   [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
-                  [--commands JSON]
+                  [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]
 ```
 
 **Two styles.** `--style debug` (the default) is for checking a model, and
@@ -294,9 +294,24 @@ commands and selection ids refer to); selection highlighting only applies
 to the cage, so an object with modifiers shows its selection with `--cage`.
 The reply says `"modifiers":"evaluated"` or `"cage"`.
 
+**Rigs.** A posed object (the `pose` op) is drawn in its pose. `--pose
+'{"knee":[60,0,0]}'` poses every drawn skinned object for this preview
+only (joint name -> `[rx, ry, rz]` Euler degrees about X, then Y, then Z,
+in the joint's frame; the session is not saved), so an agent can check a
+rig bends without changing anything. `--skeleton` draws the joints (dots)
+and bones (lines) over the mesh, in the pose, seen through the surface;
+skeletons no drawn object is bound to (made with `create_skeleton`, before
+`auto_weights`) are drawn in bind pose, to check the joints sit inside the
+mesh. `--weights JOINT` colours skinned faces by that joint's weight: blue
+0, cyan, green, yellow, red 1 (materials are ignored). All three work
+with every view and shading. The reply adds `"posed"` (the objects drawn
+in a pose), `"skeleton":true` and `"weights":"JOINT"` when used.
+
 ```sh
 meshforge preview crate.mfs -o crate.png
 meshforge preview tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
+meshforge preview creature.mfs -o bend.png --pose '{"knee_l":[50,0,0]}' --skeleton
+meshforge preview creature.mfs -o weights.png --weights knee_l --views side
 meshforge preview crate.mfs -o sel.png --highlight-selection --views iso
 meshforge preview crate.mfs -o uv.png --uv --object crate
 ```

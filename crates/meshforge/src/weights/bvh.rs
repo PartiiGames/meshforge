@@ -596,7 +596,7 @@ fn ray_tri(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Optio
 
 /// Closest point on triangle `v` to `p`, by Voronoi region of the triangle
 /// (vertex, edge or face), with barycentrics.
-fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
+pub(super) fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
     let (a, b, c) = (v[0], v[1], v[2]);
     let ab = sub(b, a);
     let ac = sub(c, a);

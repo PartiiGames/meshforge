@@ -99,6 +99,21 @@ For game code written against rc.1, the short upgrade guide is
   gets a hint to use `create_primitive` with that `kind`.
 - `loft` section errors name the section and field (`field:
   "sections[0].offset"`) and the hint shows a correct section.
+- `pose` op: joint rotations (Euler degrees, X then Y then Z, in the
+  joint's bind frame) stored on a skinned object, non-destructively; the
+  preview and the runtime's buffers show the posed mesh (linear blend
+  skinning, native and wasm bit-identical). `"skeleton"` poses every object
+  bound to a skeleton in one undo step; `merge`, `reset`, `degrees`.
+  `query` (`bbox`) adds `pose` with the posed box, volume and `closed`;
+  `bbox` itself and the brief `objects` summary stay the bind pose (the
+  summary adds `"posed":true`).
+- `export_glb` `"pose_clip":true` writes the pose as a one-key animation
+  clip named `pose`; `export_stl` `"posed":true` writes the posed mesh.
+- `meshforge preview`: `--pose JSON` (this preview only), `--skeleton`
+  (joints and bones over the mesh) and `--weights JOINT` (faces coloured by
+  that joint's weight).
+- `auto_weights` / `transfer_weights` onto another skeleton clear an
+  object's pose with a warning; `join` keeps a pose all parts share.
 
 - `query` scene table: `"objects":"*"` (or a list of names, or no
   `object`) returns `query.scene`, one row per object with what `include`
@@ -158,6 +173,13 @@ For game code written against rc.1, the short upgrade guide is
   to 4 decimals.
 
 ### Fixed
+
+- `auto_weights` over several objects: a separate part that encloses a
+  joint lying on a large part's surface (a hand whose wrist joint sits on
+  the sleeve's end cap) now counts as body and gets its own joint's
+  weights. Before, the large part's winding number at the joint decided,
+  which is unstable there, so a mirror-built figure in one call could give
+  one hand (or both) no hand weight; per-part calls were unaffected.
 
 - Preview page (`index.html`/`app.js`) and the Block Builder example: faces
   seen from below rendered near-black (a near-black hemisphere ground colour

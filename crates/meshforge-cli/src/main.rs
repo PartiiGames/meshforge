@@ -414,7 +414,12 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
 --style beauty is for showing a model, not checking it: back faces in their material colour,
 key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue, see-through materials (alpha < 1)
 blended over what is behind them; the reply still counts back faces (not those of see-through
-faces: debug draws them opaque, hatched and counted)."
+faces: debug draws them opaque, hatched and counted).
+Rigs: posed objects (the 'pose' op) are drawn in their pose; --pose '{\"knee\":[60,0,0]}' poses every
+skinned object for this preview only (Euler degrees about X, then Y, then Z, in the joint's frame).
+--skeleton draws the joints (dots) and bones (lines) over the mesh, in the pose; skeletons no
+drawn object is bound to (create_skeleton before auto_weights) are drawn in bind pose.
+--weights JOINT colours skinned faces by that joint's weight: blue 0, green, yellow, red 1."
     )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.
@@ -476,6 +481,17 @@ faces: debug draws them opaque, hatched and counted)."
         /// JSON commands to apply before rendering (file, '-' or inline); not saved.
         #[arg(long, value_name = "JSON")]
         commands: Option<String>,
+        /// Pose every skinned object for this preview (not saved): joint name ->
+        /// [rx, ry, rz] Euler degrees, e.g. '{"knee":[60,0,0]}'. Default: each
+        /// object's stored pose.
+        #[arg(long, value_name = "JSON")]
+        pose: Option<String>,
+        /// Overlay the skeleton: joints as dots, bones as lines, in the pose.
+        #[arg(long)]
+        skeleton: bool,
+        /// Colour skinned faces by this joint's weight (blue 0 to red 1).
+        #[arg(long, value_name = "JOINT", conflicts_with = "uv")]
+        weights: Option<String>,
     },
     /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
@@ -515,6 +531,7 @@ fn render_preview(
     objects: Vec<String>,
     commands: Option<String>,
     uv: Option<String>,
+    pose: Option<String>,
 ) -> CliResult<Out> {
     render::check_png_path(out)?;
     let is_mfs = file.to_ascii_lowercase().ends_with(".mfs");
@@ -572,6 +589,10 @@ fn render_preview(
     if !shading_given && !is_mfs && render::all_have_normals(&session, &names) {
         opts.shading = render::Shading::Keep;
     }
+    let posed = match &pose {
+        Some(p) => preview_pose(&mut session, &names, p)?,
+        None => Vec::new(),
+    };
     let t0 = std::time::Instant::now();
     if let Some(layer) = uv {
         let (png, charts) =
@@ -613,6 +634,23 @@ fn render_preview(
             "materials": opts.materials, "style": opts.style.name(),
             "modifiers": if opts.cage { "cage" } else { "evaluated" },
             "ms": (ms * 10.0).round() / 10.0});
+    let posed_now: Vec<&str> = names
+        .iter()
+        .filter(|n| session.object(n).is_some_and(|o| o.pose().is_some()))
+        .map(String::as_str)
+        .collect();
+    if !posed_now.is_empty() {
+        j["posed"] = json!(posed_now);
+    }
+    if !posed.is_empty() {
+        j["pose_warnings"] = json!(posed);
+    }
+    if opts.skeleton {
+        j["skeleton"] = json!(true);
+    }
+    if let Some(w) = &opts.weights {
+        j["weights"] = json!(w);
+    }
     if let Some(o) = j.as_object_mut() {
         o.extend(png.back_faces_json());
     }
@@ -627,6 +665,61 @@ fn render_preview(
             shading_label(opts.shading)
         ),
     })
+}
+
+/// `preview --pose`: poses every skinned object of `names` (in `session`,
+/// which is not saved). Returns the pose replies' warnings.
+fn preview_pose(
+    session: &mut meshforge::command::Session,
+    names: &[String],
+    pose: &str,
+) -> CliResult<Vec<String>> {
+    let rot: Value = serde_json::from_str(pose).map_err(|e| {
+        CliError::usage(format!("--pose is not JSON: {e}"))
+            .hint("give joint name -> [rx, ry, rz] degrees, e.g. --pose '{\"knee\":[60,0,0]}'")
+    })?;
+    if !rot.is_object() {
+        return Err(CliError::usage("--pose must be a JSON object")
+            .hint("joint name -> [rx, ry, rz] degrees, e.g. --pose '{\"knee\":[60,0,0]}'"));
+    }
+    let skinned: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            session
+                .object(n)
+                .is_some_and(|o| o.skeleton.is_some() && o.mesh.skin_weights().is_some())
+        })
+        .cloned()
+        .collect();
+    if skinned.is_empty() {
+        return Err(CliError::usage("--pose: no drawn object is skinned").hint(
+            "weight one first with auto_weights (e.g. in --commands), or pick a skinned object with --object",
+        ));
+    }
+    let mut warnings = Vec::new();
+    for n in &skinned {
+        let cmd = json!({"op": "pose", "object": n, "rotations": rot});
+        let reply: Value =
+            serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
+        if reply["ok"] != json!(true) {
+            let err = &reply["error"];
+            let hint = err["hint"]
+                .as_str()
+                .unwrap_or("check the joint names and angles")
+                .to_string();
+            return Err(CliError::command(
+                err["code"].as_str().unwrap_or("error"),
+                format!("--pose on '{n}': {}", err["message"].as_str().unwrap_or("")),
+            )
+            .hint(hint));
+        }
+        for w in reply["result"]["warnings"].as_array().into_iter().flatten() {
+            if let Some(w) = w.as_str().filter(|w| !w.contains("but not in this pose")) {
+                warnings.push(w.to_string());
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 fn shading_label(s: render::Shading) -> String {
@@ -751,6 +844,9 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             uv,
             object,
             commands,
+            pose,
+            skeleton,
+            weights,
         } => {
             let style = render::Style::parse(&style)?;
             let opts = render::RenderOptions {
@@ -772,9 +868,11 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 depth_cue: !no_depth_cue && style == render::Style::Debug,
                 materials: !no_materials,
                 style,
+                skeleton,
+                weights,
             };
             let shading_given = smooth || shading.is_some() || angle_deg.is_some();
-            render_preview(&file, &out, opts, shading_given, object, commands, uv)
+            render_preview(&file, &out, opts, shading_given, object, commands, uv, pose)
         }
         Cmd::Ops {
             op,

@@ -807,7 +807,9 @@ Reads information without changing anything. `include` lists any of:
 closed; these are the object's own mesh, whose ids edits use, and for an
 object with modifiers `counts.evaluated` adds `{vertices, edges, faces,
 triangles}` of the evaluated stack, matching `bbox`), `bbox` (what export writes; for an object with modifiers the
-evaluated stack, plus `cage_bbox` for its own mesh), `selection`, `faces` (id, centroid, normal, area, vertex
+evaluated stack, plus `cage_bbox` for its own mesh; always the bind pose:
+a posed object adds `pose` with its rotations and the posed `bbox`,
+`volume` and `closed`), `selection`, `faces` (id, centroid, normal, area, vertex
 ids, tags), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
 `self_intersections`: the number of face pairs of one connected shell that
@@ -831,7 +833,8 @@ tag present with its face count, `{"side":4,"top":1,...}`), `volume` (or
 its synonym `area`: adds `volume`, the enclosed volume, signed so it is
 negative when the faces point inwards and meaningful only when closed;
 `area`, the surface area; and `closed`, true when there are no boundary
-loops; all of what export writes; `volume` is left out of an open mesh,
+loops; all of what export writes, in bind pose (the posed values are
+under `bbox`'s `pose`); `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
 `validate`). `faces` entries
@@ -928,6 +931,18 @@ material, with PBR `baseColorFactor`, `metallicFactor` and
 {"op":"export_glb","normals":"auto","angle_deg":40}
 ```
 
+Skinned objects export in bind pose with their skin, whatever their
+`pose`. `"pose_clip":true` also writes the pose as a one-key animation
+clip named `pose` (time 0, one rotation channel per posed joint; those
+joint nodes carry `translation`/`rotation`/`scale` instead of `matrix`),
+so three.js (`AnimationMixer`) or Blender show the posed rig. It needs a
+posed object among the exported ones (else `invalid_argument`, field
+`pose_clip`); objects sharing a skeleton with different poses give a
+warning, and the clip uses the first one's (example under `pose`). A
+posed joint whose bind is scaled unevenly gets a warning: glTF applies the
+clip's rotation after that scale, so viewers show the pose only
+approximately.
+
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
 ### helix
@@ -1006,7 +1021,9 @@ a larger `weld_distance`.
 Exports `objects` (default all) as one binary STL: every face triangulated,
 facet normals from the triangles, no materials or UVs. Modifier stacks are
 evaluated unless `"apply_modifiers":false`. `"z_up":true` writes Z-up for
-slicers and CAD. `path` is echoed back; the CLI writes the file there.
+slicers and CAD. Posed objects (`pose`) are written in bind pose unless
+`"posed":true` (a 3D print of a posed figure). `path` is echoed back; the
+CLI writes the file there.
 
 ```json
 {"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}
@@ -1653,7 +1670,17 @@ session, or inline `joints` make a new one, which `skeleton` names
 used. The objects are bound to the skeleton and earlier weights are
 replaced, so run it again after editing (new vertices from `extrude`,
 `subdivide` and the like start without weights). Up to 4 influences per
-vertex, summing to 1. Options: `profile` (`default`, or
+vertex, summing to 1.
+
+With several objects (or one object of several pieces), each piece is
+sorted first. Large pieces and pieces that enclose a joint of their own
+(hands, a head, trousers around the legs) are solved as the body; a joint
+on another piece's surface (a wrist at a sleeve's end cap) belongs to the
+piece it sits inside. Those pieces get the same weights as when weighted
+alone, unless one hides a bone from another. Small pieces that enclose no
+joint (shoes, a collar, buttons) copy the weights of the body surface
+nearest them, so they move with it; weighted alone, such a piece is its
+own body. A mirror-built figure weights symmetrically. Options: `profile` (`default`, or
 `correctives_runtime` for runtimes that apply pose-driven corrective
 shapes) and `shoulder_style` (`heat`, or `correctives`). It is one undo
 step (with the skeleton it made). Builds without the `weights` cargo
@@ -1812,6 +1839,76 @@ Errors: `invalid_argument` with a hint: `target` / `against` (the object
 itself, or an object without faces), `offset` (not finite), `smooth` (over
 100), `clearance` (negative), `limit` (outside 1..64); `parse` for an
 unknown `mode`, `anchor` or `axis`.
+
+### pose
+
+Bends a skinned object so you can see the rig work. `rotations` maps
+joint names to `[rx, ry, rz]`: Euler angles applied about X, then Y, then
+Z, in the joint's own bind frame (for `create_skeleton` joints, whose binds
+have no rotation, that is the world axes), about the joint, on top of its
+bind pose; children follow. Degrees by default (`"degrees":false`:
+radians). Joints not named stay in bind pose. Give `object` for one
+object, or `"skeleton":"rig"` instead to pose every object bound to that
+skeleton (a body and its clothes) in one undo step; the result's
+`pose.objects` lists them.
+
+The pose is stored on the object and is non-destructive: the object's
+mesh (the bind pose, which edits and selectors act on) and its weights
+do not change. Selectors and edits always use the bind pose, so
+`faces_facing`, `in_box`, ids and directions refer to the rest shape, not
+the bent one. The preview (CLI `preview`, the browser runtime's buffers),
+`query`'s `pose` (with `include` `bbox`), `export_glb`'s `pose_clip` and
+`export_stl`'s `posed` show it; everything else (`bbox`, `volume`, the
+objects summary, which adds `"posed":true`) stays the bind pose, as plain
+`export_glb` writes it.
+The posed mesh is linear blend skinning of the evaluated stack
+(`p' = sum w_j * posed_j * bind_j^-1 * p`); the trigonometry is
+portable, so native and wasm give the same bits. A pose is one undo
+step, it survives edits (it applies to the edited mesh), and
+`"reset":true` returns to the bind pose exactly. `"merge":true` keeps the
+joints already posed and sets only the ones given; otherwise the
+rotations replace the whole pose. `join` keeps the pose when every part
+has the same one (else it warns and the result is in bind pose);
+`auto_weights` / `transfer_weights` onto another skeleton clear it, with a
+warning.
+
+Bending the arm weighted above at its elbow:
+
+```json
+{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}
+```
+
+Result: `"pose":{"skeleton":"arm_rig","rotations":{"lower":[60,0,0]},"bbox":{...},"bind_bbox":{...},"max_offset":1.02,"volume":0.24,"closed":true}`:
+`bbox` is the posed box, `bind_bbox` the rest pose's, `max_offset` the
+farthest any vertex moved (0 means the pose moved nothing), and `volume`
+/ `closed` the posed mesh's.
+
+```json
+{"op":"pose","object":"arm","rotations":{"upper":[0,0,15]},"merge":true}
+```
+
+```json
+{"op":"export_glb","objects":["arm"],"pose_clip":true,"path":"out/arm_posed.glb"}
+```
+
+```json
+{"op":"pose","skeleton":"arm_rig","rotations":{"lower":[30,0,0]}}
+```
+
+```json
+{"op":"pose","skeleton":"arm_rig","reset":true}
+```
+
+Warnings: a posed joint that moves no vertex (no weight on it or below
+it: tips and helpers; rotate the parent), other objects bound to the
+same skeleton that are not in the same pose (pose a body's clothes too,
+or pose by `skeleton`), and a pose that cannot show because a modifier
+dropped the skin weights (also in `query`).
+Errors: `invalid_argument` with a hint: field `object` (not skinned: run
+`auto_weights` first; or neither `object` nor `skeleton`), `skeleton`
+(both given, no such skeleton, or nothing bound to it), `rotations` (a joint the skeleton does not have:
+the hint lists the joints and the nearest names; no joints given; a
+non-finite angle), `reset` (with rotations or merge).
 
 ## Batches
 
