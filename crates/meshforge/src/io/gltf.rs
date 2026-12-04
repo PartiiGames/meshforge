@@ -1704,6 +1704,19 @@ pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimi
 }
 
 #[cfg(feature = "face")]
+/// Reads accessor `accessor` of a `.glb`/`.gltf` (embedded buffers) as
+/// floats, with `EXT_meshopt_compression` views decoded and normalised
+/// integers mapped to their float range. Returns the values and the
+/// components per element.
+pub fn read_accessor(bytes: &[u8], accessor: usize) -> Result<(Vec<f32>, usize), GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let ctx = Ctx::new(&doc, glb_bin, None)?;
+    ctx.read_f32(accessor)
+}
+
+#[cfg(feature = "face")]
 /// Writes `new` in place of mesh `mesh`, primitive `prim` of a `.glb` and
 /// returns the new file. Everything else (nodes, skins, materials, images,
 /// animations, extras, other primitives) is kept byte for byte in the BIN

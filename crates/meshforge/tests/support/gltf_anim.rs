@@ -11,6 +11,9 @@ use std::collections::HashMap;
 pub struct Glb {
     pub json: Value,
     pub bin: Vec<u8>,
+    /// The whole file, for meshopt-compressed views (read through
+    /// meshforge's own decoder).
+    pub raw: Vec<u8>,
 }
 
 impl Glb {
@@ -27,12 +30,20 @@ impl Glb {
             let bl = u32le(o);
             bin = bytes[o + 8..o + 8 + bl].to_vec();
         }
-        Some(Glb { json, bin })
+        Some(Glb { json, bin, raw: bytes.to_vec() })
     }
 
     /// Accessor as f32 rows (`ncomp` per element), normalising integer types.
     pub fn accessor(&self, i: usize) -> Option<(usize, Vec<f32>)> {
         let a = &self.json["accessors"][i];
+        #[cfg(feature = "face")]
+        {
+            let view = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap_or(u64::MAX) as usize];
+            if view["extensions"]["EXT_meshopt_compression"].is_object() {
+                let (v, nc) = meshforge::io::gltf::read_accessor(&self.raw, i).ok()?;
+                return Some((nc, v));
+            }
+        }
         let count = a["count"].as_u64()? as usize;
         let ncomp = match a["type"].as_str()? {
             "SCALAR" => 1,
@@ -258,6 +269,27 @@ impl Glb {
                 .map(|i| solve(i, &parent, &local, &mut world))
                 .collect(),
         )
+    }
+
+    /// Morph weights of animation `ai` at its first key (the `weights`
+    /// channel on any node), if it has one.
+    pub fn weights_at(&self, ai: usize) -> Option<Vec<f32>> {
+        let an = &self.json["animations"][ai];
+        let samplers = an["samplers"].as_array()?;
+        for ch in an["channels"].as_array()? {
+            if ch["target"]["path"].as_str() != Some("weights") {
+                continue;
+            }
+            let s = &samplers[ch["sampler"].as_u64()? as usize];
+            let (_, times) = self.accessor(s["input"].as_u64()? as usize)?;
+            let (_, vals) = self.accessor(s["output"].as_u64()? as usize)?;
+            let n = vals.len() / times.len().max(1);
+            let cubic = s["interpolation"].as_str() == Some("CUBICSPLINE");
+            let o = if cubic { n / 3 } else { 0 };
+            let m = if cubic { n / 3 } else { n };
+            return Some(vals[o..o + m].to_vec());
+        }
+        None
     }
 
     /// Inverse bind matrix per joint name, from every skin.

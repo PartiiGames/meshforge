@@ -108,6 +108,10 @@ name = "tee_fold"
 required-features = ["weights", "gltf", "face"]
 
 [[test]]
+name = "hlab_bow"
+required-features = ["gltf", "face"]
+
+[[test]]
 name = "thumb_band"
 required-features = ["weights", "gltf"]
 
