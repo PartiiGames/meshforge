@@ -3008,3 +3008,27 @@ last, strength 1.0.**
     gradients over the probe poses).
   - The first is simpler and meets the bar by construction on the trunk.
     It needs hlab's vertex correspondence (a product decision with hlab).
+
+#### 20.14.5 Closed
+
+hlab chose to keep MakeHuman's weights on the body, per vertex (their
+option (b)). Trunk tuning stops here. The combined run of §20.14.4 (A with
+the slot rule, the neck base table, run last) was being coded when the
+decision came and was never launched. Its unfinished code is kept as a
+stash on `trunk-combined`, not committed.
+
+What stands:
+- *The measure.* `tests/hlab_bow.rs` reproduces hlab's cast probe cells on
+  hlab's own files: the worst edge matches hlab's on 25 of 26 cells.
+- *The mechanism.* hlab's bad cells sit beside the armpit, front and back.
+  There bf7ce02 keeps clavicle share that MakeHuman does not, and misses
+  the UpperChest share MakeHuman has (§20.14, §20.14.1).
+- *The limit.* Moving shares toward one cast profile clears the bow
+  cells, but the clavicle part breaks every shoulders-back pose. A
+  per-row top-4 cut moves arm weight unless a slot rule stops it. 8–9
+  cells stay over the bar by per-pass tuning alone (§20.14.4).
+- *The diagnostics.* The δ boundary hook (`front-split`), the profile pass
+  (`trunk-profile`, default off) and the ablation hooks (`trunk-ablate`)
+  are diagnostic branches, not for merge.
+
+The next work is the garment transfer onto hlab's tops (§21).
