@@ -195,7 +195,7 @@ the bounding box and a validation report; replies can carry `warnings`.
 ```js
 const reply = check(s.apply({ op: "query", object: "crate", include: ["counts", "bbox", "validate"] }));
 const q = reply.result.query;
-console.log(q.validate.valid, q.counts.boundary_loops, q.counts.triangles); // true 0 348
+console.log(q.validate.valid, q.counts.boundary_loops, q.counts.triangles); // true 0 252
 console.log(q.bbox.size.map((x) => +x.toFixed(2))); // [1, 1.1, 0.99]
 console.log(reply.result.warnings ?? []); // []
 ```
