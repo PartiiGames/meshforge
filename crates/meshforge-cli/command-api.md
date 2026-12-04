@@ -1695,9 +1695,13 @@ nearest hit (vertices whose line misses stay, counted as `missed`).
 without it the whole object wraps (the current selection is not used).
 `smooth` (0 to 100 passes) then evens out vertices the wrap bunched up:
 each pass moves every wrapped interior vertex halfway to its neighbours'
-mean and back onto the offset surface. The offset follows smooth normals
-(faces meeting at more than 60 degrees keep their own), so a shell over a
-body is smooth and one over a box keeps flat sides. Give the tube enough
+mean and back onto the offset surface (border vertices of an open object
+stay put). The offset follows smooth normals (faces meeting at more than 60
+degrees keep their own), so a shell over a body is smooth and one over a box
+keeps flat sides; a vertex whose closest point is on an edge or corner of the
+target is offset along the direction from that point towards it, so the
+shell rounds the target's creases instead of bunching vertices on them or
+leaving gaps. Give the tube enough
 rings (`loop_cut`) to follow the body between them.
 
 ```json
@@ -1716,7 +1720,9 @@ Brief result lines:
 `fit` says how many vertices `moved`, the largest move
 (`max_displacement`), and how many faces turned over (`flipped`, with up to
 8 ids in `flipped_faces` and a warning): a fold where the wrap pulled a
-face inside out. Fix it with `smooth`, a larger `offset`, or by wrapping
+face inside out. `degenerate` (faces left with zero area) and
+`self_intersections` (face pairs of the object the wrap made cross) appear,
+with a warning, when they are not 0. Fix it with `smooth`, a larger `offset`, or by wrapping
 only the part near the body with `select`.
 
 `snap_to_surface` places a whole part: it moves the object so its `anchor`
@@ -1752,6 +1758,12 @@ Two measures:
   poking out between garment vertices shows here even when every garment
   vertex is outside). `crossing_points` lists up to `limit` places where
   they cross, spread over all of them. Touching surfaces do not count.
+  The count stops after 20 million triangle-pair tests (a huge garment, or
+  one large triangle over a dense body): then `"complete":false` and a
+  warning say `crossings` is a lower bound.
+
+The garment is read as its own mesh (its cage, so `samples` ids are its
+vertex ids), the body as export writes it (modifiers applied).
 
 `clean` is true when both are 0. To fix a dirty fit, `shrinkwrap` again
 with a larger `offset` (or `select` the region around the samples), or add

@@ -1090,6 +1090,12 @@ pub struct FitInfo {
     /// `project`: vertices whose normal line missed the target (not moved).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub missed: usize,
+    /// Faces around the moved vertices left with (near) zero area.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub degenerate: usize,
+    /// Face pairs of the object that the wrap made pass through each other.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub self_intersections: usize,
 }
 
 /// `snap_to_surface` result.
@@ -1128,6 +1134,18 @@ pub struct PokeInfo {
     /// Points where they cross, spread over all crossings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crossing_points: Vec<[f32; 3]>,
+    /// False when the crossing count stopped at its work cap (`crossings`
+    /// is then a lower bound); left out when true.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub complete: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// One garment vertex inside the body.

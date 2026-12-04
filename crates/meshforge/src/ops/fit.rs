@@ -40,6 +40,10 @@ pub const MAX_SMOOTH: u32 = 100;
 pub const MAX_LISTED_FLIPS: usize = 8;
 /// Most crossing points [`poke_through`] keeps to pick samples from.
 const CROSSING_POOL: usize = 4096;
+/// Triangles probed by the self-intersection count of [`shrinkwrap`].
+const SELF_CHECK_TRIANGLES: usize = 1 << 18;
+/// Default most triangle pairs [`poke_through`] tests for crossings.
+pub const MAX_PAIR_TESTS: usize = 20_000_000;
 
 /// A closest point (or ray hit) on a [`FitTarget`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,12 +250,38 @@ impl FitTarget {
         Some(self.surface_point(h.tri, point, h.bary, h.t))
     }
 
+    /// Which coordinates of `bary` are zero (the point is on the opposite
+    /// edge; two zeros: on a vertex).
+    fn zeros(bary: [f32; 3]) -> Vec<usize> {
+        const EPS: f32 = 1e-5;
+        (0..3).filter(|&k| bary[k] <= EPS).collect()
+    }
+
+    /// The direction to offset a point placed at `sp` (found from the query
+    /// point `p`). Inside a face: the smooth normal. On an edge or a vertex
+    /// (a crease or corner the query point lies beyond): from the surface
+    /// towards `p` when `p` is outside, so an offset shell rounds the crease
+    /// instead of bunching vertices on it or leaving a gap; the feature's
+    /// pseudo-normal when `p` is inside or on the surface.
+    pub fn offset_direction(&self, p: Point3, sp: &SurfacePoint) -> Vec3 {
+        if Self::zeros(sp.bary).is_empty() {
+            return sp.normal;
+        }
+        let pn = self.pseudo_normal(sp.tri, sp.bary);
+        let d = sub(p, sp.point);
+        let l = length(d);
+        if l > self.diag * 1e-6 && dot(d, pn) > 0.0 {
+            scale(d, 1.0 / l)
+        } else {
+            pn
+        }
+    }
+
     /// Unit pseudo-normal of the feature of triangle `tri` that the
     /// barycentric point `bary` lies on (face, edge or vertex).
     fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
-        const EPS: f32 = 1e-5;
         let t = self.tris[tri as usize];
-        let zero: Vec<usize> = (0..3).filter(|&k| bary[k] <= EPS).collect();
+        let zero = Self::zeros(bary);
         match zero.len() {
             1 => {
                 let k = zero[0];
@@ -336,6 +366,11 @@ pub struct ShrinkwrapReport {
     pub flipped: usize,
     /// Up to [`MAX_LISTED_FLIPS`] of their ids, lowest first.
     pub flipped_faces: Vec<u32>,
+    /// Faces around the moved vertices left with (near) zero area.
+    pub degenerate: usize,
+    /// Crossing face pairs of the object the wrap added (self-intersection
+    /// count after minus before; see [`super::self_intersections`]).
+    pub self_intersections: usize,
 }
 
 /// Moves vertices `verts` of `m` onto `target` (see [`WrapMode`]), offset
@@ -364,7 +399,13 @@ pub fn shrinkwrap(
     faces.sort_unstable_by_key(|f| f.raw());
     faces.dedup();
     let before: Vec<Vec3> = faces.iter().map(|&f| m.face_newell(f)).collect();
-    let place = |sp: SurfacePoint| add(sp.point, scale(sp.normal, opts.offset));
+    let crossings_before = super::self_intersections(m, SELF_CHECK_TRIANGLES).count;
+    let place = |p: Point3, sp: SurfacePoint| {
+        add(
+            sp.point,
+            scale(target.offset_direction(p, &sp), opts.offset),
+        )
+    };
     let normals = if opts.mode == WrapMode::Project {
         own_normals(m)
     } else {
@@ -379,40 +420,37 @@ pub fn shrinkwrap(
         };
         match sp {
             Some(sp) => {
-                m.set_position(v, place(sp));
+                m.set_position(v, place(p, sp));
                 wrapped[v.index()] = true;
             }
             None => rep.missed += 1,
         }
     }
     let smooth = opts.smooth.min(MAX_SMOOTH);
+    // Border vertices (of open meshes) stay where the wrap put them.
     let inner: Vec<VertId> = verts
         .iter()
         .copied()
-        .filter(|&v| wrapped[v.index()])
+        .filter(|&v| wrapped[v.index()] && !m.is_boundary_vertex(v))
         .collect();
     let mut next = vec![[0.0f32; 3]; inner.len()];
     for _ in 0..smooth {
         for (i, &v) in inner.iter().enumerate() {
             let p = m.position(v);
-            next[i] = if m.is_boundary_vertex(v) {
+            let (mut s, mut n) = ([0.0f32; 3], 0u32);
+            for u in m.vertex_neighbors(v) {
+                s = add(s, m.position(u));
+                n += 1;
+            }
+            next[i] = if n == 0 {
                 p
             } else {
-                let (mut s, mut n) = ([0.0f32; 3], 0u32);
-                for u in m.vertex_neighbors(v) {
-                    s = add(s, m.position(u));
-                    n += 1;
-                }
-                if n == 0 {
-                    p
-                } else {
-                    add(scale(p, 0.5), scale(s, 0.5 / n as f32))
-                }
+                add(scale(p, 0.5), scale(s, 0.5 / n as f32))
             };
         }
         for (i, &v) in inner.iter().enumerate() {
             if let Some(sp) = target.nearest(next[i]) {
-                m.set_position(v, place(sp));
+                m.set_position(v, place(next[i], sp));
             }
         }
     }
@@ -423,8 +461,13 @@ pub fn shrinkwrap(
             rep.max_displacement = rep.max_displacement.max(d);
         }
     }
+    let tiny = m.bounding_box().map_or(0.0, |b| length(b.size()) * 1e-7);
     for (f, b) in faces.iter().zip(&before) {
         let a = m.face_newell(*f);
+        // Newell's vector is twice the area.
+        if length(a) <= tiny * tiny {
+            rep.degenerate += 1;
+        }
         if dot(a, *b) < 0.0 {
             rep.flipped += 1;
             if rep.flipped_faces.len() < MAX_LISTED_FLIPS {
@@ -432,6 +475,8 @@ pub fn shrinkwrap(
             }
         }
     }
+    let crossings_after = super::self_intersections(m, SELF_CHECK_TRIANGLES).count;
+    rep.self_intersections = crossings_after.saturating_sub(crossings_before);
     rep
 }
 
@@ -460,6 +505,9 @@ pub struct PokeOptions {
     pub max_samples: usize,
     /// Most garment triangles tested for crossings (spread evenly).
     pub max_triangles: usize,
+    /// Most garment/body triangle pairs tested for crossings; past it the
+    /// count stops and `complete` is false.
+    pub max_pair_tests: usize,
 }
 
 impl Default for PokeOptions {
@@ -468,6 +516,7 @@ impl Default for PokeOptions {
             clearance: 0.0,
             max_samples: 5,
             max_triangles: 1 << 20,
+            max_pair_tests: MAX_PAIR_TESTS,
         }
     }
 }
@@ -500,7 +549,9 @@ pub struct PokeThrough {
     pub crossings: usize,
     /// Up to `max_samples` crossing points, spread over all crossings.
     pub crossing_points: Vec<Point3>,
-    /// True if every garment triangle was tested for crossings.
+    /// True if every garment triangle was tested against every body
+    /// triangle near it (false: the triangle or pair cap was hit, and
+    /// `crossings` is a lower bound).
     pub complete: bool,
     /// False if the body has holes, so "inside" is not well defined.
     pub body_closed: bool,
@@ -553,9 +604,14 @@ pub fn poke_through(garment: &Mesh, body: &FitTarget, opts: &PokeOptions) -> Pok
     let step = gt.len().div_ceil(opts.max_triangles.max(1)).max(1);
     out.complete = step == 1;
     let to64 = |p: Point3| p.map(f64::from);
+    // Every `stride`-th crossing goes into the pool; when it fills, every
+    // other one is dropped and the stride doubles, so the pool stays spread
+    // over all crossings found.
     let mut pool: Vec<Point3> = Vec::new();
+    let mut stride = 1usize;
+    let mut tests = 0usize;
     let mut cand: Vec<u32> = Vec::new();
-    for t in gt.iter().step_by(step) {
+    'tris: for t in gt.iter().step_by(step) {
         let a = t.map(|i| gp[i as usize]);
         let (mut mn, mut mx) = (a[0], a[0]);
         for q in &a[1..] {
@@ -569,14 +625,26 @@ pub fn poke_through(garment: &Mesh, body: &FitTarget, opts: &PokeOptions) -> Pok
         cand.sort_unstable();
         let a64 = a.map(to64);
         for &j in &cand {
+            if tests >= opts.max_pair_tests {
+                out.complete = false;
+                break 'tris;
+            }
+            tests += 1;
             let b64 = body.tris[j as usize].map(|i| to64(body.pos[i as usize]));
             let hit = super::self_intersect::pierce_point(b64, a64, eps)
                 .or_else(|| super::self_intersect::pierce_point(a64, b64, eps));
             if let Some(r) = hit {
-                out.crossings += 1;
-                if pool.len() < CROSSING_POOL {
-                    pool.push(r.map(|x| x as f32));
+                if out.crossings % stride == 0 {
+                    if pool.len() == CROSSING_POOL {
+                        let kept: Vec<Point3> = pool.iter().copied().step_by(2).collect();
+                        pool = kept;
+                        stride *= 2;
+                    }
+                    if out.crossings % stride == 0 {
+                        pool.push(r.map(|x| x as f32));
+                    }
                 }
+                out.crossings += 1;
             }
         }
     }
@@ -604,6 +672,75 @@ mod tests {
         assert!(d < 0.0 && (d + 0.5).abs() < 0.02, "{d}");
         let hit = t.along([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
         assert!((hit.dist - 1.0).abs() < 0.01, "{}", hit.dist);
+    }
+
+    /// A sphere wrapped round a box at an offset: every vertex ends at the
+    /// offset distance (the shell rounds the box's edges and corners), with
+    /// no vertices bunched on the same spot and no faces collapsed.
+    #[test]
+    fn box_wrap_rounds_creases_without_bunching() {
+        let t = FitTarget::new(&Mesh::cube(1.0)).unwrap();
+        let mut m = sphere(1.3, 32, 16);
+        let verts: Vec<VertId> = m.vertices().collect();
+        let r = shrinkwrap(
+            &mut m,
+            &t,
+            &verts,
+            &ShrinkwrapOptions {
+                offset: 0.1,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.flipped, 0, "{r:?}");
+        assert_eq!(r.degenerate, 0, "{r:?}");
+        assert_eq!(r.self_intersections, 0, "{r:?}");
+        let pos: Vec<Point3> = m.vertices().map(|v| m.position(v)).collect();
+        for p in &pos {
+            let (d, _) = t.signed_distance(*p).unwrap();
+            assert!((d - 0.1).abs() < 1e-4, "{p:?}: {d}");
+        }
+        // No bunching: distinct vertices stay apart (with one face's
+        // normal at an edge, the vertices beyond it all landed on one line).
+        let mut min = f32::INFINITY;
+        for i in 0..pos.len() {
+            for j in i + 1..pos.len() {
+                min = min.min(length(sub(pos[i], pos[j])));
+            }
+        }
+        assert!(min > 1e-3, "{min}");
+        // No gaps: no edge much longer than the shell's own spacing.
+        for e in m.edges() {
+            let (a, b) = m.edge_vertices(e);
+            let l = length(sub(m.position(a), m.position(b)));
+            assert!(l < 0.4, "{l}");
+        }
+        assert!(m.validate().is_ok());
+    }
+
+    /// One huge garment triangle over a dense body: the pair cap stops the
+    /// crossing count and says it is incomplete.
+    #[test]
+    fn poke_through_pair_cap() {
+        let body = FitTarget::new(&sphere(1.0, 64, 32)).unwrap();
+        let g = Mesh::from_polygons(
+            &[[-5.0, 0.0, -5.0], [5.0, 0.0, -5.0], [0.0, 0.0, 5.0]],
+            &[vec![0, 1, 2]],
+        )
+        .unwrap();
+        let full = poke_through(&g, &body, &PokeOptions::default());
+        assert!(full.complete);
+        assert!(full.crossings > 0);
+        assert_eq!(full.crossing_points.len(), 5);
+        let capped = poke_through(
+            &g,
+            &body,
+            &PokeOptions {
+                max_pair_tests: 100,
+                ..Default::default()
+            },
+        );
+        assert!(!capped.complete);
+        assert!(capped.crossings <= full.crossings);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use super::types::*;
 use super::{has_normals, select, strip_normals, Saved, Session};
-use crate::math::{add, cross, dot, normalize, scale, sub, Aabb, Point3, Vec3};
+use crate::math::{add, normalize, scale, sub, Aabb, Point3, Vec3};
 use crate::ops::fit::{
     poke_through, shrinkwrap, FitTarget, PokeOptions, ShrinkwrapOptions, WrapMode, MAX_SMOOTH,
 };
@@ -121,6 +121,12 @@ impl Session {
                 rep.missed
             ));
         }
+        if rep.degenerate > 0 || rep.self_intersections > 0 {
+            warnings.push(format!(
+                "shrinkwrap: {} faces collapsed to zero area and {} new face pairs pass through each other; try \"smooth\":3, a larger offset, or more rings on the object",
+                rep.degenerate, rep.self_intersections
+            ));
+        }
         if rep.flipped > 0 {
             warnings.push(format!(
                 "shrinkwrap: {} faces turned over (folded onto the surface); try \"smooth\":3, a larger offset, or wrap only the part near '{target}' with select",
@@ -137,6 +143,8 @@ impl Session {
             flipped: rep.flipped,
             flipped_faces: rep.flipped_faces,
             missed: rep.missed,
+            degenerate: rep.degenerate,
+            self_intersections: rep.self_intersections,
         });
         res.warnings = warnings;
         Ok(res)
@@ -190,18 +198,24 @@ impl Session {
                 reason: "no closest point on a target with faces".into(),
             });
         };
+        let mut warnings = Vec::new();
+        if normalize(hit.normal) == [0.0; 3] {
+            warnings.push(format!(
+                "snap_to_surface: the surface of '{target}' has no usable normal there (a degenerate face); the object was moved onto it but not turned or offset"
+            ));
+        }
         let dest = add(hit.point, scale(hit.normal, offset));
         let axis_v: Vec3 = match axis.unwrap_or(Axis::Y) {
             Axis::X => [1.0, 0.0, 0.0],
             Axis::Y => [0.0, 1.0, 0.0],
             Axis::Z => [0.0, 0.0, 1.0],
         };
+        let identity = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 0.0);
         let (rot, angle) = if align_normal.unwrap_or(false) {
-            rotation_between(axis_v, hit.normal)
+            rotation_between(axis_v, hit.normal).unwrap_or(identity)
         } else {
-            ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 0.0)
+            identity
         };
-        let mut warnings = Vec::new();
         if axis.is_some() && !align_normal.unwrap_or(false) {
             warnings.push(
                 "snap_to_surface: axis is used only with \"align_normal\":true; the object was moved, not turned"
@@ -283,7 +297,7 @@ impl Session {
         }
         if !p.complete {
             res.warnings.push(
-                "check_poke_through: the garment is very large; crossings were counted on a sample of its triangles".into(),
+                "check_poke_through: the crossing count stopped at its work cap (a huge garment, or a large triangle over a dense body), so crossings is a lower bound; check a smaller part, or subdivide the large faces".into(),
             );
         }
         res.poke_through = Some(PokeInfo {
@@ -303,45 +317,63 @@ impl Session {
                 .collect(),
             crossings: p.crossings,
             crossing_points: p.crossing_points,
+            complete: p.complete,
         });
         Ok(res)
     }
 }
 
 /// The rotation (row-major) turning unit `a` onto the direction of `b`, and
-/// its angle in degrees.
-fn rotation_between(a: Vec3, b: Vec3) -> ([[f32; 3]; 3], f32) {
-    let b = normalize(b);
-    let c = dot(a, b).clamp(-1.0, 1.0);
-    let angle = libm::acosf(c).to_degrees();
-    if c > 1.0 - 1e-7 {
-        return ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 0.0);
+/// its angle in degrees, computed in `f64`. `None` if `b` is zero.
+fn rotation_between(a: Vec3, b: Vec3) -> Option<([[f32; 3]; 3], f32)> {
+    let a = a.map(f64::from);
+    let b = b.map(f64::from);
+    let bl = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+    if !(bl > 1e-12) {
+        return None;
     }
-    if c < -1.0 + 1e-6 {
-        // Half a turn about any axis perpendicular to a.
+    let b = b.map(|x| x / bl);
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let c = dot.clamp(-1.0, 1.0);
+    let angle = (libm::acos(c) as f32).to_degrees();
+    let id = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    if c > 1.0 - 1e-12 {
+        return Some((id, 0.0));
+    }
+    let cross = |u: [f64; 3], v: [f64; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let mut r = [[0.0f32; 3]; 3];
+    if c < -1.0 + 1e-4 {
+        // Nearly a half turn: about an axis perpendicular to a (the
+        // Rodrigues form below loses its digits as 1 + c goes to 0).
         let p = if a[0].abs() < 0.9 {
             [1.0, 0.0, 0.0]
         } else {
             [0.0, 1.0, 0.0]
         };
-        let k = normalize(cross(a, p));
-        let mut r = [[0.0f32; 3]; 3];
+        let k = cross(a, p);
+        let kl = (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt();
+        let k = k.map(|x| x / kl);
         for i in 0..3 {
             for j in 0..3 {
-                r[i][j] = 2.0 * k[i] * k[j] - if i == j { 1.0 } else { 0.0 };
+                r[i][j] = (2.0 * k[i] * k[j] - if i == j { 1.0 } else { 0.0 }) as f32;
             }
         }
-        return (r, 180.0);
+        return Some((r, 180.0));
     }
     let v = cross(a, b);
     let k = 1.0 / (1.0 + c);
     let vx = [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]];
-    let mut r = [[0.0f32; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
-            let vx2: f32 = (0..3).map(|m| vx[i][m] * vx[m][j]).sum();
-            r[i][j] = if i == j { 1.0 } else { 0.0 } + vx[i][j] + vx2 * k;
+            let vx2: f64 = (0..3).map(|m| vx[i][m] * vx[m][j]).sum();
+            r[i][j] = ((if i == j { 1.0 } else { 0.0 }) + vx[i][j] + vx2 * k) as f32;
         }
     }
-    (r, angle)
+    Some((r, angle))
 }

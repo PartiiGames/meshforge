@@ -17,9 +17,17 @@ cargo run -q --release -p meshforge-cli -- apply testdata/synth/mannequin.json -
   echo "# Released under CC0 1.0 (public domain) / MIT OR Apache-2.0, at your option."
   grep -v '^# written by meshforge' "$tmp/m.obj"
 } > "$tmp/mannequin.obj"
+# The check compares topology exactly and positions rounded to 1e-4 m: the
+# primitives use the platform's sin/cos, whose last bits differ between
+# machines, so the raw bytes may not match.
+canon() { awk '/^v /{printf "v %.4f %.4f %.4f\n", $2+0, $3+0, $4+0; next} /^#/{next} {print}' "$1" | sed 's/-0\.0000/0.0000/g'; }
 if [ "${1:-}" = "--check" ]; then
-  cmp -s "$tmp/mannequin.obj" testdata/synth/mannequin.obj || { echo "testdata/synth/mannequin.obj is stale: run scripts/gen-mannequin.sh"; exit 1; }
-  echo "mannequin.obj is up to date"
+  if ! diff -q <(canon "$tmp/mannequin.obj") <(canon testdata/synth/mannequin.obj) >/dev/null; then
+    echo "testdata/synth/mannequin.obj is stale (topology, or a position off by more than 1e-4): run scripts/gen-mannequin.sh"
+    diff <(canon "$tmp/mannequin.obj") <(canon testdata/synth/mannequin.obj) | head -5
+    exit 1
+  fi
+  echo "mannequin.obj is up to date (topology exact, positions to 1e-4)"
 else
   cp "$tmp/mannequin.obj" testdata/synth/mannequin.obj
   echo "wrote testdata/synth/mannequin.obj ($(grep -c '^f ' testdata/synth/mannequin.obj) faces)"

@@ -984,7 +984,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "shrinkwrap",
-        summary: "Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed}.",
+        summary: "Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Past an edge or corner of the target the offset follows the direction from the surface (the shell rounds creases). Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed, degenerate (zero-area faces), self_intersections (face pairs the wrap made cross)}.",
         fields: &[
             Field::req("object", "string", "The object to wrap (a garment)."),
             Field::req("target", "string", "The surface to wrap onto (a body)."),
@@ -1016,7 +1016,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "check_poke_through",
-        summary: "Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0.",
+        summary: "Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0; complete:false when the crossing count hit its work cap. Reads the garment's own mesh (its cage, so sample vertex ids are its ids) against the body's evaluated mesh (modifiers applied).",
         fields: &[
             Field::req("object", "string", "The garment."),
             Field::req("against", "string", "The body (closed)."),
