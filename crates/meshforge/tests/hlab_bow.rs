@@ -898,9 +898,10 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                 // top, `<dir>/<set>/<body>/<top>/cut_<ct>.json` ({cut_to_uncut,
                 // tris}: hlab's real cut maps, triangles rebuilt by a private
                 // harness), the rows `hlab` (the kit's) or one of our variants.
-                // The cut's rest is the uncut top's, pushed 1 mm out along its
-                // normals (what hlab's cut files show).
-                let mut recuts: Vec<(String, String, Char, Vec<P3>)> = Vec::new();
+                // The cut's rest is the uncut top's, pushed out along its normals
+                // by hlab's stand-off (1 mm game, 3 mm phone; hlab's tucks, a few
+                // mm on a few vertices, are not reproduced).
+                let mut recuts: Vec<(String, String, Char, Vec<P3>, Vec<usize>)> = Vec::new();
                 if let (Some(rdir), Ok(sets)) = (std::env::var_os("HLAB_GK_RECUT"), std::env::var("HLAB_GK_RECUT_SETS")) {
                     let mut vn = vec![[0.0f32; 3]; topc.raw.len()];
                     for t in &topc.tris {
@@ -927,7 +928,9 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                         let mut cv = Char::load_parts(&cp, &["mh_*"]);
                         cv.raw = rmap.iter().map(|&u| {
                             let n = normalize3(vn[u]).unwrap_or([0.0; 3]);
-                            [0, 1, 2].map(|c| topc.raw[u][c] + 0.001 * n[c])
+                            // hlab's stand-off for the top: 1 mm at game, 3 mm at phone
+                            let push = if ct == "phone" { 0.003 } else { 0.001 };
+                            [0, 1, 2].map(|c| topc.raw[u][c] + push * n[c])
                         }).collect();
                         cv.tris = rtris;
                         cv.joints = rmap.iter().map(|&u| sj[u].map(|j| to_cut[j])).collect();
@@ -936,7 +939,7 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                             m.clear();
                         }
                         let crest_v = cv.posed(None);
-                        recuts.push((format!("{label}@{set}"), rows.to_string(), cv, crest_v));
+                        recuts.push((format!("{label}@{set}"), rows.to_string(), cv, crest_v, rmap));
                     }
                 }
                 for (ai, clip) in cnames.iter().enumerate() {
@@ -971,7 +974,7 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                     let fh_cut = fold(&crest, &hc, &cut.tris, &panel);
                     let shd = |pc: &[P3]| if SHOULDER_POSES.contains(&pose) { shoulder_folds(&crest, pc, &cut.tris, &cut, kc) } else { 0 };
                     let sh_h = shd(&hc);
-                    for (label, rows, cv, crest_v) in &recuts {
+                    for (label, rows, cv, crest_v, rmap) in &recuts {
                         let pw = match ours.iter().find(|o| o.0 == *rows) {
                             Some(o) => topc.posed_rows_nomorph(Some(ki), &o.1, &o.2),
                             None => hw.clone(),
@@ -988,6 +991,16 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                             .count();
                         let fr = fold(crest_v, &pc, &cv.tris, &panel);
                         let shr = if SHOULDER_POSES.contains(&pose) { shoulder_folds(crest_v, &pc, &cv.tris, cv, kc) } else { 0 };
+                        let want = format!("{body}/{top}/{ct}/{pose}");
+                        if std::env::var("HLAB_GK_EDGES").is_ok_and(|d| d.split(';').any(|x| x == want)) {
+                            let (uj, uw): (&[[usize; 4]], &[[f32; 4]]) = match ours.iter().find(|o| o.0 == *rows) {
+                                Some(o) => (&o.1, &o.2),
+                                None => (&topc.joints, &topc.weights),
+                            };
+                            let sk = (&skin_all, &srest_all[..nsv]);
+                            let necks = [cut.joint_pos("mixamorig:Neck"), cut.joint_pos("mixamorig:LeftArm"), cut.joint_pos("mixamorig:RightArm")];
+                            edge_dump(&format!("{want} {label}"), &EdgeCut { rest: crest_v, posed: &pc, tris: &cv.tris, map: rmap }, &EdgeTop { c: &topc, rest: &trest, posed: &pw, rows: (uj, uw), hlab_posed: &hw }, sk, &panel, necks, kc);
+                        }
                         println!("GR\t{body}\t{top}\t{ct}\t{pose}\t{label}\t{neck_r}\t{:.1}\t{shr}\t{nh}\t{:.1}\t{sh_h}", fr.0, fh_cut.0);
                     }
                     for (var, oj, ow, _) in &ours {
@@ -1264,4 +1277,164 @@ fn shoulder_folds(rest: &[P3], posed: &[P3], tris: &[[u32; 3]], c: &Char, k: f32
     arms.iter()
         .map(|a| tris.iter().enumerate().filter(|(q, t)| r1[*q] && !r0[*q] && t.iter().all(|&i| length(sub(rest[i as usize], *a)) < r)).count())
         .sum()
+}
+
+/// The cut top for [`edge_dump`]: rest, posed, triangles, cut -> uncut.
+struct EdgeCut<'a> {
+    rest: &'a [P3],
+    posed: &'a [P3],
+    tris: &'a [[u32; 3]],
+    map: &'a [usize],
+}
+
+/// The uncut top for [`edge_dump`]: its rest, posed with the same rows as
+/// the cut, those rows, and the uncut posed with hlab's rows.
+struct EdgeTop<'a> {
+    c: &'a Char,
+    rest: &'a [P3],
+    posed: &'a [P3],
+    rows: (&'a [[usize; 4]], &'a [[f32; 4]]),
+    hlab_posed: &'a [P3],
+}
+
+/// Design §21.11 diagnostic: the worst 5 panel edges on a cut top, their
+/// triangles, rest/posed dihedral, each corner's rows (these rows, hlab's,
+/// the nearest skin vertex's), where they sit (to the neck and the upper arm
+/// heads), and how well each cut triangle follows the uncut top it replaces:
+/// the uncut vertices under it, posed, against the triangle's own posed
+/// interpolation (with these rows and with hlab's), plus the uncut top's own
+/// worst edge growth in the same patch.
+fn edge_dump(tag: &str, cut: &EdgeCut, top: &EdgeTop, skin: (&Char, &[P3]), panel: &dyn Fn(P3) -> bool, joints: [P3; 3], k: f32) {
+    let key = |p: P3| p.map(|x| (x * 1e5).round() as i32);
+    let ang = |x: P3, y: P3| dot(x, y).clamp(-1.0, 1.0).acos().to_degrees();
+    let edges_of = |rest: &[P3], tris: &[[u32; 3]]| -> Vec<((u32, u32), [usize; 2])> {
+        let mut weld: HashMap<[i32; 3], u32> = HashMap::new();
+        let id: Vec<u32> = rest.iter().map(|&p| { let n = weld.len() as u32; *weld.entry(key(p)).or_insert(n) }).collect();
+        let mut e: HashMap<(u32, u32), (Vec<usize>, (u32, u32))> = HashMap::new();
+        for (f, t) in tris.iter().enumerate() {
+            for q in 0..3 {
+                let (a, b) = (t[q], t[(q + 1) % 3]);
+                let (x, y) = (id[a as usize], id[b as usize]);
+                if x != y {
+                    e.entry((x.min(y), x.max(y))).or_insert((Vec::new(), (a, b))).0.push(f);
+                }
+            }
+        }
+        e.into_values().filter(|(fs, _)| fs.len() == 2).map(|(fs, ends)| (ends, [fs[0], fs[1]])).collect()
+    };
+    let growth = |rest: &[P3], posed: &[P3], tris: &[[u32; 3]], f: [usize; 2]| -> Option<(f32, f32, f32)> {
+        let (a0, b0, a1, b1) = (unit_n(rest, tris[f[0]])?, unit_n(rest, tris[f[1]])?, unit_n(posed, tris[f[0]])?, unit_n(posed, tris[f[1]])?);
+        let (r, p) = (ang(a0, b0), ang(a1, b1));
+        Some((p - r, r, p))
+    };
+    let inp = |rest: &[P3], t: [u32; 3]| t.iter().all(|&v| panel(rest[v as usize]));
+    let mut ce: Vec<(f32, f32, f32, (u32, u32), [usize; 2])> = edges_of(cut.rest, cut.tris)
+        .into_iter()
+        .filter(|(_, f)| inp(cut.rest, cut.tris[f[0]]) && inp(cut.rest, cut.tris[f[1]]))
+        .filter_map(|(e, f)| growth(cut.rest, cut.posed, cut.tris, f).map(|(g, r, p)| (g, r, p, e, f)))
+        .collect();
+    ce.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let ue = edges_of(top.rest, &top.c.tris);
+    let tc = top.c;
+    let row = |names: &[String], j: &[usize; 4], w: &[f32; 4]| -> String {
+        let mut r: Vec<(usize, f32)> = (0..4).map(|q| (j[q], w[q])).filter(|x| x.1 > 0.0).collect();
+        r.sort_by(|a, b| b.1.total_cmp(&a.1));
+        r.iter().map(|(j, w)| format!("{} {w:.2}", short(&names[*j]))).collect::<Vec<_>>().join(", ")
+    };
+    let l1 = |a: (&[usize; 4], &[f32; 4]), b: (&[usize; 4], &[f32; 4])| -> f32 {
+        let mut m: HashMap<usize, f32> = HashMap::new();
+        for q in 0..4 {
+            *m.entry(a.0[q]).or_default() += a.1[q];
+            *m.entry(b.0[q]).or_default() -= b.1[q];
+        }
+        m.values().map(|x| x.abs()).sum()
+    };
+    let (sc, srest) = skin;
+    let nsv = srest.len();
+    let where_ = |p: P3| format!("neck {:.1} cm, L arm head {:.1} cm, R arm head {:.1} cm, y-neck {:+.1} cm", length(sub(p, joints[0])) * 100.0, length(sub(p, joints[1])) * 100.0, length(sub(p, joints[2])) * 100.0, (p[1] - joints[0][1]) * 100.0);
+    eprintln!("EDGES {tag}: {} panel edges on the cut; k {k:.3}", ce.len());
+    for (rank, (g, r, p, (a, b), f)) in ce.iter().take(5).enumerate() {
+        let (ua, ub) = (cut.map[*a as usize], cut.map[*b as usize]);
+        let mid = [0, 1, 2].map(|c| (cut.rest[*a as usize][c] + cut.rest[*b as usize][c]) / 2.0);
+        eprintln!("EDGES {tag} #{rank}: growth {g:.1} (rest {r:.1} -> posed {p:.1}) edge c{a}-c{b} (uncut u{ua}-u{ub}) len {:.1} cm at {} | {}", length(sub(cut.rest[*a as usize], cut.rest[*b as usize])) * 100.0, cm(mid), where_(mid));
+        for &fi in f {
+            let t = cut.tris[fi];
+            let lens: Vec<String> = (0..3).map(|q| format!("{:.1}", length(sub(cut.rest[t[q] as usize], cut.rest[t[(q + 1) % 3] as usize])) * 100.0)).collect();
+            // the triangle's row spread: largest L1 difference between corners, these rows and hlab's
+            let us = t.map(|c| cut.map[c as usize]);
+            let sp_o = (0..3).map(|q| l1((&top.rows.0[us[q]], &top.rows.1[us[q]]), (&top.rows.0[us[(q + 1) % 3]], &top.rows.1[us[(q + 1) % 3]]))).fold(0.0f32, f32::max);
+            let sp_h = (0..3).map(|q| l1((&tc.joints[us[q]], &tc.weights[us[q]]), (&tc.joints[us[(q + 1) % 3]], &tc.weights[us[(q + 1) % 3]]))).fold(0.0f32, f32::max);
+            // the uncut vertices under this triangle: posed against the triangle's posed interpolation
+            let [p0, p1, p2] = t.map(|c| cut.rest[c as usize]);
+            let n = cross(sub(p1, p0), sub(p2, p0));
+            let nn = dot(n, n).max(1e-20);
+            let mut under: Vec<(usize, f32, f32)> = Vec::new();
+            for (u, &pu) in top.rest.iter().enumerate() {
+                let d = sub(pu, p0);
+                let h = dot(d, n) / nn.sqrt();
+                if h.abs() > 0.012 * k {
+                    continue;
+                }
+                let l1b = dot(cross(sub(p2, p1), sub(pu, p1)), n) / nn;
+                let l2b = dot(cross(sub(p0, p2), sub(pu, p2)), n) / nn;
+                let l3b = 1.0 - l1b - l2b;
+                if l1b < -0.02 || l2b < -0.02 || l3b < -0.02 {
+                    continue;
+                }
+                // ours: the cut's posed corners; the uncut vertex posed with the same rows
+                let pc_i = [0, 1, 2].map(|c| l1b * cut.posed[t[0] as usize][c] + l2b * cut.posed[t[1] as usize][c] + l3b * cut.posed[t[2] as usize][c]);
+                let rest_i = [0, 1, 2].map(|c| l1b * p0[c] + l2b * p1[c] + l3b * p2[c]);
+                // the offset at rest (push, curvature) carried as is
+                let off = sub(pu, rest_i);
+                let e_o = length(sub(top.posed[u], [0, 1, 2].map(|c| pc_i[c] + off[c])));
+                // hlab: its rows on the same corners (uncut posed with hlab's rows at the corners)
+                let ph_i = [0, 1, 2].map(|c| l1b * top.hlab_posed[us[0]][c] + l2b * top.hlab_posed[us[1]][c] + l3b * top.hlab_posed[us[2]][c]);
+                let rest_h = [0, 1, 2].map(|c| l1b * top.rest[us[0]][c] + l2b * top.rest[us[1]][c] + l3b * top.rest[us[2]][c]);
+                let offh = sub(pu, rest_h);
+                let e_h = length(sub(top.hlab_posed[u], [0, 1, 2].map(|c| ph_i[c] + offh[c])));
+                under.push((u, e_o, e_h));
+            }
+            let (mo, mh) = (under.iter().map(|x| x.1).fold(0.0f32, f32::max), under.iter().map(|x| x.2).fold(0.0f32, f32::max));
+            let (ao, ah) = if under.is_empty() { (0.0, 0.0) } else { (under.iter().map(|x| x.1).sum::<f32>() / under.len() as f32, under.iter().map(|x| x.2).sum::<f32>() / under.len() as f32) };
+            eprintln!("EDGES {tag} #{rank}  tri f{fi} c{:?} u{:?} edges {} cm | row spread (L1, max pair) ours {sp_o:.2} hlab {sp_h:.2} | {} uncut v under it: posed off the triangle ours max {:.1} mean {:.1} mm, hlab max {:.1} mean {:.1} mm", t, us, lens.join("/"), under.len(), mo * 1000.0, ao * 1000.0, mh * 1000.0, ah * 1000.0);
+            for (q, &c) in t.iter().enumerate() {
+                let u = us[q];
+                let pr = cut.rest[c as usize];
+                let (si, sd) = (0..nsv).map(|s| (s, length(sub(srest[s], pr)))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                eprintln!("EDGES {tag} #{rank}    c{c} u{u} {} moved {} | ours {} | hlab {} | skin s{si} {:.1} cm: {} | ours-hlab L1 {:.2}", cm(pr), cm(sub(cut.posed[c as usize], pr)), row(&tc.names, &top.rows.0[u], &top.rows.1[u]), row(&tc.names, &tc.joints[u], &tc.weights[u]), sd * 100.0, row(&sc.names, &sc.joints[si], &sc.weights[si]), l1((&top.rows.0[u], &top.rows.1[u]), (&tc.joints[u], &tc.weights[u])));
+            }
+        }
+        // the uncut top in the same patch: its worst edge growth within 1.5 cut-edge lengths of this edge, ours and hlab's rows
+        let reach = 1.5 * length(sub(cut.rest[*a as usize], cut.rest[*b as usize]));
+        let (mut wo, mut wh) = ((0.0f32, (0u32, 0u32)), (0.0f32, (0u32, 0u32)));
+        for (e, f) in &ue {
+            let m = [0, 1, 2].map(|c| (top.rest[e.0 as usize][c] + top.rest[e.1 as usize][c]) / 2.0);
+            if length(sub(m, mid)) > reach || !inp(top.rest, tc.tris[f[0]]) || !inp(top.rest, tc.tris[f[1]]) {
+                continue;
+            }
+            if let Some((g, _, _)) = growth(top.rest, top.posed, &tc.tris, *f) {
+                if g > wo.0 {
+                    wo = (g, *e);
+                }
+            }
+            if let Some((g, _, _)) = growth(top.rest, top.hlab_posed, &tc.tris, *f) {
+                if g > wh.0 {
+                    wh = (g, *e);
+                }
+            }
+        }
+        eprintln!("EDGES {tag} #{rank}  uncut patch (within {:.1} cm): worst growth ours {:.1} (u{}-u{}) hlab {:.1} (u{}-u{})", reach * 100.0, wo.0, wo.1 .0, wo.1 .1, wh.0, wh.1 .0, wh.1 .1);
+    }
+    // the uncut top's own worst 5 panel edges with these rows
+    let mut uu: Vec<(f32, f32, f32, (u32, u32))> = ue
+        .iter()
+        .filter(|(_, f)| inp(top.rest, tc.tris[f[0]]) && inp(top.rest, tc.tris[f[1]]))
+        .filter_map(|(e, f)| growth(top.rest, top.posed, &tc.tris, *f).map(|(g, r, p)| (g, r, p, *e)))
+        .collect();
+    uu.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (g, r, p, (a, b)) in uu.iter().take(5) {
+        let mid = [0, 1, 2].map(|c| (top.rest[*a as usize][c] + top.rest[*b as usize][c]) / 2.0);
+        let kept = (cut.map.contains(&(*a as usize)), cut.map.contains(&(*b as usize)));
+        eprintln!("EDGES {tag} uncut worst: growth {g:.1} (rest {r:.1} -> {p:.1}) u{a}-u{b} at {} kept by the cut {kept:?} | {}", cm(mid), where_(mid));
+    }
 }
