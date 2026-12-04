@@ -2158,6 +2158,92 @@ fn fit_ops_batch_round_trip() {
     assert_eq!(e["error"]["field"], "target");
 }
 
+/// The agent flow Sterling asked for: terrain, a house placed and sunk, a
+/// deck across two banks, rails on the deck, and a final contact check
+/// that passes; then a floating rail makes the check fail with a fix.
+#[test]
+fn place_and_check_contacts_round_trip() {
+    let d = tmpdir("place");
+    let ses = d.join("scene.mfs");
+    let ses = ses.to_str().unwrap();
+    let batch = r#"[
+      {"op":"create_primitive","kind":"grid","name":"terrain","nx":8,"ny":8,"size_x":20,"size_y":20},
+      {"op":"transform","object":"terrain","target":"object","rotate_deg":[-90,0,0]},
+      {"op":"displace","object":"terrain","noise":{"seed":3,"amplitude":0.4,"frequency":0.2}},
+      {"op":"create_primitive","kind":"cube","name":"house","size":[3,2.5,3],"center":[-5,6,-5]},
+      {"op":"place","object":"house","on":"terrain","sink":0.05},
+      {"op":"create_primitive","kind":"cube","name":"bank_l","size":[2,1,4],"center":[2.5,6,4]},
+      {"op":"create_primitive","kind":"cube","name":"bank_r","size":[2,1,4],"center":[7.5,6,4]},
+      {"op":"place","object":"bank_l","on":"terrain","sink":0.05},
+      {"op":"place","object":"bank_r","on":"terrain","sink":0.05},
+      {"op":"create_primitive","kind":"cube","name":"deck","size":[5,0.2,1.5],"center":[5,9,4]},
+      {"op":"place","object":"deck","on":["bank_l","bank_r"],"contact":"first"},
+      {"op":"create_primitive","kind":"cube","name":"rail_l","size":[5,0.5,0.05],"center":[5,9,3.3]},
+      {"op":"create_primitive","kind":"cube","name":"rail_r","size":[5,0.5,0.05],"center":[5,9,4.7]},
+      {"op":"place","object":"rail_l","on":"deck"},
+      {"op":"place","object":"rail_r","on":"deck"},
+      {"op":"check_contacts","ground":"terrain","require":{"floating":0}}
+    ]"#;
+    let r = run_in(&d, &["apply", "--session", ses, "-e", batch], None);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let j = r.json();
+    let lines = j["results"].as_array().unwrap();
+    let house = lines
+        .iter()
+        .find(|l| l["op"] == "place" && l["object"] == "house")
+        .expect("house line");
+    assert_eq!(house["placement"]["sink"], 0.05, "{j}");
+    let check = lines
+        .iter()
+        .find(|l| l["op"] == "check_contacts")
+        .expect("check line");
+    assert!(check["contacts"].get("floating").is_none(), "{j}");
+    assert!(
+        check["contacts"].get("pairs").is_none(),
+        "brief keeps no pairs: {j}"
+    );
+    assert!(r.stderr.contains("placed on 'terrain'"), "{}", r.stderr);
+    assert!(r.stderr.contains("nothing floats"), "{}", r.stderr);
+    // A rail lifted 4 cm: the check fails, with a fix in the hint.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            ses,
+            "-e",
+            r#"[{"op":"transform","object":"rail_l","target":"object","translate":[0,0.04,0]},{"op":"check_contacts","ground":"terrain","require":{"floating":0}}]"#,
+        ],
+        None,
+    );
+    let e = assert_fixable(&r, 1);
+    assert_eq!(e["error"]["code"], "check_failed", "{e}");
+    assert_eq!(e["error"]["failures"][0]["object"], "rail_l", "{e}");
+    let hint = e["error"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("First fix") && hint.contains(r#""on":"deck""#),
+        "{e}"
+    );
+    assert_eq!(
+        e["error"]["failures"][0]["fix"],
+        json!({"op":"place","object":"rail_l","on":"deck"}),
+        "{e}"
+    );
+    // The failed batch left the session as it was: the rail is still down.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            ses,
+            "-e",
+            r#"{"op":"check_contacts","ground":"terrain","require":{"floating":0}}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
 /// A collapsed brief batch drops lines: each export must still write its
 /// own path: a.glb from the first; the second has none (its bytes are
 /// elided) and must not overwrite a.glb.

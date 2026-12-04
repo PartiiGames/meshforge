@@ -201,7 +201,28 @@ console.log(reply.result.warnings ?? []); // []
 ```
 
 `validate.valid` false, open boundary loops on a closed prop, or a box of
-the wrong size mean: stop and fix the commands. For props made ahead of
+the wrong size mean: stop and fix the commands.
+
+End a build with the contact lint, so no part floats (a bridge, its rails
+and a house must stand on something; `place` puts them there). Unlike the
+CLI, where a failed batch lands nothing, the runtime keeps what ran before
+the failing check (`rolled_back: false`): `s.undo()` it, or run each
+failure's `fix` and check again.
+
+```js
+// This block fails on purpose: a rail floats 4 cm above its deck.
+const site = meshforge.session({ maxFaces: 5000 });
+const lint = { op: "check_contacts", require: { floating: 0 } };
+const built = site.apply([
+  { op: "create_primitive", kind: "cube", name: "deck", size: [4, 0.2, 1.5], center: [0, 0.1, 0] },
+  { op: "create_primitive", kind: "cube", name: "rail", size: [4, 0.5, 0.05], center: [0, 0.49, 0.7] },
+  lint,
+]);
+console.log(built.error.code); // "check_failed"
+for (const f of built.error.failures) if (f.fix) site.apply(f.fix);
+console.log(site.apply(lint).ok); // true
+site.free();
+``` For props made ahead of
 time, use the CLI (`meshforge preview`, `meshforge validate`).
 
 ## New in 0.3.0

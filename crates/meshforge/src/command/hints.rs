@@ -225,6 +225,19 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             "the kernel refused this edit (nothing changed). Try other values or a different selection; check the mesh with {{\"op\":\"query\",\"object\":{},\"include\":[\"counts\",\"validate\"]}}",
             js(object)
         ),
+        "check_failed" => {
+            let mut s = err["hint"]
+                .as_str()
+                .unwrap_or("fix what failures lists, then run the check again")
+                .to_string();
+            if let Some(fix) = err["failures"]
+                .as_array()
+                .and_then(|a| a.iter().find_map(|f| f.get("fix").filter(|x| !x.is_null())))
+            {
+                s.push_str(&format!(". First fix: {fix}"));
+            }
+            s
+        }
         "import" => env.import(),
         "export" => env.export(),
         "unknown_checkpoint" => {

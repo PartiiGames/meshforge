@@ -213,6 +213,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "untag",
         ],
     ),
+    ("place", &["place", "align", "check_contacts"]),
     (
         "modifiers",
         &[

@@ -135,6 +135,27 @@ For game code written against rc.1, the short upgrade guide is
   `poke_through` {clean, inside, max_depth, samples, crossings,
   crossing_points}). Library: `ops::fit` (`FitTarget`, `shrinkwrap`,
   `poke_through`). Pinned native = wasm position hash for a fit case.
+- Placement and a contact lint in the command API (native and wasm, no new
+  dependencies): `place` drops an object (and `with` riders) along a
+  `direction` (default down) onto `on` (one object or several): `contact`
+  `full` (default) rests its base on the lowest surface under the whole
+  footprint, so no corner floats (exact on triangle meshes), `first` on the
+  first touch (spans); `sink`, `at` [x,z], `align_normal`; replies
+  `placement` {on, moved, gap_closed, sink, contact_points, embed_max,
+  missed, rotation_deg}. `align` lines up box sides or centres along an
+  axis (`mode`, `target_mode`, `offset`). `check_contacts` (read-only)
+  classifies near pairs as contact / intersecting / gap, lists objects not
+  linked to the ground (`ground` object or y = 0) as `floating` with the
+  gap, what is below and a `fix` command, and with `require`
+  `{"floating":0}` fails with the new error code `check_failed`
+  (`failures` [{object, problem, detail, fix}]). Contact pairs report
+  `support` (points within the tolerance) and `spread`; `require`
+  `min_support` makes point and sliver contacts not hold a part up.
+  Containment needs a closed container (an open one warns). `place`
+  warns on a negative `sink` and when the ground under a `full` footprint
+  rises more than half the part's height (suggesting `contact` `first`).
+  Brief replies drop the pair list. Schema type `number[2]`; `meshforge ops` groups them under
+  `place`. Pinned native = wasm position hash for a place case.
 - `testdata/synth/mannequin.obj`: a CC0 stock mannequin (one closed
   surface, neutral, under 10k triangles) for outfit tests, rebuilt by
   `scripts/gen-mannequin.sh` from the meshforge batch

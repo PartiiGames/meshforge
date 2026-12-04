@@ -665,6 +665,8 @@ impl Session {
             Command::Shrinkwrap { .. }
             | Command::SnapToSurface { .. }
             | Command::CheckPokeThrough { .. } => None,
+            // Placement moves whole objects; the contact lint only reads.
+            Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
             // These never add faces.

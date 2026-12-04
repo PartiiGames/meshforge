@@ -84,7 +84,7 @@ through JSON commands. The same contract works natively
 | `deleted_faces`, `deleted_vertices` | ids deleted by this command |
 | `ids_truncated` | an id list above was cut at 50 entries; `id_counts` gives each cut list's full length (e.g. `{"new_faces":80}`) |
 | `id_counts` | with `ids_truncated`: the full length of each list that was cut |
-| `moved_vertices` | `transform`, `displace`, `shrinkwrap`, `snap_to_surface`: how many vertices moved |
+| `moved_vertices` | `transform`, `displace`, `shrinkwrap`, `snap_to_surface`, `place`, `align`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
@@ -102,6 +102,8 @@ through JSON commands. The same contract works natively
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
+| `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
+| `contacts` | `check_contacts`: `{objects, ground, tolerance, contact, intersecting, gap, floating, pairs}` (brief replies leave `pairs` out) |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
 | `objects`, `applied`, `redo` | brief replies only, at the top level: see "Brief replies" |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
@@ -1840,6 +1842,132 @@ itself, or an object without faces), `offset` (not finite), `smooth` (over
 100), `clearance` (negative), `limit` (outside 1..64); `parse` for an
 unknown `mode`, `anchor` or `axis`.
 
+### place / align / check_contacts
+
+Putting parts on other parts, and a check that fails a build with floating
+parts. Geometry is read as export writes it (modifier stacks evaluated);
+the moved objects' own vertices move. None of these add faces.
+
+`place` drops `object` along `direction` (default `[0,-1,0]`, straight
+down) until it rests on `on` (one object or a list: `["bank_l","bank_r"]`).
+`contact`:
+
+* `full` (default): the object's base reaches the lowest surface under its
+  whole footprint, so no corner floats; where the ground rises, it goes into
+  the object (`embed_max` says how deep). For buildings on terrain, props on
+  floors, rails on a deck. Exact on triangle meshes: the footprint's
+  corners, the surface's vertices inside it and every surface edge crossing
+  its outline are measured.
+* `first`: stops at the first touch, like a lid set down, or a deck across
+  two banks of different height (with `full` a span over a valley would
+  drop into it).
+
+`sink` (default 0) then pushes it that much further in: houses on terrain
+want a few centimetres so no gap shows at the walls. A negative sink
+leaves a gap of that size (a warning says so; `check_contacts` then sees
+the part floating unless the gap is within its tolerance).
+
+`full` measures under the footprint's outline (the convex hull of the
+base): a table's legs over a dip go down to the dip, so the high side
+buries them. When the ground under the footprint rises more than half the
+object's height, a warning says so and suggests `"contact":"first"`.
+`at` `[x, z]` first moves the centre of `object`'s box there (vertical
+directions only). `align_normal` tilts it so its up side follows the
+surface under its footprint (a rock on a slope). `with` lists objects moved
+(and tilted) the same way: rails riding on their deck.
+
+`snap_to_surface` is the other way to put one part on another: it moves one
+anchor point to the *closest* surface point, in any direction (a button on
+a curved chest); `place` rests a whole footprint along a direction.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"hill","nx":8,"ny":8,"size_x":20,"size_y":20},
+  {"op":"transform","object":"hill","target":"object","rotate_deg":[-90,0,0]},
+  {"op":"displace","object":"hill","noise":{"seed":3,"amplitude":0.4,"frequency":0.2}},
+  {"op":"create_primitive","kind":"cube","name":"cottage","size":[3,2.5,3],"center":[-5,6,-5]},
+  {"op":"place","object":"cottage","on":"hill","sink":0.05}
+]
+```
+
+Result `placement`: `on`, `moved` (the translation), `gap_closed` (how far
+it moved to reach the surface, before `sink`; positive: it floated that
+high), `sink`, `contact_points` (up to 4: where the base meets the lowest
+ground, or the first touch), `embed_max` (`full`: how deep the highest
+ground under the footprint goes into it, the sink included), `missed`
+(`full`: footprint corners with nothing under them: an overhang, also a
+warning) and `rotation_deg` (`align_normal`).
+
+`align` moves `object` (and `with`) along one `axis` so its box's `mode`
+side (`min`, `center` (default), `max`) lines up with `to`'s `target_mode`
+side (default: the same as `mode`), plus `offset`:
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"toybox","size":1,"center":[8,0.5,0]},
+  {"op":"create_primitive","kind":"cube","name":"toybox_lid","size":[1.1,0.1,1.1],"center":[9,3,1]},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"y","mode":"min","target_mode":"max"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"x"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"z"}
+]
+```
+
+`check_contacts` is the lint that ends a build. It changes nothing (no undo
+step). `objects` (default `"*"`, every object; the ground is always
+added), `ground` (the terrain object; default the plane y = 0), `tolerance` (default 0.002: surfaces
+closer than this touch). Every pair whose boxes come within the tolerance
+is one of:
+
+* `contact`: the surfaces are within `tolerance` (a part sunk less than that
+  into another counts too);
+* `intersecting`: the surfaces cross, or one is inside the other by more
+  than the tolerance. Containment needs a **closed** container: an open
+  mesh (a terrain sheet, a tube without caps) cannot hold anything
+  "inside", so a part within an open mesh's box counts as a gap, with a
+  warning;
+* `gap`: near boxes, but `distance` apart.
+
+Contact pairs also carry `support` (vertices of either object within the
+tolerance of the other; 1 when an edge rests across an edge) and `spread`
+(how far apart those points are: 0 for a single point, about the base's
+diagonal for a box on a floor). An object floats when no chain of contacts
+or intersections links it to the ground (an object whose lowest point is
+within the tolerance of y = 0 and whose top is not buried below it, or the
+`ground` object): a deck and its
+rails hanging together above the banks all float. `floating` lists them:
+`{object, gap, below, group, fix}`: how far its group must drop to touch
+`below`, the group's base (`group`, on the other members) and, on the base,
+a `fix`: a `place` command (with `with` for the group), or `transform`s
+down to y = 0.
+
+`require` `{"floating":0}` (or any count, and `"intersecting":n`, where
+pairs with the ground do not count) makes the command fail with
+`check_failed` when more are found. Put it last in a build batch. CLI
+(`meshforge apply`): nothing lands, the session stays as it was until the
+check passes. Runtime (`meshforge.js`): the build stays (the reply says
+`rolled_back: false`): `s.undo()` it, or run the fixes and check again.
+`"min_support": s` (world units, e.g. 0.05) also requires each contact
+that holds a part up to spread at least `s` (see `spread` below), so a
+part balanced on a single vertex or a sliver floats; intersecting pairs
+always hold.
+
+```json
+{"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}
+```
+
+A floating rail fails like this:
+`{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}`.
+Run the `fix`, then check again. Result `contacts`: `objects`, `ground`,
+`tolerance`, the pair counts `contact`, `intersecting`, `gap`, `floating`,
+and in full replies `pairs` (`{a, b, kind, distance, support, spread}`,
+the first `limit`, default 64).
+
+Errors: `invalid_argument` with a hint: `on` (the object itself, `"*"`,
+an object without faces), `at` (nothing of `on` under the object:
+`valid_range` gives the surface's extent; or `at` with a sideways
+`direction`), `direction` (zero), `sink` /
+`offset` (not finite), `with` (the object or a target), `to` (the object
+itself), `tolerance` (negative), `limit` (outside 1..1024).
 ### pose
 
 Bends a skinned object so you can see the rig work. `rotations` maps
@@ -1939,6 +2067,7 @@ these codes with their fields, generated from the parser.
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
+| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch); nothing changed, and a batch that ends in the check changes nothing either |
 | `import`, `export` | file decoding / encoding failed |
 | `unknown_checkpoint` | no checkpoint has that name; `available` lists them |
 | `checkpoint_limit` | a new checkpoint would go over the checkpoint memory cap (`"limit_kind":"memory"`) or count (`"count"`); `would_hold`, `limit`, `checkpoints` (largest first); nothing changed, drop one with `drop_checkpoint` |

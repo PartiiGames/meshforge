@@ -1050,6 +1050,79 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Drops `object` (and `with`) along `direction` (default straight
+    /// down) until it rests on `on`: with `contact` `full` (default) its
+    /// base reaches the lowest ground under its footprint, so no corner
+    /// floats; `first` stops at the first touch (a deck across two banks).
+    /// `sink` pushes it further in.
+    Place {
+        /// The object to move.
+        object: String,
+        /// The surface(s) to rest on: one object name or several.
+        on: NameList,
+        /// `[x, z]` for the centre of `object`'s box before dropping
+        /// (default: where it is). Only with a vertical direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<[f32; 2]>,
+        /// How far to push it in past the contact (default 0; houses on
+        /// terrain want a few cm; negative leaves a gap).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sink: Option<f32>,
+        /// Also tilt it so its up side follows the surface normal under its
+        /// footprint (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align_normal: Option<bool>,
+        /// Direction to drop along (default `[0, -1, 0]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// `full` (default) or `first`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact: Option<PlaceContact>,
+        /// More objects moved (and tilted) the same way: rails on a deck.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<Vec<String>>,
+    },
+    /// Moves `object` (and `with`) along one axis so a side (or the centre)
+    /// of its box lines up with a side (or the centre) of `to`'s box.
+    Align {
+        /// The object to move.
+        object: String,
+        /// The object to line up with (does not move).
+        to: String,
+        /// The axis to move along.
+        axis: Axis,
+        /// `object`'s box anchor: `min`, `center` (default) or `max`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<BoxAnchor>,
+        /// `to`'s box anchor (default: the same as `mode`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_mode: Option<BoxAnchor>,
+        /// Extra distance along the axis after lining up (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// More objects moved by the same amount.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<Vec<String>>,
+    },
+    /// Read-only contact lint: which objects touch, overlap or float. Fails
+    /// with `check_failed` when `require` is not met.
+    CheckContacts {
+        /// `"*"` (default: every object) or object names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<NameList>,
+        /// The ground object (terrain); default: the plane y = 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ground: Option<String>,
+        /// Surfaces closer than this touch (default 0.002).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// Most floating or intersecting objects allowed; more fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        require: Option<ContactRequire>,
+        /// Pairs listed (default 64, at most 1024; counts cover all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
     /// Poses a skinned object: rotations per joint, stored on the object
     /// (non-destructive: the bind mesh and its skin are unchanged). Preview
     /// and `query` show the posed mesh (linear blend skinning); `export_glb`
@@ -1080,6 +1153,161 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+}
+
+/// `place` contact rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceContact {
+    /// The base reaches the lowest surface under the footprint: nothing
+    /// floats; higher ground goes into the object.
+    Full,
+    /// Stops at the first touch (spans, lids, parts on parts).
+    First,
+}
+
+/// A box anchor along one axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxAnchor {
+    /// The low side.
+    Min,
+    /// The middle.
+    Center,
+    /// The high side.
+    Max,
+}
+
+/// `check_contacts` `require`: the most of each allowed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContactRequire {
+    /// Floating objects allowed (0: everything stands on something).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating: Option<usize>,
+    /// Intersecting pairs allowed (pairs with the ground do not count).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intersecting: Option<usize>,
+    /// Least `spread` a contact needs to hold a part up (world units; e.g.
+    /// 0.05): a part touching only at a point or along a sliver then floats.
+    /// Intersecting pairs always hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_support: Option<f32>,
+}
+
+/// `place` / `align` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlacementInfo {
+    /// What it was placed on or aligned to.
+    pub on: Vec<String>,
+    /// The translation applied (to `object` and `with`).
+    pub moved: [f32; 3],
+    /// `place`: how far it moved along the direction to reach contact,
+    /// before `sink` (positive: it floated that high; negative: it was
+    /// sunk that deep and came up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_closed: Option<f32>,
+    /// `place`: the sink applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<f32>,
+    /// `place`: where it touches (up to 4 points): `full`, the lowest ground
+    /// under the footprint; `first`, the first contact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_points: Vec<[f32; 3]>,
+    /// `place` `full`: how deep the highest ground under the footprint goes
+    /// into the object (the sink plus the ground's rise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_max: Option<f32>,
+    /// `place` `full`: footprint points with no surface under them
+    /// (overhangs).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missed: usize,
+    /// `place` with `align_normal`: how far it tilted, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<f32>,
+}
+
+/// `check_contacts` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContactsInfo {
+    /// Objects checked (the ground included).
+    pub objects: usize,
+    /// The ground object, or `"y=0"`.
+    pub ground: String,
+    /// The tolerance used.
+    pub tolerance: f32,
+    /// Pairs touching within the tolerance.
+    pub contact: usize,
+    /// Pairs whose surfaces cross or one inside the other.
+    pub intersecting: usize,
+    /// Pairs with close boxes but a gap between the surfaces.
+    pub gap: usize,
+    /// The floating objects: not connected (through contacts) to the
+    /// ground.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<FloatingInfo>,
+    /// Neighbouring pairs (boxes within the tolerance), up to `limit`:
+    /// `{a, b, kind: contact | intersecting | gap, distance}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<ContactPair>,
+}
+
+/// One pair of `check_contacts`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContactPair {
+    /// First object.
+    pub a: String,
+    /// Second object.
+    pub b: String,
+    /// `contact`, `intersecting` or `gap`.
+    pub kind: String,
+    /// Nearest distance between the surfaces (0 when intersecting).
+    pub distance: f32,
+    /// `contact`: vertices of either object within the tolerance of the
+    /// other (at least 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<usize>,
+    /// `contact`: how far apart those points spread (0: a single point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f32>,
+}
+
+/// One floating object of `check_contacts`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FloatingInfo {
+    /// The object.
+    pub object: String,
+    /// How far its group must drop to touch what is under it (absent
+    /// when nothing is under it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f32>,
+    /// What is under it (an object, or `"y=0"`), else the nearest grounded
+    /// object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<String>,
+    /// Objects it touches too thinly for `require.min_support`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weak: Vec<String>,
+    /// The base of the floating group it belongs to, when not itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// A command (or batch) that grounds the group, on the group's base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<serde_json::Value>,
+}
+
+/// One failure of a check command.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CheckFailure {
+    /// The object.
+    pub object: String,
+    /// `floating` or `intersecting`.
+    pub problem: String,
+    /// What is wrong and what to do, in words.
+    pub detail: String,
+    /// A command (or batch) that fixes it, when one can be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<serde_json::Value>,
 }
 
 /// `shrinkwrap` mode.
@@ -1523,6 +1751,9 @@ pub const ALL_OPS: &[&str] = &[
     "shrinkwrap",
     "snap_to_surface",
     "check_poke_through",
+    "place",
+    "align",
+    "check_contacts",
     "pose",
 ];
 
@@ -1587,6 +1818,9 @@ impl Command {
             Command::Shrinkwrap { .. } => "shrinkwrap",
             Command::SnapToSurface { .. } => "snap_to_surface",
             Command::CheckPokeThrough { .. } => "check_poke_through",
+            Command::Place { .. } => "place",
+            Command::Align { .. } => "align",
+            Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
         }
     }
@@ -2822,6 +3056,12 @@ pub struct CommandResult {
     /// `check_poke_through`: where the objects pass through each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poke_through: Option<PokeInfo>,
+    /// `place` / `align`: the move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementInfo>,
+    /// `check_contacts`: the contact graph and floating objects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<ContactsInfo>,
     /// `pose`: the object's pose now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
@@ -2978,6 +3218,18 @@ pub enum CommandError {
         op: String,
         /// The kernel's reason.
         reason: String,
+    },
+    /// A check command's `require` was not met (`check_contacts`). Nothing
+    /// changed; `failures` say what to fix, each with a `fix` command.
+    CheckFailed {
+        /// The op.
+        op: String,
+        /// What failed.
+        reason: String,
+        /// One entry per failing object.
+        failures: Vec<CheckFailure>,
+        /// What to do.
+        hint: String,
     },
     /// Import failed.
     Import {
@@ -3236,6 +3488,22 @@ impl fmt::Display for CommandError {
                 "op '{op}' is not in this build (meshforge was compiled without the '{feature}' feature); nothing was changed; {hint}"
             ),
             CommandError::OpFailed { op, reason } => write!(f, "{op} failed: {reason}"),
+            CommandError::CheckFailed {
+                op,
+                reason,
+                failures,
+                ..
+            } => {
+                write!(f, "{op} failed: {reason}")?;
+                let lines: Vec<&str> = failures.iter().take(8).map(|x| x.detail.as_str()).collect();
+                if !lines.is_empty() {
+                    write!(f, ": {}", lines.join("; "))?;
+                }
+                if failures.len() > 8 {
+                    write!(f, "; and {} more", failures.len() - 8)?;
+                }
+                Ok(())
+            }
             CommandError::Import { format, reason } => {
                 write!(f, "{format} import failed: {reason}")
             }
