@@ -1197,4 +1197,58 @@ mod tests {
             }
         }
     }
+
+    /// The exact weld (`weld(.., 0.0)`) against a frozen copy of the weld
+    /// before the open-addressing table (std `HashMap` on the key bits):
+    /// same positions bit for bit and same indices, with +-0, subnormals
+    /// and heavy duplication.
+    #[test]
+    fn exact_weld_matches_the_frozen_hashmap_weld() {
+        fn old_exact_weld(pts: &[Point3]) -> (Vec<Point3>, Vec<u32>) {
+            let mut out: Vec<Point3> = Vec::new();
+            let mut idx = Vec::with_capacity(pts.len());
+            let mut map: HashMap<[u32; 3], u32> = HashMap::new();
+            for p in pts {
+                let key = p.map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+                let i = *map.entry(key).or_insert_with(|| {
+                    out.push(*p);
+                    out.len() as u32 - 1
+                });
+                idx.push(i);
+            }
+            (out, idx)
+        }
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let vals = [0.0f32, -0.0, 1.0, -1.0, 1e-40, -1e-40, f32::MIN_POSITIVE, 7.5];
+        for case in 0..200 {
+            let n = (rnd() % 20_000) as usize;
+            // Few distinct values per coordinate: heavy duplication.
+            let k = 1 + rnd() % 64;
+            let pts: Vec<Point3> = (0..n)
+                .map(|_| {
+                    let mut p = [0f32; 3];
+                    for c in &mut p {
+                        let r = rnd();
+                        *c = if r % 2 == 0 {
+                            vals[(r >> 8) as usize % vals.len()]
+                        } else {
+                            ((r >> 8) % k) as f32 * 0.25
+                        };
+                    }
+                    p
+                })
+                .collect();
+            let (want_p, want_i) = old_exact_weld(&pts);
+            let (got_p, got_i) = weld(&pts, 0.0);
+            assert_eq!(got_i, want_i, "indices, case {case}");
+            let bits = |v: &[Point3]| v.iter().map(|q| q.map(f32::to_bits)).collect::<Vec<_>>();
+            assert_eq!(bits(&got_p), bits(&want_p), "positions, case {case}");
+        }
+    }
 }
