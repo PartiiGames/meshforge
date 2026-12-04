@@ -112,12 +112,14 @@ def print_memory(names, bcases, mcases):
     methods = set()
     for n, mo, bo, mp, bp, mm, bm in rows:
         # Under 1 MiB the page-granular numbers are noise: no ratio.
-        if mo is not None and bo is not None and max(mo, bo) >= 1024 and mo > 0:
+        if mo is not None and bo is not None and max(mo, bo) >= 1024 and mo > 0 and bo > 0:
             r = bo / mo
             ratios.append(r)
             rs = "**%.2fx**" % r if r >= 2.0 else "%.2fx" % r
         elif mo is not None and bo is not None and mo == 0 and bo >= 1024:
             rs = "ours 0"
+        elif mo is not None and bo is not None and bo == 0 and mo >= 1024:
+            rs = "Blender 0"
         else:
             rs = "–"
         methods.update(x for x in (mm, bm) if x)
@@ -125,7 +127,7 @@ def print_memory(names, bcases, mcases):
     print()
     if ratios:
         geo = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
-        print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side: **%.2fx**; "
+        print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side and neither side 0: **%.2fx**; "
               "%d of %d use less memory in meshforge." % (len(ratios), geo, sum(r > 1.0 for r in ratios), len(ratios)))
     print("MB = MiB. 'ours MB' / 'Blender MB': peak RSS during the op minus RSS just before it (the op's own memory, "
           "transients included); 'peak MB': the process's absolute peak during the op. Method: %s." % (

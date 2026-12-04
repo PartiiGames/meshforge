@@ -874,13 +874,21 @@ class Revolve(ModifierApply):
         self.segments = int(p["segments"])
         # Untimed: Blender's face orientation depends on the profile's direction;
         # pick use_normal_flip so the solid faces outwards (what a user checks).
+        # The probe uses few steps (the orientation does not depend on the step
+        # count), so it leaves almost no freed pages for the measured call
+        # (README "Peak memory"); MESHFORGE_BENCH_REVOLVE_PROBE_FULL=1 probes
+        # at full size, to check both give the same flip.
         self.flip = False
+        full = os.environ.get("MESHFORGE_BENCH_REVOLVE_PROBE_FULL") == "1"
+        self.segments = int(p["segments"]) if full else min(16, int(p["segments"]))
         obj = new_object("probe", me.copy())
         m = self._screw(obj)
         bpy.ops.object.modifier_apply(modifier=m.name)
         info = mesh_closed_volume(obj.data)
         self.flip = (info["signed_volume"] or 0.0) < 0.0
         remove_object(obj)
+        self.segments = int(p["segments"])
+        print("REVOLVE-PROBE steps=%d flip=%s" % (int(p["segments"]) if full else min(16, int(p["segments"])), self.flip))
 
     def _screw(self, obj):
         m = obj.modifiers.new("screw", "SCREW")
@@ -1595,7 +1603,10 @@ def spawn_mem_child(args, name, threads):
         return {"status": "error", "error": "spawn: %r" % e}
     for line in p.stdout.splitlines():
         if line.startswith("MEM "):
-            return json.loads(line[4:])
+            try:
+                return json.loads(line[4:])
+            except ValueError as e:
+                return {"status": "error", "error": "bad MEM line: %r" % e}
     return {"status": "error", "error": "child exit %s: %s" % (p.returncode, (p.stderr or p.stdout)[-300:])}
 
 
@@ -1718,6 +1729,7 @@ def main():
     }
 
     rc = 0
+    done = []
     for name in names:
         case = by_name.get(name)
         if case is None:
@@ -1745,12 +1757,19 @@ def main():
             print("RESULT %-26s min %10.3f ms  median %10.3f ms  mean %10.3f ms  out %s%s" % (
                 name, res["min_ms"], res["median_ms"], res["mean_ms"], res["output_counts"],
                 "" if res.get("expect_match", True) else "  (DIFFERS FROM cases.json expect)"))
-        # Peak memory: untimed, after this case's timing, in a fresh process.
-        if res["status"] == "ok" and os.environ.get("MESHFORGE_BENCH_MEM", "1") != "0":
-            res["mem"] = spawn_mem_child(args, name, argv_threads)
-            print("MEMORY %s %s" % (name, json.dumps(res["mem"])))
         if args.out:
             merge_out(args.out, header, res)
+        done.append(res)
+    # Peak memory: untimed, after every case is timed (as meshforge-bench), one
+    # fresh Blender process per case, so no timed case follows a memory child.
+    if os.environ.get("MESHFORGE_BENCH_MEM", "1") != "0":
+        for res in done:
+            if res["status"] != "ok":
+                continue
+            res["mem"] = spawn_mem_child(args, res["name"], argv_threads)
+            print("MEMORY %s %s" % (res["name"], json.dumps(res["mem"])))
+            if args.out:
+                merge_out(args.out, header, res)
     return rc
 
 

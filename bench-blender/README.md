@@ -419,65 +419,20 @@ delta collapses (subdivide_cc_sphere64_l3 read 0.1 MiB for a 129k-face
 result). In a fresh process the op's allocations land on new pages. Fair: the
 same kernel counter, reset, trim and bracketed region on both sides, same
 input bytes, same thread count. Limits: it is the op's first call in the
-process, so any one-time lazy initialisation of either tool counts (for
-Blender about 2.5 MiB on the tiny cases); RSS counts touched pages, not
+process, so any one-time lazy initialisation of either tool counts: for
+Blender's gltf_export the glTF add-on's first call keeps about 14.3 MiB
+resident (a second call keeps 36 KiB; a local check of the first call on a
+cube read 14.1 MiB), and on the tiny cases 0.5-4.5 MiB. The Revolve case
+picks Blender's normal flip with a 16-step probe revolve before the measured
+call (the orientation does not depend on the step count), so the probe
+leaves almost no freed pages behind; a full-size probe made the measured
+call reuse its pages (0 MiB in 2 of 3 rounds). RSS counts touched pages, not
 reserved address space. If `clear_refs` is not writable, `method` says
 `noreset (lower bound)` and `status` is `unknown` unless the op raised the
 old peak; off Linux `status` is `unsupported`. `MESHFORGE_BENCH_MEM=0` skips
 the pass on both sides.
 
-### Results: peak memory (2026-12-04, boat.dev xlarge, sandbox bx_ka7cy6cw, 16 vCPU AMD EPYC, kernel 6.8.0-117, 4 threads, branch `bench-memory` at 7a2efd5)
-
-Median of 3 rounds (each round: every case timed, then its fresh-process
-memory pass). 1-min load at timing start 0.97, at the end 1.24. MB = MiB;
-"ours MB" / "Blender MB" = the op's own memory, "peak MB" = absolute process
-peak. Ratios only where one side reaches 1 MiB. Method check on the same VM:
-50 MiB touched after a 210 MiB earlier peak reads 50.0 MiB.
-
-| case | ours MB | Blender MB | Blender/ours | ours peak MB | Blender peak MB |
-|---|---:|---:|---:|---:|---:|
-| extrude_faces | 10.2 | 122 | 11.97x | 56.6 | 720 |
-| subdivide_cc_cube_l2 | 0.19 | 0.57 | – | 4.15 | 299 |
-| subdivide_cc_cube_l3 | 0.28 | 0.57 | – | 4.23 | 298 |
-| subdivide_cc_sphere64_l2 | 3.51 | 16.6 | 4.72x | 7.99 | 312 |
-| subdivide_cc_sphere64_l3 | 14.9 | 80.0 | 5.36x | 19.4 | 377 |
-| mirror_x | 58.2 | 166 | 2.85x | 104 | 538 |
-| merge_by_distance | 97.0 | 147 | 1.52x | 199 | 764 |
-| vertex_normals | 7.00 | 22.0 | 3.14x | 95.1 | 382 |
-| gltf_export | 181 | 753 | 4.17x | 345 | 1158 |
-| bevel | 8.33 | 25.2 | 3.02x | 16.3 | 332 |
-| bevel_s1 | 7.76 | 25.0 | 3.22x | 15.7 | 330 |
-| bevel_s2 | 8.16 | 27.2 | 3.33x | 16.1 | 332 |
-| bevel_s5 | 9.04 | 38.6 | 4.27x | 17.0 | 347 |
-| boolean_union | 11.7 | 94.1 | 8.02x | 18.1 | 396 |
-| boolean_difference | 18.1 | 109 | 6.02x | 23.8 | 411 |
-| uv_unwrap_pack | 22.8 | 8.31 | 0.36x | 32.3 | 339 |
-| uv_project_pack | 11.9 | 8.31 | 0.70x | 21.4 | 340 |
-| uv_project_body | 5.97 | 2.25 | 0.38x | 11.8 | 313 |
-| decimate_50pct | 375 | 715 | 1.91x | 463 | 1073 |
-| decimate_50pct_guard | 500 | 628 | 1.26x | 588 | 985 |
-| decimate_10pct | 397 | 590 | 1.49x | 486 | 949 |
-| decimate_10pct_guard | 511 | 702 | 1.37x | 600 | 1059 |
-| revolve_vase | 16.7 | not valid (see below) | – | 20.7 | 331 |
-| loft_circle_square | 1.71 | 2.29 | 1.34x | 5.81 | 300 |
-| sweep_pipe_knot | 9.35 | 11.5 | 1.23x | 13.4 | 307 |
-| helix_spring | 3.46 | 2.12 | 0.61x | 7.33 | 299 |
-| text_ttf | 1.78 | 2.41 | 1.36x | 5.77 | 301 |
-| array_linear | 5.94 | 4.06 | 0.68x | 10.2 | 299 |
-| array_linear_merge | 22.5 | 27.8 | 1.23x | 26.7 | 325 |
-| array_radial | 0.41 | 0.07 | – | 4.66 | 299 |
-| stl_export | 15.1 | 0.07 | 0.00x | 40.3 | 316 |
-| stl_import | 58.2 | 26.1 | 0.45x | 93.7 | 373 |
-
-Geometric mean Blender/ours over 28 cases (revolve_vase and sub-1-MiB cases excluded): 1.52x; meshforge uses less in 21 of 28.
-
-Our side is stable to about 2% between rounds; Blender's varies more
-(mirror_x 166-209 MB, decimate 600-760 MB). Not valid: **revolve_vase** on
-Blender's side (0, 11.2, 0 MB): its case class applies a full-size probe
-revolve in `__init__` (to pick the normal flip), so the measured call reuses
-the probe's freed pages. meshforge uses more memory on the UV cases, helix,
-linear/radial array, STL export (Blender streams triangles to the file; we
-build the buffer first) and STL import.
+RESULTS-PLACEHOLDER
 
 ## meshforge-bench: the contract for the Rust side
 

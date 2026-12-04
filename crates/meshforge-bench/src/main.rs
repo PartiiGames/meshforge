@@ -572,25 +572,44 @@ fn mem_child(args: &Args, name: &str) -> Value {
         Ok(e) => e,
         Err(e) => return json!({ "status": "error", "error": format!("current_exe: {e}") }),
     };
-    let out = std::process::Command::new(exe)
-        .args([
-            "--cases",
-            &args.cases,
-            "--threads",
-            &args.threads.to_string(),
-        ])
+    let child = std::process::Command::new(exe)
+        .args(["--cases", &args.cases, "--threads", &args.threads.to_string()])
         .args(["--case", name, "--mem-pass"])
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
-        .output();
-    match out {
-        Err(e) => json!({ "status": "error", "error": format!("spawn: {e}") }),
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return json!({ "status": "error", "error": format!("spawn: {e}") }),
+    };
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut s);
+        s
+    });
+    // Same limit as the Blender side (3600 s).
+    let deadline = Instant::now() + std::time::Duration::from_secs(3600);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("timeout after 3600 s".to_string());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => break Err(format!("wait: {e}")),
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    match status {
+        Err(e) => json!({ "status": "error", "error": e }),
+        Ok(st) => text
             .lines()
             .find_map(|l| l.strip_prefix("MEM "))
             .and_then(|j| serde_json::from_str(j).ok())
-            .unwrap_or_else(
-                || json!({ "status": "error", "error": format!("child exit {}", o.status) }),
-            ),
+            .unwrap_or_else(|| json!({ "status": "error", "error": format!("child exit {st}") })),
     }
 }
 
