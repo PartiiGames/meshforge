@@ -1868,8 +1868,8 @@ side (default: the same as `mode`), plus `offset`:
 ```
 
 `check_contacts` is the lint that ends a build. It changes nothing (no undo
-step). `objects` (default `"*"`, every object), `ground` (the terrain
-object; default the plane y = 0), `tolerance` (default 0.002: surfaces
+step). `objects` (default `"*"`, every object; the ground is always
+added), `ground` (the terrain object; default the plane y = 0), `tolerance` (default 0.002: surfaces
 closer than this touch). Every pair whose boxes come within the tolerance
 is one of:
 
@@ -1893,7 +1893,7 @@ apply` keeps the session unchanged when any command fails, so the build
 lands only when it passes:
 
 ```json
-{"op":"check_contacts","ground":"hill","require":{"floating":0}}
+{"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}
 ```
 
 A floating rail fails like this:
