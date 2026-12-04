@@ -1020,6 +1020,66 @@ class CurvePipe:
         return c, extra
 
 
+def ttf_kerning_table(path):
+    """The font's own kerning, read from the file (no Blender involved):
+    (pairs, cap) where pairs maps (left char code, right char code) to the
+    `kern` table value in font units and cap is the OS/2 cap height. Reads
+    what meshforge's layout uses: `kern` version 0, horizontal format-0
+    subtables without cross-stream or variation; glyph ids from the
+    (3, 1) / (0, *) cmap format-4 subtable."""
+    with open(path, "rb") as f:
+        b = f.read()
+    n = struct.unpack_from(">H", b, 4)[0]
+    tables = {}
+    for i in range(n):
+        tag = b[12 + 16 * i:16 + 16 * i].decode("latin-1")
+        tables[tag] = struct.unpack_from(">II", b, 12 + 16 * i + 8)
+    # cmap format 4: char code -> glyph id.
+    co = tables["cmap"][0]
+    sub = None
+    for i in range(struct.unpack_from(">H", b, co + 2)[0]):
+        pid, eid, off = struct.unpack_from(">HHI", b, co + 4 + 8 * i)
+        if (pid, eid) == (3, 1) or (pid == 0 and sub is None):
+            if struct.unpack_from(">H", b, co + off)[0] == 4:
+                sub = co + off
+    if sub is None:
+        raise ValueError("no cmap format 4 subtable")
+    seg = struct.unpack_from(">H", b, sub + 6)[0] // 2
+    ends = struct.unpack_from(">%dH" % seg, b, sub + 14)
+    starts = struct.unpack_from(">%dH" % seg, b, sub + 16 + 2 * seg)
+    deltas = struct.unpack_from(">%dh" % seg, b, sub + 16 + 4 * seg)
+    ro_at = sub + 16 + 6 * seg
+    ranges = struct.unpack_from(">%dH" % seg, b, ro_at)
+
+    def gid(code):
+        for k in range(seg):
+            if starts[k] <= code <= ends[k]:
+                if ranges[k] == 0:
+                    return (code + deltas[k]) & 0xFFFF
+                g = struct.unpack_from(">H", b, ro_at + 2 * k + ranges[k] + 2 * (code - starts[k]))[0]
+                return (g + deltas[k]) & 0xFFFF if g else 0
+        return 0
+
+    by_gid = {}
+    if "kern" in tables:
+        ko = tables["kern"][0]
+        ver, nt = struct.unpack_from(">HH", b, ko)
+        if ver == 0:
+            at = ko + 4
+            for _ in range(nt):
+                _sv, length, cov = struct.unpack_from(">HHH", b, at)
+                horizontal, minimum, cross = cov & 1, cov & 2, cov & 4
+                if (cov >> 8) == 0 and horizontal and not cross and not minimum:
+                    npairs = struct.unpack_from(">H", b, at + 6)[0]
+                    for j in range(npairs):
+                        l, r, v = struct.unpack_from(">HHh", b, at + 14 + 6 * j)
+                        by_gid.setdefault((l, r), v)
+                at += length
+    oo = tables["OS/2"][0]
+    cap = struct.unpack_from(">h", b, oo + 88)[0] if struct.unpack_from(">H", b, oo)[0] >= 2 else 0
+    return by_gid, gid, cap
+
+
 class Text:
     """A text object with the case's TrueType font, converted to a mesh. Size
     is set so a capital H is `cap_height` tall (measured untimed at size 1: the
@@ -1027,7 +1087,8 @@ class Text:
     depth / 2 (Blender extrudes both ways), resolution_u = curve_segments,
     left aligned with the baseline at y = 0. Timed: evaluation +
     new_from_object of a fresh text object (font loaded once, untimed)."""
-    impl = "text object (FONT curve, extrude, resolution_u) evaluated + bpy.data.meshes.new_from_object"
+    impl = ("text object (FONT curve, extrude, resolution_u, the font's kern pairs as per-character kerning) "
+            "evaluated + bpy.data.meshes.new_from_object; counts after an untimed Merge by Distance")
 
     def __init__(self, base, case):
         p = case["op_params"]
@@ -1048,6 +1109,32 @@ class Text:
         remove_object(obj)
         bpy.data.meshes.remove(me)
         self.size = float(p["cap_height"]) / self.h_at_size1
+        # Font kerning (untimed setup). Blender 5.0.1 does not apply the
+        # font's `kern` table (measured: README, text_ttf), so the pairs are
+        # set as per-character kerning, as a user would in edit mode, to lay
+        # out the same glyph positions as meshforge, which applies them.
+        # body_format[i].kerning moves the characters after i. Its world
+        # step per unit differs between pairs (measured on 5.0.1: 0.0354 for
+        # "HH", 0.0310 for "RG" at this size; linear in the value), so it is
+        # measured on each kerned pair itself: the right glyph's shift for
+        # kerning 1 on the left one.
+        pairs, gid, cap_units = ttf_kerning_table(os.path.join(REPO_ROOT, p["font"]))
+        if cap_units <= 0:
+            raise ValueError("font has no OS/2 cap height")
+        world_per_unit_font = float(p["cap_height"]) / cap_units
+        self.kerns = []
+        for i in range(1, len(self.body)):
+            a, c = self.body[i - 1], self.body[i]
+            if c.isspace():
+                continue
+            v = pairs.get((gid(ord(a)), gid(ord(c))), 0)
+            if v:
+                step = self._max_x(a + c, 1.0) - self._max_x(a + c, None)
+                # The probe assumes the right glyph ends the pair; a left
+                # glyph that overhangs it would give 0 or a wrong step.
+                if not (1e-5 < step < 1.0):
+                    raise ValueError(f"kerning step {step} for {a + c!r} out of range")
+                self.kerns.append((i - 1, a + c, v, step, v * world_per_unit_font / step))
 
     def _curve(self, body, size):
         cu = bpy.data.curves.new("text", "FONT")
@@ -1061,25 +1148,67 @@ class Text:
         cu.offset = 0.0
         return cu
 
+    def _max_x(self, body, kern0):
+        cu = self._curve(body, self.size)
+        if kern0 is not None:
+            cu.body_format[0].kerning = kern0
+        obj = new_object("probe", cu)
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        me = bpy.data.meshes.new_from_object(obj.evaluated_get(dg))
+        xs = np.empty(len(me.vertices) * 3)
+        me.vertices.foreach_get("co", xs)
+        remove_object(obj)
+        bpy.data.meshes.remove(me)
+        return float(xs.reshape(-1, 3)[:, 0].max())
+
     def prepare(self, i):
-        self.obj = new_object("text", self._curve(self.body, self.size))
+        cu = self._curve(self.body, self.size)
+        for at, _pair, _v, _step, k in self.kerns:
+            cu.body_format[at].kerning = k
+        self.obj = new_object("text", cu)
         self.out = None
+        self.welded = None
 
     def run(self):
         dg = bpy.context.evaluated_depsgraph_get()
         dg.update()
         self.out = bpy.data.meshes.new_from_object(self.obj.evaluated_get(dg))
 
+    def _weld(self):
+        """Untimed: Blender's result after Merge by Distance (1e-6). Its caps
+        are separate from the walls; welded, it has the structure of
+        meshforge's closed solid, and its counts are the case's counts
+        (README, text_ttf). Positions do not move."""
+        if self.welded is None:
+            bm = bmesh.new()
+            bm.from_mesh(self.out)
+            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+            me = bpy.data.meshes.new("text_welded")
+            bm.to_mesh(me)
+            bm.free()
+            self.welded = me
+        return self.welded
+
     def dump(self, path):
-        write_meshfile(path, self.out)
+        write_meshfile(path, self._weld())
 
     def finish(self):
-        me = self.out
+        raw = self.out
+        me = self._weld()
         c = mesh_counts(me)
         extra = mesh_closed_volume(me)
+        raw_q = mesh_closed_volume(raw)
         extra.update({"size": self.size, "h_height_at_size_1": self.h_at_size1,
-                      "depth_at_size_1": self.depth_at_size1})
+                      "depth_at_size_1": self.depth_at_size1,
+                      "counts_are": "after an untimed Merge by Distance (1e-6); raw_counts = as new_from_object returned them",
+                      "raw_counts": mesh_counts(raw),
+                      "raw_boundary_edges": raw_q["boundary_edges"],
+                      "raw_nonmanifold_edges": raw_q["nonmanifold_edges"],
+                      "kern_pairs": [{"pair": pair, "font_units": v, "world_per_kerning_unit": step,
+                                      "kerning": k} for _at, pair, v, step, k in self.kerns]})
         remove_object(self.obj)
+        bpy.data.meshes.remove(raw)
         bpy.data.meshes.remove(me)
         return c, extra
 

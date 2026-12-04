@@ -962,8 +962,12 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                 let rr = vs_reference(&g, &b, &m, &rf, samples, &tol, case)?;
                 metrics["vs_reference"] = rr.json;
                 summary += &rr.summary;
-                if v != "match" {
-                    if case["quality"]["self_reference"].as_bool() == Some(true) {
+                let own_ref = case["quality"]["self_reference"].as_bool() == Some(true);
+                // With an own-build reference, a direct ours-vs-Blender
+                // "within tolerance" (the case's tol_* thresholds) stands:
+                // it does not rest on the reference.
+                if v != "match" && !(own_ref && v == "within tolerance") {
+                    if own_ref {
                         // The reference is our own construction: it cannot
                         // judge us against Blender (README "Reference surfaces").
                         v = "unjudged (own reference)".into();
