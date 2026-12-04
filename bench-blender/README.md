@@ -435,6 +435,60 @@ reserved address space. If `clear_refs` is not writable, `method` says
 old peak; off Linux `status` is `unsupported`. `MESHFORGE_BENCH_MEM=0` skips
 the pass on both sides.
 
+### Results: speed and peak memory, every case (2026-12-04, boat.dev xlarge, sandbox bx_42zvxuv5, 16 vCPU AMD EPYC, kernel 6.8.0-117, 4 threads, branch `bench-memory` at ff3abe0)
+
+Median of 3 rounds (each round: every case timed, then its fresh-process
+memory pass); full gate green in the same sandbox before timing. 1-min load
+at timing start 0.95, at the end 1.94 (Blender's own threads). MB = MiB;
+"ours MB" / "Blender MB" = the op's own memory, "peak MB" = absolute process
+peak. Memory ratios only where both sides are above 0 and one reaches 1 MiB.
+Method check on the same VM: 50 MiB touched after a 210 MiB earlier peak
+reads 50.0 MiB.
+
+| case | ours ms | Blender ms | speed-up | quality | ours MB | Blender MB | Blender/ours | ours peak MB | Blender peak MB |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| extrude_faces | 6.784 | 270 | 39.87x | match | 10.2 | 120 | 11.75x | 56.6 | 719 |
+| subdivide_cc_cube_l2 | 0.002 | 0.442 | 201.37x | match | 0.20 | 2.57 | 13.14x | 4.19 | 304 |
+| subdivide_cc_cube_l3 | 0.007 | 0.655 | 88.89x | match | 0.26 | 0.58 | – | 4.24 | 303 |
+| subdivide_cc_sphere64_l2 | 0.683 | 10.5 | 15.45x | match | 3.60 | 16.5 | 4.59x | 8.12 | 314 |
+| subdivide_cc_sphere64_l3 | 3.385 | 77.7 | 22.96x | match | 14.9 | 75.9 | 5.08x | 19.5 | 379 |
+| mirror_x | 13.7 | 84.8 | 6.20x | match | 58.2 | 200 | 3.44x | 104 | 564 |
+| merge_by_distance | 43.7 | 685 | 15.66x | match | 97.0 | 147 | 1.52x | 199 | 765 |
+| vertex_normals | 3.717 | 6.043 | 1.63x | within tolerance | 6.97 | 22.0 | 3.15x | 95.1 | 381 |
+| gltf_export | 93.9 | 634 | 6.75x | match | 181 | 755 | 4.18x | 345 | 1160 |
+| bevel | 4.741 | 20.5 | 4.33x | within tolerance | 8.37 | 23.2 | 2.77x | 16.3 | 334 |
+| bevel_s1 | 4.395 | 15.1 | 3.44x | match | 7.74 | 38.9 | 5.02x | 15.7 | 344 |
+| bevel_s2 | 4.393 | 18.2 | 4.14x | match | 8.14 | 38.8 | 4.77x | 16.1 | 348 |
+| bevel_s5 | 5.015 | 16.9 | 3.36x | within tolerance | 8.84 | 38.8 | 4.39x | 16.8 | 349 |
+| boolean_union | 6.782 | 125 | 18.47x | match | 11.6 | 96.2 | 8.27x | 18.2 | 397 |
+| boolean_difference | 14.4 | 374 | 26.01x | match | 17.4 | 109 | 6.25x | 23.0 | 410 |
+| uv_unwrap_pack | 57.7 | 22.3 | 0.39x | within tolerance | 23.4 | 6.32 | 0.27x | 33.0 | 338 |
+| uv_project_pack | 6.247 | 23.2 | 3.72x | within tolerance | 11.9 | 6.31 | 0.53x | 21.4 | 338 |
+| uv_project_body | 3.689 | 9.754 | 2.64x | within tolerance | 5.96 | 2.25 | 0.38x | 11.8 | 315 |
+| decimate_50pct | 807 | 3935 | 4.88x | differs | 375 | 746 | 1.99x | 463 | 1104 |
+| decimate_50pct_guard | 3165 | 4160 | 1.31x | differs | 500 | 744 | 1.49x | 588 | 1104 |
+| decimate_10pct | 1452 | 7991 | 5.50x | differs | 397 | 703 | 1.77x | 486 | 1061 |
+| decimate_10pct_guard | 8958 | 7287 | 0.81x | differs | 511 | 710 | 1.39x | 600 | 1069 |
+| revolve_vase | 4.585 | 6.970 | 1.52x | match | 16.6 | 25.5 | 1.53x | 20.8 | 325 |
+| loft_circle_square | 0.545 | 12.2 | 22.31x | match | 1.86 | 0.29 | 0.16x | 5.93 | 300 |
+| sweep_pipe_knot | 1.867 | 2.404 | 1.29x | within tolerance | 9.20 | 8.14 | 0.88x | 13.3 | 305 |
+| helix_spring | 1.128 | 1.194 | 1.06x | within tolerance | 4.65 | 0.12 | 0.03x | 8.48 | 297 |
+| text_ttf | 1.022 | 1.687 | 1.65x | within tolerance | 1.88 | 2.48 | 1.32x | 5.91 | 301 |
+| array_linear | 0.223 | 1.239 | 5.56x | match | 3.06 | 4.06 | 1.33x | 7.48 | 299 |
+| array_linear_merge | 4.849 | 7.307 | 1.51x | match | 21.4 | 25.9 | 1.21x | 25.7 | 329 |
+| array_radial | 0.014 | 0.459 | 33.86x | match | 0.34 | 2.07 | 6.08x | 4.63 | 303 |
+| stl_export | 9.710 | 25.1 | 2.59x | match | 15.2 | 0.07 | 0.00x | 40.5 | 315 |
+| stl_import | 27.4 | 26.5 | 0.97x | match | 58.2 | 26.3 | 0.45x | 93.8 | 374 |
+
+Speed: geometric mean 5.31x over 32 cases, 22 at 2x or better.
+Memory: geometric mean Blender/ours 1.49x over 31 cases (both sides > 0, one side >= 1 MiB); meshforge uses less in 23 of 31. Without stl_export: 1.80x (stl_export alone pulls the mean down 18%).
+
+Our memory is stable to about 2% between rounds; Blender's varies more
+(bevel 23-43 MB, array_linear_merge 26-39 MB, the tiny cases 0.5-4.6 MB).
+stl_export alone pulls the memory mean down about 18%: Blender streams
+triangles to the file, we build the buffer first. meshforge also uses more
+memory on the UV cases, loft, sweep, helix (Blender 0.12 MB) and STL import.
+
 ## meshforge-bench: the contract for the Rust side
 
 The runners call it as:
