@@ -46,6 +46,7 @@ use crate::weights::skeleton_roles::{base_name, Rig};
 const SH: f32 = 0.15;
 
 /// The spine chain, hips first, and its blend.
+#[derive(Clone)]
 pub(super) struct SpineChain {
     joints: Vec<u16>,
     /// `b[i]`: the boundary between `joints[i]` and `joints[i + 1]`.
@@ -92,6 +93,17 @@ impl SpineChain {
             joints: chain,
             h,
         })
+    }
+
+    /// DIAG (front-split branch, design §20.12, not for merge): the same
+    /// chain with every boundary lowered by `d` of the chain's height.
+    pub(super) fn lowered(&self, d: f32) -> SpineChain {
+        let span = self.h / SH;
+        SpineChain {
+            joints: self.joints.clone(),
+            b: self.b.iter().map(|&b| b - d * span).collect(),
+            h: self.h,
+        }
     }
 
     /// Whether `j` is on the chain.

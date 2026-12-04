@@ -172,6 +172,14 @@ pub fn auto_weights_with(
             clavicle::soft_top_k(&mut body_w, rows, k_out);
         }
     }
+    // DIAG (front-split, design §20.12, not for merge): `MF_SD` lowers the
+    // clavicle pass's spread boundaries by that share of the chain's height
+    // (the hip pass keeps `chain`).
+    let clav_chain = match std::env::var("MF_SD").ok().and_then(|x| x.parse::<f32>().ok()) {
+        Some(d) => chain.as_ref().map(|c| c.lowered(d)),
+        None => None,
+    };
+    let chain = clav_chain.or(chain);
     if opts.clavicle_sternum {
         clavicle::clavicle_sternum_pass(
             &mut body_w,
