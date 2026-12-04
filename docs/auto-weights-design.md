@@ -2160,6 +2160,44 @@ shoulders back 20° and no tee cell worse than `leak-fix-b` by more than 5;
 raised-arm poses; locality 0.002 outside the back-armpit region (with the
 region committed before the bundle).
 
+**First run (boat bx_gmu3uvbg, branch `armpit-hband` 375a0f2, hook
+`MF_HF`): flat; criteria 1, 2 and 4 fail.** The off setting is bf7ce02's
+weights.
+- *Arm share against MakeHuman* (L and R averaged, at 0.5 / 0.6 / 0.7 /
+  0.8 / 0.9 of the half span). F moves it by at most 0.03 at any cell:
+
+  | file | MakeHuman | off | F 4 | F 9 | F 16 |
+  |---|---|---|---|---|---|
+  | hero man full | .02 .03 .09 .30 .52 | .04 .10 .23 .40 .55 | .04 .09 .21 .38 .54 | .04 .09 .20 .37 .54 | .04 .09 .20 .37 .55 |
+  | hero man game | .02 .03 .09 .30 .30 | .02 .08 .20 .38 .38 | .02 .07 .17 .33 .33 | .02 .06 .15 .32 .32 | .02 .06 .15 .31 .31 |
+  | hero woman full | .07 .22 .03 .20 .60 | .02 .07 .11 .38 .36 | .02 .06 .10 .35 .33 | .02 .05 .09 .34 .31 | .02 .06 .09 .33 .30 |
+  | hero woman game | .04 .03 .03 .20 .20 | .00 .08 .08 .39 .39 | .00 .07 .07 .36 .36 | .00 .07 .07 .34 .34 | .00 .07 .07 .34 .34 |
+
+  The man's full tier at 0.7 stays 0.11 over MakeHuman even at F 16. The
+  cast bodies move the same way, by 0.00–0.06.
+- *Shoulders back 20°*: ridge 0 at every F on both heroes (game, full).
+- *Tee cells* (body rows → port tee): mixed, and several cells are worse
+  by more than 5. Man full, off → F 9: shoulders forward-down 75.5 → 57.5,
+  hunch 47.8 → 20.1, but shoulders back 19.2 → 35.3 and the forward
+  raised twist 83.2 → 92.3. Man game, shoulders forward-down 37.8 → 57.1.
+  Woman full, big shrug 84.8 → 101.6. Tall game, arms raise 65.1 → 79.6
+  and shoulders back 37.0 → 52.5.
+- *Locality against bf7ce02, outside back-armpit, 37 files*: fails on
+  every file. Rows over 0.002: 28,627 (F 4), 32,777 (F 9) and 34,520
+  (F 16). The largest change is 0.41–0.45, on the neck, the front of the
+  underarm, the flanks and the belly. So a change to `H` inside the band
+  moves rows far outside it, through the global solve and then through the
+  passes that read the solved rows.
+
+Reading: the band shortens the blur, but the profile hardly moves, because
+the rows at 0.7 lie 1–2 cm from rows that already attach to the arm (the
+attachment boundary itself sits at about 0.73, finding 1). The diffusion
+width is not what sets 0.7, and an in-solve change is not local on this
+pipeline. This is the sixth flat armpit run, so the approach changes again.
+The candidates are a post-solve rule on the arm share at the back of the
+armpit, or moving the attachment boundary outward by more than §20.9.1's
+plane did. Either needs a new note.
+
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
@@ -2305,3 +2343,89 @@ eda9df1. The far-row limit stays at eda9df1's 0.04955.
 - [PP93] U. Pinkall, K. Polthier. *Computing Discrete Minimal Surfaces and Their Conjugates.* Experimental Mathematics 2(1), 1993.
 - [JKS13] A. Jacobson, L. Kavan, O. Sorkine-Hornung. *Robust Inside-Outside Segmentation using Generalized Winding Numbers.* ACM Trans. Graph. 32(4), Article 33 (SIGGRAPH 2013).
 - [DMSB99] M. Desbrun, M. Meyer, P. Schröder, A. Barr. *Implicit Fairing of Irregular Meshes using Diffusion and Curvature Flow.* SIGGRAPH 1999.
+
+### 20.12 Front midline: why Chest loses about 0.25 to Spine2 (design note, no fix runs)
+
+hlab's older hero bow is 111° on bf7ce02 against MakeHuman's 54°. Our
+`tee_older_panel` (branch `bow-measure`, boat bx_8t6ausn8) finds the panel's
+worst bow edge on bf7ce02's rows, carried to the tee by our port, on the
+front midline at the Chest joint's height: x −2…0, y 115–116, z 17 cm.
+There the tee has Chest 0.40–0.53 and Spine2 0.38–0.44, against
+MakeHuman's Chest 0.66–0.72 and Spine2 0.15–0.20, and no UpperChest. In
+this note the joints have hlab's names: Spine1 = `hl_spine04` (103 cm on
+the older body), Spine2 = `mixamorig:Spine1` (110), Chest = `hl_spine02`
+(116), UpperChest = `mixamorig:Spine2` (129).
+
+**Dump** (boat bx_e9n735qp, branch `diag-front` 02d14be: `diag-armpit`'s
+print-only hooks, solved with `for_correctives_runtime`; determinism
+passes). The older body's uncut full and game tiers, rows within 2 cm of
+the front midline at y 112, 116 and 120 cm and at x ±4, y 116, plus 1- and
+2-ring neighbours (70 and 43 rows). Rows near the midline, full tier,
+weights as Chest / Spine2 / UpperChest / Spine1:
+
+| y (cm) | attached to | raw heat | after the clavicle pass (final) | MakeHuman |
+|---|---|---|---|---|
+| 110.8 | Spine1 + Spine2 | .06 .15 .00 .15 | .03 .55 .00 .42 | .34 .43 .00 .21 |
+| 112.5 | Spine1 + Spine2 | .06 .15 .00 .14 | .17 .57 .00 .26 | .52 .31 .00 .15 |
+| 114.9 | Spine1 + Spine2 | .06 .14 .00 .13 | .40 .48 .00 .12 | .67 .21 .01 .11 |
+| 118.1 | Chest | .07 .11 .00 .10 | .66 .30 .00 .04 | .75 .13 .05 .07 |
+| 120.2 | both clavicles | .00 .09 .00 .08 | .78 .19 .00 .03 | .77 .08 .11 .04 |
+| 121.6 | both clavicles | .00 .08 .00 .07 | .82 .13 .02 .03 | .80 .03 .17 .00 |
+
+Means over all the dumped rows (full tier): raw heat has the two
+clavicles at 0.22 each, Chest 0.04, Spine2 0.12, Spine1 0.11. After the
+clavicle pass the clavicles hold 0.02 each, Chest 0.48, Spine2 0.32 and
+Spine1 0.15. MakeHuman has Chest 0.58, Spine2 0.19, UpperChest 0.11 and
+Spine1 0.11. The game tier matches within 0.05. The locality cut, the twist
+ramp and the later passes change nothing here.
+
+**Mechanism.**
+1. Raw heat gives the front midline mostly to the clavicles (0.4–0.5 of
+   the row together). Below the Chest joint's head (116 cm) the rows attach
+   to the Spine2 segment (110–116), so Chest's raw share is only 0.06, and
+   UpperChest's is 0 everywhere below 122.
+2. The clavicle pass caps the girdle and hands the excess (0.4–0.6 of the
+   row) to the spine chain by height (`SpineChain::push`, §20, `SH` =
+   0.15). Joint `Ji` owns the heights from its own head `yi` up to
+   `y(i+1)`, blended over ±`SH`·chain height (±5.6 cm here). At 115 cm that
+   gives Chest 0.37 and Spine2 0.62 of the moved weight. Together with
+   the raw rows, that makes the final 0.40 / 0.48.
+3. MakeHuman's transitions sit lower. The Chest/Spine2 crossover is at
+   about 111.7 cm, 4.3 cm under the Chest head, and UpperChest already
+   carries 0.05–0.17 at 118–122 cm, where ours has 0. The same rule puts
+   UpperChest's lower boundary at 129 − 5.6 = 123.4 cm.
+
+So the 0.25 that Chest loses to Spine2 at the worst edge comes from where
+the spine spread puts the chain's boundaries: at each joint's head, about
+4–5 cm higher than MakeHuman's. The heat solve itself gives Chest almost
+nothing there either way.
+
+**Proposal: lower the spread's boundaries.** In `SpineChain`, put the
+boundary between `J(i−1)` and `Ji` at `yi − δ` instead of `yi`, with
+`δ` a fixed share of the chain's height. 4.5 cm on the older body is
+0.12 of 37 cm; for comparison, `SH` = 0.15 is 5.6 cm here. Checked by
+hand against the dump, with the same blend:
+- the Chest boundary moves to 111.5 cm (MakeHuman's crossover is 111.7);
+- at 115 cm, Chest gets about 0.8 of the moved weight instead of 0.37.
+  With moved ≈ 0.45, the final is about Chest 0.6 and Spine2 0.25
+  (MakeHuman 0.67 and 0.21);
+- at 121.6 cm, UpperChest gets 0.15 of the moved weight (MakeHuman 0.17).
+
+The hip crease pass uses the same chain for the belly (§16, §20). The
+first run keeps it as it is and changes only the clavicle pass's push
+(one hook, `δ` at 0, 0.08, 0.12 and 0.16 of the chain's height). It then
+decides whether the hip pass follows.
+
+**What the run would measure** (one xlarge, when approved): the front
+midline profile against MakeHuman on the older body, the hero man and
+woman and the cast (Chest, Spine2 and UpperChest by height from 100 to
+130 cm); `tee_older_panel` with hlab's panel (bow, worst edge and its
+rows); tee cells, especially bow, hunch and head down forward; chest_fold
+shoulders back 20° (ridge 0); and locality against bf7ce02 outside a
+front-chest region spanning the clavicle pass's region (fail above 0.002).
+That region still has to be defined in `locality_ref.rs` and committed
+before the bundle.
+
+**Still open until hlab's files arrive:** whether hlab's 111° is this
+edge. Our port's tee reaches only 68.7° there. Measuring hlab's own
+bf7ce02 tee rows (`TEE_OLDER_MF`) settles it.
