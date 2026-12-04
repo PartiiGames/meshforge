@@ -291,9 +291,8 @@ impl Style {
             "beauty" => Ok(Style::Beauty),
             other => {
                 let near = nearest(other, STYLE_NAMES.iter().copied(), 1);
-                let mut h = format!(
-                    "valid: debug (the default: back faces hatched, depth cue) or beauty (presentation)"
-                );
+                let mut h = "valid: debug (the default: back faces hatched, depth cue) or beauty (presentation)"
+                    .to_string();
                 if !near.is_empty() {
                     h = format!("did you mean '{}'? {h}", near[0]);
                 }
