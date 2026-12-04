@@ -466,7 +466,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("affect", "string", "Bevel edges, or cut off vertices.")
                 .def("\"edges\"")
                 .enums(&["edges", "vertices"]),
-            Field::req("width", "number", "Bevel size, measured per width_mode (0 = no-op with a warning).").at_least(0.0),
+            Field::req("width", "number", "Bevel size, measured per width_mode (0 = no-op with a warning).").range(0.0, 1e6),
             Field::opt("width_mode", "string", "offset (from the old edge along each face), width (across the strip), depth (from the old edge to the strip) or percent (of the neighbouring edge lengths).")
                 .def("\"offset\"")
                 .enums(&["offset", "width", "depth", "percent"]),
@@ -1154,7 +1154,7 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ty: "bevel",
         summary: "Bevel of the edges sharper than angle_deg (every edge when absent).",
         fields: &[
-            Field::req("width", "number", "Width, measured per width_mode.").at_least(0.0),
+            Field::req("width", "number", "Width, measured per width_mode.").range(0.0, 1e6),
             Field::opt("segments", "int", "Profile segments.")
                 .def("1")
                 .range(1.0, 256.0),

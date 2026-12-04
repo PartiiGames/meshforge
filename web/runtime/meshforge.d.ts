@@ -437,7 +437,7 @@ declare module "meshforge" {
     select?: EdgeSelector;
     /** Bevel edges, or cut off vertices. Default "edges". */
     affect?: "edges" | "vertices";
-    /** Bevel size, measured per width_mode (0 = no-op with a warning). Range >= 0. */
+    /** Bevel size, measured per width_mode (0 = no-op with a warning). Range >= 0, <= 1000000. */
     width: number;
     /** offset (from the old edge along each face), width (across the strip), depth (from the old edge to the strip) or percent (of the neighbouring edge lengths). Default "offset". */
     width_mode?: "offset" | "width" | "depth" | "percent";
@@ -1143,7 +1143,7 @@ declare module "meshforge" {
     type: "bevel";
     /** Run this modifier. Default true. */
     enabled?: boolean;
-    /** Width, measured per width_mode. Range >= 0. */
+    /** Width, measured per width_mode. Range >= 0, <= 1000000. */
     width: number;
     /** Profile segments. Default 1. Range >= 1, <= 256. */
     segments?: number;

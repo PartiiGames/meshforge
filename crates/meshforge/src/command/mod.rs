@@ -2071,10 +2071,10 @@ impl Session {
                 let idx = self.require(&object)?;
                 let segments =
                     in_range("segments", segments, 1, 1, crate::ops::MAX_BEVEL_SEGMENTS)?;
-                if !(width.is_finite() && width >= 0.0) {
+                if !(0.0..=crate::ops::MAX_BEVEL_WIDTH).contains(&width) {
                     return Err(CommandError::invalid(
                         "width",
-                        "must be a finite number >= 0",
+                        "must be a finite number in 0..=1000000",
                     ));
                 }
                 let profile = profile.unwrap_or(0.5);

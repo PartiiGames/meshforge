@@ -528,7 +528,7 @@ edges meet get a patch of quads. Name the edges with exactly one of:
   `{"edges":"vertical"}`, `{"edges":"horizontal"}` or `{"edges":"boundary"}`;
 * nothing: the current selection (a face selection bevels its border).
 
-`width` is the bevel size, measured per `width_mode`: `offset` (default:
+`width` (0 to 1000000) is the bevel size, measured per `width_mode`: `offset` (default:
 from the old edge along each face), `width` (across the new strip), `depth`
 (from the old edge in to the strip) or `percent` (of the neighbouring edge
 lengths). `clamp` (default true) shrinks the width where bevels would

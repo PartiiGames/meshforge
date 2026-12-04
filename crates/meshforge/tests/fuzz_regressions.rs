@@ -90,3 +90,43 @@ fn create_text_rejects_extreme_size_and_depth() {
         );
     }
 }
+
+/// fuzz target `bevel_inset_extrude`: widths near `f32::MAX` (1e37 and up)
+/// overflowed to infinite or NaN positions and UVs, or an internal error.
+/// Widths are now limited to 0..=1000000 (kernel, command and modifier).
+#[cfg(feature = "command")]
+#[test]
+fn bevel_rejects_overflowing_width() {
+    use meshforge::command::Session;
+    use meshforge::ops::{bevel_edges, BevelError, BevelOptions, WidthMode, MAX_BEVEL_WIDTH};
+    let o = BevelOptions {
+        width_mode: WidthMode::Depth,
+        clamp_overlap: false,
+        harden_normals: true,
+    };
+    let mut m = Mesh::cube(1.0);
+    let sel: Vec<EdgeId> = m.edges().step_by(2).collect();
+    assert_eq!(
+        bevel_edges(&mut m, &sel, 1e37, 6, 0.3125, &o),
+        Err(BevelError::BadWidth(1e37))
+    );
+    let r = bevel_edges(&mut m, &sel, MAX_BEVEL_WIDTH, 6, 0.3125, &o).unwrap();
+    assert!(r.bevelled_edges > 0);
+    m.validate().unwrap();
+    for cmd in [
+        r#"{"op":"bevel","object":"b","select":{"all":true},"width":1e37}"#,
+        r#"{"op":"add_modifier","object":"b","modifier":{"type":"bevel","width":1e37}}"#,
+    ] {
+        let mut s = Session::new();
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"b"}"#);
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(cmd)).unwrap();
+        assert_eq!(r["ok"], false, "{cmd}: {r}");
+        assert!(
+            r["error"]["field"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("width"),
+            "{cmd}: {r}"
+        );
+    }
+}

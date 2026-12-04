@@ -54,7 +54,7 @@ pub(crate) mod util;
 pub use bevel::{
     bevel_edges, bevel_vertices, edges_by_angle, predict_bevel_edge_faces,
     predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
-    WidthMode, MAX_BEVEL_SEGMENTS,
+    WidthMode, MAX_BEVEL_SEGMENTS, MAX_BEVEL_WIDTH,
 };
 #[cfg(feature = "boolean")]
 pub use boolean::{
