@@ -7,8 +7,6 @@
 //! platform. Written for meshforge from the textbook methods (winding-number
 //! fill, ear clipping with hole bridges after Eberly); no outside code.
 
-use std::collections::BTreeMap;
-
 /// A point on the integer grid. Outlines stay within `GRID_LIMIT` (insets
 /// within about 7 x that), so differences and cross products fit `i128`.
 pub(crate) type IP = [i64; 2];
@@ -112,32 +110,60 @@ fn bbox_overlap(a: IP, b: IP, c: IP, d: IP) -> bool {
 
 /// Splits segments where they cross or touch, repeating while rounding the
 /// crossing points makes new crossings (a few rounds at most).
-fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
+///
+/// Also returns whether anything was cut and, when nothing was, the number
+/// of shared endpoints over all segment pairs (counted with multiplicity:
+/// equal to the segment count exactly when no point is used twice).
+fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, usize) {
+    let mut cut = false;
+    let mut shared = 0usize;
     for _round in 0..8 {
         let n = segs.len();
-        let mut cuts: Vec<Vec<IP>> = vec![Vec::new(); n];
+        // Cut points per segment, made on the first cut (most outlines
+        // have none).
+        let mut cuts: Vec<Vec<IP>> = Vec::new();
+        let add_cut = |cuts: &mut Vec<Vec<IP>>, k: usize, p: IP| {
+            if cuts.is_empty() {
+                cuts.resize(n, Vec::new());
+            }
+            cuts[k].push(p);
+        };
         let mut any = false;
         // Sweep in x so only segments with overlapping x ranges are tested.
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&i| (segs[i].0[0].min(segs[i].1[0]), i));
+        // Sorted copies (by min x, then index) keep the inner loop on
+        // contiguous memory.
+        let mut sorted: Vec<(i64, IP, IP, usize)> = segs
+            .iter()
+            .enumerate()
+            .map(|(i, &(a, b))| (a[0].min(b[0]), a, b, i))
+            .collect();
+        sorted.sort_unstable_by_key(|x| (x.0, x.3));
+        // y ranges in sweep order: with the x ranges overlapping (by the
+        // sweep), the boxes overlap exactly when these do.
+        let ys: Vec<(i64, i64)> = sorted
+            .iter()
+            .map(|&(_, a, b, _)| (a[1].min(b[1]), a[1].max(b[1])))
+            .collect();
+        shared = 0;
         for oi in 0..n {
-            let i = order[oi];
-            let (a, b) = segs[i];
+            let (_, a, b, i) = sorted[oi];
             let xmax = a[0].max(b[0]);
-            if !work.spend(1) {
-                return segs;
+            let (ylo, yhi) = ys[oi];
+            // Every pair the sweep tests costs a step; a row that would
+            // run out stops the split (as pair by pair would: the cuts so
+            // far are discarded either way).
+            let rest = &sorted[oi + 1..];
+            let row = rest.partition_point(|x| x.0 <= xmax);
+            if !work.spend(1 + row as u64) {
+                return (segs, cut, 0);
             }
-            for &j in &order[oi + 1..] {
-                let (c, d) = segs[j];
-                if c[0].min(d[0]) > xmax {
-                    break;
-                }
-                if !work.spend(1) {
-                    return segs;
-                }
-                if !bbox_overlap(a, b, c, d) {
+            for (&(_, c, d, j), &(clo, chi)) in rest[..row].iter().zip(&ys[oi + 1..]) {
+                if clo > yhi || chi < ylo {
                     continue;
                 }
+                debug_assert!(bbox_overlap(a, b, c, d));
+                shared +=
+                    (a == c) as usize + (a == d) as usize + (b == c) as usize + (b == d) as usize;
                 let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
                 let (o3, o4) = (sgn(orient(c, d, a)), sgn(orient(c, d, b)));
                 if o1 * o2 < 0 && o3 * o4 < 0 {
@@ -151,11 +177,11 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
                         (a[1] as f64 + t * r[1]).round() as i64,
                     ];
                     if p != a && p != b {
-                        cuts[i].push(p);
+                        add_cut(&mut cuts, i, p);
                         any = true;
                     }
                     if p != c && p != d {
-                        cuts[j].push(p);
+                        add_cut(&mut cuts, j, p);
                         any = true;
                     }
                     continue;
@@ -167,7 +193,7 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
                     (b, (c, d), j),
                 ] {
                     if on_segment_interior(s0, s1, p) {
-                        cuts[k].push(p);
+                        add_cut(&mut cuts, k, p);
                         any = true;
                     }
                 }
@@ -176,6 +202,7 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
         if !any {
             break;
         }
+        cut = true;
         let mut out = Vec::with_capacity(n * 2);
         for (i, (a, b)) in segs.iter().copied().enumerate() {
             let mut c = std::mem::take(&mut cuts[i]);
@@ -192,7 +219,7 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
         }
         segs = out;
     }
-    segs
+    (segs, cut, shared)
 }
 
 /// Winding number just beside the midpoint of piece `k`, found with a ray
@@ -292,12 +319,7 @@ impl Strips {
             }
         }
         if min >= max {
-            return Some(Strips {
-                min: 0,
-                width: 1,
-                off: vec![0],
-                idx: Vec::new(),
-            });
+            return Some(Strips::empty());
         }
         let width = ((max - min) / n.max(1) as i64).max(1) + 1;
         let ns = ((max - min) / width + 1) as usize;
@@ -351,6 +373,16 @@ impl Strips {
         })
     }
 
+    /// No pieces.
+    fn empty() -> Strips {
+        Strips {
+            min: 0,
+            width: 1,
+            off: vec![0],
+            idx: Vec::new(),
+        }
+    }
+
     /// Candidate pieces for coordinate `t` (doubled).
     fn at(&self, t: i64) -> &[u32] {
         if t < self.min {
@@ -368,6 +400,12 @@ impl Strips {
 /// the filled side on the left, nested into [`Shape`]s.
 /// Stops early (returning no shapes) once `work` is spent.
 pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
+    union_impl(polys, work, true)
+}
+
+/// [`union_nonzero`]; `fast` allows the [`disjoint_loops`] shortcut (tests
+/// compare it with the general path).
+fn union_impl(polys: &[Vec<IP>], work: &mut Work, fast: bool) -> Vec<Shape> {
     let mut segs = Vec::new();
     for p in polys {
         for k in 0..p.len() {
@@ -377,26 +415,48 @@ pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
             }
         }
     }
-    let segs = split_all(segs, work);
+    let (segs, cut, shared) = split_all(segs, work);
     if work.over() {
         return Vec::new();
     }
-    // Merge coincident pieces: net winding weight along min -> max.
-    let mut net: BTreeMap<(IP, IP), i32> = BTreeMap::new();
-    for (a, b) in segs {
-        if a < b {
-            *net.entry((a, b)).or_default() += 1;
-        } else {
-            *net.entry((b, a)).or_default() -= 1;
+    if fast && !cut && shared == segs.len() {
+        if let Some(loops) = disjoint_loops(polys, segs.len(), work) {
+            if work.over() {
+                return Vec::new();
+            }
+            return nest(loops, work);
         }
     }
-    let pieces: Vec<(IP, IP, i32)> = net
+    // Merge coincident pieces: net winding weight along min -> max, in
+    // (min, max) order.
+    let mut dir: Vec<(IP, IP, i32)> = segs
         .into_iter()
-        .filter(|&(_, c)| c != 0)
-        .map(|((a, b), c)| (a, b, c))
+        .map(|(a, b)| if a < b { (a, b, 1) } else { (b, a, -1) })
         .collect();
+    dir.sort_unstable_by_key(|x| (x.0, x.1));
+    let mut pieces: Vec<(IP, IP, i32)> = Vec::with_capacity(dir.len());
+    let mut k = 0;
+    while k < dir.len() {
+        let (a, b, mut c) = dir[k];
+        k += 1;
+        while k < dir.len() && dir[k].0 == a && dir[k].1 == b {
+            c += dir[k].2;
+            k += 1;
+        }
+        if c != 0 {
+            pieces.push((a, b, c));
+        }
+    }
     let mut edges: Vec<(IP, IP)> = Vec::new();
-    let strips = [Strips::new(&pieces, 0), Strips::new(&pieces, 1)];
+    // Only horizontal pieces cast rays along +y (the x strips).
+    let strips = [
+        if pieces.iter().any(|&(a, b, _)| a[1] == b[1]) {
+            Strips::new(&pieces, 0)
+        } else {
+            Strips::empty()
+        },
+        Strips::new(&pieces, 1),
+    ];
     for k in 0..pieces.len() {
         if !work.spend(pieces.len() as u64) {
             return Vec::new();
@@ -413,14 +473,106 @@ pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
     nest(loops, work)
 }
 
+/// Winding number of closed polygon `l` around `v` (not on its boundary),
+/// exact.
+fn winding(l: &[IP], v: IP) -> i32 {
+    let mut w = 0;
+    for k in 0..l.len() {
+        let (a, b) = (l[k], l[(k + 1) % l.len()]);
+        if a[1] <= v[1] {
+            if b[1] > v[1] && orient(a, b, v) > 0 {
+                w += 1;
+            }
+        } else if b[1] <= v[1] && orient(a, b, v) < 0 {
+            w -= 1;
+        }
+    }
+    w
+}
+
+/// The boundary loops of [`union_nonzero`], the same loops in the same
+/// order, when its input is simple polygons that do not touch: no piece
+/// was cut (`split_all` found nothing) and no point is used twice (so no
+/// two segments share a point unless they follow each other in one
+/// polygon; the caller checks this with `split_all`'s shared-endpoint
+/// count, which needs every point to start a segment, checked here). Then each polygon's sides have constant windings (the other
+/// polygons' winding at any of its points, plus its own inside), so it is
+/// kept whole or dropped, with no per-piece ray casts or chaining.
+/// `None` when the input is not like that (the general path applies).
+/// Charges `work` as the general path would.
+fn disjoint_loops(polys: &[Vec<IP>], pieces: usize, work: &mut Work) -> Option<Vec<Vec<IP>>> {
+    if polys.iter().any(|p| p.len() < 3) {
+        return None;
+    }
+    if polys.iter().map(Vec::len).sum::<usize>() != pieces {
+        return None; // a repeated point dropped a segment
+    }
+    let sides: Vec<i32> = polys.iter().map(|p| sgn(area2(p))).collect();
+    if sides.contains(&0) {
+        return None;
+    }
+    // The general path's per-piece allowance, all at once.
+    if !work.spend((pieces as u64).saturating_mul(pieces as u64)) {
+        return Some(Vec::new());
+    }
+    // (first piece key, loop) of every kept polygon.
+    let mut kept: Vec<((IP, IP), Vec<IP>)> = Vec::new();
+    for (ci, c) in polys.iter().enumerate() {
+        let w: i32 = polys
+            .iter()
+            .enumerate()
+            .filter(|&(di, _)| di != ci)
+            .map(|(_, d)| winding(d, c[0]))
+            .sum();
+        // Left and right of every segment along the polygon's order.
+        let (l, r) = if sides[ci] > 0 {
+            (w + 1, w)
+        } else {
+            (w, w - 1)
+        };
+        let forward = match (l != 0, r != 0) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => continue,
+        };
+        let n = c.len();
+        let key = |k: usize| {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            (a.min(b), a.max(b))
+        };
+        let k0 = (0..n).min_by_key(|&k| key(k)).expect("3 or more points");
+        let lp: Vec<IP> = if forward {
+            (0..n).map(|i| c[(k0 + i) % n]).collect()
+        } else {
+            (0..n).map(|i| c[(k0 + 1 + n - i) % n]).collect()
+        };
+        kept.push((key(k0), lp));
+    }
+    kept.sort_unstable_by_key(|k| k.0);
+    Some(
+        kept.into_iter()
+            .map(|(_, lp)| simplify(lp))
+            .filter(|lp| lp.len() >= 3 && area2(lp) != 0)
+            .collect(),
+    )
+}
+
 /// Chains directed boundary edges into loops. Where several leave one
 /// vertex (loops touching at a point), takes the first one clockwise from
 /// the way back, which keeps the loops apart.
 fn chain(edges: &[(IP, IP)]) -> Vec<Vec<IP>> {
-    let mut out_of: BTreeMap<IP, Vec<usize>> = BTreeMap::new();
-    for (i, e) in edges.iter().enumerate() {
-        out_of.entry(e.0).or_default().push(i);
-    }
+    // Edges by start point (then index): those leaving `v` are one run.
+    let mut out_of: Vec<(IP, u32)> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.0, i as u32))
+        .collect();
+    out_of.sort_unstable();
+    let leaving = |v: IP| -> &[(IP, u32)] {
+        let lo = out_of.partition_point(|x| x.0 < v);
+        let hi = lo + out_of[lo..].partition_point(|x| x.0 == v);
+        &out_of[lo..hi]
+    };
     let mut used = vec![false; edges.len()];
     let mut loops = Vec::new();
     for start in 0..edges.len() {
@@ -433,16 +585,7 @@ fn chain(edges: &[(IP, IP)]) -> Vec<Vec<IP>> {
         loop {
             let (u, v) = edges[e];
             lp.push(u);
-            let cands: Vec<usize> = out_of
-                .get(&v)
-                .map(|l| {
-                    l.iter()
-                        .copied()
-                        .filter(|&x| !used[x] || x == start)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if cands.is_empty() || lp.len() > edges.len() {
+            if lp.len() > edges.len() {
                 break;
             }
             let back = [u[0] - v[0], u[1] - v[1]];
@@ -450,17 +593,23 @@ fn chain(edges: &[(IP, IP)]) -> Vec<Vec<IP>> {
                 let w = edges[x].1;
                 [w[0] - v[0], w[1] - v[1]]
             };
-            e = if cands.len() == 1 {
-                cands[0]
-            } else {
-                let mut best = cands[0];
-                for &x in &cands[1..] {
-                    if cw_order(back, dir(x), dir(best)) == std::cmp::Ordering::Less {
-                        best = x;
-                    }
+            // The first candidate (unused, or the start) clockwise from
+            // the way back; ties keep the lowest index.
+            let mut best: Option<usize> = None;
+            for &(_, x) in leaving(v) {
+                let x = x as usize;
+                if used[x] && x != start {
+                    continue;
                 }
-                best
+                best = Some(match best {
+                    Some(b) if cw_order(back, dir(x), dir(b)) != std::cmp::Ordering::Less => b,
+                    _ => x,
+                });
+            }
+            let Some(next) = best else {
+                break;
             };
+            e = next;
             if e == start {
                 break;
             }
@@ -584,13 +733,19 @@ struct Node {
     next: usize,
 }
 
-/// Node indices bucketed in a uniform grid over their points.
+/// Node indices (with their points) bucketed in a uniform grid; removed
+/// nodes leave their cell, so lookups only see the live ones.
 struct PointGrid {
     min: IP,
-    cell: IP,
+    /// Cell size as a power of two (shift), so cells need no division.
+    shift: [u32; 2],
     dim: [usize; 2],
     off: Vec<u32>,
-    idx: Vec<u32>,
+    /// Live entries per cell (from `off[c]`).
+    len: Vec<u32>,
+    idx: Vec<(u32, IP)>,
+    /// Each node's slot in `idx` (`u32::MAX` if not in the grid).
+    slot: Vec<u32>,
 }
 
 impl PointGrid {
@@ -604,50 +759,82 @@ impl PointGrid {
             }
         }
         let g = ((ring.len() as f64).sqrt() as usize).clamp(1, 256);
-        let cell = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / g as i64).max(0) + 1);
-        let dim = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / cell[k]) as usize + 1);
+        let shift = [0, 1].map(|k| {
+            let cell = (hi[k].saturating_sub(lo[k]) / g as i64).max(0) as u64 + 1;
+            cell.next_power_of_two().trailing_zeros()
+        });
+        let dim = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) >> shift[k]) as usize + 1);
         let at = |p: IP| {
-            ((p[1] - lo[1]) / cell[1]) as usize * dim[0] + ((p[0] - lo[0]) / cell[0]) as usize
+            ((p[1] - lo[1]) >> shift[1]) as usize * dim[0] + ((p[0] - lo[0]) >> shift[0]) as usize
         };
-        let mut off = vec![0u32; dim[0] * dim[1] + 1];
+        let mut len = vec![0u32; dim[0] * dim[1]];
         for &i in ring {
-            off[at(nodes[i].p) + 1] += 1;
+            len[at(nodes[i].p)] += 1;
         }
+        let mut off = vec![0u32; dim[0] * dim[1] + 1];
         for c in 0..dim[0] * dim[1] {
-            off[c + 1] += off[c];
+            off[c + 1] = off[c] + len[c];
         }
         let mut fill = off.clone();
-        let mut idx = vec![0u32; ring.len()];
+        let mut idx = vec![(0u32, [0i64; 2]); ring.len()];
+        let mut slot = vec![u32::MAX; nodes.len()];
         for &i in ring {
             let c = at(nodes[i].p);
-            idx[fill[c] as usize] = i as u32;
+            idx[fill[c] as usize] = (i as u32, nodes[i].p);
+            slot[i] = fill[c];
             fill[c] += 1;
         }
         PointGrid {
             min: lo,
-            cell,
+            shift,
             dim,
             off,
+            len,
             idx,
+            slot,
         }
     }
 
-    /// True if `hit` holds for any node in a cell overlapping the box.
-    fn any_in_box(&self, b0: IP, b1: IP, mut hit: impl FnMut(usize) -> bool) -> bool {
+    /// Takes node `i` (in the grid, at point `p`) out of its cell.
+    fn remove(&mut self, i: usize, p: IP) {
+        let c = ((p[1] - self.min[1]) >> self.shift[1]) as usize * self.dim[0]
+            + ((p[0] - self.min[0]) >> self.shift[0]) as usize;
+        let s = self.slot[i] as usize;
+        let last = (self.off[c] + self.len[c] - 1) as usize;
+        let moved = self.idx[last];
+        self.idx[s] = moved;
+        self.slot[moved.0 as usize] = s as u32;
+        self.slot[i] = u32::MAX;
+        self.len[c] -= 1;
+    }
+
+    /// The cells overlapping the box, as inclusive `(x, y)` ranges (`None`
+    /// if the box misses the grid).
+    #[inline]
+    fn cells(&self, b0: IP, b1: IP) -> Option<((usize, usize), (usize, usize))> {
         let range = |k: usize| {
-            let a = (b0[k].max(self.min[k]) - self.min[k]) / self.cell[k];
-            let b = (b1[k] - self.min[k]) / self.cell[k];
-            (a as usize, (b.max(-1) as usize).min(self.dim[k] - 1))
+            let a = (b0[k].max(self.min[k]) - self.min[k]) >> self.shift[k];
+            let b = (b1[k] - self.min[k]) >> self.shift[k];
+            (a as usize, (b as usize).min(self.dim[k] - 1))
         };
         if b1[0] < self.min[0] || b1[1] < self.min[1] {
-            return false;
+            return None;
         }
-        let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        Some((range(0), range(1)))
+    }
+
+    /// True if `hit` holds for any live node in the cells `cells`.
+    fn any_in_cells(
+        &self,
+        ((x0, x1), (y0, y1)): ((usize, usize), (usize, usize)),
+        mut hit: impl FnMut(usize, IP) -> bool,
+    ) -> bool {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let c = y * self.dim[0] + x;
-                for &i in &self.idx[self.off[c] as usize..self.off[c + 1] as usize] {
-                    if hit(i as usize) {
+                let o = self.off[c] as usize;
+                for &(i, p) in &self.idx[o..o + self.len[c] as usize] {
+                    if hit(i as usize, p) {
                         return true;
                     }
                 }
@@ -866,50 +1053,82 @@ fn triangulate_impl(
             break;
         }
     }
-    let grid = PointGrid::new(&nodes, &ring);
+    let mut grid = PointGrid::new(&nodes, &ring);
+    // Why a node failed its last ear test, valid while its neighbours stay
+    // the same (points never move): `(prev, next, blocker)`, the blocker
+    // being `REFLEX` or a node inside the triangle. A blocker that is
+    // still in the ring still blocks, so the test needs no repeat.
+    const REFLEX: usize = usize::MAX;
+    let mut failed: Vec<(usize, usize, usize)> = vec![(usize::MAX, usize::MAX, 0); nodes.len()];
     let mut cur = start;
     let mut stall = 0;
     while n > 3 {
         let (a, b) = (nodes[cur].prev, nodes[cur].next);
-        let (pa, pc, pb) = (nodes[a].p, nodes[cur].p, nodes[b].p);
-        let mut ear = orient(pa, pc, pb) > 0;
         if !work.spend(n as u64) {
             return (tris, forced);
         }
-        if ear {
-            // Any other remaining node strictly needed inside the triangle?
-            // Only nodes in grid cells the triangle's box touches can be.
-            let (x0, x1) = (pa[0].min(pb[0]).min(pc[0]), pa[0].max(pb[0]).max(pc[0]));
-            let (y0, y1) = (pa[1].min(pb[1]).min(pc[1]), pa[1].max(pb[1]).max(pc[1]));
-            let inside = |i: usize| {
-                if !alive[i] || i == a || i == cur || i == b {
-                    return false;
-                }
-                let q = nodes[i].p;
-                q[0] >= x0
-                    && q[0] <= x1
-                    && q[1] >= y0
-                    && q[1] <= y1
-                    && q != pa
-                    && q != pb
-                    && q != pc
-                    && in_tri(pa, pc, pb, q)
-            };
-            ear = if use_grid {
-                !grid.any_in_box([x0, y0], [x1, y1], inside)
-            } else {
-                let mut i = nodes[b].next;
-                let mut hit = false;
-                while i != a {
-                    if inside(i) {
-                        hit = true;
-                        break;
+        let (fa, fb, blocker) = failed[cur];
+        let ear = if fa == a && fb == b && (blocker == REFLEX || alive[blocker]) {
+            false
+        } else {
+            let (pa, pc, pb) = (nodes[a].p, nodes[cur].p, nodes[b].p);
+            if orient(pa, pc, pb) > 0 {
+                // Any other remaining node strictly needed inside the
+                // triangle? Only nodes in grid cells the triangle's box
+                // touches can be.
+                let (x0, x1) = (pa[0].min(pb[0]).min(pc[0]), pa[0].max(pb[0]).max(pc[0]));
+                let (y0, y1) = (pa[1].min(pb[1]).min(pc[1]), pa[1].max(pb[1]).max(pc[1]));
+                let mut hit = REFLEX;
+                let mut test = |i: usize, q: IP| {
+                    let inside = q[0] >= x0
+                        && q[0] <= x1
+                        && q[1] >= y0
+                        && q[1] <= y1
+                        && q != pa
+                        && q != pb
+                        && q != pc
+                        && in_tri(pa, pc, pb, q);
+                    if inside {
+                        hit = i;
                     }
-                    i = nodes[i].next;
+                    inside
+                };
+                // Scan the grid cells under the box, or walk the other
+                // ring nodes when there are fewer of them than cells or
+                // without `use_grid` (the same nodes either way: the live
+                // ones).
+                let blocked = match grid.cells([x0, y0], [x1, y1]) {
+                    None => false,
+                    Some(c) if use_grid && (c.0 .1 - c.0 .0 + 1) * (c.1 .1 - c.1 .0 + 1) <= n => {
+                        grid.any_in_cells(c, |i, q| {
+                            if i == a || i == cur || i == b {
+                                return false;
+                            }
+                            test(i, q)
+                        })
+                    }
+                    Some(_) => {
+                        let mut i = nodes[b].next;
+                        let mut found = false;
+                        while i != a {
+                            if test(i, nodes[i].p) {
+                                found = true;
+                                break;
+                            }
+                            i = nodes[i].next;
+                        }
+                        found
+                    }
+                };
+                if blocked {
+                    failed[cur] = (a, b, hit);
                 }
-                !hit
-            };
-        }
+                !blocked
+            } else {
+                failed[cur] = (a, b, REFLEX);
+                false
+            }
+        };
         if ear || stall > n {
             if !ear {
                 forced += 1;
@@ -918,6 +1137,7 @@ fn triangulate_impl(
             nodes[a].next = b;
             nodes[b].prev = a;
             alive[cur] = false;
+            grid.remove(cur, nodes[cur].p);
             n -= 1;
             cur = b;
             stall = 0;
@@ -1071,8 +1291,8 @@ mod index_tests {
                 }
             }
         }
-        let segs = split_all(segs, &mut Work::new(u64::MAX));
-        let mut net: BTreeMap<(IP, IP), i32> = BTreeMap::new();
+        let (segs, _, _) = split_all(segs, &mut Work::new(u64::MAX));
+        let mut net: std::collections::BTreeMap<(IP, IP), i32> = Default::default();
         for (a, b) in segs {
             if a < b {
                 *net.entry((a, b)).or_default() += 1;
@@ -1207,5 +1427,173 @@ mod index_tests {
         }
         assert!(Strips::with_count(&pieces, 1, pieces.len() / 4).is_none());
         windings_match(&pieces[..600]);
+    }
+}
+
+#[cfg(all(test, feature = "ttf"))]
+mod fast_path_tests {
+    use super::*;
+
+    /// The ear clipping as first written: every ear test walks the whole
+    /// ring. The fast one must give the same triangles.
+    fn triangulate_reference(
+        outer: &[(IP, u32)],
+        holes: &[Vec<(IP, u32)>],
+    ) -> (Vec<[u32; 3]>, usize) {
+        let mut nodes: Vec<Node> = Vec::new();
+        let start = link(&mut nodes, outer);
+        let mut hs: Vec<(i64, usize)> = holes
+            .iter()
+            .map(|h| {
+                let b = link(&mut nodes, h);
+                (h.iter().map(|(p, _)| p[0]).max().unwrap_or(0), b)
+            })
+            .collect();
+        hs.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut tris = Vec::new();
+        let mut forced = 0;
+        for &(_, h) in &hs {
+            if !bridge(&mut nodes, start, h) {
+                forced += 1;
+            }
+        }
+        let mut n = 1;
+        let mut i = nodes[start].next;
+        while i != start {
+            n += 1;
+            i = nodes[i].next;
+        }
+        let (mut cur, mut stall) = (start, 0);
+        while n > 3 {
+            let (a, b) = (nodes[cur].prev, nodes[cur].next);
+            let (pa, pc, pb) = (nodes[a].p, nodes[cur].p, nodes[b].p);
+            let mut ear = orient(pa, pc, pb) > 0;
+            if ear {
+                let mut i = nodes[b].next;
+                while i != a {
+                    let q = nodes[i].p;
+                    if q != pa && q != pb && q != pc && in_tri(pa, pc, pb, q) {
+                        ear = false;
+                        break;
+                    }
+                    i = nodes[i].next;
+                }
+            }
+            if ear || stall > n {
+                if !ear {
+                    forced += 1;
+                }
+                tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
+                nodes[a].next = b;
+                nodes[b].prev = a;
+                n -= 1;
+                cur = b;
+                stall = 0;
+            } else {
+                cur = b;
+                stall += 1;
+            }
+        }
+        let (a, b) = (nodes[cur].prev, nodes[cur].next);
+        tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
+        (tris, forced)
+    }
+
+    fn check(polys: &[Vec<IP>]) -> usize {
+        let fast = union_impl(polys, &mut Work::new(u64::MAX), true);
+        let general = union_impl(polys, &mut Work::new(u64::MAX), false);
+        assert_eq!(fast, general, "union shortcut differs for {polys:?}");
+        for sh in &fast {
+            let mut id = 0u32;
+            let mut tag = |l: &Vec<IP>| -> Vec<(IP, u32)> {
+                l.iter()
+                    .map(|&p| {
+                        id += 1;
+                        (p, id - 1)
+                    })
+                    .collect()
+            };
+            let outer = tag(&sh.outer);
+            let holes: Vec<_> = sh.holes.iter().map(&mut tag).collect();
+            let got = triangulate(&outer, &holes, &mut Work::new(u64::MAX));
+            assert_eq!(got, triangulate_reference(&outer, &holes), "{sh:?}");
+        }
+        fast.len()
+    }
+
+    fn square(x: i64, y: i64, s: i64, ccw: bool) -> Vec<IP> {
+        let mut l = vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]];
+        if !ccw {
+            l.reverse();
+        }
+        l
+    }
+
+    fn circle(cx: i64, cy: i64, r: f64, n: usize, ccw: bool) -> Vec<IP> {
+        let mut l: Vec<IP> = (0..n)
+            .map(|k| {
+                let t = k as f64 / n as f64 * std::f64::consts::TAU;
+                [
+                    cx + (r * t.cos()).round() as i64,
+                    cy + (r * t.sin()).round() as i64,
+                ]
+            })
+            .collect();
+        l.dedup();
+        if !ccw {
+            l.reverse();
+        }
+        l
+    }
+
+    #[test]
+    fn union_shortcut_and_ear_test_match_the_general_paths() {
+        // Disjoint, nested (both orientations), touching and overlapping.
+        let cases: Vec<Vec<Vec<IP>>> = vec![
+            vec![square(0, 0, 10, true)],
+            vec![square(0, 0, 10, false)],
+            vec![square(0, 0, 10, true), square(3, 3, 4, false)],
+            vec![square(0, 0, 10, true), square(3, 3, 4, true)],
+            vec![square(0, 0, 10, false), square(3, 3, 4, false)],
+            vec![square(0, 0, 10, true), square(20, 0, 10, true)],
+            vec![square(0, 0, 10, true), square(10, 0, 10, true)],
+            vec![square(0, 0, 10, true), square(10, 10, 10, true)],
+            vec![square(0, 0, 10, true), square(5, 5, 10, true)],
+            vec![
+                circle(0, 0, 1000.0, 97, true),
+                circle(0, 0, 700.0, 61, false),
+                circle(0, 0, 400.0, 41, true),
+                circle(0, 0, 100.0, 17, false),
+                circle(2000, 0, 300.0, 33, true),
+            ],
+            vec![
+                circle(0, 0, 1000.0, 64, true),
+                circle(300, 0, 1000.0, 64, true),
+            ],
+        ];
+        for c in &cases {
+            check(c);
+        }
+        // Every glyph of the test fonts, at a few curve settings.
+        let mut fonts = vec![crate::text::TtfFont::parse(crate::text::fixture::font()).unwrap()];
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/fonts/syncopate/Syncopate-Regular.ttf"
+        );
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.push(crate::text::TtfFont::parse(bytes).unwrap());
+        }
+        let mut shapes = 0;
+        for f in fonts {
+            let font = crate::text::Font::Ttf(f);
+            for c in (33u8..127).map(char::from) {
+                for segs in [1, 3, 8, 24] {
+                    if let Ok(Some(g)) = font.glyph(c, segs) {
+                        shapes += check(&g.polys);
+                    }
+                }
+            }
+        }
+        assert!(shapes > 0);
     }
 }

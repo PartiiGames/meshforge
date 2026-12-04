@@ -403,7 +403,13 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
                 .loops()
                 .map(|l| l.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
                 .collect();
-            let miters = loops.iter().map(|l| geom::miters(l, MITER_LIMIT)).collect();
+            // Without an inset the directions are never used (an inset of
+            // 0 moves no point), so they are left at zero.
+            let miters = if inset > 0.0 {
+                loops.iter().map(|l| geom::miters(l, MITER_LIMIT)).collect()
+            } else {
+                loops.iter().map(|l| vec![[0.0; 2]; l.len()]).collect()
+            };
             ShapeGeom {
                 loops,
                 miters,
@@ -477,7 +483,8 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
     if w < MIN_BEVEL_STEP {
         w = 0.0;
     }
-    let rings = inner(w);
+    // An inset of 0 leaves the grid points as they are.
+    let rings = if w > 0.0 { inner(w) } else { orig };
     let mut forced = 0;
     let mut li = 0;
     for s in &mut sg {
@@ -542,6 +549,23 @@ impl Soup {
         self.tags.push(tag);
     }
 
+    /// [`Soup::push`] from slices.
+    #[inline]
+    fn push_slices(&mut self, face: &[u32], uv: &[[f32; 2]], tag: i32) {
+        self.corners.extend_from_slice(face);
+        self.uvs.extend_from_slice(uv);
+        self.offsets.push(self.corners.len() as u32);
+        self.tags.push(tag);
+    }
+
+    /// Room for `faces` more faces with `corners` corners in all.
+    fn reserve(&mut self, faces: usize, corners: usize) {
+        self.corners.reserve(corners);
+        self.uvs.reserve(corners);
+        self.offsets.reserve(faces);
+        self.tags.reserve(faces);
+    }
+
     /// Number of faces.
     fn faces(&self) -> usize {
         self.tags.len()
@@ -556,20 +580,18 @@ impl Soup {
             })?;
         // Clean builder output keeps input face order and starts each loop
         // at the face's first input corner (as the primitives rely on).
-        let order: Vec<usize> = m
-            .faces()
-            .flat_map(|f| m.face_halfedges(f).map(|h| h.index()))
-            .collect();
         let mut uv = vec![[0.0f32; 2]; m.halfedge_slots()];
-        for (k, h) in order.into_iter().enumerate() {
-            uv[h] = self.uvs[k];
+        let mut tags = vec![0i32; m.face_slots()];
+        let mut k = 0;
+        for (i, f) in m.faces().enumerate() {
+            tags[f.index()] = self.tags[i];
+            for h in m.face_halfedges(f) {
+                uv[h.index()] = self.uvs[k];
+                k += 1;
+            }
         }
         m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
             .expect("one uv per half-edge slot");
-        let mut tags = vec![0i32; m.face_slots()];
-        for (i, f) in m.faces().enumerate() {
-            tags[f.index()] = self.tags[i];
-        }
         m.set_attr(AttrDomain::Face, TAG_LAYER, AttrData::I32(tags))
             .expect("one tag per face slot");
         Ok(m)
@@ -660,7 +682,18 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
         let nv: usize = sh.loops.iter().map(|l| l.len()).sum();
         let base = s.pos.len() as u32;
         let mut xy: Vec<[f64; 2]> = Vec::with_capacity(nv * nr);
-        for &(ins, z) in &rings {
+        s.pos.reserve(nv * nr);
+        for (r, &(ins, z)) in rings.iter().enumerate() {
+            if r > 0 && ins.to_bits() == rings[r - 1].0.to_bits() {
+                // Same inset as the ring before (the two caps without a
+                // bevel): the same points at another z.
+                let from = (r - 1) * nv;
+                xy.extend_from_within(from..from + nv);
+                for q in &xy[r * nv..] {
+                    s.pos.push([q[0] as f32, q[1] as f32, z as f32]);
+                }
+                continue;
+            }
             for (l, m) in sh.loops.iter().zip(&sh.miters) {
                 for (p, d) in l.iter().zip(m) {
                     // On the grid, as triangulated: unrounded points could
@@ -672,22 +705,31 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
                 }
             }
         }
+        let side_faces = nv * (nr - 1);
+        s.reserve(
+            2 * sh.tris.len() + side_faces,
+            6 * sh.tris.len() + 4 * side_faces,
+        );
         let vid = |r: usize, v: usize| base + (r * nv + v) as u32;
-        let cap_uv = |r: usize, v: usize| {
-            let q = xy[r * nv + v];
-            [(q[0] * inv) as f32, (-q[1] * inv) as f32]
-        };
+        // Cap UVs of the first and last ring, one per point.
         let top = nr - 1;
+        let uv_of = |r: usize| -> Vec<[f32; 2]> {
+            xy[r * nv..(r + 1) * nv]
+                .iter()
+                .map(|q| [(q[0] * inv) as f32, (-q[1] * inv) as f32])
+                .collect()
+        };
+        let (uv_top, uv_bot) = (uv_of(top), uv_of(0));
         for t in &sh.tris {
-            let t = t.map(|x| x as usize);
-            s.push(
-                t.iter().map(|&v| vid(top, v)),
-                t.iter().map(|&v| cap_uv(top, v)),
+            let [i, j, k] = t.map(|x| x as usize);
+            s.push_slices(
+                &[vid(top, i), vid(top, j), vid(top, k)],
+                &[uv_top[i], uv_top[j], uv_top[k]],
                 TAG_FRONT,
             );
-            s.push(
-                t.iter().rev().map(|&v| vid(0, v)),
-                t.iter().rev().map(|&v| cap_uv(0, v)),
+            s.push_slices(
+                &[vid(0, k), vid(0, j), vid(0, i)],
+                &[uv_bot[k], uv_bot[j], uv_bot[i]],
                 TAG_BACK,
             );
         }
@@ -706,9 +748,9 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
                     } else {
                         TAG_BEVEL
                     };
-                    s.push(
-                        [vid(r, a), vid(r, b), vid(r + 1, b), vid(r + 1, a)],
-                        [[0.0, v0], [u, v0], [u, v1], [0.0, v1]],
+                    s.push_slices(
+                        &[vid(r, a), vid(r, b), vid(r + 1, b), vid(r + 1, a)],
+                        &[[0.0, v0], [u, v0], [u, v1], [0.0, v1]],
                         tag,
                     );
                 }
