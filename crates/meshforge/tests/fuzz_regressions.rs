@@ -21,6 +21,57 @@ fn edges(m: &Mesh, pairs: &[(u32, u32)]) -> Vec<EdgeId> {
 /// apex of a steep cone opened a hole there (Euler characteristic 2 -> 1).
 /// The bevelled edges are nearly parallel, so neither run of kept edges
 /// between them got a meeting point, and both kept the apex in their chain.
+/// Review of the apex fix: a bevel straight through a vertex (nearly
+/// anti-parallel bevelled edges with long runs of kept edges on both
+/// sides) takes the same no-meeting-point path. A full meridian loop on a
+/// UV sphere must stay closed, with the vertex counts of ece2507 (before
+/// the fix and before per-cluster clamping). On a148581 without the fix,
+/// rings 64 and 200 opened a hole at each pole (Euler 0).
+#[cfg(feature = "bevel")]
+#[test]
+fn bevel_meridian_loop_through_sphere_poles_stays_closed() {
+    use meshforge::ops::{bevel_edges, BevelOptions};
+    for (rings, segments, vertices) in [
+        (8u32, 1u32, 130usize),
+        (8, 3, 162),
+        (64, 1, 1138),
+        (64, 2, 1266),
+        (200, 1, 3586),
+    ] {
+        let mut m = Mesh::uv_sphere(1.0, 16, rings);
+        let on = |p: [f32; 3]| p[0].abs() < 1e-4;
+        let sel: Vec<EdgeId> = m
+            .edges()
+            .filter(|&e| {
+                let (a, b) = m.edge_vertices(e);
+                on(m.position(a)) && on(m.position(b))
+            })
+            .collect();
+        assert_eq!(
+            sel.len(),
+            2 * rings as usize,
+            "rings {rings}: the meridian loop"
+        );
+        let r = bevel_edges(&mut m, &sel, 0.01, segments, 0.5, &BevelOptions::default()).unwrap();
+        assert_eq!(r.bevelled_edges, sel.len());
+        m.validate().unwrap();
+        assert!(
+            m.boundary_loops().is_empty(),
+            "rings {rings}, {segments} segments: hole"
+        );
+        assert_eq!(
+            m.euler_characteristic(),
+            2,
+            "rings {rings}, {segments} segments"
+        );
+        assert_eq!(
+            m.num_vertices(),
+            vertices,
+            "rings {rings}, {segments} segments: vertex count vs ece2507"
+        );
+    }
+}
+
 #[cfg(feature = "bevel")]
 #[test]
 fn bevel_steep_cone_apex_stays_closed() {
@@ -130,6 +181,8 @@ fn bevel_rejects_overflowing_width() {
                 .ends_with("width"),
             "{cmd}: {r}"
         );
+        let hint = r["error"]["hint"].as_str().unwrap_or("");
+        assert!(hint.contains("scene units"), "{cmd}: no hint: {r}");
     }
 }
 

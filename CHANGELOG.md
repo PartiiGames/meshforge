@@ -79,9 +79,10 @@ For game code written against rc.1, the short upgrade guide is
   texels, and a margin the packer cannot keep is retried narrower instead
   of falling back to a near-empty atlas (152 charts asked for 0.15: fill
   0.4 % before, 15 % now). Layouts at ordinary margins are unchanged.
-- Bevelling two opposite edges at the apex of a steep cone (nearly
-  parallel bevelled edges with runs of 3+ kept edges between them) no
-  longer opens a hole at the apex.
+- Bevelling through a vertex where two bevelled edges are nearly parallel
+  or nearly anti-parallel, with runs of 3+ kept edges between them (two
+  opposite edges at the apex of a steep cone; a meridian loop through the
+  pole of a fine UV sphere), no longer opens a hole at that vertex.
 - `load_font` / `TtfFont::parse` refuse a font whose collection header or
   `cmap` subtable (formats 10, 12, 13, 14) lists more entries than the data
   holds, and skip kerning when an Apple `kern` table's subtable lengths run

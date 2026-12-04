@@ -219,8 +219,12 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
                 };
                 let Some(y) = y else {
                     // No usable meeting point (nearly parallel bevelled
-                    // edges, e.g. at a steep cone apex). A run of 3+ kept
+                    // edges, e.g. at a steep cone apex, or nearly
+                    // anti-parallel ones, e.g. a meridian loop through the
+                    // flat pole of a fine UV sphere). A run of 3+ kept
                     // edges then keeps the vertex in its chain; see below.
+                    // Both directions need it: limiting this to b > 0 left
+                    // a hole at the pole of uv_sphere(1, 16, 64).
                     if kept >= 3 {
                         no_meet.push((b0, b1, scale(add(p0, p1), 0.5)));
                     }

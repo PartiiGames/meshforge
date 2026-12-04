@@ -183,6 +183,46 @@ fn sfnt(version: u32, mut tables: Vec<(&'static [u8; 4], Vec<u8>)>) -> Vec<u8> {
 
 /// The TrueType test font's bytes.
 pub fn font() -> Vec<u8> {
+    let mut kern = Vec::new();
+    be16(&mut kern, 0);
+    be16(&mut kern, 1);
+    be16(&mut kern, 0);
+    be16(&mut kern, 6 + 8 + 6);
+    be16(&mut kern, 0x0001);
+    be16(&mut kern, 1);
+    be16(&mut kern, 6);
+    be16(&mut kern, 0);
+    be16(&mut kern, 0);
+    be16(&mut kern, 2);
+    be16(&mut kern, 1);
+    be16(&mut kern, (-100i16) as u16);
+    font_with_kern(kern)
+}
+
+/// [`font`] with an Apple (version 1.0) `kern` table instead: two format-0
+/// subtables, H-O -100 and O-H -50. `second_len` overrides the second
+/// subtable's length field (correct: 22); a length running past the table
+/// is the damage [`TtfFont::parse`](super::TtfFont::parse) guards against.
+pub fn aat_kern_font(second_len: u32) -> Vec<u8> {
+    let mut kern = Vec::new();
+    be32(&mut kern, 0x0001_0000);
+    be32(&mut kern, 2);
+    for (len, l, r, v) in [(22u32, 2u16, 1u16, -100i16), (second_len, 1, 2, -50)] {
+        be32(&mut kern, len);
+        kern.extend_from_slice(&[0, 0]); // coverage (horizontal), format 0
+        be16(&mut kern, 0); // tuple index
+        be16(&mut kern, 1); // pairs
+        be16(&mut kern, 6);
+        be16(&mut kern, 0);
+        be16(&mut kern, 0);
+        be16(&mut kern, l);
+        be16(&mut kern, r);
+        be16(&mut kern, v as u16);
+    }
+    font_with_kern(kern)
+}
+
+fn font_with_kern(kern: Vec<u8>) -> Vec<u8> {
     let o_outer = vec![
         (300, 0, true),
         (0, 0, false),
@@ -213,19 +253,6 @@ pub fn font() -> Vec<u8> {
         ]),
         glyph(&[rect(0, 0, 100, 700)]),
     ];
-    let mut kern = Vec::new();
-    be16(&mut kern, 0);
-    be16(&mut kern, 1);
-    be16(&mut kern, 0);
-    be16(&mut kern, 6 + 8 + 6);
-    be16(&mut kern, 0x0001);
-    be16(&mut kern, 1);
-    be16(&mut kern, 6);
-    be16(&mut kern, 0);
-    be16(&mut kern, 0);
-    be16(&mut kern, 2);
-    be16(&mut kern, 1);
-    be16(&mut kern, (-100i16) as u16);
     let mut t = common_tables(&[500, 700, 600, 200], &[('H', 2), ('I', 3), ('O', 1)]);
     t.extend(glyf_tables(&glyphs));
     t.push((b"kern", kern));
