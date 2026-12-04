@@ -455,6 +455,7 @@ struct Boxes<'a> {
 /// apart, maybe in parallel), or a small subtree built depth first in one
 /// piece (`nodes[0]` is its root; interior `first` indices are local).
 enum Sub {
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
     Split(Node, Box<(Sub, Sub)>),
     Flat(Vec<Node>),
 }
