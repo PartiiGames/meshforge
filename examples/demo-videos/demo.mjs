@@ -1261,10 +1261,132 @@ async function prepare5v2() {
   };
 }
 
+// ================================================================ video 6 ===
+// Old weights next to new, on the mannequin from video 2: left the pre-0.4
+// default (profile "hlab", byte-identical to 0.3.1), right the 0.4 default
+// (each joint's weight kept near its bone). Per pose the page measures how
+// far the shirt's torso below the armpit moves (three.js skinning, CPU).
+async function prepare6() {
+  const solids = figureObjects.filter((o) => o !== 'collar' && o !== 'buttons');
+  async function figure(profile, x) {
+    const s = meshforge.session({});
+    for (const st of figureSteps) check(s.apply(st.cmds), st.caption);
+    check(s.apply({ op: 'create_skeleton', name: 'rig', joints: figureJoints }), 'create_skeleton');
+    const aw = timed(s, [
+      ...solids.map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig', ...(profile ? { profile } : {}) })),
+      { op: 'transfer_weights', object: 'collar', from: 'shirt' },
+      { op: 'transfer_weights', object: 'buttons', from: 'shirt' },
+    ], 'auto_weights ' + (profile || 'default'));
+    const glb = s.exportGlb(figureObjects);
+    const { root, skinned } = await loadGlb(glb);
+    root.position.x = x;
+    scene.add(root);
+    const bones = bonesByName(root);
+    const shirt = skinned.filter((m) => {
+      let o = m;
+      while (o && !/^shirt/.test(o.name)) o = o.parent;
+      return !!o;
+    });
+    if (!shirt.length) throw new Error(`no shirt mesh: ${skinned.map((m) => m.name)}`);
+    // Torso below the armpit, at rest: inside the shoulder joints, from the
+    // waist to 8 cm under the upper-arm joint (y 1.335).
+    applyPose(bones, {});
+    root.updateMatrixWorld(true);
+    const rest = posedPositions(shirt).pts;
+    const torso = [];
+    for (let i = 0; i < rest.length; i += 3) {
+      const lx = rest[i] - x;
+      if (Math.abs(lx) < 0.17 && rest[i + 1] < 1.255 && rest[i + 1] > 0.98) torso.push(i);
+    }
+    return { root, skinned, bones, shirt, rest, torso, aw, normal: skinned.map((m) => m.material), heat: heatMaterials(skinned, 'L_upperarm'), verts: aw.r.results.reduce((a, r) => a + (r.skin?.vertices || 0), 0) };
+  }
+  const old = await figure('hlab', -0.62);
+  const neu = await figure(null, 0.62);
+  if (!old.torso.length || old.torso.length !== neu.torso.length) throw new Error(`torso sample ${old.torso.length} vs ${neu.torso.length}`);
+
+  const moved = (f, pose) => {
+    applyPose(f.bones, pose);
+    f.root.updateMatrixWorld(true);
+    const p = posedPositions(f.shirt).pts;
+    let m = 0;
+    for (const i of f.torso) m = Math.max(m, Math.hypot(p[i] - f.rest[i], p[i + 1] - f.rest[i + 1], p[i + 2] - f.rest[i + 2]));
+    return m;
+  };
+  const heatBeats = [
+    { dur: 2.4, pose: {} },
+    { dur: 3.6, pose: { L_upperarm: [0, 0, 150] } },
+    { dur: 3.0, pose: { L_upperarm: [0, 0, 80] } },
+  ];
+  const beats = [
+    { dur: 3.6, pose: { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80] }, caption: 'arms out to the side' },
+    { dur: 4.2, pose: { L_upperarm: [0, 0, 150], R_upperarm: [0, 0, -150] }, caption: 'both arms raised 150°' },
+    { dur: 4.0, pose: { R_upperarm: [0, 0, -150], R_forearm: [0, 0, -30], L_upperarm: [0, 0, 20] }, caption: 'reach up with one arm' },
+    { dur: 3.8, pose: { L_upperarm: [-85, 0, 10], R_upperarm: [-85, 0, -10], L_forearm: [-40, 0, 0], R_forearm: [-40, 0, 0] }, caption: 'arms forward' },
+    { dur: 3.8, pose: { L_upperarm: [-30, 0, 25], R_upperarm: [-30, 0, -25], L_forearm: [-100, 0, 0], R_forearm: [-100, 0, 0] }, caption: 'bend the elbows' },
+    { dur: 2.8, pose: {}, caption: 'back to rest' },
+  ];
+  const results = beats.map((b) => ({ caption: b.caption, old_m: +moved(old, b.pose).toFixed(4), new_m: +moved(neu, b.pose).toFixed(4) }));
+  const heatRaise = { old_m: +moved(old, heatBeats[1].pose).toFixed(4), new_m: +moved(neu, heatBeats[1].pose).toFixed(4) };
+  for (const f of [old, neu]) applyPose(f.bones, {});
+
+  const T = { intro: 4.5, heat: heatBeats.reduce((a, b) => a + b.dur, 0) };
+  const tPose0 = T.intro + T.heat;
+  const duration = tPose0 + beats.reduce((a, b) => a + b.dur, 0);
+  const cm = (m) => (m * 100).toFixed(1) + ' cm';
+  setTitle(`meshforge ${VERSION} · new auto skin weights`, 'the same mannequin and skeleton, weighted twice in wasm; three.js poses both');
+  const target = new THREE.Vector3(0, 1.08, 0);
+  $('legend').style.top = '250px';
+  const la = $('lbl-a');
+  const lb = $('lbl-b');
+  la.style.display = lb.style.display = 'block';
+  la.style.left = '150px';
+  lb.style.left = '1070px';
+  la.innerHTML = `before: 0.3.1 weights<small>auto_weights, profile "hlab" · ${ms(old.aw.dt)}</small>`;
+  lb.innerHTML = `now: 0.4.0 default<small>auto_weights, weights kept near each bone · ${ms(neu.aw.dt)}</small>`;
+
+  return {
+    duration,
+    times: { auto_weights_old_ms: +old.aw.dt.toFixed(2), auto_weights_new_ms: +neu.aw.dt.toFixed(2), weighted_vertices: neu.verts, torso_sample_vertices: neu.torso.length },
+    torso_moved: { heat_raise_left_150: heatRaise, beats: results },
+    renderAt(t) {
+      let mats = 'normal';
+      let pose = {};
+      showLegend('');
+      if (t < T.intro) {
+        setCaption(`same mannequin, same ${figureJoints.length}-joint skeleton, ${num(neu.verts)} vertices: only the weights differ`);
+        setStep('');
+      } else if (t < tPose0) {
+        const u = t - T.intro;
+        mats = 'heat';
+        pose = poseAt(heatBeats, u).pose;
+        showLegend('left upper arm');
+        const raised = u > heatBeats[0].dur;
+        setCaption(raised
+          ? `left arm up 150°: the torso under the armpit moves <b>${cm(heatRaise.old_m)}</b> before, <b>${cm(heatRaise.new_m)}</b> now`
+          : 'the left upper arm\'s weight as colour: before, it spreads into the chest and side');
+        setStep('heat map: weight per vertex');
+      } else {
+        const { pose: p, index } = poseAt(beats, t - tPose0);
+        pose = p;
+        const r = results[index];
+        setCaption(index === beats.length - 1 ? r.caption
+          : `${r.caption} · torso under the armpit moves <b>${cm(r.old_m)}</b> before, <b>${cm(r.new_m)}</b> now`);
+        setStep('measured in each pose: largest movement<br>of the shirt between waist and armpit');
+      }
+      for (const f of [old, neu]) {
+        f.skinned.forEach((m, i) => { m.material = f[mats][i]; });
+        applyPose(f.bones, pose);
+      }
+      orbit(0.22 * Math.sin(t * 0.12), 5.5, 1.3, target);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- entry ---
 window.prepare = async () => {
   const info = await meshforge.init();
-  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2 };
+  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2, 6: prepare6 };
   const demo = await demos[VIDEO]();
   window.renderAt = demo.renderAt;
   demo.renderAt(0);
