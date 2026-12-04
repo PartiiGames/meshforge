@@ -148,6 +148,16 @@ impl Mesh {
             .map(|(m, r)| (m, r.expect("report requested")))
     }
 
+    /// [`Mesh::from_flat_polygons`] without the report (for builders whose
+    /// faces need no origin maps).
+    pub(crate) fn from_flat_polygons_no_report(
+        positions: &[Point3],
+        corners: &[u32],
+        offsets: &[u32],
+    ) -> Result<Mesh, BuildError> {
+        build(positions, corners, offsets, false, None).map(|(m, _)| m)
+    }
+
     /// Like [`Mesh::from_flat_polygons`], but an edge used by more than two
     /// faces is paired within face groups (`groups[f]` per input face) instead
     /// of cut, where each group uses it once in each direction.
@@ -161,6 +171,117 @@ impl Mesh {
         build(positions, corners, offsets, true, Some(groups))
             .map(|(m, r)| (m, r.expect("report requested")))
     }
+
+    /// Same result as [`Mesh::from_flat_polygons`], faster when the soup is
+    /// `tiles` disjoint copies of its first tile: tile `k` has the positions
+    /// `k * nv ..`, faces `k * nf ..` and corners equal to tile 0's plus
+    /// `k * nv`, and tile 0 uses only its own vertices. Then only tile 0 is
+    /// built and its mesh and report are repeated with shifted indices.
+    /// Anything else (or a tile the builder had to repair) takes the plain
+    /// build.
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn from_flat_polygons_tiled(
+        positions: &[Point3],
+        corners: &[u32],
+        offsets: &[u32],
+        tiles: usize,
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        match build_tiled(positions, corners, offsets, tiles) {
+            Some(r) => Ok(r),
+            None => Mesh::from_flat_polygons(positions, corners, offsets),
+        }
+    }
+}
+
+/// The tiled build of [`Mesh::from_flat_polygons_tiled`], or `None` when
+/// the soup is not tiled, is invalid or needs repairs (the plain build then
+/// gives the result or the error).
+#[cfg(feature = "modifiers")]
+fn build_tiled(
+    positions: &[Point3],
+    corners: &[u32],
+    offsets: &[u32],
+    tiles: usize,
+) -> Option<(Mesh, BuildReport)> {
+    let nf_in = offsets.len().checked_sub(1)?;
+    if tiles < 2
+        || positions.len() % tiles != 0
+        || nf_in % tiles != 0
+        || positions.len() >= (DEAD / 4) as usize
+        || corners.len() >= (DEAD / 4) as usize
+        || offsets.first() != Some(&0)
+        || offsets.last().map(|&o| o as usize) != Some(corners.len())
+    {
+        return None;
+    }
+    let (nvt, nft) = (positions.len() / tiles, nf_in / tiles);
+    let nct = offsets[nft] as usize;
+    if nct * tiles != corners.len() {
+        return None;
+    }
+    let (c0, o0) = (&corners[..nct], &offsets[..=nft]);
+    if c0.iter().any(|&c| c as usize >= nvt)
+        || !positions
+            .iter()
+            .all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite())
+    {
+        return None;
+    }
+    for k in 1..tiles {
+        let (dc, dv) = ((k * nct) as u32, (k * nvt) as u32);
+        let ok = offsets[k * nft..=(k + 1) * nft]
+            .iter()
+            .zip(o0)
+            .all(|(&o, &o0)| o == o0 + dc)
+            && corners[k * nct..(k + 1) * nct]
+                .iter()
+                .zip(c0)
+                .all(|(&c, &c0)| c == c0 + dv);
+        if !ok {
+            return None;
+        }
+    }
+    let (m0, r0) = build(&positions[..nvt], c0, o0, true, None).ok()?;
+    let r0 = r0?;
+    // A repaired tile (dropped faces, split vertices) shifts the numbering.
+    if !r0.dropped_faces.is_empty() || r0.split_vertices != 0 || m0.v_he.len() != nvt {
+        return None;
+    }
+    let (nh0, nf0) = (m0.he.len(), m0.f_he.len());
+    let shift = |x: u32, d: usize| if x == NONE { NONE } else { x + d as u32 };
+    let mut v_he = Vec::with_capacity(nvt * tiles);
+    let mut he = Vec::with_capacity(nh0 * tiles);
+    let mut f_he = Vec::with_capacity(nf0 * tiles);
+    let mut corner_origin = Vec::with_capacity(nh0 * tiles);
+    for k in 0..tiles {
+        let (dv, dh, df, dc) = (k * nvt, k * nh0, k * nf0, k * nct);
+        v_he.extend(m0.v_he.iter().map(|&h| shift(h, dh)));
+        he.extend(m0.he.iter().map(|x| HalfEdge {
+            from: shift(x.from, dv),
+            next: shift(x.next, dh),
+            prev: shift(x.prev, dh),
+            face: shift(x.face, df),
+        }));
+        f_he.extend(m0.f_he.iter().map(|&h| h + dh as u32));
+        corner_origin.extend(r0.corner_origin.iter().map(|&c| shift(c, dc)));
+    }
+    let n = |x: usize| (0..x as u32).collect::<Vec<u32>>();
+    let report = BuildReport {
+        vertex_origin: n(nvt * tiles),
+        face_origin: n(nf0 * tiles),
+        corner_origin,
+        dropped_faces: Vec::new(),
+        split_vertices: 0,
+        nonmanifold_edges: r0.nonmanifold_edges * tiles,
+    };
+    let mesh = Mesh {
+        v_he,
+        pos: positions.to_vec(),
+        he,
+        f_he,
+        ..Mesh::default()
+    };
+    Some((mesh, report))
 }
 
 fn tri_offsets(indices: &[u32]) -> Result<Vec<u32>, BuildError> {
@@ -215,10 +336,13 @@ pub(crate) fn build(
             return Err(BuildError::NonFinitePosition { vertex: i });
         }
     }
-    for f in 0..nf_in {
-        for &c in &corners[offsets[f] as usize..offsets[f + 1] as usize] {
-            if c as usize >= np {
-                return Err(BuildError::IndexOutOfRange { face: f, index: c });
+    // One pass over the corners; only on failure look for the face.
+    if corners.iter().any(|&c| c as usize >= np) {
+        for f in 0..nf_in {
+            for &c in &corners[offsets[f] as usize..offsets[f + 1] as usize] {
+                if c as usize >= np {
+                    return Err(BuildError::IndexOutOfRange { face: f, index: c });
+                }
             }
         }
     }
@@ -305,50 +429,11 @@ pub(crate) fn build(
     for i in 0..nv0 {
         cnt[i + 1] += cnt[i];
     }
-    let mut bucket: Vec<u32> = vec![0; nc];
-    {
-        let mut fill = cnt.clone();
-        for c in 0..nc {
-            let k = fv[c].min(cto[c]) as usize;
-            bucket[fill[k] as usize] = c as u32;
-            fill[k] += 1;
-        }
-    }
     let mut partner: Vec<u32> = vec![NONE; nc];
-    let mut nonmanifold_edges = 0usize;
-    for lo in 0..nv0 {
-        let bk = &mut bucket[cnt[lo] as usize..cnt[lo + 1] as usize];
-        if bk.len() < 2 {
-            continue;
-        }
-        let hi = |c: u32| fv[c as usize].max(cto[c as usize]);
-        bk.sort_unstable_by_key(|&c| hi(c));
-        let mut i = 0;
-        while i < bk.len() {
-            let h = hi(bk[i]);
-            let mut j = i + 1;
-            while j < bk.len() && hi(bk[j]) == h {
-                j += 1;
-            }
-            if j - i == 2 {
-                let (c0, c1) = (bk[i] as usize, bk[i + 1] as usize);
-                if fv[c0] != fv[c1] {
-                    partner[c0] = c1 as u32;
-                    partner[c1] = c0 as u32;
-                } else {
-                    nonmanifold_edges += 1;
-                }
-            } else if j - i > 2 {
-                let paired = groups
-                    .is_some_and(|g| pair_by_group(&bk[i..j], g, &forig, &foff, &fv, &mut partner));
-                if !paired {
-                    nonmanifold_edges += 1;
-                }
-            }
-            i = j;
-        }
-    }
-    drop(bucket);
+    let nonmanifold_edges = match groups {
+        None => pair_edges(&fv, &cto, &cnt, &mut partner),
+        Some(g) => pair_edges_grouped(&fv, &cto, &cnt, g, &forig, &foff, &mut partner),
+    };
     drop(cnt);
 
     // Assign edges in corner order: each paired corner couple shares one
@@ -499,6 +584,105 @@ pub(crate) fn build(
         ..Mesh::default()
     };
     Ok((mesh, report))
+}
+
+/// Pairs the corners of each undirected edge used exactly once in each
+/// direction (`partner`); returns the number of other edges used more than
+/// once (cut). Buckets are by min endpoint (`cnt`, CSR offsets); each entry
+/// packs (max endpoint, corner) so the sort reads no other array. The order
+/// within one edge's run does not matter here (unlike with groups).
+fn pair_edges(fv: &[u32], cto: &[u32], cnt: &[u32], partner: &mut [u32]) -> usize {
+    let nc = fv.len();
+    let mut bucket: Vec<u64> = vec![0; nc];
+    let mut fill = cnt.to_vec();
+    for c in 0..nc {
+        let (a, b) = (fv[c], cto[c]);
+        let k = a.min(b) as usize;
+        bucket[fill[k] as usize] = (a.max(b) as u64) << 32 | c as u64;
+        fill[k] += 1;
+    }
+    drop(fill);
+    let mut nonmanifold = 0;
+    for w in cnt.windows(2) {
+        let bk = &mut bucket[w[0] as usize..w[1] as usize];
+        if bk.len() < 2 {
+            continue;
+        }
+        bk.sort_unstable();
+        let mut i = 0;
+        while i < bk.len() {
+            let h = bk[i] >> 32;
+            let mut j = i + 1;
+            while j < bk.len() && bk[j] >> 32 == h {
+                j += 1;
+            }
+            if j - i == 2 {
+                let (c0, c1) = (bk[i] as u32 as usize, bk[i + 1] as u32 as usize);
+                if fv[c0] != fv[c1] {
+                    partner[c0] = c1 as u32;
+                    partner[c1] = c0 as u32;
+                } else {
+                    nonmanifold += 1;
+                }
+            } else if j - i > 2 {
+                nonmanifold += 1;
+            }
+            i = j;
+        }
+    }
+    nonmanifold
+}
+
+/// [`pair_edges`] with face groups: an edge used more than twice is paired
+/// within each group that uses it once in each direction.
+fn pair_edges_grouped(
+    fv: &[u32],
+    cto: &[u32],
+    cnt: &[u32],
+    groups: &[u32],
+    forig: &[u32],
+    foff: &[u32],
+    partner: &mut [u32],
+) -> usize {
+    let nc = fv.len();
+    let mut bucket: Vec<u32> = vec![0; nc];
+    let mut fill = cnt.to_vec();
+    for c in 0..nc {
+        let k = fv[c].min(cto[c]) as usize;
+        bucket[fill[k] as usize] = c as u32;
+        fill[k] += 1;
+    }
+    drop(fill);
+    let mut nonmanifold = 0;
+    for w in cnt.windows(2) {
+        let bk = &mut bucket[w[0] as usize..w[1] as usize];
+        if bk.len() < 2 {
+            continue;
+        }
+        let hi = |c: u32| fv[c as usize].max(cto[c as usize]);
+        bk.sort_unstable_by_key(|&c| hi(c));
+        let mut i = 0;
+        while i < bk.len() {
+            let h = hi(bk[i]);
+            let mut j = i + 1;
+            while j < bk.len() && hi(bk[j]) == h {
+                j += 1;
+            }
+            if j - i == 2 {
+                let (c0, c1) = (bk[i] as usize, bk[i + 1] as usize);
+                if fv[c0] != fv[c1] {
+                    partner[c0] = c1 as u32;
+                    partner[c1] = c0 as u32;
+                } else {
+                    nonmanifold += 1;
+                }
+            } else if j - i > 2 && !pair_by_group(&bk[i..j], groups, forig, foff, fv, partner) {
+                nonmanifold += 1;
+            }
+            i = j;
+        }
+    }
+    nonmanifold
 }
 
 /// Pairs the uses `run` of one undirected edge within face groups: a group
