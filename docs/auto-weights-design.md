@@ -3647,3 +3647,64 @@ whole sphere, toward the skin's trunk share, its share evened). W6 = W2 +
   hlab's templates through the reader). Packed at
   `.worktrees/cast/out/w6_weights.tar.xz` (6.3 MB, sha256 6617dbbf…12ff),
   hlab data, never committed.
+
+### 21.8 hlab's authoritative W2/W6 results: sh.top, the cut, the hero_tee failure (boat bx_8g9euhu7)
+
+**sh.top** is the cast table's shoulder count, not a "shell". Defined in
+cast_tail.rs (the shoulder rows) and TESTS.md, it counts, over the five
+shoulder-extreme poses (raised overhead, far forward, far back, across
+the chest, raised arm), the triangles of the top that are flipped against
+their neighbourhood. A triangle counts when:
+- its normal points against the summed normals of the faces round its
+  welded corners;
+- it was not flipped at rest;
+- every corner lies within 1.4 · 0.16·k of either upper arm joint's head.
+
+Both sides are summed; the top is the cut top at game and phone and the
+whole top at hero. Ported as `shoulder_folds` (scored without the
+top's correctives). It reproduces hlab's columns:
+
+| tier | hlab's own rows: ours / hlab's report | W2: ours / hlab's report |
+|---|---|---|
+| hero (uncut) | 2,685 / 2,654 | 4,514 / 4,515 |
+| game (cut) | 1,230 / 1,224 | 1,458 / 1,516 |
+| phone (cut) | 941 / 938 | 1,246 / 1,232 |
+
+So W2 nearly doubles the folded triangles round the shoulders at hero
+(+70%) and adds 18–32% at game and phone.
+
+**The decimator.** hlab's cut is `game_tier::fit`, which calls
+`crate::decimate` (`decimate`, `decimate_near`,
+`decimate_with_borders`). That module is not in the kit's `src/`, so we
+cannot run it. Porting it into the public repo would also copy hlab's
+code. Until hlab sends it, or returns its cut maps for each candidate,
+game and phone are previewed through hlab's existing cut maps. On the
+cut fold the preview is close to hlab's re-cut:
+- cells more than 10° worse: game 410 (hlab's table 360), phone 284
+  (256);
+- hero_tee's two failures exactly: the man in the sweatshirt at game,
+  big shrug, 109.4 (hlab 109); in the tee 82.3 (hlab 82).
+
+**The hero_tee failure, worst edge rows** (cut top, ours against hlab's):
+- **sweatshirt, game, big shrug** (W2 109.4, hlab 71.2; right side of the
+  collar at −7, 155, 4 cm):
+  - ours Neck 0.52–0.57, Spine2 0.24–0.26, RightShoulder 0.19–0.22;
+  - hlab Neck 0.37–0.48, Spine2 0.30–0.36, RightShoulder 0.21–0.25;
+  - the skin under it: Neck 0.34–0.49, Neck1 0.11–0.15, Spine2
+    0.23–0.26.
+- **tee, game, big shrug** (82.3 against 34.7, at −8, 157, 2): ours Neck
+  0.52–0.63, hlab 0.44–0.53, with Spine2 lower by 0.06–0.12.
+
+The mechanism is the same in both. hlab's tops never carry `Neck1` (it is
+not among `top_joints_used`). The skin's `Neck1` share ends up spread over
+the rest of the row: mostly `Spine2`, and the clavicle. Our collar rule
+folds it into `Neck`, which makes the collar 0.1–0.15 too neck-heavy. In
+the big shrug the clavicles lift while the neck stays, so a neck-heavy
+row next to a clavicle-heavy one (Neck 0.32 / RightShoulder 0.37)
+folds.
+
+The rule this points to (to be proposed, not run): **joints above the neck
+joint leave the garment, and the row is renormalised over the joints it
+keeps**, instead of their share going to the neck. On the worst vertex
+that gives Neck 0.40 / Spine2 0.31 / RightShoulder 0.29 (hlab 0.37 / 0.36
+/ 0.25; ours today 0.52 / 0.26 / 0.22).
