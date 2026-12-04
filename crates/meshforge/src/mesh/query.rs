@@ -203,6 +203,12 @@ impl Mesh {
         // into a mesh (decimate) or welded (glTF import). Only degenerate
         // faces have one, e.g. a pentagon whose extra corners sit on its
         // own vertices next to a triangle on the same points (fuzz).
+        // `find_halfedge` walks the one fan of `a` that its outgoing
+        // half-edge starts; at a vertex the builder left with several fans
+        // (a repaired non-manifold vertex) an edge in another fan is not
+        // seen, so a duplicate can remain there (as before this check).
+        // A face with such a diagonal triangulates as before whenever the
+        // other choice would fold (quads) or no ear is free (n-gons).
         let joined = |ha: u32, hb: u32| {
             let (a, b) = (self.he[ha as usize].from, self.he[hb as usize].from);
             a == b
@@ -221,10 +227,12 @@ impl Mesh {
                 (false, true) => false,
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
             };
-            // Never a diagonal the mesh already has, if the other is free.
+            // Not a diagonal the mesh already has, if the other is free and
+            // does not fold the quad (or the quad has no area to fold).
+            let flat = length(n) <= 1e-6 * length(sub(p2, p0)) * length(sub(p3, p1));
             let use_a = match (joined(h0, h2), joined(h1, h3)) {
-                (true, false) => false,
-                (false, true) => true,
+                (true, false) if b_ok || flat => false,
+                (false, true) if a_ok || flat => true,
                 _ => use_a,
             };
             if use_a {
@@ -275,35 +283,51 @@ impl Mesh {
             }
             return;
         }
+        // A convex corner with no other outline point inside its triangle.
+        let geo_ear = |s: &[u32], ia: usize, ib: usize, ic: usize| {
+            let (a, b, c) = (p2(s[ia]), p2(s[ib]), p2(s[ic]));
+            if cross2(a, b, c) <= 0.0 {
+                return false;
+            }
+            for (k, &hk) in s.iter().enumerate() {
+                if k == ia || k == ib || k == ic {
+                    continue;
+                }
+                let q = p2(hk);
+                if q == a || q == b || q == c {
+                    continue;
+                }
+                if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
+                    return false;
+                }
+            }
+            true
+        };
         let mut i = 0usize;
         let mut misses = 0usize;
         while scratch.len() > 3 {
             let m = scratch.len();
             let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
-            let (a, b, c) = (p2(scratch[ia]), p2(scratch[ib]), p2(scratch[ic]));
-            let mut ear = cross2(a, b, c) > 0.0 && !joined(scratch[ia], scratch[ic]);
-            if ear {
-                for (k, &hk) in scratch.iter().enumerate() {
-                    if k == ia || k == ib || k == ic {
-                        continue;
-                    }
-                    let q = p2(hk);
-                    if q == a || q == b || q == c {
-                        continue;
-                    }
-                    if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
-                        ear = false;
-                        break;
-                    }
-                }
-            }
+            let ear = geo_ear(scratch, ia, ib, ic) && !joined(scratch[ia], scratch[ic]);
             if !ear && misses >= m {
-                // No proper ear (a degenerate outline): cut the first
-                // corner whose diagonal adds no duplicate edge, if any.
-                let free = (0..m)
+                // No ear with a free diagonal. First an ear whose only
+                // flaw is a duplicate edge (a proper triangle, as before
+                // this check), else (a degenerate outline) the first corner
+                // whose diagonal adds no duplicate edge, else this corner.
+                let around = |k: usize| ((k + m - 1) % m, k, (k + 1) % m);
+                let pick = (0..m)
                     .map(|k| (i + k) % m)
-                    .find(|&k| !joined(scratch[(k + m - 1) % m], scratch[(k + 1) % m]));
-                if let Some(k) = free {
+                    .find(|&k| {
+                        let (a, b, c) = around(k);
+                        geo_ear(scratch, a, b, c)
+                    })
+                    .or_else(|| {
+                        (0..m).map(|k| (i + k) % m).find(|&k| {
+                            let (a, _, c) = around(k);
+                            !joined(scratch[a], scratch[c])
+                        })
+                    });
+                if let Some(k) = pick {
                     i = k;
                 }
                 let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
@@ -379,6 +403,31 @@ mod tests {
             area += 0.5 * z;
         }
         assert!((area - 3.0).abs() < 1e-5);
+    }
+
+    /// Review of the no-duplicate-diagonal rule: a concave quad (an
+    /// arrowhead) whose only non-folding diagonal is also an edge of
+    /// another face keeps that diagonal; the free one would fold it.
+    #[test]
+    fn concave_quad_keeps_its_valid_diagonal_even_if_joined() {
+        let p: Vec<Point3> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.3, 0.0], // reflex corner
+            [2.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.6, 1.0],
+        ];
+        // The triangle joins 1 and 3, the quad's only valid diagonal.
+        let m = Mesh::from_polygons(&p, &[vec![0u32, 1, 2, 3], vec![3, 1, 4]]).unwrap();
+        let t: Vec<[u32; 3]> = m.to_triangles().into_iter().take(2).collect();
+        for tri in &t {
+            let [a, b, c] = tri.map(|v| p[v as usize]);
+            assert!(cross(sub(b, a), sub(c, a))[2] > 0.0, "folded: {t:?}");
+            assert!(tri.contains(&1) && tri.contains(&3), "diagonal 1-3: {t:?}");
+        }
+        // Without the extra face the same diagonal is chosen (geometry).
+        let m = Mesh::from_polygons(&p[..4], &[vec![0u32, 1, 2, 3]]).unwrap();
+        assert_eq!(m.to_triangles().into_iter().collect::<Vec<_>>(), t);
     }
 
     #[test]
