@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Make the mug 3 cm taller: `body` becomes 13 cm tall with the same 4 cm outer radius, 5 mm wall and 6 mm floor, still open at the top and standing on the ground. Move `handle` up so its centre is at height 6.5 cm (half the new body height), still on the +X side. Keep every other object and every object name as they are.",
+   "prompt": "Make the mug 3 cm taller: `body` becomes 13 cm tall with the same 4 cm outer radius, 5 mm wall and 6 mm floor, still open at the top and standing on the ground. Move `handle` up so its centre is at height 6.5 cm (half the new body height), still on the +X side. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; lowest point at up = 0 (\u00b10.002 m); size along y (up) 0.128 to 0.132 m; `body`: a closed solid with outward-facing normals, no through-holes, size 0.08 m x 0.13 m x 0.08 m along x, y (up), z (each within \u00b10.002 m, \u00b10.002 m, \u00b10.002 m), total volume 0.000176243 m\u00b3 (\u00b13%), lowest y (up) -0.002 to 0.002 m; `handle`: a closed solid with outward-facing normals, bounding-box centre x 0.04 to 0.08 m, bounding-box centre y (up) 0.062 to 0.068 m, bounding-box centre z -0.003 to 0.003 m.",
    "score": {
     "watertight": true,
     "ground": {
@@ -76,7 +76,7 @@
    }
   },
   {
-   "prompt": "Replace the round handle with a squarer, D-shaped handle, still one object named `handle`: a single closed solid with exactly one opening for the fingers (one loop, no other holes), 7-9 cm tall, reaching 2.5-4 cm out beyond the body's outer wall (so its outermost point is at x = 0.065-0.080 m), centred at height 6.5 cm on the +X side and centred front to back (z = 0). Keep every other object and every object name as they are.",
+   "prompt": "Replace the round handle with a squarer, D-shaped handle, still one object named `handle`: a single closed solid with exactly one opening for the fingers (one loop, no other holes), 7-9 cm tall, reaching 2.5-4 cm out beyond the body's outer wall (so its outermost point is at x = 0.065-0.080 m), centred at height 6.5 cm on the +X side and centred front to back (z = 0). Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `body`: a closed solid with outward-facing normals, no through-holes, size 0.08 m x 0.13 m x 0.08 m along x, y (up), z (each within \u00b10.002 m, \u00b10.002 m, \u00b10.002 m), total volume 0.000176243 m\u00b3 (\u00b13%), lowest y (up) -0.002 to 0.002 m; `handle`: a closed solid with outward-facing normals, one single connected part, exactly 1 through-hole in total, size along y (up) 0.07 to 0.09 m, highest x 0.065 to 0.08 m, bounding-box centre y (up) 0.06 to 0.07 m, bounding-box centre z -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "nodes": {
@@ -150,7 +150,7 @@
    }
   },
   {
-   "prompt": "Move the handle to the opposite side: mirror `handle` to the -X side of the body (same shape, same height, outermost point now at x = -0.080 to -0.065 m). Keep every other object and every object name as they are.",
+   "prompt": "Move the handle to the opposite side: mirror `handle` to the -X side of the body (same shape, same height, outermost point now at x = -0.080 to -0.065 m). Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `body`: a closed solid with outward-facing normals, no through-holes, size 0.08 m x 0.13 m x 0.08 m along x, y (up), z (each within \u00b10.002 m, \u00b10.002 m, \u00b10.002 m), total volume 0.000176243 m\u00b3 (\u00b13%), lowest y (up) -0.002 to 0.002 m; `handle`: a closed solid with outward-facing normals, one single connected part, exactly 1 through-hole in total, size along y (up) 0.07 to 0.09 m, lowest x -0.08 to -0.065 m, highest x -0.045 to 0 m, bounding-box centre y (up) 0.06 to 0.07 m, bounding-box centre z -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "nodes": {

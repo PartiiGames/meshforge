@@ -8,7 +8,7 @@
  "units_text": "Units are millimetres (1 unit = 1 mm). \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts and holes use at least 32 segments. Exact sizes and positions are checked to within 0.2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Hollow `box` out from the top: walls 4 mm thick, floor 4 mm thick, open at the top, with the same outside size (100 x 60 tall x 70 mm). It stays one closed solid named `box`.",
+   "prompt": "Hollow `box` out from the top: walls 4 mm thick, floor 4 mm thick, open at the top, with the same outside size (100 x 60 tall x 70 mm). It stays one closed solid named `box`. Checked limits: every part a closed solid with outward-facing normals; `box`: a closed solid with outward-facing normals, one single connected part, no through-holes, size 100 mm x 60 mm x 70 mm along x, y (up), z (each within \u00b11 mm, \u00b10.6 mm, \u00b10.7 mm), total volume 100576 mm\u00b3 (\u00b11%), solid material at (48, 30, 0), (0, 2, 0) (mm), empty space (not inside the solid) at (0, 30, 0) (mm). A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "nodes": {
@@ -56,7 +56,7 @@
    }
   },
   {
-   "prompt": "Add a lid named `lid`: a flat plate 100 x 70 mm and 5 mm thick, lying on top of the box (from height 60 to 65 mm) and aligned with it. Keep `box` and `lid` as two separate closed solids. Keep every other object and every object name as they are.",
+   "prompt": "Add a lid named `lid`: a flat plate 100 x 70 mm and 5 mm thick, lying on top of the box (from height 60 to 65 mm) and aligned with it. Keep `box` and `lid` as two separate closed solids. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; exactly 2 separate parts; `box`: a closed solid with outward-facing normals, one single connected part, no through-holes, size 100 mm x 60 mm x 70 mm along x, y (up), z (each within \u00b11 mm, \u00b10.6 mm, \u00b10.7 mm), total volume 100576 mm\u00b3 (\u00b11%), solid material at (48, 30, 0), (0, 2, 0) (mm), empty space (not inside the solid) at (0, 30, 0) (mm); `lid`: a closed solid with outward-facing normals, no through-holes, size 100 mm x 5 mm x 70 mm along x, y (up), z (each within \u00b11 mm, \u00b10.2 mm, \u00b10.7 mm), lowest y (up) 59.9 to 60.1 mm, solid material at (0, 62.5, 0) (mm). A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "components": {
@@ -138,7 +138,7 @@
    }
   },
   {
-   "prompt": "Cut a round finger hole of 20 mm diameter straight through the centre of `lid`. Keep every other object and every object name as they are.",
+   "prompt": "Cut a round finger hole of 20 mm diameter straight through the centre of `lid`. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; exactly 2 separate parts; `box`: a closed solid with outward-facing normals, one single connected part, no through-holes, size 100 mm x 60 mm x 70 mm along x, y (up), z (each within \u00b11 mm, \u00b10.6 mm, \u00b10.7 mm), total volume 100576 mm\u00b3 (\u00b11%), solid material at (48, 30, 0), (0, 2, 0) (mm), empty space (not inside the solid) at (0, 30, 0) (mm); `lid`: a closed solid with outward-facing normals, exactly 1 through-hole in total, size 100 mm x 5 mm x 70 mm along x, y (up), z (each within \u00b11 mm, \u00b10.2 mm, \u00b10.7 mm), total volume 33429.2 mm\u00b3 (\u00b11%), lowest y (up) 59.9 to 60.1 mm, empty space (not inside the solid) at (0, 62.5, 0) (mm). A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "components": {

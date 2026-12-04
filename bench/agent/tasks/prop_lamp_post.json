@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Lamp post",
- "prompt": "Model an old-fashioned street lamp post: a base, a tall pole and a lantern at the top. About 3 m tall. Keep it under 5000 triangles. Checked size limits: overall height 2.5-4 m; the larger horizontal size 0.2-1.2 m; the smaller horizontal size 0.15-1.2 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model an old-fashioned street lamp post: a base, a tall pole and a lantern at the top. About 3 m tall. Keep it under 5000 triangles. Checked limits: every part a closed solid with outward-facing normals; at least 3 separate parts; at most 5000 triangles; lowest point at up = 0 (\u00b10.005 m); overall height 2.5-4 m; the larger horizontal size 0.2-1.2 m; the smaller horizontal size 0.15-1.2 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {

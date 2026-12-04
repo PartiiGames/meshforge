@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Make the blade 0.2 m longer: `blade` keeps its base at 0.20 m, its 5 cm width and 8 mm thickness, and its top moves up to 1.00 m. Keep every other object and every object name as they are.",
+   "prompt": "Make the blade 0.2 m longer: `blade` keeps its base at 0.20 m, its 5 cm width and 8 mm thickness, and its top moves up to 1.00 m. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; lowest point at up = 0 (\u00b10.002 m); size along y (up) 0.998 to 1.002 m; `blade`: a closed solid with outward-facing normals, lowest y (up) 0.198 to 0.202 m, highest y (up) 0.998 to 1.002 m, size along x 0.048 to 0.052 m, size along z 0.006 to 0.01 m.",
    "score": {
     "watertight": true,
     "ground": {
@@ -61,7 +61,7 @@
    }
   },
   {
-   "prompt": "Add a crossguard named `guard` where the blade meets the grip: a closed solid 0.20-0.24 m wide (along X, across the blade's width), 2-4 cm tall, at most 4 cm thick front to back (Z), centred on the sword's axis, with its top at height 0.20-0.22 m. The whole sword must stay at most 8 cm thick front to back. Keep every other object and every object name as they are.",
+   "prompt": "Add a crossguard named `guard` where the blade meets the grip: a closed solid 0.20-0.24 m wide (along X, across the blade's width), 2-4 cm tall, at most 4 cm thick front to back (Z), centred on the sword's axis, with its top at height 0.20-0.22 m. The whole sword must stay at most 8 cm thick front to back. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; lowest point at up = 0 (\u00b10.002 m); size along z 0 to 0.08 m; `blade`: a closed solid with outward-facing normals, lowest y (up) 0.198 to 0.202 m, highest y (up) 0.998 to 1.002 m, size along x 0.048 to 0.052 m, size along z 0.006 to 0.01 m; `guard`: a closed solid with outward-facing normals, size along x 0.2 to 0.24 m, size along y (up) 0.02 to 0.04 m, size along z 0 to 0.04 m, highest y (up) 0.2 to 0.22 m, bounding-box centre x -0.005 to 0.005 m, bounding-box centre z -0.005 to 0.005 m.",
    "score": {
     "watertight": true,
     "ground": {
@@ -152,7 +152,7 @@
    }
   },
   {
-   "prompt": "Give the blade a pointed tip: over its top 10 cm (heights 0.90-1.00 m) the blade narrows to a point; at 5 mm below the top (height 0.995 m) the whole sword is at most 1 cm wide, and below 0.90 m the blade keeps its 5 cm width. The top stays at 1.00 m and `blade` stays one closed solid. Keep every other object and every object name as they are.",
+   "prompt": "Give the blade a pointed tip: over its top 10 cm (heights 0.90-1.00 m) the blade narrows to a point; at 5 mm below the top (height 0.995 m) the whole sword is at most 1 cm wide, and below 0.90 m the blade keeps its 5 cm width. The top stays at 1.00 m and `blade` stays one closed solid. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; lowest point at up = 0 (\u00b10.002 m); at height 0.995 m, the horizontal cross-section's larger size is at most 0.01 m; at height 0.85 m, the horizontal cross-section's larger size is at least 0.048 m; size along y (up) 0.998 to 1.002 m; size along z 0 to 0.08 m; `blade`: a closed solid with outward-facing normals, one single connected part; `guard`: a closed solid with outward-facing normals, size along x 0.2 to 0.24 m, size along y (up) 0.02 to 0.04 m, size along z 0 to 0.04 m, highest y (up) 0.2 to 0.22 m, bounding-box centre x -0.005 to 0.005 m, bounding-box centre z -0.005 to 0.005 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "ground": {

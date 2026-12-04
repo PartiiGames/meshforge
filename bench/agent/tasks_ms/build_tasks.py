@@ -6,6 +6,10 @@ dimensions. Run: python3 tasks_ms/build_tasks.py"""
 import json
 import math
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbench.limits import checked_limits  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PI = math.pi
@@ -290,6 +294,8 @@ tasks.append(T("ms_bracket", "Bracket: holes, slot, rounded edge", "mm",
                                                          "volume": {"value": round(v2 - 80 * (1 - PI / 4) * 16, 1), "tol_rel": 0.01}}}}}]))
 
 for t in tasks:
+    for st in t["steps"]:   # every checked rule, in words (generated from the score, so no hidden limits)
+        st["prompt"] = st["prompt"].rstrip() + " " + checked_limits(st["score"], t["units"])
     with open(os.path.join(HERE, t["id"] + ".json"), "w") as f:
         json.dump(t, f, indent=1)
 print(len(tasks), "tasks,", sum(len(t["steps"]) for t in tasks), "steps")

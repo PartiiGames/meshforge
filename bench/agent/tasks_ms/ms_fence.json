@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Extend the fence to 4 m: add a post named `post_3` at x = 4.0 m, the same as the others; lengthen both rails so they run from x = -0.05 to 4.05 m; and continue the pickets with the same size, height and 0.2 m spacing at x = 2.2, 2.4, ..., 3.8 m (named `picket_10` to `picket_18`). Keep every part a separate closed solid (no unions). Keep every other object and every object name as they are.",
+   "prompt": "Extend the fence to 4 m: add a post named `post_3` at x = 4.0 m, the same as the others; lengthen both rails so they run from x = -0.05 to 4.05 m; and continue the pickets with the same size, height and 0.2 m spacing at x = 2.2, 2.4, ..., 3.8 m (named `picket_10` to `picket_18`). Keep every part a separate closed solid (no unions). Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; exactly 23 separate parts; size 4.1 m x 1.2 m x 0.16 m along x, y (up), z (each within \u00b10.041 m, \u00b10.012 m, \u00b10.005 m); solid material at (3, 0.6, 0.1) (m); `post_3`: bounding-box centre x 3.995 to 4.005 m, bounding-box centre y (up) 0.598 to 0.602 m; `rail_1`: size 4.1 m x 0.08 m x 0.04 m along x, y (up), z (each within \u00b10.041 m, \u00b10.003 m, \u00b10.003 m); `rail_2`: size 4.1 m x 0.08 m x 0.04 m along x, y (up), z (each within \u00b10.041 m, \u00b10.003 m, \u00b10.003 m); `picket_18`: bounding-box centre x 3.795 to 3.805 m, bounding-box centre y (up) 0.548 to 0.552 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "components": {
@@ -84,7 +84,7 @@
    }
   },
   {
-   "prompt": "Thin out the pickets: delete every second picket (`picket_2`, `picket_4`, ..., `picket_18`), leaving 9 pickets 0.4 m apart. Nothing else changes. Keep every other object and every object name as they are.",
+   "prompt": "Thin out the pickets: delete every second picket (`picket_2`, `picket_4`, ..., `picket_18`), leaving 9 pickets 0.4 m apart. Nothing else changes. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; exactly 14 separate parts; size 4.1 m x 1.2 m x 0.16 m along x, y (up), z (each within \u00b10.041 m, \u00b10.012 m, \u00b10.005 m); solid material at (0.2, 0.6, 0.1), (3.6, 0.6, 0.1) (m); empty space (not inside the solid) at (0.4, 0.6, 0.1), (3.8, 0.6, 0.1) (m); no object named `picket_2`; no object named `picket_18`; `picket_17`: a closed solid with outward-facing normals. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "components": {

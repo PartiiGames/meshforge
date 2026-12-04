@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Lower the table: its top surface goes from 0.75 m down to 0.65 m. Shorten the four legs to 0.60 m (still standing on the ground and meeting the top) and move `top` down 0.1 m. Keep every other object and every object name as they are.",
+   "prompt": "Lower the table: its top surface goes from 0.75 m down to 0.65 m. Shorten the four legs to 0.60 m (still standing on the ground and meeting the top) and move `top` down 0.1 m. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; lowest point at up = 0 (\u00b10.002 m); size along y (up) 0.648 to 0.652 m; `top`: a closed solid with outward-facing normals, size 1.6 m x 0.05 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.003 m, \u00b10.009 m), highest y (up) 0.648 to 0.652 m; `leg_1`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_2`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_3`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_4`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m.",
    "score": {
     "watertight": true,
     "ground": {
@@ -134,7 +134,7 @@
    }
   },
   {
-   "prompt": "Round the four vertical corner edges of `top` with a 5 cm radius, so seen from above it is a rectangle with rounded corners; it stays 1.6 x 0.9 m overall and 5 cm thick. Keep every other object and every object name as they are.",
+   "prompt": "Round the four vertical corner edges of `top` with a 5 cm radius, so seen from above it is a rectangle with rounded corners; it stays 1.6 x 0.9 m overall and 5 cm thick. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `top`: a closed solid with outward-facing normals, size 1.6 m x 0.05 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.003 m, \u00b10.009 m), highest y (up) 0.648 to 0.652 m, solid material at (0.79, 0.625, 0.3), (0.7, 0.625, 0.44), (-0.79, 0.625, -0.3) (m), empty space (not inside the solid) at (0.795, 0.625, 0.445), (-0.795, 0.625, -0.445), (0.795, 0.625, -0.445), (-0.795, 0.625, 0.445) (m); `leg_1`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_2`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_3`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_4`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m.",
    "score": {
     "watertight": true,
     "nodes": {
@@ -286,7 +286,7 @@
    }
   },
   {
-   "prompt": "Add a lower shelf named `shelf` between the legs: a closed board 1.3 m long (X), 0.7 m deep (Z) and 3 cm thick, centred under the top, with its top surface at 0.15 m. Keep every other object and every object name as they are.",
+   "prompt": "Add a lower shelf named `shelf` between the legs: a closed board 1.3 m long (X), 0.7 m deep (Z) and 3 cm thick, centred under the top, with its top surface at 0.15 m. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `top`: a closed solid with outward-facing normals, size 1.6 m x 0.05 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.003 m, \u00b10.009 m), highest y (up) 0.648 to 0.652 m, solid material at (0.79, 0.625, 0.3), (0.7, 0.625, 0.44), (-0.79, 0.625, -0.3) (m), empty space (not inside the solid) at (0.795, 0.625, 0.445), (-0.795, 0.625, -0.445), (0.795, 0.625, -0.445), (-0.795, 0.625, 0.445) (m); `leg_1`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_2`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_3`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `leg_4`: a closed solid with outward-facing normals, size along y (up) 0.597 to 0.603 m, lowest y (up) -0.002 to 0.002 m; `shelf`: a closed solid with outward-facing normals, size 1.3 m x 0.03 m x 0.7 m along x, y (up), z (each within \u00b10.013 m, \u00b10.003 m, \u00b10.007 m), highest y (up) 0.148 to 0.152 m, bounding-box centre x -0.003 to 0.003 m, bounding-box centre z -0.003 to 0.003 m.",
    "score": {
     "watertight": true,
     "nodes": {

@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Cut 4 square window openings, 1.0 x 1.0 m, straight through the walls: two in the front wall (+Z) and two in the back wall (-Z), centred at x = -1.5 m and x = +1.5 m, each spanning heights 1.0-2.0 m. `walls` stays one closed solid. Keep every other object and every object name as they are.",
+   "prompt": "Cut 4 square window openings, 1.0 x 1.0 m, straight through the walls: two in the front wall (+Z) and two in the back wall (-Z), centred at x = -1.5 m and x = +1.5 m, each spanning heights 1.0-2.0 m. `walls` stays one closed solid. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `walls`: a closed solid with outward-facing normals, one single connected part, exactly 4 through-holes in total, size 6 m x 3 m x 5 m along x, y (up), z (each within \u00b10.06 m, \u00b10.03 m, \u00b10.05 m), total volume 17.072 m\u00b3 (\u00b11%), solid material at (0, 1.5, 2.4) (m), empty space (not inside the solid) at (1.5, 1.5, 2.4), (-1.5, 1.5, 2.4), (1.5, 1.5, -2.4), (-1.5, 1.5, -2.4) (m); `roof`: a closed solid with outward-facing normals. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "nodes": {
@@ -69,7 +69,7 @@
    }
   },
   {
-   "prompt": "Cut a door opening 1.0 m wide through the front wall, centred at x = 0, from the top of the floor (height 0.2 m) up to 2.2 m. Then add a chimney named `chimney`: a closed box 0.6 x 0.6 m in plan, centred at x = 1.5 m, z = -1.0 m, standing on the roof (its bottom at or below the roof surface there, which is at about 4.26 m) with its top at 5.5 m. Keep every other object and every object name as they are.",
+   "prompt": "Cut a door opening 1.0 m wide through the front wall, centred at x = 0, from the top of the floor (height 0.2 m) up to 2.2 m. Then add a chimney named `chimney`: a closed box 0.6 x 0.6 m in plan, centred at x = 1.5 m, z = -1.0 m, standing on the roof (its bottom at or below the roof surface there, which is at about 4.26 m) with its top at 5.5 m. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `walls`: a closed solid with outward-facing normals, one single connected part, exactly 5 through-holes in total, size 6 m x 3 m x 5 m along x, y (up), z (each within \u00b10.06 m, \u00b10.03 m, \u00b10.05 m), total volume 16.672 m\u00b3 (\u00b11%), solid material at (2.5, 1.5, 2.4) (m), empty space (not inside the solid) at (1.5, 1.5, 2.4), (-1.5, 1.5, 2.4), (1.5, 1.5, -2.4), (-1.5, 1.5, -2.4), (0, 1, 2.4) (m); `roof`: a closed solid with outward-facing normals; `chimney`: a closed solid with outward-facing normals, size along x 0.59 to 0.61 m, size along z 0.59 to 0.61 m, highest y (up) 5.49 to 5.51 m, lowest y (up) 3 to 4.26 m, bounding-box centre x 1.49 to 1.51 m, bounding-box centre z -1.01 to -0.99 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "nodes": {
@@ -178,7 +178,7 @@
    }
   },
   {
-   "prompt": "Scale the whole house up by 1.5 about the origin (x = 0, y = 0, z = 0), so it is 1.5 times bigger in every direction and still stands on the ground. Keep every other object and every object name as they are.",
+   "prompt": "Scale the whole house up by 1.5 about the origin (x = 0, y = 0, z = 0), so it is 1.5 times bigger in every direction and still stands on the ground. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; size 9.6 m x 8.25 m x 8.1 m along x, y (up), z (each within \u00b10.096 m, \u00b10.0825 m, \u00b10.081 m); lowest point at up = 0 (\u00b10.005 m); `walls`: a closed solid with outward-facing normals, one single connected part, exactly 5 through-holes in total, size 9 m x 4.5 m x 7.5 m along x, y (up), z (each within \u00b10.09 m, \u00b10.045 m, \u00b10.075 m), total volume 56.268 m\u00b3 (\u00b11%), solid material at (3.75, 2.25, 3.6) (m), empty space (not inside the solid) at (2.25, 2.25, 3.6), (-2.25, 2.25, 3.6), (2.25, 2.25, -3.6), (-2.25, 2.25, -3.6), (0, 1.5, 3.6) (m); `roof`: a closed solid with outward-facing normals; `chimney`: a closed solid with outward-facing normals, size along x 0.885 to 0.915 m, size along z 0.885 to 0.915 m, highest y (up) 8.235 to 8.265 m, lowest y (up) 4.5 to 6.39 m, bounding-box centre x 2.235 to 2.265 m, bounding-box centre z -1.515 to -1.485 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
    "score": {
     "watertight": true,
     "ground": {

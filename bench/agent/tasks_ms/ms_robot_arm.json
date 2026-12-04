@@ -8,7 +8,7 @@
  "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
  "steps": [
   {
-   "prompt": "Add a claw named `claw` on top of the arm: a closed box 0.20 m wide (X), 0.15 m tall and 0.10 m deep (Z), centred on the arm's axis, spanning heights 1.00-1.15 m. Keep every other object and every object name as they are.",
+   "prompt": "Add a claw named `claw` on top of the arm: a closed box 0.20 m wide (X), 0.15 m tall and 0.10 m deep (Z), centred on the arm's axis, spanning heights 1.00-1.15 m. Keep every other object and every object name as they are. Checked limits: every part a closed solid with outward-facing normals; `claw`: a closed solid with outward-facing normals, size 0.2 m x 0.15 m x 0.1 m along x, y (up), z (each within \u00b10.002 m, \u00b10.002 m, \u00b10.002 m), lowest y (up) 0.998 to 1.002 m, bounding-box centre x -0.002 to 0.002 m, bounding-box centre z -0.002 to 0.002 m; `arm`: a closed solid with outward-facing normals, size 0.1 m x 1 m x 0.1 m along x, y (up), z (each within \u00b10.002 m, \u00b10.01 m, \u00b10.002 m).",
    "score": {
     "watertight": true,
     "nodes": {
@@ -59,7 +59,7 @@
    }
   },
   {
-   "prompt": "Re-rig the model: skin every mesh (the arm and the claw) to the same two-joint skeleton (`base`, `fore`, unchanged) with automatic weights. Every vertex must have skin weights that sum to 1; the lower part (below 0.35 m) must follow `base` and the upper part (above 0.65 m, the claw included) must follow `fore` (checked: in each of those regions at least 90% of the vertices have that joint as their largest weight; each vertex's weights sum to 1 within 0.01). The claw may stay a separate object or be joined into the arm; if joined, the result keeps the name `arm`.",
+   "prompt": "Re-rig the model: skin every mesh (the arm and the claw) to the same two-joint skeleton (`base`, `fore`, unchanged) with automatic weights. Every vertex must have skin weights that sum to 1; the lower part (below 0.35 m) must follow `base` and the upper part (above 0.65 m, the claw included) must follow `fore` (checked: in each of those regions at least 90% of the vertices have that joint as their largest weight; each vertex's weights sum to 1 within 0.01). The claw may stay a separate object or be joined into the arm; if joined, the result keeps the name `arm`. Checked limits: every part a closed solid with outward-facing normals; size 0.2 m x 1.15 m x 0.1 m along x, y (up), z (each within \u00b10.002 m, \u00b10.0115 m, \u00b10.002 m); every mesh skinned to a skeleton with joints `base`, `fore`; each vertex's weights sum to 1 (\u00b10.01); of the vertices with y (up) below 0.35 m, at least 90% have `base` as their largest weight; of the vertices with y (up) above 0.65 m, at least 90% have `fore` as their largest weight; of the vertices with y (up) above 1.001 m, at least 90% have `fore` as their largest weight.",
    "score": {
     "watertight": true,
     "bbox": {

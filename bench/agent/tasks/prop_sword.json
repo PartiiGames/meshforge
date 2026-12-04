@@ -3,7 +3,7 @@
  "kind": "prop",
  "units": "m",
  "title": "Sword",
- "prompt": "Model a fantasy knight's sword standing upright on its pommel, tip pointing up: a long straight blade, a crossguard, a grip and a pommel. About 1 m long overall. Keep it under 3000 triangles. Checked size limits: overall height 0.85-1.25 m; the larger horizontal size 0.14-0.35 m; the smaller horizontal size at most 0.08 m.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
+ "prompt": "Model a fantasy knight's sword standing upright on its pommel, tip pointing up: a long straight blade, a crossguard, a grip and a pommel. About 1 m long overall. Keep it under 3000 triangles. Checked limits: every part a closed solid with outward-facing normals; at least 3 separate parts; at most 3000 triangles; lowest point at up = 0 (\u00b10.005 m); overall height 0.85-1.25 m; the larger horizontal size 0.14-0.35 m; the smaller horizontal size at most 0.08 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.\n\nUnits are metres. \"Up\" is the vertical axis; the prop stands on the ground (its lowest point at up = 0). Make every part a closed solid (no open shells or single-sided planes); parts may touch or overlap. It is a game prop: clear, readable shapes, low-poly, for players of all ages.",
  "score": {
   "watertight": true,
   "components": {
