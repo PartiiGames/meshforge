@@ -337,6 +337,22 @@ fn normalize_slice(v: &mut [f64]) {
     }
 }
 
+/// Runs `f` on a thread of the rayon pool (with the `rayon` feature; else
+/// here). The collapse loop forks many small batches of guard
+/// measurements: forked from a pool thread, a batch starts at once on that
+/// thread, where from outside the pool it waits for a sleeping worker to
+/// wake (and the caller to be woken again after it).
+fn on_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "rayon")]
+    {
+        rayon::scope(|_| f())
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        f()
+    }
+}
+
 /// Simplifies `mesh` in place to `target`. See the [module docs](self).
 ///
 /// ```
@@ -670,7 +686,7 @@ pub fn decimate(
         .filter(|(k, s)| **k == engine::Kind::Fixed && **s != NONE)
         .count();
     let stats = if target_tris < triangles_before || matches!(target, DecimateTarget::Error(_)) {
-        work.run(target_tris, max_cost)
+        on_pool(|| work.run(target_tris, max_cost))
     } else {
         Default::default()
     };

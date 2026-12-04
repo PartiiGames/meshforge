@@ -2351,14 +2351,21 @@ impl Work {
         self.pcache[i] = (key, self.epoch, *p);
     }
 
+    /// [`Work::plan`] of `(a, b)` from the cache, or `None` if not there.
+    #[inline]
+    fn plan_peek(&self, a: u32, b: u32) -> Option<Plan> {
+        let (key, i) = Self::pslot(a, b);
+        match self.pcache.get(i) {
+            Some(&(k, e, p)) if k == key && e == self.epoch => Some(p),
+            _ => None,
+        }
+    }
+
     /// [`Work::plan`] of `(a, b)`, from the cache when it was made since the
     /// last collapse (nothing a plan reads changes in between).
     fn plan_cached(&mut self, a: u32, b: u32) -> Option<Plan> {
-        let (key, i) = Self::pslot(a, b);
-        if let Some(&(k, e, p)) = self.pcache.get(i) {
-            if k == key && e == self.epoch {
-                return Some(p);
-            }
+        if let Some(p) = self.plan_peek(a, b) {
+            return Some(p);
         }
         let p = self.plan(a, b)?;
         self.plan_keep(a, b, &p);
@@ -2411,7 +2418,9 @@ impl Work {
             let b = &batch;
             par_fill(&mut out, |i, o| {
                 let e = b[i];
-                let Some(pl) = me.plan(e.a, e.b) else { return };
+                let Some(pl) = me.plan_peek(e.a, e.b).or_else(|| me.plan(e.a, e.b)) else {
+                    return;
+                };
                 let idx = [0, 1, 2, 3];
                 if let Some((j, cost)) = me.cheapest(&pl, &idx[..pl.ncand]) {
                     *o = (j as u32, cost);
