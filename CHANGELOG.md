@@ -13,6 +13,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Performance
+
+- `helix_tube` builds every tube (open and capped, either way round)
+  straight from its grid: no face soup, no general builder, only O(ring)
+  scratch beyond the mesh. Output is byte-identical (360 helix cases plus
+  edge cases and mirrored tubes checked against the general builder).
+  Local A/B (relative only, loaded box): open `helix_spring` about 3x
+  faster, capped about 2.3x; op peak memory about 4.9 to 2.5 MiB (open)
+  and 3.7 to 2.5 MiB (capped), which is the finished mesh itself.
+
 ## [0.4.0] - 2026-12-04
 
 ### Performance
