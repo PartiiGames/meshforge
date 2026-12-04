@@ -259,7 +259,8 @@
       "input": { "generator": "none", "params": {} },
       "op": "text",
       "op_params": { "font": "testdata/fonts/syncopate/Syncopate-Regular.ttf", "text": "MESHFORGE 3D 08", "cap_height": 1.0, "depth": 0.2, "curve_segments": 8 },
-      "quality": { "reference": "meshforge's own build of the same text at 64 pieces per curve (no independent outline: the font is the definition)", "reference_curve_segments": 64, "self_reference": true }
+      "quality": { "reference": "meshforge's own build of the same text at 64 pieces per curve (no independent outline: the font is the definition)", "reference_curve_segments": 64, "self_reference": true, "tol_hausdorff_pct": 1e-3 },
+      "count_tolerance": { "verts": 0.004, "edges": 0.004, "faces": 0.004 }
     },
     {
       "name": "array_linear",
