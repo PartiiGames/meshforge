@@ -194,15 +194,31 @@ pub fn rotation_minimizing_normals(pts: &[Point3], tangents: &[Vec3], n0: Vec3) 
     out
 }
 
-/// Six times the signed volume of the soup's shell (fan triangles).
+/// Six times the signed volume of the soup's shell (fan triangles), summed
+/// in f64 about the soup's first vertex rather than the origin, so a shell
+/// far from the origin or with large coordinates keeps its sign.
 fn soup_volume(p: &[Point3], soup: &Soup) -> f64 {
+    let Some(&first) = soup.corners.first() else {
+        return 0.0;
+    };
+    let o = p[first as usize];
+    let rel = |v: u32| {
+        let q = p[v as usize];
+        [
+            q[0] as f64 - o[0] as f64,
+            q[1] as f64 - o[1] as f64,
+            q[2] as f64 - o[2] as f64,
+        ]
+    };
     let mut vol = 0.0f64;
     for f in soup.offsets.windows(2) {
         let f = &soup.corners[f[0] as usize..f[1] as usize];
-        let a = p[f[0] as usize];
+        let a = rel(f[0]);
         for k in 1..f.len() - 1 {
-            let (b, c) = (p[f[k] as usize], p[f[k + 1] as usize]);
-            vol += dot(a, cross(b, c)) as f64;
+            let (b, c) = (rel(f[k]), rel(f[k + 1]));
+            vol += a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
         }
     }
     vol
@@ -224,8 +240,7 @@ fn build_outward(p: &[Point3], mut soup: Soup) -> Mesh {
 /// `[(i,k), (i+1,k), (i+1,k+1), (i,k+1)]` then the two caps of
 /// `helix_tube_with_length`.
 fn build_outward_tube(p: Vec<Point3>, mut soup: Soup, n: usize, ts: usize) -> Mesh {
-    if !p.iter().all(|q| q.iter().all(|c| c.is_finite())) || force_builder() {
-        // Let the general builder report it as before.
+    if force_builder() {
         return build_outward(&p, soup);
     }
     let reversed = soup_volume(&p, &soup) < 0.0;
@@ -370,6 +385,7 @@ fn closed_mesh(p: Vec<Point3>, soup: &Soup, partner: &[u32]) -> Mesh {
     for (c, &h) in c2h.iter().enumerate() {
         layer[h as usize] = soup.uvs[c];
     }
+    debug_assert!(m.validate().is_ok(), "{:?}", m.validate());
     m
 }
 
@@ -498,6 +514,12 @@ pub fn helix_tube_with_length(
             let d = add(scale(nn, c), scale(bb, sn));
             p.push(add(pts[i], scale(d, tube_radius)));
         }
+    }
+    if !p.iter().all(|q| q.iter().all(|c| c.is_finite())) {
+        return Err(bad(
+            "radius",
+            "the tube's vertices overflow f32 (radius, pitch x turns or tube_radius too large); scale the helix down and scale the object afterwards",
+        ));
     }
     let soup = tube_soup(n, &ring, capped);
     if !capped {
@@ -829,6 +851,100 @@ mod tests {
             }
         }
         assert_eq!(cases, 180);
+        // Edges of the accepted range.
+        let base = HelixOptions {
+            radius: 1.0,
+            pitch: 0.3,
+            turns: 2.0,
+            taper: 1.0,
+            left_handed: false,
+            segments_per_turn: 16,
+        };
+        let edge_cases: [(&str, HelixOptions, f32, u32); 6] = [
+            // taper just above tube_radius / radius.
+            (
+                "taper_min",
+                HelixOptions {
+                    taper: 0.0801,
+                    ..base
+                },
+                0.08,
+                12,
+            ),
+            // Under 3/4 turn the pitch check does not apply.
+            ("short_fat", HelixOptions { turns: 0.5, ..base }, 0.2, 9),
+            (
+                "radius_1e4",
+                HelixOptions {
+                    radius: 1e4,
+                    ..base
+                },
+                0.08,
+                8,
+            ),
+            (
+                "radius_1e4_fat",
+                HelixOptions {
+                    radius: 1e4,
+                    pitch: 300.0,
+                    ..base
+                },
+                100.0,
+                8,
+            ),
+            ("thin_1e-7", base, 1e-7, 6),
+            (
+                "ring_1024",
+                HelixOptions {
+                    turns: 1.0,
+                    segments_per_turn: 8,
+                    ..base
+                },
+                0.08,
+                1024,
+            ),
+        ];
+        for (name, o, r, ts) in edge_cases {
+            let direct = helix_tube(&o, r, ts, true).unwrap();
+            FORCE_BUILDER.with(|f| f.set(true));
+            let built = helix_tube(&o, r, ts, true).unwrap();
+            FORCE_BUILDER.with(|f| f.set(false));
+            assert_eq!(format!("{direct:?}"), format!("{built:?}"), "{name}");
+            direct.validate().unwrap();
+            assert!(direct.boundary_loops().is_empty(), "{name}");
+        }
+    }
+
+    /// Huge but finite parameters whose vertices overflow f32 are refused
+    /// with an error, never a panic.
+    #[test]
+    fn helix_tube_refuses_overflowing_vertices() {
+        let o = HelixOptions {
+            radius: 3.0e38,
+            pitch: 1.0,
+            turns: 0.5,
+            taper: 1.0,
+            left_handed: false,
+            segments_per_turn: 8,
+        };
+        for capped in [true, false] {
+            let e = helix_tube(&o, 1.0e38, 6, capped).unwrap_err();
+            assert_eq!(e.field, "radius", "{e}");
+            assert!(e.reason.contains("scale"), "{e}");
+        }
+        // Large but representable still builds.
+        let m = helix_tube(
+            &HelixOptions {
+                radius: 1e15,
+                pitch: 1e15,
+                ..o
+            },
+            1e14,
+            6,
+            true,
+        )
+        .unwrap();
+        m.validate().unwrap();
     }
 
     /// The turned-over soup (a mirrored tube, which `helix_tube` itself

@@ -173,6 +173,23 @@ For game code written against rc.1, the short upgrade guide is
   bounds-checking and tripped a debug assertion in debug builds of crates
   that depend on meshforge.
 
+### Performance
+
+- `helix_tube` (capped) builds its half-edges straight from the tube's
+  known edge pairing instead of the general polygon-soup builder; the
+  mesh is byte-identical. bench `helix_spring`: about 1.71x faster than
+  a06a799 (0.994 -> 0.585 ms, median of 20 paired base/head runs, 4
+  threads, one boat.dev xlarge of 16 CPUs, load 0.97 at start and 1.18 at
+  end, run of head 8f892fb). extrude, subdivide, boolean, text and array
+  run in the same process were unchanged within noise (0.93x-1.03x).
+
+### Fixed
+
+- `helix_tube` with huge but finite parameters whose vertices overflow
+  f32 returns a `radius` error instead of panicking. The outward check of
+  helix tubes and screw threads sums the signed volume in f64 about the
+  shell's first vertex, so shells far from the origin keep their sign.
+
 ## [0.3.1] - 2026-12-04
 
 Fewer tokens per agent call, and rigging as JSON commands: compact `ops`
