@@ -690,7 +690,12 @@ impl Session {
             | Command::ListCheckpoints {}
             | Command::DropCheckpoint { .. }
             | Command::Displace { .. }
-            | Command::SetMaterial { .. } => None,
+            | Command::SetMaterial { .. }
+            // Physics never adds faces (collider meshes are not objects);
+            // its work is bounded by the triangle caps in physics_cmd.rs.
+            | Command::SetPhysics { .. }
+            | Command::Collider { .. }
+            | Command::Joint { .. } => None,
         }
     }
 

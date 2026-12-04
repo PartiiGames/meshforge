@@ -54,10 +54,10 @@ wasm_bindgen() {
 
 det_hashes() {
   set -euo pipefail
-  cargo run --release -q --manifest-path bench-weights/Cargo.toml -- --det-hash | grep '("cc0' > "$LOG/det-native.txt"
+  cargo run --release -q --manifest-path bench-weights/Cargo.toml -- --det-hash | grep -E '\("(cc0|physics)' > "$LOG/det-native.txt"
   CARGO_TARGET_DIR="$TD/det-wasm" cargo build --release -q --manifest-path bench-weights/Cargo.toml --target wasm32-wasip1
   node --no-warnings bench-weights/run-wasm.mjs "$TD/det-wasm/wasm32-wasip1/release/bench-weights.wasm" testdata/hlab --det-hash \
-    | grep '("cc0' > "$LOG/det-wasm.txt"
+    | grep -E '\("(cc0|physics)' > "$LOG/det-wasm.txt"
   [ -s "$LOG/det-native.txt" ] || { echo "no native hashes"; exit 1; }
   diff "$LOG/det-native.txt" "$LOG/det-wasm.txt"
   # and both equal the hashes recorded in tests/determinism.rs (native column)
@@ -66,7 +66,7 @@ det_hashes() {
     hash=$(echo "$line" | sed -E 's/.*\("([^"]+)", (0x[0-9a-f]+)\).*/\2/')
     grep -q "(\"$case\", $hash" crates/meshforge/tests/determinism.rs || { echo "hash for $case ($hash) is not the recorded one"; exit 1; }
   done < "$LOG/det-native.txt"
-  echo "determinism: $(wc -l < "$LOG/det-native.txt") CC0 hashes equal on native and wasm32-wasip1 and as recorded"
+  echo "determinism: $(wc -l < "$LOG/det-native.txt") CC0 and physics hashes equal on native and wasm32-wasip1 and as recorded"
 }
 
 package_lists() {

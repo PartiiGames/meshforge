@@ -31,3 +31,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
 # WebP decoding for hair atlases in `hair-coverage` (pure Rust, MIT OR Apache-2.0).
 image-webp = { version = "0.2", optional = true }
+
+[dev-dependencies]
+# Test only: loads exported physics extras into Rapier (the engine Partii
+# pins) and steps them (tests/physics_rapier.rs). Apache-2.0; see NOTICE.
+rapier3d = "=0.22.0"

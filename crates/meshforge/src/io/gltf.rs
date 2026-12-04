@@ -83,6 +83,28 @@ pub struct ExportOptions {
     /// glTF materials, indexed by the face `material` layer. Indices without
     /// an entry get a plain placeholder material.
     pub materials: Vec<Material>,
+    /// `extras` per object node (index = object index; missing or `None` =
+    /// no extras).
+    pub node_extras: Vec<Option<Value>>,
+    /// `extras` of the scene.
+    pub scene_extras: Option<Value>,
+    /// Meshes written after the objects' meshes (object `i` has mesh `i`,
+    /// these follow at `objects.len() + k`) and referenced by no node, so
+    /// loaders do not draw them; each is marked `extras.physicsCollider` and
+    /// [`import`] skips it. Collider hulls use them.
+    pub extra_meshes: Vec<ExtraMesh>,
+}
+
+/// A positions-and-triangles mesh written by the exporter but not drawn
+/// (see [`ExportOptions::extra_meshes`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtraMesh {
+    /// Mesh name.
+    pub name: String,
+    /// Positions.
+    pub positions: Vec<[f32; 3]>,
+    /// Triangle vertex indices (3 per triangle).
+    pub indices: Vec<u32>,
 }
 
 impl Default for ExportOptions {
@@ -91,9 +113,15 @@ impl Default for ExportOptions {
             max_influences: 4,
             normals: ExportNormals::Keep,
             materials: Vec::new(),
+            node_extras: Vec::new(),
+            scene_extras: None,
+            extra_meshes: Vec::new(),
         }
     }
 }
+
+/// Marker key on meshes written from [`ExportOptions::extra_meshes`].
+pub const COLLIDER_MESH_MARK: &str = "physicsCollider";
 
 /// Normals written by the exporter. Vertices are split wherever corner
 /// normals differ, so hard edges export as hard edges.
@@ -621,8 +649,25 @@ fn build_document(
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
         }
+        if let Some(Some(x)) = opts.node_extras.get(oi) {
+            node["extras"] = x.clone();
+        }
         nodes.push(node);
         scene_nodes.push(nodes.len() - 1);
+    }
+    for em in &opts.extra_meshes {
+        if em.indices.len() % 3 != 0 || em.indices.iter().any(|&i| i as usize >= em.positions.len())
+        {
+            return invalid(format!("extra mesh '{}': bad indices", em.name));
+        }
+        let pos = bin.floats(&em.positions, "VEC3", Some(ARRAY_BUFFER), true);
+        let max_index = em.positions.len().saturating_sub(1) as u32;
+        let idx = bin.indices(&em.indices, max_index);
+        meshes.push(json!({
+            "name": em.name,
+            "primitives": [{ "attributes": { "POSITION": pos }, "indices": idx, "mode": 4 }],
+            "extras": { COLLIDER_MESH_MARK: true },
+        }));
     }
 
     let mut doc = json!({
@@ -631,6 +676,9 @@ fn build_document(
         "scenes": [{ "nodes": scene_nodes }],
         "nodes": nodes,
     });
+    if let Some(x) = &opts.scene_extras {
+        doc["scenes"][0]["extras"] = x.clone();
+    }
     if !meshes.is_empty() {
         doc["meshes"] = json!(meshes);
     }
@@ -706,6 +754,8 @@ pub struct ImportStats {
     pub split_vertices: usize,
     /// Non-manifold edges cut by the builder.
     pub nonmanifold_edges: usize,
+    /// The glTF node the object came from (`None` for a mesh no node uses).
+    pub node: Option<usize>,
 }
 
 /// Resolves an external buffer URI to its bytes.
@@ -770,6 +820,104 @@ pub fn estimate_triangles(bytes: &[u8]) -> Result<u64, GltfError> {
         .filter_map(|n| get_usize(n, "mesh"))
         .map(mesh_tris)
         .fold(0u64, u64::saturating_add))
+}
+
+/// The `extras` of a file's nodes and scene, for callers that keep data
+/// there (the command API's physics).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileExtras {
+    /// Per node: its `extras` (if any), and whether the node is an
+    /// untransformed root (its extras' coordinates are then world
+    /// coordinates, as the importer bakes node transforms into meshes).
+    pub nodes: Vec<(Option<Value>, bool)>,
+    /// `extras` of the default scene.
+    pub scene: Option<Value>,
+}
+
+/// Reads node and scene `extras` (see [`FileExtras`]).
+pub fn read_extras(bytes: &[u8]) -> Result<FileExtras, GltfError> {
+    let (json_bytes, _) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let nodes = arr(&doc, "nodes");
+    let mut child = vec![false; nodes.len()];
+    for n in nodes {
+        for c in arr(n, "children") {
+            if let Some(c) = c.as_u64().map(|c| c as usize).filter(|&c| c < nodes.len()) {
+                child[c] = true;
+            }
+        }
+    }
+    let ident = |n: &Value| {
+        let is = |k: &str, want: &[f64]| {
+            n.get(k).is_none_or(|v| {
+                v.as_array().is_some_and(|a| {
+                    a.len() == want.len() && a.iter().zip(want).all(|(x, w)| x.as_f64() == Some(*w))
+                })
+            })
+        };
+        let mut id16 = [0.0; 16];
+        for k in [0, 5, 10, 15] {
+            id16[k] = 1.0;
+        }
+        is("matrix", &id16)
+            && is("translation", &[0.0; 3])
+            && is("rotation", &[0.0, 0.0, 0.0, 1.0])
+            && is("scale", &[1.0; 3])
+    };
+    let scene = get_usize(&doc, "scene").unwrap_or(0);
+    Ok(FileExtras {
+        nodes: nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.get("extras").cloned(), !child[i] && ident(n)))
+            .collect(),
+        scene: arr(&doc, "scenes")
+            .get(scene)
+            .and_then(|s| s.get("extras"))
+            .cloned(),
+    })
+}
+
+/// Positions and triangle indices of mesh `mesh` (all triangle-list
+/// primitives, concatenated), without welding or transforms.
+pub fn read_mesh_triangles(
+    bytes: &[u8],
+    mesh: usize,
+) -> Result<(Vec<[f32; 3]>, Vec<u32>), GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let ctx = Ctx::new(&doc, glb_bin, None)?;
+    let m = arr(&doc, "meshes")
+        .get(mesh)
+        .ok_or_else(|| GltfError::Invalid(format!("mesh {mesh} out of range")))?;
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut idx: Vec<u32> = Vec::new();
+    for p in arr(m, "primitives") {
+        if get_usize(p, "mode").unwrap_or(4) != 4 {
+            continue;
+        }
+        let Some(pa) = p.get("attributes").and_then(|a| get_usize(a, "POSITION")) else {
+            continue;
+        };
+        let (v, nc) = ctx.read_f32(pa)?;
+        if nc != 3 {
+            return invalid("POSITION must be VEC3");
+        }
+        let base = pos.len() as u32;
+        let n = v.len() / 3;
+        pos.extend(v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
+        let ix = match get_usize(p, "indices") {
+            Some(ai) => ctx.read_u32(ai)?,
+            None => (0..n as u32).collect(),
+        };
+        if ix.iter().any(|&i| i as usize >= n) {
+            return invalid("index out of range");
+        }
+        idx.extend(ix.iter().map(|&i| i + base));
+    }
+    Ok((pos, idx))
 }
 
 /// Reads the file's materials (name, base colour factor, metallic and
@@ -1291,7 +1439,12 @@ impl<'a> Ctx<'a> {
             }
         }
         for (m, &u) in used.iter().enumerate() {
-            if !u {
+            let collider = meshes[m]
+                .get("extras")
+                .and_then(|e| e.get(COLLIDER_MESH_MARK))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if !u && !collider {
                 instances.push((None, m));
             }
         }
@@ -1317,6 +1470,7 @@ impl<'a> Ctx<'a> {
                 opts,
             )?;
             st.name = name.clone();
+            st.node = node;
             stats.push(st);
             scene.objects.push(Object {
                 name,
@@ -1572,6 +1726,7 @@ impl<'a> Ctx<'a> {
             dropped_faces: rep.dropped_faces.len(),
             split_vertices: rep.split_vertices,
             nonmanifold_edges: rep.nonmanifold_edges,
+            node: None,
         };
         Ok((m, st))
     }

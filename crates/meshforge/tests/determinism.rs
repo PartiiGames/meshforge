@@ -299,3 +299,27 @@ fn phone_identical_under_both_profiles() {
     let c = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
     assert_eq!(hash_out(&d), hash_out(&c), "phone hands must not change under the correctives profile");
 }
+
+/// The convex decomposition of the star fixture: hull vertex bits and
+/// triangles (`physics::decompose::hash_parts`). The input has exact
+/// decimal coordinates and the decomposition uses `+ - * / sqrt` only, so
+/// native and wasm32 give the same hash (`bench-weights --det-hash` prints
+/// the wasm32 one).
+// ("physics/decompose-star", 0xe84a4ff3453ce685)  (release-check.sh greps this line)
+const DECOMPOSE_STAR: u64 = 0xe84a4ff3453ce685;
+
+#[test]
+fn physics_decompose_hash() {
+    use meshforge::physics::decompose::{
+        decompose, fixture_star_prism, hash_parts, DecomposeOptions,
+    };
+    let s = fixture_star_prism();
+    let h = hash_parts(&decompose(&s, &DecomposeOptions::default()).unwrap());
+    let again = hash_parts(&decompose(&s, &DecomposeOptions::default()).unwrap());
+    assert_eq!(h, again);
+    eprintln!("    (\"physics/decompose-star\", 0x{h:016x}),");
+    assert_eq!(
+        h, DECOMPOSE_STAR,
+        "got 0x{h:016x}, recorded 0x{DECOMPOSE_STAR:016x}"
+    );
+}

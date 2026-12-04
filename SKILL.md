@@ -5,7 +5,7 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
+JSON-command modelling kernel, run via a CLI session. More: AGENTS.md.
 
 ## Loop
 
@@ -46,12 +46,11 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 - `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
   in_box {min,max}, tag ("top","side","cap"), all true,
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
-  `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30} or
   `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
 - `query` object, include: list of counts, bbox, volume (adds area, closed),
-  closed, validate, selection, tags. Bboxes: in `objects`.
+  closed, validate, selection, tags.
   Final check: `{"op":"query","objects":"*","include":["volume","closed"]}`
 - `pipe` path [[x,y,z],...], radius, name?, inner_radius?,
   smooth? n.
@@ -60,3 +59,5 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   `transfer_weights` object, from.
 - Fit: `shrinkwrap` object, target, offset?; `snap_to_surface` object, target,
   align_normal?; `check_poke_through` object, against.
+- Physics: `set_physics` object, density?; `collider` object; `joint`
+  type hinge, a, b.

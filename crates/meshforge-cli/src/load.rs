@@ -269,6 +269,7 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
                 dropped_faces: rep.dropped_faces.len(),
                 split_vertices: rep.split_vertices,
                 nonmanifold_edges: rep.nonmanifold_edges,
+                node: None,
             };
             Ok((Scene::from_mesh(&name, mesh), vec![st]))
         }
@@ -288,6 +289,7 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
                 dropped_faces: rep.degenerate,
                 split_vertices: rep.split_vertices,
                 nonmanifold_edges: rep.nonmanifold_edges,
+                node: None,
             };
             Ok((Scene::from_mesh(&name, mesh), vec![st]))
         }

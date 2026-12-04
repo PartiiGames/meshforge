@@ -247,6 +247,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "export_stl",
         ],
     ),
+    ("physics", &["set_physics", "collider", "joint"]),
 ];
 
 /// The usage line of the index.

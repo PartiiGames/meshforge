@@ -52,6 +52,7 @@ pub mod mesh;
 #[cfg(feature = "modifiers")]
 pub mod modifiers;
 pub mod ops;
+pub mod physics;
 mod primitives;
 pub mod scene;
 pub mod skin;

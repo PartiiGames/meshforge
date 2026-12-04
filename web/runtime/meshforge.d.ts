@@ -623,8 +623,8 @@ declare module "meshforge" {
     object?: string;
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default ["bbox","closed"]). */
     objects?: string | string[];
-    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed">;
+    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. physics: body, mass properties, colliders (fit, cost), joints (as a or b), stale (mass/colliders made before later edits), and what joints can use: symmetry_axis and round (cylindrical shafts and holes: point, axis, radius). */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "physics">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -1127,6 +1127,93 @@ declare module "meshforge" {
     /** Samples listed of each kind. Default 5. Range >= 1, <= 64. */
     limit?: number;
   }
+  /** Makes an object a rigid body for the game's physics engine (Rapier conventions: metres, kg, Y up). With density (default 1000 when neither is given), mass, centre of mass and the inertia tensor are computed exactly from the closed mesh (an open mesh is an error; give mass instead). Returns physics {body, mass, volume, center_of_mass, inertia_diagonal, inertia_orientation}. export_glb writes it as node extras.physics.
+   *  @example {"body":"dynamic","density":600,"friction":0.6,"object":"crate","op":"set_physics"} */
+  export interface SetPhysicsCommand {
+    op: "set_physics";
+    /** Object name. */
+    object: string;
+    /** static (never moves), dynamic (forces and joints move it) or kinematic (the game moves it). Default dynamic, or the current one. */
+    body?: "static" | "dynamic" | "kinematic";
+    /** Mass in kg (not with density). Range > 0. */
+    mass?: number;
+    /** Density in kg/m³ (wood ~600, water 1000, steel ~7850); needs a closed mesh. Not with mass. Range > 0. */
+    density?: number;
+    /** Friction coefficient (0.2 slippery .. 1 rubbery). Range >= 0. */
+    friction?: number;
+    /** Bounciness: 0 none .. 1 elastic. Range >= 0, <= 1. */
+    restitution?: number;
+    /** Collision group this body is in (e.g. props). */
+    group?: string;
+    /** Groups it collides with (default all). */
+    mask?: string[];
+    /** Remove all physics from the object (no other fields). */
+    clear?: boolean;
+  }
+  /** Fits collision shapes to an object (replacing its colliders unless add). auto picks the simplest primitive (sphere, capsule, box, cylinder) whose fit error is within tolerance, else a convex hull; decompose splits a concave part into convex hulls covering it (dynamic bodies cannot use trimesh). Returns physics.colliders, each with its parameters, fit {over, under} (volume outside the mesh / mesh outside the shape, as fractions of the mesh volume) and cost; auto also lists candidates.
+   *  @example {"object":"crate","op":"collider","shape":"auto"} */
+  export interface ColliderCommand {
+    op: "collider";
+    /** Object name. */
+    object: string;
+    /** auto, box, sphere, capsule, cylinder (capsule and cylinder along their local Y), convex, decompose, or trimesh (static bodies only). Default "auto". */
+    shape?: "auto" | "box" | "sphere" | "capsule" | "cylinder" | "convex" | "decompose" | "trimesh";
+    /** auto: largest fit error (over + under) a primitive may have. Default 0.05. Range >= 0, <= 10. */
+    tolerance?: number;
+    /** decompose: most hulls. Default 8. Range >= 1, <= 64. */
+    max_hulls?: number;
+    /** convex, decompose, auto: most vertices per hull (default 64; decompose 32). Range >= 4, <= 256. */
+    max_vertices?: number;
+    /** decompose: voxel cells along the longest side. Default 40. Range >= 8, <= 96. */
+    resolution?: number;
+    /** Keep the object's colliders and add these. Default false. */
+    add?: boolean;
+  }
+  /** Connects bodies a and b with a fixed, hinge (revolute), slider (prismatic) or ball (spherical) joint. The anchor and axis can come from geometry: pivot (default; the round surfaces where a and b meet: a shaft in a bore, two coaxial holes, a cylinder sitting on a part), axis_of:<obj> (a round part's symmetry axis through its centre of mass, else its cylindrical surface's axis), hole_of:<obj> (a drilled hole's centre line), center_of:<obj> (centre of mass, no axis). Ambiguous geometry is an error listing the candidates. Returns physics.joint with anchor, axis and found (how they were found). export_glb writes joints in the scene's extras.physics.
+   *  @example {"a":"frame","anchor":"axis_of:gear24","axis":"auto","b":"gear24","limits":{"max_deg":90,"min_deg":-90},"op":"joint","type":"hinge"} */
+  export interface JointCommand {
+    op: "joint";
+    /** Joint name. Default: <a>_<b>; a joint of the same name is replaced. */
+    name?: string;
+    /** fixed, hinge, slider or ball. */
+    type: "fixed" | "hinge" | "slider" | "ball";
+    /** First body (e.g. the frame). */
+    a: string;
+    /** Second body (e.g. the part that turns). */
+    b: string;
+    /** pivot, axis_of:<object>, hole_of:<object>, center_of:<object>, or a point [x,y,z]. Default pivot (fixed: center_of:<b>). */
+    anchor?: string | Vec3;
+    /** auto (from the anchor; axes point along their largest positive component) or a direction [x,y,z]. Default "auto". */
+    axis?: "auto" | Vec3;
+    /** Range of motion. */
+    limits?: {
+        /** hinge: lowest angle (degrees, -360..360). */
+        min_deg?: number;
+        /** hinge: highest angle. */
+        max_deg?: number;
+        /** slider: lowest offset (m). */
+        min?: number;
+        /** slider: highest offset (m). */
+        max?: number;
+        /** ball: half-angle of the cone b may swing in. Range >= 0, <= 180. */
+        cone_deg?: number;
+      };
+    /** Drives the joint at a speed. */
+    motor?: {
+        /** hinge: target speed (degrees per second). */
+        speed_dps?: number;
+        /** slider: target speed (m/s). */
+        speed?: number;
+        /** hinge: most torque (N·m). Default unlimited. Range > 0. */
+        max_torque?: number;
+        /** slider: most force (N). Default unlimited. Range > 0. */
+        max_force?: number;
+        /** How hard it holds the speed (1/s; 10 reaches it in about 0.1 s). Default 10. Range > 0. */
+        damping?: number;
+      };
+    /** Let a and b collide with each other. Default false. */
+    collide?: boolean;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1185,7 +1272,10 @@ declare module "meshforge" {
     | TransferWeightsCommand
     | ShrinkwrapCommand
     | SnapToSurfaceCommand
-    | CheckPokeThroughCommand;
+    | CheckPokeThroughCommand
+    | SetPhysicsCommand
+    | ColliderCommand
+    | JointCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

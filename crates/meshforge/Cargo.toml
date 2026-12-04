@@ -59,7 +59,10 @@ ttf = ["dep:ttf-parser"]
 rayon = ["dep:rayon", "faer?/rayon"]
 
 [dependencies]
-serde_json = { version = "1", optional = true }
+# float_roundtrip: physics extras written by export_glb parse back to the
+# same bits (import_gltf round trip); the default parser can be 1 ulp off
+# for 17-digit numbers.
+serde_json = { version = "1", optional = true, features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
 # TrueType / OpenType outlines for 3D text (MIT OR Apache-2.0); no default

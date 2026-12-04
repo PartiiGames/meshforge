@@ -64,6 +64,7 @@ pub(super) fn truncated_marker(n: usize) -> Value {
 /// Payload keys kept in a brief line (what the command exists for).
 const PAYLOAD: &[&str] = &[
     "query",
+    "physics",
     "uv",
     "edges",
     "limits",

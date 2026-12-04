@@ -24,6 +24,7 @@ mod edit_ops;
 mod fit_cmd;
 pub mod hints;
 mod ops_ext;
+mod physics_cmd;
 mod preview;
 mod reply;
 mod rig_cmd;
@@ -43,6 +44,8 @@ mod tests_fit;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_physics;
 #[cfg(test)]
 mod tests_reply;
 #[cfg(test)]
@@ -151,6 +154,8 @@ pub struct SessionObject {
     /// imported layout, so `uv_unwrap` replaces it without a warning. Cleared
     /// when `uv_unwrap` writes `uv0`; false for imported objects.
     pub(crate) uv0_generated: bool,
+    /// Rigid-body physics (`set_physics`, `collider`, `joint`), if any.
+    pub(crate) physics: Option<Arc<physics_cmd::ObjectPhysics>>,
 }
 
 impl SessionObject {
@@ -1256,6 +1261,9 @@ impl Session {
             return Ok(res);
         }
         self.check_new_name(&name)?;
+        // Joints that name the object as their a follow it (saved first,
+        // so undo renames back before restoring them).
+        self.rename_joint_refs(tx, &object, &name);
         let copied = self.rename_at(idx, &name);
         tx.push(Saved::Rename {
             from: object.clone(),
@@ -1350,6 +1358,7 @@ impl Session {
             selection: Selection::empty(),
             modifiers: ModifierStack::new(),
             uv0_generated: false,
+            physics: None,
         }));
     }
 
@@ -2718,6 +2727,7 @@ impl Session {
                     op: op.into(),
                     ..Default::default()
                 };
+                let mut node_of: Vec<(String, Option<usize>)> = Vec::new();
                 for (o, st) in scene
                     .objects
                     .into_iter()
@@ -2742,8 +2752,10 @@ impl Session {
                     let mut mesh = o.mesh;
                     self.adopt_file_materials(tx, &mut mesh, &file_materials);
                     self.insert_object(tx, n.clone(), mesh, sk);
+                    node_of.push((n.clone(), st.and_then(|s| s.node)));
                     res.created_objects.push(n);
                 }
+                self.adopt_file_physics(&bytes, &node_of, &mut res.warnings);
                 res.changed_objects = res.created_objects.clone();
                 if single {
                     let r = self.base_result(op, self.objects.len() - 1);
@@ -3138,6 +3150,77 @@ impl Session {
                 clearance,
                 limit,
             } => self.check_poke_through(op, object, against, clearance, limit),
+            Command::SetPhysics {
+                object,
+                body,
+                mass,
+                density,
+                friction,
+                restitution,
+                group,
+                mask,
+                clear,
+            } => self.set_physics(
+                tx,
+                op,
+                physics_cmd::SetPhysicsArgs {
+                    object,
+                    body,
+                    mass,
+                    density,
+                    friction,
+                    restitution,
+                    group,
+                    mask,
+                    clear,
+                },
+            ),
+            Command::Collider {
+                object,
+                shape,
+                tolerance,
+                max_hulls,
+                max_vertices,
+                resolution,
+                add,
+            } => self.collider(
+                tx,
+                op,
+                physics_cmd::ColliderArgs {
+                    object,
+                    shape,
+                    tolerance,
+                    max_hulls,
+                    max_vertices,
+                    resolution,
+                    add,
+                },
+            ),
+            Command::Joint {
+                name,
+                kind,
+                a,
+                b,
+                anchor,
+                axis,
+                limits,
+                motor,
+                collide,
+            } => self.joint(
+                tx,
+                op,
+                physics_cmd::JointArgs {
+                    name,
+                    kind,
+                    a,
+                    b,
+                    anchor,
+                    axis,
+                    limits,
+                    motor,
+                    collide,
+                },
+            ),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3388,7 +3471,7 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices, validate, modifiers, tags, volume and area need an object",
+                    "counts, bbox, selection, faces, vertices, validate, modifiers, tags, volume, area and physics need an object",
                 ));
             };
             let o = &self.objects[i];
@@ -3474,6 +3557,7 @@ impl Session {
                 QueryItem::Closed => {
                     q.closed = Some(o.evaluated().boundary_loops().is_empty());
                 }
+                QueryItem::Physics => q.physics = Some(self.physics_query(i)),
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }
@@ -3539,7 +3623,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TransferWeights { object, .. }
         | Command::Shrinkwrap { object, .. }
         | Command::SnapToSurface { object, .. }
-        | Command::CheckPokeThrough { object, .. } => Some(object),
+        | Command::CheckPokeThrough { object, .. }
+        | Command::SetPhysics { object, .. }
+        | Command::Collider { object, .. } => Some(object),
+        Command::Joint { b, .. } => Some(b),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {

@@ -826,7 +826,11 @@ negative when the faces point inwards and meaningful only when closed;
 loops; all of what export writes; `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
-`validate`). `faces` entries
+`validate`), `physics` (one object: its body, mass properties, colliders
+with fit and cost, the joints it is in, `stale` when mass or colliders
+predate later edits, and what joints can use: `symmetry_axis` and `round`,
+its cylindrical shafts and holes with point, axis and radius; see
+"Physics"). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -882,7 +886,9 @@ skin a skeleton. `name` names a single object, or prefixes several
 ```
 
 Result: `created_objects`, and `counts` for a single object; `warnings` list
-repairs (non-manifold edges cut, vertices split).
+repairs (non-manifold edges cut, vertices split). Physics `extras` written
+by `export_glb` come back (bodies, colliders, joints; see "Physics");
+collider hull meshes are not imported as objects.
 
 ### import_obj
 
@@ -921,6 +927,10 @@ material, with PBR `baseColorFactor`, `metallicFactor` and
 ```
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
+
+Objects with physics (`set_physics`, `collider`, `joint`) get node
+`extras.physics`, and joints the scene's `extras.physics` (see "Physics").
+`warnings` say when an object changed after its physics was set.
 
 ### helix
 
@@ -1801,6 +1811,179 @@ Errors: `invalid_argument` with a hint: `target` / `against` (the object
 itself, or an object without faces), `offset` (not finite), `smooth` (over
 100), `clearance` (negative), `limit` (outside 1..64); `parse` for an
 unknown `mode`, `anchor` or `axis`.
+### Physics: set_physics / collider / joint
+
+Describes a model for the game's rigid-body engine, so nobody writes
+colliders or joint coordinates by hand. meshforge only describes physics;
+the engine simulates it. Conventions are Rapier's (the engine Partii pins):
+metres, kilograms, seconds, Y up; capsules and cylinders lie along their
+local Y axis (a capsule is a half-height plus a radius); angles are degrees
+in commands and radians in the file. `export_glb` writes it all as glTF
+`extras` (below); `import_gltf` reads it back; `query` with
+`"include":["physics"]` shows it. Undo, checkpoints and `delete_object`
+treat it as part of the object; `duplicate` and `join` make objects
+without physics.
+
+**set_physics** makes an object a body: `body` `static` (never moves),
+`dynamic` (default) or `kinematic` (the game moves it); `mass` (kg) or
+`density` (kg/m³; default 1000 when neither is given). With a density the
+mass, centre of mass and inertia tensor are computed exactly from the
+closed mesh (signed tetrahedra; principal axes by Jacobi rotations). An
+open mesh with `density` is an error (hint: close it, or give `mass`; with
+`mass` alone the engine derives the inertia from the colliders). Also
+`friction`, `restitution` (0..1), `group` (the collision group it is in)
+and `mask` (the groups it collides with). `"clear":true` removes all
+physics. Shells whose boxes overlap (parts joined without a union) get a
+warning: their shared volume counts twice.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"toybox","size":[0.6,0.4,0.4],"center":[0,0.2,0]},
+  {"op":"set_physics","object":"toybox","body":"dynamic","density":600,"friction":0.6}
+]
+```
+
+Result: `"physics":{"body":"dynamic","volume":1,"mass":1000,"density":1000,"center_of_mass":[0,0,0],"inertia_diagonal":[166.667,166.667,166.667],"inertia_orientation":[0,0,0,1],"colliders":0}`
+(a 1 m cube at density 1000; `inertia_orientation` turns the principal
+axes into object space).
+
+**collider** fits collision shapes (replacing the object's colliders;
+`"add":true` adds to them). `shape`:
+
+| shape | what |
+|---|---|
+| `auto` (default) | the simplest primitive (sphere, capsule, box, cylinder, in that order) whose fit error `over + under` is at most `tolerance` (default 0.05), else a convex hull; `candidates` lists every shape tried with its fit and cost |
+| `box`, `sphere`, `capsule`, `cylinder` | the smallest one around every vertex, in world or principal axes |
+| `convex` | the convex hull, at most `max_vertices` (default 64; furthest points first) |
+| `decompose` | approximate convex decomposition: up to `max_hulls` (default 8) hulls of up to `max_vertices` (default 32) that together cover the mesh (closed meshes; `resolution` voxel cells along the longest side, default 40) |
+| `trimesh` | the triangle mesh itself: **static bodies only** (`set_physics` refuses `dynamic` / `kinematic` while one is on) |
+
+Each collider reports its parameters, `fit` `{over, under}` (shape
+volume outside the mesh, and mesh volume outside the shape, as fractions
+of the mesh volume, sampled on a grid; open meshes have no fit) and `cost`
+(rough relative cost of one contact test: sphere 1, capsule 2, box 3,
+cylinder 4, convex 4 + vertices / 4, trimesh its triangle count).
+`decompose` is meshforge's own: parts are the solid inside axis-aligned
+boxes cut where the hulls' total volume drops most, and each part's hull
+is the hull of the mesh clipped to its box, so the hulls always cover the
+mesh (a hull cut down to `max_vertices` covers a little less: `capped`,
+`fit.under`).
+
+```json
+{"op":"collider","object":"toybox","shape":"auto"}
+```
+
+```json
+[
+  {"op":"loft","name":"bracket","sections":[{"points":[[0,0],[0.4,0],[0.4,0.1],[0.1,0.1],[0.1,0.4],[0,0.4]],"y":0},{"y":0.1}]},
+  {"op":"collider","object":"bracket","shape":"decompose","max_hulls":6}
+]
+```
+
+Result (a 1 x 0.5 x 2 box): `"physics":{"colliders":[{"shape":"box","center":[0,0,0],"rotation":[0,0,0,1],"half_extents":[0.5,0.25,1],"cost":3,"fit":{"over":0,"under":0}}],"total_colliders":1,"total_cost":3,"chose":"box: the simplest shape within tolerance 0.05","candidates":[{"shape":"sphere","cost":1,"over":2.2,"under":0},...]}`.
+
+**joint** connects body `a` (e.g. the frame) and body `b` (the part that
+moves): `type` `fixed`, `hinge` (revolute), `slider` (prismatic) or `ball`
+(spherical). `name` defaults to `<a>_<b>`; a joint of the same name is
+replaced. `limits`: hinge `min_deg` / `max_deg`, slider `min` / `max`
+(metres), ball `cone_deg`. `motor`: hinge `speed_dps` (+ `max_torque`),
+slider `speed` (m/s, + `max_force`), `damping` (default 10: reaches the
+speed in about 0.1 s). `collide` lets a and b collide (default no).
+
+The anchor and axis come from geometry, so no coordinates are needed:
+
+| anchor | how it is found |
+|---|---|
+| `pivot` (default) | the round surfaces where a and b meet. First a surface of a and one of b on one line (a shaft in a bore, two bores on one pin); else a cylindrical surface of one that touches the other (a hub sitting on a turret, a wrist cylinder at the end of a forearm); else b's (then a's) symmetry axis |
+| `axis_of:<obj>` | the symmetry axis of a round part (a gear, a cylinder, a revolve/lathe part): the principal axis of inertia whose moment differs from the other two, which are equal for any part with 3-fold or higher rotational symmetry, through its centre of mass (when all three are equal, the same test on the area-weighted normals); else the one axis its cylindrical surfaces share |
+| `hole_of:<obj>` | the centre line of a hole (a bore or drilled hole, e.g. from `boolean` `difference` with a cylinder) in a or b; with several holes, the one coaxial with or touching the other body |
+| `center_of:<obj>` | the centre of mass (no axis; for `ball` and `fixed`) |
+| `[x, y, z]` | a point; give `axis` too |
+
+Cylindrical surfaces are found from "ruling" edges: an edge whose two faces
+bend by 1-50 degrees and that runs along the cross product of their normals
+lies along a cylinder's axis. Edges on one line with the same radius and
+side (shaft or hole) group together; a group turning at least 180 degrees
+is a surface, and a least-squares circle through its edge ends gives the
+exact axis and radius. `axis` `auto` (default) takes the anchor's axis,
+pointing along its largest component's positive direction (`+Y`, `+Z`);
+a direction overrides it. Ambiguous geometry is an `invalid_argument` on
+`anchor` that lists the candidate axes; `query` `include` `physics`
+lists a part's round surfaces and symmetry axis. The result says how the
+anchor was found (`found`).
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"stand","size":[0.6,0.6,0.05],"center":[0,0.3,-0.1]},
+  {"op":"create_primitive","kind":"cylinder","name":"wheel","radius":0.2,"height":0.05,"segments":32},
+  {"op":"transform","object":"wheel","target":"object","rotate_deg":[90,0,0],"translate":[0,0.35,0],"pivot":"origin"},
+  {"op":"set_physics","object":"stand","body":"static"},
+  {"op":"collider","object":"stand","shape":"trimesh"},
+  {"op":"set_physics","object":"wheel","density":7800},
+  {"op":"collider","object":"wheel"},
+  {"op":"joint","type":"hinge","a":"stand","b":"wheel","anchor":"axis_of:wheel","axis":"auto","motor":{"speed_dps":90,"max_torque":50}}
+]
+```
+
+```json
+{"op":"joint","name":"wheel_stop","type":"hinge","a":"stand","b":"wheel","limits":{"min_deg":-45,"max_deg":45}}
+```
+
+Result (the 24-tooth gear of `examples/physics/gear-train.json`, numbers
+rounded here): `"physics":{"joint":{"name":"frame_gear24","type":"hinge","a":"frame","b":"gear24","anchor":[1.5,0.75,-0.4],"axis":[0,0,1],"found":"axis_of:gear24: its symmetry axis (inertia; moment ratio 1.96425), through its centre of mass","motor":{"speed_dps":90,"max_torque":50,"damping":10}}}`.
+`examples/physics/gear-train.json` and `examples/physics/robot-arm.json`
+build a gear train and a five-part robot arm with every joint found from
+geometry.
+
+Errors (`invalid_argument` with a hint): `shape` (trimesh on a moving body;
+decompose on an open mesh; a flat part), `body` (dynamic or kinematic with
+a trimesh collider), `density` (an open mesh; with `mass`), `object` (no
+faces, encloses no volume, over 400000 triangles, or over 100000 for
+`decompose`), `anchor` (unknown reference, no or several candidate axes),
+`axis` (`auto` with a point anchor), `limits.*` / `motor` (a key of
+another joint type), `b` (the same object as `a`), and options of another
+shape (`max_hulls` without `decompose`).
+
+**The file.** Field names and units mirror the Khronos draft extensions
+KHR_physics_rigid_bodies (https://github.com/KhronosGroup/glTF/pull/2424)
+and KHR_implicit_shapes (https://github.com/KhronosGroup/glTF/pull/2370),
+so a later option can write those extensions instead; today only `extras`
+are written. Node `extras.physics` (`"v":1`):
+
+- `body`: `static`, `dynamic` or `kinematic`. `motion` (KHR `motion`; left
+  out for static bodies, as in KHR): `isKinematic`, `mass`,
+  `centerOfMass`, `inertiaDiagonal`, `inertiaOrientation` (`[x,y,z,w]`,
+  principal-axis space to node space); `density` as given.
+- `physicsMaterial`: `staticFriction`, `dynamicFriction` (both the given
+  friction), `restitution`. `collisionFilter`: `collisionSystems` (`[group]`)
+  and `collideWithSystems` (`mask`).
+- `colliders`: one entry per shape, each `{translation, rotation, geometry,
+  rapier, fit}`. KHR puts each shape on a child node; meshforge writes the
+  child's `translation` / `rotation` in the entry. `geometry` is KHR's:
+  `{"shape": <a KHR_implicit_shapes shape, inline>}`
+  (`{"type":"box","box":{"size":[..]}}`, `sphere.radius`,
+  `capsule` / `cylinder` `{height, radiusTop, radiusBottom}`, height
+  between the cap centres, along local Y), or `{"mesh": <index>,
+  "convexHull": true}` for a hull (a mesh after the objects' meshes, drawn
+  by no node, marked `extras.physicsCollider`) and `false` for a trimesh
+  (the object's own mesh; KHR names a node there). `rapier` gives the same
+  shape the way Rapier builds it: `cuboid` `halfExtents`, `ball` `radius`,
+  `capsule_y` / `cylinder` `halfHeight` and `radius`, `convex_hull`,
+  `trimesh`.
+
+Scene `extras.physics.joints` (`"v":1`): `name`, `type`, `a`, `b` (object
+names), `node` and `connectedNode` (their node indices), `anchor`, `axis`
+(world space = node space: meshforge nodes are untransformed), `frame`
+(`translation` = anchor, `rotation` turning X onto the axis: the KHR
+attachment frame, the same in both bodies), KHR `limits` (`linearAxes` /
+`angularAxes`, `min` / `max` in metres or radians: a hinge locks the three
+linear axes and angular Y and Z, and limits angular X), KHR `drives`
+(`type` angular or linear, `mode` acceleration, `axis` 0,
+`velocityTarget`, `damping`, `maxForce`), `enableCollision` and `found`.
+In Rapier: one rigid body per node at the origin with
+`additional_mass_properties` from `motion` and colliders of density 0;
+`RevoluteJointBuilder::new(axis).local_anchor1(anchor).local_anchor2(anchor)`,
+`limits`, `motor_velocity(velocityTarget, damping)`.
 
 ## Batches
 

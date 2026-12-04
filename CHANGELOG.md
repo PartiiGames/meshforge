@@ -116,6 +116,32 @@ For game code written against rc.1, the short upgrade guide is
   `fuzz/soak.sh` (all targets in parallel, triage, coverage).
 - `tests/fuzz_regressions.rs`: regression tests from the minimised fuzz
   inputs.
+- Physics for the game engine (Rapier conventions: metres, kg, Y up;
+  capsules and cylinders along local Y). `set_physics`: static, dynamic or
+  kinematic body; mass, or density with mass, centre of mass and inertia
+  tensor computed exactly from the closed mesh (an open mesh with density is
+  an error with a hint); friction, restitution, collision group and mask.
+  `collider`: `auto` (the simplest of sphere, capsule, box, cylinder within
+  `tolerance`, else a convex hull), `box`, `sphere`, `capsule`,
+  `cylinder`, `convex`, `decompose` (meshforge's own approximate convex
+  decomposition: up to `max_hulls` hulls that always cover the mesh) and
+  `trimesh` (static bodies only); each collider reports its fit error
+  (volume over / under) and cost. `joint`: fixed, hinge, slider or ball
+  between objects a and b with limits and a motor; the anchor and axis come
+  from geometry: `pivot` (the round surfaces where a and b meet),
+  `axis_of:<obj>` (a round part's symmetry axis), `hole_of:<obj>` (a
+  hole's centre line), `center_of:<obj>`. `export_glb` writes node and
+  scene `extras.physics` whose names and units mirror the Khronos drafts
+  KHR_physics_rigid_bodies and KHR_implicit_shapes (collider hulls as
+  meshes no node draws), `import_gltf` reads them back, and `query`
+  `"include":["physics"]` shows them with the round surfaces a joint can
+  use. `examples/physics/` builds a gear train and a robot arm; a test loads
+  their export into Rapier (dev-dependency) and steps it.
+- Library: `meshforge::physics` (mass properties, quickhull, primitive
+  fits, convex decomposition, symmetry axes and cylindrical surfaces);
+  `io::gltf::ExportOptions` `node_extras`, `scene_extras`, `extra_meshes`;
+  `io::gltf::read_extras`, `read_mesh_triangles`; `ImportStats::node`
+  (the source node; struct literals need the new field).
 
 ### Changed
 
@@ -172,6 +198,16 @@ For game code written against rc.1, the short upgrade guide is
   past it. ttf-parser 0.25.1 (the latest) sized those arrays before
   bounds-checking and tripped a debug assertion in debug builds of crates
   that depend on meshforge.
+
+### Changed
+
+- `sweep`: about 2.2x faster (direct half-edge build of the sweep's quad
+  grid instead of the general polygon builder), output byte-identical.
+  `sweep_pipe_knot` (1024-point knot, 48-point tube) 3.24 -> 1.45 ms,
+  median of 20 paired runs 2.21x (2.26x with all cases in one process),
+  against perf-newops a06a799 on one boat.dev xlarge (16 vCPU), run
+  bx_4ub7t86j; extrude, subdivide, boolean, helix, text and array
+  unchanged (0.99-1.03x).
 
 ## [0.3.1] - 2026-12-04
 

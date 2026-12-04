@@ -240,6 +240,7 @@ impl Session {
         let mut scene = Scene::new();
         let mut skel_map: Vec<(String, usize)> = Vec::new();
         let mut bbox: Option<crate::Aabb> = None;
+        let physics = self.physics_export(&idxs);
         for i in idxs {
             let o = &self.objects[i];
             let sk = match &o.skeleton {
@@ -302,6 +303,9 @@ impl Session {
                 NormalsArg::Keep => gltf::ExportNormals::Keep,
             },
             materials: used,
+            node_extras: physics.node_extras,
+            scene_extras: physics.scene_extras,
+            extra_meshes: physics.collider_meshes,
             ..Default::default()
         };
         let (glb, st) =
@@ -310,6 +314,7 @@ impl Session {
             })?;
         Ok(CommandResult {
             op: op.into(),
+            warnings: physics.warnings,
             glb_bytes: Some(glb.len()),
             glb_base64: Some(base64::encode(&glb)),
             path,

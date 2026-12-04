@@ -618,8 +618,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
             Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default [\"bbox\",\"closed\"])."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. physics: body, mass properties, colliders (fit, cost), joints (as a or b), stale (mass/colliders made before later edits), and what joints can use: symmetry_axis and round (cylindrical shafts and holes: point, axis, radius).")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "physics"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -1033,6 +1033,64 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("limit", "int", "Samples listed of each kind.").def("5").range(1.0, 64.0),
         ],
         example: r#"{"op":"check_poke_through","object":"shirt","against":"body","clearance":0.004}"#,
+    },
+    OpSpec {
+        op: "set_physics",
+        summary: "Makes an object a rigid body for the game's physics engine (Rapier conventions: metres, kg, Y up). With density (default 1000 when neither is given), mass, centre of mass and the inertia tensor are computed exactly from the closed mesh (an open mesh is an error; give mass instead). Returns physics {body, mass, volume, center_of_mass, inertia_diagonal, inertia_orientation}. export_glb writes it as node extras.physics.",
+        fields: &[
+            OBJECT,
+            Field::opt("body", "string", "static (never moves), dynamic (forces and joints move it) or kinematic (the game moves it). Default dynamic, or the current one.").enums(&["static", "dynamic", "kinematic"]),
+            Field::opt("mass", "number", "Mass in kg (not with density).").positive(),
+            Field::opt("density", "number", "Density in kg/m³ (wood ~600, water 1000, steel ~7850); needs a closed mesh. Not with mass.").positive(),
+            Field::opt("friction", "number", "Friction coefficient (0.2 slippery .. 1 rubbery).").at_least(0.0),
+            Field::opt("restitution", "number", "Bounciness: 0 none .. 1 elastic.").range(0.0, 1.0),
+            Field::opt("group", "string", "Collision group this body is in (e.g. props)."),
+            Field::opt("mask", "string[]", "Groups it collides with (default all)."),
+            Field::opt("clear", "bool", "Remove all physics from the object (no other fields)."),
+        ],
+        example: r#"{"op":"set_physics","object":"crate","body":"dynamic","density":600,"friction":0.6}"#,
+    },
+    OpSpec {
+        op: "collider",
+        summary: "Fits collision shapes to an object (replacing its colliders unless add). auto picks the simplest primitive (sphere, capsule, box, cylinder) whose fit error is within tolerance, else a convex hull; decompose splits a concave part into convex hulls covering it (dynamic bodies cannot use trimesh). Returns physics.colliders, each with its parameters, fit {over, under} (volume outside the mesh / mesh outside the shape, as fractions of the mesh volume) and cost; auto also lists candidates.",
+        fields: &[
+            OBJECT,
+            Field::opt("shape", "string", "auto, box, sphere, capsule, cylinder (capsule and cylinder along their local Y), convex, decompose, or trimesh (static bodies only).").def("\"auto\"").enums(&["auto", "box", "sphere", "capsule", "cylinder", "convex", "decompose", "trimesh"]),
+            Field::opt("tolerance", "number", "auto: largest fit error (over + under) a primitive may have.").def("0.05").range(0.0, 10.0),
+            Field::opt("max_hulls", "int", "decompose: most hulls.").def("8").range(1.0, 64.0),
+            Field::opt("max_vertices", "int", "convex, decompose, auto: most vertices per hull (default 64; decompose 32).").range(4.0, 256.0),
+            Field::opt("resolution", "int", "decompose: voxel cells along the longest side.").def("40").range(8.0, 96.0),
+            Field::opt("add", "bool", "Keep the object's colliders and add these.").def("false"),
+        ],
+        example: r#"{"op":"collider","object":"crate","shape":"auto"}"#,
+    },
+    OpSpec {
+        op: "joint",
+        summary: "Connects bodies a and b with a fixed, hinge (revolute), slider (prismatic) or ball (spherical) joint. The anchor and axis can come from geometry: pivot (default; the round surfaces where a and b meet: a shaft in a bore, two coaxial holes, a cylinder sitting on a part), axis_of:<obj> (a round part's symmetry axis through its centre of mass, else its cylindrical surface's axis), hole_of:<obj> (a drilled hole's centre line), center_of:<obj> (centre of mass, no axis). Ambiguous geometry is an error listing the candidates. Returns physics.joint with anchor, axis and found (how they were found). export_glb writes joints in the scene's extras.physics.",
+        fields: &[
+            Field::opt("name", "string", "Joint name. Default: <a>_<b>; a joint of the same name is replaced."),
+            Field::req("type", "string", "fixed, hinge, slider or ball.").enums(&["fixed", "hinge", "slider", "ball"]),
+            Field::req("a", "string", "First body (e.g. the frame)."),
+            Field::req("b", "string", "Second body (e.g. the part that turns)."),
+            Field::opt("anchor", "string | number[3]", "pivot, axis_of:<object>, hole_of:<object>, center_of:<object>, or a point [x,y,z]. Default pivot (fixed: center_of:<b>)."),
+            Field::opt("axis", "string | number[3]", "auto (from the anchor; axes point along their largest positive component) or a direction [x,y,z].").def("\"auto\"").enums(&["auto"]),
+            Field::opt("limits", "object", "Range of motion.").children(&[
+                Field::opt("min_deg", "number", "hinge: lowest angle (degrees, -360..360)."),
+                Field::opt("max_deg", "number", "hinge: highest angle."),
+                Field::opt("min", "number", "slider: lowest offset (m)."),
+                Field::opt("max", "number", "slider: highest offset (m)."),
+                Field::opt("cone_deg", "number", "ball: half-angle of the cone b may swing in.").range(0.0, 180.0),
+            ]),
+            Field::opt("motor", "object", "Drives the joint at a speed.").children(&[
+                Field::opt("speed_dps", "number", "hinge: target speed (degrees per second)."),
+                Field::opt("speed", "number", "slider: target speed (m/s)."),
+                Field::opt("max_torque", "number", "hinge: most torque (N·m). Default unlimited.").positive(),
+                Field::opt("max_force", "number", "slider: most force (N). Default unlimited.").positive(),
+                Field::opt("damping", "number", "How hard it holds the speed (1/s; 10 reaches it in about 0.1 s).").def("10").positive(),
+            ]),
+            Field::opt("collide", "bool", "Let a and b collide with each other.").def("false"),
+        ],
+        example: r#"{"op":"joint","type":"hinge","a":"frame","b":"gear24","anchor":"axis_of:gear24","axis":"auto","limits":{"min_deg":-90,"max_deg":90}}"#,
     },
 ];
 

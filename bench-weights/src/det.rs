@@ -98,6 +98,15 @@ fn load_skeleton(text: &str) -> Skeleton {
 }
 
 pub fn run() {
+    // Convex decomposition (no test data needed): same fixture and hash as
+    // tests/determinism.rs physics_decompose_hash.
+    {
+        use meshforge::physics::decompose::{
+            decompose, fixture_star_prism, hash_parts, DecomposeOptions,
+        };
+        let parts = decompose(&fixture_star_prism(), &DecomposeOptions::default()).unwrap();
+        println!("    (\"physics/decompose-star\", 0x{:016x}),", hash_parts(&parts));
+    }
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

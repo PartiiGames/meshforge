@@ -323,3 +323,37 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   assert.equal(ok.result.skin.detail, undefined);
   s.free();
 });
+
+test('physics through the wasm build: gear train joints from geometry, decompose, extras round trip', () => {
+  const s = new Session();
+  const gears = readFileSync(new URL('../../examples/physics/gear-train.json', import.meta.url), 'utf8');
+  let r = JSON.parse(s.apply_json(gears));
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  r = run(s, { op: 'query', object: 'gear24', include: ['physics'], reply: 'full' });
+  const ph = r.result.query.physics;
+  assert.equal(ph.body, 'dynamic');
+  const j = ph.joints[0];
+  assert.equal(j.name, 'frame_gear24');
+  assert.ok(j.found.startsWith('axis_of:gear24: its symmetry axis'), j.found);
+  assert.ok(Math.abs(j.axis[2] - 1) < 1e-9 && Math.abs(j.anchor[0] - 1.5) < 1e-4, JSON.stringify(j));
+  // An L-shaped prism decomposes into hulls that cover it.
+  r = run(s, { op: 'loft', name: 'l', sections: [{ points: [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]], y: 0 }, { y: 1 }] });
+  assert.equal(r.ok, true);
+  r = run(s, { op: 'collider', object: 'l', shape: 'decompose', reply: 'full' });
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.ok(r.result.physics.colliders.length >= 2);
+  for (const c of r.result.physics.colliders) assert.equal(c.fit.under, 0);
+  // Export, import into a new session, export again: same extras.
+  const a = run(s, { op: 'export_glb', reply: 'full' }).result.glb_base64;
+  const t = new Session();
+  assert.equal(run(t, { op: 'import_gltf', data: a }).ok, true);
+  const b = run(t, { op: 'export_glb', reply: 'full' }).result.glb_base64;
+  const doc = (b64) => {
+    const bytes = Buffer.from(b64, 'base64');
+    const len = bytes.readUInt32LE(12);
+    return JSON.parse(bytes.subarray(20, 20 + len).toString('utf8'));
+  };
+  const [da, db] = [doc(a), doc(b)];
+  assert.deepEqual(da.nodes.map((n) => n.extras), db.nodes.map((n) => n.extras));
+  assert.deepEqual(da.scenes[0].extras, db.scenes[0].extras);
+});

@@ -1042,6 +1042,100 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Makes an object a rigid body: static, dynamic or kinematic, with
+    /// mass (or density: mass, centre of mass and inertia from the closed
+    /// mesh), friction, restitution and collision filtering. `export_glb`
+    /// writes it as node `extras.physics`.
+    SetPhysics {
+        /// Object name.
+        object: String,
+        /// Body type (default `dynamic`, or the object's current one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyKind>,
+        /// Mass in kg (not with `density`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mass: Option<f32>,
+        /// Density in kg/m³ (closed meshes; not with `mass`). Default 1000
+        /// when neither is given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Friction coefficient (>= 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        friction: Option<f32>,
+        /// Restitution (bounciness) 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restitution: Option<f32>,
+        /// Collision group this body is in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Groups this body collides with (default: all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mask: Option<Vec<String>>,
+        /// Removes all physics from the object (no other fields).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Fits collision shapes to an object and reports each one's fit error
+    /// (volume over / under the mesh) and cost.
+    Collider {
+        /// Object name.
+        object: String,
+        /// Shape (default `auto`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<ColliderKind>,
+        /// `auto`: largest fit error (over + under, a fraction of the
+        /// mesh volume) a primitive may have (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// `decompose`: most hulls (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_hulls: Option<u32>,
+        /// `convex` / `decompose` / `auto`: most vertices per hull
+        /// (default 64; decompose 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_vertices: Option<u32>,
+        /// `decompose`: voxel cells along the longest side (default 40).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// Keep the object's colliders and add these (default false:
+        /// replace them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        add: Option<bool>,
+    },
+    /// Connects two objects with a joint. The anchor and axis can come from
+    /// geometry (`pivot`, `axis_of:<part>`, `hole_of:<part>`).
+    Joint {
+        /// Joint name (default `<a>_<b>`); an existing joint of that name is
+        /// replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// `fixed`, `hinge`, `slider` or `ball`.
+        #[serde(rename = "type")]
+        kind: JointKind,
+        /// The first body (e.g. the frame).
+        a: String,
+        /// The second body (e.g. the part that turns).
+        b: String,
+        /// Where the joint is: `pivot` (default; the round surfaces where a
+        /// and b meet), `axis_of:<obj>`, `hole_of:<obj>`, `center_of:<obj>`
+        /// or a point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<AnchorArg>,
+        /// Joint axis: `auto` (default, from the anchor) or a direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<AxisArg>,
+        /// Limits: hinge `min_deg`/`max_deg`, slider `min`/`max` (m), ball
+        /// `cone_deg`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<JointLimits>,
+        /// Motor: hinge `speed_dps` (+ `max_torque`), slider `speed` (+
+        /// `max_force`), `damping`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motor: Option<JointMotor>,
+        /// Let a and b collide with each other (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        collide: Option<bool>,
+    },
 }
 
 /// `shrinkwrap` mode.
@@ -1165,6 +1259,127 @@ pub struct PokeSampleInfo {
     pub position: [f32; 3],
     /// How far past the allowed surface (inside the body, plus the clearance).
     pub depth: f32,
+}
+
+/// Rigid body type (`set_physics`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyKind {
+    /// Never moves (the world, a frame).
+    Static,
+    /// Moved by forces and joints.
+    Dynamic,
+    /// Moved by the game, not by forces.
+    Kinematic,
+}
+
+/// Collider shape (`collider`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColliderKind {
+    /// The simplest primitive within `tolerance`, else a convex hull.
+    Auto,
+    /// An oriented box.
+    Box,
+    /// A sphere.
+    Sphere,
+    /// A capsule (along its local Y axis).
+    Capsule,
+    /// A cylinder (along its local Y axis).
+    Cylinder,
+    /// The convex hull.
+    Convex,
+    /// Approximate convex decomposition: a few hulls covering the mesh.
+    Decompose,
+    /// The triangle mesh itself (static bodies only).
+    Trimesh,
+}
+
+/// Joint type (`joint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointKind {
+    /// No relative motion.
+    Fixed,
+    /// Turns about one axis (revolute).
+    Hinge,
+    /// Slides along one axis (prismatic).
+    Slider,
+    /// Turns any way about a point (spherical).
+    Ball,
+}
+
+/// `joint` anchor: a point, or a reference resolved from geometry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "\"pivot\", \"axis_of:<object>\", \"hole_of:<object>\", \"center_of:<object>\" or an [x, y, z] point"
+)]
+pub enum AnchorArg {
+    /// An explicit point.
+    Point([f32; 3]),
+    /// `pivot`, `axis_of:<obj>`, `hole_of:<obj>` or `center_of:<obj>`.
+    Ref(String),
+}
+
+/// `joint` axis: `auto` or a direction.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "\"auto\" or an [x, y, z] direction")]
+pub enum AxisArg {
+    /// A direction.
+    Vector([f32; 3]),
+    /// `auto`: from the anchor.
+    Named(AxisAuto),
+}
+
+/// The named joint axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AxisAuto {
+    /// From the anchor's geometry.
+    Auto,
+}
+
+/// `joint` limits (which keys apply depends on the joint type).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointLimits {
+    /// Hinge: lowest angle in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_deg: Option<f32>,
+    /// Hinge: highest angle in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_deg: Option<f32>,
+    /// Slider: lowest offset in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f32>,
+    /// Slider: highest offset in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    /// Ball: half-angle of the cone `b` may swing in, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cone_deg: Option<f32>,
+}
+
+/// `joint` motor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointMotor {
+    /// Hinge: target speed in degrees per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_dps: Option<f32>,
+    /// Slider: target speed in metres per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
+    /// Hinge: most torque (N·m); default unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_torque: Option<f32>,
+    /// Slider: most force (N); default unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_force: Option<f32>,
+    /// How hard the motor holds its speed (1/s, default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f32>,
 }
 
 /// One joint of `create_skeleton` / `auto_weights`.
@@ -1459,6 +1674,9 @@ pub const ALL_OPS: &[&str] = &[
     "shrinkwrap",
     "snap_to_surface",
     "check_poke_through",
+    "set_physics",
+    "collider",
+    "joint",
 ];
 
 impl Command {
@@ -1522,6 +1740,9 @@ impl Command {
             Command::Shrinkwrap { .. } => "shrinkwrap",
             Command::SnapToSurface { .. } => "snap_to_surface",
             Command::CheckPokeThrough { .. } => "check_poke_through",
+            Command::SetPhysics { .. } => "set_physics",
+            Command::Collider { .. } => "collider",
+            Command::Joint { .. } => "joint",
         }
     }
 }
@@ -2234,6 +2455,9 @@ pub enum QueryItem {
     /// Only `closed`: whether the mesh has no boundary loops (of what
     /// export writes).
     Closed,
+    /// Physics: body, mass properties, colliders, joints, and the round
+    /// surfaces and symmetry axis joints can use.
+    Physics,
 }
 
 // ---------------------------------------------------------------------------
@@ -2550,6 +2774,10 @@ pub struct QueryOutput {
     /// boundary edges: watertight), of what export writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
+    /// `physics`: body, mass properties, colliders, joints, round
+    /// surfaces and symmetry axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics: Option<serde_json::Value>,
     /// True if `faces` or `vertices` hit `limit`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
@@ -2739,6 +2967,9 @@ pub struct CommandResult {
     /// `check_poke_through`: where the objects pass through each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poke_through: Option<PokeInfo>,
+    /// `set_physics`, `collider`, `joint`: what was set or fitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics: Option<serde_json::Value>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,

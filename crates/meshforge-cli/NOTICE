@@ -82,9 +82,20 @@ Development-only dependencies (tests, benches, fuzzing; not shipped):
   dependency of the repository.
 - libfuzzer-sys 0.4 (MIT OR Apache-2.0; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception),
   https://github.com/rust-fuzz/libfuzzer  [fuzz/ crate only]
+- rapier3d 0.22 (Apache-2.0), https://github.com/dimforge/rapier  [meshforge-cli dev-dependency:
+  crates/meshforge-cli/tests/physics_rapier.rs loads exported physics extras into Rapier and steps
+  them; not linked into any shipped build]
+  - Apache-2.0: parry3d, nalgebra, nalgebra-macros, simba, approx
+  - MIT OR Apache-2.0: arrayvec, bit-vec, downcast-rs, ena, hash32, hashbrown, heapless,
+    matrixmultiply, num-bigint, num-derive, num-integer, num-rational, rawpointer, robust, rstar,
+    rustc-hash, spade, stable_deref_trait, typenum, allocator-api2
+  - MIT: ordered-float, slab. Zlib OR Apache-2.0 OR MIT: safe_arch, wide.
 
 Specifications implemented from their published text (no code copied):
 - glTF 2.0 (Khronos Group).
+- KHR_physics_rigid_bodies and KHR_implicit_shapes (Khronos draft glTF extensions,
+  https://github.com/KhronosGroup/glTF/pull/2424 and /pull/2370): the field names and units of the
+  physics extras written by export_glb mirror them (crates/meshforge/src/command/physics_cmd.rs).
 - EXT_meshopt_compression bitstream and filters (Khronos glTF extension registry). The
   decoder in crates/meshforge/src/io/meshopt.rs was written from the specification; no
   meshoptimizer source was used.
@@ -149,6 +160,21 @@ Algorithms implemented from published papers and references (no code copied):
   Voronoi regions (point_tri_dist2 in crates/meshforge/src/ops/decimate/engine.rs).
 - P. Sander, J. Snyder, S. Gortler, H. Hoppe, "Texture Mapping Progressive Meshes", SIGGRAPH 2001:
   the L2 texture stretch metric in crates/meshforge/src/ops/decimate/quality.rs.
+- Rigid-body physics (crates/meshforge/src/physics), written from published sources; no
+  implementation (V-HACD, CoACD, qhull, parry, Bullet, Blender or others) was read; Rapier is used
+  only by a test, through its public API:
+  - C. B. Barber, D. P. Dobkin, H. Huhdanpaa, "The Quickhull Algorithm for Convex Hulls", ACM TOMS
+    22(4), 1996 (hull.rs).
+  - F. Tonon, "Explicit Exact Formulas for the 3-D Tetrahedron Inertia Tensor in Terms of its
+    Vertex Coordinates", J. Math. Stat. 1(1), 2004: polyhedral mass properties (mass.rs); cyclic
+    Jacobi eigenvalue iteration (textbook) for the principal axes.
+  - K. Mamou, F. Ghorbel, "A simple and efficient approach for 3D mesh approximate convex
+    decomposition", ICIP 2009, and X. Wei et al., "Approximate Convex Decomposition for 3D Meshes
+    with Collision-Aware Concavity and Tree Search", SIGGRAPH 2022: the idea of splitting by
+    cutting planes chosen to reduce concavity (decompose.rs; the voxel concavity measure, the
+    exact clipped-hull covering and the plane search are meshforge's own).
+  - I. Kåsa, "A circle fitting procedure and its error analysis", IEEE Trans. Instrumentation and
+    Measurement 25(1), 1976: least-squares circle of a cylindrical surface (axes.rs).
 - meshoptimizer (MIT, Arseny Kapoulkine), https://github.com/zeux/meshoptimizer: the idea of
   classifying vertices by their boundary/seam edges and letting seam and border vertices collapse
   only along their line follows its publicly documented simplifier design. No meshoptimizer code
