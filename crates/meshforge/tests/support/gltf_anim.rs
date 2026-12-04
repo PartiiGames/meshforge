@@ -36,13 +36,10 @@ impl Glb {
     /// Accessor as f32 rows (`ncomp` per element), normalising integer types.
     pub fn accessor(&self, i: usize) -> Option<(usize, Vec<f32>)> {
         let a = &self.json["accessors"][i];
-        #[cfg(feature = "face")]
-        {
-            let view = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap_or(u64::MAX) as usize];
-            if view["extensions"]["EXT_meshopt_compression"].is_object() {
-                let (v, nc) = meshforge::io::gltf::read_accessor(&self.raw, i).ok()?;
-                return Some((nc, v));
-            }
+        let view = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap_or(u64::MAX) as usize];
+        if view["extensions"]["EXT_meshopt_compression"].is_object() {
+            let (v, nc) = meshforge::io::gltf::read_accessor(&self.raw, i).ok()?;
+            return Some((nc, v));
         }
         let count = a["count"].as_u64()? as usize;
         let ncomp = match a["type"].as_str()? {
