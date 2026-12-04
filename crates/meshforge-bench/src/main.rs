@@ -506,6 +506,7 @@ mod mem {
             "method": if b.reset_ok { "linux-vmhwm-clear_refs" } else { "linux-vmhwm-noreset (lower bound)" },
             "reset_ok": b.reset_ok,
             "malloc_trim": super::trim_supported(),
+            "allocator_reset": "glibc malloc_trim(0) (system allocator)",
             "rss_before_kib": b.rss_before,
             "peak_kib": peak,
             "rss_after_kib": rss_after,

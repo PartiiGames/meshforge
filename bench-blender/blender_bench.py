@@ -1499,6 +1499,9 @@ def _malloc_trim():
 MEM_SETUP = {}
 
 
+JEMALLOC_RESET = "dirty_decay_ms:0,muzzy_decay_ms:0"
+
+
 def mem_pass(op, i):
     if not os.path.exists("/proc/self/status"):
         return {"status": "unsupported", "method": "none (no /proc)"}
@@ -1526,6 +1529,8 @@ def mem_pass(op, i):
         "method": "linux-vmhwm-clear_refs" if reset_ok else "linux-vmhwm-noreset (lower bound)",
         "reset_ok": reset_ok,
         "malloc_trim": trimmed,
+        "allocator_reset": "glibc malloc_trim(0)%s" % (
+            " + jemalloc MALLOC_CONF=" + JEMALLOC_RESET if JEMALLOC_RESET in os.environ.get("MALLOC_CONF", "") else ""),
         "rss_before_kib": rss0,
         "peak_kib": peak,
         "rss_after_kib": after["VmRSS"],
@@ -1621,8 +1626,13 @@ def spawn_mem_child(args, name, threads):
         cmd += ["--threads", str(threads)]
     if name in MEM_SETUP:
         cmd += ["--mem-setup", json.dumps(MEM_SETUP[name])]
+    # Blender links jemalloc, which keeps freed pages (10 s decay) where the
+    # measured call would reuse them; the child (never the timing process)
+    # returns them at once, as malloc_trim does for glibc on our side.
+    env = dict(os.environ)
+    env["MALLOC_CONF"] = ",".join(x for x in (env.get("MALLOC_CONF"), JEMALLOC_RESET) if x)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return {"status": "error", "error": "spawn: %r" % e}
     for line in p.stdout.splitlines():
