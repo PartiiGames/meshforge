@@ -434,8 +434,10 @@ pub(crate) fn build(
     }
     let mut partner: Vec<u32> = vec![NONE; nc];
     let nonmanifold_edges = match groups {
-        None => pair_edges(&fv, &cto, &cnt, &mut partner),
-        Some(g) => pair_edges_grouped(&fv, &cto, &cnt, g, &forig, &foff, &mut partner),
+        None => pair_edges(&fv, &cto, &cnt, &mut partner, |_, _| false),
+        Some(g) => pair_edges(&fv, &cto, &cnt, &mut partner, |run, p| {
+            pair_by_group(run, g, &forig, &foff, &fv, p)
+        }),
     };
     drop(cnt);
 
@@ -596,61 +598,16 @@ pub(crate) fn build(
 }
 
 /// Pairs the corners of each undirected edge used exactly once in each
-/// direction (`partner`); returns the number of other edges used more than
-/// once (cut). Buckets are by min endpoint (`cnt`, CSR offsets), each
-/// sorted by max endpoint.
-fn pair_edges(fv: &[u32], cto: &[u32], cnt: &[u32], partner: &mut [u32]) -> usize {
-    let nc = fv.len();
-    let mut bucket: Vec<u32> = vec![0; nc];
-    let mut fill = cnt.to_vec();
-    for c in 0..nc {
-        let k = fv[c].min(cto[c]) as usize;
-        bucket[fill[k] as usize] = c as u32;
-        fill[k] += 1;
-    }
-    drop(fill);
-    let mut nonmanifold = 0;
-    for w in cnt.windows(2) {
-        let bk = &mut bucket[w[0] as usize..w[1] as usize];
-        if bk.len() < 2 {
-            continue;
-        }
-        let hi = |c: u32| fv[c as usize].max(cto[c as usize]);
-        bk.sort_unstable_by_key(|&c| hi(c));
-        let mut i = 0;
-        while i < bk.len() {
-            let h = hi(bk[i]);
-            let mut j = i + 1;
-            while j < bk.len() && hi(bk[j]) == h {
-                j += 1;
-            }
-            if j - i == 2 {
-                let (c0, c1) = (bk[i] as usize, bk[i + 1] as usize);
-                if fv[c0] != fv[c1] {
-                    partner[c0] = c1 as u32;
-                    partner[c1] = c0 as u32;
-                } else {
-                    nonmanifold += 1;
-                }
-            } else if j - i > 2 {
-                nonmanifold += 1;
-            }
-            i = j;
-        }
-    }
-    nonmanifold
-}
-
-/// [`pair_edges`] with face groups: an edge used more than twice is paired
-/// within each group that uses it once in each direction.
-fn pair_edges_grouped(
+/// direction (`partner`); returns the number of edges left cut. Buckets are
+/// by min endpoint (`cnt`, CSR offsets), each sorted by max endpoint. An
+/// edge used more than twice is handed to `multi` (its uses, in bucket
+/// order), which pairs what it can and says whether all were paired.
+fn pair_edges(
     fv: &[u32],
     cto: &[u32],
     cnt: &[u32],
-    groups: &[u32],
-    forig: &[u32],
-    foff: &[u32],
     partner: &mut [u32],
+    mut multi: impl FnMut(&[u32], &mut [u32]) -> bool,
 ) -> usize {
     let nc = fv.len();
     let mut bucket: Vec<u32> = vec![0; nc];
@@ -684,7 +641,7 @@ fn pair_edges_grouped(
                 } else {
                     nonmanifold += 1;
                 }
-            } else if j - i > 2 && !pair_by_group(&bk[i..j], groups, forig, foff, fv, partner) {
+            } else if j - i > 2 && !multi(&bk[i..j], partner) {
                 nonmanifold += 1;
             }
             i = j;
@@ -730,6 +687,10 @@ fn pair_by_group(
     }
     all
 }
+
+#[cfg(test)]
+#[path = "build_equiv.rs"]
+mod equiv;
 
 #[cfg(test)]
 mod tests {
