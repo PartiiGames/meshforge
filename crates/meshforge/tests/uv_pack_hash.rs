@@ -139,3 +139,55 @@ fn ordinary_margin_layouts_are_unchanged() {
         assert!(bad.is_empty(), "packed UVs moved: {bad:?}");
     }
 }
+
+/// Meshes from 32768 faces segment on patches (`uv/segment_patch.rs`):
+/// pinned like the layouts above (x86_64 Linux; printed elsewhere), and
+/// identical in rayon pools of 1, 2, 4 and 8 threads on every target.
+#[test]
+fn patch_path_layouts_are_pinned_and_thread_independent() {
+    type Case = (&'static str, fn() -> Mesh, u64);
+    let cases: [Case; 2] = [
+        (
+            "sphere256x128",
+            || Mesh::uv_sphere(1.0, 256, 128),
+            0x2b8ed13927601ec3,
+        ),
+        (
+            "torus256x128",
+            || Mesh::torus(0.5, 0.15, 256, 128),
+            0xc5999c7e0fb3f6ab,
+        ),
+    ];
+    let run = |make: fn() -> Mesh| {
+        let mut m = make();
+        assert!(
+            m.num_faces() >= 32_768,
+            "the patch path starts at 32768 faces"
+        );
+        unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+        uv_hash(&m)
+    };
+    let mut bad = Vec::new();
+    for (name, make, want) in cases {
+        let got = run(make);
+        println!("UVHASH patch (\"{name}\", {got:#018x})");
+        #[cfg(feature = "rayon")]
+        for threads in [1usize, 2, 4, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let h = pool.install(|| run(make));
+            assert_eq!(
+                h, got,
+                "{name}: {threads} threads differ from the default pool"
+            );
+        }
+        if got != want {
+            bad.push((name, got, want));
+        }
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!(bad.is_empty(), "patch-path UVs moved: {bad:?}");
+    }
+}

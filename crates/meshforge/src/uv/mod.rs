@@ -413,8 +413,20 @@ fn flatten_charts(
             }
         }
         // Flatten (parallel with rayon).
-        let results: Vec<Result<Vec<V2>, ParamFail>> =
-            par_map(&ready, |cm| param::parameterize(cm, &popts));
+        // Largest charts first, one task each, so the biggest chart does not
+        // start last on a busy thread; results go back in chart order.
+        let mut by_size: Vec<usize> = (0..ready.len()).collect();
+        by_size.sort_by_key(|&i| (std::cmp::Reverse(ready[i].tris.len()), i));
+        let solved = par_map_each(&by_size, |&i| param::parameterize(&ready[i], &popts));
+        let mut slots: Vec<Option<Result<Vec<V2>, ParamFail>>> =
+            (0..ready.len()).map(|_| None).collect();
+        for (&i, r) in by_size.iter().zip(solved) {
+            slots[i] = Some(r);
+        }
+        let results: Vec<Result<Vec<V2>, ParamFail>> = slots
+            .into_iter()
+            .map(|r| r.expect("every chart solved"))
+            .collect();
         for (cm, r) in ready.into_iter().zip(results) {
             match r {
                 Ok(uv) => done.push((cm, uv)),
@@ -563,5 +575,16 @@ fn par_map_owned<T, R>(v: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
 }
 #[cfg(not(feature = "rayon"))]
 pub(crate) fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
+    v.iter().map(f).collect()
+}
+/// `par_map` with one task per item (for few, uneven items: the pool
+/// takes them in order instead of splitting the slice in halves).
+#[cfg(feature = "rayon")]
+fn par_map_each<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    use rayon::prelude::*;
+    v.par_iter().with_max_len(1).map(f).collect()
+}
+#[cfg(not(feature = "rayon"))]
+fn par_map_each<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
     v.iter().map(f).collect()
 }

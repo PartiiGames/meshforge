@@ -18,6 +18,9 @@
 //! stays within a looser bound.
 
 use super::chart::{Ctx, HeapItem};
+
+#[path = "segment_patch.rs"]
+mod patch;
 use super::geom::*;
 use crate::handles::FaceId;
 use std::collections::BinaryHeap;
@@ -195,13 +198,27 @@ pub(crate) fn auto_charts(ctx: &mut Ctx, g: &FaceGeom, tol: f64) -> Vec<Vec<Face
     let charts = {
         let mut seg = Seg::new(ctx, g, lim);
         let order = seg.seed_order();
-        seg.grow_greedy(&order);
-        for _ in 0..4 {
-            seg.lloyd();
+        let k = patch::patch_size(ctx.mesh.num_faces());
+        if k > 1 {
+            // Large mesh: growth and Lloyd on patches of about k faces.
+            let pt = patch::Patches::build(&seg, &order, k);
+            let mut plab = vec![NOLABEL; pt.len()];
+            seg.grow_greedy_patches(&pt, &mut plab);
+            for round in 0..4 {
+                seg.lloyd_patches(&pt, &mut plab, round == 3);
+                seg.grow_greedy_patches(&pt, &mut plab);
+            }
+            seg.merge(Some(&pt));
+            seg.smooth(true);
+        } else {
             seg.grow_greedy(&order);
+            for _ in 0..4 {
+                seg.lloyd();
+                seg.grow_greedy(&order);
+            }
+            seg.merge(None);
+            seg.smooth(false);
         }
-        seg.merge();
-        seg.smooth();
         seg.charts
     };
     let charts: Vec<Vec<FaceId>> = charts.into_iter().filter(|c| !c.is_empty()).collect();
@@ -623,18 +640,26 @@ impl<'c, 'a> Seg<'c, 'a> {
     /// Merges adjacent charts, longest shared border first, while the merged
     /// chart meets every growth constraint (looser for tiny charts; tiny
     /// charts enclosed by one neighbour always merge).
-    fn merge(&mut self) {
+    ///
+    /// With `pt` (the patch path, every patch inside one chart), the shared
+    /// border lengths come from the patch graph instead of every face.
+    fn merge(&mut self, pt: Option<&patch::Patches>) {
         let m = self.ctx.mesh;
         let total: f64 = self.stats.iter().map(|s| s.a).sum();
         for _round in 0..16 {
             let mut map: std::collections::HashMap<(u32, u32), f64> =
                 std::collections::HashMap::new();
-            for f in m.faces() {
-                let la = self.label[f.index()];
-                for &(o, l) in self.nbrs(f.index()) {
-                    let lb = self.label[o as usize];
-                    if la < lb {
-                        *map.entry((la, lb)).or_default() += l;
+            match pt {
+                Some(pt) => pt.chart_borders(&self.label, &mut map),
+                None => {
+                    for f in m.faces() {
+                        let la = self.label[f.index()];
+                        for &(o, l) in self.nbrs(f.index()) {
+                            let lb = self.label[o as usize];
+                            if la < lb {
+                                *map.entry((la, lb)).or_default() += l;
+                            }
+                        }
                     }
                 }
             }
@@ -757,16 +782,22 @@ impl<'c, 'a> Seg<'c, 'a> {
     /// chart than with their own) to that neighbour when its fit allows,
     /// shortening seams. A face is only moved if it touches its own chart
     /// through at most one edge, so no chart is disconnected.
-    fn smooth(&mut self) {
+    ///
+    /// `fast` (the patch path): chart sizes and statistics are updated
+    /// incrementally and the chart lists rebuilt once at the end (in face
+    /// order), instead of rescanning the source chart for every move.
+    fn smooth(&mut self, fast: bool) {
         let m = self.ctx.mesh;
         let lim = self.lim;
         let mut fits: Vec<(f64, V3, f64)> = self.stats.iter().map(|s| s.fit()).collect();
+        let mut count: Vec<usize> = self.charts.iter().map(|c| c.len()).collect();
+        let mut any_moved = false;
         for _pass in 0..8 {
             let mut moved = 0;
             for f in m.faces() {
                 let fi = f.index();
                 let a = self.label[fi];
-                if self.charts[a as usize].len() <= 1 {
+                if count[a as usize] <= 1 {
                     continue;
                 }
                 let mut own_edges = 0;
@@ -803,20 +834,38 @@ impl<'c, 'a> Seg<'c, 'a> {
                     continue;
                 }
                 self.label[fi] = b;
-                self.charts[a as usize].retain(|&x| x != f);
-                self.charts[b as usize].push(f);
-                let mut sa = Stats::default();
-                for &x in &self.charts[a as usize] {
-                    sa.add(self.g.normal[x.index()], self.area(x.index()));
-                }
+                count[a as usize] -= 1;
+                count[b as usize] += 1;
+                let sa = if fast {
+                    let mut sa = self.stats[a as usize];
+                    sa.add(n, -self.area(fi));
+                    sa
+                } else {
+                    self.charts[a as usize].retain(|&x| x != f);
+                    self.charts[b as usize].push(f);
+                    let mut sa = Stats::default();
+                    for &x in &self.charts[a as usize] {
+                        sa.add(self.g.normal[x.index()], self.area(x.index()));
+                    }
+                    sa
+                };
                 self.stats[a as usize] = sa;
                 fits[a as usize] = sa.fit();
                 self.stats[b as usize] = sb;
                 fits[b as usize] = nfit;
                 moved += 1;
             }
+            any_moved |= moved > 0;
             if moved == 0 {
                 break;
+            }
+        }
+        if fast && any_moved {
+            for c in &mut self.charts {
+                c.clear();
+            }
+            for f in m.faces() {
+                self.charts[self.label[f.index()] as usize].push(f);
             }
         }
     }

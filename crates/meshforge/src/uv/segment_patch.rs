@@ -1,0 +1,514 @@
+//! Coarse segmentation for large meshes (from [`PATCH_MIN_FACES`] faces):
+//! the greedy growth and the Lloyd rounds of [`Seg`] run on *patches*
+//! (small groups of adjacent faces with nearly the same normal) instead of
+//! single faces; the merge then reads chart borders off the patch graph and
+//! the face-level smoothing finishes the charts.
+//!
+//! Every acceptance test of the face version is kept, checked on the
+//! patch's faces: the chart's developable fit (exact, the normal statistics
+//! are sums), each face's deviation from the proxy and its angle to the
+//! mean normal, and the angle defect of every vertex the patch would make
+//! chart-interior (patches never enclose a vertex over its defect limit, so
+//! they never make one interior on their own). Only the growth order is
+//! coarser: one priority-queue step per patch instead of per face.
+//!
+//! Everything is sequential and in a fixed order, so the result does not
+//! depend on the thread count.
+
+use super::{Item, Seg, Stats, NOLABEL};
+use crate::handles::FaceId;
+use crate::uv::chart::HeapItem;
+use crate::uv::geom::*;
+use std::collections::BinaryHeap;
+
+/// Faces per patch for a mesh of `faces` live faces: 1 (no patches: the
+/// face-level path, unchanged) below [`PATCH_MIN_FACES`], then
+/// `faces / 2048` (16 at the minimum), at most 32.
+pub(super) fn patch_size(faces: usize) -> usize {
+    if faces < PATCH_MIN_FACES {
+        1
+    } else {
+        (faces / 2048).min(32)
+    }
+}
+
+/// Meshes from this many faces segment on patches. Below it the face-level
+/// growth is kept: on the CC0 bodies (6k to 27k faces) patches of any size
+/// moved the worst-triangle stretch by up to +10%.
+const PATCH_MIN_FACES: usize = 32_768;
+
+/// Cosine of the largest angle (5 degrees) between a patch's faces and its
+/// seed face. A literal, not `cos()` at run time: libm results may differ in
+/// the last bit between targets, and the threshold must not.
+const PATCH_COS: f64 = 0.996_194_698_091_745_5;
+
+/// The patch graph.
+pub(super) struct Patches {
+    /// Patch of each face slot (`NOLABEL` for dead faces).
+    of: Vec<u32>,
+    /// `faces[start[p]..start[p + 1]]`: patch `p`'s faces (growth order).
+    start: Vec<u32>,
+    faces: Vec<u32>,
+    stats: Vec<Stats>,
+    /// Area-weighted mean of the face centroids.
+    centroid: Vec<V3>,
+    /// Boundary length (edges to other patches, cuts and mesh borders).
+    perim: Vec<f64>,
+    /// Number of face sides on the patch boundary.
+    outside: Vec<u32>,
+    /// Neighbour patches (CSR): (patch, shared length, shared sides).
+    adj_start: Vec<u32>,
+    adj: Vec<(u32, f64, u32)>,
+    /// Sum of |angle defect| of vertices whose faces are all in the patch
+    /// (and that are not on a cut).
+    inner_defect: Vec<f64>,
+    /// Vertices of the patch with faces outside it, not on a cut (CSR).
+    bv_start: Vec<u32>,
+    bv: Vec<u32>,
+    /// All faces of the patch are `Seg::safe`.
+    safe: Vec<bool>,
+}
+
+impl Patches {
+    pub(super) fn len(&self) -> usize {
+        self.stats.len()
+    }
+
+    /// Adds to `map` the border length between every pair of charts
+    /// `(a, b)`, `a < b`, given face labels in which every patch lies in
+    /// one chart.
+    pub(super) fn chart_borders(
+        &self,
+        label: &[u32],
+        map: &mut std::collections::HashMap<(u32, u32), f64>,
+    ) {
+        let lab = |p: usize| label[self.faces[self.start[p] as usize] as usize];
+        for p in 0..self.len() {
+            let la = lab(p);
+            for &(q, l, _) in self.nbrs(p) {
+                let lb = lab(q as usize);
+                if la < lb {
+                    *map.entry((la, lb)).or_default() += l;
+                }
+            }
+        }
+    }
+
+    fn faces_of(&self, p: usize) -> &[u32] {
+        &self.faces[self.start[p] as usize..self.start[p + 1] as usize]
+    }
+
+    fn nbrs(&self, p: usize) -> &[(u32, f64, u32)] {
+        &self.adj[self.adj_start[p] as usize..self.adj_start[p + 1] as usize]
+    }
+
+    fn bverts(&self, p: usize) -> &[u32] {
+        &self.bv[self.bv_start[p] as usize..self.bv_start[p + 1] as usize]
+    }
+
+    /// Builds patches of at most `k` faces by breadth-first growth from the
+    /// faces in `order` (flattest first), over uncut edges, keeping every
+    /// face within 5 degrees of the seed's normal.
+    pub(super) fn build(seg: &Seg<'_, '_>, order: &[u32], k: usize) -> Patches {
+        let nf = seg.label.len();
+        let cos_p = PATCH_COS;
+        let mut of = vec![NOLABEL; nf];
+        let mut start = vec![0u32];
+        let mut faces: Vec<u32> = Vec::with_capacity(nf);
+        let mut queue: Vec<u32> = Vec::with_capacity(k);
+        for &seed in order {
+            if of[seed as usize] != NOLABEL {
+                continue;
+            }
+            let p = (start.len() - 1) as u32;
+            let n0 = seg.g.normal[seed as usize];
+            let first = faces.len();
+            of[seed as usize] = p;
+            faces.push(seed);
+            queue.clear();
+            queue.push(seed);
+            let mut qi = 0;
+            'grow: while qi < queue.len() {
+                let f = queue[qi] as usize;
+                qi += 1;
+                for &(o, _) in seg.nbrs(f) {
+                    if faces.len() - first >= k {
+                        break 'grow;
+                    }
+                    let oi = o as usize;
+                    if of[oi] != NOLABEL || dot3(n0, seg.g.normal[oi]) < cos_p {
+                        continue;
+                    }
+                    if !seg.safe[oi] && encloses_unsafe(seg, &of, p, oi) {
+                        continue;
+                    }
+                    of[oi] = p;
+                    faces.push(o);
+                    queue.push(o);
+                }
+            }
+            start.push(faces.len() as u32);
+        }
+        let np = start.len() - 1;
+
+        let mut stats = vec![Stats::default(); np];
+        let mut centroid = vec![[0.0; 3]; np];
+        let mut perim = vec![0.0; np];
+        let mut outside = vec![0u32; np];
+        let mut safe = vec![true; np];
+        let mut adj_start = vec![0u32; np + 1];
+        let mut adj: Vec<(u32, f64, u32)> = Vec::new();
+        let mut inner_defect = vec![0.0; np];
+        let mut bv_start = vec![0u32; np + 1];
+        let mut bv: Vec<u32> = Vec::new();
+        let mut row: Vec<(u32, f64, u32)> = Vec::new();
+        let mut verts: Vec<u32> = Vec::new();
+        // seen[v] == p + 1: vertex v already listed for patch p.
+        let mut seen = vec![0u32; seg.on_cut.len()];
+        for p in 0..np {
+            let pf = &faces[start[p] as usize..start[p + 1] as usize];
+            let mut st = Stats::default();
+            let mut c = [0.0; 3];
+            let mut a = 0.0;
+            let mut per = 0.0;
+            let mut sides = 0u32;
+            row.clear();
+            verts.clear();
+            for &f in pf {
+                let fi = f as usize;
+                let af = seg.area(fi);
+                st.add(seg.g.normal[fi], af);
+                c = add3(c, scale3(seg.centroid[fi], af));
+                a += af;
+                per += seg.perim[fi];
+                safe[p] &= seg.safe[fi];
+                let deg = seg.face_verts(fi).len() as u32;
+                let mut inner_sides = 0u32;
+                for &(o, l) in seg.nbrs(fi) {
+                    let q = of[o as usize];
+                    if q == p as u32 {
+                        per -= l;
+                        inner_sides += 1;
+                    } else {
+                        row.push((q, l, 1));
+                    }
+                }
+                sides += deg - inner_sides;
+                for &v in seg.face_verts(fi) {
+                    if seen[v as usize] != p as u32 + 1 {
+                        seen[v as usize] = p as u32 + 1;
+                        verts.push(v);
+                    }
+                }
+            }
+            stats[p] = st;
+            centroid[p] = scale3(c, 1.0 / a.max(1e-300));
+            perim[p] = per.max(1e-300);
+            outside[p] = sides;
+            row.sort_by_key(|x| x.0);
+            for &(q, l, s) in row.iter() {
+                let n = adj.len();
+                if n > adj_start[p] as usize && adj[n - 1].0 == q {
+                    adj[n - 1].1 += l;
+                    adj[n - 1].2 += s;
+                } else {
+                    adj.push((q, l, s));
+                }
+            }
+            adj_start[p + 1] = adj.len() as u32;
+            for &v in &verts {
+                let vi = v as usize;
+                if seg.on_cut[vi] {
+                    continue;
+                }
+                if seg
+                    .vert_faces(vi)
+                    .iter()
+                    .all(|&x| of[x as usize] == p as u32)
+                {
+                    inner_defect[p] += seg.g.defect[vi].abs();
+                } else {
+                    bv.push(v);
+                }
+            }
+            bv_start[p + 1] = bv.len() as u32;
+        }
+        Patches {
+            of,
+            start,
+            faces,
+            stats,
+            centroid,
+            perim,
+            outside,
+            adj_start,
+            adj,
+            inner_defect,
+            bv_start,
+            bv,
+            safe,
+        }
+    }
+}
+
+/// True if adding face `f` to patch `p` would put every face around one of
+/// `f`'s over-limit vertices into the patch.
+fn encloses_unsafe(seg: &Seg<'_, '_>, of: &[u32], p: u32, f: usize) -> bool {
+    seg.face_verts(f).iter().any(|&v| {
+        let vi = v as usize;
+        !seg.on_cut[vi]
+            && seg.g.defect[vi].abs() > seg.vlimit(vi)
+            && seg
+                .vert_faces(vi)
+                .iter()
+                .all(|&x| x as usize == f || of[x as usize] == p)
+    })
+}
+
+impl Seg<'_, '_> {
+    /// The face tests of the growth: every face of patch `p` within the
+    /// per-face deviation of `fit` and the cone around the mean normal `mn`.
+    fn patch_faces_fit(&self, pt: &Patches, p: usize, fit: &(f64, V3, f64), mn: V3) -> bool {
+        let lim = self.lim;
+        pt.faces_of(p).iter().all(|&f| {
+            let f = f as usize;
+            self.dev(f, fit) <= lim.face_tol && dot3(self.g.normal[f], mn) >= lim.cone_cos
+        })
+    }
+
+    /// Curvature made chart-interior by adding patch `p` to chart `c`
+    /// (`None` if a vertex over its defect limit would become interior).
+    fn patch_gain(&self, pt: &Patches, p: usize, c: u32) -> Option<f64> {
+        let mut k = pt.inner_defect[p];
+        for &v in pt.bverts(p) {
+            let vi = v as usize;
+            if self
+                .vert_faces(vi)
+                .iter()
+                .all(|&x| pt.of[x as usize] == p as u32 || self.label[x as usize] == c)
+            {
+                let d = self.g.defect[vi].abs();
+                if d > self.vlimit(vi) {
+                    return None;
+                }
+                k += d;
+            }
+        }
+        Some(k)
+    }
+
+    /// Deviation of patch `p`'s mean normal from the proxy `fit`.
+    fn patch_dev(&self, pt: &Patches, p: usize, fit: &(f64, V3, f64)) -> f64 {
+        let st = &pt.stats[p];
+        let m = scale3(st.m, 1.0 / st.a.max(1e-300));
+        (dot3(m, fit.1) - fit.2).abs()
+    }
+
+    fn set_patch_label(&mut self, pt: &Patches, p: usize, c: u32, plab: &mut [u32]) {
+        plab[p] = c;
+        for &f in pt.faces_of(p) {
+            self.label[f as usize] = c;
+        }
+    }
+
+    /// [`Seg::grow_greedy`] over patches: new charts from unlabelled
+    /// patches, in patch order (flattest seeds first).
+    pub(super) fn grow_greedy_patches(&mut self, pt: &Patches, plab: &mut [u32]) {
+        let lim = self.lim;
+        let np = pt.len();
+        let mut rejected: Vec<u32> = vec![NOLABEL; np];
+        let mut heap: BinaryHeap<HeapItem> = BinaryHeap::new();
+        for seed in 0..np {
+            if plab[seed] != NOLABEL {
+                continue;
+            }
+            let c = self.charts.len() as u32;
+            let mut st = pt.stats[seed];
+            let mut faces: Vec<FaceId> = Vec::new();
+            self.set_patch_label(pt, seed, c, plab);
+            faces.extend(pt.faces_of(seed).iter().map(|&f| FaceId::new(f)));
+            let mut curv = self.patch_gain(pt, seed, c).unwrap_or(0.0);
+            let mut fit = st.fit();
+            let cost = |s: &Self, plab: &[u32], q: usize, fit: &(f64, V3, f64)| -> f64 {
+                let shared: f64 = pt
+                    .nbrs(q)
+                    .iter()
+                    .filter(|x| x.0 != NOLABEL && plab[x.0 as usize] == c)
+                    .map(|x| x.1)
+                    .sum();
+                s.patch_dev(pt, q, fit) / lim.tol.max(1e-6)
+                    + 0.7 * (1.0 - 2.0 * shared / pt.perim[q])
+            };
+            heap.clear();
+            for &(o, _, _) in pt.nbrs(seed) {
+                if o != NOLABEL && plab[o as usize] == NOLABEL {
+                    heap.push(HeapItem(cost(self, plab, o as usize, &fit), o));
+                }
+            }
+            while let Some(HeapItem(k, qr)) = heap.pop() {
+                let q = qr as usize;
+                if plab[q] != NOLABEL || rejected[q] == c {
+                    continue;
+                }
+                let k2 = cost(self, plab, q, &fit);
+                if k2 > k + 1e-9 {
+                    heap.push(HeapItem(k2, qr));
+                    continue;
+                }
+                let st2 = st.merged(&pt.stats[q]);
+                let fit2 = st2.fit();
+                let gain = self.patch_gain(pt, q, c);
+                if gain.is_some_and(|k| curv + k > lim.chart_curvature) {
+                    break;
+                }
+                if gain.is_none()
+                    || fit2.0 > lim.tol
+                    || !self.patch_faces_fit(pt, q, &fit2, norm3(st2.m))
+                {
+                    rejected[q] = c;
+                    continue;
+                }
+                curv += gain.unwrap_or(0.0);
+                self.set_patch_label(pt, q, c, plab);
+                faces.extend(pt.faces_of(q).iter().map(|&f| FaceId::new(f)));
+                st = st2;
+                fit = fit2;
+                for &(o, _, _) in pt.nbrs(q) {
+                    if o != NOLABEL && plab[o as usize] == NOLABEL && rejected[o as usize] != c {
+                        heap.push(HeapItem(cost(self, plab, o as usize, &fit), o));
+                    }
+                }
+            }
+            self.charts.push(faces);
+            self.stats.push(st);
+            self.curvs.push(curv);
+        }
+    }
+
+    /// [`Seg::lloyd`] over patches. The charts' interior curvature is only
+    /// needed after the last round (by the merge), so `last` recomputes it.
+    pub(super) fn lloyd_patches(&mut self, pt: &Patches, plab: &mut [u32], last: bool) {
+        let lim = self.lim;
+        let np = pt.len();
+        let total: f64 = self.stats.iter().map(|s| s.a).sum();
+        // Hop distance (in patches) to the chart border.
+        let mut depth = vec![u32::MAX; np];
+        let mut q = std::collections::VecDeque::new();
+        for p in 0..np {
+            let l = plab[p];
+            let same: u32 = pt
+                .nbrs(p)
+                .iter()
+                .filter(|x| x.0 != NOLABEL && plab[x.0 as usize] == l)
+                .map(|x| x.2)
+                .sum();
+            if same < pt.outside[p] {
+                depth[p] = 0;
+                q.push_back(p);
+            }
+        }
+        while let Some(p) = q.pop_front() {
+            for &(o, _, _) in pt.nbrs(p) {
+                if o == NOLABEL {
+                    continue;
+                }
+                let o = o as usize;
+                if depth[o] == u32::MAX && plab[o] == plab[p] {
+                    depth[o] = depth[p] + 1;
+                    q.push_back(o);
+                }
+            }
+        }
+        struct Proxy {
+            fit: (f64, V3, f64),
+            mn: V3,
+            radius: f64,
+            seed: usize,
+        }
+        // Seeds: the deepest patch of each chart (smallest id on ties).
+        let nc = self.charts.len();
+        let mut best: Vec<Option<usize>> = vec![None; nc];
+        for p in 0..np {
+            let l = plab[p];
+            if l == NOLABEL {
+                continue;
+            }
+            let b = &mut best[l as usize];
+            if b.is_none_or(|x| depth[p] > depth[x]) {
+                *b = Some(p);
+            }
+        }
+        let mut proxies: Vec<Proxy> = Vec::new();
+        for (c, faces) in self.charts.iter().enumerate() {
+            let st = &self.stats[c];
+            if faces.is_empty() || (faces.len() <= 2 || st.a < 2e-4 * total) {
+                continue;
+            }
+            let Some(seed) = best[c] else { continue };
+            proxies.push(Proxy {
+                fit: st.fit(),
+                mn: norm3(st.m),
+                radius: (st.a / std::f64::consts::PI).sqrt().max(1e-12),
+                seed,
+            });
+        }
+        plab.iter_mut().for_each(|l| *l = NOLABEL);
+        self.label.iter_mut().for_each(|l| *l = NOLABEL);
+        let bw = 1.0;
+        let mut heap: BinaryHeap<Item> = BinaryHeap::new();
+        for (c, p) in proxies.iter().enumerate() {
+            heap.push(Item::new(0.0, p.seed as u32, c as u32, 0.0));
+        }
+        while let Some(it) = heap.pop() {
+            let p = it.face() as usize;
+            if plab[p] != NOLABEL {
+                continue;
+            }
+            let chart = it.chart();
+            let px = &proxies[chart as usize];
+            if p != px.seed
+                && (!self.patch_faces_fit(pt, p, &px.fit, px.mn)
+                    || (!pt.safe[p] && self.patch_gain(pt, p, chart).is_none()))
+            {
+                continue;
+            }
+            self.set_patch_label(pt, p, chart, plab);
+            for &(o, _, _) in pt.nbrs(p) {
+                if o == NOLABEL {
+                    continue;
+                }
+                let o = o as usize;
+                if plab[o] != NOLABEL {
+                    continue;
+                }
+                let d = it.dist + len3(sub3(pt.centroid[o], pt.centroid[p]));
+                let shared: f64 = pt
+                    .nbrs(o)
+                    .iter()
+                    .filter(|x| x.0 != NOLABEL && plab[x.0 as usize] == chart)
+                    .map(|x| x.1)
+                    .sum();
+                let key = d / px.radius
+                    + self.patch_dev(pt, o, &px.fit) / lim.tol.max(1e-6)
+                    + bw * (1.0 - 2.0 * shared / pt.perim[o]);
+                heap.push(Item::new(key, o as u32, chart, d));
+            }
+        }
+        // Rebuild the chart lists, stats and curvature (face order).
+        let nc = proxies.len();
+        self.charts = vec![Vec::new(); nc];
+        self.stats = vec![Stats::default(); nc];
+        self.curvs = vec![0.0; nc];
+        for f in self.ctx.mesh.faces() {
+            let l = self.label[f.index()];
+            if l != NOLABEL {
+                self.charts[l as usize].push(f);
+                let (n, a) = (self.g.normal[f.index()], self.area(f.index()));
+                self.stats[l as usize].add(n, a);
+            }
+        }
+        if last {
+            self.recompute_curvature();
+        }
+    }
+}
