@@ -2502,6 +2502,47 @@ fn preview_beauty_style_round_trip() {
         std::fs::read(d.join("b.png")).unwrap(),
         std::fs::read(d.join("b2.png")).unwrap()
     );
+    // `apply --preview --style beauty`: the same style, the same fields.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "bad.mfs",
+            "-e",
+            r#"{"op":"query","object":"kart"}"#,
+            "--preview",
+            "ap.png",
+            "--style",
+            "beauty",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let pv = &r.json()["preview"];
+    assert_eq!(pv["style"], "beauty", "{pv}");
+    assert_eq!(pv["depth_cue"], false, "{pv}");
+    assert!(pv["back_faces_visible"].as_u64().unwrap() > 0, "{pv}");
+    let (_, _, rgb) = decode_png(&std::fs::read(d.join("ap.png")).unwrap());
+    assert!(
+        !rgb.chunks_exact(3).any(|p| p == [255, 0, 255]),
+        "hatch in beauty"
+    );
+    // --style needs --preview.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "bad.mfs",
+            "-e",
+            "[]",
+            "--style",
+            "beauty",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 2, "{} {}", r.stdout, r.stderr);
     // A typo is a usage error with a suggestion.
     let r = run_in(
         &d,

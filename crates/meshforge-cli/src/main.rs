@@ -139,6 +139,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// --preview: shape only, every face grey (ignore materials).
         #[arg(long, requires = "preview")]
         no_materials: bool,
+        /// --preview: debug (default: back faces hatched, depth cue) or beauty
+        /// (presentation: no hatch, no depth cue; back faces still counted).
+        #[arg(long, value_name = "STYLE", requires = "preview")]
+        style: Option<String>,
         /// Keep export_glb's base64 in the reply when it has no path (elided by default).
         #[arg(long)]
         keep_base64: bool,
@@ -634,6 +638,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             wireframe,
             highlight_selection,
             no_materials,
+            style,
             keep_base64,
             brief: _, // the default; kept for compatibility
             full,
@@ -651,6 +656,11 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             preview_wireframe: wireframe,
             preview_highlight: highlight_selection,
             preview_materials: !no_materials,
+            preview_style: style
+                .as_deref()
+                .map(render::Style::parse)
+                .transpose()?
+                .unwrap_or(render::Style::Debug),
             keep_base64,
             full,
         }),

@@ -1504,3 +1504,39 @@ fn loft_section_shape_errors_name_the_section_and_key() {
     );
     assert_eq!(s.objects.len(), 1);
 }
+
+#[test]
+fn rename_object_accounts_a_copy_on_write() {
+    // Unshared: the rename copies nothing and its undo step is tiny.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":64,"rings":32}),
+    );
+    let before = s.history_bytes();
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"ball","name":"orb"}),
+    );
+    let unshared = s.history_bytes() - before;
+    assert!(unshared < 512, "unshared rename costs {unshared} bytes");
+    // A checkpoint shares the object: the rename copies it (the name lives
+    // in the shared object), and the history counts the copy.
+    ok(&mut s, json!({"op":"checkpoint","name":"c"}));
+    let before = s.history_bytes();
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"orb","name":"globe"}),
+    );
+    let shared = s.history_bytes() - before;
+    let mesh = approx_mesh_bytes(&s.object("globe").unwrap().mesh);
+    assert!(
+        shared >= mesh,
+        "shared rename counted {shared} of {mesh} bytes"
+    );
+    // Undo and redo still work, with the copy accounted both ways.
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.object("orb").is_some());
+    ok(&mut s, json!({"op":"redo"}));
+    assert!(s.object("globe").is_some());
+}

@@ -205,8 +205,15 @@ enum Saved {
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
     /// A rename (`rename_object`): the object now called `to` is called
-    /// `from` again. Only the name changes, so nothing else is kept.
-    Rename { from: String, to: String },
+    /// `from` again. Only the name changes, so nothing else is kept;
+    /// `copied` counts the bytes of the copy the rename made when the
+    /// object was shared with an undo step or a checkpoint (copy on write),
+    /// so the history's memory cap sees it.
+    Rename {
+        from: String,
+        to: String,
+        copied: usize,
+    },
     /// The whole scene (`restore`): objects are shared, so this costs one
     /// pointer per object. `bytes`: objects not shared with the live scene.
     Scene {
@@ -285,7 +292,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
         Saved::Scene { bytes, .. } => *bytes,
-        Saved::Rename { from, to } => from.len() + to.len() + 64,
+        Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
     }
 }
 
@@ -756,6 +763,17 @@ impl Session {
                 }
             }
         };
+        // A taken name: offer one that is free ("crate.1", "crate.2", ...),
+        // so a hint can suggest something that works.
+        if out["error"]["code"] == "object_exists" {
+            if let Some(n) = out["error"]["name"].as_str() {
+                let free = (1..)
+                    .map(|k| format!("{n}.{k}"))
+                    .find(|c| self.find(c).is_none())
+                    .expect("finitely many objects");
+                out["error"]["free_name"] = json!(free);
+            }
+        }
         if any_brief {
             let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before, &named).0);
             if let Some(r) = out.get_mut("result") {
@@ -946,10 +964,14 @@ impl Session {
                 Saved::Modifiers { name, entries: cur }
             }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
-            Saved::Rename { from, to } => {
+            Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
-                self.obj_mut(i).name = from.clone();
-                Saved::Rename { from: to, to: from }
+                let copied = self.rename_at(i, &from);
+                Saved::Rename {
+                    from: to,
+                    to: from,
+                    copied,
+                }
             }
             Saved::Scene {
                 objects,
@@ -1097,7 +1119,7 @@ impl Session {
                     | Saved::Positions { name, .. }
                     | Saved::Modifiers { name, .. } => vec![name.clone()],
                     Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
-                    Saved::Rename { from, to } => vec![to.clone(), from.clone()],
+                    Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
                     Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
                 };
                 back.push(self.swap(item));
@@ -1171,6 +1193,22 @@ impl Session {
         Ok(())
     }
 
+    /// Renames object `idx`. The name lives inside the shared object, so
+    /// when an undo step or a checkpoint still holds it, the object is
+    /// copied (copy on write; the modifier cache is kept, the geometry is
+    /// unchanged). Returns the bytes copied (0 when it was not shared), for
+    /// the history's memory accounting.
+    fn rename_at(&mut self, idx: usize, name: &str) -> usize {
+        let copied = if Arc::strong_count(&self.objects[idx]) > 1 {
+            let o = &self.objects[idx];
+            approx_mesh_bytes(&o.mesh) + o.selection.ids.len() * 4 + 64
+        } else {
+            0
+        };
+        Arc::make_mut(&mut self.objects[idx]).name = name.to_string();
+        copied
+    }
+
     /// `rename_object`: only the name changes. Nothing else in a session
     /// holds an object's name: modifiers, materials, tags, selections and
     /// skins live on the object itself, a skin names its skeleton (not the
@@ -1195,10 +1233,11 @@ impl Session {
             return Ok(res);
         }
         self.check_new_name(&name)?;
-        self.obj_mut(idx).name = name.clone();
+        let copied = self.rename_at(idx, &name);
         tx.push(Saved::Rename {
             from: object.clone(),
             to: name.clone(),
+            copied,
         });
         let mut res = self.base_result(op, idx);
         // Under the old name the object is gone, under the new one it is

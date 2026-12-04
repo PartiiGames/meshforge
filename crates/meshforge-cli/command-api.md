@@ -1720,7 +1720,7 @@ these codes with their fields, generated from the parser.
 |---|---|
 | `parse` | not JSON, unknown `op`, unknown or missing field, wrong type; `field` is the full path of the bad key (`noise.seed`, `modifier.count`, `select.max_angle_deg`) and `expected` its type (`int`, `number[3]`, or for an unknown modifier type `one of subdivide, mirror, ...`; a number outside the field's bound adds it: `"expected":"int, count >= 1"` for `"count":-3`): `{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}` |
 | `unknown_object` | no such object; `available` lists the names |
-| `object_exists` | the name is taken |
+| `object_exists` | the name is taken; `free_name` is one that is free (`"crate.1"`, `"crate.2"`, ...) |
 | `face_not_found`, `vertex_not_found` | a bad id; the message gives the valid range |
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |

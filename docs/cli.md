@@ -78,7 +78,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ```
 meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
-                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection]]
+                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]
 ```
 
@@ -217,7 +217,8 @@ from the side the camera sees), a key light from the upper left, a fill
 from the camera and a sky/ground hemisphere ambient (a face turned towards
 the camera never reads black), material base colours, 2×2 supersampling,
 no depth cue. Its JSON reply has the same fields, `"style":"beauty"` and
-`"depth_cue":false`; back faces are still counted
+`"depth_cue":false`; `apply --preview OUT.png --style beauty` renders the
+same way. Back faces are still counted
 (`back_faces_visible`, ...) the same way, only not drawn. Use the debug
 style to find inside-out faces; a beauty sheet hides them.
 

@@ -710,7 +710,16 @@ fn render_view(
                     .abs();
                 for k in 0..3 {
                     let n = it.nbr[ti][k];
-                    if n != u32::MAX && geo[n as usize].1 && area2 > 0.0 {
+                    // A neighbour folded flat onto this face (an inward
+                    // extrusion's wall lying on the old side: opposite
+                    // normals) is no silhouette: the two coincide over the
+                    // whole face, and the back face must win there, right
+                    // up to the edge, or a shallow flip would hide.
+                    if n != u32::MAX
+                        && geo[n as usize].1
+                        && dot(gn, geo[n as usize].0) > -0.999
+                        && area2 > 0.0
+                    {
                         let (p, q) = (tri_sv[(k + 1) % 3], tri_sv[(k + 2) % 3]);
                         let len = ((q.x - p.x).powi(2) + (q.y - p.y).powi(2)).sqrt();
                         // Distance of the pixel = w_k * area2 / len (in
@@ -833,10 +842,12 @@ fn render_view(
 }
 
 /// Screen-space depth gradient (dz/dx, dz/dy per pixel) of a triangle's
-/// plane; zero for a degenerate one.
+/// plane; zero for one under half a pixel of screen area (a sliver seen
+/// edge-on, whose plane says nothing reliable and would blow up), so its
+/// pixels fall back to the plain depth step.
 fn depth_gradient([a, b, c]: [Sv; 3]) -> [f32; 2] {
     let area2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    if !area2.is_finite() || area2.abs() < 1e-12 {
+    if !area2.is_finite() || area2.abs() < 1.0 {
         return [0.0, 0.0];
     }
     let (dzb, dzc) = (b.z - a.z, c.z - a.z);
@@ -1382,6 +1393,34 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn debug_still_catches_small_real_flips() {
+        // The silhouette fix must not hide real mistakes at a small tile:
+        // a cube with one face wound the wrong way (its front), and a
+        // shallow inward extrusion of a cube's top (walls about 3 px tall
+        // at 128 px, lying on the old sides).
+        let obj = "v -0.5 -0.5 -0.5\nv 0.5 -0.5 -0.5\nv 0.5 0.5 -0.5\nv -0.5 0.5 -0.5\n\
+                   v -0.5 -0.5 0.5\nv 0.5 -0.5 0.5\nv 0.5 0.5 0.5\nv -0.5 0.5 0.5\n\
+                   f 5 8 7 6\nf 1 4 3 2\nf 1 2 6 5\nf 4 8 7 3\nf 1 5 8 4\nf 2 3 7 6\n";
+        let flipped = session(json!([
+            {"op":"import_obj","name":"flip","data":crate::b64::encode(obj.as_bytes())}
+        ]));
+        let shallow = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"box"},
+            {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}},
+            {"op":"extrude","object":"box","distance":-0.03}
+        ]));
+        for (name, s) in [("flipped face", &flipped), ("shallow extrusion", &shallow)] {
+            let mut opts = RenderOptions::default_preview();
+            opts.size = 128;
+            let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+            let png = render_session(s, &names, &opts).unwrap();
+            assert!(png.back_faces_visible > 0, "{name}: not counted");
+            let (cv, _) = tile_with(s, View::Front, 128, Style::Debug);
+            assert!(hatch_px(&cv) > 0, "{name}: no hatch in the front view");
+        }
     }
 
     #[test]

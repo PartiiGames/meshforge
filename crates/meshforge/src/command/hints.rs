@@ -159,7 +159,10 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
         "object_exists" if op == Some("rename_object") => format!(
             "pick a \"name\" no other object has ({{\"op\":\"query\"}} lists the names in use), e.g. {{\"op\":\"rename_object\",\"object\":{},\"name\":{}}}",
             js(object),
-            js(&format!("{}.1", err["name"].as_str().unwrap_or("NAME")))
+            js(&err["free_name"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}.1", err["name"].as_str().unwrap_or("NAME"))))
         ),
         "object_exists" => format!(
             "choose a new \"name\", or remove the old one first with {{\"op\":\"delete_object\",\"object\":{}}}",
@@ -779,14 +782,17 @@ mod tests {
         let mut s = Session::new();
         s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"a"}"#);
         s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"b"}"#);
+        // "b.1" is taken too: the hint suggests a name that is free.
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"b.1"}"#);
         let r = fail(
             &mut s,
             json!({"op":"rename_object","object":"a","name":"b"}),
         );
         assert_eq!(r["error"]["code"], "object_exists", "{r}");
+        assert_eq!(r["error"]["free_name"], "b.2", "{r}");
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(
-            h.contains(r#"{"op":"rename_object","object":"a","name":"b.1"}"#),
+            h.contains(r#"{"op":"rename_object","object":"a","name":"b.2"}"#),
             "{h}"
         );
         assert!(!h.contains("delete_object"), "{h}");

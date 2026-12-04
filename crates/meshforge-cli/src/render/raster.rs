@@ -23,15 +23,48 @@ pub struct Sv {
     pub z: f32,
 }
 
-/// Twice the signed area of (p, q, (x, y)), computed from the edge's
-/// endpoints in a fixed order, so `edge(p, q) == -edge(q, p)` exactly.
-#[inline]
-fn edge(p: Sv, q: Sv, x: f32, y: f32) -> f32 {
-    if (p.x, p.y) <= (q.x, q.y) {
-        (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)
-    } else {
-        -((p.x - q.x) * (y - q.y) - (p.y - q.y) * (x - q.x))
+/// One triangle edge in canonical form: its endpoints sorted (by x, then
+/// y), so both triangles sharing the edge evaluate the same function bit
+/// for bit, with opposite signs (`flip`).
+#[derive(Clone, Copy)]
+struct Edge {
+    px: f32,
+    py: f32,
+    dx: f32,
+    dy: f32,
+    /// -1 when the endpoints were swapped to sort them.
+    flip: f32,
+}
+
+impl Edge {
+    fn new(p: Sv, q: Sv) -> Edge {
+        let (p, q, flip) = if (p.x, p.y) <= (q.x, q.y) {
+            (p, q, 1.0)
+        } else {
+            (q, p, -1.0)
+        };
+        Edge {
+            px: p.x,
+            py: p.y,
+            dx: q.x - p.x,
+            dy: q.y - p.y,
+            flip,
+        }
     }
+
+    /// Twice the signed area of (p, q, (x, y)) for the sorted endpoints.
+    #[inline]
+    fn eval(&self, x: f32, y: f32) -> f32 {
+        self.dx * (y - self.py) - self.dy * (x - self.px)
+    }
+}
+
+/// Twice the signed area of (p, q, (x, y)); `edge(p, q) == -edge(q, p)`
+/// exactly.
+#[cfg(test)]
+fn edge(p: Sv, q: Sv, x: f32, y: f32) -> f32 {
+    let e = Edge::new(p, q);
+    e.flip * e.eval(x, y)
 }
 
 fn to_u8(c: f32) -> u8 {
@@ -99,21 +132,38 @@ impl Canvas {
         if minx > maxx || miny > maxy {
             return;
         }
+        // Edges opposite a, b, c. A pixel centre on an edge (value exactly
+        // 0) goes to the triangle on the edge's positive side only (`own`):
+        // the same as nudging the sample by (-0, +0) towards +y, so every
+        // pixel of a closed fan of triangles is drawn exactly once, and the
+        // ids do not depend on the drawing order.
+        let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
+        let sgn = area.signum();
+        let own = edges.map(|e| e.flip * sgn > 0.0);
+        let inv_k = edges.map(|e| e.flip * inv);
         for py in miny..=maxy {
             let fy = py as f32 + 0.5;
             for px in minx..=maxx {
                 let fx = px as f32 + 0.5;
                 // Edge functions evaluated the same way (bit for bit) by
                 // both triangles sharing an edge, with opposite signs, so a
-                // pixel centre on a shared edge belongs to at least one of
+                // pixel centre on a shared edge belongs to exactly one of
                 // them: no cracks for the background or a back face to
                 // show through (the old `1 - w0 - w1` rounded both ways).
-                let w0 = edge(b, c, fx, fy) * inv;
-                let w1 = edge(c, a, fx, fy) * inv;
-                let w2 = edge(a, b, fx, fy) * inv;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                let mut w = [0.0f32; 3];
+                let mut inside = true;
+                for k in 0..3 {
+                    let e = edges[k].eval(fx, fy);
+                    w[k] = e * inv_k[k];
+                    if !(w[k] > 0.0 || (e == 0.0 && own[k])) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if !inside {
                     continue;
                 }
+                let [w0, w1, w2] = w;
                 let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
                 let i = py as usize * self.w + px as usize;
                 if z > self.z[i] {
@@ -267,5 +317,56 @@ mod tests {
                 1.5
             )
         );
+    }
+
+    #[test]
+    fn shared_edge_pixels_are_drawn_once() {
+        // A fan of 8 triangles around a vertex on a pixel centre, edges
+        // through many pixel centres (axis-aligned and diagonal): every
+        // pixel is covered by exactly one triangle, so ids do not depend
+        // on the drawing order.
+        let c = Sv {
+            x: 50.5,
+            y: 50.5,
+            z: 0.0,
+        };
+        let ring: Vec<Sv> = [
+            (90.5, 50.5),
+            (90.5, 90.5),
+            (50.5, 90.5),
+            (10.5, 90.5),
+            (10.5, 50.5),
+            (10.5, 10.5),
+            (50.5, 10.5),
+            (90.5, 10.5),
+        ]
+        .iter()
+        .map(|&(x, y)| Sv { x, y, z: 0.0 })
+        .collect();
+        let mut count = vec![0u32; 100 * 100];
+        for k in 0..8 {
+            let mut cv = Canvas::new(100, 100, [0, 0, 0]).with_ids();
+            // Alternate the winding: the rule must not depend on it.
+            let t = if k % 2 == 0 {
+                [c, ring[k], ring[(k + 1) % 8]]
+            } else {
+                [c, ring[(k + 1) % 8], ring[k]]
+            };
+            cv.triangle_id(t, k as u32, |_, _, _| [1.0; 3]);
+            for (n, &id) in count.iter_mut().zip(&cv.id) {
+                *n += (id != NO_ID) as u32;
+            }
+        }
+        for y in 0..100 {
+            for x in 0..100 {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let inside = fx > 10.5 && fx < 90.5 && fy > 10.5 && fy < 90.5;
+                let n = count[y * 100 + x];
+                assert!(n <= 1, "pixel {x},{y} drawn {n} times");
+                if inside {
+                    assert_eq!(n, 1, "pixel {x},{y} not drawn");
+                }
+            }
+        }
     }
 }

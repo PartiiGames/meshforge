@@ -1318,7 +1318,7 @@ errors! {
     UnknownObject { name: String::new(), available: Vec::new() } =>
         "no object has that name; available lists the names";
     ObjectExists { name: String::new() } =>
-        "the name is taken; pick another or delete_object it first";
+        "the name is taken; pick another (the reply's free_name is one that is free) or delete_object it first";
     FaceNotFound { object: String::new(), face: 0, faces: 0, face_slots: 0 } =>
         "a face id is out of range or deleted; faces / face_slots give the valid range";
     VertexNotFound { object: String::new(), vertex: 0, vertices: 0, vertex_slots: 0 } =>
