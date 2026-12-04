@@ -509,7 +509,7 @@ fn w5_fist_why() {
         let wb = auto_weights_with(
             &TriMeshRef::new(&pos, &idx),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap()
         .weights;
@@ -927,7 +927,7 @@ fn w5_volume_why() {
         let wb = auto_weights_with(
             &TriMeshRef::new(&pos, &idx),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap()
         .weights;
@@ -1054,7 +1054,7 @@ fn w5_poke_why() {
         let wb = auto_weights_with(
             &TriMeshRef::new(&pos, &idx),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap()
         .weights;
@@ -1161,7 +1161,7 @@ fn w5_islands_why() {
         let wb = auto_weights_with(
             &TriMeshRef::new(&pos, &idx),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap()
         .weights;

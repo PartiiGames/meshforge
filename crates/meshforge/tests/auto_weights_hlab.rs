@@ -181,7 +181,7 @@ fn hlab_samples_auto_weights() {
         let mesh = TriMeshRef::new(&b.pos, &idx);
         let t = Instant::now();
         // W6_FINGER_SMOOTH overrides `finger_smoothing` for diagnosis.
-        let mut o = AutoWeightsOptions::default();
+        let mut o = AutoWeightsOptions::hlab();
         if let Some(x) = std::env::var("W6_FINGER_SMOOTH").ok().and_then(|v| v.parse().ok()) {
             o.finger_smoothing = x;
         }
@@ -370,7 +370,7 @@ fn hlab_baseline_auto_weights() {
         let idx = flat(&b.tris);
         let t = Instant::now();
         // MESHFORGE_HEAT_C: explore the heat constant (default 1, [BP07]).
-        let mut opts = AutoWeightsOptions::default();
+        let mut opts = AutoWeightsOptions::hlab();
         if let Some(c) = std::env::var("MESHFORGE_HEAT_C")
             .ok()
             .and_then(|x| x.parse().ok())

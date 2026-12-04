@@ -268,7 +268,7 @@ const FIT_HASH_BATCH = [
 const FIT_POS_FNV = '4e9523856822b92a';
 
 // Pinned in tests_rig.rs too (native); measured equal on both.
-const RIG_SKIN_FNV = '86adef3cbb73bcd0';
+const RIG_SKIN_FNV = 'edd6b30291452950';
 
 // Rigging through wasm: the same batch as `rig_skin_hash_is_stable` in
 // crates/meshforge/src/command/tests_rig.rs. The gate passes the native

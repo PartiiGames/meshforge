@@ -52,7 +52,7 @@ pub use api::{
     ShellRole, ShellSelector, SkinnedMeshRef, Smoothing, TransferOptions, WeightsOutput,
     WeightsReport,
 };
-pub use api::{PartMode, PartRule, PartSelector, ShoulderStyle};
+pub use api::{Locality, PartMode, PartRule, PartSelector, ShoulderStyle};
 pub use heat::{auto_weights, auto_weights_with};
 pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
 pub use transfer::{

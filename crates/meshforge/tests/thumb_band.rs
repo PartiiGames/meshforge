@@ -239,7 +239,7 @@ fn thumb_metacarpal_band_gate() {
     for b in &bs {
         let idx = common::flat(&b.tris);
         let mesh = TriMeshRef::new(&b.pos, &idx);
-        let def = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default())
+        let def = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::hlab())
             .unwrap()
             .weights;
         let pre = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime())

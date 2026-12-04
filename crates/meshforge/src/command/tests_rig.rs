@@ -545,7 +545,7 @@ fn skin_bytes(glb: &[u8]) -> Vec<u8> {
 
 /// FNV-1a 64 of [`skin_bytes`] for [`rig_hash_batch`].
 #[cfg(feature = "weights")]
-const RIG_SKIN_FNV: &str = "86adef3cbb73bcd0";
+const RIG_SKIN_FNV: &str = "edd6b30291452950";
 
 /// The skinned glb's skin data is the same on every run; the gate compares
 /// the printed hash with the wasm build's (`RIG_SKIN_FNV`).

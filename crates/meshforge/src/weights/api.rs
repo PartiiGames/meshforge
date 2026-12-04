@@ -414,7 +414,9 @@ pub struct AutoWeightsOptions {
     /// (β, design §4.2, §12), at most 0.5. Default 0.5: each phalanx's
     /// weight is a hat peaking at its middle (W5's 0.15 left the phalanges
     /// nearly rigid, which crumpled and interpenetrated the fist under
-    /// LBS). 0 disables the finger pass.
+    /// LBS). 0 disables the finger pass. On by default as in [`Self::hlab`]:
+    /// without it heat mixes neighbouring fingers (design §21: 102 mixed
+    /// vertices on the CC0 full body even with the reach cap, Blender 372).
     pub finger_blend: f32,
     /// Dorsal knuckle shift, in units of the finger radius at that knuckle
     /// (or of 0.8 × the blend half-width, if larger: low-poly hands).
@@ -514,7 +516,8 @@ pub struct AutoWeightsOptions {
     pub twist_ramp: (f32, f32),
     /// Hip crease pass (design §16): caps the upper legs' weight above the
     /// groin crease so the lower belly stays with the torso when the thigh
-    /// flexes. Default on: heat alone leaves 0.65–0.75 leg weight on the
+    /// flexes. Off by default (the reach cap, [`Self::locality`], keeps the
+    /// legs off the belly generically); on in [`Self::hlab`]. Heat alone leaves 0.65–0.75 leg weight on the
     /// lower belly of our test bodies (MakeHuman's: 0.02–0.06), which then
     /// follows the thighs in a squat (one test body: belly skin
     /// 129 mm vs 5.5 mm). Rigs without a `Hips`/`Pelvis` joint with two
@@ -526,7 +529,7 @@ pub struct AutoWeightsOptions {
     /// `UpperChest`), so the sternum and the pectorals stay with the spine
     /// when the shoulders move. Faded out towards the shoulder cap, the arm
     /// and the back, which keep their weights; the neck keeps its own.
-    /// Default on: heat alone gives the clavicles 0.8–1.0 of the sternum
+    /// Off by default; on in [`Self::hlab`]. Heat alone gives the clavicles 0.8–1.0 of the sternum
     /// and 0.4–0.6 of the pectorals on our test bodies (MakeHuman's: 0.1–0.2
     /// and 0), and the chest folds over when the shoulders roll forward
     /// (one test body: 104° against MakeHuman's 23°). Rigs
@@ -538,7 +541,8 @@ pub struct AutoWeightsOptions {
     /// down the cheek) and nothing above the lip seam; the neck's share is
     /// taken off the lips and everything above them, and wherever the head
     /// already holds most of a row; under the jaw the spine's share moves to
-    /// the neck where the head holds part of the row. Default on: heat alone gives a
+    /// the neck where the head holds part of the row. Off by default; on in
+    /// [`Self::hlab`]. Heat alone gives a
     /// `Jaw` (a stub in the middle of the head) 0.1–0.3 of the nose, the
     /// upper lip and the cheeks and 0–0.3 of the chin (MakeHuman's: 0 and
     /// 0.7–0.9), and leaves 0.2–0.3 neck weight up to the eyes, which folds
@@ -560,12 +564,46 @@ pub struct AutoWeightsOptions {
     /// Bone segments tested for visibility per vertex, nearest first.
     /// Default 6.
     pub visibility_candidates: u8,
+    /// Keeps each joint's weight near its bone (design §21): bounded along
+    /// the surface, and none where the bone cannot be seen through the
+    /// body. Default on; `None` (as in [`Self::hlab`]) leaves the heat
+    /// solution as it is.
+    pub locality: Option<Locality>,
+}
+
+/// The reach cap of [`AutoWeightsOptions::locality`] (design §21). A
+/// joint's own vertices are those attached to its bone in the heat solve;
+/// its radius is their median distance to the bone (at least a fifth of
+/// the bone's length). Along the surface
+/// from its own vertices, the joint keeps its full weight up to
+/// `start` × radius and fades to none at `end` × radius (smoothstep).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Locality {
+    /// Full weight up to this many radii from the joint's own vertices.
+    pub start: f32,
+    /// No weight beyond this many radii. Must be above `start`.
+    pub end: f32,
+    /// No weight from a joint at a vertex that cannot see any of its bone
+    /// segment through the body (a ray from just inside the vertex to the
+    /// bone crosses the surface): no arm weight on the torso below the
+    /// armpit, none from one finger on the next.
+    pub visibility: bool,
+}
+
+impl Default for Locality {
+    fn default() -> Self {
+        Locality {
+            start: 0.0,
+            end: 1.0,
+            visibility: true,
+        }
+    }
 }
 
 impl AutoWeightsOptions {
     /// The finger profile for characters whose runtime applies corrective
     /// shapes (pose-driven blend shapes, e.g. in three.js, Godot or Blender):
-    /// the default plus [`Self::finger_root_smoothing`] 32,
+    /// [`Self::hlab`] plus [`Self::finger_root_smoothing`] 32,
     /// [`Self::finger_axial_widen`] 1 and [`Self::finger_thumb_base`] 0.25
     /// (design §17). All three act on dense finger chains only (3+ rings per
     /// phalanx), so low-poly hands come out identical to the default when the
@@ -582,6 +620,21 @@ impl AutoWeightsOptions {
             finger_root_smoothing: 32,
             finger_axial_widen: 1.0,
             finger_thumb_base: 0.25,
+            ..Self::hlab()
+        }
+    }
+
+    /// The profile tuned to MakeHuman's weights on hlab bodies, the
+    /// default before 0.4: the hip crease, clavicle sternum and face
+    /// passes on (design §16-§19) and no reach cap
+    /// ([`Self::locality`] `None`). Its weights reach further than the
+    /// default's (design §21).
+    pub fn hlab() -> Self {
+        AutoWeightsOptions {
+            hip_crease: true,
+            clavicle_sternum: true,
+            face_jaw: true,
+            locality: None,
             ..Self::default()
         }
     }
@@ -617,9 +670,9 @@ impl Default for AutoWeightsOptions {
             shoulder_smoothing: 0,
             sleeve_hand_cap: SLEEVE_HAND_CAP,
             twist_ramp: (0.15, 0.85),
-            hip_crease: true,
-            clavicle_sternum: true,
-            face_jaw: true,
+            hip_crease: false,
+            clavicle_sternum: false,
+            face_jaw: false,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
             // Garment shells stand off the body: blend the body's weights
@@ -630,6 +683,7 @@ impl Default for AutoWeightsOptions {
             },
             max_factor_bytes: 48 << 20,
             visibility_candidates: 6,
+            locality: Some(Locality::default()),
         }
     }
 }

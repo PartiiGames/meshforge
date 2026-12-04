@@ -571,6 +571,7 @@ impl Session {
         let mut opts = match profile.unwrap_or(WeightsProfile::Default) {
             WeightsProfile::Default => AutoWeightsOptions::default(),
             WeightsProfile::CorrectivesRuntime => AutoWeightsOptions::for_correctives_runtime(),
+            WeightsProfile::Hlab => AutoWeightsOptions::hlab(),
         };
         if shoulder_style == Some(ShoulderStyleArg::Correctives) {
             opts.shoulder_style = ShoulderStyle::Correctives;

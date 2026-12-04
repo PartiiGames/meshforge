@@ -519,7 +519,7 @@ fn hlab_baseline_before_after() {
         let auto = auto_weights_with(
             &TriMeshRef::new(&body.all.p, &body.all.i),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap();
         let t_auto = t.elapsed().as_secs_f64() * 1e3;

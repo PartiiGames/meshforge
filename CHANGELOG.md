@@ -48,6 +48,22 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (breaking)
 
+- `auto_weights` (JSON and `AutoWeightsOptions::default()`): each joint's
+  weight now stays near its bone. It fades out along the surface within
+  one limb radius of the joint's own region, and a joint gives no weight
+  where its bone cannot be seen through the body (`AutoWeightsOptions::locality`,
+  design §21). The hip crease, clavicle sternum and face passes, tuned to
+  MakeHuman's weights, are off by default. The old default is
+  `AutoWeightsOptions::hlab()` / `"profile":"hlab"` (byte-identical);
+  `correctives_runtime` builds on it. On the demo mannequin the torso below
+  the armpit no longer moves when the arms rise; on the CC0 bodies the
+  longest joint reach, knee and elbow volume loss and wrist candy-wrapper
+  are at or below Blender's, except the mannequin's wrist twist (no twist
+  joint; 3-5 points more volume loss than Blender, less than before).
+  Transitions are sharper: the largest weight gradient on the CC0 full
+  body rose from 222 to 467 (per metre over the bone length). The default
+  weights hashes moved.
+
 - `revolve` without `closed`: a profile whose last point repeats its first
   (an outline drawn back to its start) no longer fails. The repeat is
   dropped with a warning; off the axis the profile is read as closed, on

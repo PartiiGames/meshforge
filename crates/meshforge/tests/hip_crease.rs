@@ -453,12 +453,12 @@ fn squat_belly_stays_on_torso() {
         }
         let off = AutoWeightsOptions {
             hip_crease: false,
-            ..AutoWeightsOptions::default()
+            ..AutoWeightsOptions::hlab()
         };
         let w = auto_weights_with(&mesh, &b.skel, &off).unwrap().weights;
         eprintln!("  crease off      {}", fmt(&measure(b, &l, &w, true)));
         for (label, o) in [
-            ("default", AutoWeightsOptions::default()),
+            ("default", AutoWeightsOptions::hlab()),
             ("preset ", AutoWeightsOptions::for_correctives_runtime()),
         ] {
             let w = auto_weights_with(&mesh, &b.skel, &o).unwrap().weights;
@@ -750,10 +750,10 @@ fn hip_crease_bend_tests() {
         let mesh = TriMeshRef::new(&b.pos, &idx);
         let off_opts = AutoWeightsOptions {
             hip_crease: false,
-            ..AutoWeightsOptions::default()
+            ..AutoWeightsOptions::hlab()
         };
         let off = auto_weights_with(&mesh, &b.skel, &off_opts).unwrap().weights;
-        let on = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default())
+        let on = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::hlab())
             .unwrap()
             .weights;
         let pre = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime())
@@ -835,10 +835,10 @@ fn hip_diag_map() {
     let mesh = TriMeshRef::new(&b.pos, &idx);
     let off_opts = AutoWeightsOptions {
         hip_crease: false,
-        ..AutoWeightsOptions::default()
+        ..AutoWeightsOptions::hlab()
     };
     let off = auto_weights_with(&mesh, &b.skel, &off_opts).unwrap().weights;
-    let on = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default())
+    let on = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::hlab())
         .unwrap()
         .weights;
     let j = jp(&b.skel, l.up[0]);

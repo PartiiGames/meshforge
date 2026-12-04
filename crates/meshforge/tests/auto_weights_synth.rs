@@ -210,6 +210,8 @@ fn t2_finger_low_poly() {
                 // design, checked on hlab's bodies instead).
                 finger_tip_lag: 0.0,
                 finger_smoothing: 2,
+                // The finger pass against plain heat: no reach cap on either.
+                locality: None,
                 ..Default::default()
             },
         );
@@ -219,6 +221,7 @@ fn t2_finger_low_poly() {
             &s,
             &AutoWeightsOptions {
                 finger_blend: 0.0,
+                locality: None,
                 ..Default::default()
             },
         );
