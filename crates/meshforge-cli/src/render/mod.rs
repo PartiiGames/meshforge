@@ -245,23 +245,64 @@ impl Shading {
             Shading::Flat => corner_normals(m, NormalMode::Flat),
             Shading::Smooth => corner_normals(m, NormalMode::Smooth),
             Shading::Auto(a) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
-            Shading::Keep => {
-                if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
-                    c.to_vec()
-                } else if let Some(v) = m.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3())
-                {
-                    let mut out = vec![[0.0; 3]; m.halfedge_slots()];
-                    for h in m.halfedges() {
-                        out[h.index()] =
-                            v.get(m.from_vertex(h).index()).copied().unwrap_or([0.0; 3]);
-                    }
-                    out
-                } else {
-                    corner_normals(m, NormalMode::Smooth)
-                }
-            }
+            Shading::Keep => match stored_normals(m) {
+                Stored::Usable(n) => n,
+                // Broken file normals (NaN or zero length) would shade
+                // black or not at all: recompute as a plain export does.
+                Stored::Broken => corner_normals(
+                    m,
+                    NormalMode::Auto {
+                        angle_deg: Shading::export_default().angle_deg().unwrap_or(30.0),
+                    },
+                ),
+                Stored::None => corner_normals(m, NormalMode::Smooth),
+            },
         }
     }
+}
+
+/// Normals stored on a mesh (an unedited import's), per corner.
+enum Stored {
+    Usable(Vec<[f32; 3]>),
+    /// Some live corner's normal is NaN, infinite or (almost) zero length.
+    Broken,
+    None,
+}
+
+fn stored_normals(m: &Mesh) -> Stored {
+    let out = if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
+        c.to_vec()
+    } else if let Some(v) = m.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3()) {
+        let mut out = vec![[0.0; 3]; m.halfedge_slots()];
+        for h in m.halfedges() {
+            out[h.index()] = v.get(m.from_vertex(h).index()).copied().unwrap_or([0.0; 3]);
+        }
+        out
+    } else {
+        return Stored::None;
+    };
+    let ok = |n: &[f32; 3]| n.iter().all(|x| x.is_finite()) && dot(*n, *n) > 1e-12;
+    let live_ok = m
+        .halfedges()
+        .filter(|&h| m.face(h).is_some())
+        .all(|h| out.get(h.index()).is_some_and(ok));
+    if live_ok {
+        Stored::Usable(out)
+    } else {
+        Stored::Broken
+    }
+}
+
+/// True if every object in `names` stores usable normals (corner or
+/// vertex; none NaN or zero length), as an unedited import with normals
+/// does.
+pub fn all_have_normals(session: &Session, names: &[String]) -> bool {
+    !names.is_empty()
+        && names.iter().all(|n| {
+            session.object(n).is_some_and(|o| {
+                o.modifiers.is_empty() && matches!(stored_normals(&o.mesh), Stored::Usable(_))
+            })
+        })
 }
 
 /// What the sheet is for.
@@ -272,7 +313,9 @@ pub enum Style {
     Debug,
     /// For showing a model: back faces in their material colour (lit as
     /// seen), key + fill + hemisphere light, 2x2 supersampled, no depth cue.
-    /// Back faces are still counted in the reply, not drawn.
+    /// Back faces are still counted in the reply, not drawn (except those
+    /// of see-through faces, alpha < 1: blended, not counted; debug counts
+    /// them).
     Beauty,
 }
 
@@ -371,6 +414,8 @@ struct Item {
     /// Display-space base colour of each triangle's material (`None`: the
     /// default grey).
     tri_color: Vec<Option<Rgb>>,
+    /// Opacity of each triangle's material (1: opaque, also without one).
+    tri_alpha: Vec<f32>,
     /// Per triangle, the triangle across the edge opposite each corner
     /// (`u32::MAX`: a boundary or non-manifold edge).
     nbr: Vec<[u32; 3]>,
@@ -498,16 +543,30 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             .iter()
             .map(|mi| [srgb(mi.color[0]), srgb(mi.color[1]), srgb(mi.color[2])])
             .collect();
-        let tri_color: Vec<Option<Rgb>> =
+        let alphas: Vec<f32> = session
+            .materials()
+            .iter()
+            .map(|mi| {
+                if mi.color[3].is_finite() {
+                    mi.color[3].clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let (tri_color, tri_alpha): (Vec<Option<Rgb>>, Vec<f32>) =
             match m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()) {
                 Some(layer) if opts.materials => tri_faces
                     .iter()
                     .map(|&f| {
-                        let k = *layer.get(f as usize)?;
-                        palette.get(usize::try_from(k).ok()?).copied()
+                        let k = layer.get(f as usize).and_then(|&k| usize::try_from(k).ok());
+                        (
+                            k.and_then(|k| palette.get(k).copied()),
+                            k.and_then(|k| alphas.get(k).copied()).unwrap_or(1.0),
+                        )
                     })
-                    .collect(),
-                _ => vec![None; tris.len()],
+                    .unzip(),
+                _ => (vec![None; tris.len()], vec![1.0; tris.len()]),
             };
         let tri_color = match &opts.weights {
             Some(j) => rig::weight_colors(session, o, m, &tris, j).unwrap_or(tri_color),
@@ -549,6 +608,7 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             tris,
             tri_sel,
             tri_color,
+            tri_alpha,
             nbr,
             edges,
             sel_verts,
@@ -706,7 +766,13 @@ fn render_view(
         ]
     };
 
-    for &it in items {
+    // Beauty: see-through triangles (material alpha < 1) are drawn after
+    // every opaque one, back to front, blended over what is behind them
+    // (no depth or id written, so they hide nothing and back faces behind
+    // glass still count). The debug style draws them opaque, so flipped
+    // or open glass is hatched and counted like any other face.
+    let mut see_through: Vec<(f32, usize, usize)> = Vec::new();
+    for (ii, &it) in items.iter().enumerate() {
         let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p, ss as f32)).collect();
         // Geometric normal and facing of every triangle first: a back
         // face's silhouette edges are those shared with a front face.
@@ -727,6 +793,11 @@ fn render_view(
             .collect();
         for (ti, t) in it.tris.iter().enumerate() {
             let [a, b, c] = t.map(|i| i as usize);
+            if beauty && it.tri_alpha[ti] < 1.0 {
+                // Sort key: the centroid's depth (larger z = nearer).
+                see_through.push(((sv[a].z + sv[b].z + sv[c].z) / 3.0, ii, ti));
+                continue;
+            }
             let (gn, front) = geo[ti];
             let sign = if front { 1.0 } else { -1.0 };
             let id = back.len() as u32;
@@ -796,6 +867,45 @@ fn render_view(
                 let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
                 cv.triangle_zoff(tri_sv, id, zoff, |_, _, _| col);
             }
+        }
+    }
+    // Farthest first; ties in drawing order, so the bytes are stable.
+    see_through.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+    let mut svs: Vec<Option<Vec<Sv>>> = vec![None; items.len()];
+    for &(_, ii, ti) in &see_through {
+        let it = items[ii];
+        let sv =
+            svs[ii].get_or_insert_with(|| it.pos.iter().map(|&p| project(p, ss as f32)).collect());
+        let [a, b, c] = it.tris[ti].map(|i| i as usize);
+        let tri_sv = [sv[a], sv[b], sv[c]];
+        let [pa, pb, pc] = [a, b, c].map(|i| it.pos[i]);
+        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let gn = norm([
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ]);
+        let sign = if dot(gn, bk) >= 0.0 { 1.0 } else { -1.0 };
+        let albedo = if it.tri_sel[ti] {
+            SELECTED
+        } else {
+            it.tri_color[ti].unwrap_or(BASE)
+        };
+        let alpha = it.tri_alpha[ti];
+        if opts.shading != Shading::Flat {
+            let [na, nb, nc] = it.nrm[ti];
+            cv.triangle_blend(tri_sv, alpha, back_bias, |w0, w1, w2| {
+                let n = norm([
+                    (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
+                    (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
+                    (na[2] * w0 + nb[2] * w1 + nc[2] * w2) * sign,
+                ]);
+                light(n, albedo)
+            });
+        } else {
+            let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
+            cv.triangle_blend(tri_sv, alpha, back_bias, |_, _, _| col);
         }
     }
     let back_visible = if beauty {
@@ -1489,6 +1599,51 @@ mod tests {
             "hatch in beauty"
         );
         assert_eq!((cv.w, cv.h), (128, 128));
+    }
+
+    #[test]
+    fn beauty_blends_see_through_materials() {
+        // A red block behind a blue glass pane (alpha 0.3), seen from the
+        // front: beauty shows the block through the glass; debug draws the
+        // glass opaque (so flipped glass would still be hatched).
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"block","size":0.5},
+            {"op":"set_material","object":"block","name":"paint","color":[0.8,0.05,0.05]},
+            {"op":"create_primitive","kind":"cube","name":"pane","size":[1.2,1.2,0.05],"center":[0,0,0.6]},
+            {"op":"set_material","object":"pane","name":"glass","color":[0.1,0.2,0.9,0.3]}
+        ]));
+        let (b, st) = tile_with(&s, View::Front, 64, Style::Beauty);
+        let [r, g, bl] = px(&b, 32, 32);
+        assert!(
+            r > 90 && r > bl,
+            "beauty: the block shows through: {r},{g},{bl}"
+        );
+        assert_eq!(st.count, 0, "the glass adds no back faces");
+        // Outside the block, the glass tints the background.
+        let edge = px(&b, 8, 32);
+        assert_ne!(edge, BG, "the pane is drawn over the background");
+        let (d, _) = tile_with(&s, View::Front, 64, Style::Debug);
+        let [r, _, bl] = px(&d, 32, 32);
+        assert!(bl > r, "debug: the glass is opaque: {r},{bl}");
+        // Opaque materials draw exactly as before: no alpha, no change.
+        let solid = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"block","size":0.5},
+            {"op":"set_material","object":"block","name":"paint","color":[0.8,0.05,0.05,1.0]}
+        ]));
+        let plain = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"block","size":0.5},
+            {"op":"set_material","object":"block","name":"paint","color":[0.8,0.05,0.05]}
+        ]));
+        assert_eq!(
+            tile_with(&solid, View::ThreeQuarter, 64, Style::Beauty)
+                .0
+                .rgb,
+            tile_with(&plain, View::ThreeQuarter, 64, Style::Beauty)
+                .0
+                .rgb
+        );
+        // Deterministic: the same bytes twice.
+        assert_eq!(b.rgb, tile_with(&s, View::Front, 64, Style::Beauty).0.rgb);
     }
 
     #[test]
