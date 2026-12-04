@@ -1650,9 +1650,14 @@ impl Work {
         // The distance from `q` to the fan, or any value at most `floor` once
         // it is known to be at most `floor` (only distances above the current
         // worst matter).
-        let fan_min = |q: [f64; 3], start: f64, floor: f64| {
+        // `skip`: a fan triangle already measured (its distance is `start`,
+        // so it cannot lower `m`).
+        let fan_min = |q: [f64; 3], start: f64, floor: f64, skip: usize| {
             let mut m = start;
-            for (_, t) in fan {
+            for (j, (_, t)) in fan.iter().enumerate() {
+                if j == skip {
+                    continue;
+                }
                 let d = point_tri_dist2(q, t);
                 if d < m {
                     m = d;
@@ -1670,7 +1675,7 @@ impl Work {
         // Input positions that stop being vertices of the surface.
         for v in [g, k] {
             if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
-                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst));
+                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
             }
         }
         if self.combine(c.cost, worst) >= bound {
@@ -1715,7 +1720,7 @@ impl Work {
                     let q = self.ppos[pt as usize];
                     let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
                     if d0 > worst {
-                        let d = fan_min(q, d0, worst);
+                        let d = fan_min(q, d0, worst, own.unwrap_or(usize::MAX));
                         if d > worst {
                             worst = d;
                             if self.combine(c.cost, worst) >= bound {
