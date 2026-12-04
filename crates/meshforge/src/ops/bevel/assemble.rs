@@ -195,7 +195,7 @@ impl<'m> Out<'m> {
         let m = self.m;
         #[cfg(feature = "modifiers")]
         let built =
-            Mesh::from_flat_polygons_tiled(&self.pos, &self.corners, &self.offsets, self.tiles);
+            Mesh::from_flat_polygons_tiled(self.pos, &self.corners, &self.offsets, self.tiles);
         #[cfg(not(feature = "modifiers"))]
         let built = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets);
         let (mut nm, rep) = built.map_err(|e| e.to_string())?;

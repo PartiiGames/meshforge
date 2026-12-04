@@ -181,19 +181,23 @@ impl Mesh {
     /// build.
     #[cfg(feature = "modifiers")]
     pub(crate) fn from_flat_polygons_tiled(
-        positions: &[Point3],
+        positions: Vec<Point3>,
         corners: &[u32],
         offsets: &[u32],
         tiles: usize,
     ) -> Result<(Mesh, BuildReport), BuildError> {
-        match build_tiled(positions, corners, offsets, tiles) {
-            Some(r) => Ok(r),
-            None => Mesh::from_flat_polygons(positions, corners, offsets),
+        match build_tiled(&positions, corners, offsets, tiles) {
+            Some((mut mesh, report)) => {
+                mesh.pos = positions;
+                Ok((mesh, report))
+            }
+            None => Mesh::from_flat_polygons(&positions, corners, offsets),
         }
     }
 }
 
-/// The tiled build of [`Mesh::from_flat_polygons_tiled`], or `None` when
+/// The tiled build of [`Mesh::from_flat_polygons_tiled`] (positions left
+/// empty for the caller to move in), or `None` when
 /// the soup is not tiled, is invalid or needs repairs (the plain build then
 /// gives the result or the error).
 #[cfg(feature = "modifiers")]
@@ -276,7 +280,6 @@ fn build_tiled(
     };
     let mesh = Mesh {
         v_he,
-        pos: positions.to_vec(),
         he,
         f_he,
         ..Mesh::default()
@@ -360,7 +363,10 @@ pub(crate) fn build(
     let mut forig: Vec<u32> = Vec::new();
     let mut corig: Vec<u32> = Vec::new();
     let mut dropped: Vec<u32> = Vec::new();
-    let mut stamp: Vec<u32> = vec![u32::MAX; np];
+    // Last face that used each input vertex, for faces with more corners
+    // than SMALL (allocated on first need); smaller faces compare directly.
+    const SMALL: usize = 8;
+    let mut stamp: Vec<u32> = Vec::new();
     let mut split_vertices = 0usize;
     for f in 0..nf_in {
         let (a, b) = (offsets[f] as usize, offsets[f + 1] as usize);
@@ -388,19 +394,32 @@ pub(crate) fn build(
             dropped.push(f as u32);
             continue;
         }
+        // A vertex already used earlier in this face gets a fresh copy.
+        let len = fv.len() - start;
+        let mut orig = [0u32; SMALL];
+        if len <= SMALL {
+            orig[..len].copy_from_slice(&fv[start..]);
+        } else if stamp.is_empty() {
+            stamp = vec![u32::MAX; np];
+        }
         for i in start..fv.len() {
             let v = fv[i] as usize;
-            if stamp[v] == f as u32 {
+            let repeated = if len <= SMALL {
+                orig[..i - start].contains(&fv[i])
+            } else if stamp[v] == f as u32 {
+                true
+            } else {
+                stamp[v] = f as u32;
+                false
+            };
+            if repeated {
                 let nv = pos.len() as u32;
                 pos.push(pos[v]);
                 if want_report {
                     vorig.push(vorig[v]);
                 }
-                stamp.push(f as u32);
                 fv[i] = nv;
                 split_vertices += 1;
-            } else {
-                stamp[v] = f as u32;
             }
         }
         foff.push(fv.len() as u32);
@@ -504,22 +523,6 @@ pub(crate) fn build(
             if visited[h0 as usize] {
                 continue;
             }
-            // Walk backwards (h -> next(twin(h))) to the start of an open fan.
-            let mut h = h0;
-            let mut closed = false;
-            loop {
-                let t = (h ^ 1) as usize;
-                if he[t].face == NONE {
-                    break;
-                }
-                let n = he[t].next;
-                if n == h0 {
-                    closed = true;
-                    break;
-                }
-                h = n;
-            }
-            let start = if closed { h0 } else { h };
             let vid = if first_fan {
                 v as u32
             } else {
@@ -533,17 +536,39 @@ pub(crate) fn build(
                 nv
             };
             first_fan = false;
-            // Walk forwards (h -> twin(prev(h))) over the whole fan.
-            let mut h = start;
-            let last = loop {
+            // Walk forwards (h -> twin(prev(h))) from h0: back at h0 means a
+            // closed fan (interior vertex), a boundary twin ends an open one.
+            let mut h = h0;
+            let (last, closed) = loop {
                 visited[h as usize] = true;
                 he[h as usize].from = vid;
                 let t = he[h as usize].prev ^ 1;
-                if he[t as usize].face == NONE || t == start {
-                    break h;
+                if he[t as usize].face == NONE {
+                    break (h, false);
+                }
+                if t == h0 {
+                    break (h, true);
                 }
                 h = t;
             };
+            let mut start = h0;
+            if !closed {
+                // Walk backwards (h -> next(twin(h))) to the fan's start and
+                // cover the part before h0.
+                loop {
+                    let t = (start ^ 1) as usize;
+                    if he[t].face == NONE {
+                        break;
+                    }
+                    start = he[t].next;
+                }
+                let mut h = start;
+                while h != h0 {
+                    visited[h as usize] = true;
+                    he[h as usize].from = vid;
+                    h = he[h as usize].prev ^ 1;
+                }
+            }
             if closed {
                 v_he[vid as usize] = start;
             } else {
