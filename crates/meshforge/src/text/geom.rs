@@ -502,7 +502,8 @@ fn winding(l: &[IP], v: IP) -> i32 {
 /// was cut (`split_all` found nothing) and no point is used twice (so no
 /// two segments share a point unless they follow each other in one
 /// polygon; the caller checks this with `split_all`'s shared-endpoint
-/// count, which needs every point to start a segment, checked here). Then each polygon's sides have constant windings (the other
+/// count, which needs every point to start a segment, checked here).
+/// Then each polygon's sides have constant windings (the other
 /// polygons' winding at any of its points, plus its own inside), so it is
 /// kept whole or dropped, with no per-piece ray casts or chaining.
 /// `None` when the input is not like that (the general path applies).
@@ -1106,7 +1107,12 @@ fn triangulate_impl(
                 // ones).
                 let blocked = match grid.cells([x0, y0], [x1, y1]) {
                     None => false,
-                    Some(c) if use_grid && (c.0 .1 - c.0 .0 + 1) * (c.1 .1 - c.1 .0 + 1) <= n => {
+                    Some(c)
+                        if use_grid
+                            && (c.0 .1.saturating_sub(c.0 .0) + 1)
+                                * (c.1 .1.saturating_sub(c.1 .0) + 1)
+                                <= n =>
+                    {
                         grid.any_in_cells(c, |i, q| {
                             if i == a || i == cur || i == b {
                                 return false;
@@ -1437,9 +1443,95 @@ mod index_tests {
     }
 }
 
-#[cfg(all(test, feature = "ttf"))]
+#[cfg(test)]
 mod fast_path_tests {
     use super::*;
+    use proptest::prelude::*;
+
+    /// `split_all` as it was before the sorted sweep (pair by pair work
+    /// charges): the reference for its segments and work state.
+    fn split_all_reference(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
+        for _round in 0..8 {
+            let n = segs.len();
+            let mut cuts: Vec<Vec<IP>> = vec![Vec::new(); n];
+            let mut any = false;
+            // Sweep in x so only segments with overlapping x ranges are tested.
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by_key(|&i| (segs[i].0[0].min(segs[i].1[0]), i));
+            for oi in 0..n {
+                let i = order[oi];
+                let (a, b) = segs[i];
+                let xmax = a[0].max(b[0]);
+                if !work.spend(1) {
+                    return segs;
+                }
+                for &j in &order[oi + 1..] {
+                    let (c, d) = segs[j];
+                    if c[0].min(d[0]) > xmax {
+                        break;
+                    }
+                    if !work.spend(1) {
+                        return segs;
+                    }
+                    if !bbox_overlap(a, b, c, d) {
+                        continue;
+                    }
+                    let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
+                    let (o3, o4) = (sgn(orient(c, d, a)), sgn(orient(c, d, b)));
+                    if o1 * o2 < 0 && o3 * o4 < 0 {
+                        // Proper crossing: round the exact point to the grid.
+                        let r = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64];
+                        let s = [(d[0] - c[0]) as f64, (d[1] - c[1]) as f64];
+                        let den = r[0] * s[1] - r[1] * s[0];
+                        let t = ((c[0] - a[0]) as f64 * s[1] - (c[1] - a[1]) as f64 * s[0]) / den;
+                        let p = [
+                            (a[0] as f64 + t * r[0]).round() as i64,
+                            (a[1] as f64 + t * r[1]).round() as i64,
+                        ];
+                        if p != a && p != b {
+                            cuts[i].push(p);
+                            any = true;
+                        }
+                        if p != c && p != d {
+                            cuts[j].push(p);
+                            any = true;
+                        }
+                        continue;
+                    }
+                    for (p, (s0, s1), k) in [
+                        (c, (a, b), i),
+                        (d, (a, b), i),
+                        (a, (c, d), j),
+                        (b, (c, d), j),
+                    ] {
+                        if on_segment_interior(s0, s1, p) {
+                            cuts[k].push(p);
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if !any {
+                break;
+            }
+            let mut out = Vec::with_capacity(n * 2);
+            for (i, (a, b)) in segs.iter().copied().enumerate() {
+                let mut c = std::mem::take(&mut cuts[i]);
+                let dir = [(b[0] - a[0]) as i128, (b[1] - a[1]) as i128];
+                c.sort_by_key(|p| (p[0] - a[0]) as i128 * dir[0] + (p[1] - a[1]) as i128 * dir[1]);
+                c.dedup();
+                let mut prev = a;
+                for p in c.into_iter().chain(std::iter::once(b)) {
+                    if p != prev {
+                        out.push((prev, p));
+                        prev = p;
+                    }
+                }
+            }
+            segs = out;
+        }
+        segs
+    }
 
     /// The ear clipping as first written: every ear test walks the whole
     /// ring. The fast one must give the same triangles.
@@ -1553,6 +1645,76 @@ mod fast_path_tests {
         l
     }
 
+    /// Work state after an operation: (left, over).
+    fn state(w: &Work) -> (u64, bool) {
+        (w.left, w.over)
+    }
+
+    /// Budgets from none to plenty, so runs stop at every stage.
+    fn budgets() -> Vec<u64> {
+        let mut b: Vec<u64> = (0..40).chain((40..2000).step_by(37)).collect();
+        b.extend([5_000, 20_000, 100_000, u64::MAX]);
+        b
+    }
+
+    /// Fast and general union (results and work state) at every budget,
+    /// the split sweep against its reference, and the ear clipping
+    /// against the original on every shape.
+    fn check_budgets(polys: &[Vec<IP>]) {
+        let segs: Vec<(IP, IP)> = polys
+            .iter()
+            .flat_map(|p| (0..p.len()).map(move |k| (p[k], p[(k + 1) % p.len()])))
+            .filter(|(a, b)| a != b)
+            .collect();
+        for budget in budgets() {
+            let (mut wf, mut wg) = (Work::new(budget), Work::new(budget));
+            let fast = union_impl(polys, &mut wf, true);
+            let general = union_impl(polys, &mut wg, false);
+            assert_eq!(fast, general, "union at budget {budget}: {polys:?}");
+            assert_eq!(state(&wf), state(&wg), "work at budget {budget}: {polys:?}");
+            let (mut ws, mut wr) = (Work::new(budget), Work::new(budget));
+            let (got, _, _) = split_all(segs.clone(), &mut ws);
+            let want = split_all_reference(segs.clone(), &mut wr);
+            assert_eq!(got, want, "split at budget {budget}: {polys:?}");
+            assert_eq!(state(&ws), state(&wr), "split work at {budget}: {polys:?}");
+        }
+        check(polys);
+    }
+
+    /// A small-grid polygon: 1 to 8 points in 0..=6, so repeated points,
+    /// collinear runs, spikes, T-touches, crossings and zero-area loops
+    /// are common; either winding.
+    fn small_poly() -> impl Strategy<Value = Vec<IP>> {
+        prop::collection::vec((0i64..=6, 0i64..=6), 1..=8)
+            .prop_map(|v| v.into_iter().map(|(x, y)| [x, y]).collect())
+    }
+
+    /// A box with the given winding, for nesting.
+    fn boxed() -> impl Strategy<Value = Vec<IP>> {
+        (0i64..=4, 0i64..=4, 1i64..=6, any::<bool>())
+            .prop_map(|(x, y, s, ccw)| square(x, y, s, ccw))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+        #[test]
+        fn union_shortcut_matches_on_random_small_polygons(
+            polys in prop::collection::vec(small_poly(), 1..4)
+        ) {
+            check_budgets(&polys);
+        }
+
+        #[test]
+        fn union_shortcut_matches_on_nested_boxes(
+            polys in prop::collection::vec(boxed(), 1..5),
+            extra in prop::collection::vec(small_poly(), 0..2)
+        ) {
+            let mut all = polys;
+            all.extend(extra);
+            check_budgets(&all);
+        }
+    }
+
     #[test]
     fn union_shortcut_and_ear_test_match_the_general_paths() {
         // Disjoint, nested (both orientations), touching and overlapping.
@@ -1579,9 +1741,24 @@ mod fast_path_tests {
             ],
         ];
         for c in &cases {
-            check(c);
+            check_budgets(c);
         }
-        // Every glyph of the test fonts, at a few curve settings.
+        // Spikes, 1-2 point loops and zero-area loops next to a square.
+        for extra in [
+            vec![[2, 2]],
+            vec![[2, 2], [5, 5]],
+            vec![[1, 1], [3, 3], [5, 5]],
+            vec![[1, 1], [8, 1], [4, 1], [4, 6]],
+            vec![[10, 0], [20, 0], [15, 5], [15, 0], [15, 5]],
+        ] {
+            check_budgets(&[square(0, 0, 10, true), extra]);
+        }
+    }
+
+    /// Every glyph of the test fonts, at a few curve settings.
+    #[cfg(feature = "ttf")]
+    #[test]
+    fn union_shortcut_and_ear_test_match_on_every_glyph() {
         let mut fonts = vec![crate::text::TtfFont::parse(crate::text::fixture::font()).unwrap()];
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
