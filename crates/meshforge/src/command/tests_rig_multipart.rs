@@ -50,11 +50,15 @@ fn one_call(parts: &[&str]) -> Session {
 }
 
 fn per_part(parts: &[&str]) -> Session {
+    per_part_profile(parts, "default")
+}
+
+fn per_part_profile(parts: &[&str], profile: &str) -> Session {
     let mut s = mannequin();
     for p in parts {
         apply(
             &mut s,
-            &json!({"op":"auto_weights","objects":[p],"skeleton":"rig"}),
+            &json!({"op":"auto_weights","objects":[p],"skeleton":"rig","profile":profile}),
         );
     }
     s
@@ -193,7 +197,11 @@ fn one_call_on_a_mirrored_figure_is_symmetric() {
                 "{p}: {off} of {} mirrored vertices differ by more than 0.08",
                 diffs.len()
             );
-            assert!(worst < 0.2, "{p}: mirrored weights differ by {worst}");
+            // The collar copies the asymmetric boolean parts' weights: its
+            // worst mirrored pair differs by 0.208 under the default profile
+            // (0.147 under hlab; boat run bx_8sskxh2u).
+            let worst_max = if *p == "collar" { 0.25 } else { 0.2 };
+            assert!(worst < worst_max, "{p}: mirrored weights differ by {worst}");
         }
         assert_counts_symmetric("all parts", &all, 4);
         let hands = dominant(&rows(&s, "hands"));
@@ -206,16 +214,41 @@ fn one_call_on_a_mirrored_figure_is_symmetric() {
     }
 }
 
-/// Parts that enclose their own joints (hands, head, trousers) weight the
-/// same in one call as alone. Small parts that enclose no joint (shoes,
-/// collar, buttons) take the weights of the body under them instead.
+/// Parts that enclose their own joints (hands, head, trousers) weight
+/// about the same in one call as alone: the same joints dominate, the
+/// counts within 5% (the reach cap measures each joint's region over the
+/// whole call, and the sleeve's cap hides the forearm from the wrist).
+/// The hlab profile, without the reach cap, matches exactly. Small parts
+/// that enclose no joint (shoes, collar, buttons) take the weights of the
+/// body under them instead.
 #[test]
 fn one_call_matches_per_part_for_parts_holding_their_joints() {
     let one = one_call(&PARTS);
     let per = per_part(&PARTS);
     for p in ["trousers", "hands", "head"] {
         let (a, b) = (dominant(&rows(&one, p)), dominant(&rows(&per, p)));
-        assert_eq!(a, b, "{p}: one call {a:?}, per part {b:?}");
+        let total: usize = b.values().sum();
+        assert_eq!(
+            a.keys().collect::<Vec<_>>(),
+            b.keys().collect::<Vec<_>>(),
+            "{p}: one call {a:?}, per part {b:?}"
+        );
+        for (j, &n) in &b {
+            assert!(
+                a[j].abs_diff(n) * 20 <= total,
+                "{p}: {j} one call {a:?}, per part {b:?}"
+            );
+        }
+    }
+    let mut old = mannequin();
+    apply(
+        &mut old,
+        &json!({"op":"auto_weights","objects":PARTS,"skeleton":"rig","profile":"hlab"}),
+    );
+    let old_per = per_part_profile(&PARTS, "hlab");
+    for p in ["trousers", "hands", "head"] {
+        let (a, b) = (dominant(&rows(&old, p)), dominant(&rows(&old_per, p)));
+        assert_eq!(a, b, "hlab {p}: one call {a:?}, per part {b:?}");
     }
     // The collar rides the shirt's neck line, not the neck bone alone.
     let collar = dominant(&rows(&one, "collar"));
@@ -381,6 +414,10 @@ fn report(what: &str, a: &Armpit) {
     );
 }
 
+/// Gate (design §21): torso vertices below the armpit seam move at most
+/// this far (m) with both arms raised 150 degrees.
+const ARMPIT_MAX_DISP: f32 = 0.001;
+
 /// The torso loft and the sleeves as built, for the armpit metrics.
 fn refs() -> (Bvh, Bvh) {
     let mut r = Session::new();
@@ -401,16 +438,35 @@ fn mannequin_armpit_report() {
     let (torso, sleeve) = refs();
     let per = per_part(&SOLIDS);
     let one = one_call(&PARTS);
-    let (rp, ro) = (rows(&per, "shirt"), rows(&one, "shirt"));
+    let old = per_part_profile(&SOLIDS, "hlab");
+    let (rp, ro, rh) = (
+        rows(&per, "shirt"),
+        rows(&one, "shirt"),
+        rows(&old, "shirt"),
+    );
     let (ap, ao) = (armpit(&rp, &torso, &sleeve), armpit(&ro, &torso, &sleeve));
+    let ah = armpit(&rh, &torso, &sleeve);
     report("meshforge per part", &ap);
     report("meshforge one call", &ao);
-    // Measured on the bone-heat solve as it is (docs/auto-weights-design.md §20):
-    // the arm's heat diffuses over the sleeve seam down the torso
-    // side. These bounds only catch it getting worse; the goal is about 0.
+    report(
+        "meshforge hlab profile (the default before 0.4), per part",
+        &ah,
+    );
+    // The hlab profile (no reach cap): the arm's heat diffuses over the
+    // sleeve seam down the torso side (docs/auto-weights-design.md §20).
+    assert_eq!(ah.torso_below, 112, "the figure changed");
+    assert!(
+        ah.disp_mean < 0.04 && ah.disp_max < 0.12,
+        "hlab armpit changed"
+    );
+    // The default (§21): the torso below the armpit stays put.
     for a in [&ap, &ao] {
         assert_eq!(a.torso_below, 112, "the figure changed");
-        assert!(a.disp_mean < 0.04 && a.disp_max < 0.12, "armpit got worse");
+        assert!(
+            a.disp_max < ARMPIT_MAX_DISP,
+            "armpit: torso moves {} m",
+            a.disp_max
+        );
     }
     if let Ok(path) = std::env::var("MF_ARMPIT_DUMP") {
         let mut objs = Vec::new();
@@ -439,7 +495,7 @@ fn mannequin_armpit_report() {
                 .find(|c| c["op"] == "set_material" && c["object"] == p)
                 .map(|c| c["color"].clone());
             objs.push(json!({"name":p,"positions":pos,"faces":faces,"color":color,
-                "weights":{"per_part":w(&per),"one_call":w(&one)}}));
+                "weights":{"before":w(&old),"after":w(&per)}}));
         }
         let joints = mannequin_cmds()
             .into_iter()

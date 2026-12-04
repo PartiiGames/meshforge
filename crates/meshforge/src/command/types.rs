@@ -968,8 +968,8 @@ pub enum Command {
         /// Inline joints: makes a new skeleton (as `create_skeleton`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         joints: Option<Vec<JointArg>>,
-        /// `default`, or `correctives_runtime` for engines that apply
-        /// pose-driven corrective shapes.
+        /// `default`, `correctives_runtime` for engines that apply
+        /// pose-driven corrective shapes, or `hlab` (the pre-0.4 default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<WeightsProfile>,
         /// `heat` (default) or `correctives` (wider shoulder falloff, for
@@ -1457,8 +1457,12 @@ pub struct JointArg {
 pub enum WeightsProfile {
     /// For plain skinning (Unity, Unreal, plain glTF, three.js).
     Default,
-    /// For runtimes that apply corrective shapes: smoother finger roots.
+    /// For runtimes that apply corrective shapes: the `hlab` passes and
+    /// smoother finger roots.
     CorrectivesRuntime,
+    /// The profile tuned to MakeHuman's weights (the default before 0.4):
+    /// the hip crease, clavicle and face passes, no reach cap.
+    Hlab,
 }
 
 /// `auto_weights` shoulder weighting.

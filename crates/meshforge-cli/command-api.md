@@ -1682,9 +1682,17 @@ piece it sits inside. Those pieces get the same weights as when weighted
 alone, unless one hides a bone from another. Small pieces that enclose no
 joint (shoes, a collar, buttons) copy the weights of the body surface
 nearest them, so they move with it; weighted alone, such a piece is its
-own body. A mirror-built figure weights symmetrically. Options: `profile` (`default`, or
-`correctives_runtime` for runtimes that apply pose-driven corrective
-shapes) and `shoulder_style` (`heat`, or `correctives`). It is one undo
+own body. A mirror-built figure weights symmetrically.
+
+Each joint's weight stays near its bone: it fades out along the surface
+within about one limb radius of the joint's own region, and a joint
+gives no weight where its bone cannot be seen through the body (no arm
+weight on the torso below the armpit, none from one finger on the next).
+Options: `profile` (`default`; `correctives_runtime` for runtimes that
+apply pose-driven corrective shapes; `hlab` for the pre-0.4 default,
+tuned to MakeHuman's weights, with the hip crease, clavicle and
+face passes and no reach cap) and `shoulder_style` (`heat`, or
+`correctives`). It is one undo
 step (with the skeleton it made). Builds without the `weights` cargo
 feature answer `unsupported_op`.
 

@@ -59,6 +59,14 @@ const LEAF_FIT: f32 = 0.75;
 /// shell below the large shell's surface ([`classify_shells`]).
 const SURFACE_JOINT_FRAC: f32 = 0.25;
 
+/// The reach cap's radius is at least this fraction of the bone's length
+/// ([`reach_cap`]).
+const LOCALITY_MIN_RADIUS: f32 = 0.2;
+
+/// Smoothing steps over the rows the visibility rule changed (and their
+/// one-ring), so the cut is not a hard edge.
+const LOCALITY_SMOOTH: usize = 2;
+
 /// Locality cut (a meshforge addition to [BP07]): heat decays only
 /// exponentially, so a bone that owns a large region leaves ~1% weight far
 /// away (an arm on the hip; see the T-shape test). Influences below [`LOCAL_SMALL`] whose bone is
@@ -943,7 +951,8 @@ fn heat_solve(
             d_floor,
         )
     });
-    drop(bvh);
+    // The reach cap reads the BVH and the ray origins again.
+    let bvh = opts.locality.map(|_| bvh);
     // Shells with no attached vertex, and (Method::Heat) unattached vertices,
     // attach to their nearest bone without the visibility test.
     let sub_shells = Shells::new(&body.positions, &body.tris);
@@ -1017,6 +1026,11 @@ fn heat_solve(
             fill[b as usize] += 1;
         }
     }
+    let owners: Vec<([u16; 4], u8)> = if opts.locality.is_some() {
+        att.iter().map(|a| (a.bones, a.count)).collect()
+    } else {
+        Vec::new()
+    };
     drop(att);
     drop(mh);
     drop(fill);
@@ -1059,11 +1073,328 @@ fn heat_solve(
     report.negative_clamped += topk.negative_clamped;
     let mut weights = topk.into_skin_weights();
     locality_cut(&mut weights, &body.positions, rig);
+    if let (Some(loc), Some(bvh)) = (opts.locality, bvh.as_ref()) {
+        let hidden = reach_cap(
+            &mut weights,
+            &body.positions,
+            &body.tris,
+            rig,
+            bvh,
+            &origins,
+            &owners,
+            &loc,
+        );
+        // Soften the visibility cut: two smoothing steps over the rows it
+        // changed and their one-ring, then the hidden joints are taken off
+        // those rows again, so no weight comes back where its bone is not
+        // seen.
+        if hidden.iter().any(|h| !h.is_empty()) {
+            let mut mask: Vec<bool> = hidden.iter().map(|h| !h.is_empty()).collect();
+            for t in &body.tris {
+                if t.iter().any(|&v| !hidden[v as usize].is_empty()) {
+                    for &v in t {
+                        mask[v as usize] = true;
+                    }
+                }
+            }
+            smooth(&mut weights, &a, LOCALITY_SMOOTH, 0.5, Some(&mask));
+            for (v, h) in hidden.iter().enumerate() {
+                if h.is_empty() {
+                    continue;
+                }
+                let row: Vec<Influence> = weights
+                    .get(v)
+                    .iter()
+                    .filter(|i| !h.contains(&i.bone))
+                    .copied()
+                    .collect();
+                if !row.is_empty() {
+                    set_row(&mut weights, v, &row);
+                } else {
+                    // Only hidden joints left: the attachment bones.
+                    let (bs, c) = owners[v];
+                    let r: Vec<Influence> = bs[..c as usize]
+                        .iter()
+                        .map(|&b| Influence {
+                            bone: rig.bones[b as usize].joint,
+                            weight: 1.0 / c.max(1) as f32,
+                        })
+                        .collect();
+                    if !r.is_empty() {
+                        set_row(&mut weights, v, &r);
+                    }
+                }
+            }
+        }
+        clock.lap(report, "locality");
+    }
     clock.lap(report, "solve");
     Ok(HeatResult {
         weights,
         stiffness: a,
     })
+}
+
+/// The reach cap and visibility rule of [`AutoWeightsOptions::locality`]
+/// (design §21). `owners` are the attachment bones of each vertex (indices
+/// into `rig.bones`). A row that would lose all its weight keeps its
+/// attachment bones; an unattached one is filled from its neighbours.
+/// Returns, per row, the joints the visibility rule took off it.
+#[allow(clippy::too_many_arguments)]
+fn reach_cap(
+    w: &mut SkinWeights,
+    pos: &[Point3],
+    tris: &[[u32; 3]],
+    rig: &Rig,
+    bvh: &Bvh,
+    origins: &[Point3],
+    owners: &[([u16; 4], u8)],
+    loc: &super::api::Locality,
+) -> Vec<Vec<u16>> {
+    let n = pos.len();
+    let nb = rig.bones.len();
+    if n == 0 || nb == 0 || owners.len() != n || w.len() != n {
+        return vec![Vec::new(); n];
+    }
+    let mut seg_of = vec![u32::MAX; rig.pos.len()];
+    for (i, b) in rig.bones.iter().enumerate() {
+        seg_of[b.joint as usize] = i as u32;
+    }
+    let owns = |v: usize, b: usize| {
+        let (bs, c) = owners[v];
+        bs[..c as usize].contains(&(b as u16))
+    };
+    // Edge graph (CSR), lengths as weights.
+    let mut deg = vec![0u32; n + 1];
+    for t in tris {
+        for k in 0..3 {
+            deg[t[k] as usize + 1] += 2;
+        }
+    }
+    for v in 0..n {
+        deg[v + 1] += deg[v];
+    }
+    let mut fill = deg.clone();
+    let mut adj = vec![(0u32, 0f32); deg[n] as usize];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+            let l = length(sub(pos[a], pos[b]));
+            adj[fill[a] as usize] = (b as u32, l);
+            fill[a] += 1;
+            adj[fill[b] as usize] = (a as u32, l);
+            fill[b] += 1;
+        }
+    }
+    // Per bone: its own vertices, their median distance to it (radius),
+    // and the vertices whose row it is in.
+    let mut own: Vec<Vec<u32>> = vec![Vec::new(); nb];
+    let mut rows_of: Vec<Vec<u32>> = vec![Vec::new(); nb];
+    for v in 0..n {
+        let (bs, c) = owners[v];
+        for &b in &bs[..c as usize] {
+            own[b as usize].push(v as u32);
+        }
+        for i in w.get(v) {
+            if let Some(&b) = seg_of.get(i.bone as usize) {
+                if b != u32::MAX {
+                    rows_of[b as usize].push(v as u32);
+                }
+            }
+        }
+    }
+    // Factor per (vertex, bone) below 1, sparse: (vertex, bone, factor).
+    let mut factors: Vec<(u32, u16, f32)> = Vec::new();
+    let mut dist = vec![f32::INFINITY; n];
+    let mut touched: Vec<u32> = Vec::new();
+    let mut heap = std::collections::BinaryHeap::new();
+    for b in 0..nb {
+        if rows_of[b].is_empty() {
+            continue;
+        }
+        let bone = &rig.bones[b];
+        let min_radius = LOCALITY_MIN_RADIUS * length(sub(bone.b, bone.a));
+        // Weight but no own vertex (no vertex attached to the bone): measure
+        // from the weighted vertices nearest the bone (within 1.5 x the
+        // nearest's distance), with the radius from the bone's length.
+        let (sources, radius) = if own[b].is_empty() {
+            let d: Vec<(f32, u32)> = rows_of[b]
+                .iter()
+                .map(|&v| (bone.closest(pos[v as usize]).1.sqrt(), v))
+                .collect();
+            let near = d.iter().map(|x| x.0).fold(f32::INFINITY, f32::min);
+            let src: Vec<u32> = d.iter().filter(|x| x.0 <= 1.5 * near).map(|x| x.1).collect();
+            (src, min_radius.max(1e-6))
+        } else {
+            let mut r: Vec<f32> = own[b]
+                .iter()
+                .map(|&v| bone.closest(pos[v as usize]).1.sqrt())
+                .collect();
+            r.sort_by(f32::total_cmp);
+            // At least a fifth of the bone's length, so a part holding only
+            // a sliver of the bone's region (a hand without its sleeve)
+            // still blends across the joint.
+            (own[b].clone(), r[r.len() / 2].max(min_radius).max(1e-6))
+        };
+        let (r0, r1) = (loc.start * radius, loc.end.max(loc.start + 1e-3) * radius);
+        for &v in &sources {
+            dist[v as usize] = 0.0;
+            touched.push(v);
+            heap.push(std::cmp::Reverse((0u32, v)));
+        }
+        while let Some(std::cmp::Reverse((dk, v))) = heap.pop() {
+            let dv = f32::from_bits(dk);
+            if dv > dist[v as usize] || dv > r1 {
+                continue;
+            }
+            for &(u, l) in &adj[deg[v as usize] as usize..deg[v as usize + 1] as usize] {
+                let nd = dv + l;
+                if nd < dist[u as usize] && nd <= r1 {
+                    if dist[u as usize] == f32::INFINITY {
+                        touched.push(u);
+                    }
+                    dist[u as usize] = nd;
+                    heap.push(std::cmp::Reverse((nd.to_bits(), u)));
+                }
+            }
+        }
+        for &v in &rows_of[b] {
+            let d = dist[v as usize];
+            let f = if d <= r0 {
+                1.0
+            } else if d >= r1 {
+                0.0
+            } else {
+                1.0 - smoothstep((d - r0) / (r1 - r0))
+            };
+            if f < 1.0 {
+                factors.push((v, b as u16, f));
+            }
+        }
+        for &v in &touched {
+            dist[v as usize] = f32::INFINITY;
+        }
+        touched.clear();
+    }
+    // Visibility: a bone no point of which a ray from just inside the
+    // vertex reaches without crossing the surface gives no weight there.
+    let hidden: Vec<Vec<u16>> = if loc.visibility {
+        par_map(n, |v| {
+            let mut out = Vec::new();
+            for i in w.get(v) {
+                let Some(&b) = seg_of.get(i.bone as usize) else {
+                    continue;
+                };
+                if b == u32::MAX || owns(v, b as usize) {
+                    continue;
+                }
+                let bone = &rig.bones[b as usize];
+                let (t, _) = bone.closest(pos[v]);
+                let o = origins[v];
+                let seen = [t.clamp(0.1, 0.9), 0.25, 0.5, 0.75].iter().any(|&t| {
+                    let c = add(bone.a, scale(sub(bone.b, bone.a), t));
+                    !bvh.intersect_any(o, sub(c, o), T_MIN, 1.0 - T_END)
+                });
+                if !seen {
+                    out.push(b as u16);
+                }
+            }
+            out
+        })
+    } else {
+        vec![Vec::new(); n]
+    };
+    let mut fac_of: Vec<Vec<(u16, f32)>> = vec![Vec::new(); n];
+    for (v, b, f) in factors {
+        fac_of[v as usize].push((b, f));
+    }
+    for v in 0..n {
+        if fac_of[v].is_empty() && hidden[v].is_empty() {
+            continue;
+        }
+        let row: Vec<Influence> = w
+            .get(v)
+            .iter()
+            .map(|i| {
+                let b = seg_of.get(i.bone as usize).copied().unwrap_or(u32::MAX);
+                if b == u32::MAX {
+                    return *i;
+                }
+                let b = b as u16;
+                let mut f = fac_of[v].iter().find(|x| x.0 == b).map_or(1.0, |x| x.1);
+                if hidden[v].contains(&b) {
+                    f = 0.0;
+                }
+                Influence {
+                    bone: i.bone,
+                    weight: i.weight * f,
+                }
+            })
+            .collect();
+        if row.iter().any(|i| i.weight > 0.0) {
+            set_row(w, v, &row);
+        } else {
+            let (bs, c) = owners[v];
+            let r: Vec<Influence> = bs[..c as usize]
+                .iter()
+                .map(|&b| Influence {
+                    bone: rig.bones[b as usize].joint,
+                    weight: 1.0 / c.max(1) as f32,
+                })
+                .collect();
+            // Unattached rows that lost every joint are filled below.
+            set_row(w, v, &r);
+        }
+    }
+    // Rows left empty take the mean of their filled neighbours, ring by
+    // ring along the surface (never across a gap).
+    let mut empty: Vec<u32> = (0..n as u32).filter(|&v| w.get(v as usize).is_empty()).collect();
+    let mut acc: Vec<Influence> = Vec::new();
+    while !empty.is_empty() {
+        let mut filled = Vec::new();
+        let mut rest = Vec::new();
+        for &v in &empty {
+            acc.clear();
+            let mut k = 0usize;
+            for &(u, _) in &adj[deg[v as usize] as usize..deg[v as usize + 1] as usize] {
+                let row = w.get(u as usize);
+                if row.is_empty() {
+                    continue;
+                }
+                k += 1;
+                let sum: f32 = row.iter().map(|i| i.weight).sum::<f32>().max(1e-20);
+                for i in row {
+                    match acc.iter_mut().find(|a| a.bone == i.bone) {
+                        Some(a) => a.weight += i.weight / sum,
+                        None => acc.push(Influence {
+                            bone: i.bone,
+                            weight: i.weight / sum,
+                        }),
+                    }
+                }
+            }
+            if k > 0 {
+                filled.push((v, acc.clone()));
+            } else {
+                rest.push(v);
+            }
+        }
+        if filled.is_empty() {
+            // Every shell has attached vertices (heat_solve attaches a shell
+            // that sees no bone without the visibility test), so every
+            // empty row has a filled one in its component.
+            debug_assert!(rest.is_empty(), "{} rows left empty", rest.len());
+            break;
+        }
+        for (v, r) in filled {
+            set_row(w, v as usize, &r);
+        }
+        empty = rest;
+    }
+    hidden
+        .into_iter()
+        .map(|h| h.into_iter().map(|b| rig.bones[b as usize].joint).collect())
+        .collect()
 }
 
 /// See [`LOCAL_SMALL`].

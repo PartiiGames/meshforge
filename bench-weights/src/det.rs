@@ -146,21 +146,25 @@ pub fn run() {
     let rd = |f: &str| std::fs::read_to_string(d.join(f)).unwrap();
     let skel = load_skeleton(&rd("skeleton.txt"));
     let mut game: Option<(Vec<Point3>, Vec<u32>, Vec<Influences4>)> = None;
+    let mut game_hlab: Option<Vec<Influences4>> = None;
     for tier in ["phone", "game", "full"] {
         let (p, i) = load_obj(&rd(&format!("body_{tier}.obj")));
         let mesh = TriMeshRef::new(&p, &i);
         let out = auto_weights_with(&mesh, &skel, &AutoWeightsOptions::default()).unwrap();
         println!("    (\"cc0/{tier}\", 0x{:016x}),", hash_out(&out));
+        let hl = auto_weights_with(&mesh, &skel, &AutoWeightsOptions::hlab()).unwrap();
+        println!("    (\"cc0/{tier}/hlab\", 0x{:016x}),", hash_out(&hl));
         let c = auto_weights_with(&mesh, &skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
         println!("    (\"cc0/{tier}/correctives\", 0x{:016x}),", hash_out(&c));
         if tier == "game" {
             let o = AutoWeightsOptions {
                 shoulder_style: ShoulderStyle::Hlab,
-                ..Default::default()
+                ..AutoWeightsOptions::hlab()
             };
             let h = hash_out(&auto_weights_with(&mesh, &skel, &o).unwrap());
             println!("    (\"cc0/game/hlab-shoulder\", 0x{h:016x}),");
             game = Some((p.clone(), i.clone(), out.weights));
+            game_hlab = Some(hl.weights.clone());
         }
     }
     let (bp, bi, bw) = game.unwrap();
@@ -173,5 +177,16 @@ pub fn run() {
         let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &TransferOptions::default())
             .unwrap();
         println!("    (\"cc0/transfer/{g}\", 0x{:016x}),", hash_out(&out));
+    }
+    let bh = game_hlab.unwrap();
+    for g in ["shorts", "top"] {
+        let (gp, gi) = load_obj(&rd(&format!("{g}.obj")));
+        let src = SkinnedMeshRef {
+            mesh: TriMeshRef::new(&bp, &bi),
+            weights: &bh,
+        };
+        let out = transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &TransferOptions::default())
+            .unwrap();
+        println!("    (\"cc0/transfer/{g}/hlab\", 0x{:016x}),", hash_out(&out));
     }
 }

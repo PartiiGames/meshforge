@@ -164,19 +164,19 @@ fn diff(s: &Skeleton, a: &[Influences4], b: &[Influences4], mask: &[bool]) -> (f
 fn hand_weights_vs_far_shape() {
     let bs = bodies();
     let profiles: Vec<(&str, AutoWeightsOptions)> = vec![
-        ("default", AutoWeightsOptions::default()),
+        ("default", AutoWeightsOptions::hlab()),
         ("preset", AutoWeightsOptions::for_correctives_runtime()),
         (
             "heat+twist (no finger pass)",
             AutoWeightsOptions {
                 finger_blend: 0.0,
-                ..Default::default()
+                ..AutoWeightsOptions::hlab()
             },
         ),
     ];
     for b in &bs {
         let idx = flat(&b.tris);
-        let w0 = auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &AutoWeightsOptions::default())
+        let w0 = auto_weights_with(&TriMeshRef::new(&b.pos, &idx), &b.skel, &AutoWeightsOptions::hlab())
             .unwrap()
             .weights;
         let mask = hand_mask(&b.skel, &w0);

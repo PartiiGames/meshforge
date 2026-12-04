@@ -624,7 +624,7 @@ fn garment_cap_before_after() {
         let auto = auto_weights_with(
             &TriMeshRef::new(&bp, &bi),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap();
         let t_auto = t.elapsed().as_secs_f64();
@@ -722,7 +722,7 @@ fn garment_cap_before_after() {
             let ko = auto_weights_with(
                 &TriMeshRef::new(&kp, &ki),
                 &skel,
-                &AutoWeightsOptions::default(),
+                &AutoWeightsOptions::hlab(),
             )
             .unwrap();
             let s_k = t.elapsed().as_secs_f64();
@@ -946,7 +946,7 @@ fn garment_cap_samples() {
         let auto = auto_weights_with(
             &TriMeshRef::new(&ap, &ai),
             &skel,
-            &AutoWeightsOptions::default(),
+            &AutoWeightsOptions::hlab(),
         )
         .unwrap();
         let (sp, si, _) = &parts[0];

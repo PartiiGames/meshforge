@@ -778,7 +778,7 @@ fn solve(b: &Body, o: &AutoWeightsOptions) -> Vec<Influences4> {
 fn heat_shell_verts(b: &Body) -> Vec<bool> {
     let idx = common::flat(&b.tris[..b.solve_tris]);
     let mesh = TriMeshRef::new(&b.pos[..b.solve_n], &idx);
-    let o = AutoWeightsOptions::default();
+    let o = AutoWeightsOptions::hlab();
     let rep = auto_weights_with(&mesh, &b.skel, &o).unwrap().report;
     let wd = weld(&mesh, o.weld_epsilon_rel);
     let sh = Shells::new(&wd.positions, &wd.tris);
@@ -819,7 +819,7 @@ fn weight_sets(
     }
     v.push((
         "default off".into(),
-        solve(b, &off_opts(AutoWeightsOptions::default())),
+        solve(b, &off_opts(AutoWeightsOptions::hlab())),
         true,
     ));
     // CHEST_FAST: the default only (parameter sweeps).
@@ -831,7 +831,7 @@ fn weight_sets(
             true,
         ));
     }
-    v.push(("default".into(), solve(b, &AutoWeightsOptions::default()), true));
+    v.push(("default".into(), solve(b, &AutoWeightsOptions::hlab()), true));
     // CHEST_SWAP=v1,v2,..: the default's rows with MakeHuman's at those skin
     // vertices (which rows a fold hangs on).
     if let Ok(list) = std::env::var("CHEST_SWAP") {
@@ -1183,7 +1183,7 @@ fn chest_bend_tests() {
         let heat = heat_shell_verts(b);
         let head_y = u.head.map(|h| jp(&b.skel, h)[1]).unwrap_or(f32::INFINITY);
         for (label, base) in [
-            ("default", AutoWeightsOptions::default()),
+            ("default", AutoWeightsOptions::hlab()),
             ("preset", AutoWeightsOptions::for_correctives_runtime()),
         ] {
             let off = solve(b, &off_opts(base.clone()));
@@ -1351,14 +1351,14 @@ fn chest_diag_map() {
     for &j in u.spine.iter().chain(&u.clav).chain(&u.arm).chain(u.neck.iter()).chain(u.neck1.iter()) {
         eprintln!("  joint {:<28} {:?}", s.bones[j].name, jp(s, j));
     }
-    let off = solve(&b, &off_opts(AutoWeightsOptions::default()));
-    let on = solve(&b, &AutoWeightsOptions::default());
+    let off = solve(&b, &off_opts(AutoWeightsOptions::hlab()));
+    let on = solve(&b, &AutoWeightsOptions::hlab());
     if let Ok(list) = std::env::var("CHEST_ROWS") {
         let idx = common::flat(&b.tris[..b.solve_tris]);
         let mesh = TriMeshRef::new(&b.pos[..b.solve_n], &idx);
         let o8 = AutoWeightsOptions {
             max_influences: 8,
-            ..AutoWeightsOptions::default()
+            ..AutoWeightsOptions::hlab()
         };
         let w8 = auto_weights_with(&mesh, &b.skel, &o8).unwrap().weights8.unwrap();
         let nm = |j: u16| {
@@ -1716,9 +1716,9 @@ fn hlab_probe_cells() {
         let read = |t: &str| std::fs::read(dir.join(format!("{who}-tee-game-{t}.glb"))).unwrap();
         let bm = load(&format!("{who} main"), &read("main"));
         let b = load(&format!("{who} 92c5c72"), &read("92c5c72"));
-        let off = solve(&b, &off_opts(AutoWeightsOptions::default()));
-        let on = solve(&b, &AutoWeightsOptions::default());
-        let face_off = solve(&b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let off = solve(&b, &off_opts(AutoWeightsOptions::hlab()));
+        let on = solve(&b, &AutoWeightsOptions::hlab());
+        let face_off = solve(&b, &AutoWeightsOptions { face_jaw: false, ..AutoWeightsOptions::hlab() });
         let eq = (0..b.pos.len()).filter(|&v| on[v] == b.weights[v]).count();
         let close = (0..b.pos.len()).filter(|&v| (0..4).all(|k| (on[v].1[k] - b.weights[v].1[k]).abs() < 0.02 && on[v].0[k] == b.weights[v].0[k])).count();
         eprintln!(
@@ -1811,7 +1811,7 @@ fn face_jaw_diag() {
             let read = |t: &str| std::fs::read(dir.join(format!("{who}-tee-game-{t}.glb"))).unwrap();
             let bm = load(&format!("{who} main"), &read("main"));
             let b = load(&format!("{who} 92c5c72"), &read("92c5c72"));
-            let on = solve(&b, &AutoWeightsOptions::default());
+            let on = solve(&b, &AutoWeightsOptions::hlab());
             let w = b.weights.clone();
             // MakeHuman's rows onto this mesh by nearest vertex.
             let all = vec![true; bm.pos.len()];
@@ -1826,7 +1826,7 @@ fn face_jaw_diag() {
     }
     std::env::set_var("CHEST_ONLY", std::env::var("FACE_ONLY").unwrap_or_else(|_| "baseline".into()));
     for (b, _) in bodies() {
-        let on = solve(&b, &AutoWeightsOptions::default());
+        let on = solve(&b, &AutoWeightsOptions::hlab());
         let w = b.weights.clone();
         sets.push((b.name.clone(), b, vec![("hlab file".into(), w), ("default".into(), on)]));
     }
@@ -2077,8 +2077,8 @@ fn face_jaw_probes() {
         };
         let u = upper(&b.skel);
         let bands = face_bands(b, &f);
-        let off = solve(b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
-        let on = solve(b, &AutoWeightsOptions::default());
+        let off = solve(b, &AutoWeightsOptions { face_jaw: false, ..AutoWeightsOptions::hlab() });
+        let on = solve(b, &AutoWeightsOptions::hlab());
         eprintln!(
             "{}: seam y {:.1} z {:.1}, eyes y {:.1}, E {:.1} cm; bands {}",
             b.name, f.seam_y * 100.0, f.seam_z * 100.0, f.eye_y * 100.0, f.e * 100.0,

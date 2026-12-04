@@ -308,7 +308,7 @@ test('place ops through wasm, native-identical positions', () => {
 });
 
 // Pinned in tests_rig.rs too (native); measured equal on both.
-const RIG_SKIN_FNV = '86adef3cbb73bcd0';
+const RIG_SKIN_FNV = 'edd6b30291452950';
 
 // Rigging through wasm: the same batch as `rig_skin_hash_is_stable` in
 // crates/meshforge/src/command/tests_rig.rs. The gate passes the native
@@ -366,7 +366,7 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
 
 // Pinned in crates/meshforge/src/command/tests_pose.rs (native) and in
 // tests/determinism.rs ("pose/leg"); measured equal on both.
-const POSE_POS_FNV = 'e8d7bd70cff0df18';
+const POSE_POS_FNV = '15e3a6c22cdb4eb6';
 
 // Posing through wasm: the batch of `pose_hash_batch` in tests_pose.rs.
 // The posed positions (mesh_buffers, smooth: one per vertex slot) must

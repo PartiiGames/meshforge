@@ -1076,8 +1076,8 @@ declare module "meshforge" {
     skeleton?: string;
     /** Inline joints {name, parent?, head, tail?}, parents first: makes a new skeleton, as create_skeleton. */
     joints?: Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>;
-    /** default for plain skinning; correctives_runtime for runtimes that apply pose-driven corrective shapes (smoother finger roots). Default "default". */
-    profile?: "default" | "correctives_runtime";
+    /** default for plain skinning (each joint's weight kept near its bone); correctives_runtime for runtimes that apply pose-driven corrective shapes (the hlab passes, smoother finger roots); hlab for the pre-0.4 default (hip, clavicle and face passes, no reach cap). Default "default". */
+    profile?: "default" | "correctives_runtime" | "hlab";
     /** heat, or correctives: a wider shoulder falloff for bodies that ship shoulder corrective shapes. Default "heat". */
     shoulder_style?: "heat" | "correctives";
   }

@@ -742,7 +742,7 @@ fn cuff_metrics(
 
 /// Defaults, or the W6_BLEND / W6_DORSAL / W6_FSMOOTH / W6_CUFF overrides (sweeps).
 fn opts() -> AutoWeightsOptions {
-    let mut o = AutoWeightsOptions::default();
+    let mut o = AutoWeightsOptions::hlab();
     let env = |k: &str| std::env::var(k).ok().and_then(|x| x.parse::<f32>().ok());
     if let Some(x) = env("W6_BLEND") {
         o.finger_blend = x;

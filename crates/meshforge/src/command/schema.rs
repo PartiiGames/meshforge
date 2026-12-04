@@ -983,7 +983,7 @@ pub const OPS: &[OpSpec] = &[
             Field::req("objects", "string[]", "Objects to weight together (a body and its parts)."),
             Field::opt("skeleton", "string", "Skeleton name; with joints, the new skeleton's name (default skeleton, made unique). Without joints it may be omitted when the session has exactly one skeleton."),
             Field::opt("joints", "joint[]", "Inline joints {name, parent?, head, tail?}, parents first: makes a new skeleton, as create_skeleton."),
-            Field::opt("profile", "string", "default for plain skinning; correctives_runtime for runtimes that apply pose-driven corrective shapes (smoother finger roots).").def("\"default\"").enums(&["default", "correctives_runtime"]),
+            Field::opt("profile", "string", "default for plain skinning (each joint's weight kept near its bone); correctives_runtime for runtimes that apply pose-driven corrective shapes (the hlab passes, smoother finger roots); hlab for the pre-0.4 default (hip, clavicle and face passes, no reach cap).").def("\"default\"").enums(&["default", "correctives_runtime", "hlab"]),
             Field::opt("shoulder_style", "string", "heat, or correctives: a wider shoulder falloff for bodies that ship shoulder corrective shapes.").def("\"heat\"").enums(&["heat", "correctives"]),
         ],
         example: r#"{"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig"}"#,

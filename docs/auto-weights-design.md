@@ -1618,6 +1618,97 @@ at the upper-arm joints:
 Not fixed here: a fix changes the single-body solve (and the pinned
 hashes), so it waits for a decision.
 
+## 21. Local weights: the reach cap and the visibility rule (0.4)
+
+Owner feedback on the demo videos and on hlab's before/after: the joint
+weights "shouldn't extend all the way down", and the torso flares when the
+arms rise (§20). hlab ships MakeHuman's own weights for bodies now, so the
+generic default is local and Blender-like; the passes tuned to MakeHuman
+(hip crease §16, clavicle sternum §18, face §19) moved to the `hlab`
+profile (`AutoWeightsOptions::hlab()`, `"profile":"hlab"`), which is the
+old default byte for byte. The finger pass (§12) stays on: without it heat
+mixes neighbouring fingers (CC0 full body: 102 finger-dominated vertices
+with a second finger's weight, Blender 372, with the pass 0).
+
+**Method** (`reach_cap` in `heat.rs`, after the heat solve, before the
+passes; `AutoWeightsOptions::locality`, default `start` 0, `end` 1,
+`visibility` on):
+1. *Reach.* A bone's own vertices are those attached to it in the heat
+   solve (nearest visible bone, §4.1). Its radius is their median distance
+   to the bone, at least 0.2 × the bone's length. Along the surface (edge
+   Dijkstra) from its own vertices, the bone's weight is multiplied by
+   `1 − smoothstep((d − start·r)/((end − start)·r))`.
+2. *Visibility.* A bone gives no weight to a vertex unless a ray from just
+   inside the vertex reaches some point of the bone (its closest point,
+   clamped to the middle 80 %, or 1/4, 1/2, 3/4 along it) without crossing
+   the body. Rows changed by it get two masked smoothing steps (with their
+   one-ring), and the hidden bones are taken off them again.
+3. A row left without weight takes its attachment bones, or, if
+   unattached, the mean of its filled neighbours ring by ring.
+
+**Measured.** Every table below is from one boat xlarge run, bx_8sskxh2u
+(weights-reach 17d8bea, the same weighting code as the merge; 2026-12-04):
+`weights_reach_report`, `mannequin_armpit_report` and `cc0_body_metrics`,
+with Blender 5.0.1 automatic weights on the same welded meshes and bones
+via `bench-blender/heat_dump.py` and `armpit_weights.py`. The locality
+variants (start/end sweep, visibility off) are from boat run bx_5dss2ruw (weights-reach
+3db1928). `cc0_reach_within_blender` stores the Blender
+column per joint; timing: `default_profile_timing` (gate job in the 0.4
+report).
+
+Demo mannequin, shirt torso below the armpit seam (112 vertices), both
+arms raised 150°:
+
+| weights | upper-arm w > 0.05 | displacement max / mean | moved > 1 mm |
+|---|---|---|---|
+| hlab (old default), per part | 52 | 0.102 / 0.026 m | 62 |
+| default, per part | 0 | 0 / 0 | 0 |
+| default, one call | 0 | 0 / 0 | 0 |
+| Blender | 26 | 0.117 / 0.012 m | 40 |
+
+Reach (p95 of the along-surface distance past the joint's own region to
+where its weight drops below 0.05, as a fraction of body height; the
+longest of all joints):
+
+| body | default | hlab | Blender |
+|---|---|---|---|
+| CC0 phone | 0.126 | 0.155 | 0.127 |
+| CC0 game | 0.118 | 0.153 | 0.120 |
+| CC0 full | 0.103 | 0.154 | 0.108 |
+| mannequin shirt | 0.316 | 0.323 | 0.317 |
+| mannequin trousers | 0.111 | 0.176 | 0.212 |
+
+Joints past Blender's p95 by more than 1 cm: the middle finger phalanges
+(the finger pass's hat blends, 1.1-1.8 cm) and `Spine2` on the game and
+full bodies (+6-7 cm p95, its longest reach still below Blender's). Open:
+why the chest joint's region reaches further than its radius suggests;
+`cc0_reach_within_blender` holds both at their measured values.
+
+Volume change of the patch around the joint (cone from the joint; knee
+0.12 m, elbow 0.09 m, wrist 0.07 m; the wrist twisted about the forearm,
+half on `ForeArmTwist` where there is one):
+
+| body | weights | knee 90 / 150 | elbow 90 / 150 | wrist twist 90 / 150 |
+|---|---|---|---|---|
+| CC0 full | default | −27.3 / −39.0 % | −32.2 / −35.2 % | −5.4 / −13.2 % |
+| | hlab | −34.3 / −56.7 % | −40.0 / −55.0 % | −8.8 / −21.3 % |
+| | Blender | −27.2 / −38.5 % | −35.1 / −38.1 % | −18.9 / −33.9 % |
+| CC0 game | default | −27.4 / −39.1 % | −32.7 / −35.7 % | −6.1 / −15.2 % |
+| | Blender | −27.2 / −38.7 % | −35.9 / −39.1 % | −19.9 / −37.2 % |
+| CC0 phone | default | −29.1 / −43.6 % | −43.1 / −50.5 % | −10.1 / −24.7 % |
+| | Blender | −29.2 / −43.5 % | −45.3 / −54.2 % | −28.1 / −54.7 % |
+| mannequin | default | −36.8 / −68.7 % | −38.6 / −71.5 % | −14.2 / −25.6 % |
+| | hlab | −43.0 / −80.3 % | −46.0 / −85.5 % | −23.9 / −44.3 % |
+| | Blender | −40.3 / −75.2 % | −39.4 / −73.3 % | −11.4 / −20.4 % |
+
+The default loses less volume than the old default everywhere; against
+Blender it is within 0.5 points on the CC0 knees, better on the elbows and
+the CC0 wrists, and 3-5 points worse on the mannequin's wrist (no twist
+joint there; the sleeve cuff keeps hand weight). The tighter cap trades
+blend width for volume: `start` 0.5 / `end` 1.5 lost 3-13 points more at
+150°. The cut makes the transition at the armpit seam sharper (the
+renders in the 0.4 report).
+
 ## Method sources and patent status
 
 | Method | Source | Status |

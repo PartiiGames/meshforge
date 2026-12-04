@@ -173,6 +173,13 @@ fn cases() -> Vec<Case> {
             AutoWeightsOptions::default(),
         ));
         v.push(auto_case(
+            &format!("cc0/{tier}/hlab"),
+            b.positions.clone(),
+            b.tris.clone(),
+            b.skel.clone(),
+            AutoWeightsOptions::hlab(),
+        ));
+        v.push(auto_case(
             &format!("cc0/{tier}/correctives"),
             b.positions.clone(),
             b.tris.clone(),
@@ -187,7 +194,7 @@ fn cases() -> Vec<Case> {
                 b.skel.clone(),
                 AutoWeightsOptions {
                     shoulder_style: ShoulderStyle::Hlab,
-                    ..Default::default()
+                    ..AutoWeightsOptions::hlab()
                 },
             ));
         }
@@ -202,6 +209,43 @@ fn cases() -> Vec<Case> {
     )
     .unwrap()
     .weights;
+    // The same transfers from the hlab-weighted body: byte-identical to the
+    // pre-0.4 transfer hashes.
+    let body_hlab = auto_weights_with(
+        &TriMeshRef::new(&b.positions, &idx),
+        &b.skel,
+        &AutoWeightsOptions::hlab(),
+    )
+    .unwrap()
+    .weights;
+    for g in ["shorts", "top"] {
+        for garments in [false, true] {
+            let (gp, gt) =
+                load_obj(&std::fs::read_to_string(cc0_dir().join(format!("{g}.obj"))).unwrap());
+            let (bp, bi, bw, sk) = (b.positions.clone(), idx.clone(), body_hlab.clone(), b.skel.clone());
+            let name = if garments {
+                format!("cc0/transfer/{g}/garments/hlab")
+            } else {
+                format!("cc0/transfer/{g}/hlab")
+            };
+            v.push(Case {
+                name,
+                run: Box::new(move || {
+                    let gi = flat(&gt);
+                    let src = SkinnedMeshRef {
+                        mesh: TriMeshRef::new(&bp, &bi),
+                        weights: &bw,
+                    };
+                    let opts = if garments {
+                        TransferOptions::for_garments(&sk)
+                    } else {
+                        TransferOptions::default()
+                    };
+                    hash_out(&transfer_weights_with(&src, &TriMeshRef::new(&gp, &gi), &opts).unwrap())
+                }),
+            });
+        }
+    }
     for g in ["shorts", "top"] {
         let (gp, gt) = load_obj(&std::fs::read_to_string(cc0_dir().join(format!("{g}.obj"))).unwrap());
         let (bp, bi, bw) = (b.positions.clone(), idx.clone(), body_w.clone());
@@ -241,29 +285,43 @@ fn cases() -> Vec<Case> {
 
 /// Recorded hashes: (case, native, wasm32). `0` = not recorded for that
 /// target yet (the test then only checks run-to-run and thread equality).
+///
+/// 0.4 (design §21): the default profile gained the reach cap and lost the
+/// hip crease, clavicle sternum and face passes, so every case on the
+/// default path moved (the synthetic ones, `cc0/{phone,game,full}`, and the
+/// four transfers, whose source is the default-weighted game body). The
+/// old default is the `hlab` profile: `cc0/*/hlab`, `cc0/*/correctives`
+/// (built on it) and `cc0/game/hlab-shoulder` keep their hashes.
 const EXPECTED: &[(&str, u64, u64)] = &[
     // Synthetic inputs are built with std sin/cos, which may differ by an
     // ulp between targets, so they carry no wasm hash.
-    ("synth/cylinder", 0xd879b94917183f2b, 0),
-    ("synth/twist8", 0x3bfb1147039261c1, 0),
-    ("synth/voxel", 0x7591af60e3b7d4e5, 0),
+    ("synth/cylinder", 0xfe678f8035402f13, 0),
+    ("synth/twist8", 0xf9fb7da5c9cf07e1, 0),
+    ("synth/voxel", 0xada184b3de0999c7, 0),
     // CC0 cases: wasm32 (with and without simd128) measured equal to
     // native (bench-weights --det-hash under node; face pass, design §19:
     // farm job e901def4, x86_64, simd128 on and off).
-    ("cc0/phone", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
+    ("cc0/phone", 0x2f0e999a3715fd7d, 0x2f0e999a3715fd7d),
+    ("cc0/phone/hlab", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
     ("cc0/phone/correctives", 0x2c377fa2aa72e5e5, 0x2c377fa2aa72e5e5),
-    ("cc0/game", 0x00b00d83f86b6387, 0x00b00d83f86b6387),
+    ("cc0/game", 0x74d6ccac9e651d3a, 0x74d6ccac9e651d3a),
+    ("cc0/game/hlab", 0x00b00d83f86b6387, 0x00b00d83f86b6387),
     ("cc0/game/correctives", 0xe7222c821e935732, 0xe7222c821e935732),
     ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc, 0xbe03342c17c577fc),
-    ("cc0/full", 0x948115f5e3b96cb4, 0x948115f5e3b96cb4),
+    ("cc0/full", 0x0739634490f09b7b, 0x0739634490f09b7b),
+    ("cc0/full/hlab", 0x948115f5e3b96cb4, 0x948115f5e3b96cb4),
     ("cc0/full/correctives", 0x094a639731034083, 0x094a639731034083),
-    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592, 0x1dc5e7a21fbd0592),
-    ("cc0/transfer/top", 0xc3b7f03aa723afa2, 0xc3b7f03aa723afa2),
-    ("cc0/transfer/shorts/garments", 0xf906e9e573ed83f2, 0),
-    ("cc0/transfer/top/garments", 0x96da426f1f23ce39, 0),
+    ("cc0/transfer/shorts", 0x017f9be445552cec, 0x017f9be445552cec),
+    ("cc0/transfer/top", 0x32f46e8c3f6dc00b, 0x32f46e8c3f6dc00b),
+    ("cc0/transfer/shorts/garments", 0xcbb0ab7535410a93, 0),
+    ("cc0/transfer/top/garments", 0xccd6900e71fb433d, 0),
+    ("cc0/transfer/shorts/hlab", 0x1dc5e7a21fbd0592, 0x1dc5e7a21fbd0592),
+    ("cc0/transfer/shorts/garments/hlab", 0xf906e9e573ed83f2, 0),
+    ("cc0/transfer/top/hlab", 0xc3b7f03aa723afa2, 0xc3b7f03aa723afa2),
+    ("cc0/transfer/top/garments/hlab", 0x96da426f1f23ce39, 0),
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
-    ("pose/leg", 0xe8d7bd70cff0df18, 0xe8d7bd70cff0df18),
+    ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -305,32 +363,32 @@ fn weights_bit_identical_across_runs_and_threads() {
     );
 }
 
-/// The default profile's CC0 hashes on main: before the grip work (abcdc1c)
+/// The hlab profile's CC0 hashes (the default profile's on main until
+/// 0.4, design §21): before the grip work (abcdc1c)
 /// and since the hip crease pass (design §16) and the clavicle sternum pass
 /// (design §18) and its second pass (§18.4: the ramp ceiling, the arm
 /// fade and the trunk band's continuous top-4), and the face pass (§19:
 /// the jaw off the upper face, the neck off the face), the deliberate
 /// changes. The face pass left the two transfer cases' hashes as they
 /// were.
-/// `AutoWeightsOptions::default()` must stay byte-identical to them, so the
-/// plain export does not change.
+/// `AutoWeightsOptions::hlab()` must stay byte-identical to them.
 const MAIN_DEFAULT: &[(&str, u64)] = &[
-    ("cc0/phone", 0x2c377fa2aa72e5e5),
-    ("cc0/game", 0x00b00d83f86b6387),
+    ("cc0/phone/hlab", 0x2c377fa2aa72e5e5),
+    ("cc0/game/hlab", 0x00b00d83f86b6387),
     ("cc0/game/hlab-shoulder", 0xbe03342c17c577fc),
-    ("cc0/full", 0x948115f5e3b96cb4),
-    ("cc0/transfer/shorts", 0x1dc5e7a21fbd0592),
-    ("cc0/transfer/top", 0xc3b7f03aa723afa2),
+    ("cc0/full/hlab", 0x948115f5e3b96cb4),
+    ("cc0/transfer/shorts/hlab", 0x1dc5e7a21fbd0592),
+    ("cc0/transfer/top/hlab", 0xc3b7f03aa723afa2),
 ];
 
 #[test]
-fn default_profile_equals_main() {
+fn hlab_profile_equals_the_old_default() {
     if !cc0_present() {
         return;
     }
     for c in cases() {
         if let Some(&(_, m)) = MAIN_DEFAULT.iter().find(|e| e.0 == c.name) {
-            assert_eq!((c.run)(), m, "{}: default profile differs from main", c.name);
+            assert_eq!((c.run)(), m, "{}: hlab profile differs from the old default", c.name);
         }
     }
 }
@@ -343,7 +401,7 @@ fn phone_identical_under_both_profiles() {
     let b = cc0_body("phone");
     let idx = flat(&b.tris);
     let mesh = TriMeshRef::new(&b.positions, &idx);
-    let d = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::default()).unwrap();
+    let d = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::hlab()).unwrap();
     let c = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
     assert_eq!(hash_out(&d), hash_out(&c), "phone hands must not change under the correctives profile");
 }

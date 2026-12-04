@@ -142,6 +142,16 @@ fn cc0_body_metrics() {
         // → 15, with the weight gradient unchanged (max 11.56, p99 3.49 →
         // 3.51).
         assert!(m[1] <= 16.0, "{tier}: {} small dominant islands", m[1]);
+        // Gradient ceiling (weight change per metre over the bone length,
+        // max over edges). The reach cap and the visibility cut make the
+        // default sharper than the hlab profile (phone 43, game 87, full
+        // 222): measured 39, 82 and 467 (boat run bx_8sskxh2u, design §21).
+        let grad_ceiling = match tier {
+            "phone" => 60.0,
+            "game" => 120.0,
+            _ => 600.0,
+        };
+        assert!(m[2] <= grad_ceiling, "{tier}: weight gradient max {}", m[2]);
     }
 }
 
@@ -527,8 +537,8 @@ fn cc0_jaw_owns_the_chin_only() {
         let b = cc0_body(tier);
         let s = &b.skel;
         let jaw = find(s, "Jaw").unwrap();
-        let (on, _) = weights(&b, &AutoWeightsOptions::default());
-        let (off, _) = weights(&b, &AutoWeightsOptions { face_jaw: false, ..Default::default() });
+        let (on, _) = weights(&b, &AutoWeightsOptions::hlab());
+        let (off, _) = weights(&b, &AutoWeightsOptions { face_jaw: false, ..AutoWeightsOptions::hlab() });
         let e = dist(joint_pos(s, "LeftEye"), joint_pos(s, "RightEye"));
         let eye_y = joint_pos(s, "LeftEye")[1];
         let band = |v: usize| -> Option<usize> {
