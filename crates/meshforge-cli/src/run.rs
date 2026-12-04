@@ -500,7 +500,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
 
     if !ok {
         // A failed batch leaves the session file as it was (and creates none).
-        let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx);
+        let mut e = api_failure(reply, &Value::Array(cmds.clone()), lone, &ctx, a.full);
         if let Some(f) = &sfile {
             if !brief_reply {
                 e.body.insert("session".into(), json!(f.path));
@@ -761,7 +761,7 @@ pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
-fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliError {
+fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
     let api_msg = err["message"]
@@ -775,6 +775,10 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
     );
     let hint = hints::for_api_error(&err, failed_cmd, ctx);
     let mut e = CliError::command(&code, format!("{prefix}{api_msg}")).hint(hint);
+    let mut err = err;
+    if let Value::Object(m) = &mut err {
+        meshforge::command::hints::slim_error(m);
+    }
     if let Value::Object(m) = &err {
         for (k, v) in m {
             if k != "message" && k != "code" {
@@ -783,21 +787,29 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
         }
     }
     let mut body = Map::new();
-    for k in ["objects", "applied", "redo"] {
-        if let Some(v) = reply.get(k) {
-            body.insert(k.into(), v.clone());
-        }
-    }
-    if let Some(r) = reply.get("results") {
-        let mut r = r.clone();
-        elide_base64(&mut r);
-        body.insert("results".into(), r);
-        if failed_cmd.is_some() {
-            if let Some(i) = reply.get("failed_index") {
-                body.insert("failed_index".into(), i.clone());
+    // The CLI saves nothing on failure, so what ran before the failing
+    // command is gone: its lines, `applied` and `objects` are not news.
+    // `--full` keeps them (and every field).
+    if full {
+        for k in ["objects", "applied", "redo"] {
+            if let Some(v) = reply.get(k) {
+                body.insert(k.into(), v.clone());
             }
         }
-        body.insert("note".into(), json!("nothing was saved: --session is unchanged and -o was not written; fix the failing command and run the whole batch again"));
+        if let Some(r) = reply.get("results") {
+            let mut r = r.clone();
+            elide_base64(&mut r);
+            body.insert("results".into(), r);
+        }
+    }
+    if let Some(i) = reply.get("failed_index").filter(|_| failed_cmd.is_some()) {
+        body.insert("failed_index".into(), i.clone());
+        body.insert(
+            "note".into(),
+            json!(format!(
+                "nothing was saved; fix command {i} and resend the whole batch"
+            )),
+        );
     }
     e.body = Box::new(body);
     e

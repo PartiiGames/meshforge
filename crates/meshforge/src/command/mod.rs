@@ -682,6 +682,13 @@ impl Session {
     pub fn apply_json(&mut self, input: &str) -> String {
         let mut touched = Vec::new();
         let mut any_brief = false;
+        // The objects as the call found them (shared, so this copies
+        // pointers): the brief summary lists only what changed.
+        let before = self.objects.clone();
+        // Object names the commands gave (`"name"`): a made-and-deleted
+        // object is listed only when the caller named it.
+        let mut named: Vec<String> = Vec::new();
+        let mut summary = None;
         let mut out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
                 json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string(), field: None, expected: None })})
@@ -694,6 +701,9 @@ impl Session {
                     self.batch_step = Some(false);
                 }
                 for (i, c) in cmds.into_iter().enumerate() {
+                    if let Some(n) = c.get("name").and_then(Value::as_str) {
+                        named.push(n.to_string());
+                    }
                     let mut b = false;
                     let r = self.apply_value(c, &mut touched, &mut b);
                     any_brief |= b;
@@ -710,7 +720,13 @@ impl Session {
                 }
                 self.batch_step = None;
                 let applied = results.len();
-                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &touched);
+                let mut cut = Vec::new();
+                if any_brief {
+                    let (objs, c) = self.brief_summary(&touched, &before, &named);
+                    summary = Some(objs);
+                    cut = c;
+                }
+                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &cut);
                 let mut out = match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
@@ -723,14 +739,28 @@ impl Session {
                 }
                 out
             }
-            Ok(v) => match self.apply_value(v, &mut touched, &mut any_brief) {
-                Ok(r) => json!({"ok": true, "result": r}),
-                Err(e) => json!({"ok": false, "error": error_json(&e)}),
-            },
+            Ok(v) => {
+                if let Some(n) = v.get("name").and_then(Value::as_str) {
+                    named.push(n.to_string());
+                }
+                match self.apply_value(v, &mut touched, &mut any_brief) {
+                    Ok(r) => json!({"ok": true, "result": r}),
+                    Err(e) => json!({"ok": false, "error": error_json(&e)}),
+                }
+            }
         };
         if any_brief {
+            let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before, &named).0);
             if let Value::Object(m) = &mut out {
-                m.insert("objects".into(), self.brief_summary(&touched));
+                // A failed batch keeps what ran before the failing command
+                // (`undo` reverts it; the CLI does not save it): say so.
+                if m.contains_key("failed_index") {
+                    m.insert("rolled_back".into(), json!(false));
+                }
+                // Only objects the call changed; none when it changed none.
+                if !objs.is_empty() {
+                    m.insert("objects".into(), Value::Array(objs));
+                }
                 let h = self.history();
                 if h.redo > 0 {
                     m.insert("redo".into(), json!(h.redo));
@@ -3201,6 +3231,9 @@ impl Session {
                     q.volume = closed.then_some(v);
                     q.area = Some(a);
                     q.closed = Some(closed);
+                }
+                QueryItem::Closed => {
+                    q.closed = Some(o.evaluated().boundary_loops().is_empty());
                 }
                 QueryItem::Objects => unreachable!("handled above"),
             }

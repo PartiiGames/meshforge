@@ -607,8 +607,8 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object, lists the session's objects and skeletons.",
         fields: &[
             Field::opt("object", "string", "Object name. Default: none (session listing)."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "objects", "modifiers", "tags", "volume", "area"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"], or [\"objects\"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -1427,7 +1427,9 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
         return (None, None);
     };
     let Some(spec) = obj.get("op").and_then(Value::as_str).and_then(op_spec) else {
-        return (Some("op".into()), Some("string".into()));
+        // An unknown op name: the parser's message lists the ops.
+        let ty = (!obj.get("op").is_some_and(Value::is_string)).then(|| "string".into());
+        return (Some("op".into()), ty);
     };
     let named = |prefix: &str| -> Option<String> {
         let rest = &detail[detail.find(prefix)? + prefix.len()..];
@@ -1481,6 +1483,15 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
                     .map(|i| (format!("{}.{i}.type", f.name), expected.clone())),
                 _ => None,
             })
+            // An unknown value of an enum field (`"include":["closed"]`,
+            // `"edges":"y"`): name the key and list the values once.
+            .or_else(|| {
+                let names = super::hints::expected_names(detail);
+                let one_of = (!names.is_empty()).then(|| format!("one of {}", names.join(", ")));
+                enum_path(spec.fields, obj, &k, "")
+                    .or_else(|| value_path(obj, &k, ""))
+                    .map(|p| (p, one_of))
+            })
     } else if let Some(k) = named("unknown field ") {
         find_key(spec.fields, obj, "", &|fields, o, key| {
             key == k && fields.iter().all(|f| f.name != key) && o.contains_key(key)
@@ -1503,6 +1514,52 @@ pub(crate) fn locate_parse_error(v: &Value, detail: &str) -> (Option<String>, Op
             None => (None, None),
         },
     }
+}
+
+/// The dotted path of a field with allowed values (`enum_values`) whose
+/// value in `obj` is, or (an array) holds, `s`, searching nested fields
+/// too. Preferred over [`value_path`], which takes any key.
+fn enum_path(
+    fields: &'static [Field],
+    obj: &Map<String, Value>,
+    s: &str,
+    prefix: &str,
+) -> Option<String> {
+    let has = |v: &Value| match v {
+        Value::String(x) => x == s,
+        Value::Array(a) => a.iter().any(|x| x.as_str() == Some(s)),
+        _ => false,
+    };
+    for f in fields {
+        if !f.enum_values.is_empty() && obj.get(f.name).is_some_and(has) {
+            return Some(join_path(prefix, f.name));
+        }
+    }
+    for (fs, o, p) in nested(fields, obj, prefix) {
+        if let Some(found) = enum_path(fs, o, s, &p) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The dotted key path of the first string value `s` in `obj` (an array
+/// of strings counts as its key's value).
+fn value_path(obj: &Map<String, Value>, s: &str, prefix: &str) -> Option<String> {
+    for (k, v) in obj {
+        let path = format!("{prefix}{k}");
+        match v {
+            Value::String(x) if x == s => return Some(path),
+            Value::Array(a) if a.iter().any(|x| x.as_str() == Some(s)) => return Some(path),
+            Value::Object(o) => {
+                if let Some(p) = value_path(o, s, &format!("{path}.")) {
+                    return Some(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Keys of a nested object value: a field's `children`, or the parameters

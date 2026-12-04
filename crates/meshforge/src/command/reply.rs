@@ -24,9 +24,10 @@
 //!   warnings are never cut.
 
 use super::types::*;
-use super::{mesh_tris, object_bboxes, Session};
+use super::{mesh_tris, object_bboxes, Session, SessionObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 /// How results are written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,12 +86,158 @@ const PAYLOAD: &[&str] = &[
     "skin",
 ];
 
-fn round4(x: f32) -> Value {
-    let r = ((x as f64) * 1e4).round() / 1e4;
-    if r.fract() == 0.0 && r.abs() < 1e15 {
+/// Significant digits of a float in a brief reply line (`"reply":"full"`
+/// keeps every digit).
+pub const BRIEF_SIG_DIGITS: usize = 5;
+/// Significant digits in a brief `query` payload (positions, volumes, ...):
+/// about what an `f32` holds.
+pub const BRIEF_QUERY_DIGITS: usize = 7;
+/// In a brief reply, a component of a named vector (`position`, `normal`,
+/// `centroid`, `center`, `size`, `min`, `max`, `bbox`, `points`) smaller
+/// than this reads 0.
+pub const BRIEF_VEC_EPS: f64 = 1e-6;
+/// Keys whose 3-number arrays are vectors (see [`BRIEF_VEC_EPS`]).
+const VEC_KEYS: &[&str] = &[
+    "position",
+    "positions",
+    "normal",
+    "normals",
+    "centroid",
+    "center",
+    "size",
+    "min",
+    "max",
+    "bbox",
+    "cage_bbox",
+    "points",
+];
+
+/// `x` to `digits` significant digits, written as an integer only when
+/// `x` is whole (beyond `f32` noise: 0.15f32 is 0.150000006 and still
+/// reads 0.15), so a rounded `12346` reads `12346.0`.
+fn sig(x: f64, digits: usize) -> Value {
+    if x == 0.0 {
+        return json!(0);
+    }
+    if !x.is_finite() {
+        return json!(x);
+    }
+    let r: f64 = format!("{:.*e}", digits - 1, x).parse().unwrap_or(x);
+    if r.fract() == 0.0 && r.abs() < 1e15 && (x - x.round()).abs() <= x.abs() * 1e-6 {
         json!(r as i64)
     } else {
         json!(r)
+    }
+}
+
+/// A box's corners rounded outwards (min down, max up, beyond `f32`
+/// noise) to `digits` significant digits of the box's largest extent, so a
+/// small part far from the origin keeps its size: a 1.2 m box at x = 12345
+/// reads 12345.07..12346.27, not 12345..12347. Components under
+/// [`BRIEF_VEC_EPS`] read 0. `None` when the corners are not number
+/// triples.
+fn round_box(lo: &Value, hi: &Value, digits: usize) -> Option<(Value, Value)> {
+    let get = |v: &Value| -> Option<Vec<f64>> {
+        let a = v.as_array()?;
+        (a.len() == 3).then_some(())?;
+        a.iter().map(Value::as_f64).collect()
+    };
+    let (lo, hi) = (get(lo)?, get(hi)?);
+    let extent = lo
+        .iter()
+        .zip(&hi)
+        .map(|(a, b)| (b - a).abs())
+        .fold(0.0, f64::max);
+    let mag = lo.iter().chain(&hi).map(|x| x.abs()).fold(0.0, f64::max);
+    // Decimal places: `digits` of the extent (of the magnitude for a flat
+    // or empty box), at most 9.
+    let base = if extent > 0.0 { extent } else { mag };
+    let dec = if base > 0.0 {
+        (digits as i32 - 1 - base.log10().floor() as i32).clamp(0, 9)
+    } else {
+        0
+    };
+    let q = 10f64.powi(-dec);
+    let side = |v: &[f64], up: bool| -> Value {
+        Value::Array(
+            v.iter()
+                .map(|&x| {
+                    if x.abs() < BRIEF_VEC_EPS {
+                        return json!(0);
+                    }
+                    let tol = x.abs() * 2e-7;
+                    let r = if up {
+                        ((x - tol) / q).ceil() * q
+                    } else {
+                        ((x + tol) / q).floor() * q
+                    };
+                    let r: f64 = format!("{r:.*}", dec as usize).parse().unwrap_or(r);
+                    if r == 0.0 {
+                        json!(0)
+                    } else if r.fract() == 0.0 && r.abs() < 1e15 && (x - x.round()).abs() <= tol {
+                        json!(r as i64)
+                    } else {
+                        json!(r)
+                    }
+                })
+                .collect(),
+        )
+    };
+    Some((side(&lo, false), side(&hi, true)))
+}
+
+/// Rounds every float in `v` to `digits` significant digits; a 3-number
+/// array under a [`VEC_KEYS`] key has components under [`BRIEF_VEC_EPS`]
+/// read 0, and a box (`min` / `max`, or a `bbox` `[min, max]` pair) is
+/// rounded outwards by [`round_box`]. Integers (ids, counts) are left
+/// alone.
+pub(super) fn round_floats(v: &mut Value, digits: usize) {
+    round_in(v, digits, false);
+}
+
+fn round_in(v: &mut Value, digits: usize, vector: bool) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            *v = sig(n.as_f64().unwrap_or(0.0), digits);
+        }
+        Value::Array(a) => {
+            let vec3 = vector && a.len() == 3 && a.iter().all(Value::is_number);
+            for x in a.iter_mut() {
+                if vec3 && x.as_f64().is_some_and(|f| f.abs() < BRIEF_VEC_EPS) {
+                    *x = json!(0);
+                } else {
+                    round_in(x, digits, vector);
+                }
+            }
+        }
+        Value::Object(m) => {
+            // A query box: {min, max, center, size}.
+            let mut boxed = false;
+            if let (Some(lo), Some(hi)) = (m.get("min"), m.get("max")) {
+                if let Some((lo, hi)) = round_box(lo, hi, digits) {
+                    m.insert("min".into(), lo);
+                    m.insert("max".into(), hi);
+                    boxed = true;
+                }
+            }
+            for (k, x) in m.iter_mut() {
+                let vector = vector || VEC_KEYS.contains(&k.as_str());
+                match (k.as_str(), x) {
+                    ("min" | "max", _) if boxed => {}
+                    // A summary box: [[min], [max]].
+                    ("bbox" | "cage_bbox", Value::Array(a))
+                        if a.len() == 2 && a.iter().all(Value::is_array) =>
+                    {
+                        if let Some((lo, hi)) = round_box(&a[0], &a[1], digits) {
+                            a[0] = lo;
+                            a[1] = hi;
+                        }
+                    }
+                    (_, x) => round_in(x, digits, vector),
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -164,7 +311,15 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     if !r.warnings.is_empty() {
         out.insert("warnings".into(), json!(r.warnings));
     }
-    Value::Object(out)
+    // The query payload keeps more digits (positions, volumes).
+    let query = out.remove("query");
+    let mut out = Value::Object(out);
+    round_floats(&mut out, BRIEF_SIG_DIGITS);
+    if let Some(mut q) = query {
+        round_floats(&mut q, BRIEF_QUERY_DIGITS);
+        out["query"] = q;
+    }
+    out
 }
 
 /// Caps every list in a brief `query` payload at [`BRIEF_MAX_ITEMS`] and
@@ -211,17 +366,17 @@ const ECHO_KEYS: &[&str] = &[
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
 /// the news), an open shape (`closed` false) or a material that reached no
-/// face. `shown` names the objects the reply's summary lists: a line that
-/// made or removed an object the summary leaves out (it keeps the last
-/// [`BRIEF_MAX_OBJECTS`]) is news.
-pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
+/// face. `cut` names the changed objects the summary had no room for (it
+/// keeps the last [`BRIEF_MAX_OBJECTS`]): a line that made or removed one
+/// of them is news.
+pub(super) fn is_echo(line: &Value, cut: &[String]) -> bool {
     let Some(m) = line.as_object() else {
         return false;
     };
     let listed = |k: &str| {
         m.get(k).and_then(Value::as_array).is_none_or(|a| {
             a.iter()
-                .all(|n| n.as_str().is_some_and(|n| shown.contains(&n)))
+                .all(|n| n.as_str().is_some_and(|n| !cut.iter().any(|c| c == n)))
         })
     };
     m.keys().all(|k| ECHO_KEYS.contains(&k.as_str()))
@@ -239,17 +394,11 @@ pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
 /// results (`brief[i]` false) are never dropped as echoes. When anything
 /// was dropped, each kept line carries its `index` in the batch and the
 /// function returns true (the reply then says how many commands ran).
-pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[String]) -> bool {
-    let shown: Vec<&str> = touched
-        .iter()
-        .rev()
-        .take(BRIEF_MAX_OBJECTS)
-        .map(String::as_str)
-        .collect();
+pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], cut: &[String]) -> bool {
     let kept: Vec<(usize, Value)> = std::mem::take(lines)
         .into_iter()
         .enumerate()
-        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, &shown)))
+        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, cut)))
         .collect();
     let total = brief.len();
     let tail = kept.len().saturating_sub(BRIEF_MAX_LINES);
@@ -282,38 +431,71 @@ pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[
 }
 
 impl Session {
-    /// The final summary of `names` (objects the results named): one entry
-    /// per object, `{"name","deleted":true}` for one that is gone now.
-    pub(super) fn brief_summary(&self, names: &[String]) -> Value {
+    /// The final summary of `names` (objects the results named) that the
+    /// call changed, against `before` (the objects as the call found
+    /// them): one entry per object made or whose mesh or modifiers changed
+    /// (a rotation or a UV edit counts even when the entry reads the
+    /// same), and `{"name","deleted":true}` for one that is gone now. An
+    /// object made and removed in the same call is listed (as deleted)
+    /// only when a command gave it its `"name"` (`named`). Also returns
+    /// the names the summary had no room for (it keeps the last
+    /// [`BRIEF_MAX_OBJECTS`]).
+    pub(super) fn brief_summary(
+        &self,
+        names: &[String],
+        before: &[Arc<SessionObject>],
+        named: &[String],
+    ) -> (Vec<Value>, Vec<String>) {
         let mut objs = Vec::new();
+        let mut listed = Vec::new();
         for n in names {
-            match self.object(n) {
-                None => objs.push(json!({"name": n, "deleted": true})),
-                Some(o) => {
-                    let ev = o.evaluated();
-                    let mut m = Map::new();
-                    m.insert("name".into(), json!(n));
-                    m.insert("tris".into(), json!(mesh_tris(&ev)));
-                    m.insert("shells".into(), json!(ev.shell_ids().1));
-                    m.insert("boundary_loops".into(), json!(ev.boundary_loops().len()));
-                    if let (Some(b), _) = object_bboxes(o) {
-                        m.insert(
-                            "bbox".into(),
-                            json!([
-                                b.min.iter().map(|&x| round4(x)).collect::<Vec<_>>(),
-                                b.max.iter().map(|&x| round4(x)).collect::<Vec<_>>()
-                            ]),
-                        );
-                    }
-                    objs.push(Value::Object(m));
+            let old = before.iter().find(|o| &o.name == n);
+            let now = self.objects.iter().find(|o| &o.name == n);
+            let entry = match (old, now) {
+                (None, None) if named.contains(n) => json!({"name": n, "deleted": true}),
+                (None, None) => continue,
+                (Some(_), None) => json!({"name": n, "deleted": true}),
+                (Some(a), Some(b))
+                    if Arc::ptr_eq(a, b)
+                        || (a.mesh == b.mesh && a.modifiers.entries() == b.modifiers.entries()) =>
+                {
+                    continue
                 }
-            }
+                (_, Some(o)) => summary_entry(o),
+            };
+            objs.push(entry);
+            listed.push(n.clone());
         }
+        let mut cut = Vec::new();
         if objs.len() > BRIEF_MAX_OBJECTS {
             let n = objs.len() - BRIEF_MAX_OBJECTS;
             objs.drain(..n);
+            cut = listed.drain(..n).collect();
             objs.insert(0, truncated_marker(n));
         }
-        Value::Array(objs)
+        (objs, cut)
     }
+}
+
+/// One object's summary entry: `tris`, `shells`, `boundary_loops`, `bbox`
+/// (of what export writes).
+fn summary_entry(o: &SessionObject) -> Value {
+    let ev = o.evaluated();
+    let mut m = Map::new();
+    m.insert("name".into(), json!(o.name));
+    m.insert("tris".into(), json!(mesh_tris(&ev)));
+    m.insert("shells".into(), json!(ev.shell_ids().1));
+    m.insert("boundary_loops".into(), json!(ev.boundary_loops().len()));
+    if let (Some(b), _) = object_bboxes(o) {
+        m.insert(
+            "bbox".into(),
+            json!([
+                b.min.iter().map(|&x| x as f64).collect::<Vec<_>>(),
+                b.max.iter().map(|&x| x as f64).collect::<Vec<_>>()
+            ]),
+        );
+    }
+    let mut v = Value::Object(m);
+    round_floats(&mut v, BRIEF_SIG_DIGITS);
+    v
 }

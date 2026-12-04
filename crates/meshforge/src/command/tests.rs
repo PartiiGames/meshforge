@@ -1239,6 +1239,18 @@ fn query_volume_area_closed() {
     assert_eq!(r["query"]["volume"], 24.0);
     assert_eq!(r["query"]["area"], 52.0);
     assert_eq!(r["query"]["closed"], true);
+    // "closed" alone reports only closed; "valid" is validate.
+    let r = ok(
+        &mut s,
+        json!({"op":"query","object":"b","include":["closed","valid"]}),
+    );
+    assert_eq!(r["query"]["closed"], true);
+    assert!(r["query"].get("volume").is_none(), "{r}");
+    assert_eq!(r["query"]["validate"]["valid"], true);
+    // An unknown value names its enum field.
+    let e = s.apply_json(r#"{"op":"query","object":"b","include":["closd"]}"#);
+    let e: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(e["error"]["field"], "include", "{e}");
     let r = ok(
         &mut s,
         json!({"op":"query","object":"b","include":["area"]}),

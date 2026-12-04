@@ -15,6 +15,31 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (breaking)
 
+- Brief replies round floats: 5 significant digits on a line, 7 in a
+  `query` payload; boxes (`bbox`, `min` / `max`) are rounded outwards to
+  the digits of their own extent, so a small part far from the origin
+  keeps its size; a value is written as an integer only when it is whole;
+  a component of a named vector (`position`, `normal`, `centroid`,
+  `center`, `size`, `min`, `max`, `bbox`, `points`) under 1e-6 reads 0.
+  Full results keep every digit.
+- The brief `objects` summary lists only objects the call changed (mesh
+  or modifiers, so a rotation in place counts): a `query`, `select` or
+  `tag` leaves an object out, and with nothing changed there is no
+  `objects`. An object made and deleted in the same call is listed as
+  deleted only when a command gave it its `"name"`.
+- A failed brief batch says `"rolled_back": false`: the commands before
+  the failing one stay applied in a `Session` (Rust, JS); `undo` reverts
+  them. The CLI saves nothing on failure, so its failed batch replies
+  only `failed_index`, a `note` and the `error` (no lines, `applied` or
+  `objects`; `--full` keeps them).
+- Parse errors say each thing once: the message names the field and the
+  values it takes (`include: unknown variant `x` (expected one of counts,
+  bbox, ...)`); the hint is the fix ("did you mean ...?" and an example)
+  and lists the valid ops only when the op name itself is unknown. The
+  CLI and browser runtime leave out `detail` (the parser's text, which the
+  message carries) and an `expected` that is a `one of ...` list.
+  Unknown enum values now set `field` (`include`, `select.edges`).
+
 - Brief replies (all front ends) drop lines that only echo the request: a
   batch keeps a line only when it has news (warnings, a payload such as
   `query`, a `select` count, `closed: false`, `assigned_faces: 0`); the
@@ -45,6 +70,8 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- `query` `include` accepts `closed` (only `closed`) and `valid` (the same
+  as `validate`).
 - Rigging in the command API (native and wasm): `create_skeleton` (joints
   `{name, parent?, head, tail?}`, a `<name>_end` tip at each leaf tail),
   `auto_weights` (bone heat for objects solved together, against a session

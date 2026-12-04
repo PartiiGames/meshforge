@@ -5,8 +5,7 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel: CLI (`cargo install meshforge-cli`), Rust
-`meshforge::command::Session`, npm `meshforge`. More: AGENTS.md, docs/command-api.md.
+JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
 
 ## Loop
 
@@ -14,7 +13,7 @@ JSON-command modelling kernel: CLI (`cargo install meshforge-cli`), Rust
    changes nothing: fix it from `error.hint`, resend.
 2. The reply lists only lines with news (payloads, select counts, `warnings`),
    `applied` (commands run) and `objects`: `tris`, `shells`,
-   `boundary_loops` (0 = closed), `bbox` per object touched. `--full`: all.
+   `boundary_loops` (0 = closed), `bbox` per object changed. `--full`: all.
 3. Ops not below: `meshforge ops OP1 OP2 --sig` (one line each); unknown
    fields are errors. Index: `meshforge ops`.
 4. `meshforge preview S.mfs -o shot.png` (magenta: back faces); write with
@@ -29,8 +28,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
   capped?=true; `uv_sphere` radius?=0.5 segments?=16 rings?=8; `torus`
   radius?=0.5 minor_radius?=0.15 segments?=24 rings?=12; `capsule`
-  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY plane). Other
-  kinds' fields are errors.
+  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY plane).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
@@ -50,7 +48,9 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30}.
-- `query` object, include ["counts","bbox","volume"] (+area, closed);
-  `export_glb` objects?, path?, normals?=auto|flat|smooth.
+- `query` object, include: list of counts, bbox, volume (adds area, closed),
+  closed, validate, selection, tags.
+  `{"op":"query","object":"top","include":["bbox","volume"]}`
+- `export_glb` objects?, path?, normals?=auto|flat|smooth.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
   `transfer_weights` object, from. Files: `meshforge weights --help`.

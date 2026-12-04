@@ -1971,7 +1971,8 @@ pub enum QueryItem {
     Faces,
     /// Per-vertex positions.
     Vertices,
-    /// Mesh validation.
+    /// Mesh validation (`valid` is accepted too).
+    #[serde(alias = "valid")]
     Validate,
     /// All objects and skeletons in the session.
     Objects,
@@ -1985,6 +1986,9 @@ pub enum QueryItem {
     Volume,
     /// Same as `volume`.
     Area,
+    /// Only `closed`: whether the mesh has no boundary loops (of what
+    /// export writes).
+    Closed,
 }
 
 // ---------------------------------------------------------------------------
@@ -2758,6 +2762,12 @@ impl fmt::Display for CommandError {
                 expected,
             } => {
                 write!(f, "invalid command: ")?;
+                // When `expected` lists the values, the parser's own
+                // ", expected ..." tail would say it twice.
+                let detail = match (expected, detail.find(", expected")) {
+                    (Some(t), Some(i)) if t.starts_with("one of ") => &detail[..i],
+                    _ => detail.as_str(),
+                };
                 match field {
                     Some(k) if !detail.contains(&format!("`{k}`")) => write!(f, "{k}: {detail}")?,
                     _ => write!(f, "{detail}")?,

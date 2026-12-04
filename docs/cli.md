@@ -130,15 +130,19 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  touched (`tris`, `shells`, `boundary_loops`, `bbox`), see "Brief
-  replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
+  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
+  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
   path (errors too). `--full` (or `"reply":"full"` on one command) gives
   every field: counts, selection, stats, ids, `history`, and the `session`
   path. `--brief` is the default and kept for compatibility. `--full` also
   overrides a session file saved with `default_reply` brief. `export_glb` always gets its bytes, so the CLI can
-  write `glb_path`. Errors are always full.
+  write `glb_path`. A failed batch replies only `failed_index`, a `note`
+  and the `error` (`code`, `message`, `field`, `hint`): the CLI saves
+  nothing on failure (the session file and `-o` are untouched), so what
+  ran before it is not listed (`--full` lists it).
 * `--preview OUT.png` also renders the contact sheet with `preview`'s
   defaults: material colours, export shading, depth cue, no wireframe and no
   selection highlight. Add `--wireframe` and/or `--highlight-selection` to

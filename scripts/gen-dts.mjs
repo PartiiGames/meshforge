@@ -86,8 +86,8 @@ function objType(fields, indent) {
 // A key the schema adds without a line here fails the build: teach it here.
 const ERROR_FIELDS = {
   field: ['string', 'The argument at fault (dotted path for nested keys, e.g. "noise.seed").'],
-  detail: ['string', 'The parser\'s own message.'],
-  expected: ['string', 'The type the field takes, with its bound when a number breaks it ("int, count >= 1").'],
+  detail: ['string', 'The parser\'s own message (the runtime leaves it out: `message` carries it).'],
+  expected: ['string', 'The type the field takes, with its bound when a number breaks it ("int, count >= 1"); a "one of ..." list is left out by the runtime (`message` carries it).'],
   valid_range: ['string', 'What is accepted ("count >= 1", "< about 0.0500").'],
   reason: ['string', 'Why the value or the edit was refused.'],
   hint: ['string', 'What to do instead, often with an example command. Read it first. The runtime adds one to every failed reply (the same text as the CLI), and MeshforgeError carries one.'],

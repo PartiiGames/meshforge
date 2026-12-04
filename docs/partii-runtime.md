@@ -24,7 +24,9 @@ New ops: see "New in 0.3.0". What can break a 0.2.0 game:
   selectors as `EdgeSelector` and handle `parse`.
 * **Versions:** `info.version` and `info.crateVersion` are both `"0.3.0"`.
 * **Bigger download:** the full wasm is 1.09 MB gzip (0.2.0: 892 KB); load it once at start-up.
-* **Runtime replies stay full** (only CLI batches went brief; see "Short replies").
+* **Runtime replies stay full** (only CLI batches went brief; see "Short replies"),
+  with one exception: a parse error leaves out `detail` (the parser's text)
+  and an `expected` that lists the allowed values, as `message` carries both.
 
 ## Runtime or CLI?
 
@@ -330,9 +332,11 @@ check(p.apply({ op: "delete_object", object: "vase_copy" }));
 
 `reply: "brief"` on a command (or `{ op: "set_limits", default_reply:
 "brief" }` for the session) makes each command answer in one short line,
-and the reply end with a summary per object touched (`tris`, `shells`,
-`boundary_loops`, rounded `bbox`). Errors stay full, so `check` works on
-both; base64 payloads are elided (use `exportGlb()` for bytes).
+and the reply end with a summary per object changed (`tris`, `shells`,
+`boundary_loops`, `bbox`; floats rounded, boxes outwards). A failed brief
+batch keeps what ran before the failing command and says
+`rolled_back: false` (`s.undo()` reverts it); `check` works on both;
+base64 payloads are elided (use `exportGlb()` for bytes).
 
 ```js
 const lamp = [
