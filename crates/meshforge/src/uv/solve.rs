@@ -158,6 +158,11 @@ impl Chol {
 }
 
 impl<T: ComplexField + Copy> Factor<'_, T> {
+    /// Number of unknowns.
+    pub fn n(&self) -> usize {
+        self.chol.n
+    }
+
     /// Scratch for [`Factor::solve_with`] with `ncols` right-hand sides.
     pub fn scratch(&self, ncols: usize) -> MemBuffer {
         MemBuffer::new(self.chol.sym.solve_in_place_scratch::<T>(ncols, Par::Seq))

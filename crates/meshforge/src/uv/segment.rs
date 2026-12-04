@@ -81,19 +81,41 @@ pub(crate) struct FaceGeom {
 pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
     let m = ctx.mesh;
     let n = m.face_slots();
-    let mut normal = vec![[0.0; 3]; n];
-    let mut area = vec![0.0; n];
-    for f in m.faces() {
+    // Per face and per vertex in parallel (each value on its own).
+    let fidx: Vec<u32> = (0..n as u32).collect();
+    let na: Vec<(V3, f64)> = super::par_map(&fidx, |&fi| {
+        let f = FaceId::new(fi);
+        if !m.is_face_alive(f) {
+            return ([0.0; 3], 0.0);
+        }
         let mut s = [0.0; 3];
         for t in ctx.face_tris(f) {
             let p = t.map(|h| v3(m.position(m.from_vertex(h))));
             s = add3(s, cross3(sub3(p[1], p[0]), sub3(p[2], p[0])));
         }
-        area[f.index()] = 0.5 * len3(s);
-        normal[f.index()] = norm3(s);
-    }
+        (norm3(s), 0.5 * len3(s))
+    });
+    let (normal, area): (Vec<V3>, Vec<f64>) = na.into_iter().unzip();
     let nv = m.vertex_slots();
-    let mut defect = vec![0.0; nv];
+    let vidx: Vec<u32> = (0..nv as u32).collect();
+    let defect: Vec<f64> = super::par_map(&vidx, |&vi| {
+        let v = crate::VertId::new(vi);
+        if !m.is_vertex_alive(v) {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        for h in m.vertex_outgoing(v) {
+            if m.face(h).is_none() {
+                return 0.0;
+            }
+            // Corner angle at v in face(h): between h and prev(h) reversed.
+            let p = v3(m.position(v));
+            let a = sub3(v3(m.position(m.to_vertex(h))), p);
+            let b = sub3(v3(m.position(m.from_vertex(m.prev(h)))), p);
+            sum += len3(cross3(a, b)).atan2(dot3(a, b));
+        }
+        2.0 * std::f64::consts::PI - sum
+    });
     let mut sharp = vec![false; nv];
     let cos30 = 60f64.to_radians().cos();
     for e in m.edges() {
@@ -104,24 +126,6 @@ pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
                 sharp[a.index()] = true;
                 sharp[b.index()] = true;
             }
-        }
-    }
-    for v in m.vertices() {
-        let mut sum = 0.0;
-        let mut boundary = false;
-        for h in m.vertex_outgoing(v) {
-            if m.face(h).is_none() {
-                boundary = true;
-                continue;
-            }
-            // Corner angle at v in face(h): between h and prev(h) reversed.
-            let p = v3(m.position(v));
-            let a = sub3(v3(m.position(m.to_vertex(h))), p);
-            let b = sub3(v3(m.position(m.from_vertex(m.prev(h)))), p);
-            sum += len3(cross3(a, b)).atan2(dot3(a, b));
-        }
-        if !boundary {
-            defect[v.index()] = 2.0 * std::f64::consts::PI - sum;
         }
     }
     FaceGeom {
@@ -162,6 +166,16 @@ struct Seg<'c, 'a> {
     charts: Vec<Vec<FaceId>>,
     stats: Vec<Stats>,
     curvs: Vec<f64>,
+    /// Face slot -> vertex slots, in `face_vertices` order (CSR).
+    fv_start: Vec<u32>,
+    fv: Vec<u32>,
+    /// Vertex slot -> face slots, in `vertex_faces` order (CSR).
+    vf_start: Vec<u32>,
+    vf: Vec<u32>,
+    /// Per face slot: no vertex of the face that could become chart-interior
+    /// has an angle defect over its limit, so [`Seg::interior_gain`] is never
+    /// `None` for it (whatever the labels).
+    safe: Vec<bool>,
 }
 
 const NOLABEL: u32 = u32::MAX;
@@ -240,6 +254,42 @@ impl<'c, 'a> Seg<'c, 'a> {
                 on_cut[b.index()] = true;
             }
         }
+        let nv = m.vertex_slots();
+        let mut fv_start = vec![0u32; nf + 1];
+        let mut fv: Vec<u32> = Vec::with_capacity(4 * nf);
+        for fi in 0..nf {
+            let f = FaceId::new(fi as u32);
+            if m.is_face_alive(f) {
+                fv.extend(m.face_vertices(f).map(|v| v.raw()));
+            }
+            fv_start[fi + 1] = fv.len() as u32;
+        }
+        let mut vf_start = vec![0u32; nv + 1];
+        let mut vf: Vec<u32> = Vec::with_capacity(fv.len());
+        for vi in 0..nv {
+            let v = crate::VertId::new(vi as u32);
+            if m.is_vertex_alive(v) {
+                vf.extend(m.vertex_faces(v).map(|f| f.raw()));
+            }
+            vf_start[vi + 1] = vf.len() as u32;
+        }
+        let vlimit = |v: usize| {
+            if g.sharp[v] {
+                SHARP_DEFECT
+            } else {
+                lim.vertex_defect
+            }
+        };
+        let safe: Vec<bool> = (0..nf)
+            .map(|fi| {
+                fv[fv_start[fi] as usize..fv_start[fi + 1] as usize]
+                    .iter()
+                    .all(|&v| {
+                        let v = v as usize;
+                        on_cut[v] || g.defect[v].abs() <= vlimit(v)
+                    })
+            })
+            .collect();
         Seg {
             ctx,
             g,
@@ -253,7 +303,29 @@ impl<'c, 'a> Seg<'c, 'a> {
             charts: Vec::new(),
             stats: Vec::new(),
             curvs: Vec::new(),
+            fv_start,
+            fv,
+            vf_start,
+            vf,
+            safe,
         }
+    }
+
+    #[inline]
+    fn face_verts(&self, f: usize) -> &[u32] {
+        &self.fv[self.fv_start[f] as usize..self.fv_start[f + 1] as usize]
+    }
+
+    #[inline]
+    fn vert_faces(&self, v: usize) -> &[u32] {
+        &self.vf[self.vf_start[v] as usize..self.vf_start[v + 1] as usize]
+    }
+
+    /// `self.interior_gain(f, c).is_some()`, skipping the work for faces
+    /// that can never be refused.
+    #[inline]
+    fn can_add(&self, f: usize, c: u32) -> bool {
+        self.safe[f] || self.interior_gain(f, c).is_some()
     }
 
     #[inline]
@@ -269,34 +341,41 @@ impl<'c, 'a> Seg<'c, 'a> {
     /// Faces, flattest first (smallest normal change to any neighbour).
     fn seed_order(&self) -> Vec<u32> {
         let m = self.ctx.mesh;
-        let mut order: Vec<(f64, u32)> = m
-            .faces()
-            .map(|f| {
-                let n = self.g.normal[f.index()];
-                let flat = self
-                    .nbrs(f.index())
-                    .iter()
-                    .map(|&(o, _)| dot3(n, self.g.normal[o as usize]))
-                    .fold(1.0f64, f64::min);
-                (-flat, f.raw())
-            })
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
+        let mut order: Vec<(f64, u32)> = super::par_map(&faces, |&f| {
+            let n = self.g.normal[f as usize];
+            let flat = self
+                .nbrs(f as usize)
+                .iter()
+                .map(|&(o, _)| dot3(n, self.g.normal[o as usize]))
+                .fold(1.0f64, f64::min);
+            (-flat, f)
+        });
+        // Keys are unique (face ids break ties), so any sort gives this order.
+        let cmp = |a: &(f64, u32), b: &(f64, u32)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::slice::ParallelSliceMut;
+            order.par_sort_unstable_by(cmp);
+        }
+        #[cfg(not(feature = "rayon"))]
+        order.sort_unstable_by(cmp);
         order.into_iter().map(|x| x.1).collect()
     }
 
     /// True if adding `f` to chart `c` would make a vertex with a large
     /// angle defect interior to `c`; also returns the curvature made interior.
     fn interior_gain(&self, f: usize, c: u32) -> Option<f64> {
-        let m = self.ctx.mesh;
         let mut k = 0.0;
-        for v in m.face_vertices(FaceId::new(f as u32)) {
-            let vi = v.index();
+        for &v in self.face_verts(f) {
+            let vi = v as usize;
             if self.on_cut[vi] {
                 continue;
             }
-            if m.vertex_faces(v)
-                .all(|x| x.index() == f || self.label[x.index()] == c)
+            if self
+                .vert_faces(vi)
+                .iter()
+                .all(|&x| x as usize == f || self.label[x as usize] == c)
             {
                 let d = self.g.defect[vi].abs();
                 if d > self.vlimit(vi) {
@@ -460,29 +539,25 @@ impl<'c, 'a> Seg<'c, 'a> {
         let bw = 1.0;
         let mut heap: BinaryHeap<Item> = BinaryHeap::new();
         for (c, p) in proxies.iter().enumerate() {
-            heap.push(Item {
-                key: 0.0,
-                face: p.seed as u32,
-                chart: c as u32,
-                dist: 0.0,
-            });
+            heap.push(Item::new(0.0, p.seed as u32, c as u32, 0.0));
         }
         while let Some(it) = heap.pop() {
-            let f = it.face as usize;
+            let f = it.face() as usize;
             if self.label[f] != NOLABEL {
                 continue;
             }
-            let p = &proxies[it.chart as usize];
+            let chart = it.chart();
+            let p = &proxies[chart as usize];
             if f != p.seed {
                 let n = self.g.normal[f];
                 if self.dev(f, &p.fit) > lim.face_tol
                     || dot3(n, p.mn) < lim.cone_cos
-                    || self.interior_gain(f, it.chart).is_none()
+                    || !self.can_add(f, chart)
                 {
                     continue;
                 }
             }
-            self.label[f] = it.chart;
+            self.label[f] = chart;
             for &(o, _) in self.nbrs(f) {
                 let o = o as usize;
                 if self.label[o] != NOLABEL {
@@ -492,18 +567,13 @@ impl<'c, 'a> Seg<'c, 'a> {
                 let shared: f64 = self
                     .nbrs(o)
                     .iter()
-                    .filter(|(x, _)| self.label[*x as usize] == it.chart)
+                    .filter(|(x, _)| self.label[*x as usize] == chart)
                     .map(|x| x.1)
                     .sum();
                 let key = d / p.radius
                     + self.dev(o, &p.fit) / lim.tol.max(1e-6)
                     + bw * (1.0 - 2.0 * shared / self.perim[o]);
-                heap.push(Item {
-                    key,
-                    face: o as u32,
-                    chart: it.chart,
-                    dist: d,
-                });
+                heap.push(Item::new(key, o as u32, chart, d));
             }
         }
         // Rebuild the chart lists, stats and curvature.
@@ -531,8 +601,8 @@ impl<'c, 'a> Seg<'c, 'a> {
             }
             let mut l = None;
             let mut same = true;
-            for f in m.vertex_faces(v) {
-                let lf = self.label[f.index()];
+            for &f in self.vert_faces(v.index()) {
+                let lf = self.label[f as usize];
                 match l {
                     None => l = Some(lf),
                     Some(x) if x != lf => {
@@ -624,7 +694,6 @@ impl<'c, 'a> Seg<'c, 'a> {
     }
 
     fn can_merge(&self, a: usize, b: usize, relax: bool, enclosed: bool) -> Option<(Stats, f64)> {
-        let m = self.ctx.mesh;
         let lim = self.lim;
         let st = self.stats[a].merged(&self.stats[b]);
         if !enclosed {
@@ -649,7 +718,7 @@ impl<'c, 'a> Seg<'c, 'a> {
         let (la, lb) = (a as u32, b as u32);
         let mut verts: Vec<u32> = self.charts[small]
             .iter()
-            .flat_map(|&f| m.face_vertices(f).map(|v| v.raw()))
+            .flat_map(|&f| self.face_verts(f.index()).iter().copied())
             .collect();
         verts.sort_unstable();
         verts.dedup();
@@ -660,8 +729,8 @@ impl<'c, 'a> Seg<'c, 'a> {
                 continue;
             }
             let (mut in_a, mut in_b, mut other) = (false, false, false);
-            for f in m.vertex_faces(crate::VertId::new(v)) {
-                let l = self.label[f.index()];
+            for &f in self.vert_faces(vi) {
+                let l = self.label[f as usize];
                 if l == la {
                     in_a = true;
                 } else if l == lb {
@@ -724,9 +793,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                     continue;
                 }
                 let n = self.g.normal[fi];
-                if self.dev(fi, &fits[b as usize]) > lim.face_tol
-                    || self.interior_gain(fi, b).is_none()
-                {
+                if self.dev(fi, &fits[b as usize]) > lim.face_tol || !self.can_add(fi, b) {
                     continue;
                 }
                 let mut sb = self.stats[b as usize];
@@ -755,13 +822,39 @@ impl<'c, 'a> Seg<'c, 'a> {
     }
 }
 
-/// Lloyd growth queue item (smallest key first).
-#[derive(Clone, Copy, PartialEq)]
+/// Lloyd growth queue item (smallest key first, then smallest face, then
+/// smallest chart). The order is kept in one integer, `ord`.
+#[derive(Clone, Copy)]
 struct Item {
-    key: f64,
-    face: u32,
-    chart: u32,
+    /// `(total-order bits of key, face, chart)`, compared as one integer:
+    /// the same order as `f64::total_cmp` on the key, then face, then chart.
+    ord: u128,
     dist: f64,
+}
+impl Item {
+    #[inline]
+    fn new(key: f64, face: u32, chart: u32, dist: f64) -> Item {
+        let b = key.to_bits();
+        // Monotone map of f64::total_cmp order onto u64.
+        let k = if b >> 63 == 1 { !b } else { b | (1 << 63) };
+        Item {
+            ord: (k as u128) << 64 | (face as u128) << 32 | chart as u128,
+            dist,
+        }
+    }
+    #[inline]
+    fn face(&self) -> u32 {
+        (self.ord >> 32) as u32
+    }
+    #[inline]
+    fn chart(&self) -> u32 {
+        self.ord as u32
+    }
+}
+impl PartialEq for Item {
+    fn eq(&self, o: &Self) -> bool {
+        self.ord == o.ord
+    }
 }
 impl Eq for Item {}
 impl PartialOrd for Item {
@@ -771,10 +864,7 @@ impl PartialOrd for Item {
 }
 impl Ord for Item {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        o.key
-            .total_cmp(&self.key)
-            .then_with(|| o.face.cmp(&self.face))
-            .then_with(|| o.chart.cmp(&self.chart))
+        o.ord.cmp(&self.ord)
     }
 }
 
