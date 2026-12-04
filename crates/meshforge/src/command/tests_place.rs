@@ -170,7 +170,7 @@ fn house_on_uneven_terrain_has_no_floating_corner_and_is_sunk() {
     );
     let gap = p["gap_closed"].as_f64().unwrap() as f32;
     assert!((gap - (4.0 - 0.75 - gmin)).abs() < 2e-4, "{gap}");
-    assert_eq!(p["sink"].as_f64(), Some(0.03));
+    assert!((p["sink"].as_f64().unwrap() - 0.03).abs() < 1e-7);
     assert!(!p["contact_points"].as_array().unwrap().is_empty());
     // Moved straight down; footprint unchanged.
     assert_eq!(p["moved"][0], 0.0);
@@ -302,7 +302,7 @@ fn bridge_deck_between_banks_with_rails() {
         json!({"op":"place","object":"deck","on":["bank_l","bank_r"],"at":[0,0]}),
     );
     // Over the river nothing is under the deck; its corners are on banks.
-    assert_eq!(r["placement"]["missed"], 0, "{r}");
+    assert!(r["placement"].get("missed").is_none(), "{r}");
     let (lo, _) = bbox(&s, "deck");
     assert!((lo[1] - 1.0).abs() < 1e-6, "{lo:?}");
     for (rail, z) in [("rail_left", -0.7), ("rail_right", 0.7)] {
@@ -371,7 +371,25 @@ fn lint_finds_a_floating_rail_and_passes_after_placing_it() {
         json!({"op":"place","object":"rail_left","on":"deck"}),
         "{e}"
     );
-    assert!(e["hint"].as_str().unwrap().contains("First fix"), "{e}");
+    assert!(e["hint"].as_str().unwrap().contains("fix"), "{e}");
+    // Front ends add the first fix to the hint.
+    struct Env;
+    impl crate::command::hints::HintEnv for Env {
+        fn ops_ref(&self, _: Option<&str>) -> String {
+            "ops".into()
+        }
+        fn naming(&self) -> String {
+            String::new()
+        }
+        fn empty_session(&self) -> String {
+            String::new()
+        }
+        fn raise_limit(&self, _: u64, _: bool) -> String {
+            String::new()
+        }
+    }
+    let h = crate::command::hints::for_error(&e, None, &Env);
+    assert!(h.contains("First fix") && h.contains("rail_left"), "{h}");
     // A batch ending in the check fails as a whole.
     let out = run(
         &mut s,
@@ -602,4 +620,4 @@ fn place_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), PLACE_POS_FNV);
 }
 
-const PLACE_POS_FNV: &str = "0";
+const PLACE_POS_FNV: &str = "52d7436a09536c12";

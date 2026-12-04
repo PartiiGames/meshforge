@@ -34,7 +34,7 @@ declare module "meshforge" {
     expected?: string;
     /** What is accepted ("count >= 1", "< about 0.0500"). On: invalid_argument. */
     valid_range?: string;
-    /** Why the value or the edit was refused. On: invalid_argument, op_failed, import, export, internal. */
+    /** Why the value or the edit was refused. On: invalid_argument, op_failed, check_failed, import, export, internal. */
     reason?: string;
     /** What to do instead, often with an example command. Read it first. The runtime adds one to every failed reply (the same text as the CLI), and MeshforgeError carries one. */
     hint?: string;
@@ -62,7 +62,7 @@ declare module "meshforge" {
     needed?: "faces" | "vertices";
     /** The domain of the current selection. On: empty_selection. */
     current?: "faces" | "vertices";
-    /** The op at fault. On: budget_exceeded, not_implemented, unsupported_op, op_failed. */
+    /** The op at fault. On: budget_exceeded, not_implemented, unsupported_op, op_failed, check_failed. */
     op?: string;
     /** Faces the command would have made (predicted before allocating); with limit_kind "weights": vertices x deforming joints. On: budget_exceeded. */
     estimated_faces?: number;
@@ -78,6 +78,8 @@ declare module "meshforge" {
     feature?: string;
     /** The file format being decoded. On: import. */
     format?: string;
+    /** check_failed: one entry per failing object; detail says what to do, fix is a ready command (or batch) to run. On: check_failed. */
+    failures?: { object: string; problem: "floating" | "intersecting"; detail: string; fix?: Command | Command[] }[];
     [key: string]: unknown;
   }
 
@@ -124,6 +126,10 @@ declare module "meshforge" {
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
     poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[]; complete?: false };
+    /** place, align: the move (place adds gap_closed before sink, contact_points, embed_max, missed overhanging corners, rotation_deg). */
+    placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
+    /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
+    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number }[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1127,6 +1133,66 @@ declare module "meshforge" {
     /** Samples listed of each kind. Default 5. Range >= 1, <= 64. */
     limit?: number;
   }
+  /** Drops object (and with) along direction (default down) until it rests on on. contact full (default): its base reaches the lowest surface under its footprint, so no corner floats (a house on uneven terrain; higher ground goes into it); first: stops at the first touch (a deck across two banks, a lid). sink pushes it further in. Unlike snap_to_surface (one anchor to the closest point), place rests the whole footprint. Returns placement {on, moved, gap_closed, sink, contact_points, embed_max, missed, rotation_deg}.
+   *  @example {"object":"house","on":"terrain","op":"place","sink":0.03} */
+  export interface PlaceCommand {
+    op: "place";
+    /** The object to move. */
+    object: string;
+    /** The surface(s) to rest on: terrain, a deck, ["bank_l","bank_r"]. */
+    on: string | string[];
+    /** [x, z] for the centre of object's box before dropping (vertical direction only); default: where it is. */
+    at?: [number, number];
+    /** How far to push it in past the contact (houses on terrain: a few cm; negative leaves a gap). Default 0. */
+    sink?: number;
+    /** Also tilt it so its up side follows the surface normal under its footprint. Default false. */
+    align_normal?: boolean;
+    /** Direction to drop along. Default [0,-1,0]. */
+    direction?: Vec3;
+    /** full: nothing of the footprint floats; first: the first touch (spans). Default "full". */
+    contact?: "full" | "first";
+    /** More objects moved the same way (rails on a deck). */
+    with?: string[];
+  }
+  /** Moves object (and with) along axis so its box's mode side (min, center, max) lines up with to's target_mode side, plus offset: a lid's bottom on a box's top (mode min, target_mode max), a door centred on a wall. Returns placement {on, moved}.
+   *  @example {"axis":"y","mode":"min","object":"lid","op":"align","target_mode":"max","to":"box"} */
+  export interface AlignCommand {
+    op: "align";
+    /** The object to move. */
+    object: string;
+    /** The object to line up with (does not move). */
+    to: string;
+    /** The axis to move along. */
+    axis: "x" | "y" | "z";
+    /** object's box anchor. Default "center". */
+    mode?: "min" | "center" | "max";
+    /** to's box anchor; default: the same as mode. */
+    target_mode?: "min" | "center" | "max";
+    /** Extra distance along the axis. Default 0. */
+    offset?: number;
+    /** More objects moved by the same amount. */
+    with?: string[];
+  }
+  /** Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {"floating":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies)}.
+   *  @example {"ground":"terrain","op":"check_contacts","require":{"floating":0}} */
+  export interface CheckContactsCommand {
+    op: "check_contacts";
+    /** "*" (every object) or object names. Default "*". */
+    objects?: string | string[];
+    /** The ground object (terrain); default: the plane y = 0. */
+    ground?: string;
+    /** Surfaces closer than this touch. Default 0.002. Range >= 0. */
+    tolerance?: number;
+    /** Most allowed; more fails with check_failed. */
+    require?: {
+        /** Floating objects allowed (0: everything stands on something). */
+        floating?: number;
+        /** Intersecting pairs allowed (pairs with the ground do not count). */
+        intersecting?: number;
+      };
+    /** Pairs listed (counts cover all). Default 64. Range >= 1, <= 1024. */
+    limit?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1185,7 +1251,10 @@ declare module "meshforge" {
     | TransferWeightsCommand
     | ShrinkwrapCommand
     | SnapToSurfaceCommand
-    | CheckPokeThroughCommand;
+    | CheckPokeThroughCommand
+    | PlaceCommand
+    | AlignCommand
+    | CheckContactsCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
@@ -1355,6 +1424,8 @@ declare module "meshforge" {
     | "unsupported_op"
     /** the kernel refused the edit; reason says why */
     | "op_failed"
+    /** a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch) */
+    | "check_failed"
     /** decoding an imported file failed */
     | "import"
     /** encoding the export failed (e.g. no objects) */

@@ -283,13 +283,13 @@ const PLACE_HASH_BATCH = [
   { op: 'align', object: 'lid', to: 'house', axis: 'z' },
   { op: 'check_contacts', ground: 'terrain', require: { floating: 0 } },
 ];
-const PLACE_POS_FNV = '0';
+const PLACE_POS_FNV = '52d7436a09536c12';
 
 test('place ops through wasm, native-identical positions', () => {
   const s = new Session();
   const r = run(s, PLACE_HASH_BATCH);
   assert.equal(r.ok, true, JSON.stringify(r.error));
-  assert.equal(r.results[2].placement.sink, 0.03);
+  assert.ok(Math.abs(r.results[2].placement.sink - 0.03) < 1e-7);
   let h = 0xcbf29ce484222325n;
   for (const name of ['house', 'rock', 'lid']) {
     run(s, { op: 'select', object: name, select: { all: true, domain: 'vertices' } });

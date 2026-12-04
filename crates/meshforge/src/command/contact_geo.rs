@@ -468,14 +468,37 @@ pub(crate) fn crossing(a: &Geo, b: &Geo, eps: f64) -> Option<V> {
             y.bvh.for_each_box_overlap(lo, hi, |t| tris.push(t));
             tris.sort_unstable();
             for &t in &tris {
-                if let Some(tt) = ray_tri(p, sub(q, p), &y.tri(t), tm, 1.0 - tm) {
-                    return Some(add(p, mul(sub(q, p), tt)));
+                let tri = y.tri(t);
+                if let Some(tt) = ray_tri(p, sub(q, p), &tri, tm, 1.0 - tm) {
+                    let x = add(p, mul(sub(q, p), tt));
+                    // A hit within `eps` of the triangle's border is a
+                    // touch along it (a box's top edge under a lid's
+                    // diagonal), not a crossing.
+                    if inner_margin(x, &tri) > eps {
+                        return Some(x);
+                    }
                 }
             }
         }
         None
     };
     one(a, b).or_else(|| one(b, a))
+}
+
+/// Distance from `x` (a point in triangle `v`'s plane, inside it) to the
+/// nearest of its edges' lines.
+fn inner_margin(x: V, v: &[V; 3]) -> f64 {
+    let mut m = f64::INFINITY;
+    for i in 0..3 {
+        let a = v[i];
+        let b = v[(i + 1) % 3];
+        let e = sub(b, a);
+        let l = len(e);
+        if l > 0.0 {
+            m = m.min(len(cross(e, sub(x, a))) / l);
+        }
+    }
+    m
 }
 
 /// Whether point `p` is inside the closed mesh `g` (ray parity along a
