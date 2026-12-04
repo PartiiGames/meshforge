@@ -294,6 +294,59 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
     let m: &Mesh = mesh;
     let nv = m.vertex_slots();
     let nf = m.face_slots();
+    let live_faces = m.faces().count();
+    // Fast path: build copy 0 once and repeat the finished mesh (same
+    // result as the soup of all copies, which the tiled builder also
+    // builds from copy 0). Needs every input vertex on a face.
+    let tiled = if m.v_he.iter().all(|&h| h != crate::mesh::NONE) {
+        let (n0, _) = build_soup(m, &xf[..1])?;
+        (n0.vertex_slots() == nv
+            && n0.face_slots() == live_faces
+            && n0.dead_v == 0
+            && n0.dead_e == 0
+            && n0.dead_f == 0)
+            .then(|| repeat_tiles(&n0, &xf))
+    } else {
+        None
+    };
+    let is_tiled = tiled.is_some();
+    let mut nm = match tiled {
+        Some(nm) => nm,
+        None => build_soup(m, &xf)?.0,
+    };
+    rotate_normals(&mut nm, &xf, nv, live_faces, nf);
+    res.new_faces = (nf..nm.face_slots())
+        .map(|f| FaceId(f as u32))
+        .filter(|&f| nm.is_face_alive(f))
+        .collect();
+    let mut merged = 0;
+    if opts.merge_distance > 0.0 {
+        // Only vertices that can have a partner within the distance take
+        // part; the others stay single either way, so the result is the
+        // same as merging over every vertex.
+        let only = if is_tiled {
+            merge_candidates(&nm, xf.len(), opts.merge_distance)
+        } else {
+            None
+        };
+        let r: MergeResult =
+            merge_vertices_by_distance(&mut nm, opts.merge_distance, only.as_deref());
+        merged = r.merged_vertices;
+    }
+    res.merged = merged;
+    res.new_vertices = (nv..nm.vertex_slots())
+        .map(|v| VertId(v as u32))
+        .filter(|&v| nm.is_vertex_alive(v))
+        .collect();
+    *mesh = nm;
+    Ok(res)
+}
+
+/// The copies as one polygon soup through the tiled builder (copy 0 is the
+/// input, unchanged; copy k's vertices start at k * nv).
+fn build_soup(m: &Mesh, xf: &[Rigid]) -> Result<(Mesh, Vec<u32>), ArrayError> {
+    let nv = m.vertex_slots();
+    let nf = m.face_slots();
     let mut out = Out::new(m);
     // The input's face loops, read once: (vertex, half-edge) per corner.
     let faces: Vec<FaceId> = m.faces().collect();
@@ -308,7 +361,6 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
         }
         loop_off.push(verts.len());
     }
-    // Copy 0 is the input, unchanged; copy k's vertices start at k * nv.
     let mut shifted = Vec::new();
     for (k, t) in xf.iter().enumerate() {
         let b = (k * nv) as u32;
@@ -326,26 +378,156 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
     }
     // Copies are disjoint, so the rebuild builds copy 0 once and repeats it.
     out.tiles = xf.len();
-    let (mut nm, _) = out.finish(false, nf).map_err(ArrayError::Internal)?;
     // Isolated input vertices were not referenced by any face; the copies
     // of them are dropped by the builder, the originals keep their slots.
-    rotate_normals(&mut nm, &xf, nv, faces.len(), nf);
-    res.new_faces = (nf..nm.face_slots())
-        .map(|f| FaceId(f as u32))
-        .filter(|&f| nm.is_face_alive(f))
-        .collect();
-    let mut merged = 0;
-    if opts.merge_distance > 0.0 {
-        let r: MergeResult = merge_vertices_by_distance(&mut nm, opts.merge_distance, None);
-        merged = r.merged_vertices;
+    out.finish(false, nf).map_err(ArrayError::Internal)
+}
+
+/// `n0` (copy 0, no tombstones) repeated once per transform: copy k is
+/// `n0` with every index shifted by k copies and positions moved by
+/// `xf[k]`; every layer and the skin weights are repeated unchanged.
+fn repeat_tiles(n0: &Mesh, xf: &[Rigid]) -> Mesh {
+    use crate::mesh::{HalfEdge, NONE};
+    let t = xf.len();
+    let (nv, nh, nf) = (n0.v_he.len(), n0.he.len(), n0.f_he.len());
+    let sh = |x: u32, d: usize| if x == NONE { NONE } else { x + d as u32 };
+    let mut v_he = Vec::with_capacity(nv * t);
+    let mut he = Vec::with_capacity(nh * t);
+    let mut f_he = Vec::with_capacity(nf * t);
+    let mut pos = Vec::with_capacity(nv * t);
+    for (k, x) in xf.iter().enumerate() {
+        let (dv, dh, df) = (k * nv, k * nh, k * nf);
+        v_he.extend(n0.v_he.iter().map(|&h| sh(h, dh)));
+        he.extend(n0.he.iter().map(|e| HalfEdge {
+            from: sh(e.from, dv),
+            next: sh(e.next, dh),
+            prev: sh(e.prev, dh),
+            face: sh(e.face, df),
+        }));
+        f_he.extend(n0.f_he.iter().map(|&h| sh(h, dh)));
+        if k == 0 {
+            pos.extend_from_slice(&n0.pos);
+        } else {
+            pos.extend(n0.pos.iter().map(|&p| x.point(p)));
+        }
     }
-    res.merged = merged;
-    res.new_vertices = (nv..nm.vertex_slots())
-        .map(|v| VertId(v as u32))
-        .filter(|&v| nm.is_vertex_alive(v))
+    let rep = |l: &crate::attr::AttrLayers| crate::attr::AttrLayers {
+        layers: l
+            .layers
+            .iter()
+            .map(|(name, d)| {
+                let d = match d {
+                    AttrData::F32(v) => AttrData::F32(v.repeat(t)),
+                    AttrData::Vec2(v) => AttrData::Vec2(v.repeat(t)),
+                    AttrData::Vec3(v) => AttrData::Vec3(v.repeat(t)),
+                    AttrData::Vec4(v) => AttrData::Vec4(v.repeat(t)),
+                    AttrData::I32(v) => AttrData::I32(v.repeat(t)),
+                };
+                (name.clone(), d)
+            })
+            .collect(),
+    };
+    let weights = n0.weights.as_ref().map(|w| {
+        let mut out = crate::skin::SkinWeights::new(0);
+        for _ in 0..t {
+            for v in 0..nv {
+                out.push(w.get(v)).ok();
+            }
+        }
+        out
+    });
+    Mesh {
+        v_he,
+        pos,
+        he,
+        f_he,
+        dead_v: 0,
+        dead_e: 0,
+        dead_f: 0,
+        vattrs: rep(&n0.vattrs),
+        cattrs: rep(&n0.cattrs),
+        fattrs: rep(&n0.fattrs),
+        weights,
+    }
+}
+
+/// Vertices of the tiled `nm` (`t` copies of equal size) that may lie
+/// within `d` of another vertex: those near another copy's bounding box,
+/// and those of pairs within one copy (found on copy 0, kept in every
+/// copy). A superset, with slack for rounding; `None` when the check would
+/// cost more than it saves.
+fn merge_candidates(nm: &Mesh, t: usize, d: f32) -> Option<Vec<VertId>> {
+    let n = nm.pos.len() / t;
+    if t > 256 || n == 0 || n * t != nm.pos.len() {
+        return None;
+    }
+    let big = nm
+        .pos
+        .iter()
+        .flat_map(|p| p.iter())
+        .fold(0.0f32, |a, &x| a.max(x.abs()));
+    if !big.is_finite() {
+        return None;
+    }
+    // Slack: d plus a few ulps of the largest coordinate.
+    let r = d + 64.0 * f32::EPSILON * big.max(1.0);
+    let bb: Vec<([f32; 3], [f32; 3])> = (0..t)
+        .map(|k| {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for p in &nm.pos[k * n..(k + 1) * n] {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            (lo, hi)
+        })
         .collect();
-    *mesh = nm;
-    Ok(res)
+    // Per copy: the parts of its box within r of another copy's box.
+    let mut zones: Vec<Vec<([f32; 3], [f32; 3])>> = vec![Vec::new(); t];
+    for a in 0..t {
+        for b in a + 1..t {
+            let (la, ha) = bb[a];
+            let (lb, hb) = bb[b];
+            if (0..3).any(|i| la[i] > hb[i] + r || lb[i] > ha[i] + r) {
+                continue;
+            }
+            let za = (
+                std::array::from_fn(|i| la[i].max(lb[i] - r)),
+                std::array::from_fn(|i| ha[i].min(hb[i] + r)),
+            );
+            let zb = (
+                std::array::from_fn(|i| lb[i].max(la[i] - r)),
+                std::array::from_fn(|i| hb[i].min(ha[i] + r)),
+            );
+            zones[a].push(za);
+            zones[b].push(zb);
+        }
+    }
+    // Pairs inside one copy, on copy 0 with the slack distance.
+    let all0: Vec<u32> = (0..n as u32).collect();
+    let rep = crate::ops::merge_clusters(&nm.pos[..n], &all0, r);
+    let mut inner = vec![false; n];
+    for (i, &p) in rep.iter().enumerate() {
+        if p as usize != i {
+            inner[i] = true;
+            inner[p as usize] = true;
+        }
+    }
+    let mut out = Vec::new();
+    for (k, z) in zones.iter().enumerate() {
+        for v in 0..n {
+            let p = nm.pos[k * n + v];
+            if inner[v]
+                || z.iter()
+                    .any(|(lo, hi)| (0..3).all(|i| p[i] >= lo[i] && p[i] <= hi[i]))
+            {
+                out.push(VertId((k * n + v) as u32));
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Rotates `normal` layers of copies `1..` (vertices `nv + (k-1) nv ..`,
@@ -396,6 +578,123 @@ fn rotate_normals(nm: &mut Mesh, xf: &[Rigid], nv: usize, live_faces: usize, nf:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tiled fast path gives exactly the mesh the soup of all copies
+    /// gives: connectivity, positions, every layer and the skin weights.
+    #[test]
+    fn tiled_equals_soup() {
+        use crate::attr::{AttrKind, UV0};
+        use crate::skin::{Influence, SkinWeights};
+        let mut base = Mesh::uv_sphere(0.4, 12, 7);
+        for p in base.positions_mut() {
+            p[0] += 1.5;
+        }
+        let nh = base.halfedge_slots();
+        if let AttrData::Vec2(d) = base.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2) {
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = [i as f32 * 0.01, (nh - i) as f32 * 0.02];
+            }
+        }
+        let nv = base.vertex_slots();
+        if let AttrData::Vec3(d) = base.add_attr(AttrDomain::Vertex, NORMAL, AttrKind::Vec3) {
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = normalize([1.0, i as f32 * 0.1, 0.5]);
+            }
+        }
+        if let AttrData::I32(d) = base.add_attr(AttrDomain::Face, "material_index", AttrKind::I32) {
+            for (i, x) in d.iter_mut().enumerate() {
+                *x = (i % 3) as i32;
+            }
+        }
+        let mut w = SkinWeights::new(0);
+        for v in 0..nv {
+            w.push(&[
+                Influence {
+                    bone: (v % 4) as u16,
+                    weight: 0.75,
+                },
+                Influence {
+                    bone: 5,
+                    weight: 0.25,
+                },
+            ])
+            .unwrap();
+        }
+        base.set_skin_weights(w).unwrap();
+        for o in [
+            ArrayOptions::linear(7, [1.0, 0.2, 0.0]),
+            ArrayOptions::radial(5, [0.0, 0.0, 1.0], 360.0, [0.0; 3]),
+            ArrayOptions::radial(4, [0.3, 1.0, 0.2], 120.0, [0.1, 0.0, 0.0]),
+            ArrayOptions::grid(
+                [3, 2, 2],
+                [[2.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 3.0, 0.0]],
+            ),
+        ] {
+            let mut fast = base.clone();
+            array(&mut fast, &o).unwrap();
+            let xf = transforms(&o, [0.0; 3]).unwrap();
+            let (mut soup, _) = build_soup(&base, &xf).unwrap();
+            rotate_normals(&mut soup, &xf, nv, base.faces().count(), base.face_slots());
+            assert_eq!(fast, soup, "{o:?}");
+            fast.validate().unwrap();
+        }
+    }
+
+    /// Merging over the candidate vertices only gives the mesh a merge over
+    /// every vertex gives.
+    #[test]
+    fn merge_candidates_equal_full_merge() {
+        let mut dup = Mesh::grid(4, 3, 1.0, 1.0);
+        // Two vertices of one copy within the distance of each other.
+        let p0 = dup.pos[0];
+        dup.pos[1] = [p0[0] + 5e-5, p0[1], p0[2]];
+        let ring = {
+            let mut m = Mesh::grid(3, 3, 1.0, 1.0);
+            for p in m.positions_mut() {
+                p[0] += 0.5;
+            }
+            m
+        };
+        let cases: Vec<(Mesh, ArrayOptions)> = vec![
+            (
+                Mesh::grid(5, 5, 1.0, 1.0),
+                ArrayOptions::linear(9, [1.0, 0.0, 0.0]),
+            ),
+            (
+                Mesh::grid(5, 5, 1.0, 1.0),
+                ArrayOptions::linear(9, [0.25, 0.0, 0.0]),
+            ),
+            (dup.clone(), ArrayOptions::linear(6, [1.0, 0.0, 0.0])),
+            (dup, ArrayOptions::linear(6, [3.0, 0.0, 0.0])),
+            (
+                ring.clone(),
+                ArrayOptions::radial(8, [0.0, 0.0, 1.0], 360.0, [0.0; 3]),
+            ),
+            (
+                ring,
+                ArrayOptions::radial(6, [0.0, 1.0, 0.0], 90.0, [0.0; 3]),
+            ),
+            (
+                Mesh::cube(1.0),
+                ArrayOptions::grid(
+                    [3, 3, 2],
+                    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                ),
+            ),
+        ];
+        for (base, mut o) in cases {
+            o.merge_distance = 1e-4;
+            let mut fast = base.clone();
+            let r = array(&mut fast, &o).unwrap();
+            let mut full = base.clone();
+            let mut plain = o;
+            plain.merge_distance = 0.0;
+            array(&mut full, &plain).unwrap();
+            let rf = merge_vertices_by_distance(&mut full, o.merge_distance, None);
+            assert_eq!(r.merged, rf.merged_vertices, "{o:?}");
+            assert_eq!(fast, full, "{o:?}");
+        }
+    }
 
     #[test]
     fn linear_and_radial_counts() {
