@@ -24,6 +24,7 @@
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
+//! | [`tidy`] | rebuilds if anything merged (result maps vertices/faces); no vertex moves |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -56,6 +57,7 @@ pub mod revolve;
 mod self_intersect;
 pub mod shape_tags;
 mod subdivide;
+pub mod tidy;
 pub mod sweep;
 pub(crate) mod util;
 
@@ -92,3 +94,4 @@ pub use self_intersect::{self_intersections, SelfIntersections};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};
+pub use tidy::{tidy, TidyOptions, TidyResult, TIDY_DEFAULT_ANGLE_DEG, TIDY_MAX_ANGLE_DEG};

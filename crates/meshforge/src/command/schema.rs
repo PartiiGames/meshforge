@@ -760,8 +760,18 @@ pub const OPS: &[OpSpec] = &[
             Field::req("with", "string", "The second operand (unchanged; delete_object it if it was only a cutter)."),
             Field::req("mode", "string", "union, difference (object minus with) or intersection.")
                 .enums(&["union", "difference", "intersection"]),
+            Field::opt("tidy", "bool", "Merge the coplanar triangles the cut leaves back into convex polygons (as the tidy op). false keeps the raw triangles.").def("true"),
         ],
         example: r#"{"op":"boolean","object":"plate","with":"drill","mode":"difference"}"#,
+    },
+    OpSpec {
+        op: "tidy",
+        summary: "Merges coplanar faces with the same material, tags and UV chart into convex polygons, and dissolves vertices left on straight edges: cleans the triangle fans of booleans and triangle imports before bevel or inset. No vertex moves; every id of object is renumbered (a selected face maps to the polygon it joined).",
+        fields: &[
+            OBJECT,
+            Field::opt("angle_deg", "number", "Faces whose normals differ by at most this many degrees count as coplanar.").def("0.5").range(0.0, 30.0),
+        ],
+        example: r#"{"op":"tidy","object":"plate"}"#,
     },
     OpSpec {
         op: "checkpoint",

@@ -66,6 +66,7 @@ const PAYLOAD: &[&str] = &[
     "query",
     "uv",
     "edges",
+    "tidy",
     "limits",
     "checkpoints",
     "glb_bytes",

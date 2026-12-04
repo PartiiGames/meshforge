@@ -55,6 +55,8 @@ mod tests_sweep;
 mod tests_tags;
 #[cfg(test)]
 mod tests_text;
+#[cfg(test)]
+mod tests_tidy;
 mod text_cmd;
 mod types;
 
@@ -1461,6 +1463,7 @@ impl Session {
         res.warnings = outcome.warnings;
         res.uv = outcome.uv;
         res.edges = outcome.edges;
+        res.tidy = outcome.tidy;
         Ok(res)
     }
 
@@ -2061,7 +2064,12 @@ impl Session {
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
-            Command::Boolean { object, with, mode } => {
+            Command::Boolean {
+                object,
+                with,
+                mode,
+                tidy,
+            } => {
                 // The face budget was checked in `predict` before dispatch;
                 // the op also enforces it strictly after the intersection pass.
                 let idx = self.require(&object)?;
@@ -2072,11 +2080,27 @@ impl Session {
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
                 let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
-                    edit_ops::boolean(m, &other, mode, limit)
+                    edit_ops::boolean(m, &other, mode, limit, tidy.unwrap_or(true))
                 })?;
                 // The result carries the operand's UVs too.
                 self.obj_mut(idx).uv0_generated &= other_generated;
                 Ok(res)
+            }
+            Command::Tidy { object, angle_deg } => {
+                let idx = self.require(&object)?;
+                let a = angle_deg.unwrap_or(crate::ops::TIDY_DEFAULT_ANGLE_DEG);
+                if !a.is_finite() || !(0.0..=crate::ops::TIDY_MAX_ANGLE_DEG).contains(&a) {
+                    return Err(CommandError::invalid_with(
+                        "angle_deg",
+                        format!(
+                            "angle_deg must be between 0 and {} degrees",
+                            crate::ops::TIDY_MAX_ANGLE_DEG
+                        ),
+                        "a number in [0, 30]; default 0.5",
+                        "leave it out for the default 0.5 (flat faces only); a few degrees also merges gently curved faces",
+                    ));
+                }
+                self.run_edit(tx, op, idx, |m| edit_ops::tidy(m, a))
             }
             Command::DeleteFaces {
                 object,
@@ -3534,6 +3558,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::SetMaterial { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
+        | Command::Tidy { object, .. }
         | Command::Tag { object, .. }
         | Command::Untag { object, .. }
         | Command::TransferWeights { object, .. }

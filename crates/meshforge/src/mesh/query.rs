@@ -250,9 +250,63 @@ impl Mesh {
                 p2(scratch[(i + 2) % m]),
             ) >= 0.0
         });
+        // A triangle (a, b, c) is a sliver at a when a lies on the line of
+        // b, c: e.g. a fan from v0 across a straight side through v0 with a
+        // vertex in the middle (a T-junction, as `tidy` leaves).
+        let sliver = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+            let l = |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+            cross2(a, b, c) <= 1e-5 * l(a, b) * l(a, c)
+        };
+        let any_sliver = |tris: &[[HalfEdgeId; 3]]| {
+            tris.iter().any(|t| {
+                let [a, b, c] = t.map(|h| p2(h.0));
+                sliver(a, b, c) || sliver(b, c, a) || sliver(c, a, b)
+            })
+        };
+        // Convex up to rounding: no corner turns back by more than 1e-5 rad.
+        let nearly_convex = (0..m).all(|i| {
+            let (a, b, c) = (
+                p2(scratch[i]),
+                p2(scratch[(i + 1) % m]),
+                p2(scratch[(i + 2) % m]),
+            );
+            let l = |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+            cross2(a, b, c) >= -1e-5 * l(a, b) * l(b, c)
+        });
+        // For a (nearly) convex polygon with straight runs: clip only real
+        // corners, never one whose removal leaves the rest on one line (a
+        // convex polygon always has such a corner). No sliver triangles.
+        let strict = |poly: &mut Vec<u32>, out: &mut Vec<[HalfEdgeId; 3]>| {
+            let q0 = p2(poly[0]);
+            let mut area2: f32 = (1..poly.len() - 1)
+                .map(|i| cross2(q0, p2(poly[i]), p2(poly[i + 1])))
+                .sum();
+            while poly.len() > 3 {
+                let k = poly.len();
+                let pick = (0..k).find(|&i| {
+                    let (a, b, c) = (p2(poly[(i + k - 1) % k]), p2(poly[i]), p2(poly[(i + 1) % k]));
+                    !sliver(b, c, a) && area2 - cross2(a, b, c) > 1e-5 * area2
+                });
+                let Some(i) = pick else { break };
+                let (ia, ic) = ((i + k - 1) % k, (i + 1) % k);
+                area2 -= cross2(p2(poly[ia]), p2(poly[i]), p2(poly[ic]));
+                out.push([id(poly[ia]), id(poly[i]), id(poly[ic])]);
+                poly.remove(i);
+            }
+            for i in 1..poly.len() - 1 {
+                out.push([id(poly[0]), id(poly[i]), id(poly[i + 1])]);
+            }
+        };
+        let start = out.len();
+        let orig: Vec<u32> = if nearly_convex { scratch.clone() } else { Vec::new() };
         if convex {
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
+            }
+            if nearly_convex && any_sliver(&out[start..]) {
+                out.truncate(start);
+                let mut poly = orig;
+                strict(&mut poly, out);
             }
             return;
         }
@@ -289,6 +343,11 @@ impl Mesh {
             }
         }
         out.push([id(scratch[0]), id(scratch[1]), id(scratch[2])]);
+        if nearly_convex && any_sliver(&out[start..]) {
+            out.truncate(start);
+            let mut poly = orig;
+            strict(&mut poly, out);
+        }
     }
 }
 

@@ -674,6 +674,8 @@ impl Session {
             Command::DeleteObject { .. }
             | Command::RenameObject { .. }
             | Command::MergeByDistance { .. }
+            // Only merges faces and removes vertices.
+            | Command::Tidy { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }
             | Command::Select { .. }

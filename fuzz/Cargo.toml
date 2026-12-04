@@ -110,3 +110,10 @@ path = "fuzz_targets/fit.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tidy"
+path = "fuzz_targets/tidy.rs"
+test = false
+doc = false
+bench = false

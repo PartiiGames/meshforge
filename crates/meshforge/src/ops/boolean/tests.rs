@@ -554,6 +554,46 @@ proptest! {
     }
 
     #[test]
+    fn tidy_keeps_results_closed_and_unmoved(
+        sx in prop::array::uniform3(0.3f32..2.0),
+        r in 0.1f32..0.9, h in 0.3f32..3.0, seg in 3u32..40,
+        sr in 0.2f32..1.2, ss in 4u32..24, sg in 3u32..12,
+        tc in prop::array::uniform3(-0.8f32..0.8),
+        ts in prop::array::uniform3(-0.8f32..0.8),
+        rot in prop::array::uniform3(-1.6f32..1.6),
+    ) {
+        // `tidy: true` gives the same solid (closed, valid, same volume, no
+        // moved vertex, never more faces), and a full tidy on top of it is
+        // valid and idempotent.
+        let mut bx = Mesh::cube(1.0);
+        for p in bx.positions_mut() {
+            for k in 0..3 { p[k] *= sx[k]; }
+        }
+        let cyl = transformed(Mesh::cylinder(r, h, seg, true), rot, 1.0, tc);
+        let sph = moved(Mesh::uv_sphere(sr, ss, sg), ts);
+        let tidy_opts = BooleanOptions { tidy: true, ..opts() };
+        for (a, b, what) in [(&bx, &cyl, "box/cylinder"), (&bx, &sph, "box/sphere"), (&cyl, &sph, "cylinder/sphere")] {
+            for op in [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection] {
+                let plain = run(a, b, op);
+                let t = boolean(a, b, op, &tidy_opts).unwrap();
+                let what = format!("{what} {} tidy", op.as_str());
+                let vt = check_with(&t, &what, true);
+                let vp = volume(&plain);
+                prop_assert!((vt - vp).abs() <= 1e-5 * vp.abs().max(1e-3), "{what}: volume {vp} -> {vt}");
+                prop_assert!(t.num_faces() <= plain.num_faces());
+                let set: std::collections::HashSet<[u32; 3]> =
+                    plain.positions().iter().map(|p| p.map(f32::to_bits)).collect();
+                prop_assert!(t.positions().iter().all(|p| set.contains(&p.map(f32::to_bits))), "{what}: a vertex moved");
+                let mut full = t.clone();
+                crate::ops::tidy(&mut full, &crate::ops::TidyOptions::default());
+                check_with(&full, &format!("{what} full"), true);
+                let mut again = full.clone();
+                prop_assert!(!crate::ops::tidy(&mut again, &crate::ops::TidyOptions::default()).changed, "{what}: tidy not idempotent");
+            }
+        }
+    }
+
+    #[test]
     fn lattice_configurations(sa in shape(), sb in shape(), la in lattice(), lb in lattice()) {
         let fix = |s: &Shape| match s { Shape::Cube(_) => Shape::Cube(1.0), x => x.clone() };
         let a = transformed(make(&fix(&sa)), la.0, 1.0, la.1);

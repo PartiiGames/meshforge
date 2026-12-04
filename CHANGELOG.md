@@ -48,6 +48,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (breaking)
 
+- `boolean` merges the coplanar triangles its cut leaves back into convex
+  polygons by default (`"tidy"`, default true; `"tidy":false` keeps the
+  raw triangles): a wall around a window cut is four quads, not a fan of
+  slivers. Positions, volume and closedness are unchanged; face counts and
+  ids after a boolean differ from 0.3.x. `ops::BooleanOptions` gains
+  `tidy` (default `false` in the library) and `BooleanStats` gains
+  `tidy_faces_merged` and `tidy_vertices_removed`.
 - `revolve` without `closed`: a profile whose last point repeats its first
   (an outline drawn back to its start) no longer fails. The repeat is
   dropped with a warning; off the axis the profile is read as closed, on
@@ -77,6 +84,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- `tidy` op (`{"op":"tidy","object":"wall","angle_deg":0.5}`) and
+  `ops::tidy`: merges coplanar faces with the same material, tags and UV
+  chart into convex polygons and dissolves vertices left on straight
+  edges; no vertex moves, idempotent. The reply carries `tidy` (`faces`,
+  `tris` before/after, `vertices_removed`). Fuzz target `tidy`.
 - `rename_object` (`{"op":"rename_object","object":"a","name":"b"}`):
   undoable, `object_exists` if the name is taken (the hint suggests a free
   name).

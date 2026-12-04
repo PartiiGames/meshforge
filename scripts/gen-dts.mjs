@@ -246,6 +246,8 @@ const API = `declare module "meshforge" {
     checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
     /** create_skeleton, and auto_weights with inline joints: the new skeleton (tips: the <name>_end joints added). */
     skeleton?: { name: string; joints: number; tips?: string[] };
+    /** tidy: face and triangle counts [before, after], vertices removed. */
+    tidy?: { faces: [number, number]; tris: [number, number]; vertices_removed: number };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */

@@ -407,6 +407,49 @@ fn array_grid_and_upright_radial_cli() {
 }
 
 #[test]
+fn tidy_and_boolean_tidy_cli() {
+    // A wall minus a window through a session: boolean with tidy false
+    // leaves a triangle fan, tidy merges it into 16 faces; a boolean with
+    // the default tidy gives the same faces directly.
+    let d = tmpdir("tidy");
+    let setup = |tidy: &str| {
+        format!(
+            r#"[{{"op":"create_primitive","kind":"cube","name":"wall","size":[2,2,0.2]}},
+{{"op":"create_primitive","kind":"cube","name":"win","size":[0.8,0.8,1],"center":[0.1,0.2,0]}},
+{{"op":"boolean","object":"wall","with":"win","mode":"difference"{tidy}}},
+{{"op":"delete_object","object":"win"}}]"#
+        )
+    };
+    std::fs::write(d.join("raw.json"), setup(r#","tidy":false"#)).unwrap();
+    let r = run_in(&d, &["apply", "raw.json", "--session", "w.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &["apply", "--session", "w.mfs", "-e", r#"{"op":"tidy","object":"wall"}"#],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["result"]["tidy"]["faces"][1], 16, "{j}");
+    assert!(j["result"]["tidy"]["faces"][0].as_u64().unwrap() > 16, "{j}");
+    let r = run_in(&d, &["info", "w.mfs", "--json"], None);
+    assert_eq!(r.json()["totals"]["faces"], 16);
+    std::fs::write(d.join("tidy.json"), setup("")).unwrap();
+    let r = run_in(&d, &["apply", "tidy.json", "-o", "w.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["info", "w.glb", "--json"], None);
+    assert_eq!(r.json()["totals"]["triangles"], 32);
+    // Errors carry a hint.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "w.mfs", "-e", r#"{"op":"tidy","object":"wall","angle_deg":45}"#],
+        None,
+    );
+    let e = assert_fixable(&r, 1);
+    assert_eq!(e["error"]["field"], "angle_deg");
+}
+
+#[test]
 fn stl_round_trip_cli() {
     let d = tmpdir("stl");
     let r = run_in(
@@ -2293,7 +2336,7 @@ fn ops_index_signatures_and_several_ops() {
     assert_eq!(j["signatures"][0]["op"], "boolean");
     assert_eq!(
         j["signatures"][0]["sig"],
-        "object: string, with: string, mode: union|difference|intersection"
+        "object: string, with: string, mode: union|difference|intersection, tidy?: bool = true"
     );
     assert_eq!(j["signatures"][0]["example"]["op"], "boolean");
     // --sig alone: every op; every example in it parses as a command.

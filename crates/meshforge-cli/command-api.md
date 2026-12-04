@@ -345,8 +345,8 @@ Faces carry tags: names that say what a face is, so you can select it
 without ids or boxes. A face can have several. Tags follow their faces
 through every edit: faces split by `subdivide`, `loop_cut`, `bevel` or a
 boolean keep their parent's tags, `mirror`, `array`, `merge_by_distance`,
-`join` and `duplicate` keep them, and `decimate` keeps them on the faces
-that survive. Tags never change geometry or the exported file.
+`join` and `duplicate` keep them, `tidy` merges only faces with the same
+tags, and `decimate` keeps them on the faces that survive. Tags never change geometry or the exported file.
 
 | tag | written by |
 |---|---|
@@ -1140,7 +1140,10 @@ minus `with`) or `intersection`. Both objects must be closed (watertight);
 `with` is left unchanged (delete it with `delete_object` if it was only a
 cutter). The result is closed and manifold, robust to coplanar faces, shared
 edges and touching solids (exact arithmetic). Faces the other object does not
-cut keep their polygons; cut faces are triangulated. UVs and other corner
+cut keep their polygons; cut faces are triangulated, then (`"tidy"`, default
+true) their coplanar triangles are merged back into convex polygons as by
+[`tidy`](#tidy): a wall around a window cut becomes four quads, not a fan of
+slivers. `"tidy":false` keeps the raw triangles. UVs and other corner
 layers are interpolated on cut faces, face layers such as `material` are
 copied from the source face. Faces of `with` that have no material take
 `object`'s most used material, so a drilled hole's walls match the object
@@ -1173,6 +1176,33 @@ is open (has boundary edges), with a hint: `merge_by_distance` welds
 cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
+
+### tidy
+
+Merges coplanar faces back into clean convex polygons and dissolves
+vertices left in the middle of straight edges: the clean-up for the
+triangle fans of booleans (`boolean` already does it on its cut faces) and
+of imported triangle meshes, before `bevel` or `inset`. Two faces merge when
+their normals are within `angle_deg` (default 0.5, at most 30), they carry
+the same material and tags, their UVs (and other corner layers) are
+continuous and one affine map across them (one UV chart, no seam), and the
+union is still a convex polygon. A hole is never made: a wall around a
+window becomes four quads. A vertex left inside a merged face is removed;
+no vertex moves. Tags and materials stay on the merged faces. Running it
+twice changes nothing the second time.
+
+```json
+{"op":"tidy","object":"plate"}
+```
+
+```json
+{"op":"tidy","object":"plate","angle_deg":2}
+```
+
+Result: `tidy` with `faces` and `tris` (`[before, after]`) and
+`vertices_removed`; `renumbered: true` when anything changed (a selected
+face maps to the polygon it joined). A warning says when nothing could
+merge. Errors: `invalid_argument` (field `angle_deg`) outside 0 to 30.
 
 ### checkpoint / restore / list_checkpoints / drop_checkpoint
 

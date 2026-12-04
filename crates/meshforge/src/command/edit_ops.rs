@@ -51,6 +51,8 @@ pub(crate) struct OpOutcome {
     pub uv: Option<super::types::UvInfo>,
     /// `bevel` of edges: edges bevelled.
     pub edges: Option<usize>,
+    /// `tidy` statistics.
+    pub tidy: Option<super::types::TidyInfo>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -330,6 +332,7 @@ pub(crate) fn boolean(
     other: &Mesh,
     mode: BooleanMode,
     max_faces: usize,
+    tidy: bool,
 ) -> OpResult {
     let op = match mode {
         BooleanMode::Union => crate::ops::BooleanOp::Union,
@@ -338,6 +341,7 @@ pub(crate) fn boolean(
     };
     let opts = crate::ops::BooleanOptions {
         max_faces: Some(max_faces),
+        tidy,
         ..Default::default()
     };
     let r = crate::ops::boolean_with_report(mesh, other, op, &opts).map_err(|e| match e {
@@ -369,6 +373,48 @@ pub(crate) fn boolean(
     Ok(OpOutcome {
         remap: Some(remap),
         warnings: r.warnings,
+        ..Default::default()
+    })
+}
+
+/// Merge coplanar faces into convex polygons and dissolve collinear
+/// vertices (`angle_deg` checked by the caller). Renumbers if anything
+/// changed: each old face maps to the polygon it joined.
+pub(crate) fn tidy(mesh: &mut Mesh, angle_deg: f32) -> OpResult {
+    let r = crate::ops::tidy(
+        mesh,
+        &crate::ops::TidyOptions {
+            angle_deg,
+            ..Default::default()
+        },
+    );
+    let info = super::types::TidyInfo {
+        faces: [r.faces_before, r.faces_after],
+        tris: [r.triangles_before, r.triangles_after],
+        vertices_removed: r.removed_vertices,
+    };
+    if !r.changed {
+        return Ok(OpOutcome {
+            warnings: vec![format!(
+                "tidy: no coplanar faces to merge within {angle_deg} degrees (faces differ in material, tags or UV chart, or would not form convex polygons); nothing changed"
+            )],
+            tidy: Some(info),
+            ..Default::default()
+        });
+    }
+    let id = |x: Option<u32>| x.unwrap_or(u32::MAX);
+    let remap = Remap {
+        vertices: r
+            .vertex_map
+            .iter()
+            .map(|v| id(v.map(|v| v.raw())))
+            .collect(),
+        halfedges: Vec::new(),
+        faces: r.face_map.iter().map(|f| id(f.map(|f| f.raw()))).collect(),
+    };
+    Ok(OpOutcome {
+        remap: Some(remap),
+        tidy: Some(info),
         ..Default::default()
     })
 }

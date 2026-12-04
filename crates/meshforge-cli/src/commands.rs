@@ -206,6 +206,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "displace",
             "delete_faces",
             "merge_by_distance",
+            "tidy",
             "decimate",
             "uv_unwrap",
             "set_material",

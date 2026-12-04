@@ -116,6 +116,8 @@ declare module "meshforge" {
     checkpoints?: { list: { name: string; objects: number; bytes: number }[]; bytes: number; memory_cap: number; max_checkpoints: number };
     /** create_skeleton, and auto_weights with inline joints: the new skeleton (tips: the <name>_end joints added). */
     skeleton?: { name: string; joints: number; tips?: string[] };
+    /** tidy: face and triangle counts [before, after], vertices removed. */
+    tidy?: { faces: [number, number]; tris: [number, number]; vertices_removed: number };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
@@ -788,6 +790,17 @@ declare module "meshforge" {
     with: string;
     /** union, difference (object minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
+    /** Merge the coplanar triangles the cut leaves back into convex polygons (as the tidy op). false keeps the raw triangles. Default true. */
+    tidy?: boolean;
+  }
+  /** Merges coplanar faces with the same material, tags and UV chart into convex polygons, and dissolves vertices left on straight edges: cleans the triangle fans of booleans and triangle imports before bevel or inset. No vertex moves; every id of object is renumbered (a selected face maps to the polygon it joined).
+   *  @example {"object":"plate","op":"tidy"} */
+  export interface TidyCommand {
+    op: "tidy";
+    /** Object name. */
+    object: string;
+    /** Faces whose normals differ by at most this many degrees count as coplanar. Default 0.5. Range >= 0, <= 30. */
+    angle_deg?: number;
   }
   /** Saves the whole scene (objects, selections, modifiers, skeletons, materials) under a name, to restore later; an existing name is replaced. Cheap: unchanged objects are shared, not copied. Not an undo step. Checkpoints are bounded (512 MB, 64 by default) and never dropped automatically: over the cap fails with checkpoint_limit.
    *  @example {"name":"before_bevel","op":"checkpoint"} */
@@ -1164,6 +1177,7 @@ declare module "meshforge" {
     | DuplicateCommand
     | JoinCommand
     | BooleanCommand
+    | TidyCommand
     | CheckpointCommand
     | RestoreCommand
     | ListCheckpointsCommand

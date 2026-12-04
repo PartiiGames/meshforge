@@ -43,6 +43,9 @@
 //!    passes `validate`; the clean-up is dropped if it cannot keep the mesh
 //!    closed and manifold.
 //!
+//! 7. **Tidy** (optional, [`BooleanOptions::tidy`]): the coplanar triangles
+//!    of cut faces are merged back into convex polygons (`ops::tidy`).
+//!
 //! The output is closed and manifold whenever both inputs are closed (each
 //! vertex has a disk neighbourhood; where two solids touch along an edge or
 //! at a vertex, that edge/vertex is duplicated rather than shared by four
@@ -106,6 +109,11 @@ pub struct BooleanOptions {
     /// on the output face count, computed after the intersection pass but
     /// before re-triangulating, exceeds this. `None` (default): no limit.
     pub max_faces: Option<usize>,
+    /// Merge the coplanar triangles the cut left back into convex polygons
+    /// and dissolve vertices left on straight edges ([`crate::ops::tidy`]
+    /// on the result's triangles, default angle). Default `false`. Ignored
+    /// with `triangulate_all`.
+    pub tidy: bool,
 }
 
 impl Default for BooleanOptions {
@@ -114,6 +122,7 @@ impl Default for BooleanOptions {
             triangulate_all: false,
             delaunay: true,
             max_faces: None,
+            tidy: false,
         }
     }
 }
@@ -213,6 +222,11 @@ pub struct BooleanStats {
     /// Zero-volume shells (films where the solids only touch) removed by
     /// the clean-up.
     pub films_removed: usize,
+    /// Faces removed by `tidy` (merged into polygons).
+    pub tidy_faces_merged: usize,
+    /// Vertices removed by `tidy` (inside merged polygons or on straight
+    /// edges).
+    pub tidy_vertices_removed: usize,
 }
 
 /// A boolean result with warnings and counters.
@@ -485,6 +499,23 @@ pub fn boolean_with_report(
         stats.slivers_collapsed = cs.collapsed;
         stats.slivers_flipped = cs.flipped;
         stats.films_removed = cs.films;
+    }
+    if opts.tidy && !opts.triangulate_all {
+        let mask: Vec<bool> = (0..mesh.face_slots())
+            .map(|f| {
+                let f = crate::handles::FaceId::new(f as u32);
+                mesh.is_face_alive(f) && mesh.face_degree(f) == 3
+            })
+            .collect();
+        let r = crate::ops::tidy(
+            &mut mesh,
+            &crate::ops::TidyOptions {
+                faces: Some(mask),
+                ..Default::default()
+            },
+        );
+        stats.tidy_faces_merged = r.faces_before - r.faces_after;
+        stats.tidy_vertices_removed = r.removed_vertices;
     }
     let mut warnings = Vec::new();
     if subs.iter().all(|s| s.cut.is_empty()) {

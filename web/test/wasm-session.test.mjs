@@ -323,3 +323,26 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   assert.equal(ok.result.skin.detail, undefined);
   s.free();
 });
+
+test('boolean tidy and the tidy op through the wasm build', () => {
+  const s = new Session();
+  const wall = (tidy) => [
+    { op: 'create_primitive', kind: 'cube', name: 'wall', size: [2, 2, 0.2] },
+    { op: 'create_primitive', kind: 'cube', name: 'win', size: [0.8, 0.8, 1], center: [0.1, 0.2, 0] },
+    { op: 'boolean', object: 'wall', with: 'win', mode: 'difference', ...(tidy === undefined ? {} : { tidy }) },
+    { op: 'delete_object', object: 'win' },
+  ];
+  assert.equal(run(s, wall(false)).ok, true);
+  const raw = run(s, { op: 'query', object: 'wall' }).result.counts.faces;
+  assert.ok(raw > 16, `raw faces ${raw}`);
+  const r = run(s, { op: 'tidy', object: 'wall' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.result.tidy.faces, [raw, 16]);
+  assert.deepEqual(r.result.tidy.tris[1], 32);
+  const t = new Session();
+  assert.equal(run(t, wall()).ok, true);
+  assert.equal(run(t, { op: 'query', object: 'wall' }).result.counts.faces, 16);
+  const e = run(s, { op: 'tidy', object: 'wall', angle_deg: 90 });
+  assert.equal(e.ok, false);
+  assert.equal(e.error.field, 'angle_deg');
+});

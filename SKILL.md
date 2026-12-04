@@ -36,7 +36,8 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   nothing selected: the whole object.
   `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0],"pivot":"origin"}`
 - `boolean` object, with, mode union|difference|intersection; closed
-  operands; `with` stays: delete it.
+  operands; `with` stays: delete it. `tidy` object merges flat triangle
+  fans (imports) into clean polygons; booleans do it already.
 - `delete_object` object. `duplicate` object, name?, translate?.
 - `set_material` object, name?, color? linear [r,g,b], target?=object|selection.
 - `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,

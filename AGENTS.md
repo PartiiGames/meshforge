@@ -65,7 +65,7 @@ voids old ids, so select again.
 |---|---|
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
-| `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
+| `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`, `tidy?`=true (cut faces come back as clean convex polygons). Both closed; `with` stays (delete a cutter). `tidy` `object` does the same for imported triangle fans. |
 | `delete_object` | `object` |
 | `duplicate` | `object`, `name?`, `translate?`, `rotate_deg?`, `scale?` |
 | `set_material` | `object`, `name?`, `color?` linear [r,g,b(,a)], `metallic?`=0, `roughness?`=0.8, `target?`=`object`\|`selection` |

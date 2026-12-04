@@ -41,6 +41,7 @@ fuzz_target!(|data: &[u8]| {
         triangulate_all: flags & 0x08 != 0,
         delaunay: flags & 0x10 == 0,
         max_faces,
+        tidy: flags & 0x20 != 0,
     };
     let (va, vb) = (volume(&a), volume(&m));
     assert!(va > 0.0 && vb > 0.0, "operands must be positively oriented");

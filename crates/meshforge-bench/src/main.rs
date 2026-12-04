@@ -732,11 +732,20 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
             // before timing the modifier).
             let b = gen_input_b(input)?.mesh()?;
             let b_counts = counts(&b);
+            // `"tidy": true` (not in the published cases): merge the cut's
+            // coplanar triangles back into polygons, to measure its cost.
+            let opts = BooleanOptions {
+                tidy: p.get("tidy").and_then(Value::as_bool).unwrap_or(false),
+                ..BooleanOptions::default()
+            };
             Ok((
-                format!("meshforge::ops::boolean ({})", mode.as_str()),
+                format!(
+                    "meshforge::ops::boolean ({}{})",
+                    mode.as_str(),
+                    if opts.tidy { ", tidy" } else { "" }
+                ),
                 Box::new(move |m| {
-                    let (t, r) =
-                        timed(|| boolean_with_report(&m, &b, mode, &BooleanOptions::default()));
+                    let (t, r) = timed(|| boolean_with_report(&m, &b, mode, &opts));
                     let r = r.map_err(|e| e.to_string())?;
                     let out = r.mesh;
                     // Blender triangulates differently, so the comparison is
@@ -750,6 +759,8 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                         "warnings": r.warnings,
                         "new_points": r.stats.new_points,
                         "split_triangles": r.stats.split_triangles,
+                        "faces": out.num_faces(),
+                        "tidy_faces_merged": r.stats.tidy_faces_merged,
                     });
                     Ok((t, out, extra))
                 }),

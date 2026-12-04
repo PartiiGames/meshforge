@@ -868,10 +868,12 @@ fn bevel_clamp_is_local_bench_bracket() {
         &mut s,
         json!({"op":"bevel","object":"bracket","select":{"edges":"between","a":{"faces_facing":[0,1,0]},"b":{"faces_facing":[0,0,1]}},"width":4,"segments":16,"profile":0.5}),
     );
-    assert_eq!(r["edges"], 16, "the selector's edge count is in the reply");
+    // 8 edges: the top edge and 7 rim facets (booleans tidy their cuts, so
+    // the rims have fewer, longer facets than the 15 of untidied triangles).
+    assert_eq!(r["edges"], 8, "the selector's edge count is in the reply");
     let w = warnings(&r);
     assert!(w.contains("clamped to as little as"), "{w}");
-    assert!(w.contains("on 15 of the 16 bevelled edges"), "{w}");
+    assert!(w.contains("on 7 of the 8 bevelled edges"), "{w}");
     assert!(w.contains("the other 1 keeps the full width"), "{w}");
     // The top edge got the full 4 mm round: the corner is cut away, the
     // material 4 mm in is kept.

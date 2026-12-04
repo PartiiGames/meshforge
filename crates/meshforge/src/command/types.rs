@@ -721,6 +721,20 @@ pub enum Command {
         with: String,
         /// `union`, `difference` (object minus with) or `intersection`.
         mode: BooleanMode,
+        /// Merge the coplanar triangles the cut leaves back into convex
+        /// polygons (see `tidy`). Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tidy: Option<bool>,
+    },
+    /// Merges coplanar faces (same material, tags and UV chart) into convex
+    /// polygons and dissolves vertices left on straight edges. No vertex
+    /// moves.
+    Tidy {
+        /// Object name.
+        object: String,
+        /// Coplanarity tolerance in degrees (default 0.5, at most 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
     },
     /// Saves the whole scene (objects, selections, modifiers, skeletons,
     /// materials) under a name. Unchanged objects are shared, not copied.
@@ -1437,6 +1451,7 @@ pub const ALL_OPS: &[&str] = &[
     "duplicate",
     "join",
     "boolean",
+    "tidy",
     "checkpoint",
     "restore",
     "list_checkpoints",
@@ -1500,6 +1515,7 @@ impl Command {
             Command::Duplicate { .. } => "duplicate",
             Command::Join { .. } => "join",
             Command::Boolean { .. } => "boolean",
+            Command::Tidy { .. } => "tidy",
             Command::Checkpoint { .. } => "checkpoint",
             Command::Restore { .. } => "restore",
             Command::ListCheckpoints {} => "list_checkpoints",
@@ -1578,6 +1594,17 @@ pub enum UvRotate {
     Ninety,
     /// Any angle (minimum-area rectangle) plus 90 degree steps.
     Arbitrary,
+}
+
+/// What `tidy` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TidyInfo {
+    /// `[before, after]` face count.
+    pub faces: [usize; 2],
+    /// `[before, after]` triangle count (as exported).
+    pub tris: [usize; 2],
+    /// Vertices removed (inside merged faces or on straight edges).
+    pub vertices_removed: usize,
 }
 
 /// What `uv_unwrap` produced (see `meshforge::uv::metrics` for definitions).
@@ -2671,6 +2698,9 @@ pub struct CommandResult {
     /// `uv_unwrap` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `tidy`: faces and triangles before/after, vertices removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tidy: Option<TidyInfo>,
     /// `bevel` of edges: how many edges the target matched and were
     /// bevelled (so a selector that caught more than meant shows).
     #[serde(skip_serializing_if = "Option::is_none")]
