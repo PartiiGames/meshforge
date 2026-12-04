@@ -62,9 +62,9 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 
 ## Benchmarks against Blender
 
-![meshforge vs headless Blender 5.0.1, speed per op](bench-results/blender-d1d6281/speed.png)
+![meshforge vs headless Blender 5.0.1, speed and memory per op](bench-results/blender-a82648b/board.png)
 
-Every case of the harness in one run: meshforge at d1d6281 (main after 0.4.0) and headless Blender 5.0.1 on the same boat.dev xlarge VM (16 vCPU), 4 threads each, 3 paired rounds (median, range in grey), 1-minute load 0.90 at the start of timing. Geometric mean 4.36x over the 30 cases with matching output; 24 of those 30 are faster than Blender, 6 are slower and listed in orange. Raw numbers: [results.json](bench-results/blender-d1d6281/results.json).
+Every case of the harness in one run: meshforge at a82648b (main) and headless Blender 5.0.1 on the same boat.dev xlarge VM (16 vCPU), 4 threads each, 3 paired rounds, 1-minute load 0.89 at the start of timing. Speed: 30 of 32 cases faster than Blender, geometric mean 5.98x. Peak memory (each op's own extra memory, measured in a fresh process per op on each side with the allocator and kernel peak reset first; method in [bench-blender/README.md](bench-blender/README.md)): 23 of 30 cases use less, geometric mean 1.85x less. Where meshforge is slower or uses more it is shown in orange. Numbers: [board.md](bench-results/blender-a82648b/board.md).
 
 The table below is from earlier single runs on quiet farm nodes, with the quality measure of each row.
 
