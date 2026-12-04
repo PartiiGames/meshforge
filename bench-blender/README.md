@@ -426,13 +426,14 @@ cube read 14.1 MiB), and on the tiny cases 0.5-4.5 MiB. The Revolve case
 picks Blender's normal flip with a 16-step probe revolve before the measured
 call (the orientation does not depend on the step count), so the probe
 leaves almost no freed pages behind; a full-size probe made the measured
-call reuse its pages (0 MiB in 2 of 3 rounds). RSS counts touched pages, not
+call reuse its pages (0 MiB in 2 of 3 rounds). Likewise text_ttf's setup
+evaluates probe glyphs (cap height, kerning steps): its memory child gets the
+timing process's probe results (`--mem-setup`) instead of probing again (with
+probes the measured call read 0 MiB). RSS counts touched pages, not
 reserved address space. If `clear_refs` is not writable, `method` says
 `noreset (lower bound)` and `status` is `unknown` unless the op raised the
 old peak; off Linux `status` is `unsupported`. `MESHFORGE_BENCH_MEM=0` skips
 the pass on both sides.
-
-RESULTS-PLACEHOLDER
 
 ## meshforge-bench: the contract for the Rust side
 

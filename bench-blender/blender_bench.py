@@ -1104,6 +1104,16 @@ class Text:
         self.body = p["text"]
         self.depth = float(p["depth"])
         self.res = int(p["curve_segments"])
+        setup = case.get("_mem_setup")
+        if setup:
+            # Memory-pass child: the timing process's probe results, so no
+            # untimed probe evaluations leave freed pages for the measured
+            # call (README "Peak memory").
+            self.h_at_size1 = setup["h_at_size1"]
+            self.depth_at_size1 = setup["depth_at_size1"]
+            self.size = setup["size"]
+            self.kerns = [tuple(k) for k in setup["kerns"]]
+            return
         cu = self._curve("H", 1.0)
         obj = new_object("probe", cu)
         dg = bpy.context.evaluated_depsgraph_get()
@@ -1143,6 +1153,10 @@ class Text:
                 if not (1e-5 < step < 1.0):
                     raise ValueError(f"kerning step {step} for {a + c!r} out of range")
                 self.kerns.append((i - 1, a + c, v, step, v * world_per_unit_font / step))
+
+    def mem_setup(self):
+        return {"h_at_size1": self.h_at_size1, "depth_at_size1": self.depth_at_size1,
+                "size": self.size, "kerns": [list(k) for k in self.kerns]}
 
     def _curve(self, body, size):
         cu = bpy.data.curves.new("text", "FONT")
@@ -1434,6 +1448,7 @@ def script_args():
     ap.add_argument("--machine-out", default=None)
     ap.add_argument("--mesh-out", default=None, help="directory for the result meshes (bench-quality)")
     ap.add_argument("--mem-pass", action="store_true", help="child mode: one untimed op call per case, prints MEM <json>")
+    ap.add_argument("--mem-setup", default=None, help="child mode: JSON probe results from the timing process")
     return ap.parse_args(argv)
 
 
@@ -1477,6 +1492,11 @@ def _malloc_trim():
         return True
     except (OSError, AttributeError):
         return False
+
+
+# Untimed probe results of the timing process, handed to the memory child
+# (`--mem-setup`), for cases whose setup evaluates the op itself (text).
+MEM_SETUP = {}
 
 
 def mem_pass(op, i):
@@ -1525,6 +1545,8 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     if impl_name not in impls:
         raise ValueError("op %s has no impl %r (have %s)" % (case["op"], impl_name, sorted(impls)))
     op = impls[impl_name](base, case)
+    if hasattr(op, "mem_setup"):
+        MEM_SETUP[case["name"]] = op.mem_setup()
 
     times = []
     out_counts, extra = None, {}
@@ -1597,6 +1619,8 @@ def spawn_mem_child(args, name, threads):
         "--cases", os.path.abspath(args.cases), "--case", name, "--mem-pass", "--impl", args.impl]
     if threads is not None:
         cmd += ["--threads", str(threads)]
+    if name in MEM_SETUP:
+        cmd += ["--mem-setup", json.dumps(MEM_SETUP[name])]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     except (OSError, subprocess.SubprocessError) as e:
@@ -1741,6 +1765,8 @@ def main():
         bpy.ops.wm.read_factory_settings(use_empty=True)
         if args.mem_pass:
             try:
+                if args.mem_setup:
+                    case = dict(case, _mem_setup=json.loads(args.mem_setup))
                 m = mem_child(case, args.impl)
             except Exception as e:
                 m = {"status": "error", "error": repr(e)}
