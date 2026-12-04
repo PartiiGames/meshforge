@@ -13,7 +13,7 @@
 //!   outside `LOC_REGION` that changed by more than `LOC_FAIL` (0.002 of
 //!   weight) fails; the rows outside that changed at all (above
 //!   `common::ROW_CHANGE_EPS`, as in every locality check) are reported
-//!   without failing (design §20.10). Regions: `none` (nothing may change) and `belly`
+//!   without failing (design §20.10). Regions: `none` (nothing may change), `front-chest` and `belly`
 //!   (between the hips' and the `Spine2` joint's heights, in front of the
 //!   `Spine` joint, within 0.7 of the shoulders' half span of the midline;
 //!   the clavicle pass's own measure: the midline through the `Neck`
@@ -111,7 +111,8 @@ fn locality_vs_ref() {
         let inside: Box<dyn Fn(Point3) -> bool> = match region.as_str() {
             "none" => Box::new(|_| false),
             "belly" => Box::new(common::belly_region(&skel)),
-            x => panic!("LOC_REGION {x}: none or belly"),
+            "front-chest" => Box::new(front_chest_region(&skel)),
+            x => panic!("LOC_REGION {x}: none, belly or front-chest"),
         };
         let (mut inn, mut out, mut big, mut out_max, mut worst) = (0, 0, 0, 0.0f32, None);
         for v in 0..w.len() {
@@ -139,4 +140,22 @@ fn locality_vs_ref() {
         }
     }
     assert!(fails.is_empty(), "locality against the reference: {fails:#?}");
+}
+
+/// The clavicle pass's reach (design §18, §20.12): the trunk between the
+/// arm joints (|x − neck x| below the arm joint's), from a quarter of the
+/// way up from the hips joint to the neck to a tenth of that span above
+/// the neck joint, front and back (the back cap hands its excess to the
+/// spine chain too). The spread-boundary runs change rows only here.
+fn front_chest_region(s: &Skeleton) -> impl Fn(Point3) -> bool {
+    let j = |n: &str| {
+        let b = s.bones.iter().find(|b| b.name.rsplit(':').next() == Some(n)).unwrap_or_else(|| panic!("front-chest region: no {n} joint"));
+        [b.bind[12], b.bind[13], b.bind[14]]
+    };
+    let (hips, la, ra, nk) = (j("Hips"), j("LeftArm"), j("RightArm"), j("Neck"));
+    let (cx, span) = (nk[0], nk[1] - hips[1]);
+    move |p: Point3| {
+        let a = if (p[0] - cx) * (la[0] - cx) > 0.0 { la } else { ra };
+        p[1] > hips[1] + 0.25 * span && p[1] < nk[1] + 0.1 * span && (p[0] - cx).abs() < (a[0] - cx).abs()
+    }
 }
