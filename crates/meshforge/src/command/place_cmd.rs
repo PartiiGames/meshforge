@@ -8,8 +8,8 @@
 //! a house on terrain, a deck across banks, a rail on a deck.
 
 use super::contact_geo::{
-    add, basis, boxes_near, closest, crossing, d3, dot, f3, hull2, in_hull, inside, len, mul,
-    seg_cross2, sub, sweep, unit, Geo, V,
+    add, basis, boxes_near, closest, crossing, d3, dot, f3, hull2, in_hull, len, mul, seg_cross2,
+    sub, sunk_point, sweep, unit, Geo, V,
 };
 use super::fit_cmd::rotation_between;
 use super::types::*;
@@ -777,16 +777,18 @@ impl Session {
                     continue;
                 }
                 let (a, b) = (&geos[i], &geos[j]);
-                let (kind, dist) = if let Some(x) = crossing(a, b, tol64) {
+                let sunk = || {
+                    crossing(a, b, tol64)
+                        .or_else(|| sunk_point(a, b, tol64))
+                        .or_else(|| sunk_point(b, a, tol64))
+                };
+                let (kind, dist) = if let Some(x) = sunk() {
                     inter_pairs.push((i, j, x));
                     ("intersecting", 0.0)
                 } else {
                     let (dd, _, _) = closest(a, b, f64::INFINITY);
                     if dd <= tol64 {
                         ("contact", dd)
-                    } else if inside(b, a.p(a.verts[0])) || inside(a, b.p(b.verts[0])) {
-                        inter_pairs.push((i, j, a.p(a.verts[0])));
-                        ("intersecting", 0.0)
                     } else {
                         ("gap", dd)
                     }

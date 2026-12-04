@@ -390,13 +390,14 @@ fn lint_finds_a_floating_rail_and_passes_after_placing_it() {
     }
     let h = crate::command::hints::for_error(&e, None, &Env);
     assert!(h.contains("First fix") && h.contains("rail_left"), "{h}");
-    // A batch ending in the check fails as a whole.
+    // A batch ending in the check fails (the CLI then keeps the session).
     let out = run(
         &mut s,
         json!([{"op":"duplicate","object":"deck","name":"deck2"},{"op":"check_contacts","require":{"floating":0}}]),
     );
     assert_eq!(out["ok"], false);
-    assert!(s.objects.iter().all(|o| o.name != "deck2"));
+    assert_eq!(out["failed_index"], 1, "{out}");
+    ok(&mut s, json!({"op":"delete_object","object":"deck2"}));
     // The fix works.
     ok(&mut s, fix);
     ok(

@@ -1859,11 +1859,11 @@ side (default: the same as `mode`), plus `offset`:
 
 ```json
 [
-  {"op":"create_primitive","kind":"cube","name":"chest","size":1,"center":[8,0.5,0]},
-  {"op":"create_primitive","kind":"cube","name":"chest_lid","size":[1.1,0.1,1.1],"center":[9,3,1]},
-  {"op":"align","object":"chest_lid","to":"chest","axis":"y","mode":"min","target_mode":"max"},
-  {"op":"align","object":"chest_lid","to":"chest","axis":"x"},
-  {"op":"align","object":"chest_lid","to":"chest","axis":"z"}
+  {"op":"create_primitive","kind":"cube","name":"toybox","size":1,"center":[8,0.5,0]},
+  {"op":"create_primitive","kind":"cube","name":"toybox_lid","size":[1.1,0.1,1.1],"center":[9,3,1]},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"y","mode":"min","target_mode":"max"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"x"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"z"}
 ]
 ```
 
@@ -1888,8 +1888,9 @@ down to y = 0.
 
 `require` `{"floating":0}` (or any count, and `"intersecting":n`, where
 pairs with the ground do not count) makes the command fail with
-`check_failed` when more are found; put it last in a build batch, and the
-batch changes nothing until it passes:
+`check_failed` when more are found. Put it last in a build batch: `meshforge
+apply` keeps the session unchanged when any command fails, so the build
+lands only when it passes:
 
 ```json
 {"op":"check_contacts","ground":"hill","require":{"floating":0}}

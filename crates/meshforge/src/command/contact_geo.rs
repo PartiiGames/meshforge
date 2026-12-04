@@ -485,6 +485,31 @@ pub(crate) fn crossing(a: &Geo, b: &Geo, eps: f64) -> Option<V> {
     one(a, b).or_else(|| one(b, a))
 }
 
+/// A point of `a`'s surface (a vertex, an edge midpoint or a triangle
+/// centre) inside the closed mesh `b` deeper than `eps`: the solids
+/// overlap. Catches overlaps whose surfaces only cross along borders (two
+/// boxes with flush sides pushed into each other) and parts wholly inside.
+pub(crate) fn sunk_point(a: &Geo, b: &Geo, eps: f64) -> Option<V> {
+    if !b.closed {
+        return None;
+    }
+    let near = |p: V| (0..3).all(|k| p[k] > b.bbox.min[k] as f64 && p[k] < b.bbox.max[k] as f64);
+    let deep = |p: V| -> bool {
+        near(p)
+            && inside(b, p)
+            && b.bvh
+                .closest_point_f64(f3(p), f32::INFINITY)
+                .is_some_and(|h| len(sub(d3(h.point), p)) > eps)
+    };
+    let verts = a.verts.iter().map(|&v| a.p(v));
+    let mids = a.edges.iter().map(|e| mul(add(a.p(e[0]), a.p(e[1])), 0.5));
+    let cents = a.tris.iter().map(|t| {
+        let [x, y, z] = t.map(|v| a.p(v));
+        mul(add(add(x, y), z), 1.0 / 3.0)
+    });
+    verts.chain(mids).chain(cents).find(|&p| deep(p))
+}
+
 /// Distance from `x` (a point in triangle `v`'s plane, inside it) to the
 /// nearest of its edges' lines.
 fn inner_margin(x: V, v: &[V; 3]) -> f64 {

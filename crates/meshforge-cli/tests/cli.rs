@@ -2215,6 +2215,19 @@ fn place_and_check_contacts_round_trip() {
         json!({"op":"place","object":"rail_l","on":"deck"}),
         "{e}"
     );
+    // The failed batch left the session as it was: the rail is still down.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            ses,
+            "-e",
+            r#"{"op":"check_contacts","ground":"terrain","require":{"floating":0}}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
 }
 
 /// A collapsed brief batch drops lines: each export must still write its
