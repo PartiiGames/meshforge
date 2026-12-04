@@ -132,3 +132,65 @@ fn bevel_rejects_overflowing_width() {
         );
     }
 }
+
+/// fuzz target `text` (minimised input, 18 bytes; the font is its last
+/// 12): a font collection header claiming 0x78fe7278 faces made ttf-parser
+/// 0.25.1 size its offset table first and trip a debug assertion
+/// (parser.rs:770). `TtfFont::parse` now refuses such headers first. This
+/// workspace turns ttf-parser's debug assertions off in `dev`
+/// (`[profile.dev.package.ttf-parser]`), so here the test checks the error;
+/// crates that depend on meshforge get the assertions live in their debug
+/// builds, and so does `fuzz/` (`cargo fuzz run -a text <this input>`).
+#[cfg(feature = "ttf")]
+#[test]
+fn ttf_collection_header_too_short_is_an_error() {
+    use meshforge::text::TtfFont;
+    let input: &[u8] = b"\x0e\x00\x00\x00\x0e\x78ttcfszxrx\xferx";
+    assert_eq!(input.len(), 18);
+    for font in [
+        &input[6..],
+        b"ttcf",
+        b"ttcf\x00\x01\x00\x00",
+        b"ttcf\x00\x01\x00\x00\x00\x00\x00\x00",
+    ] {
+        assert!(TtfFont::parse(font.to_vec()).is_err(), "{font:?}");
+    }
+    #[cfg(feature = "command")]
+    {
+        let mut s = meshforge::command::Session::new();
+        let data: String = {
+            // base64 of the 12 font bytes
+            const A: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            input[6..]
+                .chunks(3)
+                .flat_map(|c| {
+                    let n = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+                    (0..4).map(move |i| A[(n >> (18 - 6 * i)) as usize & 63] as char)
+                })
+                .collect()
+        };
+        let r = s.apply_json(&format!(
+            r#"{{"op":"load_font","name":"f","data":"{data}"}}"#
+        ));
+        assert!(r.contains(r#""ok":false"#), "{r}");
+    }
+}
+
+/// fuzz target `text` (586-byte input; this file is its font, a damaged
+/// copy of the generated test font): a `cmap` format-12 subtable claiming a
+/// huge group count tripped the same ttf-parser debug assertion during
+/// glyph lookup (`Subtable12::parse`, format12.rs:43). `TtfFont::parse`
+/// now checks the 32-bit counts of cmap formats 10, 12, 13 and 14.
+#[cfg(feature = "ttf")]
+#[test]
+fn ttf_cmap_count_past_the_table_is_an_error() {
+    use meshforge::text::{FontError, TtfFont};
+    let font = include_bytes!("fuzz-inputs/ttf-cmap12-count.ttf");
+    match TtfFont::parse(font.to_vec()) {
+        Err(FontError::NotAFont(m)) => assert!(m.contains("cmap"), "{m}"),
+        other => panic!("expected a damaged-cmap error, got {other:?}"),
+    }
+    // The undamaged generated font still loads.
+    TtfFont::parse(meshforge::text::fixture::font()).unwrap();
+}
