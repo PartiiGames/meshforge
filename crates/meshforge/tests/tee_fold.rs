@@ -2041,8 +2041,9 @@ fn tee_older() {
 /// three rest vertices at |x| < 0.85 of the LeftUpperArm head's |x| and
 /// above the waist (Hips head y + 0.08·k) + 0.06·k. Prints:
 /// - the file's own tee rows, plain LBS and with the correctives keyed;
-/// - MakeHuman's and our body rows carried to the tee by [`tee_rows`];
-/// and for each the worst edge: where it is, its four vertices' rest
+/// - MakeHuman's and our body rows carried to the tee by [`tee_rows`].
+///
+/// For each, the worst edge: where it is, its four vertices' rest
 /// positions and rows, beside the file's (MakeHuman's) rows there.
 #[test]
 fn tee_older_panel() {

@@ -118,7 +118,7 @@ fn locality_vs_ref() {
         let mut body: std::collections::HashSet<[i64; 3]> = Default::default();
         let key = |p: Point3| p.map(|x| (x as f64 * 1e5).round() as i64);
         if mask_mode {
-            let tmp = std::env::temp_dir().join(format!("tpmask-{label}"));
+            let tmp = std::env::temp_dir().join(format!("tpmask-{}-{label}", std::process::id()));
             let sd = std::env::var("MF_TP").ok();
             std::env::remove_var("MF_TP");
             std::env::set_var("MF_TP_MASK_OUT", &tmp);
@@ -136,7 +136,7 @@ fn locality_vs_ref() {
         }
         let (pos, skel, w) = solve(&path);
         if mask_mode {
-            let tmp = std::env::temp_dir().join(format!("tpmask-{label}"));
+            let tmp = std::env::temp_dir().join(format!("tpmask-{}-{label}", std::process::id()));
             for l in std::fs::read_to_string(&tmp).unwrap_or_default().lines() {
                 let a: Vec<f32> = l.split_whitespace().map(|x| x.parse().unwrap()).collect();
                 mask.insert(key([a[0], a[1], a[2]]));
