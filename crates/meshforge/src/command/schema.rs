@@ -924,8 +924,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("text", "string", "The text; \\n starts a new line. Missing characters are left out with a warning. At most 10000 characters."),
             Field::opt("name", "string", "Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique."),
-            Field::opt("size", "number", "Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline.").def("1").positive(),
-            Field::opt("depth", "number", "Extrusion depth along Z; the text spans z = -depth/2 .. depth/2.").def("0.2").positive(),
+            Field::opt("size", "number", "Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline.").def("1").range(0.0001, 10000.0),
+            Field::opt("depth", "number", "Extrusion depth along Z; the text spans z = -depth/2 .. depth/2.").def("0.2").range(0.0001, 10000.0),
             Field::opt("align", "string", "Each line about x = 0: left (starts at 0), center, right (ends at 0).").def("\"center\"").enums(&["left", "center", "right"]),
             Field::opt("valign", "string", "The block about y = 0: baseline (first baseline at 0), top (first cap top), center (first cap top to last baseline, centred), bottom (last baseline).").def("\"center\"").enums(&["baseline", "top", "center", "bottom"]),
             Field::opt("letter_spacing", "number", "Extra space between letters as a fraction of size; negative tightens (below -1/7 letters can touch).").def("0").range(-1.0, 10.0),

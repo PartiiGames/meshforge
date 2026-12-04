@@ -992,9 +992,9 @@ declare module "meshforge" {
     text: string;
     /** Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique. */
     name?: string;
-    /** Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline. Default 1. Range > 0. */
+    /** Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline. Default 1. Range >= 0.0001, <= 10000. */
     size?: number;
-    /** Extrusion depth along Z; the text spans z = -depth/2 .. depth/2. Default 0.2. Range > 0. */
+    /** Extrusion depth along Z; the text spans z = -depth/2 .. depth/2. Default 0.2. Range >= 0.0001, <= 10000. */
     depth?: number;
     /** Each line about x = 0: left (starts at 0), center, right (ends at 0). Default "center". */
     align?: "left" | "center" | "right";

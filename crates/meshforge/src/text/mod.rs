@@ -694,8 +694,10 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
 }
 
 /// Builds the solid(s) for `text` in `font`. Lines are split at `\n`; a
-/// tab advances like 4 spaces. Callers check `size`, `depth`,
-/// `line_spacing` (> 0, finite), `bevel` (>= 0) and the length
+/// tab advances like 4 spaces. Callers check `size` and `depth` (the
+/// command layer allows 1e-4 ..= 1e4: far outside it positions or UVs
+/// overflow f32), `line_spacing` (> 0, finite), `letter_spacing` (finite;
+/// the command layer allows -1 ..= 10), `bevel` (>= 0) and the length
 /// ([`MAX_CHARS`]) first. A bevel wider than 0.45 x depth is narrowed to it.
 ///
 /// Fails only on a loaded font's outlines ([`TextError`]): too many points,

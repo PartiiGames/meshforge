@@ -50,3 +50,43 @@ fn bevel_steep_cone_apex_stays_closed() {
         }
     }
 }
+
+/// fuzz target `text`: `create_text` accepted any positive `size`, and a
+/// subnormal one (1e-42) gave the object infinite UVs (UV = position /
+/// size). Size and depth are now limited to 0.0001..=10000.
+#[cfg(feature = "command")]
+#[test]
+fn create_text_rejects_extreme_size_and_depth() {
+    use meshforge::attr::{AttrDomain, UV0};
+    use meshforge::command::Session;
+    for bad in [
+        r#"{"op":"create_text","text":"O","size":1e-42}"#,
+        r#"{"op":"create_text","text":"O","size":3e38}"#,
+        r#"{"op":"create_text","text":"O","depth":1e-40}"#,
+        r#"{"op":"create_text","text":"O","depth":2e29}"#,
+    ] {
+        let mut s = Session::new();
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
+        assert_eq!(r["ok"], false, "{bad}");
+        assert_eq!(r["error"]["code"], "invalid_argument", "{bad}: {r}");
+        assert!(
+            !r["error"]["hint"].as_str().unwrap_or("").is_empty(),
+            "{bad}: {r}"
+        );
+        assert!(s.objects().is_empty());
+    }
+    for good in [1e-4f32, 1.0, 1e4] {
+        let mut s = Session::new();
+        let r = s.apply_json(&format!(
+            r#"{{"op":"create_text","text":"OH","size":{good},"depth":{good},"name":"t"}}"#
+        ));
+        assert!(r.contains(r#""ok":true"#), "{good}: {r}");
+        let m = &s.object("t").unwrap().mesh;
+        m.validate().unwrap();
+        let uv = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+        assert!(
+            uv.iter().flatten().all(|x| x.is_finite()),
+            "size {good}: non-finite UV"
+        );
+    }
+}
