@@ -1703,7 +1703,6 @@ pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimi
     })
 }
 
-#[cfg(feature = "face")]
 /// Reads accessor `accessor` of a `.glb`/`.gltf` (embedded buffers) as
 /// floats, with `EXT_meshopt_compression` views decoded and normalised
 /// integers mapped to their float range. Returns the values and the
