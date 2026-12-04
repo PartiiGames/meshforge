@@ -175,7 +175,13 @@ Brief replies stay small however long the batch:
 * `objects` keeps the **last 32 summaries**, after the same marker;
 * each list in a `query` payload (`objects`, `skeletons`, `faces`,
   `vertices`, `selection.ids`) keeps its first 32 entries, and the payload
-  gets `"brief_truncated":{"truncated":n,"hint":"reply full, or query"}`.
+  gets `"brief_truncated":{"truncated":n,"hint":"reply full, or query"}`;
+* a brief `query` is lean: `counts` has `vertices`, `faces`, `triangles`,
+  `shells` and `boundary_loops` (no `edges`; `vertex_slots` /
+  `face_slots` only when deleted ids leave holes, that is when they differ
+  from the live counts; `evaluated` without `edges`), and `bbox` is left
+  out when the reply's `objects` summary carries the same box for that
+  object (a box that changed after the query stays).
 
 `error` and `warnings` are never cut.
 

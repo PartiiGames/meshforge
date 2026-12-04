@@ -279,6 +279,11 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
     }
     if detail.contains("unknown field") {
         let bad = first_backticked(detail).unwrap_or_default();
+        // A selector key at the top level (`"faces_facing":[0,1,0]` next
+        // to "op"): it belongs inside "select". Show the command fixed.
+        if let Some(fixed) = selector_moved_in(cmd, &bad) {
+            return format!("'{bad}' is a selector key: put it inside \"select\": {fixed}");
+        }
         let expected = expected_names(detail);
         let near = nearest(&bad, expected.iter().map(String::as_str), 1);
         let mut s = String::new();
@@ -315,6 +320,46 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
         Some(e) => format!("check the value types. {e}"),
         None => format!("check the command against {}", env.ops_ref(None)),
     }
+}
+
+/// `cmd` with a top-level selector key `key` moved into its `"select"`,
+/// when its op takes a `select` and `key` is a selector key of that kind.
+fn selector_moved_in(cmd: Option<&Value>, key: &str) -> Option<String> {
+    let c = cmd?.as_object()?;
+    let spec = schema::op_spec(c.get("op")?.as_str()?)?;
+    let sel = spec.fields.iter().find(|f| f.name == "select")?;
+    let keys = if sel.ty == "edge_selector" {
+        schema::EDGE_SELECTOR_KEYS
+    } else {
+        schema::SELECTOR_KEYS
+    };
+    if !keys.iter().any(|k| k.key == key) || spec.fields.iter().any(|f| f.name == key) {
+        return None;
+    }
+    // A "select" that already holds keys (or is not an object): moving
+    // more in would guess at a merge; the usual hint says enough.
+    match c.get("select") {
+        None => {}
+        Some(Value::Object(o)) if o.is_empty() => {}
+        Some(_) => return None,
+    }
+    let mut fixed = serde_json::Map::new();
+    let mut inner = serde_json::Map::new();
+    for (k, v) in c {
+        // Selector keys the op does not take itself (e.g. `within_deg`
+        // next to `faces_facing`) move in too.
+        let stray = keys
+            .iter()
+            .any(|s| s.key == k || s.options.iter().any(|o| o.name == k))
+            && !spec.fields.iter().any(|f| f.name == k);
+        if k != "op" && stray {
+            inner.insert(k.clone(), v.clone());
+        } else if k != "select" {
+            fixed.insert(k.clone(), v.clone());
+        }
+    }
+    fixed.insert("select".into(), Value::Object(inner));
+    Some(Value::Object(fixed).to_string())
 }
 
 /// The command that failed and the message prefix for it. `cmds` is what
@@ -486,6 +531,27 @@ mod tests {
             nearest("subdiv", ALL_OPS.iter().copied(), 1),
             vec!["subdivide"]
         );
+        // A selector key at the top level: the hint shows it moved in.
+        let mut s = Session::new();
+        s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"a"}"#);
+        let r = fail(
+            &mut s,
+            json!({"op":"select","object":"a","faces_facing":[0,1,0],"within_deg":20}),
+        );
+        let h = r["error"]["hint"].as_str().unwrap();
+        let fixed: Value = serde_json::from_str(&h[h.find('{').unwrap()..]).unwrap();
+        assert_eq!(
+            fixed,
+            json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0],"within_deg":20}}),
+            "{h}"
+        );
+        // A "select" that already holds keys: the usual hint, no merge.
+        let r = fail(
+            &mut s,
+            json!({"op":"select","object":"a","select":{"tag":"top"},"faces_facing":[0,1,0]}),
+        );
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(!h.contains("selector key"), "{h}");
         // One letter is no hint ("y" is in "boundary" by chance).
         let edges = ["border", "between", "vertical", "horizontal", "boundary"];
         assert!(nearest("y", edges.iter().copied(), 1).is_empty());

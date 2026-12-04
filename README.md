@@ -88,7 +88,7 @@ Machines: z13flow is an AMD Ryzen AI Max+ 395, luzz an x86_64 Linux farm node; 4
 
 meshforge is designed to be driven by a model in a loop. Read [AGENTS.md](AGENTS.md) (or [SKILL.md](SKILL.md) as a drop-in skill, and [llms.txt](llms.txt) for the doc index). In short:
 
-1. **Discover**: SKILL.md's "Common ops" covers a typical prop; `meshforge ops` lists every op, `meshforge ops OP1 OP2 --sig` gives their fields, types and defaults in one line each, and `meshforge ops --all` the whole schema as JSON (`command::schema::ops_schema()` in Rust, `meshforge.schema()` in JS). Do not guess field names; unknown fields are errors.
+1. **Discover**: SKILL.md's "Common ops" covers a typical prop; `meshforge ops` lists every op, `meshforge ops OP1 OP2` gives their fields, types and defaults in one line each, and `meshforge ops --all` the whole schema as JSON (`command::schema::ops_schema()` in Rust, `meshforge.schema()` in JS). Do not guess field names; unknown fields are errors.
 2. **Act** in small batches: one JSON command or an array, kept in a session file (`--session crate.mfs`) between calls. Select by direction (`{"faces_facing":[0,1,0]}`) or box instead of tracking ids.
 3. **Read the reply**: `ok`, `counts`, `stats.bbox`, `selection`, `warnings`. A failed command changes nothing and returns `error.code`, `error.message` and a `hint` that says what to do next.
 4. **Look**: `meshforge preview` renders four views to one PNG; back faces are hatched magenta so inside-out parts stand out, and the reply counts them.

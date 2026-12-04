@@ -463,17 +463,22 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
     /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops create_primitive boolean  these ops in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array --sig    one line of fields, types and defaults per op, plus an example\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
-        /// Ops to show (any number). None: an index of every op name.
+        /// Ops to show (any number). None: an index of every op name. One op:
+        /// its full entry; several: their signatures (--long for full entries).
         op: Vec<String>,
         /// Signatures only: per op, its fields with types and defaults on one
-        /// line, then an example.
+        /// line, then an example. The default for several ops.
         #[arg(long, visible_alias = "signature")]
         sig: bool,
+        /// Several ops: full entries (docs of every field) instead of signatures.
+        #[arg(long, conflicts_with_all = ["sig", "all"])]
+        long: bool,
         /// The whole API (the full listing; with --format json, the machine-readable schema).
-        #[arg(long, conflicts_with = "sig")]
+        /// Takes no op names.
+        #[arg(long, conflicts_with_all = ["sig", "op"])]
         all: bool,
         /// Output format: json (default; the API schema with docs), json-schema
         /// (JSON Schema 2020-12 of a command or batch), or gbnf (a llama.cpp
@@ -732,10 +737,11 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
         Cmd::Ops {
             op,
             sig,
+            long,
             all,
             format,
         } => match format.as_str() {
-            "json" => commands::commands(&op, sig, all),
+            "json" => commands::commands(&op, sig || (op.len() > 1 && !long), all),
             f => commands::export(f, &op),
         },
     }

@@ -286,10 +286,11 @@ examples come from `docs/command-api.md`.
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
 meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
-meshforge ops transform boolean revolve   # several ops in full: {"commands":[...]}, in the order asked
-meshforge ops transform boolean --sig     # signatures: one line of fields, types and defaults per op, then an example
+meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
+meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
-meshforge ops --all         # the whole API: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
+meshforge ops --all         # the whole API: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...} (takes no op names)
 meshforge ops --text        # any of the above as plain text (--all --text: the full list for humans)
 meshforge ops --format json-schema          # JSON Schema (2020-12) of one command or a batch
 meshforge ops extrude --format json-schema  # one op's schema
@@ -300,7 +301,8 @@ A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
 one line with the selector's keys. For an agent: the index once (or the
-common ops in SKILL.md), then `--sig` for the ops it needs in one call;
+common ops in SKILL.md), then `meshforge ops A B` for the ops it needs in
+one call (signatures; `--long` for full entries);
 `meshforge ops OP` when a field's meaning or range matters. Op aliases
 (`lathe`, `tube`) resolve to their op.
 

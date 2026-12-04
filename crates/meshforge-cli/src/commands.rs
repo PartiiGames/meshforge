@@ -249,7 +249,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP [OP...]: those ops in full (fields, defaults, ranges, examples); --sig: one line of fields per op; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
+const INDEX_USAGE: &str = "meshforge ops OP: one op in full (fields, defaults, ranges, examples); ops OP1 OP2 ...: several, as signatures (one line of fields per op; --long: in full); --sig: signatures; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".
@@ -399,7 +399,9 @@ pub fn commands(names: &[String], sig: bool, all: bool) -> CliResult<Out> {
             js.push(j);
             t.push_str(&s);
         }
-        t.push_str("Fields: name?: optional, = default. Full detail: meshforge ops OP\n");
+        t.push_str(
+            "Fields: name?: optional, = default. Full detail: meshforge ops OP (several: --long)\n",
+        );
         return Ok(Out {
             json: json!({"signatures": js}),
             text: t,
