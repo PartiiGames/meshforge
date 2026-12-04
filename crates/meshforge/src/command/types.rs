@@ -2459,6 +2459,19 @@ pub struct ValidateInfo {
     /// lower bound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_intersections_sampled: Option<String>,
+    /// Vertex pairs of one surface (connected shell; boundary vertices
+    /// left out) that sit at (almost) the same position without sharing an
+    /// edge: the surface pinches onto itself (welding them would make
+    /// edges with 3+ faces). A warning: `valid` stays true.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub touching_vertices: usize,
+    /// Some of them (at most 16), lower vertex id first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub touching_vertex_pairs: Vec<[u32; 2]>,
+    /// The count stopped at a cap (10000 pairs, or a bounded number of
+    /// tests on a mesh with many vertices in one spot): read it as "N+".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub touching_vertices_capped: bool,
 }
 
 fn is_zero(x: &usize) -> bool {

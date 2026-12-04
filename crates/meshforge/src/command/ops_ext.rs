@@ -38,6 +38,10 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             }
         }
     }
+    let t = touching_vertices(m, eps);
+    info.touching_vertices = t.count;
+    info.touching_vertex_pairs = t.examples;
+    info.touching_vertices_capped = t.capped;
     let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
     info.self_intersections = si.within_shell;
     info.self_intersection_pairs = si.within_shell_pairs;
@@ -61,6 +65,14 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             info.degenerate_edges, info.degenerate_edge_ids
         ));
     }
+    if info.touching_vertices > 0 {
+        info.warnings.push(format!(
+            "{}{} vertex pairs of one surface touch without sharing an edge (e.g. {:?}): it pinches onto itself, not watertight (often a boolean of parts that only touch along a face); redo the boolean with the parts overlapping a little (move one by 0.001)",
+            info.touching_vertices,
+            if info.touching_vertices_capped { "+" } else { "" },
+            info.touching_vertex_pairs
+        ));
+    }
     if info.self_intersections > 0 {
         info.errors.push(format!(
             "{} face pairs pass through each other (e.g. {:?}); an unclamped bevel or an inset that folds over does this: undo it and use clamp: true or a smaller width",
@@ -75,6 +87,106 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     }
     info.valid = info.errors.is_empty();
     info
+}
+
+/// Most touching pairs `validate` counts before it stops ("10000+").
+const TOUCHING_MAX_PAIRS: usize = 10_000;
+/// Most candidate pairs it compares before it stops (a mesh scaled to a
+/// point puts every vertex in one cell).
+const TOUCHING_MAX_TESTS: usize = 20_000_000;
+
+/// What [`touching_vertices`] found.
+struct Touching {
+    /// Pairs found (at most [`TOUCHING_MAX_PAIRS`]).
+    count: usize,
+    /// The first 16 found, sorted, lower vertex id first.
+    examples: Vec<[u32; 2]>,
+    /// The search stopped at a cap: `count` is a lower bound.
+    capped: bool,
+}
+
+/// Pairs `[a, b]` of interior vertices of one shell within `eps` of each
+/// other that share no edge: the surface touches itself there. Boundary
+/// vertices are left out (seams cut on import, open cards), and so are
+/// vertices of different shells (parts that touch: kitbashing). Bounded:
+/// stops after [`TOUCHING_MAX_PAIRS`] pairs or [`TOUCHING_MAX_TESTS`]
+/// candidate tests.
+fn touching_vertices(m: &Mesh, eps: f32) -> Touching {
+    use std::collections::HashMap;
+    let (shell, _) = m.shell_ids();
+    let shell_of = |v: VertId| -> Option<u32> {
+        let h = m.vertex_halfedge(v)?;
+        let f = m.face(h).or_else(|| m.face(m.twin(h)))?;
+        shell.get(f.index()).copied()
+    };
+    let eps = eps.max(f32::MIN_POSITIVE);
+    // Cells keyed by shell too, so parts of other shells are never tested.
+    let cell = |p: [f32; 3], s: u32| {
+        let c = p.map(|x| (x / eps).floor() as i64);
+        [c[0], c[1], c[2], s as i64]
+    };
+    let mut grid: HashMap<[i64; 4], Vec<VertId>> = HashMap::new();
+    let mut verts: Vec<(VertId, u32)> = Vec::new();
+    for v in m.vertices() {
+        let p = m.position(v);
+        if p.iter().any(|x| !x.is_finite()) || m.is_boundary_vertex(v) {
+            continue;
+        }
+        let Some(s) = shell_of(v) else { continue };
+        verts.push((v, s));
+        grid.entry(cell(p, s)).or_default().push(v);
+    }
+    let mut t = Touching {
+        count: 0,
+        examples: Vec::new(),
+        capped: false,
+    };
+    let mut tests = 0usize;
+    'all: for &(v, s) in &verts {
+        let p = m.position(v);
+        let c = cell(p, s);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz, c[3]]) else {
+                        continue;
+                    };
+                    for &w in list {
+                        if w.raw() <= v.raw() {
+                            continue;
+                        }
+                        tests += 1;
+                        if tests > TOUCHING_MAX_TESTS {
+                            t.capped = true;
+                            break 'all;
+                        }
+                        if length(sub(p, m.position(w))) > eps
+                            || m.vertex_neighbors(v).any(|n| n == w)
+                        {
+                            continue;
+                        }
+                        t.count += 1;
+                        if t.examples.len() < 16 {
+                            t.examples.push([v.raw(), w.raw()]);
+                        }
+                        if t.count >= TOUCHING_MAX_PAIRS {
+                            t.capped = true;
+                            break 'all;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    t.examples.sort_unstable();
+    t
+}
+
+/// True if any face of `m` has a material.
+fn has_material(m: &Mesh) -> bool {
+    m.attr(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32())
+        .is_some_and(|l| m.faces().any(|f| l.get(f.index()).is_some_and(|&k| k >= 0)))
 }
 
 /// Triangles `validate` probes for self-intersections before it samples.
@@ -822,12 +934,35 @@ impl Session {
         let generated = objects
             .iter()
             .all(|n| self.object(n).is_some_and(|o| o.uv0_generated));
+        // Each part keeps its own material, so parts never painted stay
+        // grey next to painted ones: say which, before they surprise.
+        let painted: Vec<bool> = parts.iter().map(|m| has_material(m)).collect();
+        let unpainted: Vec<&str> = objects
+            .iter()
+            .zip(&painted)
+            .filter(|(_, &p)| !p)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let join_warning = (painted.contains(&true) && !unpainted.is_empty()).then(|| {
+            let list = unpainted
+                .iter()
+                .take(8)
+                .map(|n| format!("'{n}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if unpainted.len() > 8 { ", ..." } else { "" };
+            let (verb, it) = if unpainted.len() == 1 { ("stays", "it") } else { ("stay", "them") };
+            format!(
+                "join: {list}{more} had no material and {verb} grey (each part keeps its own); set_material {it} before joining (set_material on the joined object without faces repaints every part)"
+            )
+        });
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
         };
+        res.warnings.extend(join_warning);
         // A pose carries over when every part (all on one skeleton) has the
         // same one; otherwise the joined object starts in bind pose.
         let poses: Vec<Option<super::ObjectPose>> = objects

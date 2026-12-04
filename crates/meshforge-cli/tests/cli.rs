@@ -980,9 +980,10 @@ fn preview_is_deterministic_and_draws_the_mesh() {
         (j["width"].as_u64(), j["height"].as_u64()),
         (Some(256), Some(256))
     );
-    // Shading matches what export_glb writes by default (auto, 30 degrees).
-    assert_eq!(j["shading"], "auto");
-    assert_eq!(j["angle_deg"], 30.0);
+    // A model file with normals is drawn with its own normals (what
+    // export_glb wrote: auto, 30 degrees here).
+    assert_eq!(j["shading"], "keep");
+    assert!(j["angle_deg"].is_null());
     let flat = run_in(
         &d,
         &[
@@ -2741,4 +2742,129 @@ fn pose_and_rig_previews_round_trip() {
     assert_eq!(doc["animations"][0]["name"], "pose", "{doc}");
     let scene = gltf::import(&glb).unwrap();
     assert_eq!(scene.skeletons[0].len(), 3);
+}
+
+#[test]
+fn preview_falls_back_to_auto_on_broken_file_normals() {
+    // An OBJ cube whose normals are all zero: "keep" would shade it black,
+    // so the default recomputes them (auto) and explicit --shading keep
+    // draws the same as auto.
+    let d = tmpdir("preview-broken-normals");
+    let mut obj = String::new();
+    for i in 0..8 {
+        let (x, y, z) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        obj.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    obj.push_str("vn 0 0 0\n");
+    for f in [
+        [1, 3, 4, 2],
+        [5, 6, 8, 7],
+        [1, 2, 6, 5],
+        [3, 7, 8, 4],
+        [1, 5, 7, 3],
+        [2, 4, 8, 6],
+    ] {
+        obj.push_str(&format!(
+            "f {}//1 {}//1 {}//1 {}//1\n",
+            f[0], f[1], f[2], f[3]
+        ));
+    }
+    std::fs::write(d.join("zero.obj"), obj).unwrap();
+    let shot = |out: &str, extra: &[&str]| {
+        let mut a = vec![
+            "preview", "zero.obj", "-o", out, "--size", "64", "--views", "iso", "--json",
+        ];
+        a.extend_from_slice(extra);
+        let r = run_in(&d, &a, None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        (r.json(), std::fs::read(d.join(out)).unwrap())
+    };
+    let (j, def) = shot("def.png", &[]);
+    assert_eq!(j["shading"], "auto", "broken normals are not kept: {j}");
+    let (_, keep) = shot("keep.png", &["--shading", "keep"]);
+    let (_, auto) = shot("auto.png", &["--shading", "auto"]);
+    assert_eq!(fnv(&keep), fnv(&auto), "keep falls back to auto");
+    assert_eq!(fnv(&def), fnv(&auto));
+}
+
+#[test]
+fn preview_uses_the_files_normals() {
+    // A sphere exported with flat normals previews faceted by default (the
+    // file's normals), like --shading flat, and unlike a recomputed auto.
+    let d = tmpdir("preview-file-normals");
+    let batch = r#"[{"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":16,"rings":8},{"op":"export_glb","path":"flat.glb","normals":"flat"}]"#;
+    let r = run_in(&d, &["apply", "-e", batch], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let shot = |out: &str, extra: &[&str]| {
+        let mut a = vec![
+            "preview", "flat.glb", "-o", out, "--size", "96", "--views", "iso", "--json",
+        ];
+        a.extend_from_slice(extra);
+        let r = run_in(&d, &a, None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        (r.json(), decode_png(&std::fs::read(d.join(out)).unwrap()).2)
+    };
+    let (j, file) = shot("file.png", &[]);
+    assert_eq!(j["shading"], "keep", "{j}");
+    let (_, flat) = shot("flat.png", &["--shading", "flat"]);
+    let (j2, auto) = shot("auto.png", &["--shading", "auto"]);
+    assert_eq!(j2["shading"], "auto");
+    let diff = |a: &[u8], b: &[u8]| -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as f64)
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    assert!(
+        diff(&file, &flat) < 0.5,
+        "file normals look flat: {}",
+        diff(&file, &flat)
+    );
+    assert!(
+        diff(&file, &auto) > 1.0,
+        "auto recomputes smooth normals: {}",
+        diff(&file, &auto)
+    );
+}
+
+#[test]
+fn validate_finds_surfaces_touching_themselves() {
+    // The treasure chest lid of goal 5: a half cylinder unioned with a rim
+    // box whose top only touches its flat side. The union leaves two
+    // vertices of the one closed surface a float step apart (a pinch that
+    // welding tools count as non-manifold edges).
+    let d = tmpdir("touching-vertices");
+    let batch = r#"[
+      {"op":"create_primitive","kind":"cylinder","name":"lid","radius":0.25,"height":0.8,"segments":20},
+      {"op":"transform","object":"lid","target":"object","scale":[0.64,1,1],"rotate_deg":[0,0,90],"pivot":"origin"},
+      {"op":"transform","object":"lid","target":"object","translate":[0,0.4,0]},
+      {"op":"create_primitive","kind":"cube","name":"cut","size":[1,0.3,0.7],"center":[0,0.25,0]},
+      {"op":"boolean","object":"lid","with":"cut","mode":"difference"},
+      {"op":"create_primitive","kind":"cube","name":"lidrim","size":[0.8,0.04,0.5],"center":[0,0.38,0]},
+      {"op":"boolean","object":"lid","with":"lidrim","mode":"union"},
+      {"op":"delete_object","object":"lidrim"},
+      {"op":"delete_object","object":"cut"}
+    ]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "lid.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "lid.glb", "--json"], None);
+    let j = r.json();
+    let p = j["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "touching_vertices")
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(r.code, 0, "a warning: the file stays valid {j}");
+    assert_eq!(j["valid"], true, "{j}");
+    assert_eq!(p["severity"], "warning");
+    assert!(p["fix"].as_str().unwrap().contains("overlapping"), "{p}");
+    // Kitbashed parts that touch (separate shells) stay valid.
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b","center":[1,1,1]},{"op":"join","objects":["a","b"]}]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "-o", "corner.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["validate", "corner.glb", "--json"], None);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(!r.stdout.contains("touching_vertices"), "{}", r.stdout);
 }

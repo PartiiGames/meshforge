@@ -398,7 +398,9 @@ Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z
 side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
 Shading uses the normals the GLB export writes (default: export_glb's default, auto with
 hard edges above 30 degrees), so the sheet looks like the asset in the game; --shading flat
-shows the facets. The reply reports \"shading\" (and \"angle_deg\").
+shows the facets. A .glb/.gltf/.obj whose objects all carry normals is drawn with the file's
+own normals (\"shading\":\"keep\"), so a flat-shaded export previews flat; --shading auto
+recomputes them. The reply reports \"shading\" (and \"angle_deg\").
 Faces are coloured by their material (set_material, or the file's glTF materials; others grey).
 A depth cue darkens surfaces farther along the view axis and outlines depth jumps, so stacked
 parts read apart from above (--no-depth-cue turns it off).
@@ -410,7 +412,9 @@ visible pixels) and \"back_faces_by_view\"; a clean closed prop has 0. --no-mate
 Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
 drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue.
 --style beauty is for showing a model, not checking it: back faces in their material colour,
-key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue; the reply still counts back faces.
+key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue, see-through materials (alpha < 1)
+blended over what is behind them; the reply still counts back faces (not those of see-through
+faces: debug draws them opaque, hatched and counted).
 Rigs: posed objects (the 'pose' op) are drawn in their pose; --pose '{\"knee\":[60,0,0]}' poses every
 skinned object for this preview only (Euler degrees about X, then Y, then Z, in the joint's frame).
 --skeleton draws the joints (dots) and bones (lines) over the mesh, in the pose; skeletons no
@@ -436,7 +440,8 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
         #[arg(long)]
         highlight_selection: bool,
         /// Normals to shade with, as export_glb's "normals": auto, flat, smooth or keep
-        /// (default: what a plain export writes, i.e. auto at 30 degrees).
+        /// (default: a model file's own normals when it has them, else what a plain
+        /// export writes, i.e. auto at 30 degrees).
         #[arg(long, value_name = "MODE")]
         shading: Option<String>,
         /// Hard-edge angle for --shading auto (default 30).
@@ -518,17 +523,20 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_preview(
     file: &str,
     out: &str,
-    opts: render::RenderOptions,
+    mut opts: render::RenderOptions,
+    shading_given: bool,
     objects: Vec<String>,
     commands: Option<String>,
     uv: Option<String>,
     pose: Option<String>,
 ) -> CliResult<Out> {
     render::check_png_path(out)?;
-    let mut session = if file.to_ascii_lowercase().ends_with(".mfs") {
+    let is_mfs = file.to_ascii_lowercase().ends_with(".mfs");
+    let mut session = if is_mfs {
         if !std::path::Path::new(file).exists() {
             return Err(CliError::io(format!("session '{file}' does not exist"))
                 .hint("create it with 'meshforge apply ... --session FILE.mfs'"));
@@ -579,6 +587,17 @@ fn render_preview(
         Some(p) => preview_pose(&mut session, &names, p)?,
         None => Vec::new(),
     };
+    // A model file is drawn with its own normals (flat, smooth or custom,
+    // as the game will show them) unless --shading says otherwise; if any
+    // object has none (not in the file, or dropped by an edit in
+    // --commands), or the sheet is posed, it uses the export default.
+    if !shading_given
+        && !is_mfs
+        && posed.is_empty()
+        && render::all_have_normals(&session, &names)
+    {
+        opts.shading = render::Shading::Keep;
+    }
     let t0 = std::time::Instant::now();
     if let Some(layer) = uv {
         let (png, charts) =
@@ -857,7 +876,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 skeleton,
                 weights,
             };
-            render_preview(&file, &out, opts, object, commands, uv, pose)
+            let shading_given = smooth || shading.is_some() || angle_deg.is_some();
+            render_preview(&file, &out, opts, shading_given, object, commands, uv, pose)
         }
         Cmd::Ops {
             op,
