@@ -276,6 +276,11 @@ pub struct TransferOptions {
     /// keeps its own neck share) and its share is evened over the mesh.
     /// Default off.
     pub glue_trunk: bool,
+    /// With [`Self::neck_collar`] (design §21.9): the joints above the neck
+    /// joint (its descendants) leave the garment and each row is
+    /// renormalised over the joints it keeps, instead of their share going
+    /// to the neck joint. Default off.
+    pub neck_drop: bool,
     /// Sleeve cuffs on the transfer path (design §15): caps the hand and
     /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
     /// does for garment shells in the combined body + garment call. It
@@ -448,6 +453,7 @@ impl Default for TransferOptions {
             collar_standoff: false,
             collar_sphere: false,
             glue_trunk: false,
+            neck_drop: false,
         }
     }
 }

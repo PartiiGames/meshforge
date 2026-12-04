@@ -784,6 +784,7 @@ fn neck_collar(
     rounds: usize,
     v5: bool,
     glue5: bool,
+    drop_above: bool,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -829,6 +830,19 @@ fn neck_collar(
     }
     let fold = |row: &[Influence]| -> Vec<Influence> {
         let mut out: Vec<Influence> = Vec::with_capacity(row.len());
+        if drop_above {
+            // design §21.9: the joints above the neck leave the garment and
+            // the row is renormalised over the joints it keeps (a row with
+            // nothing else left keeps the neck)
+            let kept: f32 = row.iter().filter(|x| !((x.bone as usize) < nj && above[x.bone as usize])).map(|x| x.weight).sum();
+            let total: f32 = row.iter().map(|x| x.weight).sum();
+            if kept > 1e-6 {
+                for x in row.iter().filter(|x| !((x.bone as usize) < nj && above[x.bone as usize])) {
+                    out.push(Influence { bone: x.bone, weight: x.weight * total / kept });
+                }
+                return out;
+            }
+        }
         for x in row {
             let b = if (x.bone as usize) < nj && above[x.bone as usize] { into } else { x.bone };
             match out.iter_mut().find(|o| o.bone == b) {
@@ -1411,7 +1425,7 @@ pub fn transfer_weights_prepared(
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);

@@ -780,7 +780,7 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             "w1" => (8, true, true, false, false),
             "w2" => (8, true, true, true, false),
             "w3" => (8, true, true, true, true),
-            "w5" | "w5a" | "w6" | "w7" => (8, true, true, true, false),
+            "w5" | "w5a" | "w6" | "w7" | "w8" => (8, true, true, true, false),
             _ => (0, false, false, false, false),
         };
         // w5 = w2 + the collar rules v5 and the standoff band; w5a without
@@ -791,6 +791,10 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         // glue toward the skin's trunk share (design §21.7)
         topts.collar_sphere = var == "w6" || var == "w7";
         topts.glue_trunk = var == "w7";
+        // w8 = w6 with the joints above the neck dropped and the row
+        // renormalised (design §21.9)
+        topts.collar_sphere |= var == "w8";
+        topts.neck_drop = var == "w8";
         topts.garment_smoothing = sm;
         topts.neck_collar = nc;
         topts.garment_band = band;
