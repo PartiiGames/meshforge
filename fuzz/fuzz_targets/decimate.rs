@@ -18,7 +18,13 @@ use meshforge::{Mesh, VertId};
 fn soup(b: &mut Bytes) -> Option<Mesh> {
     let n = 3 + b.below(40);
     let pos: Vec<[f32; 3]> = (0..n)
-        .map(|_| [b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0)])
+        .map(|_| {
+            [
+                b.finite_in(-1.0, 1.0),
+                b.finite_in(-1.0, 1.0),
+                b.finite_in(-1.0, 1.0),
+            ]
+        })
         .collect();
     let nf = 1 + b.below(60);
     let faces: Vec<Vec<u32>> = (0..nf)
@@ -56,7 +62,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let verts: Vec<VertId> = m.vertices().collect();
     let locked: Vec<VertId> = if flags & 4 != 0 {
-        subset(&mut b, verts.len()).into_iter().map(|i| verts[i]).collect()
+        subset(&mut b, verts.len())
+            .into_iter()
+            .map(|i| verts[i])
+            .collect()
     } else {
         Vec::new()
     };
@@ -83,29 +92,57 @@ fuzz_target!(|data: &[u8]| {
     };
     check_mesh(&m, "decimated");
     assert_eq!(r.triangles_after, tris(&m), "triangles_after vs mesh");
-    assert!(r.triangles_after <= r.triangles_before, "decimate added triangles");
+    assert!(
+        r.triangles_after <= r.triangles_before,
+        "decimate added triangles"
+    );
     // `reached_target` is also set when `max_error` stopped it.
-    if let (DecimateTarget::Triangles(_) | DecimateTarget::Ratio(_), None) = (target, opts.max_error) {
+    if let (DecimateTarget::Triangles(_) | DecimateTarget::Ratio(_), None) =
+        (target, opts.max_error)
+    {
         if r.reached_target {
-            assert!(r.triangles_after <= r.target_triangles, "reached_target but {} > {}", r.triangles_after, r.target_triangles);
+            assert!(
+                r.triangles_after <= r.target_triangles,
+                "reached_target but {} > {}",
+                r.triangles_after,
+                r.target_triangles
+            );
         }
     }
-    assert!(r.max_error.is_finite() && r.max_error >= 0.0, "max_error {}", r.max_error);
+    assert!(
+        r.max_error.is_finite() && r.max_error >= 0.0,
+        "max_error {}",
+        r.max_error
+    );
     if let Some(e) = opts.max_error {
         if e.is_finite() {
-            assert!(r.max_error <= e * 1.0001 + 1e-7, "error {} over max_error {e}", r.max_error);
+            assert!(
+                r.max_error <= e * 1.0001 + 1e-7,
+                "error {} over max_error {e}",
+                r.max_error
+            );
         }
     }
     let kept = |v: VertId, why: &str| {
         let nv = r.vertex_map.get(v.index()).copied().flatten();
         let nv = nv.unwrap_or_else(|| panic!("{why} vertex {} was removed", v.index()));
-        assert_eq!(m.position(nv), before.position(v), "{why} vertex {} moved", v.index());
+        assert_eq!(
+            m.position(nv),
+            before.position(v),
+            "{why} vertex {} moved",
+            v.index()
+        );
     };
-    for &v in &locked {
+    // Isolated vertices are dropped by design (no faces to keep).
+    let isolated = |v: VertId| before.vertex_halfedge(v).is_none();
+    for &v in locked.iter().filter(|&&v| !isolated(v)) {
         kept(v, "locked");
     }
     if opts.lock_boundary {
-        for v in before.vertices().filter(|&v| before.is_boundary_vertex(v)) {
+        for v in before
+            .vertices()
+            .filter(|&v| !isolated(v) && before.is_boundary_vertex(v))
+        {
             kept(v, "boundary (lock_boundary)");
         }
     }

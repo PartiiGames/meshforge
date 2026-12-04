@@ -44,7 +44,11 @@ fn revolve(b: &mut Bytes, lathe: bool) -> Value {
         c["sharp"] = json!((0..k).map(|_| b.below(n + 2)).collect::<Vec<_>>());
     }
     if flags & 64 != 0 {
-        c["center"] = json!([b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0)]);
+        c["center"] = json!([
+            b.f32_in(-2.0, 2.0),
+            b.f32_in(-2.0, 2.0),
+            b.f32_in(-2.0, 2.0)
+        ]);
     }
     c
 }
@@ -63,7 +67,11 @@ fn loft(b: &mut Bytes) -> Value {
             s["y"] = json!(b.f32_in(-1.0, 3.0));
         }
         if flags & 8 != 0 {
-            s["offset"] = json!([b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]);
+            s["offset"] = json!([
+                b.f32_in(-1.0, 1.0),
+                b.f32_in(-1.0, 1.0),
+                b.f32_in(-1.0, 1.0)
+            ]);
         }
         if flags & 16 != 0 {
             s["scale"] = if b.bool() {
@@ -76,7 +84,11 @@ fn loft(b: &mut Bytes) -> Value {
             s["rotate_deg"] = if b.bool() {
                 json!(b.f32_in(-180.0, 180.0))
             } else {
-                json!([b.f32_in(-180.0, 180.0), b.f32_in(-180.0, 180.0), b.f32_in(-180.0, 180.0)])
+                json!([
+                    b.f32_in(-180.0, 180.0),
+                    b.f32_in(-180.0, 180.0),
+                    b.f32_in(-180.0, 180.0)
+                ])
             };
         }
         secs.push(s);
@@ -90,12 +102,25 @@ fn loft(b: &mut Bytes) -> Value {
 
 /// An edit on a tagged face group of the new object.
 fn edit(b: &mut Bytes, obj: &str) -> Vec<Value> {
-    let tag = ["cap", "cap_top", "cap_bottom", "cap_start", "cap_end", "side", "inner", "top"][b.below(8)];
+    let tag = [
+        "cap",
+        "cap_top",
+        "cap_bottom",
+        "cap_start",
+        "cap_end",
+        "side",
+        "inner",
+        "top",
+    ][b.below(8)];
     let sel = json!({"op":"select","object":obj,"select":{"tag":tag}});
     let op = match b.u8() % 4 {
-        0 => json!({"op":"inset","object":obj,"thickness":b.finite_in(0.0, 0.2),"depth":b.finite_in(-0.2, 0.2),"individual":b.bool()}),
+        0 => {
+            json!({"op":"inset","object":obj,"thickness":b.finite_in(0.0, 0.2),"depth":b.finite_in(-0.2, 0.2),"individual":b.bool()})
+        }
         1 => json!({"op":"extrude","object":obj,"distance":b.finite_in(-0.5, 0.5)}),
-        2 => json!({"op":"bevel","object":obj,"select":{"edges":"border","of":{"tag":tag}},"width":b.finite_in(0.0, 0.1),"segments":1 + b.below(4)}),
+        2 => {
+            json!({"op":"bevel","object":obj,"select":{"edges":"border","of":{"tag":tag}},"width":b.finite_in(0.0, 0.1),"segments":1 + b.below(4)})
+        }
         _ => json!({"op":"subdivide","object":obj,"levels":1}),
     };
     vec![sel, op]
@@ -129,7 +154,10 @@ fuzz_target!(|data: &[u8]| {
                     assert!(faces <= p, "{v}: built {faces} faces, budget predicted {p}");
                 }
                 if r.closed == Some(true) {
-                    assert!(is_closed(m), "{v}: reply says closed, mesh has boundary edges");
+                    assert!(
+                        is_closed(m),
+                        "{v}: reply says closed, mesh has boundary edges"
+                    );
                 }
                 check_session(&s, &v.to_string());
                 for e in edit(&mut b, &name) {
@@ -141,7 +169,11 @@ fuzz_target!(|data: &[u8]| {
             }
             Err(e) => {
                 let j = meshforge::command::error_json(&e);
-                assert!(j.get("hint").is_some_and(|h| !h.as_str().unwrap_or("").is_empty()), "error without hint: {j}");
+                assert!(
+                    j.get("hint")
+                        .is_some_and(|h| !h.as_str().unwrap_or("").is_empty()),
+                    "error without hint: {j}"
+                );
                 check_session(&s, "after an error");
             }
         }

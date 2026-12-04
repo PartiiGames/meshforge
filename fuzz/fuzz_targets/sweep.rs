@@ -8,7 +8,12 @@ use meshforge::ops::sweep::{sweep, SweepOptions, TightTurns};
 fn coord(it: &mut impl Iterator<Item = u8>) -> f32 {
     let b = it.next().unwrap_or(0);
     if b == 0xff {
-        let w = [it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0)];
+        let w = [
+            it.next().unwrap_or(0),
+            it.next().unwrap_or(0),
+            it.next().unwrap_or(0),
+            it.next().unwrap_or(0),
+        ];
         f32::from_le_bytes(w)
     } else {
         (b as f32 - 127.0) / 32.0
@@ -21,11 +26,17 @@ fuzz_target!(|data: &[u8]| {
     let np = 3 + it.next().unwrap_or(0) as usize % 12;
     let profile: Vec<[f32; 2]> = (0..np).map(|_| [coord(&mut it), coord(&mut it)]).collect();
     let nq = 1 + it.next().unwrap_or(0) as usize % 16;
-    let path: Vec<[f32; 3]> = (0..nq).map(|_| [coord(&mut it), coord(&mut it), coord(&mut it)]).collect();
+    let path: Vec<[f32; 3]> = (0..nq)
+        .map(|_| [coord(&mut it), coord(&mut it), coord(&mut it)])
+        .collect();
     let mut o = SweepOptions::new(&profile, &path);
     o.closed = flags & 1 != 0;
     o.smooth = (flags >> 1) as u32 % 5;
-    o.tight_turns = if flags & 0x10 != 0 { TightTurns::Warn } else { TightTurns::Clamp };
+    o.tight_turns = if flags & 0x10 != 0 {
+        TightTurns::Warn
+    } else {
+        TightTurns::Clamp
+    };
     o.twist_deg = if flags & 0x20 != 0 { 360.0 } else { 0.0 };
     if !o.closed && flags & 0x40 != 0 {
         o.scale = [1.0, 0.25];

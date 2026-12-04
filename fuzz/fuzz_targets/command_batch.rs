@@ -39,7 +39,8 @@ fn allowed(v: &Value) -> bool {
 }
 
 fn reply_ok(s: &str) -> Option<bool> {
-    let v: Value = serde_json::from_str(s).unwrap_or_else(|e| panic!("reply is not JSON ({e}): {s}"));
+    let v: Value =
+        serde_json::from_str(s).unwrap_or_else(|e| panic!("reply is not JSON ({e}): {s}"));
     let ok = v.get("ok").and_then(Value::as_bool);
     assert!(ok.is_some(), "reply has no ok flag: {s}");
     ok
@@ -71,7 +72,13 @@ fuzz_target!(|data: &[u8]| {
     for (i, c) in cmds.iter().enumerate() {
         let r = a.apply_json(&c.to_string());
         let ok = reply_ok(&r).unwrap();
-        check_session(&a, &format!("after command {i} ({})", c.get("op").unwrap_or(&Value::Null)));
+        check_session(
+            &a,
+            &format!(
+                "after command {i} ({})",
+                c.get("op").unwrap_or(&Value::Null)
+            ),
+        );
         if !ok && failed.is_none() {
             failed = Some(i);
             break;
@@ -82,9 +89,18 @@ fuzz_target!(|data: &[u8]| {
     let mut b = session();
     let r = b.apply_json(&Value::Array(cmds.clone()).to_string());
     let v: Value = serde_json::from_str(&r).expect("batch reply is JSON");
-    let bfail = v.get("failed_index").and_then(Value::as_u64).map(|x| x as usize);
-    assert_eq!(bfail, failed, "batch failed at a different index than the sequence: {r}");
-    assert!(snapshot(&a) == snapshot(&b), "batch and sequence give different objects");
+    let bfail = v
+        .get("failed_index")
+        .and_then(Value::as_u64)
+        .map(|x| x as usize);
+    assert_eq!(
+        bfail, failed,
+        "batch failed at a different index than the sequence: {r}"
+    );
+    assert!(
+        snapshot(&a) == snapshot(&b),
+        "batch and sequence give different objects"
+    );
 
     // undo + redo is the identity.
     let before = snapshot(&a);

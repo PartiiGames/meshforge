@@ -16,7 +16,9 @@ use meshforge::command::{Session, SessionOptions};
 use meshforge::text::{build_text, predict_faces, Align, Font, TextOptions, TtfFont, VAlign};
 use serde_json::json;
 
-const CHARS: &[char] = &['O', 'H', 'I', 'A', 'g', '@', '%', '&', 'é', 'ß', '中', '😀', '\u{0}', '\u{FFFD}'];
+const CHARS: &[char] = &[
+    'O', 'H', 'I', 'A', 'g', '@', '%', '&', 'é', 'ß', '中', '😀', '\u{0}', '\u{FFFD}',
+];
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
@@ -26,10 +28,18 @@ fuzz_target!(|data: &[u8]| {
         depth: b.f32_in(0.0, 0.5),
         align: [Align::Left, Align::Center, Align::Right][(flags & 3) as usize % 3],
         valign: [VAlign::Baseline, VAlign::Top, VAlign::Center][((flags >> 2) & 3) as usize % 3],
-        letter_spacing: if flags & 16 != 0 { b.f32_in(-1.0, 1.0) } else { 0.0 },
+        letter_spacing: if flags & 16 != 0 {
+            b.f32_in(-1.0, 1.0)
+        } else {
+            0.0
+        },
         line_spacing: 1.0,
         per_glyph: flags & 32 != 0,
-        bevel: if flags & 64 != 0 { b.f32_in(0.0, 0.1) } else { 0.0 },
+        bevel: if flags & 64 != 0 {
+            b.f32_in(0.0, 0.1)
+        } else {
+            0.0
+        },
         bevel_segments: 1 + b.u8() as u32 % 5,
         curve_segments: 1 + b.u8() as u32 % 24,
     };
@@ -49,14 +59,24 @@ fuzz_target!(|data: &[u8]| {
 
     let font = match TtfFont::parse(font_bytes.to_vec()) {
         Ok(f) => {
-            let _ = (f.family(), f.glyph_count(), f.units_per_em(), f.cap_height());
+            let _ = (
+                f.family(),
+                f.glyph_count(),
+                f.units_per_em(),
+                f.cap_height(),
+            );
             Font::Ttf(f)
         }
         Err(_) => Font::Builtin,
     };
-    // build_text leaves these checks to its callers (the command layer
-    // makes them); the command path below gets the raw values.
-    let valid = o.size.is_finite() && o.size > 0.0 && o.depth.is_finite() && o.depth > 0.0 && o.bevel.is_finite() && o.bevel >= 0.0;
+    // build_text leaves these checks to its callers; these are the command
+    // layer's (text_cmd.rs). The command path below gets the raw values.
+    let extent = |x: f32| (1e-4..=1e4).contains(&x);
+    let valid = extent(o.size)
+        && extent(o.depth)
+        && (-1.0..=10.0).contains(&o.letter_spacing)
+        && o.bevel.is_finite()
+        && o.bevel >= 0.0;
     let pred = predict_faces(&text, &font, &o);
     if let Some(Ok(t)) = valid.then(|| build_text(&text, &font, &o)) {
         let mut faces = 0u64;
@@ -67,7 +87,10 @@ fuzz_target!(|data: &[u8]| {
         }
         assert!(t.width.is_finite() && t.height.is_finite());
         if let Ok(p) = pred {
-            assert!(faces <= p, "text {text:?}: built {faces} faces, predicted {p}");
+            assert!(
+                faces <= p,
+                "text {text:?}: built {faces} faces, predicted {p}"
+            );
         }
     }
 

@@ -42,7 +42,9 @@ fn main() {
     };
     for block in docs.split("```json").skip(1) {
         let body = block.split("```").next().unwrap_or("").trim();
-        let Ok(v) = serde_json::from_str::<Value>(body) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(body) else {
+            continue;
+        };
         walk(&v, &mut words);
         write(&v.to_string());
         if let Value::Array(a) = &v {

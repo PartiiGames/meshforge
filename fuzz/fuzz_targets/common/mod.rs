@@ -64,7 +64,12 @@ pub fn closed_primitive(b: &mut Bytes) -> Mesh {
         1 => Mesh::uv_sphere(b.finite_in(0.25, 1.5), seg, rings),
         2 => Mesh::cylinder(b.finite_in(0.1, 1.0), b.finite_in(0.25, 2.0), seg, true),
         3 => Mesh::cone(b.finite_in(0.1, 1.0), b.finite_in(0.25, 2.0), seg, true),
-        4 => Mesh::torus(b.finite_in(0.5, 1.0), b.finite_in(0.05, 0.4), seg, rings + 1),
+        4 => Mesh::torus(
+            b.finite_in(0.5, 1.0),
+            b.finite_in(0.05, 0.4),
+            seg,
+            rings + 1,
+        ),
         _ => Mesh::capsule(b.finite_in(0.1, 0.6), b.finite_in(0.0, 1.5), seg, rings),
     }
 }
@@ -72,8 +77,18 @@ pub fn closed_primitive(b: &mut Bytes) -> Mesh {
 /// Any small primitive, including open ones (grid, uncapped tube).
 pub fn any_primitive(b: &mut Bytes) -> Mesh {
     match b.u8() % 4 {
-        0 => Mesh::grid(1 + b.below(8) as u32, 1 + b.below(8) as u32, b.finite_in(0.1, 2.0), b.finite_in(0.1, 2.0)),
-        1 => Mesh::cylinder(b.finite_in(0.1, 1.0), b.finite_in(0.25, 2.0), 3 + b.below(14) as u32, false),
+        0 => Mesh::grid(
+            1 + b.below(8) as u32,
+            1 + b.below(8) as u32,
+            b.finite_in(0.1, 2.0),
+            b.finite_in(0.1, 2.0),
+        ),
+        1 => Mesh::cylinder(
+            b.finite_in(0.1, 1.0),
+            b.finite_in(0.25, 2.0),
+            3 + b.below(14) as u32,
+            false,
+        ),
         _ => closed_primitive(b),
     }
 }
@@ -83,8 +98,16 @@ pub fn any_primitive(b: &mut Bytes) -> Mesh {
 pub fn transform(m: &mut Mesh, b: &mut Bytes) {
     let ang = |b: &mut Bytes| (b.u8() % 24) as f32 * 15f32.to_radians();
     let (rx, ry, rz) = (ang(b), ang(b), ang(b));
-    let s = [b.finite_in(0.25, 2.0), b.finite_in(0.25, 2.0), b.finite_in(0.25, 2.0)];
-    let t = [b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0)];
+    let s = [
+        b.finite_in(0.25, 2.0),
+        b.finite_in(0.25, 2.0),
+        b.finite_in(0.25, 2.0),
+    ];
+    let t = [
+        b.finite_in(-1.0, 1.0),
+        b.finite_in(-1.0, 1.0),
+        b.finite_in(-1.0, 1.0),
+    ];
     for p in m.positions_mut() {
         let mut q = [p[0] * s[0], p[1] * s[1], p[2] * s[2]];
         let (sn, cs) = rx.sin_cos();
@@ -169,7 +192,13 @@ pub fn check_session(s: &Session, what: &str) {
 pub fn snapshot(s: &Session) -> Vec<(String, Mesh, String)> {
     s.objects()
         .iter()
-        .map(|o| (o.name.clone(), o.mesh.clone(), format!("{:?}", o.modifiers.entries())))
+        .map(|o| {
+            (
+                o.name.clone(),
+                o.mesh.clone(),
+                format!("{:?}", o.modifiers.entries()),
+            )
+        })
         .collect()
 }
 
@@ -178,7 +207,9 @@ pub fn base64(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 s.push(A[(n >> (18 - 6 * i)) as usize & 63] as char);

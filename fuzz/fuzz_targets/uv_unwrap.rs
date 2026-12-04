@@ -20,7 +20,13 @@ fuzz_target!(|data: &[u8]| {
     let mut m = if flags & 1 != 0 {
         let n = 3 + b.below(30);
         let pos: Vec<[f32; 3]> = (0..n)
-            .map(|_| [b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0), b.finite_in(-1.0, 1.0)])
+            .map(|_| {
+                [
+                    b.finite_in(-1.0, 1.0),
+                    b.finite_in(-1.0, 1.0),
+                    b.finite_in(-1.0, 1.0),
+                ]
+            })
             .collect();
         let faces: Vec<Vec<u32>> = (0..1 + b.below(40))
             .map(|_| (0..3 + b.below(3)).map(|_| b.below(n) as u32).collect())
@@ -34,24 +40,42 @@ fuzz_target!(|data: &[u8]| {
         transform(&mut m, &mut b);
         if flags & 2 != 0 {
             let faces: Vec<FaceId> = m.faces().collect();
-            let sel: Vec<FaceId> = subset(&mut b, faces.len()).into_iter().map(|i| faces[i]).collect();
+            let sel: Vec<FaceId> = subset(&mut b, faces.len())
+                .into_iter()
+                .map(|i| faces[i])
+                .collect();
             let _ = extrude_faces(&mut m, &sel, b.finite_in(-0.5, 0.5));
         }
         m
     };
     let edges: Vec<EdgeId> = m.edges().collect();
     let opts = UnwrapOptions {
-        layer: if flags & 4 != 0 { "uv1".into() } else { "uv0".into() },
+        layer: if flags & 4 != 0 {
+            "uv1".into()
+        } else {
+            "uv0".into()
+        },
         charts: [ChartMode::Auto, ChartMode::Seams, ChartMode::Project][b.below(3)],
-        seams: subset(&mut b, edges.len()).into_iter().map(|i| edges[i]).collect(),
+        seams: subset(&mut b, edges.len())
+            .into_iter()
+            .map(|i| edges[i])
+            .collect(),
         keep_existing_seams: flags & 8 != 0,
         max_deviation_deg: b.f32_in(0.0, 90.0),
-        flatten: if flags & 16 != 0 { Flatten::Conformal } else { Flatten::Isometric },
+        flatten: if flags & 16 != 0 {
+            Flatten::Conformal
+        } else {
+            Flatten::Isometric
+        },
         arap_iterations: b.below(24) as u32,
         // Up to 0.04: wide margins with many charts take tens of seconds
         // in the packer (known, found by this target; see the soak report).
         margin: b.f32_in(0.0, 0.04),
-        rotation: [PackRotation::None, PackRotation::Ninety, PackRotation::Arbitrary][b.below(3)],
+        rotation: [
+            PackRotation::None,
+            PackRotation::Ninety,
+            PackRotation::Arbitrary,
+        ][b.below(3)],
         angle_limit_deg: b.f32_in(0.0, 180.0),
         area_weight: b.f32_in(0.0, 1.0),
     };
@@ -64,7 +88,11 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(m.positions(), before.positions(), "unwrap moved vertices");
     assert_eq!(
         (m.num_vertices(), m.num_edges(), m.num_faces()),
-        (before.num_vertices(), before.num_edges(), before.num_faces()),
+        (
+            before.num_vertices(),
+            before.num_edges(),
+            before.num_faces()
+        ),
         "unwrap changed the topology"
     );
     let uv = m
@@ -76,12 +104,18 @@ fuzz_target!(|data: &[u8]| {
         for h in m.face_halfedges(f) {
             let t = uv[h.index()];
             assert!(
-                t.iter().all(|x| x.is_finite() && *x >= -EPS && *x <= 1.0 + EPS),
+                t.iter()
+                    .all(|x| x.is_finite() && *x >= -EPS && *x <= 1.0 + EPS),
                 "corner {} has UV {t:?} outside the unit square",
                 h.index()
             );
         }
     }
     let met = measure(&m, &opts.layer).expect("metrics on the written layer");
-    assert!(met.flipped <= rep.flipped, "{} flipped triangles, report says {}", met.flipped, rep.flipped);
+    assert!(
+        met.flipped <= rep.flipped,
+        "{} flipped triangles, report says {}",
+        met.flipped,
+        rep.flipped
+    );
 });

@@ -22,12 +22,20 @@ fuzz_target!(|data: &[u8]| {
     if flags & 0x40 != 0 {
         // B is A moved: coplanar and coincident faces everywhere.
         m = a.clone();
-        let d = [b.finite_in(-0.5, 0.5), b.finite_in(-0.5, 0.5), b.finite_in(-0.5, 0.5)];
+        let d = [
+            b.finite_in(-0.5, 0.5),
+            b.finite_in(-0.5, 0.5),
+            b.finite_in(-0.5, 0.5),
+        ];
         for p in m.positions_mut() {
             *p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
         }
     }
-    let op = [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection][flags as usize % 3];
+    let op = [
+        BooleanOp::Union,
+        BooleanOp::Difference,
+        BooleanOp::Intersection,
+    ][flags as usize % 3];
     let max_faces = (flags & 0x80 != 0).then(|| 50 + b.below(2000));
     let opts = BooleanOptions {
         triangulate_all: flags & 0x08 != 0,
@@ -42,16 +50,33 @@ fuzz_target!(|data: &[u8]| {
             check_mesh(r, "boolean result");
             assert!(is_closed(r), "{op:?}: result has boundary edges");
             if let Some(limit) = max_faces {
-                assert!(r.num_faces() <= limit, "{op:?}: {} faces over max_faces {limit}", r.num_faces());
+                assert!(
+                    r.num_faces() <= limit,
+                    "{op:?}: {} faces over max_faces {limit}",
+                    r.num_faces()
+                );
             }
-            assert!(r.num_faces() <= out.stats.face_bound || max_faces.is_none(),
-                "{op:?}: {} faces over the bound {}", r.num_faces(), out.stats.face_bound);
+            assert!(
+                r.num_faces() <= out.stats.face_bound || max_faces.is_none(),
+                "{op:?}: {} faces over the bound {}",
+                r.num_faces(),
+                out.stats.face_bound
+            );
             let v = volume(r);
             let tol = 1e-3 * (va + vb) + 1e-6;
             match op {
-                BooleanOp::Union => assert!(v >= va.max(vb) - tol && v <= va + vb + tol, "union volume {v} vs {va}, {vb}"),
-                BooleanOp::Intersection => assert!(v >= -tol && v <= va.min(vb) + tol, "intersection volume {v} vs {va}, {vb}"),
-                BooleanOp::Difference => assert!(v >= va - vb - tol && v <= va + tol, "difference volume {v} vs {va}, {vb}"),
+                BooleanOp::Union => assert!(
+                    v >= va.max(vb) - tol && v <= va + vb + tol,
+                    "union volume {v} vs {va}, {vb}"
+                ),
+                BooleanOp::Intersection => assert!(
+                    v >= -tol && v <= va.min(vb) + tol,
+                    "intersection volume {v} vs {va}, {vb}"
+                ),
+                BooleanOp::Difference => assert!(
+                    v >= va - vb - tol && v <= va + tol,
+                    "difference volume {v} vs {va}, {vb}"
+                ),
             }
         }
         Err(BooleanError::NotClosed { .. }) | Err(BooleanError::NonFinite { .. }) => {
