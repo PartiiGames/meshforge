@@ -4,7 +4,7 @@
 // window. Needs Playwright + Chromium (see web/test/page-headless.mjs) and
 // network for three.js from jsdelivr.
 //
-//   scripts/partii-release.sh 0.3.1
+//   scripts/partii-release.sh 0.4.0
 //   node web/runtime/test/jam-headless.mjs [shot.png]
 //
 // 1. Block Builder (examples/partii-jam): click to extrude, shift-click to

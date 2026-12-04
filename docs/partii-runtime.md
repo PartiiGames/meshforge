@@ -3,13 +3,35 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.3.1**.
+This page documents **meshforge 0.4.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.4.0 (upgrading from 0.3.1)
+
+New: `pose` (bend a rigged object), placement (`place`, `align`,
+`check_contacts`), fitting (`shrinkwrap`, `snap_to_surface`,
+`check_poke_through`), `rename_object`, a scene `query`
+(`objects: "*"`), and faster shape ops (lathe, sweep, helix, text,
+arrays). What can break a 0.3.1 game:
+
+* **`auto_weights` default output changed:** each joint's weight now stays
+  local (a reach cap along the surface plus bone visibility), so weights
+  differ from 0.3.1. `profile: "hlab"` gives the 0.3.1 result exactly.
+* **`{"op":"query"}` with no object** returns the scene table
+  (`query.scene`, one row per object); `include: ["objects"]` gives the old
+  object/skeleton listing.
+* **Brief `query` replies are leaner:** `counts` drops `edges`, and a
+  `bbox` already in that reply's `objects` summary is left out.
+* **Limits:** `create_text` `size`/`depth` must be 0.0001 to 10000;
+  bevel `width` 0 to 1000000.
+* **`revolve`** reads a profile whose last point repeats the first as
+  closed (on the axis: dropped, profile stays open).
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.4.0"`.
 
 ## Changes in 0.3.1 (upgrading from 0.3.0)
 
@@ -32,7 +54,7 @@ can break a 0.3.0 game:
 * **`transform` with nothing selected** (no `target`, `faces` or
   `vertices`) moves the whole object and warns, where it failed with
   `empty_selection`.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.1"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.3.1"`.
 
 ## Changes in 0.3.0 (upgrading from 0.2.0)
 
@@ -75,22 +97,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.3.1):
+the Rust crate inside, the same for 0.4.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.3.1" "0.3.1"
-console.log(meshforge.version === "0.3.1"); // true
+console.log(info.version, info.crateVersion); // "0.4.0" "0.4.0"
+console.log(meshforge.version === "0.4.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.3.1/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.3.1/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.4.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.4.0/meshforge-weights.js"
 ```
 
 ### If init fails
