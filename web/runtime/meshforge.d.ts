@@ -1335,7 +1335,7 @@ declare module "meshforge" {
     | "parse"
     /** no object has that name; available lists the names */
     | "unknown_object"
-    /** the name is taken; pick another or delete_object it first */
+    /** the name is taken; pick another (the reply's free_name is one that is free) or delete_object it first */
     | "object_exists"
     /** a face id is out of range or deleted; faces / face_slots give the valid range */
     | "face_not_found"
