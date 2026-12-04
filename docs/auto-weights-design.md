@@ -3443,3 +3443,100 @@ rebuilds the correctives and measures on the cut tops: fold, neck-through
 and skin-out with correctives, which are the authoritative numbers.
 **Next, after hlab's numbers:** the arms-raised and head-turn cells on the
 sleeve root and the stand collar, and the hem.
+
+### 21.5 Generated garments, the API, the weights writer, and a triage of W2's worse cells
+
+**The product test** (`tests/garment_synth.rs`, `tests/support/garments.rs`;
+committable, CC0 data only; branch `garment-transfer`):
+- *Garments:* four generated garments with no tags, fitted to the CC0
+  game body from the body's own vertices: a tee with sleeves, a skirt, a
+  cape (an open sheet) and a hooded top. Also the CC0 base-layer top and
+  shorts.
+- *Geometry:* built from a fixed table of circle points with `+ - * /`
+  and `sqrt` only, so they are the same mesh on every target.
+- *What it asserts:*
+  - the transfer stays under 500 ms (release);
+  - the collar rule finds a neck opening exactly where there is one;
+  - in five poses (arms down, arms up, bow, twist, head turn) no edge
+    folds more than 120°, and none more than the plain preset plus 15°.
+
+First run (boat bx_gu3uh6j7): 6–9 ms per garment; the collar was found on
+the tee, cape, hooded top and CC0 top and on neither skirt nor shorts. **It
+fails on two folds:**
+- the cape in arms up: W2 120.3° against the plain preset's 63.0°;
+- the CC0 top in arms up: 62.1° against 27.0°.
+
+Both have a wide "neck opening": the cape's top edge runs shoulder to
+shoulder, and the strap top's neckline runs into its straps (237 collar
+vertices). So the collar band reaches the shoulders, which arms up moves.
+That is the same mechanism as the hlab cells below: the band needs to be
+cut to a sphere round the neck joint as well. The test stays as written;
+the fix is in the rule.
+
+Determinism: the six new cases (`cc0/transfer/{shorts,top}/v2`,
+`cc0/garment/{tee,skirt,cape,hooded}/v2`) hash equal native and wasm32,
+simd128 on and off. They are recorded in `EXPECTED`.
+
+**API (proposal, no default change):**
+- `TransferOptions::for_garments_v2(&skeleton)` is in: the garment preset
+  plus the W2 rules.
+- For the JSON command, add `"preset": "garment" | "garment_v2"` to
+  `transfer_weights` (default as today). The skeleton it needs is the
+  source's, which the command already has.
+- When v2 passes hlab's bar and the product test, `for_garments` itself
+  becomes v2 (a minor version, with the hashes noted).
+
+**Weights writer** (`hlab_garment_table`, `HLAB_GK_WRITE=<dir>`):
+- one file per top, `<body>/<top>/<tier>.weights.tsv`;
+- per vertex of the top primitive, in its order: 4 joint names, then 4
+  weights;
+- written for W2. This is a guess at WEIGHTS_FORMAT.md, to adjust when it
+  arrives. One open question is whether hlab's "uncut vertex order" is the
+  rendered vertices (the GLB's, seams split) or the `.obj`'s.
+
+**Triage of W2's 581 cells more than 10° worse** (worst edges located in
+the same run):
+- *Where:* 548 lie within 16 cm of the neck joint (526 in front), 26 on
+  the trunk panel (hoodie game), 7 at the sleeve root. Summed excess:
+  collar 15,857°, trunk 939°, sleeve root 263°.
+- *Tops:* sweatshirt 230, hoodie 172, tee 136, bomber 43. Game 333, hero
+  248.
+- *Poses:* head turn 44, arms raised and raised overhead 42 each, far
+  forward 31, one up one down 25, arms back 25.
+- *The outliers, worst edge rows (ours against hlab's):*
+  - *older sweatshirt game arms raised* (56 → 170, collar front left,
+    8, 140, 14 cm): the rows within 0.6 cm of the skin are exact copies
+    held out of the collar rule (Neck 0.40–0.56). Their neighbour 1 cm out
+    is collar-blended (LeftShoulder 0.39, Neck 0.24, LeftArm 0.08).
+    hlab's rows are even (LeftShoulder 0.40–0.44, Spine2 0.29–0.38, Neck
+    0.14–0.44). The step between held and blended rows folds when the
+    shoulders lift.
+  - *woman_htpack hoodie game squat* (44 → 155, collar, −7, 143, 5): ours
+    has Neck 0.42–0.52; hlab has Neck 0.29–0.30 plus Neck1 0.14–0.15. Our
+    fold of the joints above the neck into the neck makes the collar
+    neck-heavy. hlab keeps Neck1 on the collar.
+  - *woman hoodie hero twist* (21 → 125, hood root at the right shoulder):
+    ours copies the shoulder skin under it (RightShoulder 0.48, RightArm
+    0.25); hlab's is the collar's (Spine2 0.38, RightShoulder 0.27, Neck
+    0.22). The hood root lies outside the band (0.10·k from the opening)
+    and is not smoothed enough.
+  - *r51_random1 bomber hero arms raised* (63 → 166, stand collar): ours
+    LeftShoulder 0.29–0.39 against hlab's 0.10–0.15, and no Neck1 (hlab
+    0.16–0.19).
+
+**Proposed rules (one run, when approved), all derived:**
+1. The collar zone as the band **and** a sphere of 0.15·k round the neck
+   joint. Wide openings (cape, strap top, boat necks) then stop at the
+   shoulders.
+2. Inside the collar zone, release the exact band: blend and smooth every
+   row there. Then glue near-skin cloth back by distance (8–22 mm·k) in
+   the full glue sphere (0.19·k), not only inside the band, so the rim
+   has no step.
+3. Fold only the head (and up) into the neck. Keep `Neck1` on the collar,
+   as hlab's rows do.
+4. Widen the band to 0.15·k from the opening when a garment part stands
+   off the body (hood roots, stand collars), measured by the distance to
+   the skin.
+
+Gate: the fair table with no cell more than 10° worse, skin-out
+(trunk and arm) no worse than W2, and the product test passing as written.
