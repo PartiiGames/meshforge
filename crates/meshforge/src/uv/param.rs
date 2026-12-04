@@ -571,15 +571,18 @@ fn arap(
             uv[i][0] += step * d[i][0];
             uv[i][1] += step * d[i][1];
         }
-        if step * dmax < ARAP_STOP * diam {
+        // Converged when the global step proposes no real move (judged on
+        // the proposed move, not the flip-guarded step actually taken: a
+        // held-back step is not convergence).
+        if dmax < ARAP_STOP * diam {
             break;
         }
     }
     Ok(())
 }
 
-/// ARAP stops once a step moves no wedge by more than this fraction of the
-/// chart's UV size. The local/global iteration converges linearly after a
+/// ARAP stops once a global step proposes moving no wedge by more than this
+/// fraction of the chart's UV size. The local/global iteration converges linearly after a
 /// large first step. Against the former 1e-5 (which never stopped early),
 /// on the `uv_quality` inputs L2 stretch moved by at most 1e-4 and max
 /// stretch by at most 0.01, for 2-4x fewer iterations on large charts.

@@ -99,8 +99,8 @@ pub struct UnwrapOptions {
     /// Flattening method. Default [`Flatten::Isometric`].
     pub flatten: Flatten,
     /// Most ARAP iterations for [`Flatten::Isometric`]; a chart stops
-    /// earlier once a step moves no UV point by more than 0.1% of the
-    /// chart's size. Default 12.
+    /// earlier once an iteration proposes moving no UV point by more than
+    /// 0.1% of the chart's size. Default 12.
     pub arap_iterations: u32,
     /// Minimum gap between charts and to the atlas border, in UV units
     /// (0 ..= 0.2). Default 0.005.
