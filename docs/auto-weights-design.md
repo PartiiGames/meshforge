@@ -3780,9 +3780,9 @@ rib corners differ: Neck ours 0.52 / 0.53 / 0.57 (u1656 / u1646 / u1648), hlab 0
 0.24-0.26, hlab 0.30-0.36. Ours carries more Neck than the skin's own Neck share, by 0.08-0.18:
 the collar rule folded hl_neck02 into Neck and then blended the zone to its mean (a mean over the
 whole collar band, back of the neck included). Across f736 our Neck share rises 0.20 from the
-shoulder line to the rib; hlab's rises 0.04. The uncut cutting-line triangles follow their uncut
-vertices to within 1 mm (both row sets), so it is not a long triangle across a gradient that the
-uncut top bends round.
+shoulder line to the rib; hlab's rises 0.04. The uncut vertices under f736 stay within 0.7 mm of the
+posed cut triangle with our rows (hlab's: up to 4.1 mm), so it is not a long triangle spanning a
+gradient the uncut top bends round; the fold is the hinge between the rib rows and the shoulder line.
 
 W8 (above-neck joints dropped, renormalised) left the cut fold at 109.0: the zone blend and its
 smoothing come after the drop and pull the rib back toward the band's mean. (W8's rows at these
