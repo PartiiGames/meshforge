@@ -499,6 +499,18 @@ pub fn helix_tube_with_length(
             p.push(add(pts[i], scale(d, tube_radius)));
         }
     }
+    let soup = tube_soup(n, &ring, capped);
+    if !capped {
+        return Ok((build_open_tube(&p, soup, &pts), len));
+    }
+    Ok((build_outward_tube(p, soup, n, ts), len))
+}
+
+/// The tube's faces: `n - 1` rows of quads
+/// `[(i,k), (i+1,k), (i+1,k+1), (i,k+1)]` around rings of `ring.len()`
+/// vertices, then (when `capped`) the start and end caps.
+fn tube_soup(n: usize, ring: &[(f32, f32)], capped: bool) -> Soup {
+    let ts = ring.len();
     let id = |i: usize, k: usize| (i * ts + k % ts) as u32;
     let mut soup = Soup::with_capacity((n - 1) * ts + 2, 4 * (n - 1) * ts + 2 * ts);
     for i in 0..n - 1 {
@@ -521,10 +533,7 @@ pub fn helix_tube_with_length(
             (0..ts).rev().map(cap_uv),
         );
     }
-    if !capped {
-        return Ok((build_open_tube(&p, soup, &pts), len));
-    }
-    Ok((build_outward_tube(p, soup, n, ts), len))
+    soup
 }
 
 /// Open tube: orient by the first quad (outward = away from the path).
@@ -820,9 +829,48 @@ mod tests {
             }
         }
         assert_eq!(cases, 180);
-        // Both orientations of the soup were covered.
-        let rev = DIRECT_REVERSED.with(|r| r.get());
-        assert!(rev > 0 && rev < cases, "{rev} of {cases} reversed");
+    }
+
+    /// The turned-over soup (a mirrored tube, which `helix_tube` itself
+    /// never makes) pairs its edges like the general builder too.
+    #[test]
+    fn tube_direct_build_matches_builder_when_turned_over() {
+        for &(n, ts) in &[(2usize, 3usize), (3, 3), (5, 4), (9, 7), (40, 48)] {
+            let ring: Vec<(f32, f32)> = (0..ts)
+                .map(|k| {
+                    let a = TAU * k as f32 / ts as f32;
+                    (a.cos(), a.sin())
+                })
+                .collect();
+            // A straight tube along +Y, then mirrored in X.
+            let mut p = Vec::new();
+            for i in 0..n {
+                for &(c, s) in &ring {
+                    p.push([0.1 * c, i as f32, 0.1 * s]);
+                }
+            }
+            let mut turned_total = 0;
+            for mirror in [false, true] {
+                let q: Vec<Point3> = p
+                    .iter()
+                    .map(|v| if mirror { [-v[0], v[1], v[2]] } else { *v })
+                    .collect();
+                let before = DIRECT_REVERSED.with(|r| r.get());
+                let direct = build_outward_tube(q.clone(), tube_soup(n, &ring, true), n, ts);
+                let turned = DIRECT_REVERSED.with(|r| r.get()) - before;
+                let built = build_outward(&q, tube_soup(n, &ring, true));
+                assert_eq!(
+                    format!("{direct:?}"),
+                    format!("{built:?}"),
+                    "n {n} ts {ts} mirror {mirror}"
+                );
+                direct.validate().unwrap();
+                assert!(direct.boundary_loops().is_empty());
+                turned_total += turned;
+            }
+            // Exactly one of the two mirror images is turned over.
+            assert_eq!(turned_total, 1, "n {n} ts {ts}");
+        }
     }
 
     #[test]
