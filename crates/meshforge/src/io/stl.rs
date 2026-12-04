@@ -23,8 +23,9 @@
 //! turns Z-up data into meshforge's Y-up (`(x, y, z) -> (x, z, -y)`) and
 //! [`export_stl`] does the inverse.
 
+use crate::hash::FxBuild;
 use crate::math::{cross, normalize, sub, Point3};
-use crate::mesh::{BuildError, Mesh};
+use crate::mesh::{BuildError, Mesh, NONE};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -401,9 +402,13 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
     let mut out: Vec<Point3> = Vec::new();
     let mut idx = Vec::with_capacity(pts.len());
     if eps <= 0.0 {
-        let mut map: HashMap<[u32; 3], u32> = HashMap::new();
+        // Fx over one u128 key: the map's order is never read, so the
+        // numbering (first occurrence) is the same with any hasher.
+        let mut map: HashMap<u128, u32, FxBuild> =
+            HashMap::with_capacity_and_hasher(pts.len() / 4 + 16, FxBuild::default());
         for p in pts {
-            let key = p.map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+            let [x, y, z] = p.map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+            let key = ((x as u128) << 64) | ((y as u128) << 32) | z as u128;
             let i = *map.entry(key).or_insert_with(|| {
                 out.push(*p);
                 out.len() as u32 - 1
@@ -419,8 +424,8 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
     const HUGE: f64 = (1u64 << 52) as f64;
     let e = eps as f64;
     let e2 = eps * eps;
-    let mut map: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-    let mut exact: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut map: HashMap<[i64; 3], Vec<u32>, FxBuild> = HashMap::default();
+    let mut exact: HashMap<[u32; 3], u32, FxBuild> = HashMap::default();
     for p in pts {
         let q = p.map(|c| c as f64 / e);
         if q.iter().any(|x| x.abs() > HUGE) {
@@ -486,7 +491,8 @@ pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), 
     }
     let (pos, idx) = weld(&pts, opts.weld_distance);
     let (mesh, rep) = Mesh::from_flat_polygons(&pos, &idx, &offsets).map_err(StlError::Build)?;
-    let boundary_edges = mesh.boundary_loops().iter().map(|l| l.len()).sum();
+    // Every boundary half-edge is on exactly one boundary loop.
+    let boundary_edges = mesh.he.iter().filter(|h| h.face == NONE).count();
     let report = StlReport {
         format: format.as_str(),
         triangles: offsets.len() - 1 + short_loops,
@@ -637,8 +643,12 @@ mod tests {
             weld_distance: 0.0,
             ..Default::default()
         };
-        let (_, r) = import_stl(shaky.as_bytes(), &exact).unwrap();
+        let (om, r) = import_stl(shaky.as_bytes(), &exact).unwrap();
         assert!(r.boundary_edges > 0 && !r.is_watertight());
+        assert_eq!(
+            r.boundary_edges,
+            om.boundary_loops().iter().map(|l| l.len()).sum::<usize>()
+        );
         assert!(r.problems().unwrap().contains("open boundary"));
         let loose = StlOptions {
             weld_distance: 1e-3,
