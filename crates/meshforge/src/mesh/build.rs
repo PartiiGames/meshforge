@@ -337,11 +337,12 @@ pub(crate) struct BuildCounts {
 }
 
 /// Below this many vertices the fan check runs on one thread (rayon's
-/// fork/join costs more than the work). Tests use 0 to cover both paths.
+/// fork/join costs more than the work). Tests use a small value so both
+/// paths run.
 #[cfg(all(feature = "rayon", not(test)))]
 const PAR_MIN_VERTS: usize = 16_384;
 #[cfg(all(feature = "rayon", test))]
-const PAR_MIN_VERTS: usize = 0;
+const PAR_MIN_VERTS: usize = 32;
 
 /// `groups`: optional group id per input face. An edge used by more than two
 /// faces is normally cut; with groups, its uses are paired within each group

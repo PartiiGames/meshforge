@@ -560,7 +560,7 @@ fn read_records(recs: &[u8], dst: &mut [[u32; 3]], z_up: bool) -> Option<usize> 
 #[cfg(all(feature = "rayon", not(test)))]
 const PAR_WELD_MIN: usize = 1 << 16;
 #[cfg(all(feature = "rayon", test))]
-const PAR_WELD_MIN: usize = 0;
+const PAR_WELD_MIN: usize = 1;
 
 /// Binary STL with exact weld, straight from the triangle records: the
 /// welded positions and each corner's index (same result as
@@ -618,8 +618,10 @@ fn weld_records_parallel(
     const PARTS: usize = 1 << PART_BITS;
     let tris = n.div_ceil(4 * rayon::current_num_threads()).max(1024);
     let mut raw: Vec<[u32; 3]> = vec![[0; 3]; 3 * n];
-    // Per chunk: its first bad record, and its point ids by part.
-    let chunks: Vec<(Option<usize>, Vec<Vec<u32>>)> = recs
+    // Per chunk: its first bad record, and its points by part as
+    // `[key x, key y, key z, point id]`.
+    type Parts = Vec<Vec<[u32; 4]>>;
+    let chunks: Vec<(Option<usize>, Parts)> = recs
         .par_chunks(50 * tris)
         .zip(raw.par_chunks_mut(3 * tris))
         .enumerate()
@@ -628,11 +630,12 @@ fn weld_records_parallel(
                 return (Some(ci * tris + t), Vec::new());
             }
             let cap = d.len() / PARTS * 5 / 4 + 16;
-            let mut parts: Vec<Vec<u32>> = (0..PARTS).map(|_| Vec::with_capacity(cap)).collect();
+            let mut parts: Parts = (0..PARTS).map(|_| Vec::with_capacity(cap)).collect();
             let base = (3 * ci * tris) as u32;
             for (j, &b) in d.iter().enumerate() {
-                let h = KeyTable::hash(KeyTable::key(b));
-                parts[(h >> (64 - PART_BITS)) as usize].push(base + j as u32);
+                let k = KeyTable::key(b);
+                let h = KeyTable::hash(k);
+                parts[(h >> (64 - PART_BITS)) as usize].push([k[0], k[1], k[2], base + j as u32]);
             }
             (None, parts)
         })
@@ -645,8 +648,8 @@ fn weld_records_parallel(
     (0..PARTS).into_par_iter().for_each(|p| {
         let count: usize = chunks.iter().map(|c| c.1[p].len()).sum();
         let mut t = KeyTable::new(count / 4, PART_BITS);
-        for &i in chunks.iter().flat_map(|c| &c.1[p]) {
-            let k = KeyTable::key(raw[i as usize]);
+        for &[x, y, z, i] in chunks.iter().flat_map(|c| &c.1[p]) {
+            let k = [x, y, z];
             let f = t.get_or_insert(k, KeyTable::hash(k), i).unwrap_or(i);
             first[i as usize].store(f, Relaxed);
         }
