@@ -3708,3 +3708,41 @@ joint leave the garment, and the row is renormalised over the joints it
 keeps**, instead of their share going to the neck. On the worst vertex
 that gives Neck 0.40 / Spine2 0.31 / RightShoulder 0.29 (hlab 0.37 / 0.36
 / 0.25; ours today 0.52 / 0.26 / 0.22).
+
+### 21.9 W8: the joints above the neck leave the garment (boat bx_ar87nd8g, meshforge ea959b1/bfaeac8)
+
+`TransferOptions::neck_drop` (opt-in): in the collar step, the share of the neck joint's
+descendants is removed and each row renormalised over the joints it keeps (a row with nothing
+else left keeps the old fold into the neck). W8 = W6 + `neck_drop`.
+
+**Gate 1 fails.** hero_tee's man_htpack big shrug at game (cut fold, bound 80):
+
+| cell | hlab shipped | W2 | W6 | W8 |
+|---|---|---|---|---|
+| sweatshirt, hlab's real W2/W6 map (W8: W6's map, proxy) | 71.2 | 109.4 | 109.4 | 109.0 |
+| sweatshirt, hlab's baseline map | 71.2 | 109.4 | 109.4 | 109.0 |
+| tee, hlab's baseline map | 34.7 | 82.3 | 82.3 | 83.8 |
+
+The neck-share mechanism of §21.8 is not what drives this fold: renormalising away the
+above-neck joints leaves the sweatshirt cell where it was. On the uncut game top W8 does lower
+the same pose (75.3 to 69.8 sweatshirt, 78.6 to 71.7 tee); the cut's coarser triangles carry the
+fold.
+
+**W8 also loses W6's table** (3,360 cells): worse 658 vs 579, better 1,759 vs 1,818, folds over 80
+1,236 vs 1,124, head poses worse 145 vs 80. One outlier improves (r51_random1 bomber hero arms
+raised 166 to 28). No w8 files were packed.
+
+### 21.10 hlab's real cut maps and the re-cut harness
+
+hlab sent its real W2/W6 cut maps (vertex sets only) and its decimator source (measure only,
+built in a private git-ignored harness, never in this repo). Fed the kit's uncut `game.glb` top,
+the reducer does not reproduce hlab's shipped cut: 0/4 maps exact, kept-vertex Jaccard 0.40-0.47
+for every border weight and importance tried (hlab's own baseline-to-W2 change is 0.79). Missing
+inputs: how `game_tier` builds `weight`, `target`, `hems` and which mesh it passes, and the top's
+UVs (the kit file has none, and the reducer refuses UV flips).
+
+Triangles for a known vertex set can be rebuilt with the same reducer (only dropped vertices may
+move): 87.7% of hlab's baseline cut triangles come back identical. Calibrated with hlab's own rows
+on the rebuilt baseline cut (GR `hlabR`): at game the measures hold (folds over 80: 262 = 262;
+sh.top 1,230 = 1,230; neck over bound 41 vs 40; 46 cells worse and 93 better by >10 deg); at phone
+they don't (neck over bound 177 vs 105). Individual cells can be off (tee big shrug 74.9 vs 34.7).
