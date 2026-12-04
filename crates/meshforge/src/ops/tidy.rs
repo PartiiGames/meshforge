@@ -781,6 +781,7 @@ mod tests {
     }
 
     /// No triangle of the export triangulation has (almost) zero area.
+    #[cfg(feature = "boolean")]
     fn no_sliver_triangles(m: &Mesh) {
         let p = m.positions();
         for t in m.to_triangles() {
@@ -791,6 +792,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "boolean")]
     fn scaled(mut m: Mesh, s: [f32; 3], t: [f32; 3]) -> Mesh {
         for p in m.positions_mut() {
             *p = [p[0] * s[0] + t[0], p[1] * s[1] + t[1], p[2] * s[2] + t[2]];
@@ -799,6 +801,7 @@ mod tests {
     }
 
     /// A 2 x 2 x 0.2 wall in the XY plane.
+    #[cfg(feature = "boolean")]
     fn wall() -> Mesh {
         scaled(Mesh::cube(1.0), [2.0, 2.0, 0.2], [0.0; 3])
     }

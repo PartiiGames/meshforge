@@ -55,7 +55,7 @@ mod tests_sweep;
 mod tests_tags;
 #[cfg(test)]
 mod tests_text;
-#[cfg(test)]
+#[cfg(all(test, feature = "boolean"))]
 mod tests_tidy;
 mod text_cmd;
 mod types;
