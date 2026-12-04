@@ -38,9 +38,10 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             }
         }
     }
-    let pairs = touching_vertices(m, eps);
-    info.touching_vertices = pairs.len();
-    info.touching_vertex_pairs = pairs.into_iter().take(16).collect();
+    let t = touching_vertices(m, eps);
+    info.touching_vertices = t.count;
+    info.touching_vertex_pairs = t.examples;
+    info.touching_vertices_capped = t.capped;
     let si = crate::ops::self_intersections(m, SELF_INTERSECTION_PROBES);
     info.self_intersections = si.within_shell;
     info.self_intersection_pairs = si.within_shell_pairs;
@@ -65,9 +66,11 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
         ));
     }
     if info.touching_vertices > 0 {
-        info.errors.push(format!(
-            "{} vertex pairs of one surface touch without sharing an edge (e.g. {:?}): it pinches onto itself, not watertight (often a boolean of parts that only touch along a face); redo the boolean with the parts overlapping a little (move one by 0.001)",
-            info.touching_vertices, info.touching_vertex_pairs
+        info.warnings.push(format!(
+            "{}{} vertex pairs of one surface touch without sharing an edge (e.g. {:?}): it pinches onto itself, not watertight (often a boolean of parts that only touch along a face); redo the boolean with the parts overlapping a little (move one by 0.001)",
+            info.touching_vertices,
+            if info.touching_vertices_capped { "+" } else { "" },
+            info.touching_vertex_pairs
         ));
     }
     if info.self_intersections > 0 {
@@ -86,12 +89,29 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
     info
 }
 
-/// Pairs `[a, b]` (`a < b`, sorted) of interior vertices of one shell
-/// within `eps` of each other that share no edge: the closed surface
-/// touches itself there. Boundary vertices are left out (seams cut on
-/// import, open cards), and so are vertices of different shells (parts
-/// that touch: kitbashing).
-fn touching_vertices(m: &Mesh, eps: f32) -> Vec<[u32; 2]> {
+/// Most touching pairs `validate` counts before it stops ("10000+").
+const TOUCHING_MAX_PAIRS: usize = 10_000;
+/// Most candidate pairs it compares before it stops (a mesh scaled to a
+/// point puts every vertex in one cell).
+const TOUCHING_MAX_TESTS: usize = 20_000_000;
+
+/// What [`touching_vertices`] found.
+struct Touching {
+    /// Pairs found (at most [`TOUCHING_MAX_PAIRS`]).
+    count: usize,
+    /// The first 16 found, sorted, lower vertex id first.
+    examples: Vec<[u32; 2]>,
+    /// The search stopped at a cap: `count` is a lower bound.
+    capped: bool,
+}
+
+/// Pairs `[a, b]` of interior vertices of one shell within `eps` of each
+/// other that share no edge: the surface touches itself there. Boundary
+/// vertices are left out (seams cut on import, open cards), and so are
+/// vertices of different shells (parts that touch: kitbashing). Bounded:
+/// stops after [`TOUCHING_MAX_PAIRS`] pairs or [`TOUCHING_MAX_TESTS`]
+/// candidate tests.
+fn touching_vertices(m: &Mesh, eps: f32) -> Touching {
     use std::collections::HashMap;
     let (shell, _) = m.shell_ids();
     let shell_of = |v: VertId| -> Option<u32> {
@@ -100,8 +120,12 @@ fn touching_vertices(m: &Mesh, eps: f32) -> Vec<[u32; 2]> {
         shell.get(f.index()).copied()
     };
     let eps = eps.max(f32::MIN_POSITIVE);
-    let cell = |p: [f32; 3]| p.map(|x| (x / eps).floor() as i64);
-    let mut grid: HashMap<[i64; 3], Vec<VertId>> = HashMap::new();
+    // Cells keyed by shell too, so parts of other shells are never tested.
+    let cell = |p: [f32; 3], s: u32| {
+        let c = p.map(|x| (x / eps).floor() as i64);
+        [c[0], c[1], c[2], s as i64]
+    };
+    let mut grid: HashMap<[i64; 4], Vec<VertId>> = HashMap::new();
     let mut verts: Vec<(VertId, u32)> = Vec::new();
     for v in m.vertices() {
         let p = m.position(v);
@@ -110,34 +134,52 @@ fn touching_vertices(m: &Mesh, eps: f32) -> Vec<[u32; 2]> {
         }
         let Some(s) = shell_of(v) else { continue };
         verts.push((v, s));
-        grid.entry(cell(p)).or_default().push(v);
+        grid.entry(cell(p, s)).or_default().push(v);
     }
-    let mut out = Vec::new();
-    for &(v, s) in &verts {
+    let mut t = Touching {
+        count: 0,
+        examples: Vec::new(),
+        capped: false,
+    };
+    let mut tests = 0usize;
+    'all: for &(v, s) in &verts {
         let p = m.position(v);
-        let c = cell(p);
+        let c = cell(p, s);
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
+                    let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz, c[3]]) else {
                         continue;
                     };
                     for &w in list {
-                        if w.raw() <= v.raw()
-                            || length(sub(p, m.position(w))) > eps
-                            || shell_of(w) != Some(s)
+                        if w.raw() <= v.raw() {
+                            continue;
+                        }
+                        tests += 1;
+                        if tests > TOUCHING_MAX_TESTS {
+                            t.capped = true;
+                            break 'all;
+                        }
+                        if length(sub(p, m.position(w))) > eps
                             || m.vertex_neighbors(v).any(|n| n == w)
                         {
                             continue;
                         }
-                        out.push([v.raw(), w.raw()]);
+                        t.count += 1;
+                        if t.examples.len() < 16 {
+                            t.examples.push([v.raw(), w.raw()]);
+                        }
+                        if t.count >= TOUCHING_MAX_PAIRS {
+                            t.capped = true;
+                            break 'all;
+                        }
                     }
                 }
             }
         }
     }
-    out.sort_unstable();
-    out
+    t.examples.sort_unstable();
+    t
 }
 
 /// True if any face of `m` has a material.

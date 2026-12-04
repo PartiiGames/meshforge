@@ -413,7 +413,8 @@ Selected faces are orange (selected vertices: yellow dots). Objects with a modif
 drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue.
 --style beauty is for showing a model, not checking it: back faces in their material colour,
 key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue, see-through materials (alpha < 1)
-blended over what is behind them; the reply still counts back faces. Debug draws them opaque."
+blended over what is behind them; the reply still counts back faces (not those of see-through
+faces: debug draws them opaque, hatched and counted)."
     )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.

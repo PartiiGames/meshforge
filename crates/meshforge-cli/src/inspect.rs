@@ -554,9 +554,10 @@ pub fn validate(path: &str) -> CliResult<Out> {
         }
         let tv = v["touching_vertices"].as_u64().unwrap_or(0);
         if tv > 0 {
-            probs.push(Problem { severity: "error", kind: "touching_vertices", object: obj.clone(),
-                message: format!("{tv} vertex pairs of one closed surface of '{name}' sit at the same spot without sharing an edge (e.g. vertices {}): the surface pinches onto itself, so it is not watertight; tools that weld by distance see edges with 3+ faces there", v["touching_vertex_pairs"]),
-                fix: "a boolean of parts that only touch along a face leaves this (a zero-thickness wall): redo it with the parts overlapping a little (move one by 0.001). query {\"include\":[\"vertices\"],\"vertices\":[ids]} shows where they are".into() });
+            let plus = if v["touching_vertices_capped"] == true { "+" } else { "" };
+            probs.push(Problem { severity: "warning", kind: "touching_vertices", object: obj.clone(),
+                message: format!("{tv}{plus} vertex pairs of one surface of '{name}' sit at the same spot without sharing an edge (e.g. vertices {}): the surface pinches onto itself, so it is not watertight; tools that weld by distance see edges with 3+ faces there", v["touching_vertex_pairs"]),
+                fix: "a boolean of parts that only touch along a face leaves this (a zero-thickness wall): redo it with the parts overlapping a little (move one by 0.001); fine for rendering, but not for 3D printing or further booleans. query {\"include\":[\"vertices\"],\"vertices\":[ids]} shows where they are".into() });
         }
         // Separate parts overlapping (kitbashing): normal in game props.
         let op = v["overlapping_parts"].as_u64().unwrap_or(0);

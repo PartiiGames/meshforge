@@ -244,34 +244,62 @@ impl Shading {
             Shading::Flat => corner_normals(m, NormalMode::Flat),
             Shading::Smooth => corner_normals(m, NormalMode::Smooth),
             Shading::Auto(a) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
-            Shading::Keep => {
-                if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
-                    c.to_vec()
-                } else if let Some(v) = m.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3())
-                {
-                    let mut out = vec![[0.0; 3]; m.halfedge_slots()];
-                    for h in m.halfedges() {
-                        out[h.index()] =
-                            v.get(m.from_vertex(h).index()).copied().unwrap_or([0.0; 3]);
-                    }
-                    out
-                } else {
-                    corner_normals(m, NormalMode::Smooth)
-                }
-            }
+            Shading::Keep => match stored_normals(m) {
+                Stored::Usable(n) => n,
+                // Broken file normals (NaN or zero length) would shade
+                // black or not at all: recompute as a plain export does.
+                Stored::Broken => corner_normals(
+                    m,
+                    NormalMode::Auto {
+                        angle_deg: Shading::export_default().angle_deg().unwrap_or(30.0),
+                    },
+                ),
+                Stored::None => corner_normals(m, NormalMode::Smooth),
+            },
         }
     }
 }
 
-/// True if every object in `names` stores normals (corner or vertex), as
-/// an unedited import with normals does.
+/// Normals stored on a mesh (an unedited import's), per corner.
+enum Stored {
+    Usable(Vec<[f32; 3]>),
+    /// Some live corner's normal is NaN, infinite or (almost) zero length.
+    Broken,
+    None,
+}
+
+fn stored_normals(m: &Mesh) -> Stored {
+    let out = if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
+        c.to_vec()
+    } else if let Some(v) = m.attr(AttrDomain::Vertex, NORMAL).and_then(|a| a.as_vec3()) {
+        let mut out = vec![[0.0; 3]; m.halfedge_slots()];
+        for h in m.halfedges() {
+            out[h.index()] = v.get(m.from_vertex(h).index()).copied().unwrap_or([0.0; 3]);
+        }
+        out
+    } else {
+        return Stored::None;
+    };
+    let ok = |n: &[f32; 3]| n.iter().all(|x| x.is_finite()) && dot(*n, *n) > 1e-12;
+    let live_ok = m
+        .halfedges()
+        .filter(|&h| m.face(h).is_some())
+        .all(|h| out.get(h.index()).is_some_and(ok));
+    if live_ok {
+        Stored::Usable(out)
+    } else {
+        Stored::Broken
+    }
+}
+
+/// True if every object in `names` stores usable normals (corner or
+/// vertex; none NaN or zero length), as an unedited import with normals
+/// does.
 pub fn all_have_normals(session: &Session, names: &[String]) -> bool {
     !names.is_empty()
         && names.iter().all(|n| {
             session.object(n).is_some_and(|o| {
-                o.modifiers.is_empty()
-                    && (o.mesh.attr(AttrDomain::Corner, NORMAL).is_some()
-                        || o.mesh.attr(AttrDomain::Vertex, NORMAL).is_some())
+                o.modifiers.is_empty() && matches!(stored_normals(&o.mesh), Stored::Usable(_))
             })
         })
 }
@@ -284,7 +312,9 @@ pub enum Style {
     Debug,
     /// For showing a model: back faces in their material colour (lit as
     /// seen), key + fill + hemisphere light, 2x2 supersampled, no depth cue.
-    /// Back faces are still counted in the reply, not drawn.
+    /// Back faces are still counted in the reply, not drawn (except those
+    /// of see-through faces, alpha < 1: blended, not counted; debug counts
+    /// them).
     Beauty,
 }
 

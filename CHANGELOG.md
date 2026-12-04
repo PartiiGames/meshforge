@@ -76,12 +76,13 @@ For game code written against rc.1, the short upgrade guide is
   UVs. `BevelError::BadWidth` covers the new range.
 
 ### Added
-- `validate` / `query` `validate`: `touching_vertices` (an error, with up
-  to 16 `touching_vertex_pairs`): vertices of one closed surface at the same
-  spot without a shared edge, where the surface pinches onto itself. A
-  union of parts that only touch along a face can leave this (goal 5's
-  treasure chest lid); tools that weld by distance count non-manifold
-  edges there. The CLI's `validate` lists it with a fix.
+- `validate` / `query` `validate`: `touching_vertices` (a warning, with up
+  to 16 `touching_vertex_pairs`; counted up to 10000, then
+  `touching_vertices_capped`): vertices of one surface at the same spot
+  without a shared edge, where the surface pinches onto itself. A union of
+  parts that only touch along a face can leave this (goal 5's treasure
+  chest lid); tools that weld by distance count non-manifold edges there.
+  The CLI's `validate` lists it with a fix.
 - `join` warns when some parts have a material and others none, naming the
   unpainted parts (they stay grey) and pointing at `set_material`.
 - `preview --style beauty` blends see-through materials (alpha < 1) over
@@ -143,7 +144,11 @@ For game code written against rc.1, the short upgrade guide is
 
 - `preview` of a `.glb`/`.gltf`/`.obj` whose objects all carry normals
   draws the file's own normals (`"shading":"keep"`) unless `--shading` is
-  given, so a flat-shaded export previews faceted.
+  given, so a flat-shaded export previews faceted. NaN or zero-length
+  stored normals are not kept (`auto` instead).
+- `validate` (CLI and `query`): a closed surface that pinches onto itself
+  now shows up as a `touching_vertices` warning. `valid` and the exit code
+  stay as they were.
 - `uv_unwrap`: a margin of `1 / (1 + sqrt(charts))` or more, which this
   packer cannot keep between that many charts, is lowered before packing.
 - `uv_unwrap`: the margin warning is now `margin M is too wide for N charts

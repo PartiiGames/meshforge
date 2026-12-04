@@ -2663,8 +2663,9 @@ fn validate_finds_surfaces_touching_themselves() {
         .iter()
         .find(|p| p["kind"] == "touching_vertices")
         .unwrap_or_else(|| panic!("{j}"));
-    assert_eq!(r.code, 1, "{j}");
-    assert_eq!(p["severity"], "error");
+    assert_eq!(r.code, 0, "a warning: the file stays valid {j}");
+    assert_eq!(j["valid"], true, "{j}");
+    assert_eq!(p["severity"], "warning");
     assert!(p["fix"].as_str().unwrap().contains("overlapping"), "{p}");
     // Kitbashed parts that touch (separate shells) stay valid.
     let batch = r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b","center":[1,1,1]},{"op":"join","objects":["a","b"]}]"#;
@@ -2673,4 +2674,47 @@ fn validate_finds_surfaces_touching_themselves() {
     let r = run_in(&d, &["validate", "corner.glb", "--json"], None);
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert!(!r.stdout.contains("touching_vertices"), "{}", r.stdout);
+}
+
+#[test]
+fn preview_falls_back_to_auto_on_broken_file_normals() {
+    // An OBJ cube whose normals are all zero: "keep" would shade it black,
+    // so the default recomputes them (auto) and explicit --shading keep
+    // draws the same as auto.
+    let d = tmpdir("preview-broken-normals");
+    let mut obj = String::new();
+    for i in 0..8 {
+        let (x, y, z) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        obj.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    obj.push_str("vn 0 0 0\n");
+    for f in [
+        [1, 3, 4, 2],
+        [5, 6, 8, 7],
+        [1, 2, 6, 5],
+        [3, 7, 8, 4],
+        [1, 5, 7, 3],
+        [2, 4, 8, 6],
+    ] {
+        obj.push_str(&format!(
+            "f {}//1 {}//1 {}//1 {}//1\n",
+            f[0], f[1], f[2], f[3]
+        ));
+    }
+    std::fs::write(d.join("zero.obj"), obj).unwrap();
+    let shot = |out: &str, extra: &[&str]| {
+        let mut a = vec![
+            "preview", "zero.obj", "-o", out, "--size", "64", "--views", "iso", "--json",
+        ];
+        a.extend_from_slice(extra);
+        let r = run_in(&d, &a, None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        (r.json(), std::fs::read(d.join(out)).unwrap())
+    };
+    let (j, def) = shot("def.png", &[]);
+    assert_eq!(j["shading"], "auto", "broken normals are not kept: {j}");
+    let (_, keep) = shot("keep.png", &["--shading", "keep"]);
+    let (_, auto) = shot("auto.png", &["--shading", "auto"]);
+    assert_eq!(fnv(&keep), fnv(&auto), "keep falls back to auto");
+    assert_eq!(fnv(&def), fnv(&auto));
 }

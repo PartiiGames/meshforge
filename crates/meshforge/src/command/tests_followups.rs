@@ -836,8 +836,16 @@ fn validate_reports_vertices_touching_on_one_surface() {
     assert_eq!(info.touching_vertices, 1, "{info:?}");
     let pair = [a.raw().min(b.raw()), a.raw().max(b.raw())];
     assert_eq!(info.touching_vertex_pairs, vec![pair]);
-    assert!(!info.valid);
-    assert!(info.errors.iter().any(|e| e.contains("touch")), "{info:?}");
+    // A warning: visible with the pairs and the fix, `valid` unchanged.
+    assert!(info.valid, "{info:?}");
+    assert!(info.errors.is_empty(), "{info:?}");
+    assert!(
+        info.warnings
+            .iter()
+            .any(|e| e.contains("touch") && e.contains("overlapping")),
+        "{info:?}"
+    );
+    assert!(!info.touching_vertices_capped);
     // A plain cube, and two cubes touching at a corner (separate shells,
     // kitbashing), have none.
     let cube = Mesh::cube(1.0);
@@ -849,4 +857,38 @@ fn validate_reports_vertices_touching_on_one_surface() {
     }
     let both = crate::ops::join_meshes(&[&cube, &moved]).unwrap();
     assert_eq!(ops_ext::validate_info(&both).touching_vertices, 0);
+}
+
+#[test]
+fn touching_vertices_is_bounded_on_a_mesh_scaled_to_zero() {
+    // A 64x64-segment sphere (about 4000 vertices, one shell) scaled to a
+    // point: every vertex pair touches. The count stops at 10000 ("10000+")
+    // instead of testing ~8M pairs one by one with a neighbour walk each.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"dot","segments":64,"rings":64}),
+    );
+    let idx = s.find("dot").unwrap();
+    let m = &mut s.obj_mut(idx).mesh;
+    for v in m.vertices().collect::<Vec<_>>() {
+        m.set_position(v, [0.0; 3]);
+    }
+    let t0 = std::time::Instant::now();
+    let info = ops_ext::validate_info(&s.objects[idx].mesh);
+    assert_eq!(info.touching_vertices, 10_000, "{info:?}");
+    assert!(info.touching_vertices_capped);
+    assert_eq!(info.touching_vertex_pairs.len(), 16);
+    assert!(
+        info.warnings.iter().any(|w| w.starts_with("10000+ ")),
+        "{:?}",
+        info.warnings
+    );
+    assert!(t0.elapsed().as_secs_f64() < 20.0, "{:?}", t0.elapsed());
+    // Through the command surface too.
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"dot","include":["validate"]}),
+    );
+    assert_eq!(q["query"]["validate"]["touching_vertices_capped"], true);
 }
