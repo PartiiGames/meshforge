@@ -533,6 +533,46 @@ fn torus_soup() -> impl Strategy<Value = (Vec<Point3>, Vec<Vec<u32>>)> {
         })
 }
 
+/// Soups the cleaning pass leaves unchanged (every face 3 to 12 distinct
+/// corners, or all triangles), so the builder's clean fast path runs, but
+/// far from manifold: few vertices shared by many faces give edges used 3+
+/// times and bow-tie vertices, and some faces repeat in the same direction.
+fn clean_nonmanifold_soup() -> impl Strategy<Value = (Vec<Point3>, Vec<Vec<u32>>, Vec<u32>)> {
+    (5usize..40, any::<bool>()).prop_flat_map(|(nv, tri)| {
+        let hi = if tri { 3 } else { 12.min(nv) };
+        (
+            Just(
+                (0..nv + 2)
+                    .map(|i| [i as f32, (i * i % 7) as f32, (i % 3) as f32])
+                    .collect::<Vec<Point3>>(),
+            ),
+            prop::collection::vec(
+                (
+                    prop::sample::subsequence((0..nv as u32).collect::<Vec<_>>(), 3..=hi)
+                        .prop_shuffle(),
+                    0u8..8,
+                ),
+                0..80,
+            )
+            .prop_map(|fs| {
+                let mut faces = Vec::new();
+                for (f, d) in fs {
+                    // d == 0: the same face twice (same direction);
+                    // d == 1: also reversed (a fin with opposite twins).
+                    if d == 0 {
+                        faces.push(f.clone());
+                    } else if d == 1 {
+                        faces.push(f.iter().rev().copied().collect());
+                    }
+                    faces.push(f);
+                }
+                faces
+            }),
+            prop::collection::vec(0u32..3, 160),
+        )
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -545,6 +585,12 @@ proptest! {
     #[test]
     fn grids_with_flips_and_duplicates_match((pos, faces) in grid_soup()) {
         check(&pos, &faces, None);
+    }
+
+    #[test]
+    fn clean_nonmanifold_soups_match((pos, faces, g) in clean_nonmanifold_soup()) {
+        check(&pos, &faces, None);
+        check(&pos, &faces, Some(&g[..faces.len()]));
     }
 
     #[test]
