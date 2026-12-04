@@ -264,13 +264,21 @@ fn hlab_bow_cells() {
             }
         }
         let (mh, bf) = (&cache[&files[0]], &cache[&files[1]]);
-        assert_eq!(mh.raw.len(), bf.raw.len(), "{body} {tier}: vertex counts differ between the weight sets");
         // hlab's k for this character, from its log
         let log = std::fs::read_to_string(dir.join("logs").join(format!("{body}_{tier}_bf7ce02.txt"))).unwrap_or_default();
         let k: f32 = log.lines().find_map(|l| l.strip_prefix("MB body scale k ").and_then(|r| r.split(';').next()).and_then(|x| x.trim().parse().ok())).unwrap_or_else(|| panic!("{body} {tier}: no k in the log"));
         let rest = bf.posed(None);
         let rest_mh = mh.posed(None);
-        let gap = rest.iter().zip(&rest_mh).map(|(a, b)| length(sub(*a, *b))).fold(0.0f32, f32::max);
+        // MakeHuman's vertex for each bf7ce02 vertex: the same index when the
+        // files agree, else the nearest by rest position (the game tier's
+        // clothes differ by a few vertices between the weight sets)
+        let same = mh.raw.len() == bf.raw.len();
+        let mv: Vec<usize> = if same {
+            (0..rest.len()).collect()
+        } else {
+            (0..rest.len()).map(|v| (0..rest_mh.len()).min_by(|&a, &b| length(sub(rest_mh[a], rest[v])).total_cmp(&length(sub(rest_mh[b], rest[v])))).unwrap()).collect()
+        };
+        let gap = (0..rest.len()).map(|v| length(sub(rest[v], rest_mh[mv[v]]))).fold(0.0f32, f32::max);
         let waist = bf.joint_pos("Hips")[1] + 0.08 * k;
         let arm_x = bf.joint_pos("LeftUpperArm")[0].abs();
         let panel = move |p: P3| p[0].abs() < 0.85 * arm_x && p[1] > waist + 0.06 * k;
@@ -286,7 +294,7 @@ fn hlab_bow_cells() {
         let (fm, _, cmh, nm) = fold(&rest_mh, &pm, &mh.tris, &panel);
         checked += 1;
         let he = f[col("bf7ce02_edge")];
-        eprintln!("== {body} | {tier} | {pose}: hlab MH {hmh:.1} bf7ce02 {hbf:.1} | ours MH {fm:.1} ({nm} > 45) bf7ce02 {fb:.1} ({nb} > 45) | panel |x| < {:.2} cm, y > {:.2} cm, k {k} | rest gap between the files {:.2} mm", 85.0 * arm_x, (waist + 0.06 * k) * 100.0, gap * 1000.0);
+        eprintln!("== {body} | {tier} | {pose}: hlab MH {hmh:.1} bf7ce02 {hbf:.1} | ours MH {fm:.1} ({nm} > 45) bf7ce02 {fb:.1} ({nb} > 45) | panel |x| < {:.2} cm, y > {:.2} cm, k {k} | rest gap between the files {:.2} mm{}", 85.0 * arm_x, (waist + 0.06 * k) * 100.0, gap * 1000.0, if same { "" } else { " (vertex counts differ: matched by position)" });
         eprintln!("   worst edge ours v{}-v{} at {} (hlab {he} at {}); MakeHuman's at {}", eb.0, eb.1, cm(cb), f[col("bf7ce02_edge_rest_centre_cm")], cm(cmh));
         if (fb - hbf).abs() > 3.0 || (fm - hmh).abs() > 3.0 {
             off.push(format!("{body} {tier} {pose}: ours {fm:.1}/{fb:.1} vs hlab {hmh:.1}/{hbf:.1}"));
@@ -303,7 +311,7 @@ fn hlab_bow_cells() {
             }
         }
         for &v in &vs {
-            eprintln!("   v{v} {} moved bf {} mh {} | bf7ce02 {} || MakeHuman {}", cm(rest[v]), cm(sub(pb[v], rest[v])), cm(sub(pm[v], rest_mh[v])), fmt_row(&bf.row(v)), fmt_row(&mh.row(v)));
+            eprintln!("   v{v} {} moved bf {} mh {} | bf7ce02 {} || MakeHuman {}", cm(rest[v]), cm(sub(pb[v], rest[v])), cm(sub(pm[mv[v]], rest_mh[mv[v]])), fmt_row(&bf.row(v)), fmt_row(&mh.row(mv[v])));
         }
         // shares across x at the edge's height, on its side (x sign and
         // front/back): 2 cm bins of |x|
@@ -320,7 +328,7 @@ fn hlab_bow_cells() {
             if b >= bins.len() {
                 continue;
             }
-            let (sb, sm) = (shares(bf, v), shares(mh, v));
+            let (sb, sm) = (shares(bf, v), shares(mh, mv[v]));
             let e = &mut bins[b];
             for g in 0..8 {
                 e.0[g] += sb[g];
