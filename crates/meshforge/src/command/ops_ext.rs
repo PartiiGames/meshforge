@@ -179,6 +179,7 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn export(
         &self,
         op: &str,
@@ -187,6 +188,7 @@ impl Session {
         angle_deg: Option<f32>,
         path: Option<String>,
         apply_modifiers: bool,
+        pose_clip: bool,
     ) -> Result<CommandResult, CommandError> {
         let idxs: Vec<usize> = match objects {
             Some(names) => {
@@ -240,6 +242,7 @@ impl Session {
         let mut scene = Scene::new();
         let mut skel_map: Vec<(String, usize)> = Vec::new();
         let mut bbox: Option<crate::Aabb> = None;
+        let idxs_for_clip = idxs.clone();
         for i in idxs {
             let o = &self.objects[i];
             let sk = match &o.skeleton {
@@ -294,6 +297,12 @@ impl Session {
             }
             scene.add_object(&o.name, mesh, sk);
         }
+        let mut warnings = Vec::new();
+        let clip = if pose_clip {
+            Some(self.pose_clip(&idxs_for_clip, &skel_map, &mut warnings)?)
+        } else {
+            None
+        };
         let opts = gltf::ExportOptions {
             normals: match normals {
                 NormalsArg::Auto => gltf::ExportNormals::Auto(angle),
@@ -302,12 +311,19 @@ impl Session {
                 NormalsArg::Keep => gltf::ExportNormals::Keep,
             },
             materials: used,
+            pose_clip: clip,
             ..Default::default()
         };
         let (glb, st) =
             gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
                 reason: e.to_string(),
             })?;
+        if st.nonuniform_pose_joints > 0 {
+            warnings.push(format!(
+                "{} posed joint(s) have a non-uniformly scaled bind: glTF applies the clip's rotation after that scale, so viewers show the pose only approximately (preview is exact)",
+                st.nonuniform_pose_joints
+            ));
+        }
         Ok(CommandResult {
             op: op.into(),
             glb_bytes: Some(glb.len()),
@@ -321,11 +337,13 @@ impl Session {
                 glb_bytes: Some(glb.len()),
                 ..Default::default()
             }),
+            warnings,
             ..Default::default()
         })
     }
 
     /// `export_stl`: one binary STL of the objects (default all).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn export_stl(
         &self,
         op: &str,
@@ -333,7 +351,16 @@ impl Session {
         apply_modifiers: bool,
         z_up: bool,
         path: Option<String>,
+        posed: bool,
     ) -> Result<CommandResult, CommandError> {
+        if posed && !apply_modifiers {
+            return Err(CommandError::invalid_with(
+                "posed",
+                "a pose applies to the evaluated mesh, not the cage",
+                "posed with apply_modifiers true (the default)",
+                "drop \"apply_modifiers\":false, or drop \"posed\"",
+            ));
+        }
         let idxs: Vec<usize> = match objects {
             Some(names) => {
                 if names.is_empty() {
@@ -366,7 +393,9 @@ impl Session {
             .iter()
             .map(|&i| {
                 let o = &self.objects[i];
-                if apply_modifiers {
+                if posed {
+                    self.display_of(o)
+                } else if apply_modifiers {
                     o.evaluated()
                 } else {
                     std::sync::Arc::new(o.mesh.clone())
@@ -799,6 +828,23 @@ impl Session {
             op: op.into(),
             ..Default::default()
         };
+        // A pose carries over when every part (all on one skeleton) has the
+        // same one; otherwise the joined object starts in bind pose.
+        let poses: Vec<Option<super::ObjectPose>> = objects
+            .iter()
+            .map(|n| self.object(n).and_then(|o| o.pose.clone()))
+            .collect();
+        let pose = if poses.iter().all(|p| p.is_some() && *p == poses[0]) {
+            poses[0].clone()
+        } else {
+            if poses.iter().any(Option::is_some) {
+                res.warnings.push(
+                    "the parts had different poses (or some none), so the joined object is in bind pose; pose it again"
+                        .into(),
+                );
+            }
+            None
+        };
         if !keep_sources {
             for n in &objects {
                 self.save_object(tx, n);
@@ -812,6 +858,7 @@ impl Session {
         self.insert_object(tx, name.clone(), mesh, skel);
         let new = self.objects.len() - 1;
         self.obj_mut(new).uv0_generated = generated;
+        self.obj_mut(new).pose = pose;
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

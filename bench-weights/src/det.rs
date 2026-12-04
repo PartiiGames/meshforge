@@ -3,7 +3,9 @@
 //! can be compared. The dev-dependencies of meshforge's tests do not build
 //! for wasm32-wasip1, so the cases are repeated here. The synthetic cases
 //! are left out: their inputs come from `f32::sin`/`cos`, which differ
-//! between targets, so their meshes would not be the same.
+//! between targets, so their meshes would not be the same. `pose/leg` (a
+//! posed mesh through the command session) is synthetic but trig-free in
+//! its input, and runs first.
 
 use meshforge::weights::{
     auto_weights_with, transfer_weights_with, AutoWeightsOptions, Influences4, ShoulderStyle,
@@ -97,7 +99,46 @@ fn load_skeleton(text: &str) -> Skeleton {
     s
 }
 
+/// The synthetic leg of `src/command/tests_pose.rs` (`pose_hash_batch`):
+/// `testdata/synth/arm.obj` weighted to a hip and a knee and posed. FNV-1a
+/// 64 over the posed positions (`preview_buffers`, smooth) as f32 bits.
+/// The pose uses libm trigonometry, so native and wasm32 agree.
+fn pose_leg_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"pose","object":"leg","rotations":{{"knee":[60,0,0],"hip":[-15,10,5]}}}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("leg", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 pub fn run() {
+    // Synthetic, so it runs without testdata/cc0.
+    println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

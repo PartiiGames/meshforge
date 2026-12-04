@@ -821,6 +821,7 @@ fn bench_bracket(s: &mut Session) {
         selection: Selection::empty(),
         modifiers: crate::modifiers::ModifierStack::new(),
         uv0_generated: false,
+        pose: None,
     }));
 }
 

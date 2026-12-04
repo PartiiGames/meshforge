@@ -415,6 +415,30 @@ impl Session {
         })
     }
 
+    /// Clears object `i`'s pose (undoably) when it is about to be bound to
+    /// a skeleton other than the one the pose names joints of, and says so.
+    #[cfg(feature = "weights")]
+    fn drop_pose_for_new_skeleton(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        i: usize,
+        skel_name: &str,
+    ) -> Option<String> {
+        let o = &self.objects[i];
+        if o.pose.is_none() || o.skeleton.as_deref() == Some(skel_name) {
+            return None;
+        }
+        let name = o.name.clone();
+        tx.push(Saved::Pose {
+            name: name.clone(),
+            pose: o.pose.clone(),
+        });
+        self.obj_mut(i).pose = None;
+        Some(format!(
+            "'{name}' was posed on another skeleton; it is in bind pose now (pose it again with joints of '{skel_name}')"
+        ))
+    }
+
     /// Adds a skeleton (undoable). `name` is checked by the caller.
     fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
         tx.push(Saved::Skeleton {
@@ -594,6 +618,8 @@ impl Session {
         for (&i, (off, map)) in idxs.iter().zip(&parts) {
             let name = self.objects[i].name.clone();
             self.save_object(tx, &name);
+            res.warnings
+                .extend(self.drop_pose_for_new_skeleton(tx, i, &skel_name));
             let rows = &out.weights[*off..];
             let w = to_skin(map, rows)?;
             let o = self.obj_mut(i);
@@ -716,6 +742,8 @@ impl Session {
         let (out, st) = transfer_weights_prepared(&prep, &TriMeshRef::new(&dpos, &dtri), &opts)
             .map_err(|e| weights_err(op, e))?;
         self.save_object(tx, &object);
+        res.warnings
+            .extend(self.drop_pose_for_new_skeleton(tx, di, &skel_name));
         let w = to_skin(&dmap, &out.weights)?;
         let o = self.obj_mut(di);
         if o.mesh.set_skin_weights(w).is_err() {

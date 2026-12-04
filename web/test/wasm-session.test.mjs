@@ -323,3 +323,59 @@ test('rigging ops through wasm: auto_weights, transfer_weights, native-identical
   assert.equal(ok.result.skin.detail, undefined);
   s.free();
 });
+
+// Pinned in crates/meshforge/src/command/tests_pose.rs (native) and in
+// tests/determinism.rs ("pose/leg"); measured equal on both.
+const POSE_POS_FNV = 'e8d7bd70cff0df18';
+
+// Posing through wasm: the batch of `pose_hash_batch` in tests_pose.rs.
+// The posed positions (mesh_buffers, smooth: one per vertex slot) must
+// hash as natively; reset gives the bind mesh back bit for bit.
+test('pose through wasm: native-identical posed mesh, reset, errors', () => {
+  const s = new Session();
+  const obj = readFileSync(new URL('../../testdata/synth/arm.obj', import.meta.url));
+  const joints = [
+    { name: 'hip', head: [0, 0, 0] },
+    { name: 'knee', parent: 'hip', head: [0, 1, 0], tail: [0, 2, 0] },
+  ];
+  let r = run(s, [
+    { op: 'import_obj', name: 'leg', data: obj.toString('base64') },
+    { op: 'auto_weights', objects: ['leg'], skeleton: 'rig', joints },
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const bind = s.mesh_buffers('leg', false).positions();
+  r = run(s, { op: 'pose', object: 'leg', rotations: { knee: [60, 0, 0], hip: [-15, 10, 5] } });
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.deepEqual(r.result.pose.rotations, { hip: [-15, 10, 5], knee: [60, 0, 0] });
+  assert.ok(r.result.pose.max_offset > 0.5);
+  const posed = s.mesh_buffers('leg', false).positions();
+  assert.ok(posed.every(Number.isFinite));
+  let h = 0xcbf29ce484222325n;
+  for (const b of new Uint8Array(posed.buffer, posed.byteOffset, posed.byteLength)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  const hex = h.toString(16).padStart(16, '0');
+  console.log(`POSE_POS_FNV ${hex}`);
+  assert.equal(hex, POSE_POS_FNV);
+  // render_data shows the pose too.
+  const rd = s.render_data('leg', 'smooth', 30, false);
+  assert.ok(rd, 'render_data');
+  // Errors: an unknown joint lists the joints; an unskinned object says to weight it.
+  const e = run(s, { op: 'pose', object: 'leg', rotations: { kne: [1, 0, 0] } });
+  assert.equal(e.ok, false);
+  assert.equal(e.error.field, 'rotations');
+  assert.match(e.error.hint, /joints are: hip, knee, knee_end/);
+  run(s, { op: 'create_primitive', kind: 'cube', name: 'crate' });
+  const e2 = run(s, { op: 'pose', object: 'crate', rotations: { knee: [1, 0, 0] } });
+  assert.equal(e2.ok, false);
+  assert.match(e2.error.hint, /auto_weights/);
+  // The clip exports; reset restores the bind mesh exactly.
+  const x = run(s, { op: 'export_glb', objects: ['leg'], pose_clip: true });
+  assert.equal(x.ok, true, JSON.stringify(x.error));
+  const glb = Buffer.from(x.result.glb_base64, 'base64');
+  const doc = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)));
+  assert.equal(doc.animations[0].name, 'pose');
+  assert.equal(doc.animations[0].channels.length, 2);
+  r = run(s, { op: 'pose', object: 'leg', reset: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(Array.from(s.mesh_buffers('leg', false).positions()), Array.from(bind));
+  s.free();
+});

@@ -83,8 +83,53 @@ fn auto_case(name: &str, p: Vec<Point3>, t: Vec<[u32; 3]>, s: Skeleton, o: AutoW
     }
 }
 
+/// The synthetic leg of `src/command/tests_pose.rs` (`pose_hash_batch`):
+/// `testdata/synth/arm.obj` weighted to a hip and a knee and posed. FNV-1a
+/// 64 over the posed positions (`preview_buffers`, smooth) as f32 bits.
+/// The pose uses libm trigonometry, so native and wasm32 agree.
+#[cfg(feature = "command")]
+fn pose_leg_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"pose","object":"leg","rotations":{{"knee":[60,0,0],"hip":[-15,10,5]}}}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("leg", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 fn cases() -> Vec<Case> {
     let mut v = Vec::new();
+
+    // A posed mesh (the `pose` command): skinning through the session.
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "pose/leg".to_string(),
+        run: Box::new(pose_leg_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -274,6 +319,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cc0/transfer/shorts/garments/hlab", 0xf906e9e573ed83f2, 0),
     ("cc0/transfer/top/hlab", 0xc3b7f03aa723afa2, 0xc3b7f03aa723afa2),
     ("cc0/transfer/top/garments/hlab", 0x96da426f1f23ce39, 0),
+    // The posed leg: measured equal on native and wasm32 (bench-weights
+    // --det-hash under node, and web/test/wasm-session.test.mjs).
+    ("pose/leg", 0xe8d7bd70cff0df18, 0xe8d7bd70cff0df18),
 ];
 
 fn expected(name: &str) -> Option<u64> {
