@@ -597,17 +597,15 @@ pub(crate) fn build(
 
 /// Pairs the corners of each undirected edge used exactly once in each
 /// direction (`partner`); returns the number of other edges used more than
-/// once (cut). Buckets are by min endpoint (`cnt`, CSR offsets); each entry
-/// packs (max endpoint, corner) so the sort reads no other array. The order
-/// within one edge's run does not matter here (unlike with groups).
+/// once (cut). Buckets are by min endpoint (`cnt`, CSR offsets), each
+/// sorted by max endpoint.
 fn pair_edges(fv: &[u32], cto: &[u32], cnt: &[u32], partner: &mut [u32]) -> usize {
     let nc = fv.len();
-    let mut bucket: Vec<u64> = vec![0; nc];
+    let mut bucket: Vec<u32> = vec![0; nc];
     let mut fill = cnt.to_vec();
     for c in 0..nc {
-        let (a, b) = (fv[c], cto[c]);
-        let k = a.min(b) as usize;
-        bucket[fill[k] as usize] = (a.max(b) as u64) << 32 | c as u64;
+        let k = fv[c].min(cto[c]) as usize;
+        bucket[fill[k] as usize] = c as u32;
         fill[k] += 1;
     }
     drop(fill);
@@ -617,16 +615,17 @@ fn pair_edges(fv: &[u32], cto: &[u32], cnt: &[u32], partner: &mut [u32]) -> usiz
         if bk.len() < 2 {
             continue;
         }
-        bk.sort_unstable();
+        let hi = |c: u32| fv[c as usize].max(cto[c as usize]);
+        bk.sort_unstable_by_key(|&c| hi(c));
         let mut i = 0;
         while i < bk.len() {
-            let h = bk[i] >> 32;
+            let h = hi(bk[i]);
             let mut j = i + 1;
-            while j < bk.len() && bk[j] >> 32 == h {
+            while j < bk.len() && hi(bk[j]) == h {
                 j += 1;
             }
             if j - i == 2 {
-                let (c0, c1) = (bk[i] as u32 as usize, bk[i + 1] as u32 as usize);
+                let (c0, c1) = (bk[i] as usize, bk[i + 1] as usize);
                 if fv[c0] != fv[c1] {
                     partner[c0] = c1 as u32;
                     partner[c1] = c0 as u32;
