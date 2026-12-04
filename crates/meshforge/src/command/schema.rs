@@ -991,6 +991,49 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"transfer_weights","object":"sleeve","from":"arm"}"#,
     },
+    OpSpec {
+        op: "shrinkwrap",
+        summary: "Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Past an edge or corner of the target the offset follows the direction from the surface (the shell rounds creases). Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed, degenerate (zero-area faces), self_intersections (face pairs the wrap made cross)}.",
+        fields: &[
+            Field::req("object", "string", "The object to wrap (a garment)."),
+            Field::req("target", "string", "The surface to wrap onto (a body)."),
+            Field::opt("offset", "number", "Distance kept from the target, along its normal (negative goes inside).").def("0"),
+            Field::opt("select", "selector", "Wrap only these faces' (or vertices') vertices, e.g. {\"tag\":\"side\"}; default: the whole object (the current selection is not used)."),
+            Field::opt("mode", "string", "nearest: the closest surface point; project: along each vertex's normal, either way (vertices whose line misses stay).")
+                .def("\"nearest\"")
+                .enums(&["nearest", "project"]),
+            Field::opt("smooth", "int", "Relaxation passes after wrapping (each evens out bunched vertices, then re-wraps).").def("0").range(0.0, 100.0),
+        ],
+        example: r#"{"op":"shrinkwrap","object":"shirt","target":"body","offset":0.005,"smooth":2}"#,
+    },
+    OpSpec {
+        op: "snap_to_surface",
+        summary: "Moves the whole object so its anchor lands on the closest point of target's surface (plus offset along the normal); align_normal also turns it about the anchor so axis points along the normal. For placing parts: hair clumps, buttons, eyes. Returns snap {target, point, normal, translate, rotation_deg}.",
+        fields: &[
+            Field::req("object", "string", "The part to place."),
+            Field::req("target", "string", "The surface to place it on."),
+            Field::opt("anchor", "string | number[3]", "The object's point that lands on the surface: the centre of its bounding box's bottom (min_y), its centre, the world origin, or a point.")
+                .def("\"min_y\"")
+                .enums(&["min_y", "center", "origin"]),
+            Field::opt("align_normal", "bool", "Also turn the object so axis points along the surface normal.").def("false"),
+            Field::opt("axis", "string", "The object's axis align_normal turns onto the normal.")
+                .def("\"y\"")
+                .enums(&["x", "y", "z"]),
+            Field::opt("offset", "number", "Distance from the surface along its normal.").def("0"),
+        ],
+        example: r#"{"op":"snap_to_surface","object":"clump3","target":"head","anchor":"min_y","align_normal":true}"#,
+    },
+    OpSpec {
+        op: "check_poke_through",
+        summary: "Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0; complete:false when the crossing count hit its work cap. Reads the garment's own mesh (its cage, so sample vertex ids are its ids) against the body's evaluated mesh (modifiers applied).",
+        fields: &[
+            Field::req("object", "string", "The garment."),
+            Field::req("against", "string", "The body (closed)."),
+            Field::opt("clearance", "number", "Garment vertices closer than this to the body count too (use your shrinkwrap offset).").def("0").at_least(0.0),
+            Field::opt("limit", "int", "Samples listed of each kind.").def("5").range(1.0, 64.0),
+        ],
+        example: r#"{"op":"check_poke_through","object":"shirt","against":"body","clearance":0.004}"#,
+    },
 ];
 
 /// One key of the `select` selector.

@@ -83,6 +83,25 @@ For game code written against rc.1, the short upgrade guide is
   `volume`, `area`, `closed`, `validate` as `valid`; default `bbox` and
   `closed`), so one call checks a whole build. Brief replies keep the
   first 32 rows. Schema type `string | string[]`.
+- Fitting in the command API (native and wasm, no new dependencies):
+  `shrinkwrap` (move an object's vertices, or those `select` picks, onto
+  another object's surface plus an `offset` along its smooth normal;
+  `mode` `nearest` | `project`; `smooth` relaxation passes; topology kept;
+  replies `fit` {moved, max_displacement, flipped, flipped_faces, missed}),
+  `snap_to_surface` (place a whole part: its `anchor` `min_y` | `center` |
+  `origin` | [x,y,z] lands on the closest surface point, `align_normal`
+  turns its `axis` onto the normal; replies `snap`) and
+  `check_poke_through` (read-only: garment vertices inside a closed body
+  or within `clearance`, deepest samples first, plus garment/body
+  triangle pairs that cross, with spread crossing points; replies
+  `poke_through` {clean, inside, max_depth, samples, crossings,
+  crossing_points}). Library: `ops::fit` (`FitTarget`, `shrinkwrap`,
+  `poke_through`). Pinned native = wasm position hash for a fit case.
+- `testdata/synth/mannequin.obj`: a CC0 stock mannequin (one closed
+  surface, neutral, under 10k triangles) for outfit tests, rebuilt by
+  `scripts/gen-mannequin.sh` from the meshforge batch
+  `testdata/synth/mannequin.json`.
+
 - A selector key put next to `"op"` (`{"op":"select","faces_facing":[0,1,0]}`)
   fails as before, and the hint now shows the command with it moved
   inside `"select"`.

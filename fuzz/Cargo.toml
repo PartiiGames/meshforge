@@ -103,3 +103,10 @@ path = "fuzz_targets/export_import_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fit"
+path = "fuzz_targets/fit.rs"
+test = false
+doc = false
+bench = false

@@ -22,6 +22,8 @@
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
+//! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
+//! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -36,6 +38,13 @@ mod corner_normals;
 pub mod decimate;
 mod displace;
 mod extrude;
+#[cfg(any(
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub mod fit;
 mod inset;
 mod join;
 pub mod loft;

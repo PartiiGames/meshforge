@@ -84,7 +84,7 @@ through JSON commands. The same contract works natively
 | `deleted_faces`, `deleted_vertices` | ids deleted by this command |
 | `ids_truncated` | an id list above was cut at 50 entries; `id_counts` gives each cut list's full length (e.g. `{"new_faces":80}`) |
 | `id_counts` | with `ids_truncated`: the full length of each list that was cut |
-| `moved_vertices` | `transform`, `displace`: how many vertices moved |
+| `moved_vertices` | `transform`, `displace`, `shrinkwrap`, `snap_to_surface`: how many vertices moved |
 | `counts` | `{vertices, edges, faces}` of `object` afterwards |
 | `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
@@ -99,6 +99,9 @@ through JSON commands. The same contract works natively
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
+| `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
+| `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
+| `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
 | `objects`, `applied`, `redo` | brief replies only, at the top level: see "Brief replies" |
 | `warnings` | non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ... |
@@ -120,7 +123,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -1699,6 +1702,105 @@ an object without faces), `from` (not skinned, or the same object),
 `exclude_joints` (a prefix that matches no joint; the hint lists them).
 `budget_exceeded` (`"limit_kind":"weights"`) when live vertices x
 deforming joints is over 67108864: decimate first, or use fewer joints.
+
+### shrinkwrap / snap_to_surface / check_poke_through
+
+Fitting one object onto another: a garment or hair onto a body, a part onto
+a surface. The target is read as export writes it (its modifier stack
+evaluated); the object's own vertices move. These commands never add
+faces.
+
+`shrinkwrap` moves the object's vertices onto `target`'s surface, plus
+`offset` along the target's normal (negative goes inside), keeping the
+topology. `mode`: `nearest` (default) takes each vertex's closest surface
+point; `project` follows the vertex's own normal line, either way, to the
+nearest hit (vertices whose line misses stay, counted as `missed`).
+`select` (a selector, see `select`) wraps only those faces' vertices;
+without it the whole object wraps (the current selection is not used).
+`smooth` (0 to 100 passes) then evens out vertices the wrap bunched up:
+each pass moves every wrapped interior vertex halfway to its neighbours'
+mean and back onto the offset surface (border vertices of an open object
+stay put). The offset follows smooth normals (faces meeting at more than 60
+degrees keep their own), so a shell over a body is smooth and one over a box
+keeps flat sides; a vertex whose closest point is on an edge or corner of the
+target is offset along the direction from that point towards it, so the
+shell rounds the target's creases instead of bunching vertices on them or
+leaving gaps. Give the tube enough
+rings (`loop_cut`) to follow the body between them.
+
+```json
+[
+  {"op":"create_primitive","kind":"capsule","name":"doll","radius":0.15,"height":0.8,"segments":24,"rings":6,"center":[5,0.4,0]},
+  {"op":"create_primitive","kind":"cylinder","name":"jacket","radius":0.12,"height":0.3,"segments":24,"capped":false,"center":[5,0.4,0]},
+  {"op":"loop_cut","object":"jacket","select":{"edges":"vertical"},"cuts":5},
+  {"op":"shrinkwrap","object":"jacket","target":"doll","offset":0.01,"smooth":2},
+  {"op":"check_poke_through","object":"jacket","against":"doll","clearance":0.009}
+]
+```
+
+Brief result lines:
+`{"op":"shrinkwrap","object":"jacket","ok":true,"fit":{"target":"doll","moved":168,"max_displacement":0.040004,"flipped":0}}` and
+`{"op":"check_poke_through","object":"jacket","ok":true,"poke_through":{"against":"doll","clean":true,"vertices":168,"inside":0,"max_depth":0,"crossings":0}}`.
+`fit` says how many vertices `moved`, the largest move
+(`max_displacement`), and how many faces turned over (`flipped`, with up to
+8 ids in `flipped_faces` and a warning): a fold where the wrap pulled a
+face inside out. `degenerate` (faces left with zero area) and
+`self_intersections` (face pairs of the object the wrap made cross) appear,
+with a warning, when they are not 0. Fix it with `smooth`, a larger `offset`, or by wrapping
+only the part near the body with `select`.
+
+`snap_to_surface` places a whole part: it moves the object so its `anchor`
+lands on the closest point of `target`'s surface (plus `offset` along the
+normal). `anchor`: `min_y` (default: the centre of the bounding box's
+bottom, where a part stands), `center`, `origin` (the world origin, for
+parts modelled around it) or a point `[x, y, z]`. `align_normal` also
+turns the object about the anchor so its `axis` (default `y`) points along
+the surface normal: a hair clump grows out of the scalp, a button lies
+flat on a coat. Result: `snap` `{target, point, normal, translate,
+rotation_deg}`; for the clump below, brief:
+`"snap":{"target":"doll","point":[5.1358,0.67386,0.052687],"normal":[0.91627,0.1848,0.35537],"translate":[-0.11422,-0.016138,-0.047313],"rotation_deg":79.35}`.
+
+```json
+[
+  {"op":"create_primitive","kind":"cone","name":"clump","radius":0.03,"height":0.12,"segments":8,"center":[5.25,0.75,0.1]},
+  {"op":"snap_to_surface","object":"clump","target":"doll","anchor":"min_y","align_normal":true}
+]
+```
+
+`check_poke_through` reports where `object` (a garment) and `against` (a
+body, closed) pass through each other, and changes nothing (no undo step).
+Two measures:
+
+* `inside`: garment vertices inside the body, or closer to its surface
+  than `clearance` (default 0; pass the `offset` you wrapped with, a little
+  less). Inside/outside is decided by the body's surface orientation, so
+  the body must be closed (a warning says when it is not). `samples` lists
+  the deepest `limit` (default 5, at most 64) as `{vertex, position,
+  depth}`, deepest first; `depth` is how far past the allowed surface the
+  vertex is, and `max_depth` the largest.
+* `crossings`: garment triangles that pass through body triangles (skin
+  poking out between garment vertices shows here even when every garment
+  vertex is outside). `crossing_points` lists up to `limit` places where
+  they cross, spread over all of them. Touching surfaces do not count.
+  The count stops after 20 million triangle-pair tests (a huge garment, or
+  one large triangle over a dense body): then `"complete":false` and a
+  warning say `crossings` is a lower bound.
+
+The garment is read as its own mesh (its cage, so `samples` ids are its
+vertex ids), the body as export writes it (modifiers applied).
+
+`clean` is true when both are 0. To fix a dirty fit, `shrinkwrap` again
+with a larger `offset` (or `select` the region around the samples), or add
+rings so the garment follows the body more closely.
+
+```json
+{"op":"check_poke_through","object":"jacket","against":"doll","clearance":0.009,"limit":3}
+```
+
+Errors: `invalid_argument` with a hint: `target` / `against` (the object
+itself, or an object without faces), `offset` (not finite), `smooth` (over
+100), `clearance` (negative), `limit` (outside 1..64); `parse` for an
+unknown `mode`, `anchor` or `axis`.
 
 ## Batches
 

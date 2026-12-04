@@ -21,6 +21,7 @@
 mod budget;
 mod checkpoints;
 mod edit_ops;
+mod fit_cmd;
 pub mod hints;
 mod ops_ext;
 mod preview;
@@ -36,6 +37,8 @@ mod tags;
 mod tests;
 #[cfg(test)]
 mod tests_checkpoints;
+#[cfg(test)]
+mod tests_fit;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -3113,6 +3116,28 @@ impl Session {
             Command::TransferWeights { .. } => {
                 Err(CommandError::unsupported("transfer_weights", "weights"))
             }
+            Command::Shrinkwrap {
+                object,
+                target,
+                offset,
+                select,
+                mode,
+                smooth,
+            } => self.shrinkwrap(tx, op, object, target, offset, select, mode, smooth),
+            Command::SnapToSurface {
+                object,
+                target,
+                anchor,
+                align_normal,
+                axis,
+                offset,
+            } => self.snap_to_surface(tx, op, object, target, anchor, align_normal, axis, offset),
+            Command::CheckPokeThrough {
+                object,
+                against,
+                clearance,
+                limit,
+            } => self.check_poke_through(op, object, against, clearance, limit),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3511,7 +3536,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }
         | Command::Untag { object, .. }
-        | Command::TransferWeights { object, .. } => Some(object),
+        | Command::TransferWeights { object, .. }
+        | Command::Shrinkwrap { object, .. }
+        | Command::SnapToSurface { object, .. }
+        | Command::CheckPokeThrough { object, .. } => Some(object),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {

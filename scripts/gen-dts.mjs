@@ -248,6 +248,12 @@ const API = `declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
+    /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
+    fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
+    /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
+    snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
+    /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
+    poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[]; complete?: false };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

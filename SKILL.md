@@ -25,7 +25,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 
 ## Common ops (`?` optional, `=` default)
 
-- `create_primitive` kind, name?, center?=[0,0,0] (bbox centre). `cube`
+- `create_primitive` kind, name?, center?=[0,0,0]. `cube`
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
   capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5
   minor_radius?=0.15; `capsule`
@@ -40,9 +40,9 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 - `delete_object` object. `duplicate` object, name?, translate?.
 - `set_material` object, name?, color? linear [r,g,b], target?=object|selection.
 - `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,
-  rotate_copies?=true. Copies stay in one object.
+  rotate_copies?=true.
 - `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
-  center?. Axis to axis, or capped: a closed solid.
+  center?. Axis to axis, or capped: closed.
 - `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
   in_box {min,max}, tag ("top","side","cap"), all true,
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
@@ -51,10 +51,12 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   object, width, segments?, select? {"sharper_than_deg":30} or
   `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
 - `query` object, include: list of counts, bbox, volume (adds area, closed),
-  closed, validate, selection, tags. Changed objects' bbox: in `objects`.
-  Check all at the end: `{"op":"query","objects":"*","include":["volume","closed"]}`
-- `pipe` path [[x,y,z],...], radius, name?, inner_radius? (hollow),
-  smooth? n (rounds the bends).
+  closed, validate, selection, tags. Bboxes: in `objects`.
+  Final check: `{"op":"query","objects":"*","include":["volume","closed"]}`
+- `pipe` path [[x,y,z],...], radius, name?, inner_radius?,
+  smooth? n.
 - `export_glb` path?, objects?.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from. Files: `meshforge weights --help`.
+  `transfer_weights` object, from.
+- Fit: `shrinkwrap` object, target, offset?; `snap_to_surface` object, target,
+  align_normal?; `check_poke_through` object, against.

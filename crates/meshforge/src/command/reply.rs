@@ -6,7 +6,7 @@
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
-//!   `detail`, export fields, `reverted` / `reapplied`).
+//!   `detail`, `fit`, `snap`, `poke_through`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
 //!   are dropped; the reply's `"applied"` counts the commands that ran and
@@ -85,6 +85,9 @@ const PAYLOAD: &[&str] = &[
     "tagged_faces",
     "skeleton",
     "skin",
+    "fit",
+    "snap",
+    "poke_through",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`

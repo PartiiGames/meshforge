@@ -63,10 +63,16 @@ fn dot(u: P, v: P) -> f64 {
 /// True if an edge of `s` passes through the interior of `t` by more than
 /// `eps`.
 fn edge_pierces(t: [P; 3], s: [P; 3], eps: f64) -> bool {
+    pierce_point(t, s, eps).is_some()
+}
+
+/// Where the first edge of `s` that passes through the interior of `t` by
+/// more than `eps` crosses `t`'s plane (see [`edge_pierces`]).
+pub(crate) fn pierce_point(t: [P; 3], s: [P; 3], eps: f64) -> Option<P> {
     let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
     let nl = dot(n, n).sqrt();
     if nl < 1e-18 {
-        return false;
+        return None;
     }
     for i in 0..3 {
         let (p, q) = (s[i], s[(i + 1) % 3]);
@@ -88,10 +94,10 @@ fn edge_pierces(t: [P; 3], s: [P; 3], eps: f64) -> bool {
             dot(c, n) / (nl * el.max(1e-30)) > eps
         });
         if inside {
-            return true;
+            return Some(r);
         }
     }
-    false
+    None
 }
 
 /// Finds faces of `m` that pass through each other (see the module docs).
