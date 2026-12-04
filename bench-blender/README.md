@@ -12,6 +12,7 @@ This folder measures meshforge against Blender 5.0.1 on a fixed set of mesh oper
 | `compare.py` | Reads `blender.json` + `meshforge.json` + `quality.json` and prints a Markdown score-card: every speed row with its quality result. |
 | `crates/meshforge-bench/src/bin/bench-quality.rs` | The quality half of every case: compares both sides' result meshes of the same run into `quality.json` (see "Quality check"). |
 | `render_clay.py` | Clay render of one cube corner of each `bevel*` case, Blender's result and ours side by side (`bevel.png`, `bevel_s1.png`, ...). |
+| `armpit_weights.py` | The demo mannequin's armpit: Blender's automatic weights on the same parts and joints (read back by the test `mannequin_armpit_report` with `MF_ARMPIT_BLENDER`), and Cycles renders of the shirt's upper-arm weight at rest and with the arms raised 150 degrees (the figure stays dressed). |
 | `decimate_quality.py` | Blender side of `decimate-quality` (decimation *quality*, not speed; see below). |
 
 ## Clean-room note

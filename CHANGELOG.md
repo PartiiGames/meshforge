@@ -141,6 +141,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `auto_weights` over several objects: a separate part that encloses a
+  joint lying on a large part's surface (a hand whose wrist joint sits on
+  the sleeve's end cap) now counts as body and gets its own joint's
+  weights. Before, the large part's winding number at the joint decided,
+  which is unstable there, so a mirror-built figure in one call could give
+  one hand (or both) no hand weight; per-part calls were unaffected.
+
 - Preview page (`index.html`/`app.js`) and the Block Builder example: faces
   seen from below rendered near-black (a near-black hemisphere ground colour
   and one light from above), and metals were black (no environment). They

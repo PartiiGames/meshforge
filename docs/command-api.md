@@ -1642,7 +1642,17 @@ session, or inline `joints` make a new one, which `skeleton` names
 used. The objects are bound to the skeleton and earlier weights are
 replaced, so run it again after editing (new vertices from `extrude`,
 `subdivide` and the like start without weights). Up to 4 influences per
-vertex, summing to 1. Options: `profile` (`default`, or
+vertex, summing to 1.
+
+With several objects (or one object of several pieces), each piece is
+sorted first. Large pieces and pieces that enclose a joint of their own
+(hands, a head, trousers around the legs) are solved as the body; a joint
+on another piece's surface (a wrist at a sleeve's end cap) belongs to the
+piece it sits inside. Those pieces get the same weights as when weighted
+alone, unless one hides a bone from another. Small pieces that enclose no
+joint (shoes, a collar, buttons) copy the weights of the body surface
+nearest them, so they move with it; weighted alone, such a piece is its
+own body. A mirror-built figure weights symmetrically. Options: `profile` (`default`, or
 `correctives_runtime` for runtimes that apply pose-driven corrective
 shapes) and `shoulder_style` (`heat`, or `correctives`). It is one undo
 step (with the skeleton it made). Builds without the `weights` cargo
