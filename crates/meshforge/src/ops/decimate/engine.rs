@@ -291,6 +291,11 @@ pub(super) struct Work {
     oadj: Vec<u32>,
     oadj_start: Vec<u32>,
     oadj_len: Vec<u32>,
+    /// Input vertex -> its distinct neighbours with their input positions
+    /// (CSR, in the order a scan of `oadj` and corners first meets them):
+    /// a surface walk step reads one contiguous run.
+    onb: Vec<(u32, [f32; 3])>,
+    onb_start: Vec<u32>,
     /// Per live triangle: the largest squared distance of its points; per
     /// vertex: the largest squared probe distance of the collapse that made
     /// it. Queue estimates read them (track mode only).
@@ -319,6 +324,17 @@ pub(super) struct Work {
 fn edge_key(a: u32, b: u32) -> u64 {
     let (a, b) = if a < b { (a, b) } else { (b, a) };
     ((a as u64) << 32) | b as u64
+}
+
+/// The next mark generation (clearing `mark` when the counter would wrap).
+#[inline]
+fn bump_gen(mark: &mut [u32], gen: &mut u32) -> u32 {
+    if *gen >= u32::MAX - 4 {
+        mark.fill(0);
+        *gen = 0;
+    }
+    *gen += 1;
+    *gen
 }
 
 fn par_fill<T: Send>(out: &mut [T], f: impl Fn(usize, &mut T) + Sync + Send) {
@@ -569,6 +585,8 @@ impl Work {
             oadj: Vec::new(),
             oadj_start: Vec::new(),
             oadj_len: Vec::new(),
+            onb: Vec::new(),
+            onb_start: Vec::new(),
             terr: Vec::new(),
             verr: Vec::new(),
             ratio: 1.0,
@@ -593,6 +611,7 @@ impl Work {
             work.oadj = work.adj.clone();
             work.oadj_start = work.adj_start.clone();
             work.oadj_len = work.adj_len.clone();
+            (work.onb, work.onb_start) = work.neighbour_csr();
             work.terr = vec![0.0; nt];
             work.verr = vec![0.0; nv];
         }
@@ -645,6 +664,80 @@ impl Work {
             work.anchor = work.anchor_bvh();
         }
         work
+    }
+
+    /// Distinct neighbours of every input vertex, in the order a scan of
+    /// its input triangles (`oadj`, corners in order) first meets them.
+    fn neighbour_csr(&self) -> (Vec<(u32, [f32; 3])>, Vec<u32>) {
+        let nv = self.oadj_start.len();
+        const CHUNK: usize = 4096;
+        type Part = (Vec<(u32, [f32; 3])>, Vec<u32>);
+        let mut parts: Vec<Part> = vec![Default::default(); nv.div_ceil(CHUNK)];
+        par_fill(&mut parts, |ci, (data, lens)| {
+            for v in ci * CHUNK..((ci + 1) * CHUNK).min(nv) {
+                let (s, n) = (self.oadj_start[v] as usize, self.oadj_len[v] as usize);
+                let from = data.len();
+                for &t in &self.oadj[s..s + n] {
+                    for x in self.tv_orig[t as usize] {
+                        if x != v as u32 && !data[from..].iter().any(|e| e.0 == x) {
+                            data.push((x, self.pos0[x as usize]));
+                        }
+                    }
+                }
+                lens.push((data.len() - from) as u32);
+            }
+        });
+        let mut start = Vec::with_capacity(nv + 1);
+        let mut acc = 0u32;
+        start.push(0);
+        for (_, lens) in &parts {
+            for &l in lens {
+                acc += l;
+                start.push(acc);
+            }
+        }
+        let mut nb = Vec::with_capacity(acc as usize);
+        for (data, _) in parts {
+            nb.extend_from_slice(&data);
+        }
+        (nb, start)
+    }
+
+    /// Steepest descent over input vertices from `start` towards `q`: the
+    /// vertex reached and its squared distance, stopping early (third
+    /// value `true`) once that is at most `floor`.
+    #[inline]
+    fn descend(&self, start: u32, q: [f64; 3], floor: f64) -> (f64, u32, bool) {
+        let d2 = |p: [f32; 3]| {
+            let d = [p[0] as f64 - q[0], p[1] as f64 - q[1], p[2] as f64 - q[2]];
+            dot(d, d)
+        };
+        let mut u = start;
+        let mut du = d2(self.pos0[u as usize]);
+        if du <= floor {
+            return (du, u, true);
+        }
+        for _ in 0..WALK_STEPS {
+            let mut best = (du, u);
+            let (s, e) = (
+                self.onb_start[u as usize] as usize,
+                self.onb_start[u as usize + 1] as usize,
+            );
+            for &(x, p) in &self.onb[s..e] {
+                let d = d2(p);
+                if d < best.0 {
+                    best = (d, x);
+                }
+            }
+            if best.1 == u {
+                break;
+            }
+            (du, u) = best;
+            if du <= floor {
+                return (du, u, true);
+            }
+        }
+        (du, u, false)
     }
 
     /// BVH over the triangles of shells that cannot erode away (closed, or
@@ -1241,12 +1334,7 @@ impl Work {
     // ----- validity ----------------------------------------------------------
 
     fn next_gen(&mut self) -> u32 {
-        if self.gen >= u32::MAX - 4 {
-            self.mark.fill(0);
-            self.gen = 0;
-        }
-        self.gen += 1;
-        self.gen
+        bump_gen(&mut self.mark, &mut self.gen)
     }
 
     /// May `v` lose all its triangles (shell erosion)?
@@ -1262,28 +1350,37 @@ impl Work {
     }
 
     fn valid(&mut self, pl: &Plan, c: &Cand) -> bool {
+        let mut mark = std::mem::take(&mut self.mark);
+        let mut gen = self.gen;
+        let ok = self.valid_with(pl, c, &mut mark, &mut gen);
+        self.mark = mark;
+        self.gen = gen;
+        ok
+    }
+
+    /// [`Work::valid`] with the vertex marks passed in (so it can run
+    /// while `self` is borrowed).
+    fn valid_with(&self, pl: &Plan, c: &Cand, mark: &mut [u32], gen: &mut u32) -> bool {
         let (g, k) = (pl.gone, pl.keep);
         // Link condition: the rings of g and k share exactly the vertices
         // opposite the edge.
-        let mark_n = self.next_gen();
-        let seen = self.next_gen();
-        for i in 0..self.adj_len[g as usize] as usize {
-            let t = self.adj[self.adj_start[g as usize] as usize + i];
+        let mark_n = bump_gen(mark, gen);
+        let seen = bump_gen(mark, gen);
+        for &t in self.tris_of(g) {
             if self.alive_tri(t) {
                 for x in self.tv[t as usize] {
                     if x != g {
-                        self.mark[x as usize] = mark_n;
+                        mark[x as usize] = mark_n;
                     }
                 }
             }
         }
         let mut common = 0;
-        for i in 0..self.adj_len[k as usize] as usize {
-            let t = self.adj[self.adj_start[k as usize] as usize + i];
+        for &t in self.tris_of(k) {
             if self.alive_tri(t) {
                 for x in self.tv[t as usize] {
-                    if x != k && x != g && self.mark[x as usize] == mark_n {
-                        self.mark[x as usize] = seen;
+                    if x != k && x != g && mark[x as usize] == mark_n {
+                        mark[x as usize] = seen;
                         common += 1;
                     }
                 }
@@ -1464,32 +1561,26 @@ impl Work {
         }
     }
 
-    /// The cost of candidate `c` with the tracked-point guard: the largest
-    /// squared distance from the points carried by the affected triangles
-    /// (and the input positions of `gone` and of a moving `keep`) to the new
-    /// fan, and from the new vertex and the midpoints of its edges to the
-    /// input surface, combined with the quadric cost. Stops early once the
-    /// result reaches `bound`. In two stages (see [`Stage`]).
-    fn effective_stage(&self, pl: &Plan, c: &Cand, bound: f64, stage: Stage) -> f64 {
-        if !self.params.track {
-            return c.cost;
-        }
-        if pl.vanish {
-            return self.combine(c.cost, self.vanish_exact(pl));
-        }
-        FAN.with(|f| {
-            let mut fan = f.borrow_mut();
-            self.build_fan(pl, c.p, &mut fan);
-            self.effective_fan(pl, c, bound, &fan, stage)
-        })
-    }
-
     /// The cheapest of the candidates `idx` of `pl` by full cost (index into
     /// `pl.cands`, cost), or `None` if `idx` is empty. Exact: the tracked
     /// points' part of each cost is measured first, and as it is a lower
     /// bound of the full cost, the probes run only for candidates that can
     /// still win.
     fn cheapest(&self, pl: &Plan, idx: &[usize]) -> Option<(usize, f64)> {
+        self.cheapest_by(pl, idx, |_| true)
+    }
+
+    /// [`Work::cheapest`] over the candidates of `idx` that `ok` accepts;
+    /// `ok` is only asked about a candidate that could still win (its
+    /// tracked points' part is below the best so far), so a costly test
+    /// such as validity runs for few of them. Same result as filtering
+    /// `idx` by `ok` first.
+    fn cheapest_by(
+        &self,
+        pl: &Plan,
+        idx: &[usize],
+        mut ok: impl FnMut(usize) -> bool,
+    ) -> Option<(usize, f64)> {
         // Candidates come by quadric cost (usually also the order of the
         // full cost); each later one is measured against the best so far
         // and stops as soon as it cannot beat it.
@@ -1498,26 +1589,48 @@ impl Work {
             let v = self.vanish_exact(pl);
             return idx
                 .iter()
+                .filter(|&&i| ok(i))
                 .map(|&i| (i, self.combine(pl.cands[i].cost, v)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
         }
         let mut best: Option<(usize, f64)> = None;
-        for &i in idx {
-            let bound = best.map_or(f64::INFINITY, |b| b.1);
-            let c = &pl.cands[i];
-            let lb = self.effective_stage(pl, c, bound, Stage::Points);
-            if lb >= bound {
-                continue;
+        if !self.params.track {
+            for &i in idx {
+                let cost = pl.cands[i].cost;
+                if best.is_none_or(|b| cost < b.1) && ok(i) {
+                    best = Some((i, cost));
+                }
             }
-            let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
-            let cost = self.effective_stage(pl, c, bound, Stage::Probes(w));
-            if cost < bound {
-                best = Some((i, cost));
-            }
+            return best;
         }
+        FAN.with(|f| {
+            let mut fan = f.borrow_mut();
+            for &i in idx {
+                let bound = best.map_or(f64::INFINITY, |b| b.1);
+                let c = &pl.cands[i];
+                // Both stages measure the same fan.
+                self.build_fan(pl, c.p, &mut fan);
+                let lb = self.effective_fan(pl, c, bound, &fan, Stage::Points);
+                if lb >= bound || !ok(i) {
+                    continue;
+                }
+                let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
+                let cost = self.effective_fan(pl, c, bound, &fan, Stage::Probes(w));
+                if cost < bound {
+                    best = Some((i, cost));
+                }
+            }
+        });
         best
     }
 
+    /// The cost of candidate `c` with the tracked-point guard: the largest
+    /// squared distance from the points carried by the affected triangles
+    /// (and the input positions of `gone` and of a moving `keep`) to the new
+    /// fan, and from the new vertex and the midpoints of its edges to the
+    /// input surface, combined with the quadric cost. Stops early once the
+    /// result reaches `bound`. In two stages (see [`Stage`]); `fan` is the
+    /// fan of `c` (see [`Work::build_fan`]), and the plan does not vanish.
     fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri], stage: Stage) -> f64 {
         if fan.is_empty() {
             return c.cost;
@@ -1662,37 +1775,9 @@ impl Work {
     /// stop in a local minimum); `floor`: stop early once the distance is
     /// known to be at most this.
     fn walk_dist2(&self, start: u32, q: [f64; 3], floor: f64) -> f64 {
-        let d2 = |v: u32| {
-            let p = self.pos0[v as usize];
-            let d = [p[0] as f64 - q[0], p[1] as f64 - q[1], p[2] as f64 - q[2]];
-            dot(d, d)
-        };
-        let mut u = start;
-        let mut du = d2(u);
-        if du <= floor {
+        let (du, u, done) = self.descend(start, q, floor);
+        if done {
             return du;
-        }
-        for _ in 0..WALK_STEPS {
-            let mut best = (du, u);
-            let (s, n) = (
-                self.oadj_start[u as usize] as usize,
-                self.oadj_len[u as usize] as usize,
-            );
-            for &t in &self.oadj[s..s + n] {
-                for x in self.tv_orig[t as usize] {
-                    let d = d2(x);
-                    if d < best.0 {
-                        best = (d, x);
-                    }
-                }
-            }
-            if best.1 == u {
-                break;
-            }
-            (du, u) = best;
-            if du <= floor {
-                return du;
-            }
         }
         let (s, n) = (
             self.oadj_start[u as usize] as usize,
@@ -1808,31 +1893,7 @@ impl Work {
     /// The input triangle nearest `q` found by a surface walk from input
     /// vertex `start` (squared distance, triangle; an upper bound).
     fn walk_tri(&self, start: u32, q: [f64; 3]) -> (f64, u32) {
-        let d2 = |v: u32| {
-            let p = self.pos0[v as usize];
-            let d = [p[0] as f64 - q[0], p[1] as f64 - q[1], p[2] as f64 - q[2]];
-            dot(d, d)
-        };
-        let (mut u, mut du) = (start, d2(start));
-        for _ in 0..WALK_STEPS {
-            let mut best = (du, u);
-            let (s, n) = (
-                self.oadj_start[u as usize] as usize,
-                self.oadj_len[u as usize] as usize,
-            );
-            for &t in &self.oadj[s..s + n] {
-                for x in self.tv_orig[t as usize] {
-                    let d = d2(x);
-                    if d < best.0 {
-                        best = (d, x);
-                    }
-                }
-            }
-            if best.1 == u {
-                break;
-            }
-            (du, u) = best;
-        }
+        let (_, u, _) = self.descend(start, q, f64::NEG_INFINITY);
         let (s, n) = (
             self.oadj_start[u as usize] as usize,
             self.oadj_len[u as usize] as usize,
@@ -2447,21 +2508,25 @@ impl Work {
                     }
                 }
                 if best.is_none() && guard {
-                    // The cheapest valid candidate by full cost.
-                    let mut idx = [0usize; 4];
-                    let mut n = 0;
-                    for i in 0..pl.ncand {
-                        if self.params.quadric_weight * pl.cands[i].cost > max_cost {
-                            break;
-                        }
-                        if self.valid(&pl, &pl.cands[i]) {
-                            idx[n] = i;
-                            n += 1;
-                        }
-                    }
+                    // The cheapest valid candidate by full cost (validity
+                    // tested only for candidates that could still win).
+                    let idx = [0usize, 1, 2, 3];
+                    let n = (0..pl.ncand)
+                        .take_while(|&i| self.params.quadric_weight * pl.cands[i].cost <= max_cost)
+                        .count();
                     st.evals += 1;
-                    if let Some((i, cost)) = self.cheapest(&pl, &idx[..n]) {
-                        best = Some(Cand { cost, ..pl.cands[i] });
+                    let mut mark = std::mem::take(&mut self.mark);
+                    let mut gen = self.gen;
+                    let found = self.cheapest_by(&pl, &idx[..n], |i| {
+                        self.valid_with(&pl, &pl.cands[i], &mut mark, &mut gen)
+                    });
+                    self.mark = mark;
+                    self.gen = gen;
+                    if let Some((i, cost)) = found {
+                        best = Some(Cand {
+                            cost,
+                            ..pl.cands[i]
+                        });
                         best_q = pl.cands[i].cost;
                         best_i = i;
                     }

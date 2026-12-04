@@ -117,7 +117,13 @@ impl Bvh {
         Self::new(positions, &tris)
     }
 
-    fn build(mut verts: Vec<[Point3; 3]>, mut tri_id: Vec<u32>) -> Bvh {
+    fn build(verts: Vec<[Point3; 3]>, tri_id: Vec<u32>) -> Bvh {
+        Self::build_with(verts, tri_id, PAR_MIN)
+    }
+
+    /// [`Bvh::build`], splitting ranges of at least `par_min` triangles in
+    /// parallel (the tree does not depend on it).
+    fn build_with(mut verts: Vec<[Point3; 3]>, mut tri_id: Vec<u32>, par_min: usize) -> Bvh {
         let nt = verts.len();
         let mut bmin = vec![[0f32; 3]; nt];
         let mut bmax = vec![[0f32; 3]; nt];
@@ -131,117 +137,19 @@ impl Bvh {
             }
         }
         let mut order: Vec<u32> = (0..nt as u32).collect();
+        let boxes = Boxes {
+            bmin: &bmin,
+            bmax: &bmax,
+            cen: &cen,
+            par_min,
+        };
+        let tree = build_sub(&boxes, &mut order, 0, 0);
+        // Lay the nodes out in the order a single depth-first build
+        // allocates them: a node's two children side by side when it is
+        // split, then the left subtree's nodes, then the right's.
         let mut nodes: Vec<Node> = Vec::with_capacity(2 * nt / MAX_LEAF + 1);
-        nodes.push(Node {
-            min: [0.0; 3],
-            max: [0.0; 3],
-            first: 0,
-            count: nt as u32,
-        });
-        // Work stack of (node, start, end) over `order`.
-        // Depth is capped (median splits below MAX_SAH_DEPTH) so the fixed
-        // 64-entry traversal stacks can never overflow.
-        let mut work = vec![(0usize, 0usize, nt, 0usize)];
-        while let Some((ni, s, e, depth)) = work.pop() {
-            let mut nmin = [f32::INFINITY; 3];
-            let mut nmax = [f32::NEG_INFINITY; 3];
-            let mut cmin = [f32::INFINITY; 3];
-            let mut cmax = [f32::NEG_INFINITY; 3];
-            for &t in &order[s..e] {
-                grow(&mut nmin, &mut nmax, &bmin[t as usize], &bmax[t as usize]);
-                grow(&mut cmin, &mut cmax, &cen[t as usize], &cen[t as usize]);
-            }
-            nodes[ni].min = nmin;
-            nodes[ni].max = nmax;
-            nodes[ni].first = s as u32;
-            nodes[ni].count = (e - s) as u32;
-            let count = e - s;
-            if count <= MAX_LEAF {
-                continue;
-            }
-            let ext = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
-            let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
-                0
-            } else if ext[1] >= ext[2] {
-                1
-            } else {
-                2
-            };
-            let mid;
-            if !(ext[axis] > 0.0) || depth >= MAX_SAH_DEPTH {
-                // All centroids coincide, or the tree got deep: median split.
-                order[s..e].sort_unstable_by(|&a, &b| {
-                    cen[a as usize][axis]
-                        .total_cmp(&cen[b as usize][axis])
-                        .then(a.cmp(&b))
-                });
-                mid = s + count / 2;
-            } else {
-                let scale = BINS as f32 / ext[axis];
-                let bin_of = |t: u32| -> usize {
-                    (((cen[t as usize][axis] - cmin[axis]) * scale) as usize).min(BINS - 1)
-                };
-                let mut bins = [EMPTY_BIN; BINS];
-                for &t in &order[s..e] {
-                    let b = &mut bins[bin_of(t)];
-                    grow(&mut b.min, &mut b.max, &bmin[t as usize], &bmax[t as usize]);
-                    b.count += 1;
-                }
-                // Sweep from the right for suffix areas, then from the left.
-                let mut right_area = [0f32; BINS];
-                let mut right_count = [0u32; BINS];
-                let (mut rmin, mut rmax, mut rc) = (EMPTY_BIN.min, EMPTY_BIN.max, 0u32);
-                for b in (1..BINS).rev() {
-                    grow(&mut rmin, &mut rmax, &bins[b].min, &bins[b].max);
-                    rc += bins[b].count;
-                    right_area[b] = half_area(&rmin, &rmax);
-                    right_count[b] = rc;
-                }
-                let (mut lmin, mut lmax, mut lc) = (EMPTY_BIN.min, EMPTY_BIN.max, 0u32);
-                let mut best = (f32::INFINITY, 0usize);
-                for b in 0..BINS - 1 {
-                    grow(&mut lmin, &mut lmax, &bins[b].min, &bins[b].max);
-                    lc += bins[b].count;
-                    if lc == 0 || right_count[b + 1] == 0 {
-                        continue;
-                    }
-                    let cost = half_area(&lmin, &lmax) * lc as f32
-                        + right_area[b + 1] * right_count[b + 1] as f32;
-                    if cost < best.0 {
-                        best = (cost, b);
-                    }
-                }
-                if best.0 == f32::INFINITY {
-                    mid = s + count / 2;
-                } else {
-                    let split = best.1;
-                    // Partition order[s..e] by bin.
-                    let (mut i, mut j) = (s, e);
-                    while i < j {
-                        if bin_of(order[i]) <= split {
-                            i += 1;
-                        } else {
-                            j -= 1;
-                            order.swap(i, j);
-                        }
-                    }
-                    mid = i;
-                }
-            }
-            let left = nodes.len();
-            for _ in 0..2 {
-                nodes.push(Node {
-                    min: [0.0; 3],
-                    max: [0.0; 3],
-                    first: 0,
-                    count: 0,
-                });
-            }
-            nodes[ni].first = left as u32;
-            nodes[ni].count = 0;
-            work.push((left + 1, mid, e, depth + 1));
-            work.push((left, s, mid, depth + 1));
-        }
+        nodes.push(EMPTY_NODE);
+        place(tree, 0, &mut nodes);
         drop((bmin, bmax, cen));
         // Reorder triangles into leaf order.
         let old_verts = std::mem::take(&mut verts);
@@ -522,6 +430,191 @@ impl Bvh {
             }
         }
         best
+    }
+}
+
+const EMPTY_NODE: Node = Node {
+    min: [0.0; 3],
+    max: [0.0; 3],
+    first: 0,
+    count: 0,
+};
+
+/// Ranges at least this large split their two halves in parallel.
+const PAR_MIN: usize = 1 << 15;
+
+struct Boxes<'a> {
+    bmin: &'a [[f32; 3]],
+    bmax: &'a [[f32; 3]],
+    cen: &'a [[f32; 3]],
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
+    par_min: usize,
+}
+
+/// A subtree being built: a large node split here (its halves built
+/// apart, maybe in parallel), or a small subtree built depth first in one
+/// piece (`nodes[0]` is its root; interior `first` indices are local).
+enum Sub {
+    Split(Node, Box<(Sub, Sub)>),
+    Flat(Vec<Node>),
+}
+
+/// The bounds of `order` (triangles `base..base + order.len()` in leaf
+/// order) and where to split it (`None`: a leaf). Partitions `order`.
+fn split_range(b: &Boxes, order: &mut [u32], base: usize, depth: usize) -> (Node, Option<usize>) {
+    let (bmin, bmax, cen) = (b.bmin, b.bmax, b.cen);
+    let mut nmin = [f32::INFINITY; 3];
+    let mut nmax = [f32::NEG_INFINITY; 3];
+    let mut cmin = [f32::INFINITY; 3];
+    let mut cmax = [f32::NEG_INFINITY; 3];
+    for &t in order.iter() {
+        grow(&mut nmin, &mut nmax, &bmin[t as usize], &bmax[t as usize]);
+        grow(&mut cmin, &mut cmax, &cen[t as usize], &cen[t as usize]);
+    }
+    let count = order.len();
+    let node = Node {
+        min: nmin,
+        max: nmax,
+        first: base as u32,
+        count: count as u32,
+    };
+    if count <= MAX_LEAF {
+        return (node, None);
+    }
+    let ext = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
+    let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+        0
+    } else if ext[1] >= ext[2] {
+        1
+    } else {
+        2
+    };
+    let mid;
+    if !(ext[axis] > 0.0) || depth >= MAX_SAH_DEPTH {
+        // All centroids coincide, or the tree got deep: median split.
+        order.sort_unstable_by(|&a, &b| {
+            cen[a as usize][axis]
+                .total_cmp(&cen[b as usize][axis])
+                .then(a.cmp(&b))
+        });
+        mid = count / 2;
+    } else {
+        let scale = BINS as f32 / ext[axis];
+        let bin_of = |t: u32| -> usize {
+            (((cen[t as usize][axis] - cmin[axis]) * scale) as usize).min(BINS - 1)
+        };
+        let mut bins = [EMPTY_BIN; BINS];
+        for &t in order.iter() {
+            let b = &mut bins[bin_of(t)];
+            grow(&mut b.min, &mut b.max, &bmin[t as usize], &bmax[t as usize]);
+            b.count += 1;
+        }
+        // Sweep from the right for suffix areas, then from the left.
+        let mut right_area = [0f32; BINS];
+        let mut right_count = [0u32; BINS];
+        let (mut rmin, mut rmax, mut rc) = (EMPTY_BIN.min, EMPTY_BIN.max, 0u32);
+        for b in (1..BINS).rev() {
+            grow(&mut rmin, &mut rmax, &bins[b].min, &bins[b].max);
+            rc += bins[b].count;
+            right_area[b] = half_area(&rmin, &rmax);
+            right_count[b] = rc;
+        }
+        let (mut lmin, mut lmax, mut lc) = (EMPTY_BIN.min, EMPTY_BIN.max, 0u32);
+        let mut best = (f32::INFINITY, 0usize);
+        for b in 0..BINS - 1 {
+            grow(&mut lmin, &mut lmax, &bins[b].min, &bins[b].max);
+            lc += bins[b].count;
+            if lc == 0 || right_count[b + 1] == 0 {
+                continue;
+            }
+            let cost =
+                half_area(&lmin, &lmax) * lc as f32 + right_area[b + 1] * right_count[b + 1] as f32;
+            if cost < best.0 {
+                best = (cost, b);
+            }
+        }
+        if best.0 == f32::INFINITY {
+            mid = count / 2;
+        } else {
+            let split = best.1;
+            // Partition order by bin.
+            let (mut i, mut j) = (0, count);
+            while i < j {
+                if bin_of(order[i]) <= split {
+                    i += 1;
+                } else {
+                    j -= 1;
+                    order.swap(i, j);
+                }
+            }
+            mid = i;
+        }
+    }
+    (node, Some(mid))
+}
+
+/// Builds the subtree over `order` (leaf-order triangles from `base`).
+fn build_sub(b: &Boxes, order: &mut [u32], base: usize, depth: usize) -> Sub {
+    #[cfg(feature = "rayon")]
+    if order.len() >= b.par_min {
+        let (node, split) = split_range(b, order, base, depth);
+        let Some(mid) = split else {
+            return Sub::Flat(vec![node]);
+        };
+        let (lo, hi) = order.split_at_mut(mid);
+        let (l, r) = rayon::join(
+            || build_sub(b, lo, base, depth + 1),
+            || build_sub(b, hi, base + mid, depth + 1),
+        );
+        return Sub::Split(node, Box::new((l, r)));
+    }
+    // Depth first with a work stack of (node, start, end, depth) over
+    // `order`. Depth is capped (median splits below MAX_SAH_DEPTH) so the
+    // fixed 64-entry traversal stacks can never overflow.
+    let mut nodes = vec![EMPTY_NODE];
+    let mut work = vec![(0usize, 0usize, order.len(), depth)];
+    while let Some((ni, s, e, depth)) = work.pop() {
+        let (node, split) = split_range(b, &mut order[s..e], base + s, depth);
+        nodes[ni] = node;
+        let Some(mid) = split else { continue };
+        let left = nodes.len();
+        nodes.push(EMPTY_NODE);
+        nodes.push(EMPTY_NODE);
+        nodes[ni].first = left as u32;
+        nodes[ni].count = 0;
+        work.push((left + 1, s + mid, e, depth + 1));
+        work.push((left, s, s + mid, depth + 1));
+    }
+    Sub::Flat(nodes)
+}
+
+/// Writes subtree `t` with its root at `nodes[at]`, its other nodes
+/// appended (in single-build order).
+fn place(t: Sub, at: usize, nodes: &mut Vec<Node>) {
+    match t {
+        Sub::Flat(sub) => {
+            // `sub[1..]` lands at `nodes.len()..`: local index i -> i + off.
+            let off = nodes.len() as u32 - 1;
+            let fix = |mut n: Node| {
+                if n.count == 0 {
+                    n.first += off;
+                }
+                n
+            };
+            nodes[at] = fix(sub[0]);
+            nodes.extend(sub[1..].iter().map(|&n| fix(n)));
+        }
+        Sub::Split(mut node, kids) => {
+            let left = nodes.len();
+            node.first = left as u32;
+            node.count = 0;
+            nodes[at] = node;
+            nodes.push(EMPTY_NODE);
+            nodes.push(EMPTY_NODE);
+            let (l, r) = *kids;
+            place(l, left, nodes);
+            place(r, left + 1, nodes);
+        }
     }
 }
 
@@ -872,6 +965,28 @@ mod tests {
             .unwrap();
         assert!((h.t - 1.0).abs() < 0.02);
         assert!(!bvh.intersect_any([0.0; 3], [0.0, 0.0, 0.5], 0.0, 1.0));
+    }
+
+    #[test]
+    fn parallel_build_is_the_serial_tree() {
+        // A sphere fine enough that every level splits in parallel at a
+        // small threshold: the layout must not depend on it.
+        let (pos, tris) = sphere();
+        let mk = |par_min| {
+            let verts: Vec<[Point3; 3]> = tris.iter().map(|t| t.map(|v| pos[v as usize])).collect();
+            let ids = (0..tris.len() as u32).collect();
+            Bvh::build_with(verts, ids, par_min)
+        };
+        let (a, b) = (mk(usize::MAX), mk(8));
+        assert_eq!(a.tri_id, b.tri_id);
+        assert_eq!(a.verts, b.verts);
+        assert_eq!(a.nodes.len(), b.nodes.len());
+        for (x, y) in a.nodes.iter().zip(&b.nodes) {
+            assert_eq!(
+                (x.min, x.max, x.first, x.count),
+                (y.min, y.max, y.first, y.count)
+            );
+        }
     }
 
     #[test]
