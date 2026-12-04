@@ -18,6 +18,8 @@ pub struct TtfFont {
     line: f64,
     family: String,
     glyphs: u16,
+    /// False if the `kern` table is damaged: kerning is then skipped.
+    kern_ok: bool,
 }
 
 #[cfg(feature = "ttf")]
@@ -65,6 +67,7 @@ impl TtfFont {
     /// Parses font bytes (a `.ttf` / `.otf`, or the first face of a
     /// collection). Fails with a readable reason.
     pub fn parse(data: Vec<u8>) -> Result<TtfFont, FontError> {
+        let kern_ok = check_counts(&data)?;
         let face = ttf_parser::Face::parse(&data, 0)
             .map_err(|e| FontError::NotAFont(format!("not a TrueType/OpenType font ({e})")))?;
         let upm = face.units_per_em() as f64;
@@ -120,6 +123,7 @@ impl TtfFont {
             line,
             family,
             glyphs,
+            kern_ok,
         })
     }
 
@@ -516,6 +520,9 @@ fn glyf_points(face: &ttf_parser::Face<'_>, gid: u16) -> Option<u64> {
 
 #[cfg(feature = "ttf")]
 fn ttf_kerning(f: &TtfFont, a: char, b: char) -> f64 {
+    if !f.kern_ok {
+        return 0.0;
+    }
     {
         let face = f.face();
         let (Some(l), Some(r)) = (face.glyph_index(a), face.glyph_index(b)) else {
@@ -530,4 +537,80 @@ fn ttf_kerning(f: &TtfFont, a: char, b: char) -> f64 {
             .find_map(|s| s.glyphs_kerning(l, r))
             .map_or(0.0, |k| k as f64 * TTF_GRID)
     }
+}
+
+/// Big-endian reads that fail softly.
+#[cfg(feature = "ttf")]
+fn be16(d: &[u8], at: usize) -> Option<u64> {
+    d.get(at..at + 2)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]) as u64)
+}
+#[cfg(feature = "ttf")]
+fn be32(d: &[u8], at: usize) -> Option<u64> {
+    d.get(at..at + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64)
+}
+
+/// Checks the 32-bit counts ttf-parser 0.25 turns into array sizes before
+/// bounds-checking them (`Stream::read_array32` / `read_bytes`, which have a
+/// `debug_assert!` that a huge count trips in debug builds of crates that
+/// depend on meshforge; found by fuzzing). Every count must fit the data
+/// it describes: the font collection header (refused if not), every `cmap`
+/// subtable of format 10, 12, 13 or 14 (refused if not: glyph lookup reads
+/// them), and the subtable lengths of an Apple `kern` table (returns false:
+/// kerning is skipped).
+#[cfg(feature = "ttf")]
+fn check_counts(data: &[u8]) -> Result<bool, FontError> {
+    let bad = |what: &str| {
+        Err(FontError::NotAFont(format!(
+            "the font is damaged: {what} lists more entries than the data holds"
+        )))
+    };
+    if data.starts_with(b"ttcf") {
+        let n = be32(data, 8);
+        if !n.is_some_and(|n| n >= 1 && 12 + 4 * n <= data.len() as u64) {
+            return bad("the font collection header");
+        }
+    }
+    let Ok(raw) = ttf_parser::RawFace::parse(data, 0) else {
+        return Ok(true); // Face::parse reports it
+    };
+    if let Some(cmap) = raw.table(ttf_parser::Tag::from_bytes(b"cmap")) {
+        let n = be16(cmap, 2).unwrap_or(0) as usize;
+        for i in 0..n {
+            let Some(off) = be32(cmap, 4 + 8 * i + 4) else {
+                break;
+            };
+            let Some(sub) = cmap.get(off as usize..) else {
+                continue;
+            };
+            let len = sub.len() as u64;
+            let fits = match be16(sub, 0) {
+                Some(10) => be32(sub, 16).is_none_or(|c| 20 + 2 * c <= len),
+                Some(12) | Some(13) => be32(sub, 12).is_none_or(|c| 16 + 12 * c <= len),
+                Some(14) => be32(sub, 6).is_none_or(|c| 10 + 11 * c <= len),
+                _ => true,
+            };
+            if !fits {
+                return bad(&format!("cmap subtable {i}"));
+            }
+        }
+    }
+    if let Some(kern) = raw.table(ttf_parser::Tag::from_bytes(b"kern")) {
+        if be32(kern, 0) == Some(0x0001_0000) {
+            let n = be32(kern, 4).unwrap_or(0);
+            let mut at = 8u64;
+            let len = kern.len() as u64;
+            for _ in 0..n {
+                if at >= len {
+                    break;
+                }
+                match be32(kern, at as usize) {
+                    Some(l) if l >= 8 && at + l <= len => at += l,
+                    _ => return Ok(false),
+                }
+            }
+        }
+    }
+    Ok(true)
 }

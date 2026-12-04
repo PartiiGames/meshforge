@@ -341,8 +341,8 @@ impl ModifierKind {
                 angle_deg,
                 ..
             } => {
-                if !(width.is_finite() && *width >= 0.0) {
-                    return Err(bad("width", "must be a finite number >= 0"));
+                if !(0.0..=ops::MAX_BEVEL_WIDTH).contains(width) {
+                    return Err(bad("width", "must be a finite number in 0..=1000000"));
                 }
                 if !(1..=ops::MAX_BEVEL_SEGMENTS).contains(segments) {
                     return Err(bad(

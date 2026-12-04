@@ -467,7 +467,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("affect", "string", "Bevel edges, or cut off vertices.")
                 .def("\"edges\"")
                 .enums(&["edges", "vertices"]),
-            Field::req("width", "number", "Bevel size, measured per width_mode (0 = no-op with a warning).").at_least(0.0),
+            Field::req("width", "number", "Bevel size, measured per width_mode (0 = no-op with a warning).").range(0.0, 1e6),
             Field::opt("width_mode", "string", "offset (from the old edge along each face), width (across the strip), depth (from the old edge to the strip) or percent (of the neighbouring edge lengths).")
                 .def("\"offset\"")
                 .enums(&["offset", "width", "depth", "percent"]),
@@ -926,8 +926,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("text", "string", "The text; \\n starts a new line. Missing characters are left out with a warning. At most 10000 characters."),
             Field::opt("name", "string", "Object name (must be new); with per_glyph the objects are name/0, name/1, ... in the order of the drawn characters (text.drawn, or the text without spaces). Default: text, made unique."),
-            Field::opt("size", "number", "Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline.").def("1").positive(),
-            Field::opt("depth", "number", "Extrusion depth along Z; the text spans z = -depth/2 .. depth/2.").def("0.2").positive(),
+            Field::opt("size", "number", "Height of a capital letter (cap height). A line is 11/7 x size from baseline to baseline.").def("1").range(0.0001, 10000.0),
+            Field::opt("depth", "number", "Extrusion depth along Z; the text spans z = -depth/2 .. depth/2.").def("0.2").range(0.0001, 10000.0),
             Field::opt("align", "string", "Each line about x = 0: left (starts at 0), center, right (ends at 0).").def("\"center\"").enums(&["left", "center", "right"]),
             Field::opt("valign", "string", "The block about y = 0: baseline (first baseline at 0), top (first cap top), center (first cap top to last baseline, centred), bottom (last baseline).").def("\"center\"").enums(&["baseline", "top", "center", "bottom"]),
             Field::opt("letter_spacing", "number", "Extra space between letters as a fraction of size; negative tightens (below -1/7 letters can touch).").def("0").range(-1.0, 10.0),
@@ -1156,7 +1156,7 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ty: "bevel",
         summary: "Bevel of the edges sharper than angle_deg (every edge when absent).",
         fields: &[
-            Field::req("width", "number", "Width, measured per width_mode.").at_least(0.0),
+            Field::req("width", "number", "Width, measured per width_mode.").range(0.0, 1e6),
             Field::opt("segments", "int", "Profile segments.")
                 .def("1")
                 .range(1.0, 256.0),

@@ -84,10 +84,29 @@ fn int_in(
     }
 }
 
+/// Smallest and largest `size` / `depth`: beyond them the layout overflows
+/// f32 (UVs are positions / size; a 1e-42 size gave infinite UVs).
+pub(super) const MIN_EXTENT: f32 = 1e-4;
+pub(super) const MAX_EXTENT: f32 = 1e4;
+
+fn extent(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> {
+    let x = v.unwrap_or(default);
+    if (MIN_EXTENT..=MAX_EXTENT).contains(&x) {
+        Ok(x)
+    } else {
+        Err(CommandError::invalid_with(
+            field,
+            format!("must be in 0.0001..=10000, got {x}"),
+            "0.0001..=10000",
+            "sizes are in scene units (metres): a sign is about 0.3, a title 1; scale the object afterwards for anything bigger",
+        ))
+    }
+}
+
 /// Checked options (everything but the text, name, center and font).
 pub(super) fn text_options(a: &TextArgs) -> Result<TextOptions, CommandError> {
-    let size = positive("size", a.size, 1.0)?;
-    let depth = positive("depth", a.depth, 0.2)?;
+    let size = extent("size", a.size, 1.0)?;
+    let depth = extent("depth", a.depth, 0.2)?;
     let line_spacing = positive("line_spacing", a.line_spacing, 1.0)?;
     let letter_spacing = a.letter_spacing.unwrap_or(0.0);
     if !(-1.0..=10.0).contains(&letter_spacing) {

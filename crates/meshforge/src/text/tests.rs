@@ -651,3 +651,26 @@ fn an_inset_past_the_middle_is_rejected() {
         assert!(g.reduced && g.inset < 512.0, "{inset} -> {}", g.inset);
     }
 }
+
+/// Fuzz review: an Apple (v1) `kern` table whose second subtable's length
+/// runs past the table (ttf-parser sizes the read from it before checking)
+/// still parses; kerning is then skipped. With correct lengths both
+/// subtables kern.
+#[cfg(feature = "ttf")]
+#[test]
+fn damaged_apple_kern_table_parses_without_kerning() {
+    let good = Font::Ttf(TtfFont::parse(fixture::aat_kern_font(22)).expect("parses"));
+    let (ho, oh) = (good.kerning('H', 'O'), good.kerning('O', 'H'));
+    assert!(ho < 0.0 && oh == ho / 2.0, "{ho} {oh}");
+    let bad = Font::Ttf(TtfFont::parse(fixture::aat_kern_font(u32::MAX)).expect("parses"));
+    assert_eq!(bad.kerning('H', 'O'), 0.0);
+    assert_eq!(bad.kerning('O', 'H'), 0.0);
+    // Text still builds, unkerned: "HO" is H + O advances wide.
+    let o = TextOptions {
+        size: 0.7,
+        depth: 0.1,
+        ..opts()
+    };
+    let w = bt("HO", &bad, &o).width;
+    assert!((w - (0.6 + 0.7)).abs() < 1e-5, "{w}");
+}

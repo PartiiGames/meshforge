@@ -15,19 +15,30 @@ fuzz_target!(|data: &[u8]| {
             // Occasionally raw f32 bits (NaN/inf exercise the error path).
             let mut c = [0f32; 3];
             for x in &mut c {
-                let b = [it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0)];
+                let b = [
+                    it.next().unwrap_or(0),
+                    it.next().unwrap_or(0),
+                    it.next().unwrap_or(0),
+                    it.next().unwrap_or(0),
+                ];
                 *x = f32::from_le_bytes(b);
             }
             c
         } else {
-            [(tag & 3) as f32, ((tag >> 2) & 3) as f32, ((tag >> 4) & 3) as f32]
+            [
+                (tag & 3) as f32,
+                ((tag >> 2) & 3) as f32,
+                ((tag >> 4) & 3) as f32,
+            ]
         };
         positions.push(p);
     }
     let mut faces: Vec<Vec<u32>> = Vec::new();
     while let Some(len) = it.next() {
         let len = len as usize % 9;
-        let f: Vec<u32> = (0..len).map(|_| it.next().unwrap_or(0) as u32 % (n as u32 + 2)).collect();
+        let f: Vec<u32> = (0..len)
+            .map(|_| it.next().unwrap_or(0) as u32 % (n as u32 + 2))
+            .collect();
         faces.push(f);
     }
     if let Ok((m, r)) = Mesh::from_polygons_with_report(&positions, &faces) {

@@ -2076,10 +2076,12 @@ impl Session {
                 let idx = self.require(&object)?;
                 let segments =
                     in_range("segments", segments, 1, 1, crate::ops::MAX_BEVEL_SEGMENTS)?;
-                if !(width.is_finite() && width >= 0.0) {
-                    return Err(CommandError::invalid(
+                if !(0.0..=crate::ops::MAX_BEVEL_WIDTH).contains(&width) {
+                    return Err(CommandError::invalid_with(
                         "width",
-                        "must be a finite number >= 0",
+                        format!("must be a finite number in 0..=1000000, got {width}"),
+                        "0..=1000000",
+                        BEVEL_WIDTH_HINT,
                     ));
                 }
                 let profile = profile.unwrap_or(0.5);
@@ -3474,6 +3476,10 @@ fn check_supported(cmd: &Command) -> Result<(), CommandError> {
     }
 }
 
+/// Hint for a bevel width outside 0..=`ops::MAX_BEVEL_WIDTH`.
+const BEVEL_WIDTH_HINT: &str =
+    "widths are in scene units, 0..=1000000; scale the object for a bigger bevel";
+
 fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {
     m.kind.validate().map_err(|e| {
         // The accepted range comes from the field's own schema bound; the
@@ -3487,11 +3493,12 @@ fn check_modifier(m: &ModifierEntry) -> Result<(), CommandError> {
                 Some(x) => r.violated(e.field, x),
                 None => r.text(e.field),
             });
+        let ty = crate::modifiers::Modifier::type_name(&m.kind);
         CommandError::InvalidArgument {
             field: format!("modifier.{}", e.field),
             reason: e.reason,
             valid_range: range,
-            hint: None,
+            hint: (ty == "bevel" && e.field == "width").then(|| BEVEL_WIDTH_HINT.to_string()),
         }
     })
 }

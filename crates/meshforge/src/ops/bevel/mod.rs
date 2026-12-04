@@ -59,6 +59,10 @@ use std::fmt;
 /// Largest segment count accepted.
 pub const MAX_BEVEL_SEGMENTS: u32 = 256;
 
+/// Largest width accepted. Widths near `f32::MAX` overflowed to infinite
+/// or NaN positions and UVs (found by fuzzing); no real model needs more.
+pub const MAX_BEVEL_WIDTH: f32 = 1e6;
+
 /// How the bevel width is measured (see the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(
@@ -131,7 +135,7 @@ pub struct BevelResult {
 /// Why a bevel was refused. The mesh is unchanged.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BevelError {
-    /// Width is not a finite number >= 0.
+    /// Width is not a finite number in `0..=MAX_BEVEL_WIDTH`.
     BadWidth(f32),
     /// Segments outside `1..=MAX_BEVEL_SEGMENTS`.
     BadSegments(u32),
@@ -144,7 +148,9 @@ pub enum BevelError {
 impl fmt::Display for BevelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BevelError::BadWidth(w) => write!(f, "width must be a finite number >= 0, got {w}"),
+            BevelError::BadWidth(w) => {
+                write!(f, "width must be a finite number in 0..=1000000, got {w}")
+            }
             BevelError::BadSegments(s) => {
                 write!(f, "segments must be in 1..={MAX_BEVEL_SEGMENTS}, got {s}")
             }
@@ -157,7 +163,7 @@ impl fmt::Display for BevelError {
 impl std::error::Error for BevelError {}
 
 fn check(width: f32, segments: u32, profile: f32) -> Result<(), BevelError> {
-    if !width.is_finite() || width < 0.0 {
+    if !(0.0..=MAX_BEVEL_WIDTH).contains(&width) {
         return Err(BevelError::BadWidth(width));
     }
     if segments == 0 || segments > MAX_BEVEL_SEGMENTS {

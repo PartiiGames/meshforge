@@ -35,6 +35,12 @@ For game code written against rc.1, the short upgrade guide is
 - `ops::BevelResult` is `#[non_exhaustive]` (build it with
   `..Default::default()` or read it only); it gains `clamped_edges` and
   `clamp_varies`.
+- `create_text` `size` and `depth` must be in 0.0001..=10000 (was any
+  value > 0): a subnormal size gave the object infinite UVs.
+- Bevel `width` is limited to 0..=1000000 (`ops::MAX_BEVEL_WIDTH`) in
+  `ops::bevel_edges` / `bevel_vertices`, the `bevel` command and the bevel
+  modifier: widths near `f32::MAX` produced NaN or infinite positions and
+  UVs. `BevelError::BadWidth` covers the new range.
 
 ### Added
 
@@ -50,6 +56,14 @@ For game code written against rc.1, the short upgrade guide is
 - `bevel` of edges replies `edges`: how many edges the target matched and
   bevelled, in brief replies too (a brief bevel line is no longer dropped
   as an echo), so a selector that caught more than meant shows.
+- Fuzz targets `command_batch`, `revolve_loft`, `text`, `boolean`,
+  `bevel_inset_extrude`, `decimate`, `uv_unwrap` and
+  `export_import_roundtrip`, each checking invariants (valid half-edge
+  mesh, no NaN, face budgets, round trips), plus `fuzz/examples/seeds.rs`
+  (seed corpora and a command dictionary from the docs) and
+  `fuzz/soak.sh` (all targets in parallel, triage, coverage).
+- `tests/fuzz_regressions.rs`: regression tests from the minimised fuzz
+  inputs.
 
 ### Changed
 
@@ -79,6 +93,16 @@ For game code written against rc.1, the short upgrade guide is
   texels, and a margin the packer cannot keep is retried narrower instead
   of falling back to a near-empty atlas (152 charts asked for 0.15: fill
   0.4 % before, 15 % now). Layouts at ordinary margins are unchanged.
+- Bevelling through a vertex where two bevelled edges are nearly parallel
+  or nearly anti-parallel, with runs of 3+ kept edges between them (two
+  opposite edges at the apex of a steep cone; a meridian loop through the
+  pole of a fine UV sphere), no longer opens a hole at that vertex.
+- `load_font` / `TtfFont::parse` refuse a font whose collection header or
+  `cmap` subtable (formats 10, 12, 13, 14) lists more entries than the data
+  holds, and skip kerning when an Apple `kern` table's subtable lengths run
+  past it. ttf-parser 0.25.1 (the latest) sized those arrays before
+  bounds-checking and tripped a debug assertion in debug builds of crates
+  that depend on meshforge.
 
 ## [0.3.1] - 2026-12-04
 
