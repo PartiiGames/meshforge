@@ -533,6 +533,33 @@ here) and is meant for offline LOD builds; the fast mode
 except noisy sphere at 10 % (guard H 0.403 vs 0.467, mean 0.0939 vs 0.0936,
 UV stretch 1.385 vs 1.193, 11 flips both).
 
+#### Quality gate for a guard change that moves output (agreed 2026-12-04)
+
+Written down before the run. A change to the guard that changes decimate
+output (anything but the quadric-only mode, whose output must stay
+byte-identical) passes only if, on **every** row of
+`decimate-quality` (`--threads 4`, default 100 000 samples, Blender 5.0.1
+headless as the reference on the same input and triangle count):
+
+- **Per row, vs Blender:** the new guard's max Hausdorff <= Blender's, mean
+  error <= Blender's, and flipped faces <= Blender's.
+- **Fallback where today's guard already loses to Blender:** for a metric on
+  a row where today's guard is worse than Blender, the new guard must be no
+  worse than today's guard on that metric instead.
+- **Aggregate:** the median over rows of (new max Hausdorff / today's max
+  Hausdorff) <= 1.05.
+
+Inputs (all rows of `decimate-quality`): plain_sphere, sphere (UVs),
+noisy_sphere, seam_grid and bench_sphere (1024 x 512) at 50 % and 10 %; the
+CC0 body (with its base layer in the scene) at 50 % and 10 %; every hlab
+sample (hero-man, hero-woman, person-1113-00, person-1113-01) at its shipped
+tiers' triangle counts (mobile, game, phone, crowd). hlab rows are
+measure-only: their numbers may be reported, their meshes and renders stay
+out of the repo. "Today's guard" is main at the time of the run
+(perf-decimate-guard merged, 9375da3). Why not "within 2 % of today's guard":
+max Hausdorff and flips react chaotically to any change in collapse order
+(a 10 % change of the queue estimate moved single rows by -21 % to +27 %).
+
 ### UV project mode vs Smart UV Project (2026-11-27, farm job 075760f5, node z13flow, 4 threads)
 
 Branch `uv-project` at c53c672. Each row pair comes from one job: Blender 5.0.1 `smart_project` (angle limit 66°, area weight 0) and meshforge `method: "project"` (angle_limit_deg 66, area_weight 0). Margin 0.001 for the timed case and 0.005 for the quality table. Times are medians. Stretch, flips and packing are measured by the same code (`uv::measure`) for both sides. The body is the CC0 MakeHuman body, numbers only.
