@@ -196,7 +196,8 @@ pub fn seams_from_layer(mesh: &Mesh, layer: &str) -> Vec<EdgeId> {
             let t = h.twin();
             #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags this
             let keep = !mesh.is_boundary_edge(e)
-                && !(same(h.index(), mesh.next(t).index()) && same(mesh.next(h).index(), t.index()));
+                && !(same(h.index(), mesh.next(t).index())
+                    && same(mesh.next(h).index(), t.index()));
             keep
         })
         .collect()
@@ -454,9 +455,14 @@ fn finish(
     };
     let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);
     if packed.margin_reduced {
-        report
-            .warnings
-            .push("too many charts for the requested margin; margin reduced".into());
+        let n = pcs.len();
+        // Floored, so the printed margin is one the layout keeps.
+        let kept = (packed.margin * 1e4).floor() / 1e4;
+        report.warnings.push(format!(
+            "margin {} is too wide for {n} charts (this packer cannot keep a margin of {:.3} or more between {n} charts); packed with margin {kept:.4} instead. A margin of {kept:.4} works; or make fewer charts",
+            opts.margin,
+            pack::max_margin(n),
+        ));
     }
     let mut out: Vec<(u32, [f32; 2])> = Vec::with_capacity(mesh.halfedge_slots());
     for ((cm, _), uv) in done.iter().zip(&packed.uvs) {

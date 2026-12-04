@@ -37,6 +37,16 @@ For game code written against rc.1, the short upgrade guide is
   bevelled, in brief replies too (a brief bevel line is no longer dropped
   as an echo), so a selector that caught more than meant shows.
 
+### Changed
+
+- `uv_unwrap`: a margin of `1 / (1 + sqrt(charts))` or more, which this
+  packer cannot keep between that many charts, is lowered before packing.
+- `uv_unwrap`: the margin warning is now `margin M is too wide for N charts
+  (this packer cannot keep a margin of X or more between N charts); packed
+  with margin K instead. A margin of K works; or make fewer charts` (was
+  `too many charts for the requested margin; margin reduced`); K is floored
+  to 4 decimals.
+
 ### Fixed
 
 - Bevel overlap clamping is per cluster of edges that can meet, not one
@@ -49,6 +59,12 @@ For game code written against rc.1, the short upgrade guide is
   the full width` when some edges were not clamped, and `clamped to as
   little as X%` when clusters got different scales; the bevel modifier
   uses the same text.
+- `uv_unwrap`: wide margins with many charts no longer make packing slow
+  (152 one-face charts at margin 0.15: 9.9 s, at 0.2: 334 s; now under
+  20 ms). The raster gets coarser when the margin spans more than 128
+  texels, and a margin the packer cannot keep is retried narrower instead
+  of falling back to a near-empty atlas (152 charts asked for 0.15: fill
+  0.4 % before, 15 % now). Layouts at ordinary margins are unchanged.
 
 ## [0.3.1] - 2026-12-04
 

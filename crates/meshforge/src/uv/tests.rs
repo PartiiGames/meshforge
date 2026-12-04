@@ -171,10 +171,21 @@ fn margin_is_respected_between_charts() {
     )
     .unwrap();
     let margin = margin as f64;
+    let (gap, border) = chart_gaps(&m, "uv0");
+    assert!(gap > margin * 0.999, "charts are {gap} apart");
+    assert!(
+        border >= margin * 0.999,
+        "a chart is {border} from the border"
+    );
+}
+
+/// The smallest UV distance between two charts, and between a chart and
+/// the border of the unit square.
+fn chart_gaps(m: &Mesh, layer: &str) -> (f64, f64) {
     // Per-chart UV bounding boxes can overlap for concave charts, so check
     // vertex-to-triangle distances between different charts instead.
     let uv = m
-        .attr(AttrDomain::Corner, "uv0")
+        .attr(AttrDomain::Corner, layer)
         .unwrap()
         .as_vec2()
         .unwrap()
@@ -199,20 +210,186 @@ fn margin_is_respected_between_charts() {
         .zip(&chart)
         .flat_map(|(t, &c)| t.map(|h| ([uv[h.index()][0] as f64, uv[h.index()][1] as f64], c)))
         .collect();
+    let mut gap = f64::INFINITY;
     for (t, &c) in tris.iter().zip(&chart) {
         let q = t.map(|h| [uv[h.index()][0] as f64, uv[h.index()][1] as f64]);
         for (p, pc) in &pts {
             if *pc != c {
-                let d = point_tri_dist(*p, q);
-                assert!(d > margin * 0.999, "charts {c} and {pc} are {d} apart");
+                gap = gap.min(point_tri_dist(*p, q));
             }
         }
     }
-    for p in &pts {
-        assert!(p
-            .0
-            .iter()
-            .all(|&x| x >= margin * 0.999 && x <= 1.0 - margin * 0.999));
+    let border = pts
+        .iter()
+        .flat_map(|(p, _)| [p[0], p[1], 1.0 - p[0], 1.0 - p[1]])
+        .fold(f64::INFINITY, f64::min);
+    (gap, border)
+}
+
+/// `n` separate triangles of mixed size and orientation in 3D: one chart
+/// each, like the fuzz input that found the wide-margin slowdown.
+fn triangle_soup(n: usize, seed: u64) -> Mesh {
+    let mut s = seed;
+    let mut rnd = move || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 33) as f32 / (1u64 << 31) as f32
+    };
+    let mut pos = Vec::new();
+    let mut faces = Vec::new();
+    for i in 0..n as u32 {
+        let c = [4.0 * rnd(), 4.0 * rnd(), 4.0 * rnd()];
+        let r = 0.05 + 0.3 * rnd();
+        for _ in 0..3 {
+            pos.push([
+                c[0] + r * (rnd() - 0.5),
+                c[1] + r * (rnd() - 0.5),
+                c[2] + r * (rnd() - 0.5),
+            ]);
+        }
+        faces.push([3 * i, 3 * i + 1, 3 * i + 2]);
+    }
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// The margin a "margin reduced" warning reports.
+fn reduced_margin(r: &UnwrapReport) -> Option<f64> {
+    r.warnings.iter().find_map(|w| {
+        let rest = w.split("packed with margin ").nth(1)?;
+        rest.split_whitespace().next()?.parse().ok()
+    })
+}
+
+#[test]
+fn wide_margins_are_fast_and_kept() {
+    // Found by fuzzing: 152 one-face charts at margin 0.15 took 24 s in
+    // release. Every margin the API accepts must finish quickly, keep the
+    // margin it reports, and warn when it had to lower it.
+    let base = triangle_soup(152, 7);
+    let limit = pack::max_margin(152);
+    for charts in [ChartMode::Auto, ChartMode::Project] {
+        for margin in [0.05f32, 0.07, 0.1, 0.15, 0.2] {
+            let mut m = base.clone();
+            let t = std::time::Instant::now();
+            let r = unwrap(
+                &mut m,
+                &UnwrapOptions {
+                    charts,
+                    margin,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let secs = t.elapsed().as_secs_f64();
+            // Generous: well under 0.1 s on one core in release.
+            #[cfg(not(debug_assertions))]
+            assert!(secs < 3.0, "{charts:?} margin {margin}: {secs:.2} s");
+            #[cfg(debug_assertions)]
+            let _ = secs;
+            assert_eq!(r.charts, 152);
+            check(&m, "uv0");
+            let kept = match reduced_margin(&r) {
+                Some(k) => {
+                    assert!(k < margin as f64);
+                    k
+                }
+                None => {
+                    assert!(
+                        (margin as f64) < limit,
+                        "margin {margin} not reduced: {r:?}"
+                    );
+                    margin as f64
+                }
+            };
+            let (gap, border) = chart_gaps(&m, "uv0");
+            // (The warning floors to 4 decimals: never above the kept one.)
+            let tol = 0.999 * kept;
+            assert!(
+                gap >= tol && border >= tol,
+                "{charts:?} margin {margin}: kept {kept}, gaps {gap} {border}"
+            );
+            assert!(r.pack_efficiency > 0.0);
+        }
+    }
+}
+
+#[test]
+fn pack_fill_does_not_regress() {
+    // Pack efficiency at ordinary margins, measured before the wide-margin
+    // fix (which must not change these layouts): (mesh, mode, margin, fill).
+    let soup = triangle_soup(152, 7);
+    let cases: [(&str, Mesh, ChartMode, f32, f64); 13] = [
+        ("soup152", soup.clone(), ChartMode::Auto, 0.005, 0.5176),
+        ("soup152", soup.clone(), ChartMode::Auto, 0.02, 0.2343),
+        ("soup152", soup.clone(), ChartMode::Project, 0.005, 0.3845),
+        ("soup152", soup, ChartMode::Project, 0.02, 0.2294),
+        (
+            "soup40",
+            triangle_soup(40, 3),
+            ChartMode::Auto,
+            0.05,
+            0.1202,
+        ),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.005, 0.6299),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.02, 0.5569),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.05, 0.3966),
+        (
+            "torus",
+            Mesh::torus(0.5, 0.15, 24, 12),
+            ChartMode::Auto,
+            0.005,
+            0.4444,
+        ),
+        (
+            "torus",
+            Mesh::torus(0.5, 0.15, 24, 12),
+            ChartMode::Auto,
+            0.02,
+            0.3594,
+        ),
+        (
+            "torus",
+            Mesh::torus(0.5, 0.15, 24, 12),
+            ChartMode::Auto,
+            0.05,
+            0.2389,
+        ),
+        (
+            "cylinder",
+            Mesh::cylinder(0.5, 1.0, 16, true),
+            ChartMode::Auto,
+            0.005,
+            0.5991,
+        ),
+        (
+            "cylinder",
+            Mesh::cylinder(0.5, 1.0, 16, true),
+            ChartMode::Auto,
+            0.02,
+            0.6483,
+        ),
+    ];
+    for (name, mut m, charts, margin, fill) in cases {
+        let r = unwrap(
+            &mut m,
+            &UnwrapOptions {
+                charts,
+                margin,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            r.warnings.is_empty(),
+            "{name} {charts:?} {margin}: {:?}",
+            r.warnings
+        );
+        assert!(
+            r.pack_efficiency >= fill - 1e-3,
+            "{name} {charts:?} margin {margin}: fill {:.4}, was {fill}",
+            r.pack_efficiency
+        );
     }
 }
 
