@@ -1342,6 +1342,9 @@ fn body_report(b: &Body, tier: &str) {
                 rows += &format!(" {f:5.1}");
             }
             rows += &format!("   worst @{}\n", cm(ft.iter().max_by(|a, c| a.0.total_cmp(&c.0)).unwrap().1));
+            if std::env::var("TEE_WHERE").is_ok() {
+                rows += &format!("        tee @ {}\n", ft.iter().map(|x| cm(x.1)).collect::<Vec<_>>().join(" "));
+            }
             if *nm == "MH" {
                 let fs = pose_folds(b, &b.weights, &e_tee);
                 rows += "   tee  MH file   ";
