@@ -1239,7 +1239,8 @@ mod tests {
                 true,
             ),
         ];
-        let profiles: Vec<(&[[f32; 2]], Option<&[[f32; 2]]>)> = vec![
+        type Outline<'a> = &'a [[f32; 2]];
+        let profiles: Vec<(Outline, Option<Outline>)> = vec![
             (&tri, None),
             (&sq, None),
             (&sq_cw, None),
