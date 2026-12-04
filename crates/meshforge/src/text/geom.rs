@@ -197,12 +197,20 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
 
 /// Winding number just beside the midpoint of piece `k`, found with a ray
 /// that ignores the piece itself: returns `(left, right)`.
-fn side_windings(pieces: &[(IP, IP, i32)], k: usize) -> (i32, i32) {
+fn side_windings(pieces: &[(IP, IP, i32)], k: usize, strips: &[Strips; 2]) -> (i32, i32) {
     let (p, q, c) = pieces[k];
     let m = [p[0] + q[0], p[1] + q[1]]; // doubled coordinates
     let horizontal = p[1] == q[1];
     let mut w = 0i32;
-    for (j, &(a, b, cw)) in pieces.iter().enumerate() {
+    // Only pieces spanning the ray's line can count: those of its strip.
+    let cands = if horizontal {
+        strips[0].at(m[0])
+    } else {
+        strips[1].at(m[1])
+    };
+    for &j in cands {
+        let j = j as usize;
+        let (a, b, cw) = pieces[j];
         if j == k {
             continue;
         }
@@ -241,6 +249,89 @@ fn side_windings(pieces: &[(IP, IP, i32)], k: usize) -> (i32, i32) {
     }
 }
 
+/// Pieces bucketed by their extent along one axis (doubled coordinates):
+/// every piece with `lo <= t < hi` is in the strip of `t`. Pieces with no
+/// extent along the axis never span a ray's line and are left out.
+pub(crate) struct Strips {
+    min: i64,
+    width: i64,
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl Strips {
+    fn new(pieces: &[(IP, IP, i32)], axis: usize) -> Strips {
+        let span = |&(a, b, _): &(IP, IP, i32)| {
+            let (x, y) = (2 * a[axis], 2 * b[axis]);
+            (x.min(y), x.max(y))
+        };
+        let (mut min, mut max) = (i64::MAX, i64::MIN);
+        for p in pieces {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                min = min.min(lo);
+                max = max.max(hi);
+            }
+        }
+        if min >= max {
+            return Strips {
+                min: 0,
+                width: 1,
+                off: vec![0],
+                idx: Vec::new(),
+            };
+        }
+        let n = (pieces.len() / 4).clamp(1, 4096) as i64;
+        let width = ((max - min) / n).max(1) + 1;
+        let ns = ((max - min) / width + 1) as usize;
+        let range = |p: &(IP, IP, i32)| {
+            let (lo, hi) = span(p);
+            ((lo - min) / width) as usize..=((hi - min) / width) as usize
+        };
+        let mut off = vec![0u32; ns + 1];
+        for p in pieces {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                for s in range(p) {
+                    off[s + 1] += 1;
+                }
+            }
+        }
+        for s in 0..ns {
+            off[s + 1] += off[s];
+        }
+        let mut fill = off.clone();
+        let mut idx = vec![0u32; off[ns] as usize];
+        for (j, p) in pieces.iter().enumerate() {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                for s in range(p) {
+                    idx[fill[s] as usize] = j as u32;
+                    fill[s] += 1;
+                }
+            }
+        }
+        Strips {
+            min,
+            width,
+            off,
+            idx,
+        }
+    }
+
+    /// Candidate pieces for coordinate `t` (doubled).
+    fn at(&self, t: i64) -> &[u32] {
+        if t < self.min {
+            return &[];
+        }
+        let s = ((t - self.min) / self.width) as usize;
+        if s + 1 >= self.off.len() {
+            return &[];
+        }
+        &self.idx[self.off[s] as usize..self.off[s + 1] as usize]
+    }
+}
+
 /// Union of closed polygons under the nonzero fill rule: simple loops with
 /// the filled side on the left, nested into [`Shape`]s.
 /// Stops early (returning no shapes) once `work` is spent.
@@ -273,11 +364,12 @@ pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
         .map(|((a, b), c)| (a, b, c))
         .collect();
     let mut edges: Vec<(IP, IP)> = Vec::new();
+    let strips = [Strips::new(&pieces, 0), Strips::new(&pieces, 1)];
     for k in 0..pieces.len() {
         if !work.spend(pieces.len() as u64) {
             return Vec::new();
         }
-        let (l, r) = side_windings(&pieces, k);
+        let (l, r) = side_windings(&pieces, k, &strips);
         let (p, q, _) = pieces[k];
         match (l != 0, r != 0) {
             (true, false) => edges.push((p, q)),
@@ -655,10 +747,22 @@ pub(crate) fn triangulate(
             return (tris, forced);
         }
         if ear {
+            // A point outside the triangle's bounding box is outside the
+            // (counter-clockwise) triangle: skip the exact test for it.
+            let (x0, x1) = (pa[0].min(pb[0]).min(pc[0]), pa[0].max(pb[0]).max(pc[0]));
+            let (y0, y1) = (pa[1].min(pb[1]).min(pc[1]), pa[1].max(pb[1]).max(pc[1]));
             let mut i = nodes[b].next;
             while i != a {
                 let q = nodes[i].p;
-                if q != pa && q != pb && q != pc && in_tri(pa, pc, pb, q) {
+                if q[0] >= x0
+                    && q[0] <= x1
+                    && q[1] >= y0
+                    && q[1] <= y1
+                    && q != pa
+                    && q != pb
+                    && q != pc
+                    && in_tri(pa, pc, pb, q)
+                {
                     ear = false;
                     break;
                 }
