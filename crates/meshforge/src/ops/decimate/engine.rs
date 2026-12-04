@@ -317,6 +317,11 @@ pub(super) struct Work {
     /// changes only with the edge's version (its shell's geometry and
     /// points) or when another shell disappears.
     vcache: std::sync::Mutex<std::collections::HashMap<u64, (u32, u32, f64)>>,
+    /// Bumped by every collapse: plans made at the same epoch are equal.
+    epoch: u64,
+    /// Recent plans by directed edge and epoch (direct-mapped, see
+    /// `Work::plan_cached`).
+    pcache: Vec<(u64, u64, Plan)>,
     params: Params,
 }
 
@@ -598,6 +603,8 @@ impl Work {
             shell_live: Vec::new(),
             shell_epoch: 0,
             vcache: Default::default(),
+            epoch: 0,
+            pcache: Vec::new(),
             params,
         };
         if work.params.track {
@@ -2091,6 +2098,7 @@ impl Work {
     // ----- collapse ----------------------------------------------------------
 
     fn collapse(&mut self, pl: &Plan, c: &Cand) {
+        self.epoch += 1;
         let (g, k) = (pl.gone, pl.keep);
         if self.params.track {
             self.gather_points(pl, c);
@@ -2319,6 +2327,44 @@ impl Work {
         e.tag & EXACT != 0 && e.ver == self.ver(e.a, e.b)
     }
 
+    /// Slots of the plan cache (a power of two).
+    const PCACHE: usize = 64;
+
+    #[inline]
+    fn pslot(a: u32, b: u32) -> (u64, usize) {
+        let key = (a as u64) << 32 | b as u64;
+        let h = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - Self::PCACHE.trailing_zeros());
+        (key, h as usize)
+    }
+
+    /// Remembers `p` (the plan of `(a, b)` now) until the next collapse.
+    /// Plans of vanishing shells are not kept: they read the vanish cache,
+    /// which measurements update between collapses.
+    fn plan_keep(&mut self, a: u32, b: u32, p: &Plan) {
+        if p.vanish {
+            return;
+        }
+        if self.pcache.is_empty() {
+            self.pcache = vec![(u64::MAX, u64::MAX, *p); Self::PCACHE];
+        }
+        let (key, i) = Self::pslot(a, b);
+        self.pcache[i] = (key, self.epoch, *p);
+    }
+
+    /// [`Work::plan`] of `(a, b)`, from the cache when it was made since the
+    /// last collapse (nothing a plan reads changes in between).
+    fn plan_cached(&mut self, a: u32, b: u32) -> Option<Plan> {
+        let (key, i) = Self::pslot(a, b);
+        if let Some(&(k, e, p)) = self.pcache.get(i) {
+            if k == key && e == self.epoch {
+                return Some(p);
+            }
+        }
+        let p = self.plan(a, b)?;
+        self.plan_keep(a, b, &p);
+        Some(p)
+    }
+
     /// Pops up to `params.batch - 1` more valid unmeasured entries after
     /// `first`, measures all of them in parallel (the cheapest candidate by
     /// full cost, validity left to the pop) and pushes them back with their
@@ -2486,7 +2532,7 @@ impl Work {
                 {
                     continue;
                 }
-                let Some(pl) = self.plan(e.a, e.b) else {
+                let Some(pl) = self.plan_cached(e.a, e.b) else {
                     continue;
                 };
                 let next = heap
@@ -2700,6 +2746,7 @@ impl Work {
                 self.gver[x as usize] = self.gver[x as usize].wrapping_add(1);
                 if let Some(p) = self.plan(k, x) {
                     heap.push(self.entry(k, x, p.est));
+                    self.plan_keep(k, x, &p);
                 }
             }
         }
