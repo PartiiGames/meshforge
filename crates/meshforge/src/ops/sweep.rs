@@ -818,6 +818,26 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
         Some(i) => vec![&outer, i],
         None => vec![&outer],
     };
+    // Sizes past the 32-bit half-edge handles are refused before anything
+    // is allocated (the general builder's limit).
+    {
+        let caps = o.caps && !closed;
+        let cap_corners = match (caps, &inner) {
+            (false, _) => 0,
+            (true, None) => 2 * n,
+            (true, Some(_)) => 8 * n,
+        };
+        let nv = r.saturating_mul(n).saturating_mul(loops.len());
+        let nc = (4 * loops.len()).saturating_mul(segs).saturating_mul(n).saturating_add(cap_corners);
+        if nv >= (DEAD / 4) as usize || nc >= (DEAD / 4) as usize {
+            return Err(err(
+                "path",
+                format!("the swept surface could not be built: {}", crate::mesh::BuildError::TooLarge),
+                "fewer than about a billion corners",
+                "use fewer path points, smooth samples or profile points",
+            ));
+        }
+    }
     let mut pos: Vec<Point3> = Vec::with_capacity(r * n * loops.len());
     for prof in &loops {
         for (i, rg) in rings.iter().enumerate() {
@@ -922,9 +942,7 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
         (true, Some(_)) => CapKind::Hollow,
     };
     let grid = Grid { n, segs, loops: loops.len(), closed, caps: cap_kind };
-    // Past the builder's index range it reports the error.
-    let too_big = pos.len() >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize;
-    let mesh = if reference || too_big {
+    let mesh = if reference {
         reference_mesh(&pos, &corners, &offsets, &uvs)?
     } else {
         grid_mesh(pos, &corners, &offsets, &uvs, &grid)
@@ -1216,6 +1234,9 @@ mod tests {
         let sq_hole: Vec<[f32; 2]> = sq.iter().map(|p| [p[0] * 0.5, p[1] * 0.5]).collect();
         let paths: Vec<(Vec<Point3>, bool)> = vec![
             (vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], false),
+            // Closed with exactly 3 points, and 3 points plus the first again.
+            (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.2]], true),
+            (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.2], [0.0, 0.0, 0.0]], true),
             (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.3]], false),
             (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], true),
             (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], false),
@@ -1251,36 +1272,50 @@ mod tests {
         let mut checked = 0;
         for (path, closed) in &paths {
             for &(prof, inner) in &profiles {
-                for smooth in [0, 3] {
+                // (twist, [start, end] scale): open paths try a part-turn
+                // twist with a taper, a half turn (a path ending where it
+                // starts stays open), and a near-zero end scale (the tri
+                // profile has a point at [0, 0]).
+                let shapes: &[(f32, [f32; 2])] = if *closed {
+                    &[(0.0, [1.0, 1.0]), (360.0, [1.0, 1.0])]
+                } else {
+                    &[(90.0, [1.0, 0.5]), (180.0, [1.0, 1.0]), (0.0, [1.0, 1e-6])]
+                };
+                for smooth in [0, 1, 3] {
                     for caps in [true, false] {
                         for tight in [TightTurns::Clamp, TightTurns::Warn] {
-                            let mut o = SweepOptions::new(prof, path);
-                            o.inner = inner;
-                            o.closed = *closed;
-                            o.smooth = smooth;
-                            o.caps = caps;
-                            o.tight_turns = tight;
-                            if !*closed {
-                                o.twist_deg = 90.0;
-                                o.scale = [1.0, 0.5];
-                            }
-                            let (a, b) = (sweep_with(&o, false), sweep_with(&o, true));
-                            match (a, b) {
-                                (Ok(a), Ok(b)) => {
-                                    assert!(a.mesh == b.mesh, "mesh differs: {path:?} {prof:?} {inner:?} smooth {smooth} caps {caps}");
-                                    assert_eq!((a.side, a.cap_start, a.cap_end), (b.side, b.cap_start, b.cap_end));
-                                    assert!(a.mesh.validate().is_ok());
-                                    checked += 1;
+                            for &(twist, sc) in shapes {
+                                let mut o = SweepOptions::new(prof, path);
+                                o.inner = inner;
+                                o.closed = *closed;
+                                o.smooth = smooth;
+                                o.caps = caps;
+                                o.tight_turns = tight;
+                                o.twist_deg = twist;
+                                o.scale = sc;
+                                let (a, b) = (sweep_with(&o, false), sweep_with(&o, true));
+                                match (a, b) {
+                                    (Ok(a), Ok(b)) => {
+                                        assert!(
+                                            a.mesh == b.mesh,
+                                            "mesh differs: {path:?} {prof:?} {inner:?} smooth {smooth} caps {caps} twist {twist} scale {sc:?}"
+                                        );
+                                        assert_eq!((a.side, a.cap_start, a.cap_end), (b.side, b.cap_start, b.cap_end));
+                                        assert_eq!(a.warnings, b.warnings);
+                                        assert!(a.mesh.validate().is_ok());
+                                        assert!(b.mesh.validate().is_ok());
+                                        checked += 1;
+                                    }
+                                    (Err(a), Err(b)) => assert_eq!(a, b),
+                                    (a, b) => panic!("one failed: {:?} / {:?}", a.err(), b.err()),
                                 }
-                                (Err(a), Err(b)) => assert_eq!(a, b),
-                                (a, b) => panic!("one failed: {:?} / {:?}", a.err(), b.err()),
                             }
                         }
                     }
                 }
             }
         }
-        assert!(checked >= 200, "{checked}");
+        assert!(checked >= 600, "{checked}");
         // The benchmark's size: a 1024-point knot, 48-point tube.
         let knot: Vec<Point3> = (0..1024)
             .map(|i| {
