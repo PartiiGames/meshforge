@@ -4,7 +4,8 @@
 
 usage: make_run.py ASSET --root ROOT --bin MESHFORGE [--max-calls 40]
 Writes ROOT/runs/ASSET/{mf,brief.md}; prints the brief path. The brief is the same for
-every asset except the request text and paths: SKILL.md plus the modelling parts of
+every asset except the request text, paths and brief_extra/ sections (--critique adds
+brief_extra/critique.md; brief_extra/ASSET.md is added when it exists): SKILL.md plus the modelling parts of
 docs/partii-runtime.md (what Lindii reads).
 """
 import argparse, os, pathlib, re, stat
@@ -49,15 +50,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("asset"); ap.add_argument("--root", required=True); ap.add_argument("--bin", required=True)
     ap.add_argument("--max-calls", type=int, default=40)
+    ap.add_argument("--critique", action="store_true", help="add the required self-critique loop (pass 2 on)")
     a = ap.parse_args()
     run = pathlib.Path(a.root).resolve() / "runs" / a.asset
     run.mkdir(parents=True, exist_ok=True)
     mf = run / "mf"
-    mf.write_text((HERE / "mf.in").read_text().replace("@RUN@", str(run)).replace("@BIN@", str(pathlib.Path(a.bin).resolve())))
+    mf.write_text((HERE / "mf.in").read_text().replace("@RUN@", str(run)).replace("@BIN@", str(pathlib.Path(a.bin).resolve()))
+                 .replace("@HARNESS@", str(HERE)))
     mf.chmod(mf.stat().st_mode | stat.S_IXUSR)
     prompt = (HERE / "prompts" / f"{a.asset}.txt").read_text().strip()
     brief = ((HERE / "brief.md.in").read_text().replace("@MF@", str(mf)).replace("@MAXCALLS@", str(a.max_calls))
              .replace("@PROMPT@", prompt).replace("@SKILL@", skill()).replace("@RUNTIME@", runtime_parts()))
+    extras = (["critique"] if a.critique else []) + [a.asset]
+    extra = "\n\n".join((HERE / "brief_extra" / f"{e}.md").read_text().strip() for e in extras
+                         if (HERE / "brief_extra" / f"{e}.md").exists())
+    brief = brief.replace("@EXTRA@", extra.replace("@MF@", str(mf)) + "\n\n" if extra else "")
     (run / "brief.md").write_text(brief)
     print(run / "brief.md")
 

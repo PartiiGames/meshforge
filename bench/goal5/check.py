@@ -52,6 +52,10 @@ def main():
             "min_y": round(a["bbox"]["min"][1], 4) if a["bbox"] else None,
         }
         g = out["glb"]
+        import json as _j, struct as _s
+        _d = glb.read_bytes(); _n = _s.unpack("<I", _d[12:16])[0]; _js = _j.loads(_d[20:20 + _n])
+        g["skins"] = len(_js.get("skins", [])); g["joints"] = sum(len(s["joints"]) for s in _js.get("skins", []))
+        g["pose"] = (run / "pose.json").exists()
         g["closed_valid"] = g["open_shells"] == 0 and g["inside_out_shells"] == 0 and g["nonmanifold_edges"] == 0
         g["in_budget"] = out["budget"] is None or g["triangles"] <= out["budget"]
     (run / "check.json").write_text(json.dumps(out, indent=1))

@@ -14,9 +14,12 @@ req = (d / "request.txt").read_text().strip()
 rubric = (HERE / "rubric.md").read_text().split("\n", 1)[1].strip()
 pics = "\n".join(f"- {d / n}: {w}" for n, w in [
     ("sheet.png", "front, side, top and 3/4 views"), ("hero.png", "a large 3/4 view"),
-    ("distance.png", "3/4 and front at game distance (small)"), ("wire.png", "3/4 view with the polygon edges")])
-print(f"""You are one judge on a blind panel scoring a 3D game asset. Look only at the four pictures listed
-below, with the Read tool (4 Read calls, nothing else). Do not open, list or search any other file or
+    ("distance.png", "3/4 and front at game distance (small)"), ("wire.png", "3/4 view with the polygon edges"),
+    ("pose.png", "the rigged asset bent into a pose by its skeleton (the other pictures show the rest pose)")]
+    if (d / n).exists())
+n_pics = len(pics.splitlines())
+print(f"""You are one judge on a blind panel scoring a 3D game asset. Look only at the {n_pics} pictures listed
+below, with the Read tool ({n_pics} Read calls, nothing else). Do not open, list or search any other file or
 folder, and use no other tool.
 
 ## The request the asset was made for

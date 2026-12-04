@@ -15,6 +15,7 @@ You are a game-asset agent for a game studio's tools. A game designer has asked 
 - `@MF@ preview [--views front,side,top,iso] [--wireframe] [--size 384] [--per-object] [--object NAME]`: renders the session to a PNG (it prints the path); open it with the Read tool. Views: front, back, side, left, iso, top, bottom. Look at your work this way at least twice: once early, once before you export.
 - `@MF@ info`: per-object counts (triangles, shells, boundary_loops, closed) and bounding boxes.
 - `@MF@ ops [OP ...]`: the command reference (all ops, or the named ones in full).
+- `@MF@ preview` also takes `--style beauty` (a clean presentation render) when your meshforge has it.
 - `@MF@ export [auto|flat|smooth]`: writes the final GLB (every object in the session, modifiers applied; default normals auto) and validates it. The last export counts.
 
 Replies longer than 8000 characters are cut. Every object in the session is exported: delete helpers and cutters.
@@ -23,7 +24,7 @@ Replies longer than 8000 characters are cut. Every object in the session is expo
 
 @PROMPT@
 
-## Reference
+@EXTRA@## Reference
 
 The JSON commands below are the same in `mf apply` as in the game runtime: each `s.apply({...})` in the runtime examples is one command object you can put in an `apply` batch.
 

@@ -3,11 +3,12 @@
 """Render the judges' pictures for finished goal-5 runs into anonymous folders.
 
 usage: render.py --root ROOT --bin MESHFORGE --judge-root JDIR --key KEY.json [ASSET ...]
-For each run with final.glb: JDIR/<random id>/{sheet,hero,distance,wire}.png and request.txt.
+For each run with final.glb: JDIR/<random id>/{sheet,hero,distance,wire}.png and request.txt;
+with a pose.json (rigged assets) also pose.png: the same 4 views of the final GLB in that pose.
 The id -> asset key goes to KEY.json (keep it where judges never look). Every judge of an asset
 sees exactly these files.
 """
-import argparse, json, os, pathlib, secrets, subprocess
+import argparse, json, os, pathlib, secrets, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 VIEWS = {  # file: preview arguments
@@ -22,6 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("assets", nargs="*"); ap.add_argument("--root", required=True); ap.add_argument("--bin", required=True)
     ap.add_argument("--judge-root", required=True); ap.add_argument("--key", required=True)
+    ap.add_argument("--preview-args", default="", help='extra preview arguments for every picture, e.g. "--style beauty"')
     a = ap.parse_args()
     runs = pathlib.Path(a.root) / "runs"
     keyp = pathlib.Path(a.key)
@@ -34,8 +36,14 @@ def main():
         jid = next((k for k, v in key.items() if v == asset), None) or secrets.token_hex(3)
         d = pathlib.Path(a.judge_root) / jid
         d.mkdir(parents=True, exist_ok=True)
+        extra = a.preview_args.split()
         for name, args in VIEWS.items():
-            subprocess.run([a.bin, "preview", str(glb), "-o", str(d / name), *args], check=True, capture_output=True)
+            subprocess.run([a.bin, "preview", str(glb), "-o", str(d / name), *args, *extra], check=True, capture_output=True)
+        posef = runs / asset / "pose.json"
+        if posef.exists():  # rigged assets: the agent's last pose, applied to the final GLB
+            posed = runs / asset / "final.posed.glb"
+            subprocess.run([sys.executable, str(HERE / "pose.py"), str(glb), str(posef), str(posed)], check=True, capture_output=True)
+            subprocess.run([a.bin, "preview", str(posed), "-o", str(d / "pose.png"), "--size", "512", *extra], check=True, capture_output=True)
         chk = json.loads((runs / asset / "check.json").read_text()) if (runs / asset / "check.json").exists() else {}
         tris = (chk.get("glb") or {}).get("triangles")
         req = (HERE / "prompts" / f"{asset}.txt").read_text().strip()
