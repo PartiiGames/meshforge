@@ -194,22 +194,199 @@ pub fn rotation_minimizing_normals(pts: &[Point3], tangents: &[Vec3], n0: Vec3) 
     out
 }
 
-/// Builds a mesh from polygons, turning every face over if the shell's
-/// signed volume is negative (so closed shells face outwards).
-fn build_outward(p: &[Point3], mut soup: Soup) -> Mesh {
+/// Six times the signed volume of the soup's shell (fan triangles), summed
+/// in f64 about the soup's first vertex rather than the origin, so a shell
+/// far from the origin or with large coordinates keeps its sign.
+fn soup_volume(p: &[Point3], soup: &Soup) -> f64 {
+    let Some(&first) = soup.corners.first() else {
+        return 0.0;
+    };
+    let o = p[first as usize];
+    let rel = |v: u32| {
+        let q = p[v as usize];
+        [
+            q[0] as f64 - o[0] as f64,
+            q[1] as f64 - o[1] as f64,
+            q[2] as f64 - o[2] as f64,
+        ]
+    };
     let mut vol = 0.0f64;
     for f in soup.offsets.windows(2) {
         let f = &soup.corners[f[0] as usize..f[1] as usize];
-        let a = p[f[0] as usize];
+        let a = rel(f[0]);
         for k in 1..f.len() - 1 {
-            let (b, c) = (p[f[k] as usize], p[f[k + 1] as usize]);
-            vol += dot(a, cross(b, c)) as f64;
+            let (b, c) = (rel(f[k]), rel(f[k + 1]));
+            vol += a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
         }
     }
-    if vol < 0.0 {
+    vol
+}
+
+/// Builds a mesh from polygons, turning every face over if the shell's
+/// signed volume is negative (so closed shells face outwards).
+fn build_outward(p: &[Point3], mut soup: Soup) -> Mesh {
+    if soup_volume(p, &soup) < 0.0 {
         soup.reverse_faces();
     }
     soup.into_mesh(p, "valid generated shell")
+}
+
+/// The capped helix tube's shell, outward: the same mesh as
+/// [`build_outward`] (same vertex, half-edge, edge and face order, same UV
+/// layer), but built straight from the tube's known edge pairing instead of
+/// the general polygon-soup builder. `soup` is `n - 1` rows of `ts` quads
+/// `[(i,k), (i+1,k), (i+1,k+1), (i,k+1)]` then the two caps of
+/// `helix_tube_with_length`.
+fn build_outward_tube(p: Vec<Point3>, mut soup: Soup, n: usize, ts: usize) -> Mesh {
+    if force_builder() {
+        return build_outward(&p, soup);
+    }
+    let reversed = soup_volume(&p, &soup) < 0.0;
+    if reversed {
+        soup.reverse_faces();
+    }
+    #[cfg(test)]
+    DIRECT_REVERSED.with(|r| r.set(r.get() + reversed as usize));
+    let partner = tube_partners(n, ts, reversed);
+    closed_mesh(p, &soup, &partner)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_BUILDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Direct tube builds that turned the soup over (test coverage).
+    static DIRECT_REVERSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn force_builder() -> bool {
+    FORCE_BUILDER.with(|f| f.get())
+}
+#[cfg(not(test))]
+#[inline(always)]
+fn force_builder() -> bool {
+    false
+}
+
+/// For each corner of the capped tube soup (see [`build_outward_tube`]),
+/// the corner whose edge runs the other way along the same undirected edge.
+/// With `reversed`, every face of the soup has been turned over.
+fn tube_partners(n: usize, t: usize, reversed: bool) -> Vec<u32> {
+    let c0 = 4 * (n - 1) * t; // first corner of the start cap
+    let c1 = c0 + t; // first corner of the end cap
+    let quad = |i: usize, k: usize| (4 * (i * t + k)) as u32;
+    // Unreversed layout (corner -> partner corner).
+    let mut old: Vec<u32> = Vec::with_capacity(c1 + t);
+    for i in 0..n - 1 {
+        for k in 0..t {
+            // (i,k) -> (i+1,k) against (i+1,k) -> (i,k) of quad k-1.
+            old.push(quad(i, if k == 0 { t - 1 } else { k - 1 }) + 2);
+            // (i+1,k) -> (i+1,k+1) against the next row's corner 3, or the end cap.
+            old.push(if i + 2 < n {
+                quad(i + 1, k) + 3
+            } else {
+                (c1 + (2 * t - 2 - k) % t) as u32
+            });
+            // (i+1,k+1) -> (i,k+1) against quad k+1's corner 0.
+            old.push(quad(i, if k + 1 == t { 0 } else { k + 1 }));
+            // (i,k+1) -> (i,k) against the previous row's corner 1, or the start cap.
+            old.push(if i > 0 {
+                quad(i - 1, k) + 1
+            } else {
+                (c0 + k) as u32
+            });
+        }
+    }
+    // Start cap corner m: (0,m) -> (0,m+1).
+    old.extend((0..t).map(|m| quad(0, m) + 3));
+    // End cap corner m: (n-1,k+1) -> (n-1,k), k = (t-2-m) mod t.
+    old.extend((0..t).map(|m| quad(n - 2, (2 * t - 2 - m) % t) + 1));
+    if !reversed {
+        return old;
+    }
+    // Turning a face of `l` corners starting at `s` over moves the edge of
+    // corner `s + x` (reversed) to corner `s + (l-2-x) mod l`; an involution.
+    let flip = |c: usize| -> usize {
+        if c < c0 {
+            (c & !3) | ((6 - (c & 3)) & 3)
+        } else {
+            let s = if c < c1 { c0 } else { c1 };
+            s + (2 * t - 2 - (c - s)) % t
+        }
+    };
+    (0..c1 + t)
+        .map(|c| flip(old[flip(c)] as usize) as u32)
+        .collect()
+}
+
+/// A closed 2-manifold from a clean soup (no repeated or unused vertices,
+/// every corner paired) and its corner pairing: the same arrays as the
+/// general builder gives for it, plus the soup's UVs.
+fn closed_mesh(p: Vec<Point3>, soup: &Soup, partner: &[u32]) -> Mesh {
+    use crate::mesh::{HalfEdge, NONE};
+    let (fv, off) = (&soup.corners, &soup.offsets);
+    let nc = fv.len();
+    // Edges in corner order: a corner met first takes half-edge 2e, its
+    // partner 2e+1.
+    let mut c2h: Vec<u32> = vec![NONE; nc];
+    let mut ne: u32 = 0;
+    for c in 0..nc {
+        if c2h[c] == NONE {
+            c2h[c] = 2 * ne;
+            c2h[partner[c] as usize] = 2 * ne + 1;
+            ne += 1;
+        }
+    }
+    debug_assert_eq!(2 * ne as usize, nc);
+    let blank = HalfEdge {
+        from: NONE,
+        next: NONE,
+        prev: NONE,
+        face: NONE,
+    };
+    let mut he: Vec<HalfEdge> = vec![blank; nc];
+    let mut v_he: Vec<u32> = vec![NONE; p.len()];
+    let mut f_he: Vec<u32> = Vec::with_capacity(off.len() - 1);
+    for (f, w) in off.windows(2).enumerate() {
+        let (s, e) = (w[0] as usize, w[1] as usize);
+        f_he.push(c2h[s]);
+        for c in s..e {
+            let cn = if c + 1 == e { s } else { c + 1 };
+            let cp = if c == s { e - 1 } else { c - 1 };
+            he[c2h[c] as usize] = HalfEdge {
+                from: fv[c],
+                next: c2h[cn],
+                prev: c2h[cp],
+                face: f as u32,
+            };
+            // Each vertex's first corner names its outgoing half-edge.
+            let v = &mut v_he[fv[c] as usize];
+            if *v == NONE {
+                *v = c2h[c];
+            }
+        }
+    }
+    let mut m = Mesh {
+        v_he,
+        pos: p,
+        he,
+        f_he,
+        ..Mesh::default()
+    };
+    let layer = m
+        .add_attr(
+            crate::attr::AttrDomain::Corner,
+            crate::attr::UV0,
+            crate::attr::AttrKind::Vec2,
+        )
+        .as_vec2_mut()
+        .expect("vec2");
+    for (c, &h) in c2h.iter().enumerate() {
+        layer[h as usize] = soup.uvs[c];
+    }
+    debug_assert!(m.validate().is_ok(), "{:?}", m.validate());
+    m
 }
 
 /// Faces as flat corner lists with one UV per corner.
@@ -338,6 +515,24 @@ pub fn helix_tube_with_length(
             p.push(add(pts[i], scale(d, tube_radius)));
         }
     }
+    if !p.iter().all(|q| q.iter().all(|c| c.is_finite())) {
+        return Err(bad(
+            "radius",
+            "the tube's vertices overflow f32 (radius, pitch x turns or tube_radius too large); scale the helix down and scale the object afterwards",
+        ));
+    }
+    let soup = tube_soup(n, &ring, capped);
+    if !capped {
+        return Ok((build_open_tube(&p, soup, &pts), len));
+    }
+    Ok((build_outward_tube(p, soup, n, ts), len))
+}
+
+/// The tube's faces: `n - 1` rows of quads
+/// `[(i,k), (i+1,k), (i+1,k+1), (i,k+1)]` around rings of `ring.len()`
+/// vertices, then (when `capped`) the start and end caps.
+fn tube_soup(n: usize, ring: &[(f32, f32)], capped: bool) -> Soup {
+    let ts = ring.len();
     let id = |i: usize, k: usize| (i * ts + k % ts) as u32;
     let mut soup = Soup::with_capacity((n - 1) * ts + 2, 4 * (n - 1) * ts + 2 * ts);
     for i in 0..n - 1 {
@@ -360,10 +555,7 @@ pub fn helix_tube_with_length(
             (0..ts).rev().map(cap_uv),
         );
     }
-    if !capped {
-        return Ok((build_open_tube(&p, soup, &pts), len));
-    }
-    Ok((build_outward(&p, soup), len))
+    soup
 }
 
 /// Open tube: orient by the first quad (outward = away from the path).
@@ -605,7 +797,10 @@ mod tests {
         // Overlapping turns and axis crossing are refused with a fix.
         // One turn with 2 x tube_radius >= pitch meets itself too.
         let one = HelixOptions { turns: 1.0, ..o };
-        assert_eq!(helix_tube(&one, 0.13, 8, true).unwrap_err().field, "tube_radius");
+        assert_eq!(
+            helix_tube(&one, 0.13, 8, true).unwrap_err().field,
+            "tube_radius"
+        );
         // Vertex cap for library / wasm callers.
         let big = HelixOptions {
             turns: 4000.0,
@@ -619,6 +814,179 @@ mod tests {
         assert!(e.reason.contains("pitch"), "{e}");
         let e = helix_tube(&HelixOptions { taper: 0.05, ..o }, 0.05, 8, true).unwrap_err();
         assert!(e.reason.contains("axis"), "{e}");
+    }
+
+    /// The direct tube build gives exactly the general builder's mesh.
+    #[test]
+    fn helix_tube_direct_build_matches_builder() {
+        let mut cases = 0;
+        for &(turns, spt) in &[
+            (1.0f32, 3u32),
+            (0.3, 3),
+            (0.5, 7),
+            (2.0, 16),
+            (6.0, 64),
+            (1.37, 12),
+        ] {
+            for &ts in &[3u32, 4, 5, 8, 48] {
+                for &left in &[false, true] {
+                    for &taper in &[1.0f32, 0.6, 1.4] {
+                        let o = HelixOptions {
+                            radius: 1.0,
+                            pitch: 0.3,
+                            turns,
+                            taper,
+                            left_handed: left,
+                            segments_per_turn: spt,
+                        };
+                        let direct = helix_tube(&o, 0.08, ts, true).unwrap();
+                        FORCE_BUILDER.with(|f| f.set(true));
+                        let built = helix_tube(&o, 0.08, ts, true).unwrap();
+                        FORCE_BUILDER.with(|f| f.set(false));
+                        assert_eq!(format!("{direct:?}"), format!("{built:?}"), "{o:?} ts {ts}");
+                        direct.validate().unwrap();
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 180);
+        // Edges of the accepted range.
+        let base = HelixOptions {
+            radius: 1.0,
+            pitch: 0.3,
+            turns: 2.0,
+            taper: 1.0,
+            left_handed: false,
+            segments_per_turn: 16,
+        };
+        let edge_cases: [(&str, HelixOptions, f32, u32); 6] = [
+            // taper just above tube_radius / radius.
+            (
+                "taper_min",
+                HelixOptions {
+                    taper: 0.0801,
+                    ..base
+                },
+                0.08,
+                12,
+            ),
+            // Under 3/4 turn the pitch check does not apply.
+            ("short_fat", HelixOptions { turns: 0.5, ..base }, 0.2, 9),
+            (
+                "radius_1e4",
+                HelixOptions {
+                    radius: 1e4,
+                    ..base
+                },
+                0.08,
+                8,
+            ),
+            (
+                "radius_1e4_fat",
+                HelixOptions {
+                    radius: 1e4,
+                    pitch: 300.0,
+                    ..base
+                },
+                100.0,
+                8,
+            ),
+            ("thin_1e-7", base, 1e-7, 6),
+            (
+                "ring_1024",
+                HelixOptions {
+                    turns: 1.0,
+                    segments_per_turn: 8,
+                    ..base
+                },
+                0.08,
+                1024,
+            ),
+        ];
+        for (name, o, r, ts) in edge_cases {
+            let direct = helix_tube(&o, r, ts, true).unwrap();
+            FORCE_BUILDER.with(|f| f.set(true));
+            let built = helix_tube(&o, r, ts, true).unwrap();
+            FORCE_BUILDER.with(|f| f.set(false));
+            assert_eq!(format!("{direct:?}"), format!("{built:?}"), "{name}");
+            direct.validate().unwrap();
+            assert!(direct.boundary_loops().is_empty(), "{name}");
+        }
+    }
+
+    /// Huge but finite parameters whose vertices overflow f32 are refused
+    /// with an error, never a panic (here pitch x turns passes f32::MAX).
+    #[test]
+    fn helix_tube_refuses_overflowing_vertices() {
+        let o = HelixOptions {
+            radius: 1.0,
+            pitch: 3.0e38,
+            turns: 2.0,
+            taper: 1.0,
+            left_handed: false,
+            segments_per_turn: 8,
+        };
+        for capped in [true, false] {
+            let e = helix_tube(&o, 0.1, 6, capped).unwrap_err();
+            assert_eq!(e.field, "radius", "{e}");
+            assert!(e.reason.contains("scale"), "{e}");
+        }
+        // Large but representable still builds.
+        let m = helix_tube(
+            &HelixOptions {
+                radius: 1e15,
+                pitch: 1e15,
+                ..o
+            },
+            1e14,
+            6,
+            true,
+        )
+        .unwrap();
+        m.validate().unwrap();
+    }
+
+    /// The turned-over soup (a mirrored tube, which `helix_tube` itself
+    /// never makes) pairs its edges like the general builder too.
+    #[test]
+    fn tube_direct_build_matches_builder_when_turned_over() {
+        for &(n, ts) in &[(2usize, 3usize), (3, 3), (5, 4), (9, 7), (40, 48)] {
+            let ring: Vec<(f32, f32)> = (0..ts)
+                .map(|k| {
+                    let a = TAU * k as f32 / ts as f32;
+                    (a.cos(), a.sin())
+                })
+                .collect();
+            // A straight tube along +Y, then mirrored in X.
+            let mut p = Vec::new();
+            for i in 0..n {
+                for &(c, s) in &ring {
+                    p.push([0.1 * c, i as f32, 0.1 * s]);
+                }
+            }
+            let mut turned_total = 0;
+            for mirror in [false, true] {
+                let q: Vec<Point3> = p
+                    .iter()
+                    .map(|v| if mirror { [-v[0], v[1], v[2]] } else { *v })
+                    .collect();
+                let before = DIRECT_REVERSED.with(|r| r.get());
+                let direct = build_outward_tube(q.clone(), tube_soup(n, &ring, true), n, ts);
+                let turned = DIRECT_REVERSED.with(|r| r.get()) - before;
+                let built = build_outward(&q, tube_soup(n, &ring, true));
+                assert_eq!(
+                    format!("{direct:?}"),
+                    format!("{built:?}"),
+                    "n {n} ts {ts} mirror {mirror}"
+                );
+                direct.validate().unwrap();
+                assert!(direct.boundary_loops().is_empty());
+                turned_total += turned;
+            }
+            // Exactly one of the two mirror images is turned over.
+            assert_eq!(turned_total, 1, "n {n} ts {ts}");
+        }
     }
 
     #[test]

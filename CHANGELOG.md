@@ -183,6 +183,23 @@ For game code written against rc.1, the short upgrade guide is
   bx_4ub7t86j; extrude, subdivide, boolean, helix, text and array
   unchanged (0.99-1.03x).
 
+### Performance
+
+- `helix_tube` (capped) builds its half-edges straight from the tube's
+  known edge pairing instead of the general polygon-soup builder; the
+  mesh is byte-identical. bench `helix_spring`: about 1.95x faster than
+  main d37b09c (1.144 -> 0.583 ms, median of 20 paired base/head runs, 4
+  threads, one boat.dev xlarge of 16 CPUs, load 0.96 at start and 1.29 at
+  end, head 1594b16). extrude, subdivide, boolean, text and array
+  run in the same process were unchanged within noise (0.93x-1.03x).
+
+### Fixed
+
+- `helix_tube` with huge but finite parameters whose vertices overflow
+  f32 returns a `radius` error instead of panicking. The outward check of
+  helix tubes and screw threads sums the signed volume in f64 about the
+  shell's first vertex, so shells far from the origin keep their sign.
+
 ## [0.3.1] - 2026-12-04
 
 Fewer tokens per agent call, and rigging as JSON commands: compact `ops`
