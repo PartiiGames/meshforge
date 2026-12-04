@@ -259,7 +259,7 @@ const API = `declare module "meshforge" {
     /** place, align: the move (place adds gap_closed before sink, contact_points, embed_max, missed overhanging corners, rotation_deg). */
     placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
     /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
-    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number }[] };
+    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

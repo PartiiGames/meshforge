@@ -1825,7 +1825,14 @@ down) until it rests on `on` (one object or a list: `["bank_l","bank_r"]`).
   drop into it).
 
 `sink` (default 0) then pushes it that much further in: houses on terrain
-want a few centimetres so no gap shows at the walls; negative leaves a gap.
+want a few centimetres so no gap shows at the walls. A negative sink
+leaves a gap of that size (a warning says so; `check_contacts` then sees
+the part floating unless the gap is within its tolerance).
+
+`full` measures under the footprint's outline (the convex hull of the
+base): a table's legs over a dip go down to the dip, so the high side
+buries them. When the ground under the footprint rises more than half the
+object's height, a warning says so and suggests `"contact":"first"`.
 `at` `[x, z]` first moves the centre of `object`'s box there (vertical
 directions only). `align_normal` tilts it so its up side follows the
 surface under its footprint (a rock on a slope). `with` lists objects moved
@@ -1875,11 +1882,20 @@ is one of:
 
 * `contact`: the surfaces are within `tolerance` (a part sunk less than that
   into another counts too);
-* `intersecting`: the surfaces cross, or one is inside the other;
+* `intersecting`: the surfaces cross, or one is inside the other by more
+  than the tolerance. Containment needs a **closed** container: an open
+  mesh (a terrain sheet, a tube without caps) cannot hold anything
+  "inside", so a part within an open mesh's box counts as a gap, with a
+  warning;
 * `gap`: near boxes, but `distance` apart.
 
-An object floats when no chain of contacts or intersections links it to the
-ground (an object resting on y = 0, or the `ground` object): a deck and its
+Contact pairs also carry `support` (vertices of either object within the
+tolerance of the other; 1 when an edge rests across an edge) and `spread`
+(how far apart those points are: 0 for a single point, about the base's
+diagonal for a box on a floor). An object floats when no chain of contacts
+or intersections links it to the ground (an object whose lowest point is
+within the tolerance of y = 0 and whose top is not buried below it, or the
+`ground` object): a deck and its
 rails hanging together above the banks all float. `floating` lists them:
 `{object, gap, below, group, fix}`: how far its group must drop to touch
 `below`, the group's base (`group`, on the other members) and, on the base,
@@ -1888,9 +1904,14 @@ down to y = 0.
 
 `require` `{"floating":0}` (or any count, and `"intersecting":n`, where
 pairs with the ground do not count) makes the command fail with
-`check_failed` when more are found. Put it last in a build batch: `meshforge
-apply` keeps the session unchanged when any command fails, so the build
-lands only when it passes:
+`check_failed` when more are found. Put it last in a build batch. CLI
+(`meshforge apply`): nothing lands, the session stays as it was until the
+check passes. Runtime (`meshforge.js`): the build stays (the reply says
+`rolled_back: false`): `s.undo()` it, or run the fixes and check again.
+`"min_support": s` (world units, e.g. 0.05) also requires each contact
+that holds a part up to spread at least `s` (see `spread` below), so a
+part balanced on a single vertex or a sliver floats; intersecting pairs
+always hold.
 
 ```json
 {"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}
@@ -1900,8 +1921,8 @@ A floating rail fails like this:
 `{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}`.
 Run the `fix`, then check again. Result `contacts`: `objects`, `ground`,
 `tolerance`, the pair counts `contact`, `intersecting`, `gap`, `floating`,
-and in full replies `pairs` (`{a, b, kind, distance}`, the first `limit`,
-default 64).
+and in full replies `pairs` (`{a, b, kind, distance, support, spread}`,
+the first `limit`, default 64).
 
 Errors: `invalid_argument` with a hint: `on` (the object itself, `"*"`,
 an object without faces), `at` (nothing of `on` under the object:

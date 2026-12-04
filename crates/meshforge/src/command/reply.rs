@@ -301,11 +301,11 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
             json!(format!("elided ({}): reply full", p.len())),
         );
     }
-    // Skinning: the counts only (per-joint detail is for full replies).
+    // Contacts: the pair list is for full replies; counts and floating stay.
     if let Some(Value::Object(c)) = out.get_mut("contacts") {
-        // The pair list is for full replies; counts and floating stay.
         c.remove("pairs");
     }
+    // Skinning: the counts only (per-joint detail is for full replies).
     if let Some(Value::Object(skin)) = out.get_mut("skin") {
         skin.remove("detail");
     }

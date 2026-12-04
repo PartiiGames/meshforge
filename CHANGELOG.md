@@ -122,8 +122,13 @@ For game code written against rc.1, the short upgrade guide is
   linked to the ground (`ground` object or y = 0) as `floating` with the
   gap, what is below and a `fix` command, and with `require`
   `{"floating":0}` fails with the new error code `check_failed`
-  (`failures` [{object, problem, detail, fix}]). Brief replies drop the
-  pair list. Schema type `number[2]`; `meshforge ops` groups them under
+  (`failures` [{object, problem, detail, fix}]). Contact pairs report
+  `support` (points within the tolerance) and `spread`; `require`
+  `min_support` makes point and sliver contacts not hold a part up.
+  Containment needs a closed container (an open one warns). `place`
+  warns on a negative `sink` and when the ground under a `full` footprint
+  rises more than half the part's height (suggesting `contact` `first`).
+  Brief replies drop the pair list. Schema type `number[2]`; `meshforge ops` groups them under
   `place`. Pinned native = wasm position hash for a place case.
 - `testdata/synth/mannequin.obj`: a CC0 stock mannequin (one closed
   surface, neutral, under 10k triangles) for outfit tests, rebuilt by

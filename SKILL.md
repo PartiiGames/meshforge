@@ -18,7 +18,7 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
    are errors. Index: `meshforge ops`.
 4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
    faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
-   presentation render (no hatch, no depth cue).
+   render.
 
 Y up, front +Z, metres; a prop sits on y = 0. After `boolean`, `subdivide`,
 `decimate` ids change: select again.
@@ -58,6 +58,7 @@ Y up, front +Z, metres; a prop sits on y = 0. After `boolean`, `subdivide`,
   `transfer_weights` object, from.
 - Fit: `shrinkwrap`/`snap_to_surface` object, target; `check_poke_through`
   object, against.
-- `place` object, on, at? [x,z], sink? (house 0.05), contact?=full|first(span);
+- `place` object, on, at? [x,z], sink? (house 0.05), contact?=full|first;
   `align` object, to, axis, mode?/target_mode? min|center|max.
 - Finish: `{"op":"check_contacts","require":{"floating":0}}` (ground: terrain).
+  Every object is exported: delete cutters, helpers.

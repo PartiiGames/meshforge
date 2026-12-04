@@ -579,6 +579,57 @@ fn place_errors_say_how_to_fix_them() {
     assert!((bbox(&s, "book").0[0] - 2.65).abs() < 1e-5);
 }
 
+#[test]
+fn review_cases_support_burial_open_containers_and_warnings() {
+    let mut s = Session::new();
+    // A ball on a box touches at one point: support 1, spread 0. It
+    // counts by default and floats under require.min_support.
+    cube(&mut s, "box", [1.0, 1.0, 1.0], [0.0, 0.5, 0.0]);
+    ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.2,"center":[0,3,0]}));
+    ok(&mut s, json!({"op":"place","object":"ball","on":"box","contact":"first"}));
+    cube(&mut s, "slab", [0.8, 0.1, 0.8], [3.0, 0.05, 0.0]);
+    let c = ok(&mut s, json!({"op":"check_contacts","require":{"floating":0}}));
+    let p = c["contacts"]["pairs"][0].clone();
+    assert_eq!((p["a"].as_str(), p["kind"].as_str()), (Some("box"), Some("contact")), "{c}");
+    assert_eq!(p["support"], 1, "{c}");
+    assert_eq!(p["spread"], 0.0, "{c}");
+    let e = err(
+        &mut s,
+        json!({"op":"check_contacts","require":{"floating":0,"min_support":0.05}}),
+    );
+    assert_eq!(e["failures"][0]["object"], "ball", "{e}");
+    assert!(e["failures"][0]["detail"].as_str().unwrap().contains("only at a point"), "{e}");
+    // A flat part on a box has a broad support.
+    ok(&mut s, json!({"op":"place","object":"slab","on":"box","at":[0,0]}));
+    ok(&mut s, json!({"op":"delete_object","object":"ball"}));
+    let c = ok(
+        &mut s,
+        json!({"op":"check_contacts","require":{"floating":0,"min_support":0.05}}),
+    );
+    let p = c["contacts"]["pairs"][0].clone();
+    assert!(p["support"].as_u64().unwrap() >= 4 && p["spread"].as_f64().unwrap() > 1.0, "{c}");
+    // Buried wholly under y = 0 is not standing on the ground.
+    cube(&mut s, "buried", [0.5, 0.5, 0.5], [9.0, -2.0, 0.0]);
+    let c = ok(&mut s, json!({"op":"check_contacts"}));
+    assert_eq!(c["contacts"]["floating"][0]["object"], "buried", "{c}");
+    ok(&mut s, json!({"op":"delete_object","object":"buried"}));
+    // An open shell around a part: a warning, not "inside".
+    ok(&mut s, json!({"op":"create_primitive","kind":"cylinder","name":"tube","radius":1,"height":2,"capped":false,"center":[20,1,0]}));
+    cube(&mut s, "core", [0.3, 0.3, 0.3], [20.0, 0.15, 0.0]);
+    let c = ok(&mut s, json!({"op":"check_contacts","objects":["tube","core"]}));
+    assert_eq!(c["contacts"]["gap"], 1, "{c}");
+    assert!(c["warnings"][0].as_str().unwrap().contains("open"), "{c}");
+    // place warns on a negative sink and on ground rising more than half
+    // the part's height under it.
+    let obj = "v -5 -1 -5\nv 5 1 -5\nv 5 1 5\nv -5 -1 5\nf 1 3 2\nf 1 4 3\n";
+    ok(&mut s, json!({"op":"import_obj","name":"slope","data":base64::encode(obj.as_bytes())}));
+    cube(&mut s, "plank", [2.0, 0.1, 0.4], [-30.0, 5.0, 0.0]);
+    let r = ok(&mut s, json!({"op":"place","object":"plank","on":"slope","at":[0,0]}));
+    assert!(r["warnings"][0].as_str().unwrap().contains("\"contact\":\"first\""), "{r}");
+    let r = ok(&mut s, json!({"op":"place","object":"plank","on":"slope","contact":"first","sink":-0.1}));
+    assert!(r["warnings"][0].as_str().unwrap().contains("negative"), "{r}");
+}
+
 /// The literal terrain the determinism batch imports (the same text is in
 /// `web/test/wasm-session.test.mjs`).
 pub(super) const HASH_TERRAIN_OBJ: &str = "v -2 0.1 -2\nv 0 0.4 -2\nv 2 0.2 -2\nv -2 0.3 0\nv 0 0.9 0\nv 2 0.5 0\nv -2 0 2\nv 0 0.6 2\nv 2 0.35 2\nf 1 5 2\nf 1 4 5\nf 2 6 3\nf 2 5 6\nf 4 8 5\nf 4 7 8\nf 5 9 6\nf 5 8 9\n";

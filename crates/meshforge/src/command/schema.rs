@@ -1070,7 +1070,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "check_contacts",
-        summary: "Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {\"floating\":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies)}.",
+        summary: "Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {\"floating\":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies: {a, b, kind, distance, support, spread})}. Containment needs a closed container.",
         fields: &[
             Field::opt("objects", "string | string[]", "\"*\" (every object) or object names.").def("\"*\""),
             Field::opt("ground", "string", "The ground object (terrain); default: the plane y = 0."),
@@ -1078,6 +1078,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("require", "object", "Most allowed; more fails with check_failed.").children(&[
                 Field::opt("floating", "int", "Floating objects allowed (0: everything stands on something)."),
                 Field::opt("intersecting", "int", "Intersecting pairs allowed (pairs with the ground do not count)."),
+                Field::opt("min_support", "number", "Least spread (world units) a contact needs to hold a part up; a part on a single point or a sliver then floats. Intersecting pairs always hold.").at_least(0.0),
             ]),
             Field::opt("limit", "int", "Pairs listed (counts cover all).").def("64").range(1.0, 1024.0),
         ],

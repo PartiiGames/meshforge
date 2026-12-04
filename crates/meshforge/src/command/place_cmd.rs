@@ -9,7 +9,7 @@
 
 use super::contact_geo::{
     add, basis, boxes_near, closest, crossing, d3, dot, f3, hull2, in_hull, len, mul, seg_cross2,
-    sub, sunk_point, sweep, unit, Geo, V,
+    contains_open, spread, sub, sunk_point, support, sweep, unit, Geo, V,
 };
 use super::fit_cmd::rotation_between;
 use super::types::*;
@@ -243,6 +243,8 @@ struct FullDrop {
     rise: f64,
     missed_corners: usize,
     corners: usize,
+    /// The object's extent along the drop direction.
+    height: f64,
 }
 
 fn drop_full(obj: &Geo, target: &Geo, d: V, down: V) -> Option<FullDrop> {
@@ -276,6 +278,7 @@ fn drop_full(obj: &Geo, target: &Geo, d: V, down: V) -> Option<FullDrop> {
         rise: t - least,
         missed_corners: g.missed_corners,
         corners: g.corners,
+        height: fp.height,
     })
 }
 
@@ -473,6 +476,13 @@ impl Session {
         let movers = self.movers(&object, &targets, with)?;
         let sink = sink.unwrap_or(0.0);
         finite("sink", sink, "a distance, e.g. 0.03")?;
+        let mut warnings = Vec::new();
+        if sink < 0.0 {
+            warnings.push(format!(
+                "place: sink {sink} is negative, so '{object}' is left {} above the surface (check_contacts will report it floating unless the gap is within its tolerance)",
+                r4(-sink)
+            ));
+        }
         let d = match direction {
             None => [0.0, -1.0, 0.0],
             Some(dir) => unit(dir).ok_or_else(|| {
@@ -550,7 +560,6 @@ impl Session {
             }
         }
         // 3. The drop.
-        let mut warnings = Vec::new();
         let mut info = PlacementInfo {
             on: targets.clone(),
             sink: Some(sink),
@@ -564,6 +573,15 @@ impl Session {
                 info.contact_points = f.points.iter().map(|p| f3(*p)).collect();
                 info.embed_max = Some((f.rise + sink as f64) as f32);
                 info.missed = f.missed_corners;
+                // The footprint is the base's outline: legs or a span over a
+                // dip go down to the dip, so the high side buries them.
+                if f.rise > 0.5 * f.height {
+                    warnings.push(format!(
+                        "place: the ground under '{object}' rises {} within its footprint, more than half its height {}, so its high side is buried that deep (legs or a span over a dip sink into the higher ground); \"contact\":\"first\" rests it on the highest point instead",
+                        r4(f.rise as f32),
+                        r4(f.height as f32)
+                    ));
+                }
                 if f.missed_corners > 0 {
                     warnings.push(format!(
                         "place: {} of {} footprint corners of '{object}' have nothing of '{}' under them (they overhang)",
@@ -771,6 +789,18 @@ impl Session {
             ..Default::default()
         };
         let mut inter_pairs: Vec<(usize, usize, V)> = Vec::new();
+        let min_support = require.and_then(|r| r.min_support).unwrap_or(0.0);
+        if !(min_support.is_finite() && min_support >= 0.0) {
+            return Err(CommandError::invalid_with(
+                "require.min_support",
+                format!("must be a finite number >= 0, got {min_support}"),
+                ">= 0",
+                "the least spread of a contact that holds a part up, e.g. 0.05",
+            ));
+        }
+        let ms = min_support as f64;
+        // Contacts too thin to hold a part up: (object, other).
+        let mut weak: Vec<(usize, usize)> = Vec::new();
         for i in 0..n {
             for j in i + 1..n {
                 if !boxes_near(&geos[i].bbox, &geos[j].bbox, tol) {
@@ -782,14 +812,21 @@ impl Session {
                         .or_else(|| sunk_point(a, b, tol64))
                         .or_else(|| sunk_point(b, a, tol64))
                 };
+                let mut sup = None;
                 let (kind, dist) = if let Some(x) = sunk() {
                     inter_pairs.push((i, j, x));
                     ("intersecting", 0.0)
                 } else {
                     let (dd, _, _) = closest(a, b, f64::INFINITY);
                     if dd <= tol64 {
+                        sup = Some(support(a, b, tol64));
                         ("contact", dd)
                     } else {
+                        if contains_open(a, b) {
+                            warnings.push(format!("check_contacts: '{}' is open, so whether '{}' inside its box is inside it cannot be told (only closed meshes contain); it counts as a gap", names[i], names[j]));
+                        } else if contains_open(b, a) {
+                            warnings.push(format!("check_contacts: '{}' is open, so whether '{}' inside its box is inside it cannot be told (only closed meshes contain); it counts as a gap", names[j], names[i]));
+                        }
                         ("gap", dd)
                     }
                 };
@@ -798,7 +835,19 @@ impl Session {
                     "intersecting" => info.intersecting += 1,
                     _ => info.gap += 1,
                 }
-                if kind != "gap" {
+                let holds = match (kind, sup) {
+                    ("intersecting", _) => true,
+                    ("contact", Some((_, sp))) => {
+                        let ok = sp >= ms;
+                        if !ok {
+                            weak.push((i, j));
+                            weak.push((j, i));
+                        }
+                        ok
+                    }
+                    _ => false,
+                };
+                if holds {
                     adj[i].push(j);
                     adj[j].push(i);
                 }
@@ -808,15 +857,34 @@ impl Session {
                         b: names[j].clone(),
                         kind: kind.into(),
                         distance: dist as f32,
+                        support: sup.map(|s| s.0),
+                        spread: sup.map(|s| s.1 as f32),
                     });
                 }
             }
         }
-        // Grounded: connected to the ground object, or touching y = 0.
+        // Grounded: connected to the ground object, or standing on y = 0
+        // (its lowest point within the tolerance of it, its top not buried,
+        // and with min_support, its points there spread that far).
         let mut grounded = vec![false; n];
         let mut stack: Vec<usize> = match gpos {
             Some(g) => vec![g],
-            None => (0..n).filter(|&i| geos[i].bbox.min[1] <= tol).collect(),
+            None => (0..n)
+                .filter(|&i| {
+                    let g = &geos[i];
+                    if g.bbox.min[1] > tol || g.bbox.max[1] < -tol {
+                        return false;
+                    }
+                    let low: Vec<V> = g
+                        .verts
+                        .iter()
+                        .map(|&v| g.p(v))
+                        .filter(|p| p[1] <= tol64)
+                        .collect();
+                    // Through the plane: held all along the cut.
+                    g.bbox.min[1] < -tol || spread(&low) >= ms
+                })
+                .collect(),
         };
         for &s in &stack {
             grounded[s] = true;
@@ -873,8 +941,15 @@ impl Session {
                         below: fl.below.clone(),
                         group: Some(names[base].clone()),
                         fix: None,
+                        weak: Vec::new(),
                     }
                 };
+                let mut entry = entry;
+                entry.weak = weak
+                    .iter()
+                    .filter(|&&(x, _)| x == m)
+                    .map(|&(_, y)| names[y].clone())
+                    .collect();
                 info.floating.push(entry);
             }
         }
@@ -1063,8 +1138,21 @@ fn r4(x: f32) -> f32 {
 }
 
 fn floating_detail(f: &FloatingInfo) -> String {
+    if !f.weak.is_empty() {
+        return format!(
+            "{} touches {} only at a point or a sliver (under require.min_support): rest it flat on what holds it ({})",
+            f.object,
+            f.weak.join(", "),
+            f.fix.as_ref().map_or("place it".to_string(), |x| x.to_string())
+        );
+    }
     match (&f.group, f.gap, &f.below) {
         (Some(g), _, _) => format!("{} floats with {g}, which is not on anything", f.object),
+        (None, Some(gap), Some(b)) if b == "y=0" && gap < 0.0 => format!(
+            "{} is buried under the ground (y = 0): move it up by {} so it stands on it",
+            f.object,
+            r4(-gap)
+        ),
         (None, Some(gap), Some(b)) if b == "y=0" => format!(
             "{} floats {} above the ground (y = 0): move it down by that",
             f.object,

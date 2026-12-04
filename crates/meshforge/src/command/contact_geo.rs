@@ -485,6 +485,51 @@ pub(crate) fn crossing(a: &Geo, b: &Geo, eps: f64) -> Option<V> {
     one(a, b).or_else(|| one(b, a))
 }
 
+/// How two touching surfaces support each other: the vertices of either
+/// within `tol` of the other's surface (at least 1: an edge resting across
+/// an edge touches at one point) and their spread (the diagonal of their
+/// box; 0 for a single point, a box's base diagonal for a box on a floor).
+pub(crate) fn support(a: &Geo, b: &Geo, tol: f64) -> (usize, f64) {
+    let mut pts: Vec<V> = Vec::new();
+    for (x, y) in [(a, b), (b, a)] {
+        for &v in &x.verts {
+            let p = x.p(v);
+            if box_dist(p, &y.bbox) > tol {
+                continue;
+            }
+            let r = (tol as f32) * 1.0001 + f32::MIN_POSITIVE;
+            if let Some(h) = y.bvh.closest_point_f64(x.pos[v as usize], r * r) {
+                if len(sub(d3(h.point), p)) <= tol {
+                    pts.push(p);
+                }
+            }
+        }
+    }
+    (pts.len().max(1), spread(&pts))
+}
+
+/// Whether `a` is an open mesh whose box holds all of `b`'s box (then
+/// "inside" cannot be told).
+pub(crate) fn contains_open(a: &Geo, b: &Geo) -> bool {
+    !a.closed && (0..3).all(|k| a.bbox.min[k] <= b.bbox.min[k] && b.bbox.max[k] <= a.bbox.max[k])
+}
+
+/// Diagonal of the box around `pts` (0 for none or one).
+pub(crate) fn spread(pts: &[V]) -> f64 {
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in pts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    len(sub(hi, lo))
+}
+
 /// A point of `a`'s surface (a vertex, an edge midpoint or a triangle
 /// centre) inside the closed mesh `b` deeper than `eps`: the solids
 /// overlap. Catches overlaps whose surfaces only cross along borders (two
@@ -527,7 +572,8 @@ fn inner_margin(x: V, v: &[V; 3]) -> f64 {
 }
 
 /// Whether point `p` is inside the closed mesh `g` (ray parity along a
-/// fixed skew direction).
+/// fixed skew direction). Always false for an open mesh: only closed
+/// containers contain.
 pub(crate) fn inside(g: &Geo, p: V) -> bool {
     if !g.closed || (0..3).any(|k| p[k] < g.bbox.min[k] as f64 || p[k] > g.bbox.max[k] as f64) {
         return false;

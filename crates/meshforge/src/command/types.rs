@@ -1141,7 +1141,7 @@ pub enum BoxAnchor {
 }
 
 /// `check_contacts` `require`: the most of each allowed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContactRequire {
     /// Floating objects allowed (0: everything stands on something).
@@ -1150,6 +1150,11 @@ pub struct ContactRequire {
     /// Intersecting pairs allowed (pairs with the ground do not count).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intersecting: Option<usize>,
+    /// Least `spread` a contact needs to hold a part up (world units; e.g.
+    /// 0.05): a part touching only at a point or along a sliver then floats.
+    /// Intersecting pairs always hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_support: Option<f32>,
 }
 
 /// `place` / `align` result.
@@ -1220,6 +1225,13 @@ pub struct ContactPair {
     pub kind: String,
     /// Nearest distance between the surfaces (0 when intersecting).
     pub distance: f32,
+    /// `contact`: vertices of either object within the tolerance of the
+    /// other (at least 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<usize>,
+    /// `contact`: how far apart those points spread (0: a single point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f32>,
 }
 
 /// One floating object of `check_contacts`.
@@ -1235,6 +1247,9 @@ pub struct FloatingInfo {
     /// object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below: Option<String>,
+    /// Objects it touches too thinly for `require.min_support`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weak: Vec<String>,
     /// The base of the floating group it belongs to, when not itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,

@@ -129,7 +129,7 @@ declare module "meshforge" {
     /** place, align: the move (place adds gap_closed before sink, contact_points, embed_max, missed overhanging corners, rotation_deg). */
     placement?: { on: string[]; moved: Vec3; gap_closed?: number; sink?: number; contact_points?: Vec3[]; embed_max?: number; missed?: number; rotation_deg?: number };
     /** check_contacts: pair counts, floating objects with the gap to close and a fix, and (full replies) the pairs. */
-    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number }[] };
+    contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1173,7 +1173,7 @@ declare module "meshforge" {
     /** More objects moved by the same amount. */
     with?: string[];
   }
-  /** Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {"floating":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies)}.
+  /** Read-only contact lint for the end of a build: pairs with near boxes are contact (within tolerance), intersecting (surfaces cross, or one inside the other) or gap (distance); objects not connected through contacts to the ground (the ground object, or the plane y = 0) float, listed with the gap to close, what is below and a fix command. require {"floating":0} fails with check_failed when more float. Returns contacts {objects, ground, tolerance, contact, intersecting, gap, floating [{object, gap, below, group, fix}], pairs (full replies: {a, b, kind, distance, support, spread})}. Containment needs a closed container.
    *  @example {"ground":"terrain","op":"check_contacts","require":{"floating":0}} */
   export interface CheckContactsCommand {
     op: "check_contacts";
@@ -1189,6 +1189,8 @@ declare module "meshforge" {
         floating?: number;
         /** Intersecting pairs allowed (pairs with the ground do not count). */
         intersecting?: number;
+        /** Least spread (world units) a contact needs to hold a part up; a part on a single point or a sliver then floats. Intersecting pairs always hold. Range >= 0. */
+        min_support?: number;
       };
     /** Pairs listed (counts cover all). Default 64. Range >= 1, <= 1024. */
     limit?: number;
