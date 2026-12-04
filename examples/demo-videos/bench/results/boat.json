@@ -1,0 +1,127 @@
+{
+ "machine": {
+  "cpu": "AMD EPYC",
+  "cpus": 16,
+  "mem_gb": 31.3,
+  "kernel": "6.8.0-117-generic"
+ },
+ "runs": 15,
+ "load_start": 0.97,
+ "load_end": 0.98,
+ "meshforge_in_process_ms": {
+  "median": 16.32,
+  "min": 14.68,
+  "max": 21.72,
+  "tris": 6290,
+  "steps": [
+   {
+    "median_ms": 0.125,
+    "step": "base: revolve a stepped profile"
+   },
+   {
+    "median_ms": 0.101,
+    "step": "bolts: array a cylinder round the rim"
+   },
+   {
+    "median_ms": 0.958,
+    "step": "turret: cylinder, bevel, union a shoulder axle"
+   },
+   {
+    "median_ms": 0.174,
+    "step": "upper arm: a box, loop cuts, bevel"
+   },
+   {
+    "median_ms": 1.048,
+    "step": "elbow: a torus and an axle, boolean union"
+   },
+   {
+    "median_ms": 0.082,
+    "step": "forearm: loft a tapered section"
+   },
+   {
+    "median_ms": 0.138,
+    "step": "wrist and gripper: cylinder, extruded fingers"
+   },
+   {
+    "median_ms": 7.888,
+    "step": "a 24-tooth gear: cylinder + arrayed teeth, union, bore"
+   },
+   {
+    "median_ms": 5.156,
+    "step": "a 15-tooth gear, the same way"
+   },
+   {
+    "median_ms": 0.239,
+    "step": "a frame for the gears: box, inset, bevel, two axles"
+   }
+  ]
+ },
+ "meshforge_cli_process_ms": {
+  "median": 26.11
+ },
+ "meshforge_cli_startup_ms": {
+  "median": 3.27
+ },
+ "blender_in_script_ms": {
+  "median": 285.38,
+  "min": 263.57,
+  "max": 315.26,
+  "tris": 3674,
+  "steps": [
+   {
+    "step": "base",
+    "median_ms": 5.36
+   },
+   {
+    "step": "bolts",
+    "median_ms": 11.97
+   },
+   {
+    "step": "turret",
+    "median_ms": 20.58
+   },
+   {
+    "step": "upper",
+    "median_ms": 1.71
+   },
+   {
+    "step": "elbow",
+    "median_ms": 37.29
+   },
+   {
+    "step": "forearm",
+    "median_ms": 1.62
+   },
+   {
+    "step": "hand",
+    "median_ms": 2.59
+   },
+   {
+    "step": "gearA",
+    "median_ms": 113.39
+   },
+   {
+    "step": "gearB",
+    "median_ms": 80.1
+   },
+   {
+    "step": "frame",
+    "median_ms": 4.34
+   }
+  ]
+ },
+ "blender_process_ms": {
+  "median": 638.14
+ },
+ "blender_startup_ms": {
+  "median": 359.39
+ },
+ "blender_version": "5.0.1",
+ "meshforge_sha": "dd22682b93181a202fbde90b5021b72f6d472bf2",
+ "threads_note": "meshforge single thread; Blender default threads",
+ "boat": {
+  "size": "xlarge",
+  "sandbox": "bx_7zu4cecy",
+  "date": "2026-12-04"
+ }
+}

@@ -22,12 +22,34 @@
   #legend { position: absolute; right: 48px; top: 110px; color: #e8ecf2; font-size: 22px; display: none; }
   #legend .bar { width: 300px; height: 18px; border-radius: 4px; margin: 8px 0 4px; background: linear-gradient(90deg, #30123b, #4686fb, #1be5b5, #a4fc3c, #fbb938, #e4460a, #7a0403); }
   #legend .ends { display: flex; justify-content: space-between; color: #9aa7b8; font-size: 19px; }
+  #panel { position: absolute; right: 0; top: 0; bottom: 0; width: 680px; background: rgba(9, 11, 15, 0.93); display: none; box-sizing: border-box; padding: 130px 26px 26px; }
+  #panel h3 { position: absolute; top: 40px; left: 26px; right: 26px; margin: 0; color: #e8ecf2; font-size: 24px; font-weight: 600; }
+  #panel h3 small { display: block; color: #9aa7b8; font-size: 18px; font-weight: 400; margin-top: 6px; }
+  #log { height: 100%; overflow: hidden; font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; font-size: 15px; line-height: 1.38; color: #8b97a8; }
+  #log .c { padding: 5px 8px; border-left: 4px solid transparent; white-space: pre-wrap; word-break: break-all; }
+  #log .c .t { float: right; color: #7f8b9c; margin-left: 10px; }
+  #log .c.on { color: #f1f4f8; background: rgba(255, 212, 121, 0.1); border-left-color: #ffd479; }
+  #log .c.on .t { color: #ffd479; }
+  #timer { position: absolute; left: 0; right: 680px; top: 150px; text-align: center; color: #ffd479; font: 600 96px "DejaVu Sans Mono", monospace; display: none; text-shadow: 0 2px 12px #000; }
+  #timer small { display: block; font: 400 26px "DejaVu Sans", sans-serif; color: #c9d2de; margin-top: 4px; }
+  .lbl { position: absolute; top: 130px; color: #e8ecf2; font-size: 30px; font-weight: 600; text-align: center; width: 700px; display: none; }
+  .lbl small { display: block; font-size: 21px; font-weight: 400; color: #9aa7b8; margin-top: 4px; }
+  #bars { position: absolute; left: 120px; right: 120px; bottom: 140px; display: none; color: #e8ecf2; font-size: 22px; background: rgba(9, 11, 15, 0.8); border-radius: 10px; padding: 14px 20px; }
+  #bars .row { display: flex; align-items: center; margin: 9px 0; }
+  #bars .name { width: 520px; text-align: right; padding-right: 18px; }
+  #bars .bar { height: 30px; border-radius: 4px; }
+  #bars .v { padding-left: 12px; white-space: nowrap; }
+  #bars .note { color: #9aa7b8; font-size: 19px; margin-top: 12px; text-align: center; }
 </style>
 </head>
 <body>
 <div id="title"></div>
 <div id="step"></div>
 <div id="legend"><div id="legend-t"></div><div class="bar"></div><div class="ends"><span>0</span><span>weight</span><span>1</span></div></div>
+<div id="panel"><h3 id="panel-h"></h3><div id="log"></div></div>
+<div id="timer"></div>
+<div class="lbl" id="lbl-a"></div><div class="lbl" id="lbl-b"></div>
+<div id="bars"></div>
 <div id="cap"><span id="cap-t"></span></div>
 <script type="module" src="./demo.mjs"></script>
 </body>

@@ -10,6 +10,7 @@ browser (the published browser runtime), previewed with three.js:
 | 3 | `meshforge-3-cloth.mp4` | a jacket built with ops, `transfer_weights` from the shirt, posed; poke-through measured in each pose |
 | 4 | `meshforge-4-scenery.mp4` | an island: revolve + displace terrain, rocks, trees, a cottage, a bridge |
 | 5 | `meshforge-5-machine.mp4` | a robot arm and a gear train; three.js turns the parts about their pivots |
+| 5v2 | `meshforge-5-machine-v2.mp4` | the same machine: commands sent one at a time beside a command log, the parts moving, a replay at real speed with a timer, then meshforge vs headless Blender 5.0.1 (`bench/`) |
 
 `?video=3cc0` is a variant of 3 on the CC0 MakeHuman body (`testdata/cc0`)
 with its base-layer top and shorts; it is not recorded by default.
@@ -28,3 +29,19 @@ Chromium runs headless (SwiftShader WebGL); frames go to ffmpeg (H.264,
 yuv420p, 30 fps, no audio). `MESHFORGE_DIR` points at a browser runtime
 folder (default: the 0.3.1 Partii folder; `scripts/partii-release.sh`
 builds one from a checkout).
+
+## Benchmark (video 5v2)
+
+`bench/run-boat.sh` times the machine build on one VM: meshforge native in
+process (`bench/native`, a fresh `Session` per run) and as the CLI, and
+Blender 5.0.1 headless running `bench/machine_bpy.py` (the same steps in
+bpy, written from the commands; Exact booleans). Blender is downloaded and
+sha256-checked by `bench-blender/run_farm.sh`; nothing from Blender is
+committed. It waits for the 1-minute load to be <= 1 before timing and logs
+it at the end. `bench/results/boat.json` holds the run the video shows;
+the page also loads `bench/results/blender.glb` (Blender's output, not
+committed: rerun the script, which prints it as base64).
+
+```sh
+boatrun --repo https://github.com/PartiiGames/meshforge --sha <sha> --size xlarge -- 'examples/demo-videos/bench/run-boat.sh 15'
+```

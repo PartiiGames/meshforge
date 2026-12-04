@@ -24,7 +24,7 @@ const outDir = opt('--out', join(here, 'out'));
 const stills = opt('--stills', null);
 const fps = +opt('--fps', '30');
 const mfDir = process.env.MESHFORGE_DIR || '/home/k2/k2-agents/shared/modelii/meshforge-partii-0.3.1';
-const names = { 1: 'build', 2: 'skin', 3: 'cloth', '3cc0': 'cloth-cc0', 4: 'scenery', 5: 'machine' };
+const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2' };
 
 const roots = {
   '/mf/': mfDir,
@@ -68,7 +68,7 @@ report.renderer = await page.evaluate(() => {
   return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
 });
 await mkdir(outDir, { recursive: true });
-const base = join(outDir, `meshforge-${video}-${names[video]}`);
+const base = join(outDir, `meshforge-${names[video]}`);
 console.log(JSON.stringify(report, null, 1));
 
 const frame = async (t, type = 'jpeg') => {

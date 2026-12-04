@@ -134,6 +134,8 @@ function makeObject(data) {
 
 function hashData(d) {
   let h = d.positions.length * 31 + d.indices.length;
+  // Materials too: set_material changes no position.
+  for (const ch of JSON.stringify([d.materials, d.groups])) h = (h * 31 + ch.charCodeAt(0)) | 0;
   for (let i = 0; i < d.positions.length; i += 7) h = (h * 33 + Math.round(d.positions[i] * 1e5)) | 0;
   return h;
 }
@@ -979,10 +981,289 @@ async function prepare3() {
   };
 }
 
+
+// ============================================================= video 5 v2 ===
+// (a) the agent's commands sent one at a time, the model growing with them;
+// (b) the parts moving at their pivots; (c) the whole build replayed at its
+// real speed with a timer; (d) the same model built by headless Blender,
+// both timed on one boat.dev VM (bench/run-boat.sh; results JSON + glb).
+async function prepare5v2() {
+  const bench = await (await fetch('/bench/results/boat.json')).json();
+  const blGlb = new Uint8Array(await (await fetch('/bench/results/blender.glb')).arrayBuffer());
+  const cmds = machineSteps.flatMap((st) => st.cmds);
+  // Whole build, 5 fresh sessions, one apply() per step as in video 5: median.
+  const fulls = [];
+  for (let i = 0; i < 6; i++) {
+    const s0 = meshforge.session({});
+    const t0 = performance.now();
+    for (const st of machineSteps) check(s0.apply(st.cmds), st.caption);
+    if (i) fulls.push(performance.now() - t0);
+    s0.free();
+  }
+  fulls.sort((a, b) => a - b);
+  const fullMedian = fulls[2];
+  // One command at a time, timed, with a snapshot of what changed.
+  const s = meshforge.session({});
+  const frames = [];
+  const hashes = new Map();
+  let cum = 0;
+  for (const c of cmds) {
+    const t0 = performance.now();
+    const r = s.apply(c);
+    const dt = performance.now() - t0;
+    check(r, c.op);
+    cum += dt;
+    const changed = new Map();
+    const names = s.objects();
+    for (const n of names) {
+      const d = s.meshData(n);
+      const h = hashData(d);
+      if (hashes.get(n) !== h) changed.set(n, d);
+      hashes.set(n, h);
+    }
+    for (const n of [...hashes.keys()]) if (!names.includes(n)) hashes.delete(n);
+    frames.push({ cmd: c, ms: dt, end: cum, names: [...names], changed });
+  }
+  const total = cum;
+  // Object state after frame k: the last snapshot of each name alive at k.
+  const stateAt = (k) => {
+    const out = new Map();
+    for (const n of frames[k].names) {
+      for (let j = k; j >= 0; j--) if (frames[j].changed.has(n)) { out.set(n, { d: frames[j].changed.get(n), at: j }); break; }
+    }
+    return out;
+  };
+
+  // Display set driven by stateAt.
+  const live = new Map();
+  let shownK = -2;
+  const showK = (k) => {
+    if (k === shownK) return;
+    shownK = k;
+    const st = k >= 0 ? stateAt(k) : new Map();
+    for (const [n, g] of live) {
+      if (!st.has(n) || st.get(n).at !== g.userData.at) {
+        scene.remove(g);
+        g.userData.mesh.geometry.dispose();
+        live.delete(n);
+      }
+    }
+    for (const [n, { d, at }] of st) {
+      if (!live.has(n)) {
+        const g = makeObject(d);
+        g.userData.at = at;
+        scene.add(g);
+        live.set(n, g);
+      }
+    }
+  };
+  const flashAt = (k, amount) => {
+    for (const [n, g] of live) for (const m of g.userData.mesh.material) m.emissiveIntensity = frames[k]?.changed.has(n) ? amount : 0;
+  };
+
+  // Moving copy for (b): pivot groups over the final meshes.
+  const finalState = stateAt(frames.length - 1);
+  const rig = new THREE.Group();
+  const pivots = new Map();
+  for (const [name, p] of Object.entries(machinePivots)) {
+    const g = new THREE.Group();
+    g.position.fromArray(p.at);
+    pivots.set(name, { g, p });
+  }
+  for (const [name, { g, p }] of pivots) {
+    const parent = p.parent ? pivots.get(p.parent) : null;
+    if (parent) {
+      parent.g.add(g);
+      g.position.sub(new THREE.Vector3().fromArray(parent.p.at));
+    } else rig.add(g);
+    const obj = makeObject(finalState.get(name).d);
+    obj.children[1].visible = false;
+    obj.position.fromArray(p.at).negate();
+    g.add(obj);
+  }
+  for (const [name, { d }] of finalState) {
+    if (pivots.has(name)) continue;
+    const obj = makeObject(d);
+    obj.children[1].visible = false;
+    rig.add(obj);
+  }
+  rig.visible = false;
+  scene.add(rig);
+  const axisVec = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+  const move = (t) => {
+    const set = (name, rad) => { const { g, p } = pivots.get(name); g.quaternion.setFromAxisAngle(axisVec[p.axis], rad); };
+    const w = smooth(Math.min(1, t / 1.0));
+    set('turret', w * Math.sin(t * 0.7) * 1.0);
+    set('upper', w * Math.sin(t * 0.9 + 0.5) * 0.35);
+    set('fore', w * Math.sin(t * 1.2) * 0.6);
+    set('hand', t * 1.8 * w);
+    set('gearA', t * 1.1);
+    set('gearB', -t * 1.1 * (24 / 15) + Math.PI / 15);
+  };
+
+  // (d): meshforge's final model and Blender's, side by side.
+  const side = new THREE.Group();
+  const mfSide = new THREE.Group();
+  for (const [, { d }] of finalState) {
+    const o = makeObject(d);
+    o.children[1].visible = false;
+    mfSide.add(o);
+  }
+  const bl = await loadGlb(blGlb);
+  mfSide.position.set(-3.05, 0, 0);
+  bl.root.position.set(0.45, 0, 0);
+  side.add(mfSide, bl.root);
+  side.visible = false;
+  scene.add(side);
+  let blTris = 0;
+  bl.root.traverse((o) => { if (o.isMesh) blTris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
+
+  // Command log.
+  const log = $('log');
+  const fmtCmd = (c) => {
+    let j = JSON.stringify(c);
+    return j.length > 170 ? j.slice(0, 167) + '...' : j;
+  };
+  const rows = frames.map((f, i) => {
+    const el = document.createElement('div');
+    el.className = 'c';
+    el.innerHTML = `<span class="t">${ms(f.ms)}</span>${fmtCmd(f.cmd).replace(/&/g, '&amp;').replace(/</g, '&lt;')}`;
+    el.style.display = 'none';
+    log.append(el);
+    return el;
+  });
+  let logK = -2;
+  const showLog = (k) => {
+    if (k === logK) return;
+    logK = k;
+    rows.forEach((r, i) => {
+      r.style.display = i <= k && i > k - 18 ? '' : 'none';
+      r.classList.toggle('on', i === k);
+    });
+  };
+  $('panel').style.display = 'block';
+  $('cap').style.right = '680px';
+  document.styleSheets[0].insertRule('#cap span { font-size: 31px !important; }');
+  document.styleSheets[0].insertRule('#timer { left: 60px !important; right: auto !important; top: 135px !important; text-align: left !important; font-size: 76px !important; }');
+  $('panel-h').innerHTML = `the agent's commands<small>JSON, sent to meshforge ${VERSION} (wasm) one at a time</small>`;
+
+  const PER = 0.34;
+  const T = { intro: 2.0 };
+  T.a1 = T.intro + PER * frames.length;
+  T.b1 = T.a1 + 6;
+  T.c0 = T.b1; // full speed: hold empty 1 s, run, hold
+  T.cRun = T.c0 + 1.0;
+  T.cHold = T.cRun + total / 1000;
+  T.slow0 = T.cHold + 2.2;
+  const SLOW = 20;
+  T.slow1 = T.slow0 + (total * SLOW) / 1000;
+  T.d0 = T.slow1 + 1.6;
+  T.d1 = T.d0 + 13;
+  const kAtMs = (x) => { let k = -1; for (let i = 0; i < frames.length; i++) if (frames[i].end <= x) k = i; return k; };
+  const timer = $('timer');
+  const b = bench;
+  const m = b.machine;
+  const machine = `boat.dev xlarge VM · ${m.cpus} vCPU · ${m.cpu.replace(/\(R\)|\(TM\)|CPU /g, '').replace(/\s+/g, ' ')}`;
+  const bars = [
+    ['meshforge (native), build', b.meshforge_in_process_ms.median, '#ffb347'],
+    ['Blender 5.0.1 bpy, build', b.blender_in_script_ms.median, '#5b8def'],
+    ['meshforge CLI start-up', b.meshforge_cli_startup_ms.median, '#c98a3a'],
+    ['Blender start-up (separate)', b.blender_startup_ms.median, '#3f62a8'],
+  ];
+  const maxV = Math.max(...bars.map((x) => x[1]));
+  $('bars').innerHTML = bars.map(([n, v, c]) => `<div class="row"><div class="name">${n}</div><div class="bar" style="width:${Math.max(3, (v / maxV) * 760)}px;background:${c}"></div><div class="v">${ms(v)}</div></div>`).join('')
+    + `<div class="note">medians of ${b.runs} runs each, same VM: ${machine} · load ${b.load_start} at start, ${b.load_end} at end<br>same model, same parts and steps; Blender keeps n-gons where meshforge triangulates cuts (${num(b.blender_in_script_ms.tris)} vs ${num(b.meshforge_in_process_ms.tris)} triangles)</div>`;
+  const ratio = b.blender_in_script_ms.median / b.meshforge_in_process_ms.median;
+  setTitle(`meshforge ${VERSION} · an agent builds a machine`, 'JSON commands in, meshes out: wasm in headless Chromium, CPU only');
+  const target = new THREE.Vector3(1.0, 0.75, 0);
+  const setOffset = (on) => { if (on) camera.setViewOffset(W, H, 340, 0, W, H); else camera.clearViewOffset(); };
+
+  return {
+    duration: T.d1,
+    times: { per_command_sum_ms: +total.toFixed(2), full_build_median_ms: +fullMedian.toFixed(2), full_build_runs_ms: fulls.map((x) => +x.toFixed(2)), commands: frames.length, slowest: frames.map((f) => ({ op: f.cmd.op, ms: +f.ms.toFixed(2) })).sort((a, b2) => b2.ms - a.ms).slice(0, 5), blender_glb_tris: blTris, bench },
+    renderAt(t) {
+      let camA = 0.35 + t * 0.012;
+      let radius = 4.6;
+      timer.style.display = 'none';
+      $('bars').style.display = 'none';
+      $('lbl-a').style.display = 'none';
+      $('lbl-b').style.display = 'none';
+      side.visible = false;
+      rig.visible = false;
+      setOffset(true);
+      $('panel').style.display = 'block';
+      $('cap').style.right = '680px';
+      if (t < T.intro) {
+        showK(-1);
+        showLog(-1);
+        setCaption(`an agent (Claude) sends <b>${frames.length} commands</b>; each one runs as it arrives`);
+        setStep('');
+      } else if (t < T.a1) {
+        const k = Math.min(frames.length - 1, Math.floor((t - T.intro) / PER));
+        showK(k);
+        showLog(k);
+        flashAt(k, Math.max(0, 1 - ((t - T.intro) % PER) / PER) * 0.4);
+        const f = frames[k];
+        setCaption(`command ${k + 1} / ${frames.length}: <b>${f.cmd.op}</b> · ${ms(f.ms)} · slowed down to read`);
+        setStep('');
+      } else if (t < T.b1) {
+        for (const [, g] of live) g.visible = false;
+        rig.visible = true;
+        showLog(frames.length - 1);
+        flashAt(-1, 0);
+        move(t - T.a1);
+        setCaption('the parts are separate objects: three.js turns them at their pivots');
+        setStep('');
+      } else if (t < T.d0) {
+        for (const [, g] of live) g.visible = true;
+        wireMat.opacity = 0.2;
+        let x;
+        let label;
+        if (t < T.cRun) { x = -1; label = 'full speed'; }
+        else if (t < T.slow0) { x = Math.min(total, (t - T.cRun) * 1000); label = 'full speed: the real time'; }
+        else { x = Math.min(total, ((t - T.slow0) * 1000) / SLOW); label = `the same run at 1/${SLOW} speed`; }
+        const k = x < 0 ? -1 : kAtMs(x);
+        showK(k);
+        showLog(k);
+        flashAt(-1, 0);
+        timer.style.display = 'block';
+        timer.innerHTML = `${Math.max(0, x).toFixed(0)} ms<small>${label}</small>`;
+        setCaption(`replay at real speed: ${frames.length} commands in <b>${ms(total)}</b> · median of 5 builds <b>${ms(fullMedian)}</b> (wasm, this browser)`);
+        setStep('');
+      } else {
+        for (const [, g] of live) g.visible = false;
+        side.visible = true;
+        $('panel').style.display = 'none';
+        $('cap').style.right = '0';
+        setOffset(false);
+        $('bars').style.display = 'block';
+        const la = $('lbl-a');
+        const lb = $('lbl-b');
+        la.style.display = lb.style.display = 'block';
+        la.style.left = '120px';
+        lb.style.left = '1100px';
+        la.innerHTML = `meshforge ${VERSION}<small>${frames.length} JSON commands</small>`;
+        lb.innerHTML = `Blender ${b.blender_version}, headless<small>the same steps in bpy (Exact booleans)</small>`;
+        camA = 0.25 * Math.sin((t - T.d0) * 0.25);
+        setCaption(`same model, same VM: meshforge builds it in <b>${ms(b.meshforge_in_process_ms.median)}</b>, Blender in <b>${ms(b.blender_in_script_ms.median)}</b> (${ratio.toFixed(1)}x) · start-up shown separately`);
+        setStep('');
+        const tg = new THREE.Vector3(-0.2, 1.05, 0);
+        camera.setViewOffset(W, H, 0, 170, W, H);
+        camera.position.set(tg.x + Math.sin(camA) * 8.0, 2.4, Math.cos(camA) * 8.0);
+        camera.lookAt(tg);
+        renderer.render(scene, camera);
+        return;
+      }
+      orbit(camA, radius, 1.9, target);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- entry ---
 window.prepare = async () => {
   const info = await meshforge.init();
-  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5 };
+  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2 };
   const demo = await demos[VIDEO]();
   window.renderAt = demo.renderAt;
   demo.renderAt(0);
