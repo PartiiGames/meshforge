@@ -24,12 +24,31 @@ For game code written against rc.1, the short upgrade guide is
   default (one line of fields per op plus an example; `ops pipe sweep` is
   about 0.8 KB, was 8 KB); `--long` gives the full entries
   (`{"commands":[...]}`). One op still prints its full entry.
+- `ops::BevelResult` is `#[non_exhaustive]` (build it with
+  `..Default::default()` or read it only); it gains `clamped_edges` and
+  `clamp_varies`.
 
 ### Added
 
 - A selector key put next to `"op"` (`{"op":"select","faces_facing":[0,1,0]}`)
   fails as before, and the hint now shows the command with it moved
   inside `"select"`.
+- `bevel` of edges replies `edges`: how many edges the target matched and
+  bevelled, in brief replies too (a brief bevel line is no longer dropped
+  as an echo), so a selector that caught more than meant shows.
+
+### Fixed
+
+- Bevel overlap clamping is per cluster of edges that can meet, not one
+  scale for the whole bevel: a tight spot (e.g. the tiny facets of a
+  drilled hole's rim caught by an `edges: between` selector) no longer
+  shrinks an unrelated long edge (agent bench ms_bracket: a 4 mm round on
+  an 80 mm edge was clamped to 3.5%). Each strip keeps one width; edges
+  joined through narrow faces still shrink together. The warning says
+  `width clamped to X% on N of the M bevelled edges ...; the other K keep
+  the full width` when some edges were not clamped, and `clamped to as
+  little as X%` when clusters got different scales; the bevel modifier
+  uses the same text.
 
 ## [0.3.1] - 2026-12-04
 

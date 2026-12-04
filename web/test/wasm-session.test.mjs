@@ -134,9 +134,14 @@ test('brief replies through the wasm build', () => {
     { op: 'select', object: 'seat', select: { faces_facing: [0, 1, 0] }, reply: 'brief' },
   ]);
   assert.equal(r.ok, true);
-  // Lines that only echo the request are left out; `applied` counts every command.
+  // Lines that only echo the request are left out (the cube); `applied`
+  // counts every command. A bevel line stays: it says how many edges it took.
   assert.equal(r.applied, 3);
-  assert.deepEqual(r.results, [{ op: 'select', object: 'seat', ok: true, selected: { faces: 1 }, index: 2 }]);
+  assert.equal(r.results.length, 2);
+  assert.equal(r.results[0].op, 'bevel');
+  assert.equal(r.results[0].edges, 12);
+  assert.equal(r.results[0].index, 1);
+  assert.deepEqual(r.results[1], { op: 'select', object: 'seat', ok: true, selected: { faces: 1 }, index: 2 });
   assert.equal(r.undo, undefined);
   assert.equal(r.objects.length, 1);
   assert.equal(r.objects[0].name, 'seat');

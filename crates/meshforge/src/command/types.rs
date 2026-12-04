@@ -2423,6 +2423,10 @@ pub struct CommandResult {
     /// `uv_unwrap` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `bevel` of edges: how many edges the target matched and were
+    /// bevelled (so a selector that caught more than meant shows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edges: Option<usize>,
     /// `import_stl`: what was read and repaired.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import: Option<ImportInfo>,

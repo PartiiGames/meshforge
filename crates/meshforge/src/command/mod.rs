@@ -1350,6 +1350,7 @@ impl Session {
         res.renumbered = renumbered;
         res.warnings = outcome.warnings;
         res.uv = outcome.uv;
+        res.edges = outcome.edges;
         Ok(res)
     }
 
