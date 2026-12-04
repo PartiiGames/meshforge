@@ -363,10 +363,7 @@ pub(crate) fn build(
     let mut forig: Vec<u32> = Vec::new();
     let mut corig: Vec<u32> = Vec::new();
     let mut dropped: Vec<u32> = Vec::new();
-    // Last face that used each input vertex, for faces with more corners
-    // than SMALL (allocated on first need); smaller faces compare directly.
-    const SMALL: usize = 8;
-    let mut stamp: Vec<u32> = Vec::new();
+    let mut stamp: Vec<u32> = vec![u32::MAX; np];
     let mut split_vertices = 0usize;
     for f in 0..nf_in {
         let (a, b) = (offsets[f] as usize, offsets[f + 1] as usize);
@@ -394,32 +391,19 @@ pub(crate) fn build(
             dropped.push(f as u32);
             continue;
         }
-        // A vertex already used earlier in this face gets a fresh copy.
-        let len = fv.len() - start;
-        let mut orig = [0u32; SMALL];
-        if len <= SMALL {
-            orig[..len].copy_from_slice(&fv[start..]);
-        } else if stamp.is_empty() {
-            stamp = vec![u32::MAX; np];
-        }
         for i in start..fv.len() {
             let v = fv[i] as usize;
-            let repeated = if len <= SMALL {
-                orig[..i - start].contains(&fv[i])
-            } else if stamp[v] == f as u32 {
-                true
-            } else {
-                stamp[v] = f as u32;
-                false
-            };
-            if repeated {
+            if stamp[v] == f as u32 {
                 let nv = pos.len() as u32;
                 pos.push(pos[v]);
                 if want_report {
                     vorig.push(vorig[v]);
                 }
+                stamp.push(f as u32);
                 fv[i] = nv;
                 split_vertices += 1;
+            } else {
+                stamp[v] = f as u32;
             }
         }
         foff.push(fv.len() as u32);
