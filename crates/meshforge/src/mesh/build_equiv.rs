@@ -487,6 +487,52 @@ fn grid_soup() -> impl Strategy<Value = (Vec<Point3>, Vec<Vec<u32>>)> {
     })
 }
 
+/// A closed triangulated torus (every vertex interior, the builder's
+/// all-triangle fast path) with a few triangles flipped, dropped,
+/// duplicated, made degenerate or shuffled.
+fn torus_soup() -> impl Strategy<Value = (Vec<Point3>, Vec<Vec<u32>>)> {
+    (
+        3u32..9,
+        3u32..9,
+        prop::collection::vec(0u8..40, 128),
+        0u8..4,
+    )
+        .prop_map(|(w, h, edits, mode)| {
+            let pos: Vec<Point3> = (0..w * h)
+                .map(|i| [(i % w) as f32, (i / w) as f32, (i % 3) as f32])
+                .collect();
+            let mut faces: Vec<Vec<u32>> = Vec::new();
+            for j in 0..h {
+                for i in 0..w {
+                    let v = |a: u32, b: u32| ((j + b) % h) * w + (i + a) % w;
+                    for f in [
+                        vec![v(0, 0), v(1, 0), v(1, 1)],
+                        vec![v(0, 0), v(1, 1), v(0, 1)],
+                    ] {
+                        // mode 0: no edits; 1: only rotations (still clean).
+                        let e = match (mode, edits[faces.len() % 128]) {
+                            (0, _) => 99,
+                            (1, e) if e != 4 => 99,
+                            (_, e) => e,
+                        };
+                        match e {
+                            0 => faces.push(f.into_iter().rev().collect()),
+                            1 => {}
+                            2 => {
+                                faces.push(f.clone());
+                                faces.push(f);
+                            }
+                            3 => faces.push(vec![f[0], f[0], f[1]]),
+                            4 => faces.push(vec![f[1], f[2], f[0]]),
+                            _ => faces.push(f),
+                        }
+                    }
+                }
+            }
+            (pos, faces)
+        })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -499,6 +545,12 @@ proptest! {
     #[test]
     fn grids_with_flips_and_duplicates_match((pos, faces) in grid_soup()) {
         check(&pos, &faces, None);
+    }
+
+    #[test]
+    fn closed_triangle_meshes_with_edits_match((pos, faces) in torus_soup(), g in prop::collection::vec(0u32..2, 1024)) {
+        check(&pos, &faces, None);
+        check(&pos, &faces, Some(&g[..faces.len()]));
     }
 }
 

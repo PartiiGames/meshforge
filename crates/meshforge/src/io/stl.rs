@@ -23,6 +23,7 @@
 //! turns Z-up data into meshforge's Y-up (`(x, y, z) -> (x, z, -y)`) and
 //! [`export_stl`] does the inverse.
 
+use crate::hash::FxBuild;
 use crate::math::{cross, normalize, sub, Point3};
 use crate::mesh::{BuildError, Mesh};
 use std::collections::HashMap;
@@ -394,6 +395,282 @@ fn parse_ascii(bytes: &[u8], max: usize) -> Result<(Vec<Point3>, Vec<u32>, usize
     Ok((pts, offsets, degenerate))
 }
 
+/// Open-addressing table from exact point keys (coordinate bits, with
+/// -0 = 0) to a `u32` value: `[x, y, z, value]` slots, so a lookup touches
+/// one cache line. Load stays at or below 1/2.
+struct KeyTable {
+    slots: Vec<[u32; 4]>,
+    shift: u32,
+    /// High hash bits to skip (already used to pick this table).
+    skip: u32,
+    len: usize,
+}
+
+impl KeyTable {
+    const EMPTY: u32 = u32::MAX;
+
+    /// A table for about `distinct` keys (it grows when needed), homed on
+    /// the hash bits below the top `skip`.
+    fn new(distinct: usize, skip: u32) -> Self {
+        let len = (2 * distinct).max(64).next_power_of_two();
+        KeyTable {
+            slots: vec![[0, 0, 0, Self::EMPTY]; len],
+            shift: 64 - len.trailing_zeros(),
+            skip,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn key(b: [u32; 3]) -> [u32; 3] {
+        b.map(|x| if x & 0x7fff_ffff == 0 { 0 } else { x })
+    }
+
+    #[inline]
+    fn hash(k: [u32; 3]) -> u64 {
+        let a = ((k[0] as u64) << 32) | k[1] as u64;
+        let mut h = (a ^ (k[2] as u64).rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 31;
+        h.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    }
+
+    /// Home slot of hash `h` (its high bits after `skip`).
+    #[inline]
+    fn home(&self, h: u64) -> usize {
+        ((h << self.skip) >> self.shift) as usize
+    }
+
+    /// Loads the home slot (a read that warms the cache; see
+    /// [`ExactWeld::insert_batch`]).
+    #[inline]
+    fn touch(&self, h: u64) -> u32 {
+        self.slots[self.home(h)][3]
+    }
+
+    /// The value stored for key `k` (hash `h`), or `None` after storing
+    /// `v` for it.
+    #[inline]
+    fn get_or_insert(&mut self, k: [u32; 3], h: u64, v: u32) -> Option<u32> {
+        let mask = self.slots.len() - 1;
+        let mut i = self.home(h);
+        loop {
+            let s = self.slots[i];
+            if s[3] == Self::EMPTY {
+                break;
+            }
+            if s[0] == k[0] && s[1] == k[1] && s[2] == k[2] {
+                return Some(s[3]);
+            }
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = [k[0], k[1], k[2], v];
+        self.len += 1;
+        if 2 * self.len > self.slots.len() {
+            self.grow();
+        }
+        None
+    }
+
+    fn grow(&mut self) {
+        let len = self.slots.len() * 2;
+        let old = std::mem::replace(&mut self.slots, vec![[0, 0, 0, Self::EMPTY]; len]);
+        self.shift = 64 - len.trailing_zeros();
+        let mask = len - 1;
+        for s in old.into_iter().filter(|s| s[3] != Self::EMPTY) {
+            let mut i = self.home(Self::hash([s[0], s[1], s[2]]));
+            while self.slots[i][3] != Self::EMPTY {
+                i = (i + 1) & mask;
+            }
+            self.slots[i] = s;
+        }
+    }
+}
+
+/// Exact weld (bit-equal positions, with -0 = 0) of points that arrive in
+/// order: a point gets the index of its first occurrence, so the numbering
+/// does not depend on the table.
+struct ExactWeld {
+    table: KeyTable,
+}
+
+impl ExactWeld {
+    /// Points per [`ExactWeld::insert_batch`] (a multiple of 3).
+    const BATCH: usize = 48;
+
+    /// `n`: the number of points to come; sized for a closed triangle mesh
+    /// (about n / 6 distinct).
+    fn new(n: usize) -> Self {
+        ExactWeld {
+            table: KeyTable::new(n / 6, 0),
+        }
+    }
+
+    /// Pushes the index of each point (coordinate bits `b`) to `idx`, and
+    /// each new point to `out`. The home slots of the whole batch are
+    /// loaded first, independently, so their cache misses overlap; the
+    /// inserts then find them in cache.
+    fn insert_batch(&mut self, b: &[[u32; 3]], out: &mut Vec<Point3>, idx: &mut Vec<u32>) {
+        let mut touch = 0u32;
+        for &p in b {
+            touch ^= self.table.touch(KeyTable::hash(KeyTable::key(p)));
+        }
+        std::hint::black_box(touch);
+        for &p in b {
+            let k = KeyTable::key(p);
+            let id = out.len() as u32;
+            idx.push(match self.table.get_or_insert(k, KeyTable::hash(k), id) {
+                Some(i) => i,
+                None => {
+                    out.push(p.map(f32::from_bits));
+                    id
+                }
+            });
+        }
+    }
+}
+
+/// Reads the corner coordinate bits of binary STL triangle records `recs`
+/// into `dst` (3 per record), turned Y-up if `z_up`. Returns the index (in
+/// `recs`) of the first record with a non-finite coordinate.
+fn read_records(recs: &[u8], dst: &mut [[u32; 3]], z_up: bool) -> Option<usize> {
+    let word = |r: &[u8], o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+    for (t, (r, d)) in recs
+        .chunks_exact(50)
+        .zip(dst.chunks_exact_mut(3))
+        .enumerate()
+    {
+        for c in 0..3 {
+            let o = 12 + 12 * c;
+            let b = [word(r, o), word(r, o + 4), word(r, o + 8)];
+            if b.iter().any(|&x| x & 0x7f80_0000 == 0x7f80_0000) {
+                return Some(t);
+            }
+            // Z-up to Y-up: (x, y, z) -> (x, z, -y); negation flips the sign bit.
+            d[c] = if z_up {
+                [b[0], b[2], b[1] ^ 0x8000_0000]
+            } else {
+                b
+            };
+        }
+    }
+    None
+}
+
+/// Points from which [`read_binary_welded`] welds on all threads.
+#[cfg(all(feature = "rayon", not(test)))]
+const PAR_WELD_MIN: usize = 1 << 16;
+#[cfg(all(feature = "rayon", test))]
+const PAR_WELD_MIN: usize = 1;
+
+/// Binary STL with exact weld, straight from the triangle records: the
+/// welded positions and each corner's index (same result as
+/// [`read_polygons`] then [`weld`] with `eps == 0`).
+fn read_binary_welded(
+    bytes: &[u8],
+    n: usize,
+    z_up: bool,
+) -> Result<(Vec<Point3>, Vec<u32>), StlError> {
+    let recs = &bytes[84..84 + 50 * n];
+    #[cfg(feature = "rayon")]
+    if 3 * n >= PAR_WELD_MIN {
+        return weld_records_parallel(recs, n, z_up);
+    }
+    weld_records_serial(recs, n, z_up)
+}
+
+/// [`read_binary_welded`] on one thread.
+fn weld_records_serial(
+    recs: &[u8],
+    n: usize,
+    z_up: bool,
+) -> Result<(Vec<Point3>, Vec<u32>), StlError> {
+    let mut out: Vec<Point3> = Vec::with_capacity(n / 2 + 16);
+    let mut idx: Vec<u32> = Vec::with_capacity(3 * n);
+    let mut t = ExactWeld::new(3 * n);
+    let mut batch = [[0u32; 3]; ExactWeld::BATCH];
+    const TRIS: usize = ExactWeld::BATCH / 3;
+    for (k, chunk) in recs.chunks(50 * TRIS).enumerate() {
+        let b = &mut batch[..chunk.len() / 50 * 3];
+        if let Some(bad) = read_records(chunk, b, z_up) {
+            return Err(StlError::NonFinite {
+                triangle: k * TRIS + bad,
+            });
+        }
+        t.insert_batch(b, &mut out, &mut idx);
+    }
+    Ok((out, idx))
+}
+
+/// [`read_binary_welded`] on all threads, same result. Points are split by
+/// the high bits of their key hash into parts that each weld in a small
+/// (cache-sized) table, in increasing point order, so each point learns
+/// its first occurrence; one ordered pass then numbers the first
+/// occurrences as the serial weld does.
+#[cfg(feature = "rayon")]
+fn weld_records_parallel(
+    recs: &[u8],
+    n: usize,
+    z_up: bool,
+) -> Result<(Vec<Point3>, Vec<u32>), StlError> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    const PART_BITS: u32 = 6;
+    const PARTS: usize = 1 << PART_BITS;
+    let tris = n.div_ceil(4 * rayon::current_num_threads()).max(1024);
+    let mut raw: Vec<[u32; 3]> = vec![[0; 3]; 3 * n];
+    // Per chunk: its first bad record, and its points by part as
+    // `[key x, key y, key z, point id]`.
+    type Parts = Vec<Vec<[u32; 4]>>;
+    let chunks: Vec<(Option<usize>, Parts)> = recs
+        .par_chunks(50 * tris)
+        .zip(raw.par_chunks_mut(3 * tris))
+        .enumerate()
+        .map(|(ci, (r, d))| {
+            if let Some(t) = read_records(r, d, z_up) {
+                return (Some(ci * tris + t), Vec::new());
+            }
+            let cap = d.len() / PARTS * 5 / 4 + 16;
+            let mut parts: Parts = (0..PARTS).map(|_| Vec::with_capacity(cap)).collect();
+            let base = (3 * ci * tris) as u32;
+            for (j, &b) in d.iter().enumerate() {
+                let k = KeyTable::key(b);
+                let h = KeyTable::hash(k);
+                parts[(h >> (64 - PART_BITS)) as usize].push([k[0], k[1], k[2], base + j as u32]);
+            }
+            (None, parts)
+        })
+        .collect();
+    if let Some(t) = chunks.iter().filter_map(|c| c.0).min() {
+        return Err(StlError::NonFinite { triangle: t });
+    }
+    // first[i]: the first point with point i's key.
+    let first: Vec<AtomicU32> = (0..3 * n).map(|_| AtomicU32::new(0)).collect();
+    (0..PARTS).into_par_iter().for_each(|p| {
+        let count: usize = chunks.iter().map(|c| c.1[p].len()).sum();
+        let mut t = KeyTable::new(count / 4, PART_BITS);
+        for &[x, y, z, i] in chunks.iter().flat_map(|c| &c.1[p]) {
+            let k = [x, y, z];
+            let f = t.get_or_insert(k, KeyTable::hash(k), i).unwrap_or(i);
+            first[i as usize].store(f, Relaxed);
+        }
+    });
+    drop(chunks);
+    // Number the first occurrences in order (first[i] <= i is already
+    // numbered when i is reached).
+    let mut idx: Vec<u32> = first.into_iter().map(AtomicU32::into_inner).collect();
+    let mut out: Vec<Point3> = Vec::with_capacity(n / 2 + 16);
+    for i in 0..idx.len() {
+        let f = idx[i] as usize;
+        idx[i] = if f == i {
+            out.push(raw[i].map(f32::from_bits));
+            out.len() as u32 - 1
+        } else {
+            idx[f]
+        };
+    }
+    Ok((out, idx))
+}
+
 /// Welds `pts` within `eps` (0: exact bit match, with -0 = 0). Returns the
 /// distinct positions and the index of each input point. Deterministic: a
 /// point joins the lowest-index earlier vertex within `eps`.
@@ -401,14 +678,12 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
     let mut out: Vec<Point3> = Vec::new();
     let mut idx = Vec::with_capacity(pts.len());
     if eps <= 0.0 {
-        let mut map: HashMap<[u32; 3], u32> = HashMap::new();
-        for p in pts {
-            let key = p.map(|c| if c == 0.0 { 0 } else { c.to_bits() });
-            let i = *map.entry(key).or_insert_with(|| {
-                out.push(*p);
-                out.len() as u32 - 1
-            });
-            idx.push(i);
+        let mut t = ExactWeld::new(pts.len());
+        let mut batch = Vec::with_capacity(ExactWeld::BATCH);
+        for c in pts.chunks(ExactWeld::BATCH) {
+            batch.clear();
+            batch.extend(c.iter().map(|p| p.map(f32::to_bits)));
+            t.insert_batch(&batch, &mut out, &mut idx);
         }
         return (out, idx);
     }
@@ -419,8 +694,8 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
     const HUGE: f64 = (1u64 << 52) as f64;
     let e = eps as f64;
     let e2 = eps * eps;
-    let mut map: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-    let mut exact: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut map: HashMap<[i64; 3], Vec<u32>, FxBuild> = HashMap::default();
+    let mut exact: HashMap<[u32; 3], u32, FxBuild> = HashMap::default();
     for p in pts {
         let q = p.map(|c| c as f64 / e);
         if q.iter().any(|x| x.abs() > HUGE) {
@@ -475,26 +750,43 @@ pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), 
     if !(opts.weld_distance.is_finite() && opts.weld_distance >= 0.0) {
         return Err(StlError::BadWeldDistance);
     }
-    let (format, mut pts, offsets, short_loops) = read_polygons(bytes, opts)?;
-    if offsets.len() < 2 {
-        return Err(StlError::Empty);
-    }
-    if opts.z_up {
-        for p in &mut pts {
-            *p = [p[0], p[2], -p[1]];
+    let (format, n) = stl_triangle_count(bytes)?;
+    let (pos, idx, offsets, short_loops) = if format == StlFormat::Binary
+        && opts.weld_distance == 0.0
+        && n <= opts.max_triangles as u64
+    {
+        if n == 0 {
+            return Err(StlError::Empty);
         }
-    }
-    let (pos, idx) = weld(&pts, opts.weld_distance);
-    let (mesh, rep) = Mesh::from_flat_polygons(&pos, &idx, &offsets).map_err(StlError::Build)?;
-    let boundary_edges = mesh.boundary_loops().iter().map(|l| l.len()).sum();
+        let n = n as usize;
+        let (pos, idx) = read_binary_welded(bytes, n, opts.z_up)?;
+        let offsets: Vec<u32> = (0..=n as u32).map(|i| 3 * i).collect();
+        (pos, idx, offsets, 0)
+    } else {
+        let (_, mut pts, offsets, short_loops) = read_polygons(bytes, opts)?;
+        if offsets.len() < 2 {
+            return Err(StlError::Empty);
+        }
+        if opts.z_up {
+            for p in &mut pts {
+                *p = [p[0], p[2], -p[1]];
+            }
+        }
+        let (pos, idx) = weld(&pts, opts.weld_distance);
+        (pos, idx, offsets, short_loops)
+    };
+    let vertices = pos.len();
+    let (mesh, counts) =
+        Mesh::from_flat_polygons_counted(pos, &idx, &offsets).map_err(StlError::Build)?;
     let report = StlReport {
         format: format.as_str(),
         triangles: offsets.len() - 1 + short_loops,
-        vertices: pos.len(),
-        degenerate: rep.dropped_faces.len() + short_loops,
-        nonmanifold_edges: rep.nonmanifold_edges,
-        split_vertices: rep.split_vertices,
-        boundary_edges,
+        vertices,
+        degenerate: counts.dropped_faces + short_loops,
+        nonmanifold_edges: counts.nonmanifold_edges,
+        split_vertices: counts.split_vertices,
+        // Every boundary half-edge is on exactly one boundary loop.
+        boundary_edges: counts.boundary_half_edges,
     };
     if mesh.num_faces() == 0 {
         return Err(StlError::Empty);
@@ -637,8 +929,12 @@ mod tests {
             weld_distance: 0.0,
             ..Default::default()
         };
-        let (_, r) = import_stl(shaky.as_bytes(), &exact).unwrap();
+        let (om, r) = import_stl(shaky.as_bytes(), &exact).unwrap();
         assert!(r.boundary_edges > 0 && !r.is_watertight());
+        assert_eq!(
+            r.boundary_edges,
+            om.boundary_loops().iter().map(|l| l.len()).sum::<usize>()
+        );
         assert!(r.problems().unwrap().contains("open boundary"));
         let loose = StlOptions {
             weld_distance: 1e-3,
@@ -829,6 +1125,74 @@ mod tests {
                 };
                 if let Ok((m, _)) = import_stl(&b, &o) {
                     m.validate().unwrap();
+                }
+            }
+        }
+    }
+
+    /// The direct binary weld (serial and, with rayon, parallel) gives the
+    /// same positions (bit for bit), indices and errors as reading the
+    /// points and welding them with `weld(.., 0.0)`.
+    #[test]
+    fn binary_weld_matches_read_then_weld() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let vals = [0.0f32, -0.0, 1.0, -1.0, 0.5, 1e-40, -1e-40, 3.25];
+        for case in 0..40 {
+            let n = [0, 1, 7, 1500, 5000][case % 5] + (rnd() % 50) as usize;
+            let mut b = vec![0u8; 84];
+            b[80..84].copy_from_slice(&(n as u32).to_le_bytes());
+            for _ in 0..n {
+                b.extend_from_slice(&[0u8; 12]);
+                for _ in 0..9 {
+                    let mut x = vals[(rnd() % vals.len() as u64) as usize];
+                    if case % 7 == 6 && rnd() % 4000 == 0 {
+                        x = if rnd() % 2 == 0 {
+                            f32::NAN
+                        } else {
+                            f32::INFINITY
+                        };
+                    }
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+                b.extend_from_slice(&[0u8; 2]);
+            }
+            for z_up in [false, true] {
+                let o = StlOptions {
+                    weld_distance: 0.0,
+                    z_up,
+                    ..Default::default()
+                };
+                let want = read_polygons(&b, &o).map(|(_, mut pts, _, _)| {
+                    if z_up {
+                        for p in &mut pts {
+                            *p = [p[0], p[2], -p[1]];
+                        }
+                    }
+                    weld(&pts, 0.0)
+                });
+                let bits = |r: &Result<(Vec<Point3>, Vec<u32>), StlError>| {
+                    r.as_ref()
+                        .map(|(p, i)| {
+                            (
+                                p.iter().map(|q| q.map(f32::to_bits)).collect::<Vec<_>>(),
+                                i.clone(),
+                            )
+                        })
+                        .map_err(|e| e.to_string())
+                };
+                let recs = &b[84..];
+                let serial = weld_records_serial(recs, n, z_up);
+                assert_eq!(bits(&serial), bits(&want), "serial, case {case}");
+                #[cfg(feature = "rayon")]
+                {
+                    let par = weld_records_parallel(recs, n, z_up);
+                    assert_eq!(bits(&par), bits(&want), "parallel, case {case}");
                 }
             }
         }
