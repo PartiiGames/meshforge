@@ -1130,6 +1130,10 @@ class Text:
             v = pairs.get((gid(ord(a)), gid(ord(c))), 0)
             if v:
                 step = self._max_x(a + c, 1.0) - self._max_x(a + c, None)
+                # The probe assumes the right glyph ends the pair; a left
+                # glyph that overhangs it would give 0 or a wrong step.
+                if not (1e-5 < step < 1.0):
+                    raise ValueError(f"kerning step {step} for {a + c!r} out of range")
                 self.kerns.append((i - 1, a + c, v, step, v * world_per_unit_font / step))
 
     def _curve(self, body, size):
