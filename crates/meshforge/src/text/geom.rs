@@ -552,6 +552,79 @@ struct Node {
     next: usize,
 }
 
+/// Node indices bucketed in a uniform grid over their points.
+struct PointGrid {
+    min: IP,
+    cell: IP,
+    dim: [usize; 2],
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl PointGrid {
+    fn new(nodes: &[Node], ring: &[usize]) -> PointGrid {
+        let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
+        for &i in ring {
+            let p = nodes[i].p;
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let g = ((ring.len() as f64).sqrt() as usize).clamp(1, 256);
+        let cell = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / g as i64).max(0) + 1);
+        let dim = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / cell[k]) as usize + 1);
+        let at = |p: IP| {
+            ((p[1] - lo[1]) / cell[1]) as usize * dim[0] + ((p[0] - lo[0]) / cell[0]) as usize
+        };
+        let mut off = vec![0u32; dim[0] * dim[1] + 1];
+        for &i in ring {
+            off[at(nodes[i].p) + 1] += 1;
+        }
+        for c in 0..dim[0] * dim[1] {
+            off[c + 1] += off[c];
+        }
+        let mut fill = off.clone();
+        let mut idx = vec![0u32; ring.len()];
+        for &i in ring {
+            let c = at(nodes[i].p);
+            idx[fill[c] as usize] = i as u32;
+            fill[c] += 1;
+        }
+        PointGrid {
+            min: lo,
+            cell,
+            dim,
+            off,
+            idx,
+        }
+    }
+
+    /// True if `hit` holds for any node in a cell overlapping the box.
+    fn any_in_box(&self, b0: IP, b1: IP, mut hit: impl FnMut(usize) -> bool) -> bool {
+        let range = |k: usize| {
+            let a = (b0[k].max(self.min[k]) - self.min[k]) / self.cell[k];
+            let b = (b1[k] - self.min[k]) / self.cell[k];
+            (a as usize, (b.max(-1) as usize).min(self.dim[k] - 1))
+        };
+        if b1[0] < self.min[0] || b1[1] < self.min[1] {
+            return false;
+        }
+        let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let c = y * self.dim[0] + x;
+                for &i in &self.idx[self.off[c] as usize..self.off[c + 1] as usize] {
+                    if hit(i as usize) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 fn link(nodes: &mut Vec<Node>, l: &[(IP, u32)]) -> usize {
     let base = nodes.len();
     let n = l.len();
@@ -737,6 +810,20 @@ pub(crate) fn triangulate(
         }
         c
     };
+    // The ring's nodes (a failed bridge leaves a hole outside it), in a
+    // uniform grid for the ear test.
+    let mut alive = vec![false; nodes.len()];
+    let mut ring = Vec::with_capacity(n);
+    let mut i = start;
+    loop {
+        alive[i] = true;
+        ring.push(i);
+        i = nodes[i].next;
+        if i == start {
+            break;
+        }
+    }
+    let grid = PointGrid::new(&nodes, &ring);
     let mut cur = start;
     let mut stall = 0;
     while n > 3 {
@@ -747,14 +834,16 @@ pub(crate) fn triangulate(
             return (tris, forced);
         }
         if ear {
-            // A point outside the triangle's bounding box is outside the
-            // (counter-clockwise) triangle: skip the exact test for it.
+            // Any other remaining node strictly needed inside the triangle?
+            // Only nodes in grid cells the triangle's box touches can be.
             let (x0, x1) = (pa[0].min(pb[0]).min(pc[0]), pa[0].max(pb[0]).max(pc[0]));
             let (y0, y1) = (pa[1].min(pb[1]).min(pc[1]), pa[1].max(pb[1]).max(pc[1]));
-            let mut i = nodes[b].next;
-            while i != a {
+            ear = !grid.any_in_box([x0, y0], [x1, y1], |i| {
+                if !alive[i] || i == a || i == cur || i == b {
+                    return false;
+                }
                 let q = nodes[i].p;
-                if q[0] >= x0
+                q[0] >= x0
                     && q[0] <= x1
                     && q[1] >= y0
                     && q[1] <= y1
@@ -762,12 +851,7 @@ pub(crate) fn triangulate(
                     && q != pb
                     && q != pc
                     && in_tri(pa, pc, pb, q)
-                {
-                    ear = false;
-                    break;
-                }
-                i = nodes[i].next;
-            }
+            });
         }
         if ear || stall > n {
             if !ear {
@@ -776,6 +860,7 @@ pub(crate) fn triangulate(
             tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
             nodes[a].next = b;
             nodes[b].prev = a;
+            alive[cur] = false;
             n -= 1;
             cur = b;
             stall = 0;
