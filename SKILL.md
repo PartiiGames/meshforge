@@ -5,22 +5,22 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
+JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
 
 ## Loop
 
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
-   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` steps back.
+   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
 2. Replies list only news (payloads, select counts, `warnings`), `applied`
    and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
    per changed object.
-3. Ops not below: `meshforge ops OP1 OP2` (one line each); unknown fields
-   are errors. Index: `meshforge ops`.
+3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
+   fields are errors.
 4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
    faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
-   presentation render (no hatch, no depth cue).
+   render; `--skeleton`: bones.
 
-Y up, front +Z, metres; a prop sits on y = 0. Every object is exported:
+Y up, front +Z, metres; props sit on y = 0. All objects export:
 delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
@@ -28,8 +28,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 - `create_primitive` kind, name?, center?=[0,0,0]. `cube`
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
   capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5
-  minor_radius?=0.15; `capsule`
-  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
+  minor_radius?=0.15; `capsule` radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
@@ -57,6 +56,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   smooth? n.
 - `export_glb` path?, objects?.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from.
+  `transfer_weights` object, from; `pose` object, rotations {"knee":[60,0,0]}
+  or reset.
 - Fit: `shrinkwrap` object, target, offset?; `snap_to_surface` object, target,
   align_normal?; `check_poke_through` object, against.

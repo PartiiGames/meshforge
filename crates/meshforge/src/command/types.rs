@@ -489,6 +489,10 @@ pub enum Command {
         /// core never touches the filesystem (the CLI writes it).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// Also write the current pose (see `pose`) as a one-key animation
+        /// clip named `pose`, so a glTF viewer can show it (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pose_clip: Option<bool>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.
@@ -636,6 +640,10 @@ pub enum Command {
         /// core never touches the filesystem (the CLI writes it).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// Write posed objects in their pose (see `pose`; default false:
+        /// the bind pose).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        posed: Option<bool>,
     },
     /// A helix along +Y: by default a tube swept along it (a spring, a
     /// coil) as a new object; with `"output":"path"` only its points (a path
@@ -1042,6 +1050,36 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Poses a skinned object: rotations per joint, stored on the object
+    /// (non-destructive: the bind mesh and its skin are unchanged). Preview
+    /// and `query` show the posed mesh (linear blend skinning); `export_glb`
+    /// writes the bind mesh and skin, and with `pose_clip` the pose as a
+    /// one-key animation.
+    Pose {
+        /// The skinned object (or give `skeleton`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: pose every object bound to this skeleton
+        /// (a body and its clothes) in one undo step.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Joint name -> `[rx, ry, rz]`: Euler angles applied about X, then
+        /// Y, then Z, in the joint's own bind frame (for `create_skeleton`
+        /// joints: the world axes), on top of its bind pose; children
+        /// follow. Joints not named stay in bind pose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotations: Option<std::collections::BTreeMap<String, [f32; 3]>>,
+        /// Angles in degrees (default true); false = radians.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        degrees: Option<bool>,
+        /// Keep the joints already posed and set only these (default false:
+        /// the rotations replace the whole pose).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge: Option<bool>,
+        /// Back to the bind pose (no rotations allowed with it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset: Option<bool>,
+    },
 }
 
 /// `shrinkwrap` mode.
@@ -1277,6 +1315,32 @@ pub struct SkinObjectDetail {
     pub inpainted: Option<usize>,
 }
 
+/// `pose` output, and `query`'s `pose` for a posed object.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct PoseInfo {
+    /// Skeleton the object is bound to.
+    pub skeleton: String,
+    /// Posed joints: `[rx, ry, rz]` Euler degrees (X, then Y, then Z, in
+    /// the joint's bind frame). Empty in bind pose.
+    pub rotations: std::collections::BTreeMap<String, [f32; 3]>,
+    /// Bounding box of the posed mesh (what preview shows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<BBox>,
+    /// Bounding box in bind pose (what edits act on and export writes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bind_bbox: Option<BBox>,
+    /// Largest distance a vertex moved from its bind position.
+    pub max_offset: f32,
+    /// Enclosed volume of the posed mesh (only when it is closed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// The posed mesh has no boundary loops.
+    pub closed: bool,
+    /// `pose` with `skeleton`: every object posed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+}
+
 /// `load_font` output.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FontInfo {
@@ -1459,6 +1523,7 @@ pub const ALL_OPS: &[&str] = &[
     "shrinkwrap",
     "snap_to_surface",
     "check_poke_through",
+    "pose",
 ];
 
 impl Command {
@@ -1522,6 +1587,7 @@ impl Command {
             Command::Shrinkwrap { .. } => "shrinkwrap",
             Command::SnapToSurface { .. } => "snap_to_surface",
             Command::CheckPokeThrough { .. } => "check_poke_through",
+            Command::Pose { .. } => "pose",
         }
     }
 }
@@ -2520,6 +2586,10 @@ pub struct QueryOutput {
     /// object's own mesh, which edits and selectors act on).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cage_bbox: Option<BBox>,
+    /// `bbox` of a posed object: its pose, with the posed box, volume and
+    /// `closed` (`bbox` above stays the bind pose's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose: Option<PoseInfo>,
     /// Current selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
@@ -2739,6 +2809,9 @@ pub struct CommandResult {
     /// `check_poke_through`: where the objects pass through each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poke_through: Option<PokeInfo>,
+    /// `pose`: the object's pose now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose: Option<PoseInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,

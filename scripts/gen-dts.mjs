@@ -42,6 +42,7 @@ function tsType(f, indent) {
     case 'number | number[2]': return 'number | [number, number]';
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
+    case 'joint rotations': return 'Record<string, Vec3>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'string | string[]': return 'string | string[]';
     case 'number | number[3]': return 'number | Vec3';
@@ -254,6 +255,8 @@ const API = `declare module "meshforge" {
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
     poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[]; complete?: false };
+    /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
+    pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

@@ -2592,3 +2592,140 @@ fn preview_beauty_style_round_trip() {
     assert_eq!(r.code, 2, "{} {}", r.stdout, r.stderr);
     assert!(r.stderr.contains("beauty"), "{}", r.stderr);
 }
+
+/// Pixels of `rgb` for which `f(r, g, b)` holds.
+fn count_px(rgb: &[u8], f: impl Fn(u8, u8, u8) -> bool) -> usize {
+    rgb.chunks_exact(3).filter(|p| f(p[0], p[1], p[2])).count()
+}
+
+/// `pose` through a session file, and preview's --pose, --skeleton and
+/// --weights: a cylinder rigged as a two-bone leg (synthetic).
+#[test]
+fn pose_and_rig_previews_round_trip() {
+    let d = tmpdir("pose");
+    let batch = r#"[
+      {"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.2,"height":2,"segments":12,"center":[0,1,0]},
+      {"op":"loop_cut","object":"leg","select":{"edges":"vertical"},"cuts":7},
+      {"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[
+        {"name":"hip","head":[0,0,0]},
+        {"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}]},
+      {"op":"pose","object":"leg","rotations":{"knee":[60,0,0]}}
+    ]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", batch], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let pose = j["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["op"] == "pose")
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(
+        pose["pose"]["rotations"]["knee"][0].as_f64(),
+        Some(60.0),
+        "{j}"
+    );
+    // The session replays the pose: query shows the posed box.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--full",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"query","object":"leg","include":["bbox"]}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let q = &r.json()["result"]["query"];
+    assert!(q["pose"]["bbox"]["max"][2].as_f64().unwrap() > 0.8, "{q}");
+    assert!(q["bbox"]["max"][2].as_f64().unwrap() < 0.3, "bind box: {q}");
+    assert!(
+        (q["pose"]["bind_bbox"]["max"][1].as_f64().unwrap() - 2.0).abs() < 1e-4,
+        "{q}"
+    );
+
+    let png = |args: &[&str], out: &str| -> (Value, Vec<u8>) {
+        let mut a = vec!["preview", "s.mfs", "-o", out, "--size", "128", "--json"];
+        a.extend_from_slice(args);
+        let r = run_in(&d, &a, None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        (r.json(), std::fs::read(d.join(out)).unwrap())
+    };
+    let (j, posed) = png(&[], "posed.png");
+    assert_eq!(j["posed"], json!(["leg"]), "{j}");
+    // --pose overrides the stored pose for this preview only.
+    let (j, straight) = png(&["--pose", r#"{"knee":[0,0,0]}"#], "straight.png");
+    assert_eq!(j["posed"], json!(["leg"]));
+    assert_ne!(fnv(&posed), fnv(&straight));
+    let (_, again) = png(&[], "again.png");
+    assert_eq!(posed, again, "the session was not changed");
+    let (_, _, plain) = decode_png(&posed);
+    let joint = |r: u8, g: u8, b: u8| (r, g, b) == (255, 236, 120);
+    let bone = |r: u8, g: u8, b: u8| (r, g, b) == (70, 215, 255);
+    assert_eq!(count_px(&plain, joint), 0);
+    // In both styles: --skeleton draws joint dots and bone lines over the
+    // mesh; --weights colours the shin red (the knee owns it), the thigh blue.
+    for style in ["debug", "beauty"] {
+        let out = format!("skel-{style}.png");
+        let (j, sk) = png(&["--skeleton", "--style", style], &out);
+        assert_eq!(j["skeleton"], true);
+        assert_eq!(j["style"], style);
+        let (_, _, rgb) = decode_png(&sk);
+        assert!(count_px(&rgb, joint) > 20, "{style}: no joint dots");
+        assert!(count_px(&rgb, bone) > 20, "{style}: no bone lines");
+        let out = format!("w-{style}.png");
+        let (j, w) = png(
+            &["--weights", "knee", "--views", "side", "--style", style],
+            &out,
+        );
+        assert_eq!(j["weights"], "knee");
+        let (_, _, rgb) = decode_png(&w);
+        let red = count_px(&rgb, |r, g, b| r > 110 && r > 2 * g.max(b));
+        let blue = count_px(&rgb, |r, _, b| b > 110 && b > 2 * r);
+        assert!(red > 100 && blue > 100, "{style}: red {red} blue {blue}");
+    }
+    // Errors say what the joints are.
+    let r = run_in(
+        &d,
+        &["preview", "s.mfs", "-o", "x.png", "--weights", "kne"],
+        None,
+    );
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("hip, knee, knee_end"), "{}", r.stderr);
+    let r = run_in(
+        &d,
+        &[
+            "preview",
+            "s.mfs",
+            "-o",
+            "x.png",
+            "--pose",
+            r#"{"kne":[1,0,0]}"#,
+        ],
+        None,
+    );
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("did you mean 'knee'"), "{}", r.stderr);
+    // The clip exports through the CLI.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "s.mfs",
+            "-e",
+            r#"{"op":"export_glb","pose_clip":true,"path":"posed.glb"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let glb = std::fs::read(d.join("posed.glb")).unwrap();
+    let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    assert_eq!(doc["animations"][0]["name"], "pose", "{doc}");
+    let scene = gltf::import(&glb).unwrap();
+    assert_eq!(scene.skeletons[0].len(), 3);
+}

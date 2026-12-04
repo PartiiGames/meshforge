@@ -6,7 +6,7 @@
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
-//!   `detail`, `fit`, `snap`, `poke_through`, export fields, `reverted` / `reapplied`).
+//!   `detail`, `fit`, `snap`, `poke_through`, `pose`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
 //!   are dropped; the reply's `"applied"` counts the commands that ran and
@@ -88,6 +88,7 @@ const PAYLOAD: &[&str] = &[
     "fit",
     "snap",
     "poke_through",
+    "pose",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`
@@ -113,6 +114,7 @@ const VEC_KEYS: &[&str] = &[
     "max",
     "bbox",
     "cage_bbox",
+    "bind_bbox",
     "points",
 ];
 
@@ -525,7 +527,9 @@ impl Session {
                 (Some(_), None) => json!({"name": n, "deleted": true}),
                 (Some(a), Some(b))
                     if Arc::ptr_eq(a, b)
-                        || (a.mesh == b.mesh && a.modifiers.entries() == b.modifiers.entries()) =>
+                        || (a.mesh == b.mesh
+                            && a.modifiers.entries() == b.modifiers.entries()
+                            && a.pose == b.pose) =>
                 {
                     continue
                 }
@@ -546,7 +550,8 @@ impl Session {
 }
 
 /// One object's summary entry: `tris`, `shells`, `boundary_loops`, `bbox`
-/// (of what export writes).
+/// (of what export writes: the bind pose), and `posed: true` when the
+/// object has a pose (`query` `bbox` gives the posed box under `pose`).
 fn summary_entry(o: &SessionObject) -> Value {
     let ev = o.evaluated();
     let mut m = Map::new();
@@ -562,6 +567,9 @@ fn summary_entry(o: &SessionObject) -> Value {
                 b.max.iter().map(|&x| x as f64).collect::<Vec<_>>()
             ]),
         );
+    }
+    if o.pose.is_some() {
+        m.insert("posed".into(), json!(true));
     }
     let mut v = Value::Object(m);
     round_floats(&mut v, BRIEF_SIG_DIGITS);

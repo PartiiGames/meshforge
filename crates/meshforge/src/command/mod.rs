@@ -24,6 +24,7 @@ mod edit_ops;
 mod fit_cmd;
 pub mod hints;
 mod ops_ext;
+mod pose_cmd;
 mod preview;
 mod reply;
 mod rig_cmd;
@@ -44,6 +45,8 @@ mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
 #[cfg(test)]
+mod tests_pose;
+#[cfg(test)]
 mod tests_reply;
 #[cfg(test)]
 mod tests_rig;
@@ -61,6 +64,7 @@ mod types;
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
+pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use reply::{
     ReplyMode, BRIEF_MAX_ITEMS, BRIEF_MAX_LINES, BRIEF_MAX_OBJECTS, BRIEF_MAX_POINTS, GLB_ELIDED,
@@ -151,6 +155,9 @@ pub struct SessionObject {
     /// imported layout, so `uv_unwrap` replaces it without a warning. Cleared
     /// when `uv_unwrap` writes `uv0`; false for imported objects.
     pub(crate) uv0_generated: bool,
+    /// `pose`: joint rotations shown by preview and query (`None` = bind
+    /// pose). The mesh itself stays in bind pose.
+    pub(crate) pose: Option<ObjectPose>,
 }
 
 impl SessionObject {
@@ -204,6 +211,11 @@ enum Saved {
     Modifiers {
         name: String,
         entries: Vec<ModifierEntry>,
+    },
+    /// An object's pose only.
+    Pose {
+        name: String,
+        pose: Option<ObjectPose>,
     },
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
@@ -294,6 +306,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
+        Saved::Pose { pose, .. } => pose.as_ref().map_or(64, |p| p.rotations.len() * 48 + 64),
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
     }
@@ -637,6 +650,11 @@ impl Session {
         self.objects.iter().find(|o| o.name == name).map(|o| &**o)
     }
 
+    /// Names of the session's skeletons, oldest first.
+    pub fn skeleton_list(&self) -> Vec<&str> {
+        self.skeletons.iter().map(|s| s.name.as_str()).collect()
+    }
+
     /// The skeleton called `name`.
     pub fn skeleton(&self, name: &str) -> Option<&Skeleton> {
         self.skeletons
@@ -645,11 +663,11 @@ impl Session {
             .map(|s| &s.skeleton)
     }
 
-    /// Render buffers for object `name` with its modifiers evaluated (see
-    /// [`preview_buffers`]). Face ids index the evaluated mesh.
+    /// Render buffers for object `name` with its modifiers evaluated and
+    /// its pose applied (see [`preview_buffers`] and
+    /// [`Session::display_mesh`]). Face ids index the evaluated mesh.
     pub fn preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
-        self.object(name)
-            .map(|o| preview_buffers(&o.evaluated(), flat))
+        self.display_mesh(name).map(|m| preview_buffers(&m, flat))
     }
 
     /// Render buffers for object `name`'s own mesh (the cage edit commands
@@ -976,6 +994,11 @@ impl Session {
                     copied,
                 }
             }
+            Saved::Pose { name, pose } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let cur = std::mem::replace(&mut self.obj_mut(i).pose, pose);
+                Saved::Pose { name, pose: cur }
+            }
             Saved::Scene {
                 objects,
                 skeletons,
@@ -1120,7 +1143,8 @@ impl Session {
                 let names = match &item {
                     Saved::Object { name, .. }
                     | Saved::Positions { name, .. }
-                    | Saved::Modifiers { name, .. } => vec![name.clone()],
+                    | Saved::Modifiers { name, .. }
+                    | Saved::Pose { name, .. } => vec![name.clone()],
                     Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
                     Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
                     Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
@@ -1350,6 +1374,7 @@ impl Session {
             selection: Selection::empty(),
             modifiers: ModifierStack::new(),
             uv0_generated: false,
+            pose: None,
         }));
     }
 
@@ -2965,12 +2990,14 @@ impl Session {
                 apply_modifiers,
                 z_up,
                 path,
+                posed,
             } => self.export_stl(
                 op,
                 objects,
                 apply_modifiers.unwrap_or(true),
                 z_up.unwrap_or(false),
                 path,
+                posed.unwrap_or(false),
             ),
             Command::ExportGlb {
                 objects,
@@ -2978,6 +3005,7 @@ impl Session {
                 normals,
                 angle_deg,
                 path,
+                pose_clip,
             } => self.export(
                 op,
                 objects,
@@ -2985,6 +3013,7 @@ impl Session {
                 angle_deg,
                 path,
                 apply_modifiers.unwrap_or(true),
+                pose_clip.unwrap_or(false),
             ),
             Command::SetLimits {
                 max_faces,
@@ -3138,6 +3167,23 @@ impl Session {
                 clearance,
                 limit,
             } => self.check_poke_through(op, object, against, clearance, limit),
+            Command::Pose {
+                object,
+                skeleton,
+                rotations,
+                degrees,
+                merge,
+                reset,
+            } => self.pose(
+                tx,
+                op,
+                object,
+                skeleton,
+                rotations,
+                degrees.unwrap_or(true),
+                merge.unwrap_or(false),
+                reset.unwrap_or(false),
+            ),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3407,7 +3453,11 @@ impl Session {
                         evaluated: evaluated_counts(o),
                     })
                 }
-                QueryItem::Bbox => (q.bbox, q.cage_bbox) = object_bboxes(o),
+                QueryItem::Bbox => {
+                    (q.bbox, q.cage_bbox) = object_bboxes(o);
+                    q.pose = self.pose_info(o);
+                    res.warnings.extend(self.pose_unshown_warning(o));
+                }
                 QueryItem::Selection => q.selection = Some(o.selection.info()),
                 QueryItem::Faces => {
                     let ids: Vec<u32> = match &faces {
@@ -3540,6 +3590,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Shrinkwrap { object, .. }
         | Command::SnapToSurface { object, .. }
         | Command::CheckPokeThrough { object, .. } => Some(object),
+        Command::Pose {
+            object, skeleton, ..
+        } => object.as_deref().or(skeleton.as_deref()),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {
