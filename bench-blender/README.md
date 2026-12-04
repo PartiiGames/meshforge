@@ -365,14 +365,146 @@ crowd tiers).
       "times_ms": [118.9, 117.1, 117.1, 116.3, 115.8],   // one per timed repeat, warm-up excluded
       "min_ms": 115.8, "median_ms": 117.1, "mean_ms": 117.1, "stdev_ms": 1.1,
       "expect_match": true,          // output_counts == cases.json expect (if present)
-      "extra": { }                   // optional, case-specific (gltf: glb_bytes, glb_vertices, glb_triangles;
+      "extra": { },                  // optional, case-specific (gltf: glb_bytes, glb_vertices, glb_triangles;
                                      // vertex_normals: repeated_edits {min_ms, median_ms, mean_ms, stdev_ms, impl}, ...)
+      "mem": {                       // untimed memory pass in a fresh process (see "Peak memory"); absent with MESHFORGE_BENCH_MEM=0
+        "status": "ok",              // "unsupported" off Linux, "error" with "error": "…"
+        "method": "linux-vmhwm-clear_refs",
+        "reset_ok": true, "malloc_trim": true,
+        "allocator_reset": "glibc malloc_trim(0) + jemalloc MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0",
+        "rss_before_kib": 412340,    // RSS just before the op (input copy in place)
+        "peak_kib": 498812,          // process peak RSS during the op (VmHWM)
+        "rss_after_kib": 470100,
+        "op_peak_extra_kib": 86472   // peak_kib - rss_before_kib: the op's own memory
+      }
     }
   ]
 }
 ```
 
 `machine.json` (written by the runner through Blender's Python): `hostname`, `os`, `kernel`, `os_release`, `machine`, `cpu_model`, `physical_cores`, `logical_cpus`, `performance_cores` (Mac), `ram_bytes`, `blender_version`, `blender_build_hash`, `python`.
+
+## Peak memory (every case, both sides)
+
+Memory is measured in a **separate, untimed pass**: after a case is timed,
+each side starts a fresh child process of itself for that case
+(`meshforge-bench --mem-pass`, `blender -b -t T --factory-startup --python
+blender_bench.py -- --mem-pass`), so the timed numbers keep exactly the method
+above (the only change on the timed path is one atomic flag read outside the
+clock). In the child, on Linux, both sides do the same steps in the same order:
+
+1. build the input exactly as for timing and prepare one fresh input
+   (meshforge: the case runner and a clone of the input mesh; Blender: the
+   case's `prepare()`), then `gc.collect()` (Blender) and glibc
+   `malloc_trim(0)` on both sides, so freed setup memory is given back
+   instead of reused by the op. meshforge-bench uses the system allocator
+   (glibc), where that is enough. Blender 5.0.1 links **jemalloc** (it
+   exports `malloc`, `mallocx`, `malloc_conf`), which keeps freed pages for
+   10 s (decay) and ignores `malloc_trim`; so the Blender child, and only
+   the child (never the timing process), is started with
+   `MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0`, which returns freed
+   pages at once. `mem.allocator_reset` records which reset ran;
+2. reset the kernel's peak-RSS mark: write `5` to `/proc/self/clear_refs`
+   (Linux 4.0+; sets VmHWM to the current RSS), then read `VmRSS` from
+   `/proc/self/status` (**before**);
+3. run exactly the region the timer covers, once (meshforge: the first
+   `timed()` call of the runner, on the same rayon pool; Blender: `op.run()`
+   with the GC disabled, as timed);
+4. read `VmHWM` (**peak**).
+
+Reported per case under `mem`: `op_peak_extra_kib = peak - before` (the op's
+own resident memory at its highest point, transients and all threads
+included) and `peak_kib` (the process's absolute peak, which for Blender
+includes Blender itself and its scene). `compare.py` prints a second table:
+ours MB, Blender MB, Blender/ours (above 1 means meshforge uses less) and both
+absolute peaks. Ratios are left out when both sides are under 1 MiB, where
+page granularity (4 KiB) and allocator slack dominate.
+
+Why a fresh process: measured in the timing process after the timed repeats,
+the op reuses pages that earlier repeats freed but the allocator kept (glibc's
+`malloc_trim` does not return the top of a worker thread's arena), and the
+delta collapses (subdivide_cc_sphere64_l3 read 0.1 MiB for a 129k-face
+result). In a fresh process the op's allocations land on new pages. Fair: the
+same kernel counter, peak reset and bracketed region on both sides, each
+allocator's freed pages given back before the op (glibc: `malloc_trim`;
+Blender's jemalloc: zero decay), same input bytes, same thread count.
+Without the jemalloc setting Blender's figures were understated wherever
+setup freed memory (measured locally, Blender side, 3 runs each, default vs
+zero decay: stl_import 26 vs 45 MiB, loft_circle_square 0.29 vs 2.36 MiB,
+helix_spring 2-4 vs 2.5-6.5 MiB). Limits: it is the op's first call in the
+process, so any one-time lazy initialisation of either tool counts: for
+Blender's gltf_export the glTF add-on's first call keeps about 14.3 MiB
+resident (a second call keeps 36 KiB; a local check of the first call on a
+cube read 14.1 MiB), and on the tiny cases 0.5-4.5 MiB. The Revolve case
+picks Blender's normal flip with a 16-step probe revolve before the measured
+call (the orientation does not depend on the step count), so the probe
+leaves almost no freed pages behind; a full-size probe made the measured
+call reuse its pages (0 MiB in 2 of 3 rounds; with zero jemalloc decay it
+still reads 8.5-10.6 MiB against 20-26 MiB with the small probe, so the small
+probe stays). Likewise text_ttf's setup
+evaluates probe glyphs (cap height, kerning steps): its memory child gets the
+timing process's probe results (`--mem-setup`) instead of probing again (with
+probes the measured call read 0 MiB; with zero jemalloc decay still only
+0.8-1.0 MiB against 3.3-5.2 MiB with `--mem-setup`, so it stays). RSS counts touched pages, not
+reserved address space. If `clear_refs` is not writable, `method` says
+`noreset (lower bound)` and `status` is `unknown` unless the op raised the
+old peak; off Linux `status` is `unsupported`. `MESHFORGE_BENCH_MEM=0` skips
+the pass on both sides.
+
+### Results: speed and peak memory, every case (2026-12-04, boat.dev xlarge, sandbox bx_986mqhaf, 16 vCPU AMD EPYC, kernel 6.8.0-117, 4 threads, branch `bench-memory` at a82648b on main 2a25ce4)
+
+Median of 3 rounds (each round: every case timed, then its fresh-process
+memory pass, Blender's child with zero jemalloc decay); full gate green in
+the same sandbox before timing. 1-min load at timing start 0.89, at the end
+1.16. MB = MiB; "ours MB" / "Blender MB" = the op's own memory, "peak MB" =
+absolute process peak. Memory ratios only where both sides are above 0 and
+one reaches 1 MiB. Method check on the same VM: 50 MiB touched after a
+210 MiB earlier peak reads 50.0 MiB.
+
+| case | ours ms | Blender ms | speed-up | quality | ours MB | Blender MB | Blender/ours | ours peak MB | Blender peak MB |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| extrude_faces | 7.411 | 393 | 53.01x | match | 10.2 | 78.1 | 7.65x | 57.1 | 652 |
+| subdivide_cc_cube_l2 | 0.003 | 0.489 | 186.36x | match | 0.19 | 2.61 | 13.63x | 4.24 | 297 |
+| subdivide_cc_cube_l3 | 0.009 | 0.818 | 89.69x | match | 0.23 | 0.75 | – | 4.18 | 299 |
+| subdivide_cc_sphere64_l2 | 0.885 | 11.1 | 12.51x | match | 3.48 | 15.6 | 4.47x | 8.00 | 313 |
+| subdivide_cc_sphere64_l3 | 3.477 | 84.1 | 24.18x | match | 14.9 | 73.9 | 4.95x | 19.5 | 371 |
+| mirror_x | 15.5 | 102 | 6.56x | match | 57.9 | 186 | 3.22x | 105 | 509 |
+| merge_by_distance | 48.7 | 861 | 17.67x | match | 85.7 | 139 | 1.62x | 188 | 738 |
+| vertex_normals | 4.801 | 6.626 | 1.38x | within tolerance | 7.00 | 22.0 | 3.14x | 95.6 | 365 |
+| gltf_export | 101 | 758 | 7.49x | match | 192 | 759 | 3.96x | 357 | 1130 |
+| bevel | 4.820 | 23.3 | 4.84x | within tolerance | 7.70 | 29.1 | 3.78x | 16.1 | 323 |
+| bevel_s1 | 5.030 | 22.0 | 4.38x | match | 7.19 | 27.3 | 3.80x | 15.6 | 329 |
+| bevel_s2 | 4.370 | 29.8 | 6.81x | match | 7.29 | 29.4 | 4.03x | 15.7 | 326 |
+| bevel_s5 | 5.565 | 30.3 | 5.45x | within tolerance | 8.08 | 31.3 | 3.88x | 16.5 | 329 |
+| boolean_union | 8.540 | 157 | 18.39x | match | 10.7 | 60.9 | 5.68x | 17.4 | 356 |
+| boolean_difference | 18.3 | 455 | 24.84x | match | 17.6 | 73.9 | 4.20x | 23.4 | 370 |
+| uv_unwrap_pack | 70.6 | 33.1 | 0.47x | within tolerance | 23.4 | 6.82 | 0.29x | 33.4 | 335 |
+| uv_project_pack | 7.335 | 29.0 | 3.96x | within tolerance | 12.2 | 5.50 | 0.45x | 22.3 | 336 |
+| uv_project_body | 4.709 | 11.1 | 2.36x | within tolerance | 6.02 | 1.71 | 0.28x | 11.8 | 313 |
+| decimate_50pct | 930 | 6589 | 7.09x | differs | 382 | 623 | 1.63x | 471 | 967 |
+| decimate_50pct_guard | 4421 | 6637 | 1.50x | differs | 497 | 623 | 1.25x | 586 | 967 |
+| decimate_10pct | 1933 | 10607 | 5.49x | differs | 396 | 606 | 1.53x | 484 | 944 |
+| decimate_10pct_guard | 11757 | 10806 | 0.92x | differs | 509 | 602 | 1.18x | 598 | 944 |
+| revolve_vase | 5.163 | 8.392 | 1.63x | match | 15.7 | 19.8 | 1.26x | 19.8 | 318 |
+| loft_circle_square | 0.534 | 11.3 | 21.12x | match | 1.82 | 2.30 | 1.26x | 5.95 | 295 |
+| sweep_pipe_knot | 2.058 | 2.967 | 1.44x | within tolerance | 9.31 | 8.07 | 0.87x | 13.4 | 303 |
+| helix_spring | 0.333 | 1.523 | 4.57x | within tolerance | 2.45 | 2.38 | 0.97x | 6.36 | 299 |
+| text_ttf | 1.189 | 2.160 | 1.82x | within tolerance | 1.79 | 4.55 | 2.54x | 5.84 | 299 |
+| array_linear | 0.578 | 1.605 | 2.78x | match | 3.09 | 4.58 | 1.48x | 7.40 | 299 |
+| array_linear_merge | 6.001 | 8.629 | 1.44x | match | 20.1 | 25.2 | 1.25x | 24.4 | 322 |
+| array_radial | 0.013 | 0.418 | 31.24x | match | 0.34 | 0.20 | – | 4.58 | 295 |
+| stl_export | 11.6 | 26.9 | 2.33x | match | 17.9 | 3.07 | 0.17x | 43.6 | 306 |
+| stl_import | 15.1 | 32.9 | 2.19x | match | 53.9 | 45.5 | 0.84x | 89.9 | 360 |
+
+Speed: geometric mean 5.98x over 32 cases, 24 at 2x or better.
+Memory: geometric mean Blender/ours 1.85x over 30 cases (both sides > 0, one side >= 1 MiB); meshforge uses less in 23 of 30. Without stl_export: 2.01x (stl_export alone pulls the mean down 8%).
+
+Our memory is stable to about 2% between rounds; Blender's varies more
+(revolve 20-28 MB, sweep 8-12 MB, array_linear 3-9 MB, the tiny cases
+0.6-4.7 MB). stl_export pulls the memory mean down about 8% (Blender writes
+triangles to the file as it goes, 3.1 MB; we build the buffer first,
+17.9 MB). meshforge also uses more memory on the UV cases, sweep and STL
+import; helix is even.
 
 ## meshforge-bench: the contract for the Rust side
 

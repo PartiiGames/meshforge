@@ -17,6 +17,10 @@ A case whose meshforge result has `extra.repeated_edits` (vertex_normals: the
 cached path, topology index reused) gets a second row, "<case> (repeated
 edits)", against the same Blender time; that row is informational and is not
 counted in the geometric mean or the 2x tally.
+A second table gives peak memory per op from the untimed memory pass of the
+same run (README "Peak memory"): the op's own extra resident memory (peak RSS
+during the op minus RSS just before it), Blender/ours ratio (above 1 means
+meshforge uses less), and both processes' absolute peaks.
 Standard library only.
 """
 
@@ -72,6 +76,62 @@ def counts_match(a, b, tol=None):
             return abs(x - y) <= tol[k] * max(abs(x), abs(y), 1)
         return x == y
     return all(ok(k) for k in COUNT_KEYS)
+
+
+def fmt_mb(kib):
+    if kib is None:
+        return "–"
+    mb = kib / 1024.0
+    if mb >= 100:
+        return "%.0f" % mb
+    if mb >= 10:
+        return "%.1f" % mb
+    return "%.2f" % mb
+
+
+def mem_of(c):
+    """(op extra KiB, absolute peak KiB, method) of a case's memory pass, or Nones."""
+    m = (c or {}).get("mem") or {}
+    if c is None or c.get("status") != "ok" or m.get("status") != "ok":
+        return None, None, m.get("method") or m.get("error")
+    return m.get("op_peak_extra_kib"), m.get("peak_kib"), m.get("method")
+
+
+def print_memory(names, bcases, mcases):
+    rows = []
+    for n in names:
+        mo, mp, mm = mem_of(mcases.get(n))
+        bo, bp, bm = mem_of(bcases.get(n))
+        rows.append((n, mo, bo, mp, bp, mm, bm))
+    if not any(r[1] is not None or r[2] is not None for r in rows):
+        return
+    print("\n### Peak memory per op (untimed memory pass, fresh process per case, same run)\n")
+    print("| case | ours MB | Blender MB | Blender/ours | ours peak MB | Blender peak MB |")
+    print("|---|---:|---:|---:|---:|---:|")
+    ratios = []
+    methods = set()
+    for n, mo, bo, mp, bp, mm, bm in rows:
+        # Under 1 MiB the page-granular numbers are noise: no ratio.
+        if mo is not None and bo is not None and max(mo, bo) >= 1024 and mo > 0 and bo > 0:
+            r = bo / mo
+            ratios.append(r)
+            rs = "**%.2fx**" % r if r >= 2.0 else "%.2fx" % r
+        elif mo is not None and bo is not None and mo == 0 and bo >= 1024:
+            rs = "ours 0"
+        elif mo is not None and bo is not None and bo == 0 and mo >= 1024:
+            rs = "Blender 0"
+        else:
+            rs = "–"
+        methods.update(x for x in (mm, bm) if x)
+        print("| %s | %s | %s | %s | %s | %s |" % (n, fmt_mb(mo), fmt_mb(bo), rs, fmt_mb(mp), fmt_mb(bp)))
+    print()
+    if ratios:
+        geo = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
+        print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side and neither side 0: **%.2fx**; "
+              "%d of %d use less memory in meshforge." % (len(ratios), geo, sum(r > 1.0 for r in ratios), len(ratios)))
+    print("MB = MiB. 'ours MB' / 'Blender MB': peak RSS during the op minus RSS just before it (the op's own memory, "
+          "transients included); 'peak MB': the process's absolute peak during the op. Method: %s." % (
+              ", ".join(sorted(methods)) or "–"))
 
 
 def main(argv=None):
@@ -192,6 +252,7 @@ def main(argv=None):
                 verdicts[qc.get("verdict")] = verdicts.get(qc.get("verdict"), 0) + 1
         print("Quality verdicts (ours vs Blender, same run): %s." % ", ".join(
             "%d %s" % (c, v) for v, c in sorted(verdicts.items())))
+    print_memory(names, bcases, mcases)
     st = b.get("startup_ms")
     if st:
         print("Blender start-up (not included above): median %.0f ms." % st["median_ms"])

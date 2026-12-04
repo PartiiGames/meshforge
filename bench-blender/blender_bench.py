@@ -874,13 +874,21 @@ class Revolve(ModifierApply):
         self.segments = int(p["segments"])
         # Untimed: Blender's face orientation depends on the profile's direction;
         # pick use_normal_flip so the solid faces outwards (what a user checks).
+        # The probe uses few steps (the orientation does not depend on the step
+        # count), so it leaves almost no freed pages for the measured call
+        # (README "Peak memory"); MESHFORGE_BENCH_REVOLVE_PROBE_FULL=1 probes
+        # at full size, to check both give the same flip.
         self.flip = False
+        full = os.environ.get("MESHFORGE_BENCH_REVOLVE_PROBE_FULL") == "1"
+        self.segments = int(p["segments"]) if full else min(16, int(p["segments"]))
         obj = new_object("probe", me.copy())
         m = self._screw(obj)
         bpy.ops.object.modifier_apply(modifier=m.name)
         info = mesh_closed_volume(obj.data)
         self.flip = (info["signed_volume"] or 0.0) < 0.0
         remove_object(obj)
+        self.segments = int(p["segments"])
+        print("REVOLVE-PROBE steps=%d flip=%s" % (int(p["segments"]) if full else min(16, int(p["segments"])), self.flip))
 
     def _screw(self, obj):
         m = obj.modifiers.new("screw", "SCREW")
@@ -1096,6 +1104,16 @@ class Text:
         self.body = p["text"]
         self.depth = float(p["depth"])
         self.res = int(p["curve_segments"])
+        setup = case.get("_mem_setup")
+        if setup:
+            # Memory-pass child: the timing process's probe results, so no
+            # untimed probe evaluations leave freed pages for the measured
+            # call (README "Peak memory").
+            self.h_at_size1 = setup["h_at_size1"]
+            self.depth_at_size1 = setup["depth_at_size1"]
+            self.size = setup["size"]
+            self.kerns = [tuple(k) for k in setup["kerns"]]
+            return
         cu = self._curve("H", 1.0)
         obj = new_object("probe", cu)
         dg = bpy.context.evaluated_depsgraph_get()
@@ -1135,6 +1153,10 @@ class Text:
                 if not (1e-5 < step < 1.0):
                     raise ValueError(f"kerning step {step} for {a + c!r} out of range")
                 self.kerns.append((i - 1, a + c, v, step, v * world_per_unit_font / step))
+
+    def mem_setup(self):
+        return {"h_at_size1": self.h_at_size1, "depth_at_size1": self.depth_at_size1,
+                "size": self.size, "kerns": [list(k) for k in self.kerns]}
 
     def _curve(self, body, size):
         cu = bpy.data.curves.new("text", "FONT")
@@ -1425,6 +1447,8 @@ def script_args():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--machine-out", default=None)
     ap.add_argument("--mesh-out", default=None, help="directory for the result meshes (bench-quality)")
+    ap.add_argument("--mem-pass", action="store_true", help="child mode: one untimed op call per case, prints MEM <json>")
+    ap.add_argument("--mem-setup", default=None, help="child mode: JSON probe results from the timing process")
     return ap.parse_args(argv)
 
 
@@ -1444,6 +1468,76 @@ def summarize(times):
     }
 
 
+# --------------------------------------------------------------------------
+# Memory pass (Linux): peak resident memory of the op itself. One extra,
+# untimed repeat after all timed repeats, same method as meshforge-bench
+# (README "Peak memory"): malloc_trim(0), prepare, reset the kernel's peak-RSS
+# mark (write "5" to /proc/self/clear_refs), read VmRSS, run the op, read VmHWM.
+# --------------------------------------------------------------------------
+
+def _proc_status_kib(*keys):
+    out = {}
+    with open("/proc/self/status") as f:
+        for line in f:
+            k, _, v = line.partition(":")
+            if k in keys:
+                out[k] = int(v.split()[0])
+    return out
+
+
+def _malloc_trim():
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+# Untimed probe results of the timing process, handed to the memory child
+# (`--mem-setup`), for cases whose setup evaluates the op itself (text).
+MEM_SETUP = {}
+
+
+JEMALLOC_RESET = "dirty_decay_ms:0,muzzy_decay_ms:0"
+
+
+def mem_pass(op, i):
+    if not os.path.exists("/proc/self/status"):
+        return {"status": "unsupported", "method": "none (no /proc)"}
+    op.prepare(i)
+    gc.collect()
+    trimmed = _malloc_trim()
+    gc.disable()
+    try:
+        before = _proc_status_kib("VmHWM")
+        try:
+            with open("/proc/self/clear_refs", "w") as f:
+                f.write("5")
+            reset_ok = True
+        except OSError:
+            reset_ok = False
+        rss0 = _proc_status_kib("VmRSS")["VmRSS"]
+        op.run()
+        after = _proc_status_kib("VmHWM", "VmRSS")
+    finally:
+        gc.enable()
+    op.finish()
+    peak = after["VmHWM"]
+    return {
+        "status": "ok" if (reset_ok or peak > before["VmHWM"]) else "unknown",
+        "method": "linux-vmhwm-clear_refs" if reset_ok else "linux-vmhwm-noreset (lower bound)",
+        "reset_ok": reset_ok,
+        "malloc_trim": trimmed,
+        "allocator_reset": "glibc malloc_trim(0)%s" % (
+            " + jemalloc MALLOC_CONF=" + JEMALLOC_RESET if JEMALLOC_RESET in os.environ.get("MALLOC_CONF", "") else ""),
+        "rss_before_kib": rss0,
+        "peak_kib": peak,
+        "rss_after_kib": after["VmRSS"],
+        "op_peak_extra_kib": max(0, peak - rss0),
+    }
+
+
 def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     gen = GENERATORS[case["input"]["generator"]]
     t0 = time.perf_counter()
@@ -1456,6 +1550,8 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     if impl_name not in impls:
         raise ValueError("op %s has no impl %r (have %s)" % (case["op"], impl_name, sorted(impls)))
     op = impls[impl_name](base, case)
+    if hasattr(op, "mem_setup"):
+        MEM_SETUP[case["name"]] = op.mem_setup()
 
     times = []
     out_counts, extra = None, {}
@@ -1505,6 +1601,47 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     if extra:
         res["extra"] = extra
     return res
+
+
+def mem_child(case, impl_name="default"):
+    """--mem-pass child: setup, then one untimed op call, measured."""
+    gen = GENERATORS[case["input"]["generator"]]
+    pos, sizes, corners = gen(**case["input"]["params"])
+    base = build_mesh(case["name"] + "_input", pos, sizes, corners)
+    del pos, sizes, corners
+    op = OPS[case["op"]][impl_name](base, case)
+    try:
+        return mem_pass(op, 0)
+    finally:
+        if hasattr(op, "close"):
+            op.close()
+
+
+def spawn_mem_child(args, name, threads):
+    """Runs the memory pass of one case in a fresh Blender process (README "Peak memory")."""
+    cmd = [bpy.app.binary_path, "-b"] + (["-t", str(threads)] if threads else []) + [
+        "--factory-startup", "--python", os.path.abspath(__file__), "--",
+        "--cases", os.path.abspath(args.cases), "--case", name, "--mem-pass", "--impl", args.impl]
+    if threads is not None:
+        cmd += ["--threads", str(threads)]
+    if name in MEM_SETUP:
+        cmd += ["--mem-setup", json.dumps(MEM_SETUP[name])]
+    # Blender links jemalloc, which keeps freed pages (10 s decay) where the
+    # measured call would reuse them; the child (never the timing process)
+    # returns them at once, as malloc_trim does for glibc on our side.
+    env = dict(os.environ)
+    env["MALLOC_CONF"] = ",".join(x for x in (env.get("MALLOC_CONF"), JEMALLOC_RESET) if x)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"status": "error", "error": "spawn: %r" % e}
+    for line in p.stdout.splitlines():
+        if line.startswith("MEM "):
+            try:
+                return json.loads(line[4:])
+            except ValueError as e:
+                return {"status": "error", "error": "bad MEM line: %r" % e}
+    return {"status": "error", "error": "child exit %s: %s" % (p.returncode, (p.stderr or p.stdout)[-300:])}
 
 
 def machine_info():
@@ -1626,6 +1763,7 @@ def main():
     }
 
     rc = 0
+    done = []
     for name in names:
         case = by_name.get(name)
         if case is None:
@@ -1635,6 +1773,15 @@ def main():
             print("SKIP %s (planned)" % name)
             continue
         bpy.ops.wm.read_factory_settings(use_empty=True)
+        if args.mem_pass:
+            try:
+                if args.mem_setup:
+                    case = dict(case, _mem_setup=json.loads(args.mem_setup))
+                m = mem_child(case, args.impl)
+            except Exception as e:
+                m = {"status": "error", "error": repr(e)}
+            print("MEM " + json.dumps(m))
+            continue
         try:
             res = run_case(case, threads, repeat, warmup, args.impl, args.mesh_out)
         except Exception as e:
@@ -1648,6 +1795,17 @@ def main():
                 "" if res.get("expect_match", True) else "  (DIFFERS FROM cases.json expect)"))
         if args.out:
             merge_out(args.out, header, res)
+        done.append(res)
+    # Peak memory: untimed, after every case is timed (as meshforge-bench), one
+    # fresh Blender process per case, so no timed case follows a memory child.
+    if os.environ.get("MESHFORGE_BENCH_MEM", "1") != "0":
+        for res in done:
+            if res["status"] != "ok":
+                continue
+            res["mem"] = spawn_mem_child(args, res["name"], argv_threads)
+            print("MEMORY %s %s" % (res["name"], json.dumps(res["mem"])))
+            if args.out:
+                merge_out(args.out, header, res)
     return rc
 
 

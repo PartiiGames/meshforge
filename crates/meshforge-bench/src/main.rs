@@ -25,6 +25,8 @@ use meshforge_bench::meshfile::MeshFile;
 use serde_json::{json, Value};
 use std::hint::black_box;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 mod shapes;
@@ -39,10 +41,13 @@ struct Args {
     case: Vec<String>,
     out: String,
     mesh_out: Option<String>,
+    /// Child mode of the memory pass: one case, one untimed op call, prints
+    /// `MEM <json>` and writes nothing else.
+    mem_pass: bool,
 }
 
 fn usage() -> &'static str {
-    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]"
+    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]\n       env MESHFORGE_BENCH_MEM=0 skips the memory pass (one child process per case, see README \"Peak memory\")"
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -50,6 +55,7 @@ fn parse_args() -> Result<Args, String> {
     let (mut cases, mut threads, mut repeat, mut warmup, mut out) = (None, None, None, None, None);
     let mut case = Vec::new();
     let mut mesh_out = None;
+    let mut mem_pass = false;
     let num = |s: Option<String>, f: &str| -> Result<usize, String> {
         s.ok_or(format!("{f} needs a value"))?
             .parse::<usize>()
@@ -64,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
             "--case" => case.push(it.next().ok_or("--case needs a value")?),
             "--out" => out = Some(it.next().ok_or("--out needs a value")?),
             "--mesh-out" => mesh_out = Some(it.next().ok_or("--mesh-out needs a value")?),
+            "--mem-pass" => mem_pass = true,
             "-h" | "--help" => return Err(usage().to_string()),
             x => return Err(format!("unknown option {x}\n{}", usage())),
         }
@@ -78,8 +85,13 @@ fn parse_args() -> Result<Args, String> {
         repeat,
         warmup,
         case,
-        out: out.ok_or("--out is required")?,
+        out: if mem_pass {
+            out.unwrap_or_default()
+        } else {
+            out.ok_or("--out is required")?
+        },
         mesh_out,
+        mem_pass,
     })
 }
 
@@ -435,9 +447,171 @@ fn counts(m: &Mesh) -> Value {
 type Runner = Box<dyn Fn(Mesh) -> Result<(f64, Mesh, Value), String>>;
 
 fn timed<T>(f: impl FnOnce() -> T) -> (f64, T) {
+    // Armed only in the untimed memory pass (one swap otherwise, outside the clock).
+    let mem = MEM_ARMED.swap(false, Ordering::SeqCst).then(mem::begin);
     let t = Instant::now();
     let r = f();
-    (t.elapsed().as_secs_f64() * 1000.0, r)
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    if let Some(b) = mem {
+        *MEM_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(mem::end(b));
+    }
+    (ms, r)
+}
+
+/// Set by `mem_pass`: the next `timed` call (the op's first, the same region
+/// the timer covers) records its peak memory into `MEM_SAMPLE`.
+static MEM_ARMED: AtomicBool = AtomicBool::new(false);
+static MEM_SAMPLE: Mutex<Option<Value>> = Mutex::new(None);
+
+/// Peak resident memory of one op, Linux only (README "Peak memory"); the
+/// Blender side (blender_bench.py `mem_pass`) does the same steps.
+mod mem {
+    use serde_json::{json, Value};
+
+    fn status_kib(key: &str) -> Option<u64> {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        s.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+            .and_then(|v| v.split_whitespace().next()?.parse().ok())
+    }
+
+    pub struct Begin {
+        reset_ok: bool,
+        hwm_before: u64,
+        rss_before: u64,
+    }
+
+    /// Resets the kernel's peak-RSS mark (VmHWM) to the current RSS and
+    /// reads the RSS just before the op.
+    pub fn begin() -> Option<Begin> {
+        let hwm_before = status_kib("VmHWM")?;
+        let reset_ok = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+        let rss_before = status_kib("VmRSS")?;
+        Some(Begin {
+            reset_ok,
+            hwm_before,
+            rss_before,
+        })
+    }
+
+    pub fn end(b: Option<Begin>) -> Value {
+        let Some(b) = b else {
+            return json!({ "status": "unsupported", "method": "none (no /proc)" });
+        };
+        let (Some(peak), Some(rss_after)) = (status_kib("VmHWM"), status_kib("VmRSS")) else {
+            return json!({ "status": "unsupported", "method": "none (no VmHWM)" });
+        };
+        json!({
+            "status": if b.reset_ok || peak > b.hwm_before { "ok" } else { "unknown" },
+            "method": if b.reset_ok { "linux-vmhwm-clear_refs" } else { "linux-vmhwm-noreset (lower bound)" },
+            "reset_ok": b.reset_ok,
+            "malloc_trim": super::trim_supported(),
+            "allocator_reset": "glibc malloc_trim(0) (system allocator)",
+            "rss_before_kib": b.rss_before,
+            "peak_kib": peak,
+            "rss_after_kib": rss_after,
+            "op_peak_extra_kib": peak.saturating_sub(b.rss_before),
+        })
+    }
+}
+
+/// Returns freed heap pages to the OS (glibc), so the memory pass cannot
+/// reuse pages left resident by earlier repeats; Blender's side does the same.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: glibc's malloc_trim takes no pointers and is thread-safe.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim() {}
+fn trim_supported() -> bool {
+    cfg!(all(target_os = "linux", target_env = "gnu"))
+}
+
+/// Memory-pass child (`--mem-pass`, a fresh process per case): setup and the
+/// input copy on the main thread, malloc_trim, then one untimed op call on the
+/// rayon pool (as timed), its first `timed()` region measured.
+fn mem_pass(case: &Value, pool: &rayon::ThreadPool) -> Value {
+    let out = (|| -> Result<Value, String> {
+        let input = case.get("input").ok_or("input missing")?;
+        let gen = gen_input(input)?;
+        let base = if input["generator"].as_str() == Some("none") {
+            Mesh::new()
+        } else {
+            gen.mesh()?
+        };
+        drop(gen);
+        // The op runs on the pool, as timed (the runner is not Send, so it is
+        // prepared there too); its untimed preparation happens before the trim.
+        pool.install(|| {
+            let (_, runner) = prepare(case, input)?;
+            let m = base.clone();
+            trim();
+            *MEM_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            MEM_ARMED.store(true, Ordering::SeqCst);
+            let r = runner(m);
+            MEM_ARMED.store(false, Ordering::SeqCst);
+            let sample = MEM_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match (r, sample) {
+                (Err(e), _) => Err(e),
+                (Ok(_), None) => Err("op did not call timed()".into()),
+                (Ok(_), Some(v)) => Ok(v),
+            }
+        })
+    })();
+    out.unwrap_or_else(|e| json!({ "status": "error", "error": e }))
+}
+
+/// Runs the memory pass of one case in a fresh child process of this binary.
+fn mem_child(args: &Args, name: &str) -> Value {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return json!({ "status": "error", "error": format!("current_exe: {e}") }),
+    };
+    let child = std::process::Command::new(exe)
+        .args(["--cases", &args.cases, "--threads", &args.threads.to_string()])
+        .args(["--case", name, "--mem-pass"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return json!({ "status": "error", "error": format!("spawn: {e}") }),
+    };
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut s);
+        s
+    });
+    // Same limit as the Blender side (3600 s).
+    let deadline = Instant::now() + std::time::Duration::from_secs(3600);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("timeout after 3600 s".to_string());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => break Err(format!("wait: {e}")),
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    match status {
+        Err(e) => json!({ "status": "error", "error": e }),
+        Ok(st) => text
+            .lines()
+            .find_map(|l| l.strip_prefix("MEM "))
+            .and_then(|j| serde_json::from_str(j).ok())
+            .unwrap_or_else(|| json!({ "status": "error", "error": format!("child exit {st}") })),
+    }
 }
 
 fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
@@ -1068,6 +1242,15 @@ fn main() -> ExitCode {
         }
     };
 
+    if args.mem_pass {
+        for c in &selected {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mem_pass(c, &pool)))
+                .unwrap_or_else(|_| json!({ "status": "error", "error": "panic" }));
+            println!("MEM {r}");
+        }
+        return ExitCode::SUCCESS;
+    }
+
     let mut results = Vec::new();
     let mut failed = false;
     for c in selected {
@@ -1098,6 +1281,15 @@ fn main() -> ExitCode {
             r.get("output_counts").cloned().unwrap_or(Value::Null)
         );
         results.push(r);
+    }
+    // Peak memory: untimed, after every case is timed, one fresh process per case.
+    if std::env::var("MESHFORGE_BENCH_MEM").as_deref() != Ok("0") {
+        for r in results.iter_mut().filter(|r| r["status"] == "ok") {
+            let name = r["name"].as_str().unwrap_or("?").to_string();
+            let m = mem_child(&args, &name);
+            println!("MEMORY {name} {m}");
+            r["mem"] = m;
+        }
     }
 
     let version = match git_sha() {
