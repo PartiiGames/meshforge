@@ -760,3 +760,161 @@ fn helix_and_thread_commands() {
         "{e}"
     );
 }
+
+/// Winding number of `q` against the object's surface (fan-triangulated
+/// faces): about 1 inside the solid, 0 outside.
+fn winding(s: &Session, name: &str, q: [f32; 3]) -> f64 {
+    let m = &s.object(name).unwrap().mesh;
+    let mut w = 0.0f64;
+    for f in m.faces() {
+        let v: Vec<[f64; 3]> = m
+            .face_vertices(f)
+            .map(|v| {
+                let p = m.pos[v.index()];
+                [0, 1, 2].map(|i| (p[i] - q[i]) as f64)
+            })
+            .collect();
+        for i in 1..v.len() - 1 {
+            let (a, b, c) = (v[0], v[i], v[i + 1]);
+            let n = |x: [f64; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+            let d = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+            let cr = [
+                b[1] * c[2] - b[2] * c[1],
+                b[2] * c[0] - b[0] * c[2],
+                b[0] * c[1] - b[1] * c[0],
+            ];
+            let (la, lb, lc) = (n(a), n(b), n(c));
+            let den = la * lb * lc + d(a, b) * lc + d(b, c) * la + d(c, a) * lb;
+            w += 2.0 * d(a, cr).atan2(den);
+        }
+    }
+    w / (4.0 * std::f64::consts::PI)
+}
+
+/// The agent benchmark's L bracket (ms_bracket start file: 12 vertices,
+/// 20 triangles), as object `bracket`.
+fn bench_bracket(s: &mut Session) {
+    let p: Vec<[f32; 3]> = vec![
+        [-40.0, 0.0, -30.0],
+        [-40.0, 0.0, 30.0],
+        [-40.0, 60.0, 30.0],
+        [-40.0, 60.0, 22.0],
+        [-40.0, 8.0, 22.0],
+        [-40.0, 8.0, -30.0],
+        [40.0, 0.0, -30.0],
+        [40.0, 0.0, 30.0],
+        [40.0, 60.0, 30.0],
+        [40.0, 60.0, 22.0],
+        [40.0, 8.0, 22.0],
+        [40.0, 8.0, -30.0],
+    ];
+    let t: [u32; 60] = [
+        4, 5, 0, 10, 6, 11, 4, 0, 1, 10, 7, 6, 4, 1, 2, 10, 8, 7, 4, 2, 3, 10, 9, 8, 0, 7, 1, 0, 6,
+        7, 1, 8, 2, 1, 7, 8, 2, 9, 3, 2, 8, 9, 3, 10, 4, 3, 9, 10, 4, 11, 5, 4, 10, 11, 5, 6, 0, 5,
+        11, 6,
+    ];
+    let mesh = Mesh::from_triangles(&p, &t).unwrap();
+    s.objects.push(std::sync::Arc::new(SessionObject {
+        name: "bracket".into(),
+        mesh,
+        skeleton: None,
+        selection: Selection::empty(),
+        modifiers: crate::modifiers::ModifierStack::new(),
+        uv0_generated: false,
+    }));
+}
+
+/// Agent benchmark ms_bracket, step 3: a 4 mm round on the top front edge
+/// after two drilled holes and a slot. The `between` selection also takes
+/// the holes' and the slot's rim facets (their walls face +z), whose tiny
+/// edges cannot take 4 mm; the clamp used to shrink every edge to 3.5%,
+/// the 80 mm top edge included. Now only those rims are clamped.
+#[test]
+fn bevel_clamp_is_local_bench_bracket() {
+    let mut s = Session::new();
+    bench_bracket(&mut s);
+    ok(
+        &mut s,
+        json!([
+            {"op":"create_primitive","kind":"cylinder","name":"c1","radius":4,"height":20,"segments":48,"center":[-25,4,-10]},
+            {"op":"create_primitive","kind":"cylinder","name":"c2","radius":4,"height":20,"segments":48,"center":[25,4,-10]},
+            {"op":"boolean","object":"bracket","with":"c1","mode":"difference"},
+            {"op":"boolean","object":"bracket","with":"c2","mode":"difference"},
+            {"op":"delete_object","object":"c1"},
+            {"op":"delete_object","object":"c2"}
+        ]),
+    );
+    ok(
+        &mut s,
+        json!([
+            {"op":"create_primitive","kind":"cube","name":"sb","size":[32,8,20],"center":[0,40,26]},
+            {"op":"create_primitive","kind":"cylinder","name":"sl","radius":4,"height":20,"segments":48,"center":[-16,40,26]},
+            {"op":"transform","object":"sl","target":"object","rotate_deg":[90,0,0],"pivot":"bbox_center"},
+            {"op":"create_primitive","kind":"cylinder","name":"sr","radius":4,"height":20,"segments":48,"center":[16,40,26]},
+            {"op":"transform","object":"sr","target":"object","rotate_deg":[90,0,0],"pivot":"bbox_center"},
+            {"op":"boolean","object":"bracket","with":"sb","mode":"difference"},
+            {"op":"boolean","object":"bracket","with":"sl","mode":"difference"},
+            {"op":"boolean","object":"bracket","with":"sr","mode":"difference"},
+            {"op":"delete_object","object":"sb"},
+            {"op":"delete_object","object":"sl"},
+            {"op":"delete_object","object":"sr"}
+        ]),
+    );
+    assert!(
+        winding(&s, "bracket", [0.0, 59.6, 29.6]) > 0.5,
+        "corner solid before"
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"bracket","select":{"edges":"between","a":{"faces_facing":[0,1,0]},"b":{"faces_facing":[0,0,1]}},"width":4,"segments":16,"profile":0.5}),
+    );
+    let w = warnings(&r);
+    assert!(w.contains("on 15 of the 16 bevelled edges"), "{w}");
+    assert!(w.contains("the other 1 keeps the full width"), "{w}");
+    // The top edge got the full 4 mm round: the corner is cut away, the
+    // material 4 mm in is kept.
+    for x in [-20.0, 0.0, 20.0, 35.0] {
+        assert!(
+            winding(&s, "bracket", [x, 59.6, 29.6]) < 0.5,
+            "x {x}: corner cut"
+        );
+    }
+    for q in [[0.0, 59.5, 27.0], [0.0, 59.6, 22.4], [0.0, 46.0, 26.0]] {
+        assert!(winding(&s, "bracket", q) > 0.5, "{q:?} solid");
+    }
+    let v = ok(
+        &mut s,
+        json!({"op":"query","object":"bracket","include":["volume","validate","closed"]}),
+    );
+    assert_eq!(v["query"]["closed"], true);
+    assert_eq!(v["query"]["validate"]["valid"], true, "{v}");
+    let vol = v["query"]["volume"].as_f64().unwrap();
+    assert!((vol - 68150.9).abs() < 0.01 * 68150.9, "volume {vol}");
+}
+
+/// Minimal case: an L bracket with one small square hole through the
+/// upright. The hole's floor rim (2.8 mm and 1.2 mm edges) is selected with
+/// the top edge; it is clamped, the top edge is not.
+#[test]
+fn bevel_clamp_is_local_square_hole() {
+    let mut s = Session::new();
+    bench_bracket(&mut s);
+    ok(
+        &mut s,
+        json!([
+            {"op":"create_primitive","kind":"cube","name":"sb","size":[4,4,20],"center":[0,40,26]},
+            {"op":"boolean","object":"bracket","with":"sb","mode":"difference"},
+            {"op":"delete_object","object":"sb"}
+        ]),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"bracket","select":{"edges":"between","a":{"faces_facing":[0,1,0]},"b":{"faces_facing":[0,0,1]}},"width":4,"segments":1}),
+    );
+    let w = warnings(&r);
+    assert!(w.contains("bevelled edges") && w.contains("keep"), "{w}");
+    // Chamfer of the top front edge: 4 mm down and 4 mm in. The point
+    // 1 mm in from both faces is cut; 3 mm in from both is kept.
+    assert!(winding(&s, "bracket", [10.0, 59.0, 29.0]) < 0.5);
+    assert!(winding(&s, "bracket", [10.0, 57.5, 27.5]) > 0.5);
+}

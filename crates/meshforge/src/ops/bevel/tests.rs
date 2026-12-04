@@ -524,3 +524,61 @@ fn face_outline_matches_reference_counts() {
         outward(&m, [0.0; 3]);
     }
 }
+
+/// Clamping is per cluster: a tiny cube's edge that cannot take the width
+/// is clamped, while a far-away big cube's edge in the same mesh keeps the
+/// full width (the clamp used to be one global scale).
+#[test]
+fn clamp_is_local_to_interacting_edges() {
+    let big = Mesh::cube(2.0);
+    let mut small = Mesh::cube(0.1);
+    for p in small.pos.iter_mut() {
+        p[0] += 5.0;
+    }
+    let mut m = crate::ops::join_meshes(&[&big, &small]).unwrap();
+    let nv_big = big.vertex_slots() as u32;
+    let (eb, es) = (edge(&m, 0, 2), edge(&m, nv_big, nv_big + 2));
+    let r = bevel_edges(&mut m, &[eb, es], 0.3, 1, 0.5, &opts()).unwrap();
+    m.validate().unwrap();
+    assert_eq!((r.bevelled_edges, r.clamped_edges), (2, 1));
+    assert!(
+        r.clamp_factor < 0.34,
+        "small cube clamped: {}",
+        r.clamp_factor
+    );
+    let has = |x: f32, z: f32| {
+        m.vertices().any(|v| {
+            (m.pos[v.index()][0] - x).abs() < 1e-5 && (m.pos[v.index()][2] - z).abs() < 1e-5
+        })
+    };
+    // Big cube: edge x = z = -1 along y, offset 0.3 into both faces.
+    assert!(
+        has(-0.7, -1.0) && has(-1.0, -0.7),
+        "big cube edge got the full width"
+    );
+    // Small cube: edge x = 4.95, z = -0.05, clamped below 0.05.
+    assert!(!has(4.95 + 0.3, -0.05));
+
+    // Without clamping, the same input keeps both widths (and reports 1).
+    let mut m2 = crate::ops::join_meshes(&[&big, &small]).unwrap();
+    let o = BevelOptions {
+        clamp_overlap: false,
+        ..opts()
+    };
+    let r2 = bevel_edges(&mut m2, &[eb, es], 0.3, 1, 0.5, &o).unwrap();
+    assert_eq!((r2.clamp_factor, r2.clamped_edges), (1.0, 0));
+}
+
+/// Two bevelled edges of one cube that meet at a corner form one cluster:
+/// when one of them cannot take the width, both shrink (each strip keeps
+/// one width and the corner stays consistent).
+#[test]
+fn clamp_shrinks_a_connected_cluster_together() {
+    let mut m = Mesh::cube(2.0);
+    let all = all_edges(&m);
+    let r = bevel_edges(&mut m, &all, 1.5, 1, 0.5, &opts()).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.clamped_edges, r.bevelled_edges);
+    assert!(r.clamp_factor < 1.0);
+    outward(&m, [0.0; 3]);
+}

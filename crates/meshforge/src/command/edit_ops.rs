@@ -210,10 +210,23 @@ pub(crate) fn bevel(
         ));
     }
     if r.clamp_factor < 1.0 {
-        warnings.push(format!(
-            "width clamped to {:.1}% so the bevels do not overlap",
-            r.clamp_factor * 100.0
-        ));
+        if r.clamped_edges > 0 && r.clamped_edges < r.bevelled_edges {
+            warnings.push(format!(
+                "width clamped to {:.1}% on {} of the {} bevelled edges so the bevels do not overlap; the other {} the full width",
+                r.clamp_factor * 100.0,
+                r.clamped_edges,
+                r.bevelled_edges,
+                match r.bevelled_edges - r.clamped_edges {
+                    1 => "1 keeps".to_string(),
+                    n => format!("{n} keep"),
+                }
+            ));
+        } else {
+            warnings.push(format!(
+                "width clamped to {:.1}% so the bevels do not overlap",
+                r.clamp_factor * 100.0
+            ));
+        }
     }
     Ok(OpOutcome {
         select_faces: Some(r.new_faces),

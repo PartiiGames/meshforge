@@ -21,7 +21,13 @@
 //!
 //! All node offsets are linear in the bevel width, so clamping computes them
 //! once at full width, finds the largest scale `c <= 1` at which no two
-//! nodes on one edge pass each other, and places them at `c`.
+//! nodes on one edge pass each other, and places them at `c`. The scale is
+//! found per **cluster**: the bevelled vertices joined by bevelled edges and
+//! by edges that carry nodes from both ends (the only nodes that can pass
+//! each other). Separate clusters do not interact, so a tight spot (say the
+//! tiny facets of a drilled hole's rim) shrinks only its own cluster, not a
+//! long edge elsewhere on the part. A bevelled edge's two ends are always
+//! in one cluster, so each strip keeps one width.
 
 use super::assemble::Out;
 use super::patch::{self, Patch};
@@ -74,7 +80,19 @@ pub(super) struct EdgeBevel<'a> {
 }
 
 pub(super) struct EdgePlanOut {
+    /// Smallest cluster scale (1 = nothing clamped).
     pub(super) clamp_factor: f32,
+    /// Bevelled edges in clusters scaled below 1.
+    pub(super) clamped_edges: usize,
+}
+
+fn find(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        let g = parent[parent[i as usize] as usize];
+        parent[i as usize] = g;
+        i = g;
+    }
+    i
 }
 
 fn unit(m: &Mesh, v: u32, h: u32) -> (Vec3, f32) {
@@ -220,8 +238,10 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
             comb: Vec::new(),
         });
     }
-    // Phase 2: clamp.
-    let mut c = 1.0f32;
+    // Phase 2: clamp, per cluster (see the module docs). `cs[i]` is the
+    // scale of plan `i`.
+    let mut cs = vec![1.0f32; plans.len()];
+    let mut clamped_edges = 0usize;
     if p.clamp {
         let ne = m.halfedge_slots() / 2;
         let mut along = vec![[0.0f32; 2]; ne];
@@ -259,6 +279,21 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
                 }
             }
         }
+        let ends = |e: usize| {
+            [
+                vplan_of[m.he[2 * e].from as usize],
+                vplan_of[m.he[2 * e + 1].from as usize],
+            ]
+        };
+        let mut parent: Vec<u32> = (0..plans.len() as u32).collect();
+        for (e, a) in along.iter().enumerate() {
+            let [p0, p1] = ends(e);
+            if p0 != NONE && p1 != NONE && (p.bev[e] || (a[0] > 0.0 && a[1] > 0.0)) {
+                let (r0, r1) = (find(&mut parent, p0), find(&mut parent, p1));
+                parent[r0.max(r1) as usize] = r0.min(r1);
+            }
+        }
+        let mut cc = vec![1.0f32; plans.len()];
         for (e, a) in along.iter().enumerate() {
             let s = a[0] + a[1];
             if s > 1e-12 {
@@ -266,12 +301,22 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
                     m.pos[m.he[2 * e].from as usize],
                     m.pos[m.he[2 * e + 1].from as usize],
                 ));
-                c = c.min(CLAMP_MARGIN * l / s);
+                // Nodes sit only at ends with a plan; both ends of an edge
+                // with nodes at both are in one cluster.
+                let [p0, p1] = ends(e);
+                let r = find(&mut parent, if a[0] > 0.0 && p0 != NONE { p0 } else { p1 });
+                cc[r as usize] = cc[r as usize].min(CLAMP_MARGIN * l / s);
             }
         }
+        for (i, c) in cs.iter_mut().enumerate() {
+            *c = cc[find(&mut parent, i as u32) as usize];
+        }
+        clamped_edges = (0..m.halfedge_slots() / 2)
+            .filter(|&e| p.bev[e] && cs[vplan_of[m.he[2 * e].from as usize] as usize] < 1.0)
+            .count();
     }
     // Phase 3: nodes.
-    for vp in plans.iter_mut() {
+    for (vp, &c) in plans.iter_mut().zip(&cs) {
         let v = vp.v;
         let pv = m.pos[v as usize];
         let k_n = vp.hs.len();
@@ -416,7 +461,7 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         };
     }
     // Phase 4: profiles.
-    for vp in plans.iter_mut() {
+    for (vp, &c) in plans.iter_mut().zip(&cs) {
         let k_n = vp.hs.len();
         let pv = m.pos[vp.v as usize];
         let ctrl_is_v = matches!(
@@ -563,7 +608,10 @@ pub(super) fn plan(out: &mut Out<'_>, p: &EdgeBevel<'_>) -> EdgePlanOut {
         }
         patch::fill(out, &pt, p.table);
     }
-    EdgePlanOut { clamp_factor: c }
+    EdgePlanOut {
+        clamp_factor: cs.iter().copied().fold(1.0, f32::min),
+        clamped_edges,
+    }
 }
 
 /// Interior points of a profile from node `l` to node `r` with centre `o`;
