@@ -1039,6 +1039,22 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                         let fr = fold(crest_v, &pc, &cv.tris, &panel);
                         let shr = if SHOULDER_POSES.contains(&pose) { shoulder_folds(crest_v, &pc, &cv.tris, cv, kc) } else { 0 };
                         let want = format!("{body}/{top}/{ct}/{pose}");
+                        // HLAB_GK_NECKDIAG (design §21.15): the skin vertices this cut's
+                        // neck-through counts, each with the gap to the cut top along its
+                        // ray (the first of 3..30 mm that hits), and the uncut collar
+                        // vertices this cut keeps (within 0.16 k of the neck joint)
+                        if std::env::var("HLAB_GK_NECKDIAG").is_ok_and(|d| d.split(';').any(|x| x == want)) {
+                            for &v in &zone {
+                                let Some(n) = normalize3(nb[v]) else { continue };
+                                if !(gw.hit(&pw, &topc.tris, pb[v], n, 0.0, 0.02) && !gc.hit(&pc, &cv.tris, pb[v], n, 0.0, 0.003)) {
+                                    continue;
+                                }
+                                let gap = [0.004f32, 0.005, 0.006, 0.008, 0.010, 0.015, 0.020, 0.030].into_iter().find(|&t| gc.hit(&pc, &cv.tris, pb[v], n, 0.0, t)).map_or("none <= 30 mm".to_string(), |t| format!("<= {:.0} mm", t * 1000.0));
+                                eprintln!("NECKDIAG {want} {label} counted s{v} at {} (to the neck {:.1} cm) gap {gap}", cm(crest_b[v]), length(sub(crest_b[v], neck)) * 100.0);
+                            }
+                            let kept: Vec<usize> = rmap.iter().copied().filter(|&u| length(sub(trest[u], neck)) < 0.16 * kc).collect();
+                            eprintln!("NECKDIAG {want} {label} kept collar {} : {}", kept.len(), kept.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(","));
+                        }
                         if std::env::var("HLAB_GK_EDGES").is_ok_and(|d| d.split(';').any(|x| x == want)) {
                             let (uj, uw): (&[[usize; 4]], &[[f32; 4]]) = match ours.iter().find(|o| o.0 == *rows) {
                                 Some(o) => (&o.1, &o.2),
