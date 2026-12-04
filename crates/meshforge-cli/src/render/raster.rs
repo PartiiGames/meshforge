@@ -202,9 +202,9 @@ impl Canvas {
                     if z > self.z[i] {
                         let col = shade(w0, w1, w2);
                         let j = i * 3;
-                        for k in 0..3 {
-                            let dst = self.rgb[j + k] as f32 / 255.0;
-                            self.rgb[j + k] = to_u8(col[k] * a + dst * (1.0 - a));
+                        for (px, &c) in self.rgb[j..j + 3].iter_mut().zip(&col) {
+                            let dst = *px as f32 / 255.0;
+                            *px = to_u8(c * a + dst * (1.0 - a));
                         }
                     }
                 } else if z > self.z[i] {
