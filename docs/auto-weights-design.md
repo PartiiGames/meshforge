@@ -3746,3 +3746,49 @@ move): 87.7% of hlab's baseline cut triangles come back identical. Calibrated wi
 on the rebuilt baseline cut (GR `hlabR`): at game the measures hold (folds over 80: 262 = 262;
 sh.top 1,230 = 1,230; neck over bound 41 vs 40; 46 cells worse and 93 better by >10 deg); at phone
 they don't (neck over bound 177 vs 105). Individual cells can be off (tee big shrug 74.9 vs 34.7).
+
+### 21.11 The true re-cut, and the hero_tee big shrug fold on the cut (boat bx_eg8ap83h, meshforge d7935d3)
+
+**The true re-cut.** hlab sent each cell's exact decimator input (full-precision positions,
+UVs, f32 weights in all 4 slots, morphs, importance, target, border weight 100), with its output.
+Replayed unchanged through the private build of hlab's reducer (measure only, git-ignored, never in
+this repo): **96 of 96 identical** (kept vertices and triangles); the cut maps match hlab's 96 of
+96. With our W2/W6 rows swapped in (empty slots on joint 0, as hlab's tool does): **93 of 96** of
+hlab's real W2/W6 maps reproduced exactly; the 3 others are phone cells one vertex apart (the
+`fit` retry count, and so the target, can change with the weights). Positions: the uncut top plus
+hlab's stand-off (1 mm game, 3 mm phone); hlab's tucks (a few mm on a few vertices) are not
+reproduced. Calibration, hlab's rows on its own re-cut against its shipped cut (1,680 cells per
+tier): game 6 worse / 35 better by >10 deg, folds over 80 250 vs 262, neck-through 40 = 40;
+phone 9 / 76, 84 vs 89, 107 vs 105. The 87.7% triangle rebuild is retired.
+
+hero_tee, big shrug, game, true re-cut: sweatshirt W2 109.4 (hlab's authoritative 109), hlab's
+rows 71.2 = shipped. Tee: hlab's rows give 74.9 on the exact triangles against 34.7 shipped, so
+that cell is decided by the tucks we don't reproduce; our W2 64.0 there is not a score.
+
+**Mechanism (man_htpack sweatshirt).** The worst cut edge is u1656-u1646 on the collar rib, front
+right, 7.9 cm from the neck joint and 1.5 cm below it (not the shoulder line, not the side). The
+same edge is the uncut top's worst too: ours 75.3, hlab 62.4. The cut keeps the rib's two vertex
+rows, 2-4 mm apart, and joins them with slivers (here f737, edges 0.4/2.5/2.8 cm) beside long
+triangles (f736, 3.4/2.5/2.0 cm), across a 61.5 deg rest crease. A sliver's normal turns with mm-level
+relative motion of its two close corners, so the cut amplifies small row differences: ours
+75 -> 109, hlab 62 -> 71.
+
+It is the rows, not the cut: on the **same** W2 cut, hlab's rows give 71.2 and ours 109.4. The
+shoulder-line corner (u1643) is the same in both (RightShoulder 0.37-0.38, Neck 0.32-0.33). The
+rib corners differ: Neck ours 0.52 / 0.53 / 0.57 (u1656 / u1646 / u1648), hlab 0.37 / 0.45 /
+0.48, the skin under them 0.34 / 0.44 / 0.49 (plus hl_neck02 0.15 / 0.12 / 0.11); Spine2 ours
+0.24-0.26, hlab 0.30-0.36. Ours carries more Neck than the skin's own Neck share, by 0.08-0.18:
+the collar rule folded hl_neck02 into Neck and then blended the zone to its mean (a mean over the
+whole collar band, back of the neck included). Across f736 our Neck share rises 0.20 from the
+shoulder line to the rib; hlab's rises 0.04. The uncut cutting-line triangles follow their uncut
+vertices to within 1 mm (both row sets), so it is not a long triangle across a gradient that the
+uncut top bends round.
+
+W8 (above-neck joints dropped, renormalised) left the cut fold at 109.0: the zone blend and its
+smoothing come after the drop and pull the rib back toward the band's mean. (W8's rows at these
+vertices were not dumped.)
+
+**What the data points to:** the collar zone's blend toward the band mean raises the rib's Neck
+share above the skin's own. A candidate (not run): in the collar zone, no row's neck-group share
+above its skin source's own neck-group share (the above-neck joints dropped), with the smoothing
+kept.
