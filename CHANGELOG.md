@@ -33,6 +33,18 @@ For game code written against rc.1, the short upgrade guide is
   - merge by distance: 5 sorted neighbour walks instead of 13;
   - text: strip index for side windings (capped at 8 entries per piece),
     grid for the ear test.
+- `text_ttf` a further 1.90x on top of that, byte-identical output
+  (content hashes of 256 text builds equal: TrueType and built-in font,
+  curve segments 1-64, bevels, per-glyph). Median of 20 paired
+  before/after runs, `meshforge-bench --threads 4`, boat.dev xlarge
+  (16 vCPU, shared hardware; job ab-final, perf-text 5f36503 against
+  addf182): 1.71 ms -> 0.90 ms.
+  - simple contours that do not touch (the usual glyph) skip the
+    per-piece winding casts and chaining;
+  - a failed ear test is remembered while its neighbours and the blocking
+    point stay; the ear-test grid drops cut points;
+  - the split sweep filters pairs by y range and side; cap assembly
+    computes each ring's points and UVs once.
 
 ### Changed (breaking)
 
