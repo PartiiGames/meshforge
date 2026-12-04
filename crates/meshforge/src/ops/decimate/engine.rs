@@ -1018,11 +1018,18 @@ impl Work {
         let mut wa = [0u32; MAX_WEDGES];
         let mut na = 0;
         let mut la = 0;
+        // The largest point error of the live triangles of both ends (for
+        // the queue estimate; see `Work::estimate`).
+        let track = self.params.track;
+        let mut terr = 0f32;
         for &t in self.tris_of(a) {
             if !self.alive_tri(t) {
                 continue;
             }
             la += 1;
+            if track {
+                terr = terr.max(self.terr[t as usize]);
+            }
             let tv = self.tv[t as usize];
             if tv.contains(&b) {
                 if nadj == 2 {
@@ -1058,6 +1065,9 @@ impl Work {
                 continue;
             }
             lb += 1;
+            if track {
+                terr = terr.max(self.terr[t as usize]);
+            }
             let w = self.wedge_at(t, b);
             if !wb[..nb].contains(&w) {
                 if nb == MAX_WEDGES {
@@ -1285,7 +1295,7 @@ impl Work {
                 plan.vh_exact = exact;
                 self.combine(plan.cands[0].cost, h)
             } else {
-                self.estimate(&plan)
+                self.estimate(&plan, terr)
             };
         }
         Some(plan)
@@ -1521,16 +1531,10 @@ impl Work {
     /// is predicted to add (its quadric cost times the running ratio of
     /// measured to quadric error), whichever is larger. The exact cost is
     /// measured when the entry is popped; an underestimate is requeued.
-    fn estimate(&self, pl: &Plan) -> f64 {
+    /// `terr`: the largest `Work::terr` of the live triangles of both ends.
+    fn estimate(&self, pl: &Plan, terr: f32) -> f64 {
         let (a, b) = (pl.gone, pl.keep);
-        let mut h = self.verr[a as usize].max(self.verr[b as usize]) as f64;
-        for v in [a, b] {
-            for &t in self.tris_of(v) {
-                if self.alive_tri(t) {
-                    h = h.max(self.terr[t as usize] as f64);
-                }
-            }
-        }
+        let h = self.verr[a as usize].max(self.verr[b as usize]).max(terr) as f64;
         let q = pl.cands[0].cost;
         self.combine(q, h.max(self.ratio * q))
     }
