@@ -523,6 +523,7 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_preview(
     file: &str,
     out: &str,
@@ -582,17 +583,21 @@ fn render_preview(
     } else {
         objects
     };
-    // A model file is drawn with its own normals (flat, smooth or custom,
-    // as the game will show them) unless --shading says otherwise; if any
-    // object has none (not in the file, or dropped by an edit in
-    // --commands) the sheet uses the export default.
-    if !shading_given && !is_mfs && render::all_have_normals(&session, &names) {
-        opts.shading = render::Shading::Keep;
-    }
     let posed = match &pose {
         Some(p) => preview_pose(&mut session, &names, p)?,
         None => Vec::new(),
     };
+    // A model file is drawn with its own normals (flat, smooth or custom,
+    // as the game will show them) unless --shading says otherwise; if any
+    // object has none (not in the file, or dropped by an edit in
+    // --commands), or the sheet is posed, it uses the export default.
+    if !shading_given
+        && !is_mfs
+        && posed.is_empty()
+        && render::all_have_normals(&session, &names)
+    {
+        opts.shading = render::Shading::Keep;
+    }
     let t0 = std::time::Instant::now();
     if let Some(layer) = uv {
         let (png, charts) =
