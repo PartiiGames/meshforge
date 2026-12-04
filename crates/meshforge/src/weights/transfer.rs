@@ -965,10 +965,11 @@ fn neck_collar(
             }
             t
         } else {
-            skin.iter().map(|x| Influence { bone: x.bone, weight: x.weight / ss_ }).collect()
+            // (kept as `g * w / sum` below: W2's recorded hashes)
+            skin.clone()
         };
         for x in &target {
-            let add = g * x.weight;
+            let add = if v5 { g * x.weight } else { g * x.weight / ss_ };
             match out.iter_mut().find(|o| o.bone == x.bone) {
                 Some(o) => o.weight += add,
                 None => out.push(Influence { bone: x.bone, weight: add }),

@@ -926,41 +926,115 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
     // the format is a guess at WEIGHTS_FORMAT.md until it arrives): per
     // vertex of the top primitive, in its order, 4 joint names and 4
     // weights, tab separated
-    // HLAB_GK_WRITE=<dir> (and HLAB_GK_WRITE_VARIANTS, default w2):
-    // <dir>/<variant>/<body>/<top>/<tier>.weights.tsv, hlab's
-    // WEIGHTS_FORMAT: one row per vertex of the GLB's primitive 1 in its
-    // order, 4 joint names then 4 weights. Seam copies (split vertices at the
-    // same position) must carry identical rows: checked, a failure panics.
+    // HLAB_GK_WRITE=<dir> (and HLAB_GK_WRITE_VARIANTS, default w2): hlab's
+    // `hlab-garment-weights/1` TSV, <dir>/<variant>/<body>/<top>/
+    // weights_<hero|budget>.tsv: one row per vertex of the kit GLB's top
+    // primitive in its order, 4 joint names then 4 weights (each f32
+    // written exactly), `-` and 0 for an empty slot. Checked before
+    // writing: the row count is the GLB's `top_vertices`, every row sums to
+    // 1 within 1e-4, and seam copies (vertices at the same position) agree
+    // within 1e-4 (hlab rejects the file otherwise); the file reads back
+    // bit for bit through `read_weights_tsv`.
+    let mesh = if tier == "hero" { "hero" } else { "budget" };
     if let Some(dir) = std::env::var_os("HLAB_GK_WRITE") {
         let wv = std::env::var("HLAB_GK_WRITE_VARIANTS").unwrap_or_else(|_| "w2".into());
+        let top_vertices = ex["top_vertices"].as_u64().expect("top_vertices") as usize;
         for (var, oj, ow, _) in ours.iter().filter(|o| wv.split(',').any(|x| x == o.0)) {
-            let rows: Vec<Vec<(usize, f32)>> = (0..oj.len())
+            let rows: Vec<Vec<(String, f32)>> = (0..oj.len())
                 .map(|v| {
                     let mut r: Vec<(usize, f32)> = (0..4).map(|q| (oj[v][q], ow[v][q])).collect();
                     r.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                    r
+                    r.into_iter().map(|(j, w)| if w > 0.0 { (topc.names[j].clone(), w) } else { ("-".to_string(), 0.0) }).collect()
                 })
                 .collect();
-            let mut seam: HashMap<[u32; 3], usize> = HashMap::new();
-            for v in 0..rows.len() {
-                let key = topc.raw[v].map(f32::to_bits);
-                if let Some(&u) = seam.get(&key) {
-                    let same = rows[u].iter().zip(&rows[v]).all(|(a, b)| (a.1 == 0.0 && b.1 == 0.0) || (a.0 == b.0 && a.1.to_bits() == b.1.to_bits()));
-                    assert!(same, "{body} {top} {tier} {var}: seam copies v{u} and v{v} differ: {:?} vs {:?}", rows[u], rows[v]);
-                } else {
-                    seam.insert(key, v);
-                }
+            assert_eq!(rows.len(), top_vertices, "{body} {top} {tier}: rows against top_vertices");
+            for (v, r) in rows.iter().enumerate() {
+                let s: f32 = r.iter().map(|x| x.1).sum();
+                assert!((s - 1.0).abs() <= 1e-4, "{body} {top} {tier} {var}: row {v} sums to {s}");
             }
+            check_seams(&topc.raw, &rows, &format!("{body} {top} {tier} {var}"));
+            let mut text = String::from("joint1\tjoint2\tjoint3\tjoint4\tweight1\tweight2\tweight3\tweight4\n");
+            for r in &rows {
+                text += &format!("{}\t{}\n", r.iter().map(|x| x.0.clone()).collect::<Vec<_>>().join("\t"), r.iter().map(|x| format!("{}", x.1)).collect::<Vec<_>>().join("\t"));
+            }
+            assert_eq!(read_weights_tsv(&text), rows, "{body} {top} {tier} {var}: the file does not read back");
             let d = PathBuf::from(&dir).join(var).join(body).join(top);
             std::fs::create_dir_all(&d).unwrap();
-            let mut text = String::new();
-            for r in &rows {
-                text += &format!("{}\t{}\n", r.iter().map(|x| topc.names[x.0].clone()).collect::<Vec<_>>().join("\t"), r.iter().map(|x| format!("{:.6}", x.1)).collect::<Vec<_>>().join("\t"));
-            }
-            std::fs::write(d.join(format!("{tier}.weights.tsv")), text).unwrap();
+            std::fs::write(d.join(format!("weights_{mesh}.tsv")), text).unwrap();
         }
+    }
+    // HLAB_GK_TEMPLATES=<dir>: hlab's own weights (gunzipped
+    // <body>/<top>/weights_<mesh>.tsv) through the reader: the row count,
+    // the seams, and the GLB's 8-bit weights within 2/255 per joint (8-bit rounding, renormalised), so
+    // the reader and the vertex order are hlab's
+    if let Some(dir) = std::env::var_os("HLAB_GK_TEMPLATES") {
+        let f = PathBuf::from(dir).join(body).join(top).join(format!("weights_{mesh}.tsv"));
+        let rows = read_weights_tsv(&std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
+        assert_eq!(rows.len(), topc.raw.len(), "{body} {top} {tier}: template rows");
+        check_seams(&topc.raw, &rows, &format!("{body} {top} {tier} template"));
+        let mut worst = 0.0f32;
+        for v in 0..rows.len() {
+            for q in 0..4 {
+                let name = short(&topc.names[topc.joints[v][q]]);
+                let t: f32 = rows[v].iter().filter(|x| short(&x.0) == name).map(|x| x.1).sum();
+                if topc.weights[v][q] > 0.0 {
+                    worst = worst.max((t - topc.weights[v][q]).abs());
+                }
+            }
+        }
+        assert!(worst <= 2.0 / 255.0, "{body} {top} {tier}: template against the GLB's weights, worst {worst}");
+        println!("GT\t{body}\t{top}\t{tier}\t{}\t{worst:.5}", rows.len());
     }
     for l in lines {
         println!("{l}");
     }
+}
+
+/// Reads hlab's `hlab-garment-weights/1` TSV: rows of 4 joint names and 4
+/// weights; a first row whose fifth field is not a number, `#` rows and
+/// blank rows are skipped; `-` or empty names are empty slots.
+fn read_weights_tsv(text: &str) -> Vec<Vec<(String, f32)>> {
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        if l.trim().is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = l.split('\t').collect();
+        assert_eq!(f.len(), 8, "line {}: {} fields", i + 1, f.len());
+        let Ok(w0) = f[4].trim().parse::<f64>() else {
+            assert!(out.is_empty(), "line {}: weight {:?}", i + 1, f[4]);
+            continue;
+        };
+        let mut r = Vec::with_capacity(4);
+        for q in 0..4 {
+            let w = if q == 0 { w0 } else { f[4 + q].trim().parse::<f64>().unwrap() } as f32;
+            let n = f[q].trim();
+            r.push(if n.is_empty() || n == "-" { ("-".to_string(), 0.0) } else { (n.to_string(), w) });
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// Seam copies (vertices at the same position, as hlab checks) must agree
+/// within 1e-4 per joint, or hlab rejects the file.
+fn check_seams(pos: &[P3], rows: &[Vec<(String, f32)>], what: &str) {
+    let mut first: HashMap<[u32; 3], usize> = HashMap::new();
+    let mut bad = Vec::new();
+    for v in 0..rows.len() {
+        let key = pos[v].map(f32::to_bits);
+        match first.get(&key) {
+            Some(&u) => {
+                let names: std::collections::BTreeSet<&str> = rows[u].iter().chain(&rows[v]).filter(|x| x.1 > 0.0).map(|x| x.0.as_str()).collect();
+                let w = |r: &[(String, f32)], n: &str| r.iter().filter(|x| x.0 == n).map(|x| x.1).sum::<f32>();
+                if names.iter().any(|n| (w(&rows[u], n) - w(&rows[v], n)).abs() > 1e-4) {
+                    bad.push((u, v));
+                }
+            }
+            None => {
+                first.insert(key, v);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{what}: {} seam pairs differ, first {:?}", bad.len(), &bad[..bad.len().min(5)]);
 }
