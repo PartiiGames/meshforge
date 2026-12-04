@@ -263,6 +263,46 @@ impl Shading {
     }
 }
 
+/// What the sheet is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// For checking a model (the default): back faces hatched magenta and
+    /// counted, depth cue, view-relative lighting.
+    Debug,
+    /// For showing a model: back faces in their material colour (lit as
+    /// seen), key + fill + hemisphere light, 2x2 supersampled, no depth cue.
+    /// Back faces are still counted in the reply, not drawn.
+    Beauty,
+}
+
+pub const STYLE_NAMES: &[&str] = &["debug", "beauty"];
+
+impl Style {
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Debug => "debug",
+            Style::Beauty => "beauty",
+        }
+    }
+
+    pub fn parse(s: &str) -> CliResult<Style> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "debug" => Ok(Style::Debug),
+            "beauty" => Ok(Style::Beauty),
+            other => {
+                let near = nearest(other, STYLE_NAMES.iter().copied(), 1);
+                let mut h = format!(
+                    "valid: debug (the default: back faces hatched, depth cue) or beauty (presentation)"
+                );
+                if !near.is_empty() {
+                    h = format!("did you mean '{}'? {h}", near[0]);
+                }
+                Err(CliError::usage(format!("unknown style '{other}'")).hint(h))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
     /// Pixel size of each (square) view tile.
@@ -281,6 +321,9 @@ pub struct RenderOptions {
     pub depth_cue: bool,
     /// Colour faces by their material (false: every face the default grey).
     pub materials: bool,
+    /// Debug (hatch, depth cue) or beauty (presentation). Beauty never
+    /// draws the depth cue, whatever `depth_cue` says.
+    pub style: Style,
 }
 
 impl RenderOptions {
@@ -297,6 +340,7 @@ impl RenderOptions {
             per_object: false,
             depth_cue: true,
             materials: true,
+            style: Style::Debug,
         }
     }
 }
@@ -320,6 +364,9 @@ struct Item {
     /// Display-space base colour of each triangle's material (`None`: the
     /// default grey).
     tri_color: Vec<Option<Rgb>>,
+    /// Per triangle, the triangle across the edge opposite each corner
+    /// (`u32::MAX`: a boundary or non-manifold edge).
+    nbr: Vec<[u32; 3]>,
     edges: Vec<[u32; 2]>,
     sel_verts: Vec<u32>,
 }
@@ -472,17 +519,51 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 edges.push([a.raw(), b.raw()]);
             }
         }
+        let nbr = tri_neighbours(&tris);
         out.push(Item {
             pos,
             nrm,
             tris,
             tri_sel,
             tri_color,
+            nbr,
             edges,
             sel_verts,
         });
     }
     Ok(out)
+}
+
+/// For each triangle, the triangle sharing the edge opposite each corner
+/// (`u32::MAX` when the edge has no single partner).
+fn tri_neighbours(tris: &[[u32; 3]]) -> Vec<[u32; 3]> {
+    let mut by_edge: std::collections::HashMap<(u32, u32), (u32, u8, u32)> =
+        std::collections::HashMap::with_capacity(tris.len() * 2);
+    for (t, tri) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (tri[(k + 1) % 3], tri[(k + 2) % 3]);
+            let key = (a.min(b), a.max(b));
+            let e = by_edge.entry(key).or_insert((t as u32, k as u8, 0));
+            e.2 += 1;
+        }
+    }
+    let mut out = vec![[u32::MAX; 3]; tris.len()];
+    for (t, tri) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (tri[(k + 1) % 3], tri[(k + 2) % 3]);
+            let &(first, _, n) = &by_edge[&(a.min(b), a.max(b))];
+            if n != 2 {
+                continue;
+            }
+            if first as usize != t {
+                out[t][k] = first;
+                // The first triangle's slot for this edge.
+                let fk = by_edge[&(a.min(b), a.max(b))].1 as usize;
+                out[first as usize][fk] = t as u32;
+            }
+        }
+    }
+    out
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -506,9 +587,15 @@ fn render_view(
     opts: &RenderOptions,
 ) -> (Canvas, BackStats) {
     let size = opts.size as usize;
-    let mut cv = Canvas::new(size, size, BG).with_ids();
-    // Per triangle id of this tile (items in order): is it back-facing?
+    let beauty = opts.style == Style::Beauty;
+    // Beauty draws the geometry at 2x2 and averages it down (anti-aliasing).
+    let ss: usize = if beauty { 2 } else { 1 };
+    let mut cv = Canvas::new(size * ss, size * ss, BG).with_ids();
+    // Per triangle id of this tile (items in order): is it back-facing, and
+    // its screen-space depth gradient (dz/dx, dz/dy per pixel), which tells
+    // a depth jump from a steep but continuous surface (see `outlines`).
     let mut back: Vec<bool> = Vec::new();
+    let mut grads: Vec<[f32; 2]> = Vec::new();
     let (r, u, bk) = view.basis();
     // Frame: extents of every vertex used by a triangle or an edge.
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -528,22 +615,27 @@ fn render_view(
         }
     }
     if !lo[0].is_finite() {
-        return (cv, BackStats::default());
+        return (Canvas::new(size, size, BG), BackStats::default());
     }
     let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
     let margin = 0.09;
     let s = size as f32 * (1.0 - 2.0 * margin) / ext;
     let (cx, cy) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
     let half = size as f32 * 0.5;
-    let project = |p: [f32; 3]| Sv {
-        x: (dot(p, r) - cx) * s + half,
-        y: half - (dot(p, u) - cy) * s,
+    // `k`: pixels per output pixel (1, or `ss` for the geometry pass).
+    let project = |p: [f32; 3], k: f32| Sv {
+        x: ((dot(p, r) - cx) * s + half) * k,
+        y: (half - (dot(p, u) - cy) * s) * k,
         z: dot(p, bk),
     };
     let bias = (hi[2] - lo[2]).max(ext) * 0.004;
     // Back faces are nudged this much towards the camera, so one lying on
     // a front face (an inward extrusion's walls on the old sides) wins the
     // tie cleanly instead of z-fighting; far below any real wall thickness.
+    // Near a silhouette edge (a back face meeting a front face of the same
+    // surface) the nudge fades and turns into a push away: on the edge the
+    // two tie exactly, and the front face must win there, or every pixel
+    // whose centre falls on the edge shows as a back-face speck.
     let back_bias = (hi[2] - lo[2]).max(ext) * 2e-4;
 
     let l1 = norm([
@@ -557,9 +649,22 @@ fn render_view(
         0.6 * r[2] - 0.3 * u[2] + 0.5 * bk[2],
     ]);
     let light = |n: [f32; 3], albedo: Rgb| -> Rgb {
+        let f = 1.0 - dot(n, bk).max(0.0);
+        if beauty {
+            // Hemisphere ambient (sky above, ground below) + a key from the
+            // upper left + a fill from the camera + a faint rim. A face
+            // turned towards the camera gets at least ~0.34 of its albedo,
+            // so no outward face reads black, however it is tilted.
+            let i = 0.42 + 0.08 * n[1] + 0.45 * dot(n, l1).max(0.0) + 0.20 * dot(n, bk).max(0.0);
+            let rim = f * f * f * 0.12;
+            return [
+                albedo[0] * i + rim,
+                albedo[1] * i + rim,
+                albedo[2] * i + rim,
+            ];
+        }
         let d1 = dot(n, l1).max(0.0);
         let d2 = dot(n, l2).max(0.0);
-        let f = 1.0 - dot(n, bk).max(0.0);
         let rim = f * f * f * 0.30;
         let i = 0.22 + 0.68 * d1 + 0.18 * d2;
         [
@@ -570,31 +675,67 @@ fn render_view(
     };
 
     for &it in items {
-        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p)).collect();
+        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p, ss as f32)).collect();
+        // Geometric normal and facing of every triangle first: a back
+        // face's silhouette edges are those shared with a front face.
+        let geo: Vec<([f32; 3], bool)> = it
+            .tris
+            .iter()
+            .map(|t| {
+                let [pa, pb, pc] = t.map(|i| it.pos[i as usize]);
+                let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+                let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+                let gn = norm([
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                ]);
+                (gn, dot(gn, bk) >= 0.0)
+            })
+            .collect();
         for (ti, t) in it.tris.iter().enumerate() {
             let [a, b, c] = t.map(|i| i as usize);
-            let (pa, pb, pc) = (it.pos[a], it.pos[b], it.pos[c]);
-            let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-            let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-            let gn = norm([
-                e1[1] * e2[2] - e1[2] * e2[1],
-                e1[2] * e2[0] - e1[0] * e2[2],
-                e1[0] * e2[1] - e1[1] * e2[0],
-            ]);
-            let front = dot(gn, bk) >= 0.0;
+            let (gn, front) = geo[ti];
             let sign = if front { 1.0 } else { -1.0 };
             let id = back.len() as u32;
             back.push(!front);
-            let tri_sv = if front {
-                [sv[a], sv[b], sv[c]]
-            } else {
-                [sv[a], sv[b], sv[c]].map(|p| Sv {
-                    z: p.z + back_bias,
-                    ..p
-                })
+            let tri_sv = [sv[a], sv[b], sv[c]];
+            grads.push(depth_gradient(tri_sv));
+            // Back faces: per corner k, 1 / (distance in pixels from corner
+            // k to the opposite edge) when that edge is a silhouette edge
+            // (0: not one), so `w_k / h_k` is a pixel's distance to it.
+            let mut sil = [0.0f32; 3];
+            if !front {
+                let area2 = ((tri_sv[1].x - tri_sv[0].x) * (tri_sv[2].y - tri_sv[0].y)
+                    - (tri_sv[1].y - tri_sv[0].y) * (tri_sv[2].x - tri_sv[0].x))
+                    .abs();
+                for k in 0..3 {
+                    let n = it.nbr[ti][k];
+                    if n != u32::MAX && geo[n as usize].1 && area2 > 0.0 {
+                        let (p, q) = (tri_sv[(k + 1) % 3], tri_sv[(k + 2) % 3]);
+                        let len = ((q.x - p.x).powi(2) + (q.y - p.y).powi(2)).sqrt();
+                        // Distance of the pixel = w_k * area2 / len (in
+                        // output pixels: divide by ss).
+                        sil[k] = area2 / len.max(1e-12) / ss as f32;
+                    }
+                }
+            }
+            let zoff = |w0: f32, w1: f32, w2: f32| -> f32 {
+                if front {
+                    return 0.0;
+                }
+                // -1 on a silhouette edge, +1 from one pixel away on.
+                let mut ramp = 1.0f32;
+                for (k, w) in [w0, w1, w2].into_iter().enumerate() {
+                    if sil[k] > 0.0 {
+                        ramp = ramp.min((2.0 * w * sil[k] - 1.0).clamp(-1.0, 1.0));
+                    }
+                }
+                back_bias * ramp
             };
-            // Back faces are shaded like front ones here and hatched after
-            // the depth test (see `hatch_back_faces`).
+            // Back faces are shaded like front ones here (lit from the side
+            // the camera sees) and, in the debug style, hatched after the
+            // depth test (see `hatch_back_faces`).
             let albedo = if it.tri_sel[ti] {
                 SELECTED
             } else {
@@ -602,7 +743,7 @@ fn render_view(
             };
             if opts.shading != Shading::Flat {
                 let [na, nb, nc] = it.nrm[ti];
-                cv.triangle_id(tri_sv, id, |w0, w1, w2| {
+                cv.triangle_zoff(tri_sv, id, zoff, |w0, w1, w2| {
                     let n = norm([
                         (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
                         (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
@@ -612,19 +753,33 @@ fn render_view(
                 });
             } else {
                 let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
-                cv.triangle_id(tri_sv, id, |_, _, _| col);
+                cv.triangle_zoff(tri_sv, id, zoff, |_, _, _| col);
             }
         }
     }
-    if opts.depth_cue {
-        fog(&mut cv, ext);
-    }
-    let back_visible = hatch_back_faces(&mut cv, &back);
-    if opts.depth_cue {
-        outlines(&mut cv, ext);
-    }
+    let back_visible = if beauty {
+        // Counted as in the debug style (on the 2x canvas: the threshold
+        // scales with its area, pixels are given in output pixels).
+        let st = hatch_back_faces(&mut cv, &back, false);
+        cv = downsample(&cv, ss);
+        let q = |n: usize| (n + ss * ss / 2) / (ss * ss);
+        BackStats {
+            pixels: q(st.pixels),
+            any_pixels: q(st.any_pixels),
+            ..st
+        }
+    } else {
+        if opts.depth_cue {
+            fog(&mut cv, ext);
+        }
+        let st = hatch_back_faces(&mut cv, &back, true);
+        if opts.depth_cue {
+            outlines(&mut cv, ext, &grads);
+        }
+        st
+    };
     for &it in items {
-        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p)).collect();
+        let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p, 1.0)).collect();
         for e in &it.edges {
             let (a, b) = (e[0] as usize, e[1] as usize);
             if a < sv.len() && b < sv.len() {
@@ -678,6 +833,55 @@ fn render_view(
     (cv, back_visible)
 }
 
+/// Screen-space depth gradient (dz/dx, dz/dy per pixel) of a triangle's
+/// plane; zero for a degenerate one.
+fn depth_gradient([a, b, c]: [Sv; 3]) -> [f32; 2] {
+    let area2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if !area2.is_finite() || area2.abs() < 1e-12 {
+        return [0.0, 0.0];
+    }
+    let (dzb, dzc) = (b.z - a.z, c.z - a.z);
+    [
+        (dzb * (c.y - a.y) - dzc * (b.y - a.y)) / area2,
+        (dzc * (b.x - a.x) - dzb * (c.x - a.x)) / area2,
+    ]
+}
+
+/// Averages `k`x`k` blocks of `cv` into a canvas `k` times smaller (the
+/// nearest depth of each block kept, for the wireframe's depth test).
+fn downsample(cv: &Canvas, k: usize) -> Canvas {
+    if k == 1 {
+        return Canvas {
+            w: cv.w,
+            h: cv.h,
+            rgb: cv.rgb.clone(),
+            z: cv.z.clone(),
+            id: Vec::new(),
+        };
+    }
+    let (w, h) = (cv.w / k, cv.h / k);
+    let mut out = Canvas::new(w, h, BG);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 3];
+            let mut z = f32::NEG_INFINITY;
+            for dy in 0..k {
+                for dx in 0..k {
+                    let i = (y * k + dy) * cv.w + x * k + dx;
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += cv.rgb[i * 3 + c] as u32;
+                    }
+                    z = z.max(cv.z[i]);
+                }
+            }
+            let n = (k * k) as u32;
+            out.put(x, y, sum.map(|s| ((s + n / 2) / n) as u8));
+            out.z[y * w + x] = z;
+        }
+    }
+    out
+}
+
 /// Back faces seen in one tile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BackStats {
@@ -714,8 +918,9 @@ fn back_face_min_pixels(size: usize) -> usize {
 /// pixel or a 1-2 px sliver): those have no interior pixels at any tile
 /// size, while flipped walls and open geometry seen from inside fill
 /// areas. A triangle counts when it owns at least
-/// [`back_face_min_pixels`] interior pixels.
-fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> BackStats {
+/// [`back_face_min_pixels`] interior pixels. `paint: false` only counts
+/// (the beauty style).
+fn hatch_back_faces(cv: &mut Canvas, back: &[bool], paint: bool) -> BackStats {
     let stripe = (cv.w / 64).max(3);
     let (w, h) = (cv.w, cv.h);
     let is_back = |id: u32| id != NO_ID && back.get(id as usize).copied().unwrap_or(false);
@@ -738,7 +943,7 @@ fn hatch_back_faces(cv: &mut Canvas, back: &[bool]) -> BackStats {
             }
         }
     }
-    for y in 0..h {
+    for y in (0..h).filter(|_| paint) {
         for x in 0..w {
             if !is_back(cv.id[y * w + x]) {
                 continue;
@@ -802,7 +1007,15 @@ fn fog(cv: &mut Canvas, ext: f32) {
 /// larger than 1.5% of the framed extent `ext` (silhouettes, and the edge
 /// of a part standing on another). Wireframe and labels are drawn after
 /// it, untouched.
-fn outlines(cv: &mut Canvas, ext: f32) {
+///
+/// A jump is measured against each pixel's own surface: the neighbour's
+/// depth is compared with the depth the pixel's triangle plane predicts
+/// there (`grads`: per triangle id, dz/dx and dz/dy per pixel), and the
+/// smaller of the two ways round counts. A steep but continuous surface (a
+/// roof slope or a seat seen at a grazing angle, where the depth changes a
+/// lot from pixel to pixel) is therefore not outlined all over, which
+/// painted such faces black.
+fn outlines(cv: &mut Canvas, ext: f32, grads: &[[f32; 2]]) {
     let (w, h) = (cv.w, cv.h);
     let jump = 0.015 * ext;
     let mut mark = vec![false; w * h];
@@ -821,7 +1034,14 @@ fn outlines(cv: &mut Canvas, ext: f32) {
                     continue;
                 }
                 let d = if z.is_finite() && zn.is_finite() {
-                    (z - zn).abs()
+                    let g = |id: u32| {
+                        grads
+                            .get(id as usize)
+                            .map_or(0.0, |g| g[0] * dx as f32 + g[1] * dy as f32)
+                    };
+                    let from_i = (zn - (z + g(cv.id[i]))).abs();
+                    let from_j = (z - (zn - g(cv.id[j]))).abs();
+                    from_i.min(from_j)
                 } else {
                     f32::INFINITY
                 };
@@ -1088,6 +1308,147 @@ mod tests {
         );
     }
 
+    fn tile_with(s: &Session, view: View, size: u32, style: Style) -> (Canvas, BackStats) {
+        let mut opts = RenderOptions::default_preview();
+        opts.size = size;
+        opts.labels = false;
+        opts.style = style;
+        opts.depth_cue = style == Style::Debug;
+        let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+        let its = items(s, &names, &opts).unwrap();
+        let refs: Vec<&Item> = its.iter().collect();
+        render_view(&refs, view, "", &opts)
+    }
+
+    /// Share of the drawn (non-background) pixels painted the outline colour.
+    fn outline_share(cv: &Canvas) -> f64 {
+        let drawn = cv.id.iter().filter(|&&i| i != NO_ID).count();
+        let dark = cv
+            .rgb
+            .chunks_exact(3)
+            .zip(&cv.id)
+            .filter(|(p, &i)| i != NO_ID && *p == OUTLINE)
+            .count();
+        dark as f64 / drawn.max(1) as f64
+    }
+
+    #[test]
+    fn steep_faces_are_not_outlined_black() {
+        // A thin seat seen from the iso view at 128 px, and a roof slope
+        // tilted 32.6 degrees (nearly edge-on from the iso camera) at 384:
+        // the old outline test compared raw depth steps, and every pixel of
+        // these steep but continuous faces was a "jump", painted black.
+        let seat = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"seat","size":[1,0.06,1]},
+            {"op":"set_material","object":"seat","name":"wood","color":[0.4,0.25,0.1]}
+        ]));
+        let (cv, _) = tile_with(&seat, View::ThreeQuarter, 128, Style::Debug);
+        assert!(outline_share(&cv) < 0.25, "seat {}", outline_share(&cv));
+        let roof = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"roof","size":[3.3,0.16,4.7],"center":[-1.41,3.41,0]},
+            {"op":"transform","object":"roof","target":"object","rotate_deg":[0,0,32.6]},
+            {"op":"set_material","object":"roof","name":"tiles","color":[0.55,0.12,0.08]}
+        ]));
+        let (cv, _) = tile_with(&roof, View::ThreeQuarter, 384, Style::Debug);
+        assert!(outline_share(&cv) < 0.25, "roof {}", outline_share(&cv));
+        // Its top face is lit: the tile's middle reads red, not black.
+        let [r, g, b] = px(&cv, 192, 192);
+        assert!(r > 90 && r as u32 > g as u32 + 30, "{r},{g},{b}");
+        // A real depth jump still gets its outline (the block on the slab
+        // in `top_view_depth_cue_separates_stacked_parts`).
+    }
+
+    #[test]
+    fn closed_meshes_show_no_silhouette_specks() {
+        // A thin wall slab and a small box touching it, in the views whose
+        // axis-aligned edges land exactly on pixel centres (iso edges run
+        // at slope 1/2): before, the back face won the exact tie on its
+        // silhouette edge and every such pixel was a magenta speck.
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"a","size":[0.9,0.9,0.12]},
+            {"op":"create_primitive","kind":"cube","name":"wall","size":[5,3,0.2],"center":[0,0,-0.1]},
+            {"op":"create_primitive","kind":"cube","name":"shutter","size":[0.35,0.95,0.06],"center":[-0.7,0,0.03]}
+        ]));
+        for size in [128u32, 384, 512, 1024] {
+            for view in [View::ThreeQuarter, View::Front, View::Right, View::Top] {
+                let (cv, st) = tile_with(&s, view, size, Style::Debug);
+                assert_eq!((hatch_px(&cv), st.any_tris), (0, 0), "{size} {view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn beauty_style_draws_no_hatch_but_counts_back_faces() {
+        let bad = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"kart"},
+            {"op":"set_material","object":"kart","name":"paint","color":[0.8,0.05,0.05]},
+            {"op":"select","object":"kart","select":{"faces_facing":[0,1,0]}},
+            {"op":"extrude","object":"kart","distance":-0.4}
+        ]));
+        let mut opts = RenderOptions::default_preview();
+        opts.size = 128;
+        opts.style = Style::Beauty;
+        opts.depth_cue = false;
+        let names = vec!["kart".to_string()];
+        let beauty = render_session(&bad, &names, &opts).unwrap();
+        opts.style = Style::Debug;
+        opts.depth_cue = true;
+        let debug = render_session(&bad, &names, &opts).unwrap();
+        assert!(beauty.back_faces_visible > 0, "beauty still counts");
+        // Counted on a 2x canvas: close to the debug count, not equal.
+        let (b, d) = (
+            beauty.back_face_pixels as f64,
+            debug.back_face_pixels as f64,
+        );
+        assert!((b - d).abs() < 0.1 * d, "pixels beauty {b} vs debug {d}");
+        let (cv, _) = tile_with(&bad, View::Front, 128, Style::Beauty);
+        assert!(
+            !cv.rgb.chunks_exact(3).any(|p| p == HATCH_A || p == HATCH_B),
+            "hatch in beauty"
+        );
+        assert_eq!((cv.w, cv.h), (128, 128));
+    }
+
+    #[test]
+    fn beauty_lights_every_outward_face() {
+        // Every side of a dark green box, from every view: a face turned
+        // towards the camera keeps at least a third of its albedo.
+        let s = session(json!([
+            {"op":"create_primitive","kind":"cube","name":"shutter","size":[0.4,1,0.3]},
+            {"op":"set_material","object":"shutter","name":"green","color":[0.12,0.35,0.15]}
+        ]));
+        let lum = |p: [u8; 3]| p.iter().map(|&c| c as u32).sum::<u32>();
+        let albedo = lum([
+            (srgb(0.12) * 255.0) as u8,
+            (srgb(0.35) * 255.0) as u8,
+            (srgb(0.15) * 255.0) as u8,
+        ]);
+        for view in [
+            View::Front,
+            View::Back,
+            View::Right,
+            View::Left,
+            View::Top,
+            View::Bottom,
+            View::ThreeQuarter,
+        ] {
+            let (cv, _) = tile_with(&s, view, 64, Style::Beauty);
+            // The middle of the tile is the box (no anti-aliased edge).
+            let l = lum(px(&cv, 32, 32));
+            assert!(3 * l >= albedo, "{view:?}: {l} vs albedo {albedo}");
+        }
+    }
+
+    #[test]
+    fn tri_neighbours_pairs_shared_edges() {
+        // Two triangles sharing edge 1-2; edge 0 of each is the shared one.
+        let n = tri_neighbours(&[[0, 1, 2], [3, 2, 1]]);
+        assert_eq!(n, vec![[1, u32::MAX, u32::MAX], [0, u32::MAX, u32::MAX]]);
+        // A third triangle on the same edge: non-manifold, no partner.
+        let n = tri_neighbours(&[[0, 1, 2], [3, 2, 1], [4, 1, 2]]);
+        assert_eq!(n[0][0], u32::MAX);
+    }
+
     fn props() -> Vec<(&'static str, serde_json::Value)> {
         vec![
             (
@@ -1197,6 +1558,13 @@ mod tests {
                     "{size:5} {name:13} any {any_t:4} tris {any_p:7} px -> count {:4} pixels {:7}",
                     png.back_faces_visible, png.back_face_pixels
                 );
+                if size <= 512 && png.back_faces_visible == 0 {
+                    // The beauty style counts the same way (on its 2x canvas).
+                    opts.style = Style::Beauty;
+                    let b = render_session(&s, &names, &opts).unwrap();
+                    assert_eq!(b.back_faces_visible, 0, "{size} {name} beauty");
+                    opts.style = Style::Debug;
+                }
                 match name {
                     // Its outward skin, seen from inside from above.
                     "open bowl" => assert!(

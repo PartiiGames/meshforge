@@ -62,10 +62,17 @@ impl Canvas {
 
     /// [`Canvas::triangle`] that records `id` where it wins the depth test
     /// (when the canvas keeps ids).
-    pub fn triangle_id(
+    pub fn triangle_id(&mut self, v: [Sv; 3], id: u32, shade: impl FnMut(f32, f32, f32) -> Rgb) {
+        self.triangle_zoff(v, id, |_, _, _| 0.0, shade);
+    }
+
+    /// [`Canvas::triangle_id`] with a per-pixel depth offset `zoff(b0, b1,
+    /// b2)` added before the depth test (and stored in the z-buffer).
+    pub fn triangle_zoff(
         &mut self,
         v: [Sv; 3],
         id: u32,
+        mut zoff: impl FnMut(f32, f32, f32) -> f32,
         mut shade: impl FnMut(f32, f32, f32) -> Rgb,
     ) {
         let [a, b, c] = v;
@@ -91,7 +98,7 @@ impl Canvas {
                 if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                     continue;
                 }
-                let z = w0 * a.z + w1 * b.z + w2 * c.z;
+                let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
                 let i = py as usize * self.w + px as usize;
                 if z > self.z[i] {
                     self.z[i] = z;

@@ -388,6 +388,7 @@ Examples:
   meshforge preview chair.glb -o rows.png --per-object
   meshforge preview crate.mfs -o sel.png --highlight-selection
   meshforge preview crate.mfs -o uv.png --uv              (UV layout of uv0, one tile per object)
+  meshforge preview chair.glb -o show.png --style beauty   (presentation: no hatch, no depth cue)
 
 Input: a session (.mfs) or a model (.glb/.gltf/.obj). Views: front (camera on +Z), back,
 side/right (+X), left, iso/three-quarter, top (+Y), bottom; tiled 2 per row (2x2 for 4).
@@ -403,7 +404,9 @@ inside. The reply counts them: \"back_faces_visible\" (triangles with real visib
 summed over views; specks along silhouettes are left out), \"back_face_pixels\" (their
 visible pixels) and \"back_faces_by_view\"; a clean closed prop has 0. --no-materials draws every face grey.
 Selected faces are orange (selected vertices: yellow dots). Objects with a modifier stack are
-drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue."
+drawn evaluated, as exported; --cage draws their own meshes (and their selection) instead. The gizmo shows X red, Y green, Z blue.
+--style beauty is for showing a model, not checking it: back faces in their material colour,
+key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue; the reply still counts back faces."
     )]
     Preview {
         /// .mfs session, or .glb/.gltf/.obj file.
@@ -449,6 +452,11 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
         /// Shape only: every face grey, materials ignored.
         #[arg(long)]
         no_materials: bool,
+        /// debug (default): back faces hatched magenta, depth cue; for checking a model.
+        /// beauty: for showing one: back faces in their material colour, key + fill +
+        /// hemisphere light, anti-aliased, no depth cue (back faces still counted).
+        #[arg(long, value_name = "STYLE", default_value = "debug")]
+        style: String,
         /// Draw the UV layout of this corner layer instead of 3D views (default uv0):
         /// the unit square, faces filled per chart, chart borders dark, flipped faces red.
         #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "uv0")]
@@ -568,8 +576,14 @@ fn render_preview(
     let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
     let back_note = if png.back_faces_visible > 0 {
         format!(
-            "; {} visible back faces ({} px, hatched): flipped normals or open geometry seen from inside",
-            png.back_faces_visible, png.back_face_pixels
+            "; {} visible back faces ({} px{}): flipped normals or open geometry seen from inside",
+            png.back_faces_visible,
+            png.back_face_pixels,
+            if opts.style == render::Style::Debug {
+                ", hatched"
+            } else {
+                "; --style debug hatches them"
+            }
         )
     } else {
         String::new()
@@ -578,7 +592,7 @@ fn render_preview(
             "triangles": png.triangles, "views": views, "objects": names,
             "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
             "highlight": opts.highlight, "wireframe": opts.wireframe, "depth_cue": opts.depth_cue,
-            "materials": opts.materials,
+            "materials": opts.materials, "style": opts.style.name(),
             "modifiers": if opts.cage { "cage" } else { "evaluated" },
             "ms": (ms * 10.0).round() / 10.0});
     if let Some(o) = j.as_object_mut() {
@@ -709,10 +723,12 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             no_labels,
             no_depth_cue,
             no_materials,
+            style,
             uv,
             object,
             commands,
         } => {
+            let style = render::Style::parse(&style)?;
             let opts = render::RenderOptions {
                 size,
                 views: render::parse_views(&views)?,
@@ -729,8 +745,9 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 cage,
                 labels: !no_labels,
                 per_object,
-                depth_cue: !no_depth_cue,
+                depth_cue: !no_depth_cue && style == render::Style::Debug,
                 materials: !no_materials,
+                style,
             };
             render_preview(&file, &out, opts, object, commands, uv)
         }
