@@ -2535,3 +2535,107 @@ the girdle there at MakeHuman's 0.2–0.3 and send the excess to the neck
 - Also: neck-through (criterion c, once hlab's uncut tops arrive),
   shoulders back 20°, and locality outside a neck-base region committed
   first.
+
+### 20.14 hlab's bad cells, measured on hlab's own files: the girdle left by the armpit and the missing UpperChest (design note, no runs)
+
+hlab sent its probe characters (rev 752adcb78, meshforge bf7ce02 vendored)
+as GLBs in both weight sets, with the 26 bad cells (15 hero, 11 game;
+bf7ce02 more than 10° worse than MakeHuman) and each cell's worst edge.
+`tests/hlab_bow.rs` (branch `hlab-bow` 5fac864) reads them. It uses the
+garments primitive (`clothes` at game), the `probe_<pose>` clip with its
+morph weights, and hlab's panel (|x| < 0.85 · LeftUpperArm |x|, y > Hips
++ 0.14·k with hlab's own k). It replaces our body-to-tee port as the
+scorer. The stage dump (branch `diag-front`, print-only) solves the uncut
+bodies with `for_correctives_runtime` and prints the rows under each bad
+edge.
+
+**Reproduction** (boat bx_rrfx8dnf). 17 cells have files: 15 hero, plus
+woman game ×2. Our worst edge is hlab's edge in every one. 12 of 17 are
+within 3° of hlab's numbers in both weight sets. The other 5 are curvy
+arms out 90 and elbows 140 (ours 102/121 against 95/111), older bow (MH
+58.9 against 53.7), r51_random1 reach to camera (bf 153.9 against 167.5)
+and young bow (50.6 against 54.3). The file stores 8-bit weights where
+hlab measured floats; that is the likely gap. The 9 remaining game cells
+(curvy ×3, older, r51_random1/2, tall ×3) have no game files in the
+bundle.
+
+**What the rows say** (means over each worst edge's 4 vertices; groups:
+arm = upper arm and twist, clav = clavicle). bf7ce02 against MakeHuman:
+
+| cell | arm | clav | Chest | UpperChest |
+|---|---|---|---|---|
+| older hero bow 53.7 → 111.2 | .16 / .18 | .14 / .00 | .62 / .61 | .00 / .19 |
+| man hero bow 58.6 → 101.7 | .26 / .25 | .00 / .00 | .56 / .56 | .16 / .18 |
+| young hero bow 11.6 → 54.3 | .10 / .12 | .01 / .00 | .65 / .65 | .21 / .22 |
+| curvy hero head down forward 122 → 160 | .40 / .44 | .27 / .00 | .26 / .36 | .07 / .20 |
+| woman hero shoulders back 134 → 169 | .54 / .51 | .08 / .00 | .29 / .16 | .10 / .34 |
+| young hero shoulders back 122 → 149 | .48 / .47 | .12 / .00 | .11 / .09 | .29 / .44 |
+| tall hero twist 11 → 33 | .62 / .52 | .01 / .00 | .33 / .32 | .00 / .17 |
+| curvy hero shoulders forward down 115 → 133 | .43 / .47 | .32 / .04 | .17 / .30 | .08 / .19 |
+| curvy hero arms out 90 / elbows 140 | .03 / .06 | .64 / .47 | .00 / .01 | .30 / .35 |
+| athlete hero shoulders forward down 120 → 132 | .47 / .48 | .17 / .00 | .21 / .36 | .15 / .17 |
+| man hero shoulders back 116 → 126 | .48 / .44 | .05 / .00 | .20 / .13 | .27 / .43 |
+| woman game squat / reach (Spine2 .15–.21 / .10–.16) | .13 / .06 | .00 / .00 | .65 / .62 | .02 / .15 |
+
+1. **Not the arm reaching onto the chest.** The arm's share at the bad
+   edges matches MakeHuman's within about 0.05 in nearly every cell
+   (tall twist 0.62 against 0.52, woman game 0.13 against 0.06). Across x
+   at each edge's height, our arm share starts where MakeHuman's does. At
+   the arm root ours rises to 1.0 about 2–4 cm sooner (man bow, front,
+   y 134: 0.33 / 0.74 / 1.00 at |x| 14–20 cm, against MakeHuman's
+   0.32 / 0.61 / 0.81, which keeps 0.1–0.2 trunk out to 24 cm).
+2. **The girdle left by the armpit.** At the side of the chest and on
+   the back, bf7ce02 keeps 0.08–0.37 clavicle weight where MakeHuman has
+   0–0.04 (eleven of the fifteen hero cells). The stage dump on the
+   uncut bodies shows why. Raw heat gives the clavicle 0.25–0.6 there.
+   The clavicle pass takes it off the front of the chest, but its gate
+   fades out towards the shoulder side and never acts on the back. Under
+   the back cells (man, woman, young shoulders back; tall twist) the
+   final rows keep clavicle 0.11–0.18 and arm 0.17–0.27, against
+   MakeHuman's 0 and 0.02–0.15.
+3. **UpperChest is missing where MakeHuman puts it.** MakeHuman gives
+   UpperChest 0.15–0.25 across the whole front of the chest from about
+   Chest height up, and 0.35–0.65 on the upper back. Ours gives
+   0.00–0.20 on the front and 0.10–0.36 on the back, with Chest (and
+   Spine2 on the woman) taking the rest. The spine spread puts the
+   girdle's excess into the joint that owns the row's height (§20,
+   §20.12), so UpperChest gets nothing below its own head. In the bow
+   (UpperChest, the clavicles and the arms all turn 56°, Chest 48°) that
+   matters: at the older's bad edge the 56° group holds 0.30 of the row
+   in both sets, but across x ours runs from 0.02 at the midline to 1.0
+   at the arm, while MakeHuman's runs from about 0.25. The ramp, and so
+   the fold, is steeper.
+
+The §20.12 δ run moved the wrong thing: lowering every spread boundary
+also lowers Chest's start. The profile run on δ 0.12 (bx_9mt3v3s5) made
+the front midline worse against MakeHuman on every body: mean error
+0.07–0.12 → 0.10–0.16, with UpperChest overshooting on the upper chest
+(athlete at 133–136 cm: 0.39–0.56 against 0.06–0.15). δ is not a
+candidate. The locality test against the pass's own mask (2.4–12.5% of
+rows per file) also failed: rows outside the mask moved on the female
+bodies and hlab's samples, by up to 0.41 at the bust. The cause is not
+found (rows derived after the pass, or a position mismatch between the
+welded body and the file). It has to be explained before any further
+run of a clavicle pass change.
+
+**Proposal (note only): a post-solve trunk profile anchored on
+MakeHuman's.** After the clavicle pass, on the trunk rows between the
+arm roots (front and back, from Chest height to the clavicle line), set
+the split of the row's trunk share (everything not arm, not neck) by a
+target profile over (height, |x| / half span, front/back), instead of
+by the heat result and the spread's height rule:
+- clavicle share 0 below the clavicle line on the front and the back,
+  fading in only over the shoulder cap and the trapezius (finding 2);
+- UpperChest's share following MakeHuman's: about 0.2 across the front
+  of the chest from Chest height, 0.4–0.6 on the upper back (finding 3);
+- Chest and Spine2 sharing the rest by height, as now;
+- the arm share left as it is (finding 1). The arm root's steeper ramp
+  is a separate item.
+
+The profile would be read off MakeHuman's rows on the ten cast bodies
+(both sides, front and back, binned by height and |x| / half span). The
+first step is that table alone, with no run, to check that one profile
+fits all ten shapes within about 0.1. A post-solve rule has no
+diffusion, so it changes only the rows it writes; locality is then the
+mask of those rows. The locality mismatch above has to be explained
+first.
