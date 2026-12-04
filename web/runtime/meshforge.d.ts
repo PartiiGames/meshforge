@@ -1200,6 +1200,7 @@ declare module "meshforge" {
       };
     /** Pairs listed (counts cover all). Default 64. Range >= 1, <= 1024. */
     limit?: number;
+  }
   /** Poses a skinned object to see it bend: rotations per joint, stored on the object (the bind mesh, its skin and what edits act on are unchanged). Preview shows the posed mesh (linear blend skinning) and query adds pose (posed bbox, volume, closed); export_glb writes the bind mesh and skin (pose_clip adds the pose as an animation). Returns pose {skeleton, rotations, bbox, bind_bbox, max_offset, volume, closed, objects}; bbox elsewhere (query, the objects summary) stays the bind pose.
    *  @example {"object":"arm","op":"pose","rotations":{"lower":[60,0,0]}} */
   export interface PoseCommand {
@@ -1278,7 +1279,7 @@ declare module "meshforge" {
     | CheckPokeThroughCommand
     | PlaceCommand
     | AlignCommand
-    | CheckContactsCommand;
+    | CheckContactsCommand
     | PoseCommand;
   /** Every op name. */
   export type OpName = Command['op'];

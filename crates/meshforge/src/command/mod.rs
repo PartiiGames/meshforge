@@ -48,6 +48,7 @@ mod tests_followups;
 mod tests_modifiers;
 #[cfg(test)]
 mod tests_place;
+#[cfg(test)]
 mod tests_pose;
 #[cfg(test)]
 mod tests_reply;
@@ -3634,7 +3635,6 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::CheckPokeThrough { object, .. }
         | Command::Place { object, .. }
         | Command::Align { object, .. } => Some(object),
-        | Command::CheckPokeThrough { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
