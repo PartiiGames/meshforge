@@ -49,6 +49,9 @@ struct Char {
     nodes: Vec<usize>,
     names: Vec<String>,
     ibm: Vec<Mat4>,
+    /// meshforge's skeleton of the file and each skin joint's bone in it.
+    skel: meshforge::Skeleton,
+    bone_of: Vec<u16>,
 }
 
 impl Char {
@@ -88,12 +91,36 @@ impl Char {
         let names: Vec<String> = nodes.iter().map(|&n| all[n].clone()).collect();
         let (_, m) = glb.accessor(skin["inverseBindMatrices"].as_u64().expect("ibm") as usize).expect("ibm accessor");
         let ibm: Vec<Mat4> = m.chunks(16).map(|c| c.try_into().unwrap()).collect();
-        Char { glb, raw, tris, joints, weights, morphs, nodes, names, ibm }
+        let (scene, _) = meshforge::io::gltf::import_with(&bytes, &meshforge::io::gltf::ImportOptions::default(), None).expect("import");
+        let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).expect("a skinned object");
+        let skel = scene.skeletons[o.skeleton.unwrap()].clone();
+        let bone_of: Vec<u16> = names
+            .iter()
+            .map(|n| skel.bones.iter().position(|b| b.name == *n || short(&b.name) == short(n)).unwrap_or_else(|| panic!("joint {n} not in the skeleton")) as u16)
+            .collect();
+        Char { glb, raw, tris, joints, weights, morphs, nodes, names, ibm, skel, bone_of }
     }
 
     /// Skinned positions at animation `ai` (`None` = rest), its morph
     /// weights applied first.
     fn posed(&self, ai: Option<usize>) -> Vec<P3> {
+        self.posed_with(ai, &self.joints, &self.weights)
+    }
+
+    /// The file's rows after the trunk profile pass at `strength`, applied
+    /// to the clothes rows themselves (design §20.14: the pass is local and
+    /// affine in the row, so on rows transferred from the body it stands in
+    /// for the pass on the body followed by hlab's transfer).
+    fn profiled(&self, rest: &[P3], strength: f32) -> (Vec<[usize; 4]>, Vec<[f32; 4]>, usize) {
+        let mut rows: Vec<meshforge::weights::Influences4> = (0..self.raw.len()).map(|v| ([0, 1, 2, 3].map(|q| self.bone_of[self.joints[v][q]]), self.weights[v])).collect();
+        let n = meshforge::weights::trunk_profile_rows(&self.skel, rest, &mut rows, strength);
+        let back: HashMap<u16, usize> = self.bone_of.iter().enumerate().map(|(j, &b)| (b, j)).collect();
+        let joints = rows.iter().map(|r| r.0.map(|b| *back.get(&b).unwrap_or(&0))).collect();
+        let weights = rows.iter().map(|r| r.1).collect();
+        (joints, weights, n)
+    }
+
+    fn posed_with(&self, ai: Option<usize>, joints: &[[usize; 4]], weights: &[[f32; 4]]) -> Vec<P3> {
         let world = self.glb.world_at(ai, 0.0).expect("world_at");
         let sk: Vec<Mat4> = (0..self.nodes.len()).map(|j| mat4_mul(&world[self.nodes[j]], &self.ibm[j])).collect();
         let mut src = self.raw.clone();
@@ -115,9 +142,9 @@ impl Char {
             .map(|v| {
                 let mut o = [0.0f32; 3];
                 for q in 0..4 {
-                    let w = self.weights[v][q];
+                    let w = weights[v][q];
                     if w > 0.0 {
-                        let p = xf(&sk[self.joints[v][q]], src[v]);
+                        let p = xf(&sk[joints[v][q]], src[v]);
                         for c in 0..3 {
                             o[c] += w * p[c];
                         }
@@ -246,6 +273,12 @@ fn hlab_bow_cells() {
     let mut missing = Vec::new();
     let mut checked = 0;
     let mut off = Vec::new();
+    // HLAB_BOW_TP="0.5,1": also the bf7ce02 rows after the trunk profile
+    // pass at each strength (§20.14)
+    let tps: Vec<f32> = std::env::var("HLAB_BOW_TP").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let mut tp_rows: Vec<String> = Vec::new();
+    let mut tp_over = vec![0usize; tps.len()];
+    let mut base_over = 0usize;
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         let (body, tier, pose) = (f[col("body")], f[col("tier")], f[col("pose")]);
@@ -293,6 +326,16 @@ fn hlab_bow_cells() {
         let (fb, eb, cb, nb) = fold(&rest, &pb, &bf.tris, &panel);
         let (fm, _, cmh, nm) = fold(&rest_mh, &pm, &mh.tris, &panel);
         checked += 1;
+        base_over += (fb > fm + 10.0) as usize;
+        let mut cells = format!("{body} | {tier} | {pose} | MH {fm:.1} | bf7ce02 {fb:.1}");
+        for (i, &t) in tps.iter().enumerate() {
+            let (j2, w2, nw) = bf.profiled(&rest, t);
+            let p2 = bf.posed_with(Some(ai), &j2, &w2);
+            let (f2, _, c2, _) = fold(&rest, &p2, &bf.tris, &panel);
+            tp_over[i] += (f2 > fm + 10.0) as usize;
+            cells += &format!(" | tp {t} {f2:.1} at {} ({nw} rows)", cm(c2));
+        }
+        tp_rows.push(cells);
         let he = f[col("bf7ce02_edge")];
         eprintln!("== {body} | {tier} | {pose}: hlab MH {hmh:.1} bf7ce02 {hbf:.1} | ours MH {fm:.1} ({nm} > 45) bf7ce02 {fb:.1} ({nb} > 45) | panel |x| < {:.2} cm, y > {:.2} cm, k {k} | rest gap between the files {:.2} mm{}", 85.0 * arm_x, (waist + 0.06 * k) * 100.0, gap * 1000.0, if same { "" } else { " (vertex counts differ: matched by position)" });
         eprintln!("   worst edge ours v{}-v{} at {} (hlab {he} at {}); MakeHuman's at {}", eb.0, eb.1, cm(cb), f[col("bf7ce02_edge_rest_centre_cm")], cm(cmh));
@@ -348,5 +391,12 @@ fn hlab_bow_cells() {
     }
     eprintln!("== {checked} cells measured; no files for: {}", if missing.is_empty() { "-".into() } else { missing.join("; ") });
     eprintln!("== cells where our measure differs from hlab's by more than 3 deg: {}", if off.is_empty() { "none".into() } else { off.join("; ") });
+    if !tps.is_empty() {
+        eprintln!("== trunk profile table (ours, measured on hlab's files; fold in degrees, worst edge's rest centre):");
+        for r in &tp_rows {
+            eprintln!("   {r}");
+        }
+        eprintln!("== cells more than 10 deg worse than MakeHuman (our measure): bf7ce02 {base_over} of {checked}; {}", tps.iter().zip(&tp_over).map(|(t, n)| format!("tp {t}: {n}")).collect::<Vec<_>>().join(", "));
+    }
     assert!(checked > 0, "no cell measured");
 }

@@ -13,7 +13,8 @@ const [wasmPath, dataDir, ...args] = process.argv.slice(2);
 const wasi = new WASI({
   version: 'preview1',
   args: ['weights_bench', ...args],
-  env: {},
+  // MF_TP (DIAG, design §20.14): the trunk profile's strength, passed through.
+  env: process.env.MF_TP ? { MF_TP: process.env.MF_TP } : {},
   // testdata/cc0 (committed CC0 bodies) at /cc0 when present.
   preopens: Object.assign(
     existsSync(dataDir) ? { '/hlab': dataDir } : {},

@@ -184,6 +184,31 @@ pub fn auto_weights_with(
             chain.as_ref(),
         );
     }
+    // Design §20.14: the trunk profile. `MF_TP` (DIAG, not for merge)
+    // overrides the strength; `MF_TP_MASK_OUT` (DIAG, print-only) writes the
+    // rest positions of the rows it changed, and of every body-shell row.
+    let tp = std::env::var("MF_TP").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(opts.trunk_profile);
+    let tp_mask = std::env::var_os("MF_TP_MASK_OUT");
+    let tp_before = tp_mask.as_ref().map(|_| body_w.clone());
+    if tp > 0.0 {
+        profile::trunk_profile_pass(&mut body_w, &body.positions, &rig, chain.as_ref(), k_out, tp.min(1.0));
+    }
+    if let (Some(path), Some(b)) = (tp_mask, tp_before) {
+        let mut text = String::new();
+        let mut all = String::new();
+        for v in 0..body.positions.len().min(b.len()) {
+            let p = body.positions[v];
+            let line = format!("{:e} {:e} {:e}\n", p[0], p[1], p[2]);
+            if b.get(v) != body_w.get(v) {
+                text.push_str(&line);
+            }
+            all.push_str(&line);
+        }
+        let _ = std::fs::write(&path, text);
+        let mut bp = path.clone();
+        bp.push(".body");
+        let _ = std::fs::write(bp, all);
+    }
     if opts.face_jaw {
         face::face_jaw_pass(
             &mut body_w,
@@ -2565,7 +2590,40 @@ fn nearest_bone_fallback(pos: &[Point3], skel: &Skeleton) -> Vec<Influences4> {
 mod clavicle;
 mod face;
 mod hip;
+mod profile;
 mod spine;
 
 #[cfg(test)]
 mod tests;
+
+/// The trunk profile pass (design §20.14) on finished rows: `rows` (4
+/// influences each, joints in `skel`'s order) at `positions` move `strength`
+/// (0..=1) of the way to the profile. For measuring the pass on rows weighted
+/// elsewhere (a garment's rows transferred from a body); `auto_weights_with`
+/// runs it through [`AutoWeightsOptions::trunk_profile`]. Returns how many
+/// rows it wrote; rigs without the shoulders or the spine chain are left
+/// as they are.
+pub fn trunk_profile_rows(skel: &Skeleton, positions: &[Point3], rows: &mut [crate::weights::Influences4], strength: f32) -> usize {
+    let rig = Rig::new(skel, &default_roles(skel));
+    let Some(chain) = rig.shoulders.first().and_then(|sh| spine::SpineChain::new(&rig, skel, sh.spine)) else { return 0 };
+    let mut w = SkinWeights::new(rows.len());
+    for (v, r) in rows.iter().enumerate() {
+        let infl: Vec<Influence> = (0..4).filter(|&q| r.1[q] > 0.0).map(|q| Influence { bone: r.0[q], weight: r.1[q] }).collect();
+        let _ = w.set(v, &infl);
+    }
+    let wrote = profile::trunk_profile_pass(&mut w, positions, &rig, Some(&chain), 4, strength.clamp(0.0, 1.0));
+    for (v, r) in rows.iter_mut().enumerate() {
+        if !wrote[v] {
+            continue;
+        }
+        let row = w.get(v);
+        let mut out: crate::weights::Influences4 = ([0; 4], [0.0; 4]);
+        let s: f32 = row.iter().take(4).map(|x| x.weight).sum();
+        for (q, x) in row.iter().take(4).enumerate() {
+            out.0[q] = x.bone;
+            out.1[q] = x.weight / s.max(1e-9);
+        }
+        *r = out;
+    }
+    wrote.iter().filter(|&&x| x).count()
+}

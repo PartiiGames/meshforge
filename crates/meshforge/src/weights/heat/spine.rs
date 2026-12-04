@@ -94,6 +94,11 @@ impl SpineChain {
         })
     }
 
+    /// The chain's joints, hips first.
+    pub(super) fn joints(&self) -> &[u16] {
+        &self.joints
+    }
+
     /// Whether `j` is on the chain.
     pub(super) fn contains(&self, j: u16) -> bool {
         self.joints.contains(&j)

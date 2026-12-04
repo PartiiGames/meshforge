@@ -53,7 +53,7 @@ pub use api::{
     WeightsReport,
 };
 pub use api::{PartMode, PartRule, PartSelector, ShoulderStyle};
-pub use heat::{auto_weights, auto_weights_with};
+pub use heat::{auto_weights, auto_weights_with, trunk_profile_rows};
 pub use post::{joints_to_u8, quantize_u8_255, Influences4, Influences8};
 pub use transfer::{
     transfer_weights, transfer_weights_detailed, transfer_weights_prepared, transfer_weights_with,

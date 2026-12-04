@@ -540,6 +540,14 @@ pub struct AutoWeightsOptions {
     /// Rigs without `Head`, `Jaw` under it and two eye joints are left as
     /// they are.
     pub face_jaw: bool,
+    /// Trunk profile pass (design §20.14): after the clavicle pass, move
+    /// the clavicles' and `UpperChest`'s shares of the trunk rows between
+    /// the arm roots (from `Chest`'s head up to the clavicle line, front and
+    /// back) this far (0..=1) toward a fixed profile fitted to MakeHuman's
+    /// weight shares (summary statistics over hlab's cast, CC0 weights),
+    /// moving weight only among `Chest`, the joint below it, `UpperChest`
+    /// and the clavicles. 0 (the default) = off.
+    pub trunk_profile: f32,
     /// Spine spread (design §20): the trunk's share that the hip crease
     /// and clavicle passes take off the legs and the girdle goes to the
     /// spine chain by height (each spine joint from its own height to the
@@ -631,6 +639,7 @@ impl Default for AutoWeightsOptions {
             hip_crease: true,
             clavicle_sternum: true,
             face_jaw: true,
+            trunk_profile: 0.0,
             spine_spread: true,
             hair_blend: 0.25,
             smoothing: Smoothing::default(),
