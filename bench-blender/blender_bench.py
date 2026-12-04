@@ -1425,6 +1425,7 @@ def script_args():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--machine-out", default=None)
     ap.add_argument("--mesh-out", default=None, help="directory for the result meshes (bench-quality)")
+    ap.add_argument("--mem-pass", action="store_true", help="child mode: one untimed op call per case, prints MEM <json>")
     return ap.parse_args(argv)
 
 
@@ -1441,6 +1442,66 @@ def summarize(times):
         "median_ms": statistics.median(times),
         "mean_ms": statistics.fmean(times),
         "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0.0,
+    }
+
+
+# --------------------------------------------------------------------------
+# Memory pass (Linux): peak resident memory of the op itself. One extra,
+# untimed repeat after all timed repeats, same method as meshforge-bench
+# (README "Peak memory"): malloc_trim(0), prepare, reset the kernel's peak-RSS
+# mark (write "5" to /proc/self/clear_refs), read VmRSS, run the op, read VmHWM.
+# --------------------------------------------------------------------------
+
+def _proc_status_kib(*keys):
+    out = {}
+    with open("/proc/self/status") as f:
+        for line in f:
+            k, _, v = line.partition(":")
+            if k in keys:
+                out[k] = int(v.split()[0])
+    return out
+
+
+def _malloc_trim():
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def mem_pass(op, i):
+    if not os.path.exists("/proc/self/status"):
+        return {"status": "unsupported", "method": "none (no /proc)"}
+    op.prepare(i)
+    gc.collect()
+    trimmed = _malloc_trim()
+    gc.disable()
+    try:
+        before = _proc_status_kib("VmHWM")
+        try:
+            with open("/proc/self/clear_refs", "w") as f:
+                f.write("5")
+            reset_ok = True
+        except OSError:
+            reset_ok = False
+        rss0 = _proc_status_kib("VmRSS")["VmRSS"]
+        op.run()
+        after = _proc_status_kib("VmHWM", "VmRSS")
+    finally:
+        gc.enable()
+    op.finish()
+    peak = after["VmHWM"]
+    return {
+        "status": "ok" if (reset_ok or peak > before["VmHWM"]) else "unknown",
+        "method": "linux-vmhwm-clear_refs" if reset_ok else "linux-vmhwm-noreset (lower bound)",
+        "reset_ok": reset_ok,
+        "malloc_trim": trimmed,
+        "rss_before_kib": rss0,
+        "peak_kib": peak,
+        "rss_after_kib": after["VmRSS"],
+        "op_peak_extra_kib": max(0, peak - rss0),
     }
 
 
@@ -1505,6 +1566,37 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     if extra:
         res["extra"] = extra
     return res
+
+
+def mem_child(case, impl_name="default"):
+    """--mem-pass child: setup, then one untimed op call, measured."""
+    gen = GENERATORS[case["input"]["generator"]]
+    pos, sizes, corners = gen(**case["input"]["params"])
+    base = build_mesh(case["name"] + "_input", pos, sizes, corners)
+    del pos, sizes, corners
+    op = OPS[case["op"]][impl_name](base, case)
+    try:
+        return mem_pass(op, 0)
+    finally:
+        if hasattr(op, "close"):
+            op.close()
+
+
+def spawn_mem_child(args, name, threads):
+    """Runs the memory pass of one case in a fresh Blender process (README "Peak memory")."""
+    cmd = [bpy.app.binary_path, "-b"] + (["-t", str(threads)] if threads else []) + [
+        "--factory-startup", "--python", os.path.abspath(__file__), "--",
+        "--cases", os.path.abspath(args.cases), "--case", name, "--mem-pass", "--impl", args.impl]
+    if threads is not None:
+        cmd += ["--threads", str(threads)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"status": "error", "error": "spawn: %r" % e}
+    for line in p.stdout.splitlines():
+        if line.startswith("MEM "):
+            return json.loads(line[4:])
+    return {"status": "error", "error": "child exit %s: %s" % (p.returncode, (p.stderr or p.stdout)[-300:])}
 
 
 def machine_info():
@@ -1635,6 +1727,13 @@ def main():
             print("SKIP %s (planned)" % name)
             continue
         bpy.ops.wm.read_factory_settings(use_empty=True)
+        if args.mem_pass:
+            try:
+                m = mem_child(case, args.impl)
+            except Exception as e:
+                m = {"status": "error", "error": repr(e)}
+            print("MEM " + json.dumps(m))
+            continue
         try:
             res = run_case(case, threads, repeat, warmup, args.impl, args.mesh_out)
         except Exception as e:
@@ -1646,6 +1745,10 @@ def main():
             print("RESULT %-26s min %10.3f ms  median %10.3f ms  mean %10.3f ms  out %s%s" % (
                 name, res["min_ms"], res["median_ms"], res["mean_ms"], res["output_counts"],
                 "" if res.get("expect_match", True) else "  (DIFFERS FROM cases.json expect)"))
+        # Peak memory: untimed, after this case's timing, in a fresh process.
+        if res["status"] == "ok" and os.environ.get("MESHFORGE_BENCH_MEM", "1") != "0":
+            res["mem"] = spawn_mem_child(args, name, argv_threads)
+            print("MEMORY %s %s" % (name, json.dumps(res["mem"])))
         if args.out:
             merge_out(args.out, header, res)
     return rc

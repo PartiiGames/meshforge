@@ -365,14 +365,66 @@ crowd tiers).
       "times_ms": [118.9, 117.1, 117.1, 116.3, 115.8],   // one per timed repeat, warm-up excluded
       "min_ms": 115.8, "median_ms": 117.1, "mean_ms": 117.1, "stdev_ms": 1.1,
       "expect_match": true,          // output_counts == cases.json expect (if present)
-      "extra": { }                   // optional, case-specific (gltf: glb_bytes, glb_vertices, glb_triangles;
+      "extra": { },                  // optional, case-specific (gltf: glb_bytes, glb_vertices, glb_triangles;
                                      // vertex_normals: repeated_edits {min_ms, median_ms, mean_ms, stdev_ms, impl}, ...)
+      "mem": {                       // untimed memory pass in a fresh process (see "Peak memory"); absent with MESHFORGE_BENCH_MEM=0
+        "status": "ok",              // "unsupported" off Linux, "error" with "error": "…"
+        "method": "linux-vmhwm-clear_refs",
+        "reset_ok": true, "malloc_trim": true,
+        "rss_before_kib": 412340,    // RSS just before the op (input copy in place)
+        "peak_kib": 498812,          // process peak RSS during the op (VmHWM)
+        "rss_after_kib": 470100,
+        "op_peak_extra_kib": 86472   // peak_kib - rss_before_kib: the op's own memory
+      }
     }
   ]
 }
 ```
 
 `machine.json` (written by the runner through Blender's Python): `hostname`, `os`, `kernel`, `os_release`, `machine`, `cpu_model`, `physical_cores`, `logical_cpus`, `performance_cores` (Mac), `ram_bytes`, `blender_version`, `blender_build_hash`, `python`.
+
+## Peak memory (every case, both sides)
+
+Memory is measured in a **separate, untimed pass**: after a case is timed,
+each side starts a fresh child process of itself for that case
+(`meshforge-bench --mem-pass`, `blender -b -t T --factory-startup --python
+blender_bench.py -- --mem-pass`), so the timed numbers keep exactly the method
+above (the only change on the timed path is one atomic flag read outside the
+clock). In the child, on Linux, both sides do the same steps in the same order:
+
+1. build the input exactly as for timing and prepare one fresh input
+   (meshforge: the case runner and a clone of the input mesh; Blender: the
+   case's `prepare()`), then `gc.collect()` (Blender) and glibc
+   `malloc_trim(0)` on both sides;
+2. reset the kernel's peak-RSS mark: write `5` to `/proc/self/clear_refs`
+   (Linux 4.0+; sets VmHWM to the current RSS), then read `VmRSS` from
+   `/proc/self/status` (**before**);
+3. run exactly the region the timer covers, once (meshforge: the first
+   `timed()` call of the runner, on the same rayon pool; Blender: `op.run()`
+   with the GC disabled, as timed);
+4. read `VmHWM` (**peak**).
+
+Reported per case under `mem`: `op_peak_extra_kib = peak - before` (the op's
+own resident memory at its highest point, transients and all threads
+included) and `peak_kib` (the process's absolute peak, which for Blender
+includes Blender itself and its scene). `compare.py` prints a second table:
+ours MB, Blender MB, Blender/ours (above 1 means meshforge uses less) and both
+absolute peaks. Ratios are left out when both sides are under 1 MiB, where
+page granularity (4 KiB) and allocator slack dominate.
+
+Why a fresh process: measured in the timing process after the timed repeats,
+the op reuses pages that earlier repeats freed but the allocator kept (glibc's
+`malloc_trim` does not return the top of a worker thread's arena), and the
+delta collapses (subdivide_cc_sphere64_l3 read 0.1 MiB for a 129k-face
+result). In a fresh process the op's allocations land on new pages. Fair: the
+same kernel counter, reset, trim and bracketed region on both sides, same
+input bytes, same thread count. Limits: it is the op's first call in the
+process, so any one-time lazy initialisation of either tool counts (for
+Blender about 2.5 MiB on the tiny cases); RSS counts touched pages, not
+reserved address space. If `clear_refs` is not writable, `method` says
+`noreset (lower bound)` and `status` is `unknown` unless the op raised the
+old peak; off Linux `status` is `unsupported`. `MESHFORGE_BENCH_MEM=0` skips
+the pass on both sides.
 
 ## meshforge-bench: the contract for the Rust side
 
