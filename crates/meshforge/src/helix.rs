@@ -916,19 +916,19 @@ mod tests {
     }
 
     /// Huge but finite parameters whose vertices overflow f32 are refused
-    /// with an error, never a panic.
+    /// with an error, never a panic (here pitch x turns passes f32::MAX).
     #[test]
     fn helix_tube_refuses_overflowing_vertices() {
         let o = HelixOptions {
-            radius: 3.0e38,
-            pitch: 1.0,
-            turns: 0.5,
+            radius: 1.0,
+            pitch: 3.0e38,
+            turns: 2.0,
             taper: 1.0,
             left_handed: false,
             segments_per_turn: 8,
         };
         for capped in [true, false] {
-            let e = helix_tube(&o, 1.0e38, 6, capped).unwrap_err();
+            let e = helix_tube(&o, 0.1, 6, capped).unwrap_err();
             assert_eq!(e.field, "radius", "{e}");
             assert!(e.reason.contains("scale"), "{e}");
         }
