@@ -972,6 +972,173 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exclude_joints: Option<Vec<String>>,
     },
+    /// Moves the object's vertices (all, or those `select` picks) onto the
+    /// surface of `target`, plus `offset` along the target's normal. Keeps
+    /// topology. For fitting garments and hair onto a body.
+    Shrinkwrap {
+        /// The object to wrap (a garment).
+        object: String,
+        /// The surface to wrap onto (a body).
+        target: String,
+        /// Distance kept from the target surface, along its normal
+        /// (default 0; negative goes inside).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Wrap only these faces' vertices (default: the whole object; the
+        /// current selection is not used).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+        /// How each vertex finds its place (default `nearest`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<WrapModeArg>,
+        /// Relaxation passes after wrapping (default 0, at most 100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smooth: Option<u32>,
+    },
+    /// Moves (and optionally turns) the whole object so its anchor point
+    /// sits on the closest point of `target`'s surface. For placing parts:
+    /// hair clumps, buttons, eyes.
+    SnapToSurface {
+        /// The part to place.
+        object: String,
+        /// The surface to place it on.
+        target: String,
+        /// The object's point that lands on the surface (default `min_y`:
+        /// the centre of its bounding box's bottom).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<Anchor>,
+        /// Also turn the object about the anchor so `axis` points along the
+        /// surface normal (default false: move only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align_normal: Option<bool>,
+        /// The object's axis that `align_normal` turns onto the normal
+        /// (default `y`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// Distance from the surface along its normal (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+    },
+    /// Reports where `object` (a garment) and `against` (a body) pass
+    /// through each other. Changes nothing; not recorded in undo history.
+    CheckPokeThrough {
+        /// The garment.
+        object: String,
+        /// The body (closed).
+        against: String,
+        /// Garment vertices closer than this to the body count too
+        /// (default 0: only vertices inside it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance: Option<f32>,
+        /// Samples listed of each kind (default 5, at most 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+}
+
+/// `shrinkwrap` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapModeArg {
+    /// The closest point of the target.
+    Nearest,
+    /// Along each vertex's normal, either way (vertices whose line misses
+    /// the target stay).
+    Project,
+}
+
+/// `snap_to_surface` anchor: a named point of the object, or a point.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "\"min_y\", \"center\", \"origin\" or an [x, y, z] point"
+)]
+pub enum Anchor {
+    /// A named anchor.
+    Named(AnchorKind),
+    /// An explicit point (in the object's coordinates, which are world
+    /// coordinates).
+    Point([f32; 3]),
+}
+
+/// Named `snap_to_surface` anchors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorKind {
+    /// Centre of the bottom of the bounding box (where a part stands).
+    MinY,
+    /// Centre of the bounding box.
+    Center,
+    /// The world origin (for parts modelled around it).
+    Origin,
+}
+
+/// `shrinkwrap` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FitInfo {
+    /// The target object.
+    pub target: String,
+    /// Vertices that moved.
+    pub moved: usize,
+    /// Largest distance a vertex moved.
+    pub max_displacement: f32,
+    /// Faces that turned over (normal turned by more than 90 degrees).
+    pub flipped: usize,
+    /// Up to 8 of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flipped_faces: Vec<u32>,
+    /// `project`: vertices whose normal line missed the target (not moved).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missed: usize,
+}
+
+/// `snap_to_surface` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SnapInfo {
+    /// The target object.
+    pub target: String,
+    /// Where the anchor landed (on the surface, plus the offset).
+    pub point: [f32; 3],
+    /// The surface normal there.
+    pub normal: [f32; 3],
+    /// How far the anchor moved.
+    pub translate: [f32; 3],
+    /// How far the object turned (`align_normal`), degrees.
+    pub rotation_deg: f32,
+}
+
+/// `check_poke_through` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PokeInfo {
+    /// The body.
+    pub against: String,
+    /// No vertex inside and no crossing.
+    pub clean: bool,
+    /// Garment vertices tested.
+    pub vertices: usize,
+    /// Garment vertices inside the body (or closer than `clearance`).
+    pub inside: usize,
+    /// How far the deepest one is past the allowed surface.
+    pub max_depth: f32,
+    /// The deepest ones: `{vertex, position, depth}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<PokeSampleInfo>,
+    /// Garment/body triangle pairs that pass through each other.
+    pub crossings: usize,
+    /// Points where they cross, spread over all crossings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crossing_points: Vec<[f32; 3]>,
+}
+
+/// One garment vertex inside the body.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PokeSampleInfo {
+    /// Garment vertex id.
+    pub vertex: u32,
+    /// Its position.
+    pub position: [f32; 3],
+    /// How far past the allowed surface (inside the body, plus the clearance).
+    pub depth: f32,
 }
 
 /// One joint of `create_skeleton` / `auto_weights`.
@@ -1262,6 +1429,9 @@ pub const ALL_OPS: &[&str] = &[
     "create_skeleton",
     "auto_weights",
     "transfer_weights",
+    "shrinkwrap",
+    "snap_to_surface",
+    "check_poke_through",
 ];
 
 impl Command {
@@ -1321,6 +1491,9 @@ impl Command {
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
             Command::TransferWeights { .. } => "transfer_weights",
+            Command::Shrinkwrap { .. } => "shrinkwrap",
+            Command::SnapToSurface { .. } => "snap_to_surface",
+            Command::CheckPokeThrough { .. } => "check_poke_through",
         }
     }
 }
@@ -2529,6 +2702,15 @@ pub struct CommandResult {
     /// `auto_weights` / `transfer_weights`: what was weighted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinInfo>,
+    /// `shrinkwrap`: what moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<FitInfo>,
+    /// `snap_to_surface`: where the part went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap: Option<SnapInfo>,
+    /// `check_poke_through`: where the objects pass through each other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poke_through: Option<PokeInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,

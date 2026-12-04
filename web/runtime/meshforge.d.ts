@@ -118,6 +118,12 @@ declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
+    /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
+    fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number };
+    /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
+    snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
+    /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
+    poke_through?: { against: string; clean: boolean; vertices: number; inside: number; max_depth: number; samples?: { vertex: number; position: Vec3; depth: number }[]; crossings: number; crossing_points?: Vec3[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1065,6 +1071,53 @@ declare module "meshforge" {
     /** Joint name prefixes the result must not use (e.g. hair_). */
     exclude_joints?: string[];
   }
+  /** Moves the object's vertices (all, or the faces select picks) onto target's surface plus offset along its normal, keeping topology: fits a garment or hair onto a body. Returns fit {target, moved, max_displacement, flipped (faces turned over), flipped_faces, missed}.
+   *  @example {"object":"shirt","offset":0.005,"op":"shrinkwrap","smooth":2,"target":"body"} */
+  export interface ShrinkwrapCommand {
+    op: "shrinkwrap";
+    /** The object to wrap (a garment). */
+    object: string;
+    /** The surface to wrap onto (a body). */
+    target: string;
+    /** Distance kept from the target, along its normal (negative goes inside). Default 0. */
+    offset?: number;
+    /** Wrap only these faces' (or vertices') vertices, e.g. {"tag":"side"}; default: the whole object (the current selection is not used). */
+    select?: Selector;
+    /** nearest: the closest surface point; project: along each vertex's normal, either way (vertices whose line misses stay). Default "nearest". */
+    mode?: "nearest" | "project";
+    /** Relaxation passes after wrapping (each evens out bunched vertices, then re-wraps). Default 0. Range >= 0, <= 100. */
+    smooth?: number;
+  }
+  /** Moves the whole object so its anchor lands on the closest point of target's surface (plus offset along the normal); align_normal also turns it about the anchor so axis points along the normal. For placing parts: hair clumps, buttons, eyes. Returns snap {target, point, normal, translate, rotation_deg}.
+   *  @example {"align_normal":true,"anchor":"min_y","object":"clump3","op":"snap_to_surface","target":"head"} */
+  export interface SnapToSurfaceCommand {
+    op: "snap_to_surface";
+    /** The part to place. */
+    object: string;
+    /** The surface to place it on. */
+    target: string;
+    /** The object's point that lands on the surface: the centre of its bounding box's bottom (min_y), its centre, the world origin, or a point. Default "min_y". */
+    anchor?: "min_y" | "center" | "origin" | Vec3;
+    /** Also turn the object so axis points along the surface normal. Default false. */
+    align_normal?: boolean;
+    /** The object's axis align_normal turns onto the normal. Default "y". */
+    axis?: "x" | "y" | "z";
+    /** Distance from the surface along its normal. Default 0. */
+    offset?: number;
+  }
+  /** Reports where object (a garment) and against (a closed body) pass through each other, changing nothing: inside = garment vertices inside the body or closer than clearance (samples: the deepest, {vertex, position, depth}), crossings = garment/body triangle pairs that cross (crossing_points). clean when both are 0.
+   *  @example {"against":"body","clearance":0.004,"object":"shirt","op":"check_poke_through"} */
+  export interface CheckPokeThroughCommand {
+    op: "check_poke_through";
+    /** The garment. */
+    object: string;
+    /** The body (closed). */
+    against: string;
+    /** Garment vertices closer than this to the body count too (use your shrinkwrap offset). Default 0. Range >= 0. */
+    clearance?: number;
+    /** Samples listed of each kind. Default 5. Range >= 1, <= 64. */
+    limit?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1119,7 +1172,10 @@ declare module "meshforge" {
     | LoadFontCommand
     | CreateSkeletonCommand
     | AutoWeightsCommand
-    | TransferWeightsCommand;
+    | TransferWeightsCommand
+    | ShrinkwrapCommand
+    | SnapToSurfaceCommand
+    | CheckPokeThroughCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

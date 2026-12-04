@@ -226,6 +226,37 @@ pub fn summarize(r: &Value) -> String {
             k["joints"]
         ));
     }
+    if let Some(f) = s("fit") {
+        parts.push(format!(
+            "wrapped onto '{}': {} verts moved (max {}), {} faces flipped",
+            f["target"].as_str().unwrap_or(""),
+            f["moved"],
+            f["max_displacement"],
+            f["flipped"]
+        ));
+    }
+    if let Some(f) = s("snap") {
+        parts.push(format!(
+            "snapped onto '{}' at {} (turned {} deg)",
+            f["target"].as_str().unwrap_or(""),
+            f["point"],
+            f["rotation_deg"]
+        ));
+    }
+    if let Some(p) = s("poke_through") {
+        parts.push(if p["clean"] == json!(true) {
+            format!("clean against '{}'", p["against"].as_str().unwrap_or(""))
+        } else {
+            format!(
+                "POKE-THROUGH against '{}': {} of {} verts inside (max depth {}), {} crossing triangle pairs",
+                p["against"].as_str().unwrap_or(""),
+                p["inside"],
+                p["vertices"],
+                p["max_depth"],
+                p["crossings"]
+            )
+        });
+    }
     if s("renumbered") == Some(&json!(true)) {
         parts.push("RENUMBERED: old ids are void, query again".into());
     }

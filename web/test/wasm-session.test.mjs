@@ -232,6 +232,41 @@ const SWEEP_HASH_BATCH = [
 ];
 const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
 
+// shrinkwrap / snap_to_surface / check_poke_through: the same vertex
+// positions as native, see `fit_positions_hash_is_pinned` in
+// crates/meshforge/src/command/tests_fit.rs.
+test('fit ops through wasm, native-identical positions', () => {
+  const s = new Session();
+  const r = run(s, FIT_HASH_BATCH);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(r.results[2].fit.flipped, 0);
+  assert.equal(r.results[4].snap.target, 'rod');
+  let h = 0xcbf29ce484222325n;
+  for (const name of ['wrap', 'stud']) {
+    run(s, { op: 'select', object: name, select: { all: true, domain: 'vertices' } });
+    const p = new Float32Array(s.selected_vertex_positions(name));
+    for (const b of new Uint8Array(p.buffer)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  }
+  console.log(`FIT_POS_FNV ${h.toString(16)}`);
+  assert.equal(h.toString(16), FIT_POS_FNV);
+  const c = run(s, { op: 'check_poke_through', object: 'wrap', against: 'rod', clearance: 0.015 });
+  assert.equal(c.ok, true, JSON.stringify(c.error));
+  assert.equal(c.result.poke_through.clean, true, JSON.stringify(c.result.poke_through));
+  const e = run(s, { op: 'shrinkwrap', object: 'wrap', target: 'wrap' });
+  assert.equal(e.error.code, 'invalid_argument');
+  assert.equal(e.error.field, 'target');
+  s.free();
+});
+
+const FIT_HASH_BATCH = [
+  { op: 'pipe', name: 'rod', path: [[0, -1, 0], [0, 1, 0]], radius: 0.5, segments: 48 },
+  { op: 'pipe', name: 'wrap', path: [[0, -0.6, 0], [0, -0.3, 0], [0, 0, 0], [0, 0.3, 0], [0, 0.6, 0]], radius: 0.8, segments: 20, caps: false },
+  { op: 'shrinkwrap', object: 'wrap', target: 'rod', offset: 0.02, smooth: 2 },
+  { op: 'create_primitive', kind: 'cube', name: 'stud', size: 0.1, center: [0.9, 0.3, 0.4] },
+  { op: 'snap_to_surface', object: 'stud', target: 'rod', align_normal: true },
+];
+const FIT_POS_FNV = '7f50305e5fe71383';
+
 // Pinned in tests_rig.rs too (native); measured equal on both.
 const RIG_SKIN_FNV = '86adef3cbb73bcd0';
 

@@ -661,6 +661,10 @@ impl Session {
             Command::CreateSkeleton { .. }
             | Command::AutoWeights { .. }
             | Command::TransferWeights { .. } => None,
+            // Fitting moves vertices or only reads; it never adds faces.
+            Command::Shrinkwrap { .. }
+            | Command::SnapToSurface { .. }
+            | Command::CheckPokeThrough { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

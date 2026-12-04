@@ -2104,6 +2104,46 @@ fn rig_ops_batch_round_trip() {
     assert_eq!(r.json()["error"]["code"], "unknown_object");
 }
 
+/// Fitting in a batch on the CC0 mannequin: a shirt from a tube,
+/// shrinkwrapped, then checked; brief lines carry fit and poke_through,
+/// and the log says what happened.
+#[test]
+fn fit_ops_batch_round_trip() {
+    let d = tmpdir("fit");
+    let body = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/synth/mannequin.obj");
+    let arg = format!("body={}", body.display());
+    let batch = r#"[
+      {"op":"create_primitive","kind":"cylinder","name":"shirt","radius":0.17,"height":0.3,"segments":32,"capped":false,"center":[0,1.1,0]},
+      {"op":"transform","object":"shirt","target":"object","scale":[1,1,0.65]},
+      {"op":"loop_cut","object":"shirt","select":{"edges":"vertical"},"cuts":8},
+      {"op":"shrinkwrap","object":"shirt","target":"body","offset":0.01,"smooth":2},
+      {"op":"check_poke_through","object":"shirt","against":"body","clearance":0.005}
+    ]"#;
+    let r = run_in(&d, &["apply", "-e", batch, "--in", &arg, "-o", "shirt.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    let lines = j["results"].as_array().unwrap();
+    let fit = lines.iter().find(|l| l["op"] == "shrinkwrap").expect("fit line");
+    assert_eq!(fit["fit"]["target"], "body", "{j}");
+    assert_eq!(fit["fit"]["flipped"], 0, "{j}");
+    let poke = lines
+        .iter()
+        .find(|l| l["op"] == "check_poke_through")
+        .expect("poke line");
+    assert_eq!(poke["poke_through"]["clean"], true, "{j}");
+    assert!(r.stderr.contains("wrapped onto 'body'"), "{}", r.stderr);
+    assert!(r.stderr.contains("clean against 'body'"), "{}", r.stderr);
+    assert!(d.join("shirt.glb").exists());
+    // Errors carry a fix.
+    let r = run_in(
+        &d,
+        &["apply", "-e", r#"{"op":"shrinkwrap","object":"body","target":"body"}"#, "--in", &arg],
+        None,
+    );
+    let e = assert_fixable(&r, 1);
+    assert_eq!(e["error"]["field"], "target");
+}
+
 /// A collapsed brief batch drops lines: each export must still write its
 /// own path: a.glb from the first; the second has none (its bytes are
 /// elided) and must not overwrite a.glb.
