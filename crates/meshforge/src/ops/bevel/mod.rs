@@ -307,6 +307,7 @@ fn clamped(
 
 /// The warning for a clamped bevel, or `None` at full width. One text for
 /// the `bevel` command and the bevel modifier.
+#[cfg(feature = "modifiers")]
 pub(crate) fn clamp_warning(r: &BevelResult) -> Option<String> {
     if r.clamp_factor >= 1.0 {
         return None;
