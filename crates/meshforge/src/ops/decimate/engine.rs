@@ -1607,8 +1607,10 @@ impl Work {
         let mut best: Option<(usize, f64)> = None;
         if !self.params.track {
             for &i in idx {
+                // As the guarded path: only a cost below the best so far
+                // (infinity at first) wins, so +inf and NaN never do.
                 let cost = pl.cands[i].cost;
-                if best.is_none_or(|b| cost < b.1) && ok(i) {
+                if cost < best.map_or(f64::INFINITY, |b| b.1) && ok(i) {
                     best = Some((i, cost));
                 }
             }
