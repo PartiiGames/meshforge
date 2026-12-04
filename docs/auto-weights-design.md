@@ -3615,3 +3615,35 @@ f2a7e52), run on boat bx_6wnfpq9x:
   phone): 0 over the bound in either (max hlab 35, W2 36).
 - W2 is more than 10 over hlab in 18 cells, 14 of them the bomber at game
   in the head poses (head turn 11 → 36, head down 46 → 67).
+
+### 21.7 W6 and W7: the sphere cap alone, then the trunk-share glue (boat bx_533mye2d)
+
+New options, each on its own (default off): `collar_sphere` (the collar band
+cut to a 0.15·k sphere at the neck) and `glue_trunk` (the glue in its
+whole sphere, toward the skin's trunk share, its share evened). W6 = W2 +
+`collar_sphere`; W7 = W6 + `glue_trunk` (branch `garment-transfer`
+5a537c2). Determinism passes, and W2's recorded hashes hold.
+
+| variant | worse | better | folds > 80 (hlab 1,628) | skin-out trunk / arm | head poses worse / better | neck-through over the bound (hlab 145) | product test |
+|---|---|---|---|---|---|---|---|
+| W2 | 581 | 1,805 | 1,134 | 82.3 / 79.2 | 82 / 105 | 120 | fails (cape 120.3, CC0 top 62.1 in arms up) |
+| **W6** | **579** | **1,818** | **1,124** | 82.3 / 79.2 | 80 / 105 | 120 | **passes** (cape 47.0, CC0 top 20.6) |
+| W7 | 751 | 1,742 | 1,249 | 82.1 / 79.1 | 134 / 74 | 129 | passes |
+
+- **W6 keeps W2's table** (worse −2, better +13, folds over 80 −10) and
+  passes the product test. It is the next candidate.
+- **hero_tee's neck cells:** 0 over the bound for every variant.
+- **W6 per top and tier** (worse / better): tee hero 58 / 278, game
+  94 / 79; sweatshirt hero 86 / 200, game 121 / 126; hoodie hero 94 / 244,
+  game 83 / 260; bomber hero 16 / 348, game 27 / 283.
+- **Outliers:** W6 leaves all four as W2 had them. W7 fixes two (older
+  sweatshirt game arms raised 169.9 → 48.0, hlab 56.4; r51_random1
+  bomber hero arms raised 166.1 → 72.9, hlab 63.0) but loses 172 cells
+  elsewhere, mostly the head poses and the crew necks at game.
+  The trunk-share glue is right for those two collars and wrong in
+  general.
+- **W6's files for hlab:** 96 files in `hlab-garment-weights/1`, written
+  and checked as W2's (row counts, row sums, seams within 1e-4, read-back,
+  hlab's templates through the reader). Packed at
+  `.worktrees/cast/out/w6_weights.tar.xz` (6.3 MB, sha256 6617dbbf…12ff),
+  hlab data, never committed.
