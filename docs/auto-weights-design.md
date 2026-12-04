@@ -3822,3 +3822,28 @@ neck-through 87 vs 98. sh.top hero 4,555 vs 4,540 (hlab 2,685). No w9 files were
 
 Next: dump, at the rib vertices, the zone value, the held flag and the row after each collar
 step (fold, blend, smoothing, glue, cap), before any new rule.
+
+### 21.13 The rib traced step by step (boat bx_mse36evw, meshforge c36b4a7)
+
+An opt-in trace (`TransferOptions::trace_vertices`, hidden, diagnostics only) records a vertex's
+row after each step. man_htpack, game tops, W6 (W9 identical at every traced vertex):
+
+| vertex | match | to skin | held | zone | Neck after match | hl_neck02 after match | Neck after fold = final | hlab Neck | skin Neck + hl_neck02 |
+|---|---|---|---|---|---|---|---|---|---|
+| sweatshirt u1646 | exact | 2.3 mm | yes | 0 | 0.439 | 0.093 | 0.532 | 0.451 | 0.435 + 0.122 |
+| sweatshirt u1648 | exact | 4.9 mm | yes | 0 | 0.464 | 0.103 | 0.571 | 0.478 | 0.490 + 0.110 |
+| sweatshirt u1656 | exact | 4.4 mm | yes | 0 | 0.346 | 0.172 | 0.518 | 0.373 | 0.341 + 0.153 |
+| tee u1219 | exact | 2.3 mm | yes | 0 | 0.420 | 0.087 | 0.507 | 0.439 | 0.404 + 0.078 |
+| tee u1231 | exact | 2.8 mm | yes | 0 | 0.436 | 0.074 | 0.510 | 0.451 | 0.424 + 0.078 |
+| tee u1232 | exact | 2.6 mm | yes | 0 | 0.448 | 0.087 | 0.539 | 0.475 | 0.424 + 0.078 |
+
+The rib vertices are exact-band copies of the skin, held through the garment smoothing, outside
+the collar zone (zone 0, glue 0: so W9's cap never reached them). One step changes them: the
+collar's step 1, the fold of the skin's above-neck share (hl_neck02, 0.07-0.17) into Neck. Before
+it, our Neck share is within 0.01-0.03 of hlab's; after it, 0.06-0.15 over. §21.11's attribution
+to the zone blend was wrong. W8's proportional drop only partly undoes it (u1648: 0.517 vs hlab
+0.478). hlab's rows put most of that share on Spine2 (u1656: Spine2 0.357 against the skin's 0.259).
+(The 1-ring was meant to be traced too; the harness traced only the seed vertices.)
+
+Proposed (not run): the above-neck share goes to the neck joint's parent (Spine2 here, from the
+skeleton) instead of into the neck, in the collar's step 1.
