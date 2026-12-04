@@ -3032,3 +3032,87 @@ What stands:
   are diagnostic branches, not for merge.
 
 The next work is the garment transfer onto hlab's tops (§21).
+
+## 21. Garment weights for hlab's tops: meshforge's transfer from MakeHuman's body rows (plan and baseline)
+
+hlab keeps MakeHuman's weights on the body. The new target is the
+garments: meshforge's `transfer_weights` from those body rows onto hlab's
+tops (tee-crew, sweatshirt, hoodie, bomber), against hlab's current
+copy-and-smooth transfer. The scores are the cast table's tee cells and
+hero_tee's folds over 80°.
+
+**Harness** (`tests/hlab_bow.rs` `hlab_garment_transfer`, branch
+`garment-transfer` 358a569). For each located cell in hlab's probe files
+(the MakeHuman set):
+- *source*: the uncut body. That is hlab's `body_full`, the skin part,
+  with MakeHuman's rows. Its joints are mapped to the probe file's by
+  hlab's names (`Spine1` names different joints in the two rigs; the map
+  is printed). The frames agree: 0.7–9% of the clothes vertices sit more
+  than 3 cm from that skin, the feet, cuffs and loose hems. The file's own
+  skin is cut under the clothes and is not a usable source (75–90% of
+  the clothes more than 3 cm away).
+- *target*: the probe file's clothes primitive (the tee with the trousers
+  and shoes; the panel keeps the tee), its rest mesh.
+- *transfer*: `transfer_weights_with` with `AutoWeightsOptions::default()
+  .transfer`, the settings `auto_weights` uses for garment shells
+  (`loose_blend` 1). No tuning.
+- *score*: hlab's tee fold on the cell's `probe_<pose>` clip, with hlab's
+  clothes rows from the same file and with ours, plus the mean row gap
+  over the panel (half L1 per row).
+
+**Baseline** (boat bx_mdhfeskq): 26 cells. Ours is more than 10° worse
+than hlab's rows in 15, more than 10° better in 2. The row gap is 0.07–0.13
+per row (hero 0.07–0.11, game 0.08–0.13).
+
+| cell | hlab's rows | ours |
+|---|---|---|
+| athlete hero bow | 17.7 | 57.1 |
+| athlete hero shoulders forward down | 118.1 | 133.7 |
+| curvy hero arms out 90 / elbows 140 | 102.1 / 104.3 | 107.6 / 109.0 |
+| curvy hero head down forward | 121.4 | 144.6 |
+| curvy hero shoulders forward down | 116.8 | 119.2 |
+| man hero bow | 57.1 | **28.1** |
+| man hero shoulders back | 117.2 | **99.0** |
+| older hero bow | 58.9 | 155.4 |
+| r51_random1 hero reach to camera | 152.7 | 146.2 |
+| r51_random2 hero bow | 38.1 | 54.2 |
+| tall hero twist | 11.1 | 67.7 |
+| woman hero shoulders back | 134.7 | 133.7 |
+| young hero bow | 10.9 | 32.6 |
+| young hero shoulders back | 122.3 | 126.3 |
+| curvy game reach forward / to camera / shoulders forward down | 59.2 / 43.7 / 49.0 | 120.4 / 104.8 / 88.3 |
+| older game shoulders forward down | 52.8 | 87.1 |
+| r51_random1 game reach to camera | 34.7 | 60.4 |
+| r51_random2 game hands together low | 18.3 | 23.8 |
+| tall game big shrug / reach to camera / shoulders forward down | 84.4 / 43.4 / 27.4 | 104.8 / 115.8 / 85.0 |
+| woman game reach to camera / squat | 28.2 / 28.4 | 28.5 / 22.8 |
+
+Caveats:
+- These 26 cells were chosen where bf7ce02's *body* rows were bad, so
+  they are not a fair sample of garment cells.
+- The probe files carry clips only for those cells, so the other poses
+  and hero_tee's folds over 80 cannot be scored yet.
+- The phone files use main's weights (identical in both sets).
+
+**Plan.**
+1. A fair cell set: every pose of hlab's probe and hero_tee on every
+   body and tier (game, phone, hero), scored with hlab's rows and ours.
+   It needs the clips (or hlab's pose definitions) for all poses.
+2. Before tuning, find where ours and hlab's rows differ (by region and
+   joint) at the worst edges, as in §20.14. The likely places are the
+   armpit, sleeve root and collar, where the tee stands off the body and
+   the closest-point source switches between the trunk and the arm.
+3. Then tune `TransferOptions` (search radius, loose blend, smoothing,
+   the cuff and hand caps) on that set, with the same rules as before:
+   - one run per change;
+   - locality on the garment;
+   - skin-out (poke-through) measured with hlab's measure.
+4. Gate: no cell more than 10° worse than hlab's rows, the folds over 80
+   no worse, skin-out no worse.
+
+**Missing (asked of hlab):**
+- their library garment tests;
+- the uncut tops and their transfer settings;
+- the skin-out measure;
+- for item 1, the probe clips for every pose (or the pose list) on the
+  MakeHuman files.
