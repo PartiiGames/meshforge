@@ -197,6 +197,19 @@ impl Mesh {
             return;
         }
         let p = |h: u32| self.pos[self.he[h as usize].from as usize];
+        // A diagonal between two corners that an edge of the mesh already
+        // joins (or between two corners on one vertex) would add a second
+        // edge there: a non-manifold edge once the triangles are rebuilt
+        // into a mesh (decimate) or welded (glTF import). Only degenerate
+        // faces have one, e.g. a pentagon whose extra corners sit on its
+        // own vertices next to a triangle on the same points (fuzz).
+        let joined = |ha: u32, hb: u32| {
+            let (a, b) = (self.he[ha as usize].from, self.he[hb as usize].from);
+            a == b
+                || self
+                    .find_halfedge(crate::VertId(a), crate::VertId(b))
+                    .is_some()
+        };
         if self.he[h3 as usize].next == h0 {
             let (p0, p1, p2, p3) = (p(h0), p(h1), p(h2), p(h3));
             let n = self.face_newell(f);
@@ -207,6 +220,12 @@ impl Mesh {
                 (true, false) => true,
                 (false, true) => false,
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
+            };
+            // Never a diagonal the mesh already has, if the other is free.
+            let use_a = match (joined(h0, h2), joined(h1, h3)) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => use_a,
             };
             if use_a {
                 out.push([id(h0), id(h1), id(h2)]);
@@ -250,7 +269,7 @@ impl Mesh {
                 p2(scratch[(i + 2) % m]),
             ) >= 0.0
         });
-        if convex {
+        if convex && (2..m - 1).all(|i| !joined(scratch[0], scratch[i])) {
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
             }
@@ -262,7 +281,7 @@ impl Mesh {
             let m = scratch.len();
             let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
             let (a, b, c) = (p2(scratch[ia]), p2(scratch[ib]), p2(scratch[ic]));
-            let mut ear = cross2(a, b, c) > 0.0;
+            let mut ear = cross2(a, b, c) > 0.0 && !joined(scratch[ia], scratch[ic]);
             if ear {
                 for (k, &hk) in scratch.iter().enumerate() {
                     if k == ia || k == ib || k == ic {
@@ -278,7 +297,21 @@ impl Mesh {
                     }
                 }
             }
-            if ear || misses >= m {
+            if !ear && misses >= m {
+                // No proper ear (a degenerate outline): cut the first
+                // corner whose diagonal adds no duplicate edge, if any.
+                let free = (0..m)
+                    .map(|k| (i + k) % m)
+                    .find(|&k| !joined(scratch[(k + m - 1) % m], scratch[(k + 1) % m]));
+                if let Some(k) = free {
+                    i = k;
+                }
+                let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
+                out.push([id(scratch[ia]), id(scratch[ib]), id(scratch[ic])]);
+                scratch.remove(ib);
+                misses = 0;
+                i = if ib == 0 { 0 } else { ib - 1 };
+            } else if ear {
                 out.push([id(scratch[ia]), id(scratch[ib]), id(scratch[ic])]);
                 scratch.remove(ib);
                 misses = 0;

@@ -247,3 +247,83 @@ fn ttf_cmap_count_past_the_table_is_an_error() {
     // The undamaged generated font still loads.
     TtfFont::parse(meshforge::text::fixture::font()).unwrap();
 }
+
+/// fuzz target `decimate` (minimised soak inputs): a pentagon whose last
+/// two corners sit on its first and third vertex, next to a triangle on the
+/// same three points. Triangulating the pentagon used the diagonal the
+/// triangle already has as an edge, so the rebuilt mesh had a non-manifold
+/// edge and decimate split the one shell into two. The triangulation now
+/// avoids diagonals the mesh already has.
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_keeps_the_shell_of_a_degenerate_pentagon() {
+    use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
+    use meshforge::Mesh;
+    let cases: [(Vec<[f32; 3]>, Vec<Vec<u32>>); 3] = [
+        (
+            vec![
+                [-0.375, -1.0, -1.0],
+                [-1.0, -1.0, 0.0],
+                [-0.25, -0.75, 0.0],
+                [-0.375, -1.0, -1.0],
+                [-0.25, -0.75, 0.0],
+            ],
+            vec![vec![1, 0, 2, 3, 4], vec![2, 0, 1]],
+        ),
+        (
+            vec![
+                [-0.375, -1.0, 0.625],
+                [-0.375, -0.75, 1.0],
+                [-0.25, -0.75, 0.0],
+                [-0.25, -0.75, 0.0],
+                [-0.375, -0.75, 1.0],
+            ],
+            vec![vec![2, 1, 0], vec![2, 0, 1, 3, 4]],
+        ),
+        (
+            vec![
+                [-0.375, -1.0, 0.625],
+                [0.125, -1.0, -1.0],
+                [-1.0, -1.0, -0.125],
+                [-0.375, -1.0, 0.625],
+                [0.125, -1.0, -1.0],
+            ],
+            vec![vec![0, 2, 1], vec![2, 0, 1, 3, 4]],
+        ),
+    ];
+    for (k, (pos, faces)) in cases.iter().enumerate() {
+        let m0 = Mesh::from_polygons(pos, faces).unwrap();
+        assert_eq!(m0.shells().len(), 1, "case {k}: input");
+        // The triangulation itself has no edge used three times.
+        let tris = m0.to_triangles();
+        let mut uses = std::collections::HashMap::new();
+        for t in &tris {
+            for i in 0..3 {
+                let (a, b) = (t[i], t[(i + 1) % 3]);
+                *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            uses.values().all(|&n| n <= 2),
+            "case {k}: non-manifold triangulation {tris:?}"
+        );
+        for target in [DecimateTarget::Ratio(1.0), DecimateTarget::Triangles(1)] {
+            for keep_shells in [false, true] {
+                let mut m = m0.clone();
+                let o = DecimateOptions {
+                    keep_shells,
+                    ..Default::default()
+                };
+                decimate(&mut m, target, &o).unwrap();
+                m.validate().unwrap();
+                if keep_shells || matches!(target, DecimateTarget::Ratio(_)) {
+                    assert_eq!(
+                        m.shells().len(),
+                        1,
+                        "case {k} {target:?} keep_shells {keep_shells}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -127,6 +127,15 @@ For game code written against rc.1, the short upgrade guide is
 - `preview`: steep but continuous faces (a seat at 128 px, a roof slope
   seen nearly edge-on) were painted black by the depth-cue outline; it now
   outlines only real depth jumps.
+- Triangulation (`Mesh::triangulate`, used by decimate, glTF/STL export
+  and previews) no longer picks a diagonal that an edge of the mesh
+  already joins, when another valid choice exists. On a degenerate face (a
+  pentagon whose extra corners sit on its own vertices, next to a
+  triangle on the same points) that diagonal made a non-manifold edge,
+  and `decimate` split the shell in two. Faces without such a diagonal
+  triangulate exactly as before (30 decimate cases hash-identical, plus
+  golden triangulation hashes for concave, star, inset, boolean and
+  bridged-hole faces).
 - Bevel overlap clamping is per cluster of edges that can meet, not one
   scale for the whole bevel: a tight spot (e.g. the tiny facets of a
   drilled hole's rim caught by an `edges: between` selector) no longer
