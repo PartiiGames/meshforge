@@ -76,12 +76,11 @@ fuzz_target!(|data: &[u8]| {
         m.positions().iter().all(|p| pos.contains(&p.map(f32::to_bits))),
         "a vertex moved"
     );
-    if is_closed(&before) {
+    if let (true, Some(bb)) = (is_closed(&before), before.bounding_box()) {
         // Only vertices inside merged faces go, each within the angle
         // tolerance of the face's plane.
         let (v0, v1) = (volume(&before), volume(&m));
         let a: f64 = before.faces().map(|f| before.face_area(f) as f64).sum();
-        let bb = before.bounding_box().unwrap();
         let diag = (0..3).map(|k| ((bb.max[k] - bb.min[k]) as f64).powi(2)).sum::<f64>().sqrt();
         let tol = a * diag * ((angle as f64).to_radians().sin() + 1e-5);
         assert!((v0 - v1).abs() <= tol, "volume {v0} -> {v1} (tolerance {tol})");
