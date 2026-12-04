@@ -659,7 +659,7 @@ pub fn decimate(
         seams: opts.preserve_seams,
         track: opts.hausdorff_guard,
         face_check: true,
-        quadric_weight: QUADRIC_WEIGHT,
+        quadric_weight: std::env::var("MF_QW").ok().and_then(|v| v.parse().ok()).unwrap_or(QUADRIC_WEIGHT),
         max_points: MAX_POINTS,
         batch: BATCH,
     };

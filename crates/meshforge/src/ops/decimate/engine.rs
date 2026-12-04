@@ -303,6 +303,9 @@ pub(super) struct Work {
     verr: Vec<f32>,
     /// Running ratio of measured squared distance to quadric cost.
     ratio: f64,
+    /// Experimental: divide quadric costs by this (mean input triangle area) instead of the merged area.
+    qnorm: f64,
+    qadd: f64,
     /// Per vertex: bumped whenever a triangle around it changes (guard
     /// costs measured at an older version are stale).
     gver: Vec<u32>,
@@ -480,6 +483,7 @@ impl Work {
         {
             let (pos, tv, tw, wattr, qdims, na) =
                 (&inp.pos, &inp.tv, &inp.tw, &inp.wattr, &inp.qdims, inp.na);
+            let unw = std::env::var_os("MF_QUNW").is_some();
             let tri_quadric = |t: usize, q: &mut Quadric, a: &mut [f64]| {
                 let [i0, i1, i2] = tv[t].map(|v| v as usize);
                 let (p0, p1, p2) = (pos[i0], pos[i1], pos[i2]);
@@ -490,8 +494,9 @@ impl Work {
                 }
                 let area = 0.5 * len;
                 let n = [n[0] / len, n[1] / len, n[2] / len];
-                q.add_plane(n, -dot(n, p0), area);
-                q.w = area;
+                let pw = if unw { 1.0 } else { area };
+                q.add_plane(n, -dot(n, p0), pw);
+                q.w = pw;
                 if m == 0 {
                     a[0] = area;
                     return;
@@ -595,6 +600,8 @@ impl Work {
             terr: Vec::new(),
             verr: Vec::new(),
             ratio: 1.0,
+            qnorm: 0.0,
+            qadd: 0.0,
             gver: vec![0; nv],
             batch: Vec::new(),
             mheap: BinaryHeap::new(),
@@ -623,6 +630,16 @@ impl Work {
             work.verr = vec![0.0; nv];
         }
         work.adj_initial = work.adj.len();
+        let qn = std::env::var("MF_QNORM").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let qa = std::env::var("MF_QADD").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        if qa > 0.0 && (work.params.track || std::env::var_os("MF_QNORM_FAST").is_some()) {
+            let tot: f64 = work.vq.iter().map(|q| q.w).sum();
+            work.qadd = qa / (tot / (3.0 * nt.max(1) as f64));
+        }
+        if qn > 0.0 && (work.params.track || std::env::var_os("MF_QNORM_FAST").is_some()) {
+            let tot: f64 = work.vq.iter().map(|q| q.w).sum();
+            work.qnorm = qn * tot / (3.0 * nt.max(1) as f64);
+        }
         work.locked = inp.locked.clone();
         let mut n0 = vec![[0f32; 3]; nt];
         {
@@ -1166,7 +1183,7 @@ impl Work {
         // Merged, attribute-reduced quadric.
         let mut q = self.vq[a as usize];
         q.add(&self.vq[b as usize]);
-        let wsum = q.w.max(1e-300);
+        let wsum = if self.qnorm > 0.0 { self.qnorm } else { q.w.max(1e-300) };
         if self.m > 0 {
             for &(g, k) in &pairs[..npairs] {
                 q.reduce_by_sum(self.wq_of(g), self.wq_of(k), self.m);
@@ -1238,7 +1255,7 @@ impl Work {
                 .iter()
                 .map(|x| dot(sub(*x, p), sub(*x, p)))
                 .fold(0.0, f64::max);
-            let cost = q.eval(p) / wsum + lost;
+            let cost = q.eval(p) / wsum * (1.0 + self.qadd * q.w) + lost;
             cands[ncand] = Cand { cost, p, t };
             ncand += 1;
         };
