@@ -785,6 +785,7 @@ fn neck_collar(
     v5: bool,
     glue5: bool,
     drop_above: bool,
+    skin_cap: bool,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -993,6 +994,34 @@ fn neck_collar(
         out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
         out.truncate(MAX_INFLUENCES);
         super::heat::set_row(weights, v, &out);
+    }
+    // 4. (design §21.12) in the collar zone, no row carries more of the neck
+    // joint than the skin under it does, the skin's joints above the neck
+    // dropped and its row renormalised; the excess goes to the row's other
+    // joints in proportion. After the smoothing and the glue.
+    if skin_cap {
+        let is_above = |b: u16| (b as usize) < nj && neck_group[b as usize] && b != neck;
+        for v in 0..n {
+            if rigid[v] || zone[v] <= 0.0 {
+                continue;
+            }
+            let skin = source.closest_copy(pos[v], &mut b).as_influences();
+            let kept: f32 = skin.iter().filter(|x| !is_above(x.bone)).map(|x| x.weight).sum();
+            if kept <= 1e-6 {
+                continue;
+            }
+            let cap = skin.iter().filter(|x| x.bone == neck).map(|x| x.weight).sum::<f32>() / kept;
+            let row = weights.get(v);
+            let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+            let wn = row.iter().filter(|x| x.bone == neck).map(|x| x.weight).sum::<f32>() / s;
+            if wn <= cap || 1.0 - wn <= 1e-6 {
+                continue;
+            }
+            let scale = (1.0 - cap) / (1.0 - wn);
+            let mut out: Vec<Influence> = row.iter().map(|x| Influence { bone: x.bone, weight: if x.bone == neck { cap } else { x.weight / s * scale } }).filter(|x| x.weight > 0.0).collect();
+            out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+            super::heat::set_row(weights, v, &out);
+        }
     }
 }
 
@@ -1425,7 +1454,7 @@ pub fn transfer_weights_prepared(
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop, opts.collar_skin_cap);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);

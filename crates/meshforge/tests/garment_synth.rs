@@ -169,6 +169,8 @@ fn generated_garments_take_the_body_weights() {
         opts.glue_trunk = var == "w7";
         opts.collar_sphere |= var == "w8";
         opts.neck_drop = var == "w8";
+        opts.collar_sphere |= var == "w9";
+        opts.collar_skin_cap = var == "w9";
         let (out, stats) = transfer_weights_detailed(&src, &dst, &opts).unwrap();
         let ms = t0.elapsed().as_secs_f32() * 1e3;
         let (base, _) = transfer_weights_detailed(&src, &dst, &TransferOptions::for_garments(&b.skel)).unwrap();

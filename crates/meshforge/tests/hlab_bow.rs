@@ -780,7 +780,7 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             "w1" => (8, true, true, false, false),
             "w2" => (8, true, true, true, false),
             "w3" => (8, true, true, true, true),
-            "w5" | "w5a" | "w6" | "w7" | "w8" => (8, true, true, true, false),
+            "w5" | "w5a" | "w6" | "w7" | "w8" | "w9" => (8, true, true, true, false),
             _ => (0, false, false, false, false),
         };
         // w5 = w2 + the collar rules v5 and the standoff band; w5a without
@@ -795,6 +795,9 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         // renormalised (design §21.9)
         topts.collar_sphere |= var == "w8";
         topts.neck_drop = var == "w8";
+        // w9 = w6 with the collar's neck share capped at the skin's (design §21.12)
+        topts.collar_sphere |= var == "w9";
+        topts.collar_skin_cap = var == "w9";
         topts.garment_smoothing = sm;
         topts.neck_collar = nc;
         topts.garment_band = band;
@@ -926,7 +929,13 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                             (&o.1, &o.2)
                         };
                         let mut cv = Char::load_parts(&cp, &["mh_*"]);
+                        // hlab's shipped cut rest where it kept the same vertex (its
+                        // stand-off and tucks), else the uncut top pushed out
+                        let shipped: HashMap<usize, usize> = map.iter().enumerate().map(|(i, &u)| (u, i)).collect();
                         cv.raw = rmap.iter().map(|&u| {
+                            if let Some(&i) = shipped.get(&u) {
+                                return cut.raw[i];
+                            }
                             let n = normalize3(vn[u]).unwrap_or([0.0; 3]);
                             // hlab's stand-off for the top: 1 mm at game, 3 mm at phone
                             let push = if ct == "phone" { 0.003 } else { 0.001 };
@@ -999,6 +1008,19 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                             };
                             let sk = (&skin_all, &srest_all[..nsv]);
                             let necks = [cut.joint_pos("mixamorig:Neck"), cut.joint_pos("mixamorig:LeftArm"), cut.joint_pos("mixamorig:RightArm")];
+                            if let Ok(rib) = std::env::var("HLAB_GK_RIB") {
+                                for u in rib.split(',').filter_map(|x| x.trim().parse::<usize>().ok()).filter(|&u| u < topc.raw.len()) {
+                                    let row = |j: &[usize; 4], w: &[f32; 4]| -> String {
+                                        let mut r: Vec<(usize, f32)> = (0..4).map(|q| (j[q], w[q])).filter(|x| x.1 > 0.0).collect();
+                                        r.sort_by(|a, b| b.1.total_cmp(&a.1));
+                                        r.iter().map(|(j, w)| format!("{} {w:.2}", short(&topc.names[*j]))).collect::<Vec<_>>().join(", ")
+                                    };
+                                    let p = trest[u];
+                                    let (si, sd) = (0..nsv).map(|s| (s, length(sub(srest_all[s], p)))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                                    let srow: Vec<(usize, f32)> = (0..4).map(|q| (skin_all.joints[si][q], skin_all.weights[si][q])).filter(|x| x.1 > 0.0).collect();
+                                    eprintln!("RIB {want} {label} u{u} {} kept {} | rows {} | hlab {} | skin {:.1} cm: {}", cm(p), rmap.contains(&u), row(&uj[u], &uw[u]), row(&topc.joints[u], &topc.weights[u]), sd * 100.0, srow.iter().map(|(j, w)| format!("{} {w:.2}", short(&skin_all.names[*j]))).collect::<Vec<_>>().join(", "));
+                                }
+                            }
                             edge_dump(&format!("{want} {label}"), &EdgeCut { rest: crest_v, posed: &pc, tris: &cv.tris, map: rmap }, &EdgeTop { c: &topc, rest: &trest, posed: &pw, rows: (uj, uw), hlab_posed: &hw }, sk, &panel, necks, kc);
                         }
                         println!("GR\t{body}\t{top}\t{ct}\t{pose}\t{label}\t{neck_r}\t{:.1}\t{shr}\t{nh}\t{:.1}\t{sh_h}", fr.0, fh_cut.0);
