@@ -383,6 +383,8 @@ fn hlab_garment_transfer() {
     let col = |n: &str| head.iter().position(|h| *h == n).unwrap_or_else(|| panic!("column {n}"));
     let topts = meshforge::weights::AutoWeightsOptions::default().transfer;
     let mut cache: HashMap<String, (Char, Vec<P3>, Vec<[usize; 4]>, Vec<[f32; 4]>, f32)> = HashMap::new();
+    // the transfer's source per file (rest positions, rows in the file's joints)
+    let mut sources: HashMap<String, (Vec<P3>, Vec<meshforge::weights::Influences4>)> = HashMap::new();
     let (mut n, mut worse_h, mut worse_m) = (0, 0, 0);
     let mut rows_out = Vec::new();
     for l in lines {
@@ -475,6 +477,43 @@ fn hlab_garment_transfer() {
             let j: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|x| x as usize)).collect();
             let w: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
             eprintln!("== {file}: body {} verts / {} tris -> clothes {} verts / {} tris in {ms:.0} ms", srest.len(), sidx.len() / 3, rest.len(), cl.tris.len());
+            // where ours differs from hlab's rows: mean |ours - hlab| per joint
+            // group over the panel's vertices, by region (|x| / the upper arm
+            // joint's |x| inner < 0.6 <= side; front or back of the Chest joint)
+            {
+                let arm_x = cl.joint_pos("LeftUpperArm")[0].abs();
+                let cz = cl.joint_pos("Chest")[2];
+                let k_log = std::fs::read_to_string(dir.join("logs").join(format!("{body}_{tier}_makehuman.txt"))).unwrap_or_default();
+                let k: f32 = k_log.lines().find_map(|l| l.strip_prefix("MB body scale k ").and_then(|r| r.split(';').next()).and_then(|x| x.trim().parse().ok())).unwrap_or(1.0);
+                let floor = cl.joint_pos("Hips")[1] + 0.14 * k;
+                let mut acc: HashMap<(&str, &str), ([f32; 8], usize)> = HashMap::new();
+                for v in 0..rest.len() {
+                    let pv = rest[v];
+                    if pv[0].abs() >= 0.85 * arm_x || pv[1] <= floor {
+                        continue;
+                    }
+                    let reg = if pv[0].abs() / arm_x < 0.6 { "inner" } else { "side" };
+                    let fb = if pv[2] > cz { "front" } else { "back" };
+                    let mut d = [0.0f32; 8];
+                    for q in 0..4 {
+                        let gi = |n: &str| GROUPS.iter().position(|x| *x == group(n)).unwrap();
+                        d[gi(&cl.names[cl.joints[v][q]])] += cl.weights[v][q];
+                        d[gi(&cl.names[j[v][q]])] -= w[v][q];
+                    }
+                    let e = acc.entry((reg, fb)).or_insert(([0.0; 8], 0));
+                    for g in 0..8 {
+                        e.0[g] += d[g];
+                    }
+                    e.1 += 1;
+                }
+                let mut keys: Vec<_> = acc.keys().copied().collect();
+                keys.sort();
+                for kk in keys {
+                    let (d, c) = acc[&kk];
+                    eprintln!("   {file} {} {} ({c} v): hlab - ours, mean per group: {}", kk.0, kk.1, GROUPS.iter().zip(d).map(|(g, x)| format!("{g} {:+.3}", x / c as f32)).collect::<Vec<_>>().join(" "));
+                }
+            }
+            sources.insert(file.clone(), (srest.clone(), srows.clone()));
             cache.insert(file.clone(), (cl, rest, j, w, ms));
         }
         let (cl, rest, oj, ow, _) = &cache[&file];
@@ -488,7 +527,39 @@ fn hlab_garment_transfer() {
         let ph = cl.posed(Some(ai));
         let pm = cl.posed_with(Some(ai), oj, ow);
         let (fh, _, ch, _) = fold(rest, &ph, &cl.tris, &panel);
-        let (fm, _, cmf, _) = fold(rest, &pm, &cl.tris, &panel);
+        let (fm, em, cmf, _) = fold(rest, &pm, &cl.tris, &panel);
+        // our worst edge: both triangles' vertices, ours against hlab's rows,
+        // and the nearest body vertex (the transfer's source) with its row
+        {
+            let (srest, srows) = &sources[&file];
+            let key = |p: P3| p.map(|x| (x * 1e5).round() as i32);
+            let (ka, kb) = (key(rest[em.0 as usize]), key(rest[em.1 as usize]));
+            let mut vs: Vec<usize> = Vec::new();
+            for t in &cl.tris {
+                let ks: Vec<[i32; 3]> = t.iter().map(|&v| key(rest[v as usize])).collect();
+                if ks.contains(&ka) && ks.contains(&kb) {
+                    for &v in t {
+                        if !vs.contains(&(v as usize)) {
+                            vs.push(v as usize);
+                        }
+                    }
+                }
+            }
+            let names = |r: &[(usize, f32)]| -> String {
+                let mut r = r.to_vec();
+                r.retain(|x| x.1 > 0.0);
+                r.sort_by(|a, b| b.1.total_cmp(&a.1));
+                r.iter().map(|(j, w)| format!("{} {w:.2}", short(&cl.names[*j]))).collect::<Vec<_>>().join(", ")
+            };
+            eprintln!("   ours worst edge {body} {tier} {pose} ({fm:.1}):");
+            for v in vs {
+                let (si, sd) = (0..srest.len()).map(|i| (i, length(sub(srest[i], rest[v])))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                let sr: Vec<(usize, f32)> = (0..4).map(|q| (srows[si].0[q] as usize, srows[si].1[q])).collect();
+                let hr: Vec<(usize, f32)> = (0..4).map(|q| (cl.joints[v][q], cl.weights[v][q])).collect();
+                let or: Vec<(usize, f32)> = (0..4).map(|q| (oj[v][q], ow[v][q])).collect();
+                eprintln!("      v{v} {} | ours {} | hlab {} | nearest body {} ({:.1} cm): {}", cm(rest[v]), names(&or), names(&hr), cm(srest[si]), sd * 100.0, names(&sr));
+            }
+        }
         // mean row gap (half L1 over joints) on the panel's vertices
         let mut gap = 0.0f32;
         let mut cnt = 0;
