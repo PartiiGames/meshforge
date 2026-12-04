@@ -295,36 +295,37 @@ pub fn array(mesh: &mut Mesh, opts: &ArrayOptions) -> Result<ArrayResult, ArrayE
     let nv = m.vertex_slots();
     let nf = m.face_slots();
     let mut out = Out::new(m);
-    // Copy 0: the input, unchanged.
+    // The input's face loops, read once: (vertex, half-edge) per corner.
     let faces: Vec<FaceId> = m.faces().collect();
-    let mut verts = Vec::new();
-    let mut src = Vec::new();
+    let mut loop_off = Vec::with_capacity(faces.len() + 1);
+    let mut verts = Vec::with_capacity(m.halfedge_slots());
+    let mut src = Vec::with_capacity(m.halfedge_slots());
+    loop_off.push(0);
     for &f in &faces {
-        verts.clear();
-        src.clear();
         for h in m.face_halfedges(f) {
             verts.push(m.from_vertex(h).0);
             src.push(h.0);
         }
-        out.push_face_copy(&verts, &src, f.0);
+        loop_off.push(verts.len());
     }
-    let mut base = Vec::with_capacity(xf.len());
-    for t in &xf[1..] {
-        let b = out.pos.len() as u32;
-        base.push(b);
-        for v in 0..nv as u32 {
-            out.add_vertex(t.point(m.pos[v as usize]), &[(v, 1.0)]);
-        }
-        for &f in &faces {
-            verts.clear();
-            src.clear();
-            for h in m.face_halfedges(f) {
-                verts.push(b + m.from_vertex(h).0);
-                src.push(h.0);
+    // Copy 0 is the input, unchanged; copy k's vertices start at k * nv.
+    let mut shifted = Vec::new();
+    for (k, t) in xf.iter().enumerate() {
+        let b = (k * nv) as u32;
+        if k > 0 {
+            for v in 0..nv as u32 {
+                out.add_vertex(t.point(m.pos[v as usize]), &[(v, 1.0)]);
             }
-            out.push_face_copy(&verts, &src, f.0);
+        }
+        for (i, &f) in faces.iter().enumerate() {
+            let (s, e) = (loop_off[i], loop_off[i + 1]);
+            shifted.clear();
+            shifted.extend(verts[s..e].iter().map(|&v| b + v));
+            out.push_face_copy(&shifted, &src[s..e], f.0);
         }
     }
+    // Copies are disjoint, so the rebuild builds copy 0 once and repeats it.
+    out.tiles = xf.len();
     let (mut nm, _) = out.finish(false, nf).map_err(ArrayError::Internal)?;
     // Isolated input vertices were not referenced by any face; the copies
     // of them are dropped by the builder, the originals keep their slots.

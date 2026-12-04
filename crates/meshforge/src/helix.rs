@@ -196,9 +196,10 @@ pub fn rotation_minimizing_normals(pts: &[Point3], tangents: &[Vec3], n0: Vec3) 
 
 /// Builds a mesh from polygons, turning every face over if the shell's
 /// signed volume is negative (so closed shells face outwards).
-fn build_outward(p: &[Point3], faces: &mut [Vec<u32>], uvs: &mut [Vec<[f32; 2]>]) -> Mesh {
+fn build_outward(p: &[Point3], mut soup: Soup) -> Mesh {
     let mut vol = 0.0f64;
-    for f in faces.iter() {
+    for f in soup.offsets.windows(2) {
+        let f = &soup.corners[f[0] as usize..f[1] as usize];
         let a = p[f[0] as usize];
         for k in 1..f.len() - 1 {
             let (b, c) = (p[f[k] as usize], p[f[k + 1] as usize]);
@@ -206,15 +207,48 @@ fn build_outward(p: &[Point3], faces: &mut [Vec<u32>], uvs: &mut [Vec<[f32; 2]>]
         }
     }
     if vol < 0.0 {
-        for (f, u) in faces.iter_mut().zip(uvs.iter_mut()) {
-            f.reverse();
-            u.reverse();
+        soup.reverse_faces();
+    }
+    soup.into_mesh(p, "valid generated shell")
+}
+
+/// Faces as flat corner lists with one UV per corner.
+struct Soup {
+    corners: Vec<u32>,
+    offsets: Vec<u32>,
+    uvs: Vec<[f32; 2]>,
+}
+
+impl Soup {
+    fn with_capacity(faces: usize, corners: usize) -> Soup {
+        let mut offsets = Vec::with_capacity(faces + 1);
+        offsets.push(0);
+        Soup {
+            corners: Vec::with_capacity(corners),
+            offsets,
+            uvs: Vec::with_capacity(corners),
         }
     }
-    let mut m = Mesh::from_polygons(p, faces).expect("valid generated shell");
-    let flat: Vec<[f32; 2]> = uvs.iter().flatten().copied().collect();
-    crate::primitives::assign_uvs(&mut m, &flat);
-    m
+    fn push(&mut self, v: impl IntoIterator<Item = u32>, uv: impl IntoIterator<Item = [f32; 2]>) {
+        self.corners.extend(v);
+        self.uvs.extend(uv);
+        debug_assert_eq!(self.corners.len(), self.uvs.len());
+        self.offsets.push(self.corners.len() as u32);
+    }
+    /// Flips every face (corners and their UVs together).
+    fn reverse_faces(&mut self) {
+        for f in self.offsets.windows(2) {
+            let r = f[0] as usize..f[1] as usize;
+            self.corners[r.clone()].reverse();
+            self.uvs[r].reverse();
+        }
+    }
+    fn into_mesh(self, p: &[Point3], what: &str) -> Mesh {
+        let mut m =
+            Mesh::from_flat_polygons_no_report(p, &self.corners, &self.offsets).expect(what);
+        crate::primitives::assign_uvs(&mut m, &self.uvs);
+        m
+    }
 }
 
 /// A tube of `tube_radius` swept along the helix: `tube_segments` (>= 3)
@@ -288,68 +322,60 @@ pub fn helix_tube_with_length(
     let n0 = [pts[0][0], 0.0, pts[0][2]];
     let normals = rotation_minimizing_normals(&pts, &tangents, n0);
     let ts = tube_segments as usize;
+    // cos/sin around the ring, once.
+    let ring: Vec<(f32, f32)> = (0..ts)
+        .map(|k| {
+            let a = TAU * k as f32 / ts as f32;
+            (a.cos(), a.sin())
+        })
+        .collect();
     let mut p: Vec<Point3> = Vec::with_capacity(n * ts);
     for i in 0..n {
         let nn = normals[i];
         let bb = cross(tangents[i], nn);
-        for k in 0..ts {
-            let a = TAU * k as f32 / ts as f32;
-            let d = add(scale(nn, a.cos()), scale(bb, a.sin()));
+        for &(c, sn) in &ring {
+            let d = add(scale(nn, c), scale(bb, sn));
             p.push(add(pts[i], scale(d, tube_radius)));
         }
     }
     let id = |i: usize, k: usize| (i * ts + k % ts) as u32;
-    let mut faces = Vec::with_capacity((n - 1) * ts + 2);
-    let mut uvs = Vec::with_capacity(faces.capacity());
+    let mut soup = Soup::with_capacity((n - 1) * ts + 2, 4 * (n - 1) * ts + 2 * ts);
     for i in 0..n - 1 {
         let (u0, u1) = (i as f32 / (n - 1) as f32, (i + 1) as f32 / (n - 1) as f32);
         for k in 0..ts {
             let (v0, v1) = (k as f32 / ts as f32, (k + 1) as f32 / ts as f32);
-            faces.push(vec![id(i, k), id(i + 1, k), id(i + 1, k + 1), id(i, k + 1)]);
-            uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+            soup.push(
+                [id(i, k), id(i + 1, k), id(i + 1, k + 1), id(i, k + 1)],
+                [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+            );
         }
     }
     if capped {
-        let cap_uv = |k: usize| {
-            let a = TAU * k as f32 / ts as f32;
-            [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]
-        };
+        let cap_uv = |k: usize| [0.5 + 0.5 * ring[k].0, 0.5 + 0.5 * ring[k].1];
         // Ring 0's quads use its edges k+1 -> k, ring n-1's k -> k+1: the
         // caps take the opposite directions.
-        faces.push((0..ts).map(|k| id(0, k)).collect());
-        uvs.push((0..ts).map(cap_uv).collect());
-        faces.push((0..ts).rev().map(|k| id(n - 1, k)).collect());
-        uvs.push((0..ts).rev().map(cap_uv).collect());
+        soup.push((0..ts).map(|k| id(0, k)), (0..ts).map(cap_uv));
+        soup.push(
+            (0..ts).rev().map(|k| id(n - 1, k)),
+            (0..ts).rev().map(cap_uv),
+        );
     }
     if !capped {
-        return Ok((build_open_tube(&p, &faces, &uvs, &pts), len));
+        return Ok((build_open_tube(&p, soup, &pts), len));
     }
-    Ok((build_outward(&p, &mut faces, &mut uvs), len))
+    Ok((build_outward(&p, soup), len))
 }
 
 /// Open tube: orient by the first quad (outward = away from the path).
-fn build_open_tube(
-    p: &[Point3],
-    faces: &[Vec<u32>],
-    uvs: &[Vec<[f32; 2]>],
-    path: &[Point3],
-) -> Mesh {
-    let f = &faces[0];
+fn build_open_tube(p: &[Point3], mut soup: Soup, path: &[Point3]) -> Mesh {
+    let f = &soup.corners[..soup.offsets[1] as usize];
     let (a, b, c) = (p[f[0] as usize], p[f[1] as usize], p[f[2] as usize]);
     let fnrm = cross(sub(b, a), sub(c, a));
     let out = sub(a, path[0]);
-    let mut faces = faces.to_vec();
-    let mut uvs = uvs.to_vec();
     if dot(fnrm, out) < 0.0 {
-        for (f, u) in faces.iter_mut().zip(uvs.iter_mut()) {
-            f.reverse();
-            u.reverse();
-        }
+        soup.reverse_faces();
     }
-    let mut m = Mesh::from_polygons(p, &faces).expect("valid generated tube");
-    let flat: Vec<[f32; 2]> = uvs.iter().flatten().copied().collect();
-    crate::primitives::assign_uvs(&mut m, &flat);
-    m
+    soup.into_mesh(p, "valid generated tube")
 }
 
 /// Screw thread parameters (a threaded rod along Y, centred at the origin).
@@ -470,8 +496,7 @@ pub fn screw_thread(o: &ThreadOptions) -> Result<Mesh, HelixError> {
         }
     }
     let id = |j: usize, i: usize| (j * s + i % s) as u32;
-    let mut faces = Vec::with_capacity(rows * s + 2);
-    let mut uvs = Vec::with_capacity(faces.capacity());
+    let mut soup = Soup::with_capacity(rows * s + 2, 4 * rows * s + 2 * s);
     for j in 0..rows {
         let (v0, v1) = (
             1.0 - j as f32 / rows as f32,
@@ -479,19 +504,19 @@ pub fn screw_thread(o: &ThreadOptions) -> Result<Mesh, HelixError> {
         );
         for i in 0..s {
             let (u0, u1) = (i as f32 / s as f32, (i + 1) as f32 / s as f32);
-            faces.push(vec![id(j, i), id(j, i + 1), id(j + 1, i + 1), id(j + 1, i)]);
-            uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+            soup.push(
+                [id(j, i), id(j, i + 1), id(j + 1, i + 1), id(j + 1, i)],
+                [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+            );
         }
     }
     let cap_uv = |i: usize| {
         let a = TAU * i as f32 / s as f32;
         [0.5 + 0.5 * a.cos(), 0.5 - 0.5 * a.sin()]
     };
-    faces.push((0..s).map(|i| id(rows, i)).collect());
-    uvs.push((0..s).map(cap_uv).collect());
-    faces.push((0..s).rev().map(|i| id(0, i)).collect());
-    uvs.push((0..s).rev().map(cap_uv).collect());
-    Ok(build_outward(&p, &mut faces, &mut uvs))
+    soup.push((0..s).map(|i| id(rows, i)), (0..s).map(cap_uv));
+    soup.push((0..s).rev().map(|i| id(0, i)), (0..s).rev().map(cap_uv));
+    Ok(build_outward(&p, soup))
 }
 
 /// Length of a polyline.

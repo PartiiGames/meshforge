@@ -197,12 +197,20 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> Vec<(IP, IP)> {
 
 /// Winding number just beside the midpoint of piece `k`, found with a ray
 /// that ignores the piece itself: returns `(left, right)`.
-fn side_windings(pieces: &[(IP, IP, i32)], k: usize) -> (i32, i32) {
+fn side_windings(pieces: &[(IP, IP, i32)], k: usize, strips: &[Strips; 2]) -> (i32, i32) {
     let (p, q, c) = pieces[k];
     let m = [p[0] + q[0], p[1] + q[1]]; // doubled coordinates
     let horizontal = p[1] == q[1];
     let mut w = 0i32;
-    for (j, &(a, b, cw)) in pieces.iter().enumerate() {
+    // Only pieces spanning the ray's line can count: those of its strip.
+    let cands = if horizontal {
+        strips[0].at(m[0])
+    } else {
+        strips[1].at(m[1])
+    };
+    for &j in cands {
+        let j = j as usize;
+        let (a, b, cw) = pieces[j];
         if j == k {
             continue;
         }
@@ -241,6 +249,121 @@ fn side_windings(pieces: &[(IP, IP, i32)], k: usize) -> (i32, i32) {
     }
 }
 
+/// Pieces bucketed by their extent along one axis (doubled coordinates):
+/// every piece with `lo <= t < hi` is in the strip of `t`. Pieces with no
+/// extent along the axis never span a ray's line and are left out.
+pub(crate) struct Strips {
+    min: i64,
+    width: i64,
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl Strips {
+    /// About `pieces / 4` strips; a piece goes into every strip it spans.
+    /// When that would store more than 8 entries per piece (many pieces
+    /// spanning many strips, e.g. a hostile outline), it falls back to one
+    /// strip holding every piece, so memory stays O(pieces).
+    fn new(pieces: &[(IP, IP, i32)], axis: usize) -> Strips {
+        let s = Strips::with_count(pieces, axis, (pieces.len() / 4).clamp(1, 4096));
+        match s {
+            Some(s) => s,
+            None => Strips::with_count(pieces, axis, 1).expect("one strip never exceeds the cap"),
+        }
+    }
+
+    /// Entries a strip index may hold for `n` pieces.
+    fn cap(n: usize) -> u64 {
+        8 * n as u64 + 64
+    }
+
+    /// The index with `n` strips, or `None` if it would exceed [`Strips::cap`].
+    fn with_count(pieces: &[(IP, IP, i32)], axis: usize, n: usize) -> Option<Strips> {
+        let span = |&(a, b, _): &(IP, IP, i32)| {
+            let (x, y) = (2 * a[axis], 2 * b[axis]);
+            (x.min(y), x.max(y))
+        };
+        let (mut min, mut max) = (i64::MAX, i64::MIN);
+        for p in pieces {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                min = min.min(lo);
+                max = max.max(hi);
+            }
+        }
+        if min >= max {
+            return Some(Strips {
+                min: 0,
+                width: 1,
+                off: vec![0],
+                idx: Vec::new(),
+            });
+        }
+        let width = ((max - min) / n.max(1) as i64).max(1) + 1;
+        let ns = ((max - min) / width + 1) as usize;
+        let range = |p: &(IP, IP, i32)| {
+            let (lo, hi) = span(p);
+            ((lo - min) / width) as usize..=((hi - min) / width) as usize
+        };
+        // Count the entries first (arithmetic, no allocation).
+        let total: u64 = pieces
+            .iter()
+            .filter(|p| {
+                let (lo, hi) = span(p);
+                lo < hi
+            })
+            .map(|p| {
+                let r = range(p);
+                (r.end() - r.start() + 1) as u64
+            })
+            .sum();
+        if total > Strips::cap(pieces.len()) {
+            return None;
+        }
+        let mut off = vec![0u32; ns + 1];
+        for p in pieces {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                for s in range(p) {
+                    off[s + 1] += 1;
+                }
+            }
+        }
+        for s in 0..ns {
+            off[s + 1] += off[s];
+        }
+        let mut fill = off.clone();
+        let mut idx = vec![0u32; off[ns] as usize];
+        for (j, p) in pieces.iter().enumerate() {
+            let (lo, hi) = span(p);
+            if lo < hi {
+                for s in range(p) {
+                    idx[fill[s] as usize] = j as u32;
+                    fill[s] += 1;
+                }
+            }
+        }
+        Some(Strips {
+            min,
+            width,
+            off,
+            idx,
+        })
+    }
+
+    /// Candidate pieces for coordinate `t` (doubled).
+    fn at(&self, t: i64) -> &[u32] {
+        if t < self.min {
+            return &[];
+        }
+        let s = ((t - self.min) / self.width) as usize;
+        if s + 1 >= self.off.len() {
+            return &[];
+        }
+        &self.idx[self.off[s] as usize..self.off[s + 1] as usize]
+    }
+}
+
 /// Union of closed polygons under the nonzero fill rule: simple loops with
 /// the filled side on the left, nested into [`Shape`]s.
 /// Stops early (returning no shapes) once `work` is spent.
@@ -273,11 +396,12 @@ pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
         .map(|((a, b), c)| (a, b, c))
         .collect();
     let mut edges: Vec<(IP, IP)> = Vec::new();
+    let strips = [Strips::new(&pieces, 0), Strips::new(&pieces, 1)];
     for k in 0..pieces.len() {
         if !work.spend(pieces.len() as u64) {
             return Vec::new();
         }
-        let (l, r) = side_windings(&pieces, k);
+        let (l, r) = side_windings(&pieces, k, &strips);
         let (p, q, _) = pieces[k];
         match (l != 0, r != 0) {
             (true, false) => edges.push((p, q)),
@@ -460,6 +584,79 @@ struct Node {
     next: usize,
 }
 
+/// Node indices bucketed in a uniform grid over their points.
+struct PointGrid {
+    min: IP,
+    cell: IP,
+    dim: [usize; 2],
+    off: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl PointGrid {
+    fn new(nodes: &[Node], ring: &[usize]) -> PointGrid {
+        let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
+        for &i in ring {
+            let p = nodes[i].p;
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let g = ((ring.len() as f64).sqrt() as usize).clamp(1, 256);
+        let cell = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / g as i64).max(0) + 1);
+        let dim = [0, 1].map(|k| (hi[k].saturating_sub(lo[k]) / cell[k]) as usize + 1);
+        let at = |p: IP| {
+            ((p[1] - lo[1]) / cell[1]) as usize * dim[0] + ((p[0] - lo[0]) / cell[0]) as usize
+        };
+        let mut off = vec![0u32; dim[0] * dim[1] + 1];
+        for &i in ring {
+            off[at(nodes[i].p) + 1] += 1;
+        }
+        for c in 0..dim[0] * dim[1] {
+            off[c + 1] += off[c];
+        }
+        let mut fill = off.clone();
+        let mut idx = vec![0u32; ring.len()];
+        for &i in ring {
+            let c = at(nodes[i].p);
+            idx[fill[c] as usize] = i as u32;
+            fill[c] += 1;
+        }
+        PointGrid {
+            min: lo,
+            cell,
+            dim,
+            off,
+            idx,
+        }
+    }
+
+    /// True if `hit` holds for any node in a cell overlapping the box.
+    fn any_in_box(&self, b0: IP, b1: IP, mut hit: impl FnMut(usize) -> bool) -> bool {
+        let range = |k: usize| {
+            let a = (b0[k].max(self.min[k]) - self.min[k]) / self.cell[k];
+            let b = (b1[k] - self.min[k]) / self.cell[k];
+            (a as usize, (b.max(-1) as usize).min(self.dim[k] - 1))
+        };
+        if b1[0] < self.min[0] || b1[1] < self.min[1] {
+            return false;
+        }
+        let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let c = y * self.dim[0] + x;
+                for &i in &self.idx[self.off[c] as usize..self.off[c + 1] as usize] {
+                    if hit(i as usize) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 fn link(nodes: &mut Vec<Node>, l: &[(IP, u32)]) -> usize {
     let base = nodes.len();
     let n = l.len();
@@ -616,6 +813,17 @@ pub(crate) fn triangulate(
     holes: &[Vec<(IP, u32)>],
     work: &mut Work,
 ) -> (Vec<[u32; 3]>, usize) {
+    triangulate_impl(outer, holes, work, true)
+}
+
+/// [`triangulate`]; `use_grid: false` runs the ear test by walking the whole
+/// ring (the reference the grid is tested against).
+fn triangulate_impl(
+    outer: &[(IP, u32)],
+    holes: &[Vec<(IP, u32)>],
+    work: &mut Work,
+    use_grid: bool,
+) -> (Vec<[u32; 3]>, usize) {
     let mut nodes: Vec<Node> = Vec::new();
     let start = link(&mut nodes, outer);
     let mut hs: Vec<(i64, usize)> = holes
@@ -645,6 +853,20 @@ pub(crate) fn triangulate(
         }
         c
     };
+    // The ring's nodes (a failed bridge leaves a hole outside it), in a
+    // uniform grid for the ear test.
+    let mut alive = vec![false; nodes.len()];
+    let mut ring = Vec::with_capacity(n);
+    let mut i = start;
+    loop {
+        alive[i] = true;
+        ring.push(i);
+        i = nodes[i].next;
+        if i == start {
+            break;
+        }
+    }
+    let grid = PointGrid::new(&nodes, &ring);
     let mut cur = start;
     let mut stall = 0;
     while n > 3 {
@@ -655,15 +877,38 @@ pub(crate) fn triangulate(
             return (tris, forced);
         }
         if ear {
-            let mut i = nodes[b].next;
-            while i != a {
-                let q = nodes[i].p;
-                if q != pa && q != pb && q != pc && in_tri(pa, pc, pb, q) {
-                    ear = false;
-                    break;
+            // Any other remaining node strictly needed inside the triangle?
+            // Only nodes in grid cells the triangle's box touches can be.
+            let (x0, x1) = (pa[0].min(pb[0]).min(pc[0]), pa[0].max(pb[0]).max(pc[0]));
+            let (y0, y1) = (pa[1].min(pb[1]).min(pc[1]), pa[1].max(pb[1]).max(pc[1]));
+            let inside = |i: usize| {
+                if !alive[i] || i == a || i == cur || i == b {
+                    return false;
                 }
-                i = nodes[i].next;
-            }
+                let q = nodes[i].p;
+                q[0] >= x0
+                    && q[0] <= x1
+                    && q[1] >= y0
+                    && q[1] <= y1
+                    && q != pa
+                    && q != pb
+                    && q != pc
+                    && in_tri(pa, pc, pb, q)
+            };
+            ear = if use_grid {
+                !grid.any_in_box([x0, y0], [x1, y1], inside)
+            } else {
+                let mut i = nodes[b].next;
+                let mut hit = false;
+                while i != a {
+                    if inside(i) {
+                        hit = true;
+                        break;
+                    }
+                    i = nodes[i].next;
+                }
+                !hit
+            };
         }
         if ear || stall > n {
             if !ear {
@@ -672,6 +917,7 @@ pub(crate) fn triangulate(
             tris.push([nodes[a].id, nodes[cur].id, nodes[b].id]);
             nodes[a].next = b;
             nodes[b].prev = a;
+            alive[cur] = false;
             n -= 1;
             cur = b;
             stall = 0;
@@ -808,4 +1054,158 @@ pub(crate) fn loops_valid(loops: &[Vec<IP>], orig: &[Vec<IP>], work: &mut Work) 
         }
     }
     true
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn pieces_of(polys: &[Vec<IP>]) -> Vec<(IP, IP, i32)> {
+        let mut segs = Vec::new();
+        for p in polys {
+            for k in 0..p.len() {
+                let (a, b) = (p[k], p[(k + 1) % p.len()]);
+                if a != b {
+                    segs.push((a, b));
+                }
+            }
+        }
+        let segs = split_all(segs, &mut Work::new(u64::MAX));
+        let mut net: BTreeMap<(IP, IP), i32> = BTreeMap::new();
+        for (a, b) in segs {
+            if a < b {
+                *net.entry((a, b)).or_default() += 1;
+            } else {
+                *net.entry((b, a)).or_default() -= 1;
+            }
+        }
+        net.into_iter()
+            .filter(|&(_, c)| c != 0)
+            .map(|((a, b), c)| (a, b, c))
+            .collect()
+    }
+
+    /// Windings through the strip index equal a scan of every piece (one
+    /// strip holding all pieces).
+    fn windings_match(pieces: &[(IP, IP, i32)]) {
+        let fast = [Strips::new(pieces, 0), Strips::new(pieces, 1)];
+        let all = [0, 1].map(|ax| Strips::with_count(pieces, ax, 1).expect("one strip"));
+        for s in &fast {
+            assert!(s.idx.len() as u64 <= Strips::cap(pieces.len()));
+        }
+        for k in 0..pieces.len() {
+            assert_eq!(
+                side_windings(pieces, k, &fast),
+                side_windings(pieces, k, &all)
+            );
+        }
+    }
+
+    fn poly() -> impl Strategy<Value = Vec<IP>> {
+        prop::collection::vec([-50i64..50, -50i64..50], 3..14)
+    }
+
+    fn ring(poly: &[IP], first: u32) -> Vec<(IP, u32)> {
+        poly.iter()
+            .enumerate()
+            .map(|(i, &p)| (p, first + i as u32))
+            .collect()
+    }
+
+    fn circle(n: usize, r: f64, cx: i64, cy: i64, cw: bool) -> Vec<IP> {
+        let mut v: Vec<IP> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                [
+                    cx + (r * a.cos()).round() as i64,
+                    cy + (r * a.sin()).round() as i64,
+                ]
+            })
+            .collect();
+        v.dedup();
+        if cw {
+            v.reverse();
+        }
+        v
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        #[test]
+        fn strip_windings_equal_a_full_scan(polys in prop::collection::vec(poly(), 1..5)) {
+            windings_match(&pieces_of(&polys));
+        }
+
+        #[test]
+        fn grid_ear_test_equals_the_ring_walk(
+            outer in poly(),
+            holes in prop::collection::vec(poly(), 0..3),
+        ) {
+            // Arbitrary (even self-crossing) rings: both must take the same
+            // ears, forced ones included.
+            let o = ring(&outer, 0);
+            let hs: Vec<Vec<(IP, u32)>> = holes
+                .iter()
+                .enumerate()
+                .map(|(k, h)| ring(h, 100 * (k as u32 + 1)))
+                .collect();
+            let a = triangulate_impl(&o, &hs, &mut Work::new(u64::MAX), true);
+            let b = triangulate_impl(&o, &hs, &mut Work::new(u64::MAX), false);
+            prop_assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn grid_ear_test_on_glyph_like_rings() {
+        // An O: a fine outer circle with a clockwise hole, and a comb.
+        let outer = circle(400, 1000.0, 0, 0, false);
+        let hole = circle(300, 600.0, 30, -20, true);
+        let o = ring(&outer, 0);
+        let h = vec![ring(&hole, 10_000)];
+        assert_eq!(
+            triangulate_impl(&o, &h, &mut Work::new(u64::MAX), true),
+            triangulate_impl(&o, &h, &mut Work::new(u64::MAX), false)
+        );
+        let mut comb: Vec<IP> = vec![[0, 0], [2000, 0]];
+        for k in (0..100).rev() {
+            comb.extend([[20 * k + 15, 1000], [20 * k + 10, 50], [20 * k + 5, 1000]]);
+        }
+        let c = ring(&comb, 0);
+        assert_eq!(
+            triangulate_impl(&c, &[], &mut Work::new(u64::MAX), true),
+            triangulate_impl(&c, &[], &mut Work::new(u64::MAX), false)
+        );
+    }
+
+    #[test]
+    fn pathological_outline_keeps_the_strip_index_small() {
+        // 2000 tall pieces each spanning the whole height, plus 2000 short
+        // ones that make many strips: the per-strip index would hold about
+        // 2000 x 1000 entries; the cap falls back to one strip.
+        let mut polys: Vec<Vec<IP>> = Vec::new();
+        for k in 0..2000i64 {
+            polys.push(vec![[3 * k, 0], [3 * k + 1, 0], [3 * k + 1, 100_000]]);
+            polys.push(vec![
+                [3 * k, 50 * k],
+                [3 * k + 2, 50 * k + 1],
+                [3 * k + 1, 50 * k + 2],
+            ]);
+        }
+        let pieces: Vec<(IP, IP, i32)> = polys
+            .iter()
+            .flat_map(|p| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()], 1)))
+            .collect();
+        for axis in [0, 1] {
+            let s = Strips::new(&pieces, axis);
+            assert!(
+                s.idx.len() as u64 <= Strips::cap(pieces.len()),
+                "axis {axis}: {}",
+                s.idx.len()
+            );
+        }
+        assert!(Strips::with_count(&pieces, 1, pieces.len() / 4).is_none());
+        windings_match(&pieces[..600]);
+    }
 }

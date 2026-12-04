@@ -506,27 +506,52 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
     }
 }
 
-/// Polygon soup with per-corner UVs and per-face tags.
-#[derive(Default)]
+/// Polygon soup with per-corner UVs and per-face tags; faces as flat
+/// corner lists (`offsets[f]..offsets[f + 1]`).
 struct Soup {
     pos: Vec<Point3>,
-    faces: Vec<Vec<u32>>,
+    corners: Vec<u32>,
+    offsets: Vec<u32>,
     uvs: Vec<[f32; 2]>,
     tags: Vec<i32>,
 }
 
+impl Default for Soup {
+    fn default() -> Self {
+        Soup {
+            pos: Vec::new(),
+            corners: Vec::new(),
+            offsets: vec![0],
+            uvs: Vec::new(),
+            tags: Vec::new(),
+        }
+    }
+}
+
 impl Soup {
-    fn push(&mut self, face: Vec<u32>, uv: Vec<[f32; 2]>, tag: i32) {
+    fn push(
+        &mut self,
+        face: impl IntoIterator<Item = u32>,
+        uv: impl IntoIterator<Item = [f32; 2]>,
+        tag: i32,
+    ) {
+        self.corners.extend(face);
         self.uvs.extend(uv);
-        self.faces.push(face);
+        debug_assert_eq!(self.corners.len(), self.uvs.len());
+        self.offsets.push(self.corners.len() as u32);
         self.tags.push(tag);
+    }
+
+    /// Number of faces.
+    fn faces(&self) -> usize {
+        self.tags.len()
     }
 
     fn into_mesh(self) -> Result<Mesh, TextError> {
         // Built-in glyphs always build (tested); a hostile font's outlines
         // may not.
-        let mut m =
-            Mesh::from_polygons(&self.pos, &self.faces).map_err(|e| TextError::BadMesh {
+        let mut m = Mesh::from_flat_polygons_no_report(&self.pos, &self.corners, &self.offsets)
+            .map_err(|e| TextError::BadMesh {
                 reason: e.to_string(),
             })?;
         // Clean builder output keeps input face order and starts each loop
@@ -590,8 +615,8 @@ fn add_glyph(s: &mut Soup, rows: &[&str], ox: f64, oy: f64, cell: f64, depth: f6
         let len = (((b.0 - a.0).pow(2) + (b.1 - a.1).pow(2)) as f64).sqrt() * cell * inv;
         let u = len as f32;
         s.push(
-            vec![ia + 1, ib + 1, ib, ia],
-            vec![[0.0, vb], [u, vb], [u, vf], [0.0, vf]],
+            [ia + 1, ib + 1, ib, ia],
+            [[0.0, vb], [u, vb], [u, vf], [0.0, vf]],
             TAG_SIDE,
         );
     }
@@ -656,13 +681,13 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
         for t in &sh.tris {
             let t = t.map(|x| x as usize);
             s.push(
-                t.iter().map(|&v| vid(top, v)).collect(),
-                t.iter().map(|&v| cap_uv(top, v)).collect(),
+                t.iter().map(|&v| vid(top, v)),
+                t.iter().map(|&v| cap_uv(top, v)),
                 TAG_FRONT,
             );
             s.push(
-                t.iter().rev().map(|&v| vid(0, v)).collect(),
-                t.iter().rev().map(|&v| cap_uv(0, v)).collect(),
+                t.iter().rev().map(|&v| vid(0, v)),
+                t.iter().rev().map(|&v| cap_uv(0, v)),
                 TAG_BACK,
             );
         }
@@ -682,8 +707,8 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
                         TAG_BEVEL
                     };
                     s.push(
-                        vec![vid(r, a), vid(r, b), vid(r + 1, b), vid(r + 1, a)],
-                        vec![[0.0, v0], [u, v0], [u, v1], [0.0, v1]],
+                        [vid(r, a), vid(r, b), vid(r + 1, b), vid(r + 1, a)],
+                        [[0.0, v0], [u, v0], [u, v1], [0.0, v1]],
                         tag,
                     );
                 }
@@ -799,7 +824,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
         for &(c, pen) in items {
             let mut fresh = Soup::default();
             let target = if o.per_glyph { &mut fresh } else { &mut one };
-            let before = target.faces.len();
+            let before = target.faces();
             if cells {
                 let Some(rows) = builtin::glyph(c) else {
                     continue; // never laid out (has() checked)
@@ -833,7 +858,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
                 }
                 add_glyph_geom(target, g, x0 + pen, baseline, scale, o);
             }
-            if target.faces.len() == before {
+            if target.faces() == before {
                 continue; // a blank glyph (no outline)
             }
             glyphs.push(GlyphInfo { ch: c, line: li });
@@ -842,7 +867,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
             }
         }
     }
-    if !o.per_glyph && !one.faces.is_empty() {
+    if !o.per_glyph && one.faces() > 0 {
         soups.push(one);
     }
     Ok(TextBuild {

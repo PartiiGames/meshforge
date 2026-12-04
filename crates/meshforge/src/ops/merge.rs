@@ -283,39 +283,43 @@ fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
         }
     }
     // Forward neighbours: offsets (dx, dy, dz) > (0, 0, 0) lexicographically.
+    // For each (dx, dy) the dz offsets are consecutive keys, so one sorted
+    // walk covers them (5 walks for the 13 offsets). Roots are the lowest
+    // index of each cluster whatever order the pairs are joined in.
     let (d1, d2s) = (dim[1] as i64, dim[2] as i64);
-    let mut offs: Vec<u64> = Vec::with_capacity(13);
+    let mut groups: Vec<(u64, u64)> = Vec::with_capacity(5);
     for dx in -1i64..=1 {
         for dy in -1i64..=1 {
-            for dz in -1i64..=1 {
-                if (dx, dy, dz) > (0, 0, 0) {
-                    offs.push(((dx * d1 + dy) * d2s + dz) as u64);
-                }
+            let dzs: Vec<i64> = (-1i64..=1).filter(|&dz| (dx, dy, dz) > (0, 0, 0)).collect();
+            if let (Some(&lo), Some(&hi)) = (dzs.first(), dzs.last()) {
+                let base = (dx * d1 + dy) * d2s;
+                groups.push(((base + lo) as u64, (base + hi) as u64));
             }
         }
     }
-    for &off in &offs {
+    for &(lo_off, hi_off) in &groups {
         let mut j = 0usize;
         for c in 0..nc {
-            let target = cell_key[c] + off;
-            while j < nc && cell_key[j] < target {
+            let (lo, hi) = (cell_key[c] + lo_off, cell_key[c] + hi_off);
+            while j < nc && cell_key[j] < lo {
                 j += 1;
             }
             if j == nc {
                 break;
             }
-            if cell_key[j] != target {
-                continue;
-            }
             let (s, e) = (cell_start[c] as usize, cell_start[c + 1] as usize);
-            let (s2, e2) = (cell_start[j] as usize, cell_start[j + 1] as usize);
-            for a in s..e {
-                for b in s2..e2 {
-                    let (x, y) = (keys[a].1, keys[b].1);
-                    if close(x, y) {
-                        union(&mut parent, x, y);
+            let mut jj = j;
+            while jj < nc && cell_key[jj] <= hi {
+                let (s2, e2) = (cell_start[jj] as usize, cell_start[jj + 1] as usize);
+                for a in s..e {
+                    for b in s2..e2 {
+                        let (x, y) = (keys[a].1, keys[b].1);
+                        if close(x, y) {
+                            union(&mut parent, x, y);
+                        }
                     }
                 }
+                jj += 1;
             }
         }
     }

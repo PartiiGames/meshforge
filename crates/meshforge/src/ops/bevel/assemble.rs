@@ -44,6 +44,10 @@ pub(crate) struct Out<'m> {
     fsrc: Vec<u32>,
     /// Original vertices that are replaced (tombstoned unless still used).
     pub(crate) removed: Vec<bool>,
+    /// The soup is this many disjoint copies of its first tile (array):
+    /// [`Out::finish`] then builds one tile and repeats it.
+    #[cfg(feature = "modifiers")]
+    pub(crate) tiles: usize,
 }
 
 impl<'m> Out<'m> {
@@ -64,6 +68,8 @@ impl<'m> Out<'m> {
             csrc: Vec::with_capacity(m.halfedge_slots() + 16),
             fsrc: Vec::with_capacity(m.face_slots() + 16),
             removed: vec![false; nv],
+            #[cfg(feature = "modifiers")]
+            tiles: 1,
         }
     }
 
@@ -187,8 +193,12 @@ impl<'m> Out<'m> {
     /// output face count of the original faces (`nf`): faces `>= nf` are new.
     pub(crate) fn finish(self, harden: bool, nf: usize) -> Result<(Mesh, Vec<u32>), String> {
         let m = self.m;
-        let (mut nm, rep) = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
-            .map_err(|e| e.to_string())?;
+        #[cfg(feature = "modifiers")]
+        let built =
+            Mesh::from_flat_polygons_tiled(self.pos, &self.corners, &self.offsets, self.tiles);
+        #[cfg(not(feature = "modifiers"))]
+        let built = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets);
+        let (mut nm, rep) = built.map_err(|e| e.to_string())?;
         if !rep.dropped_faces.is_empty() && rep.dropped_faces.iter().any(|&f| (f as usize) < nf) {
             return Err("an original face collapsed while rebuilding".into());
         }

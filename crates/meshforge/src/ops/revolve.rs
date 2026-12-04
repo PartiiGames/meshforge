@@ -463,16 +463,19 @@ pub fn revolve(profile: &[[f32; 2]], opts: &RevolveOptions) -> Result<ShapeOutpu
         ));
     }
 
+    // sin/cos of the ring angles (s) and of the half steps (s + 1/2), once.
+    let ring_sc: Vec<(f32, f32)> = (0..=segs).map(|s| theta(s as f32).sin_cos()).collect();
+    let mid_sc: Vec<(f32, f32)> = (0..segs).map(|s| theta(s as f32 + 0.5).sin_cos()).collect();
+
     // Vertices.
-    let mut pos: Vec<Point3> = Vec::new();
+    let mut pos: Vec<Point3> = Vec::with_capacity(n * cols);
     let mut base = Vec::with_capacity(n);
     for (i, q) in p.pts.iter().enumerate() {
         base.push(pos.len());
         if p.on_axis[i] {
             pos.push(to_axis(opts.axis, [0.0, q[1], 0.0]));
         } else {
-            for s in 0..cols {
-                let (sn, cs) = theta(s as f32).sin_cos();
+            for &(sn, cs) in &ring_sc[..cols] {
                 pos.push(to_axis(opts.axis, [q[0] * sn, q[1], q[0] * cs]));
             }
         }
@@ -523,10 +526,6 @@ pub fn revolve(profile: &[[f32; 2]], opts: &RevolveOptions) -> Result<ShapeOutpu
             _ => snorm[k],
         }
     };
-    let n3 = |n2: [f32; 2], th: f32| {
-        let (sn, cs) = th.sin_cos();
-        to_axis(opts.axis, [n2[0] * sn, n2[1], n2[0] * cs])
-    };
 
     // Which segments are hidden from outside along +r.
     let inner: Vec<bool> = (0..nseg)
@@ -551,55 +550,87 @@ pub fn revolve(profile: &[[f32; 2]], opts: &RevolveOptions) -> Result<ShapeOutpu
         })
         .collect();
 
-    struct Face {
-        v: Vec<u32>,
+    let want_nrm = opts.sharp.is_some();
+    let n3 =
+        |n2: [f32; 2], (sn, cs): (f32, f32)| to_axis(opts.axis, [n2[0] * sn, n2[1], n2[0] * cs]);
+
+    // Faces as flat corner lists, side faces first, then inner, then caps.
+    #[derive(Default)]
+    struct Faces {
+        corners: Vec<u32>,
+        offsets: Vec<u32>,
         uv: Vec<[f32; 2]>,
         nrm: Vec<[f32; 3]>,
     }
-    let mut side: Vec<Face> = Vec::new();
-    let mut inn: Vec<Face> = Vec::new();
+    impl Faces {
+        fn push<const N: usize>(&mut self, v: [u32; N], uv: [[f32; 2]; N]) {
+            self.corners.extend(v);
+            self.offsets.push(self.corners.len() as u32);
+            self.uv.extend(uv);
+        }
+    }
+    let quads = nseg * segs;
+    let mut side = Faces {
+        corners: Vec::with_capacity(4 * quads),
+        offsets: Vec::with_capacity(quads + 3),
+        uv: Vec::with_capacity(4 * quads),
+        nrm: Vec::new(),
+    };
+    side.offsets.push(0);
+    let mut inn = Faces::default();
     for k in 0..nseg {
         let (a, b) = p.seg(k);
         let (va, vb) = (1.0 - t[k] / total, 1.0 - t[k + 1] / total);
         let (na, nb) = (pnorm(a, k), pnorm(b, k));
+        let f = if inner[k] { &mut inn } else { &mut side };
         for s in 0..segs {
             let u0 = s as f32 / segs as f32;
             let u1 = (s + 1) as f32 / segs as f32;
             let um = (s as f32 + 0.5) / segs as f32;
-            let (t0, t1, tm) = (
-                theta(s as f32),
-                theta(s as f32 + 1.0),
-                theta(s as f32 + 0.5),
-            );
-            let f = if p.on_axis[a] {
-                Face {
-                    v: vec![vid(a, 0), vid(b, s + 1), vid(b, s)],
-                    uv: vec![[um, va], [u1, vb], [u0, vb]],
-                    nrm: vec![n3(na, tm), n3(nb, t1), n3(nb, t0)],
+            let (t0, t1, tm) = (ring_sc[s], ring_sc[s + 1], mid_sc[s]);
+            if p.on_axis[a] {
+                f.push(
+                    [vid(a, 0), vid(b, s + 1), vid(b, s)],
+                    [[um, va], [u1, vb], [u0, vb]],
+                );
+                if want_nrm {
+                    f.nrm.extend([n3(na, tm), n3(nb, t1), n3(nb, t0)]);
                 }
             } else if p.on_axis[b] {
-                Face {
-                    v: vec![vid(a, s), vid(a, s + 1), vid(b, 0)],
-                    uv: vec![[u0, va], [u1, va], [um, vb]],
-                    nrm: vec![n3(na, t0), n3(na, t1), n3(nb, tm)],
+                f.push(
+                    [vid(a, s), vid(a, s + 1), vid(b, 0)],
+                    [[u0, va], [u1, va], [um, vb]],
+                );
+                if want_nrm {
+                    f.nrm.extend([n3(na, t0), n3(na, t1), n3(nb, tm)]);
                 }
             } else {
-                Face {
-                    v: vec![vid(a, s), vid(a, s + 1), vid(b, s + 1), vid(b, s)],
-                    uv: vec![[u0, va], [u1, va], [u1, vb], [u0, vb]],
-                    nrm: vec![n3(na, t0), n3(na, t1), n3(nb, t1), n3(nb, t0)],
+                f.push(
+                    [vid(a, s), vid(a, s + 1), vid(b, s + 1), vid(b, s)],
+                    [[u0, va], [u1, va], [u1, vb], [u0, vb]],
+                );
+                if want_nrm {
+                    f.nrm
+                        .extend([n3(na, t0), n3(na, t1), n3(nb, t1), n3(nb, t0)]);
                 }
-            };
-            if inner[k] {
-                inn.push(f);
-            } else {
-                side.push(f);
             }
         }
     }
+    let n_side = side.offsets.len() - 1;
+    let n_inner = inn.offsets.len();
+    // Append the inner faces after the side faces.
+    let base = side.corners.len() as u32;
+    side.corners.extend_from_slice(&inn.corners);
+    side.offsets.extend(inn.offsets.iter().map(|&o| o + base));
+    side.uv.extend_from_slice(&inn.uv);
+    side.nrm.extend_from_slice(&inn.nrm);
+    let mut faces = side;
 
-    let mut caps: [Option<Face>; 2] = [None, None]; // [bottom, top]
+    let mut tags: Vec<&'static str> = Vec::with_capacity(n_side + n_inner + 2);
+    tags.resize(n_side, "side");
+    tags.resize(n_side + n_inner, "inner");
     let mut closed = full;
+    let mut caps: [Option<usize>; 2] = [None, None]; // profile point of [bottom, top]
     if !p.lp {
         let ends = [(0usize, false), (n - 1, true)];
         for (i, is_last) in ends {
@@ -610,54 +641,44 @@ pub fn revolve(profile: &[[f32; 2]], opts: &RevolveOptions) -> Result<ShapeOutpu
                 closed = false;
                 continue;
             }
-            let order: Vec<usize> = if is_last {
-                (0..segs).collect()
-            } else {
-                (0..segs).rev().collect()
-            };
-            let ny = if is_last { 1.0 } else { -1.0 };
-            let f = Face {
-                v: order.iter().map(|&s| vid(i, s)).collect(),
-                uv: order
-                    .iter()
-                    .map(|&s| {
-                        let (sn, cs) = theta(s as f32).sin_cos();
-                        [0.5 + 0.5 * sn, 0.5 + 0.5 * cs]
-                    })
-                    .collect(),
-                nrm: vec![to_axis(opts.axis, [0.0, ny, 0.0]); segs],
-            };
             // The tag follows the cap's normal: the last end's cap faces +axis.
-            caps[usize::from(is_last)] = Some(f);
+            caps[usize::from(is_last)] = Some(i);
         }
     }
-
-    let mut faces: Vec<Vec<u32>> = Vec::new();
-    let mut uvs: Vec<[f32; 2]> = Vec::new();
-    let mut nrms: Vec<[f32; 3]> = Vec::new();
-    let mut tags: Vec<&'static str> = Vec::new();
-    let [bot, top] = caps;
-    for (tag, list) in [
-        ("side", side),
-        ("inner", inn),
-        ("cap_bottom", bot.into_iter().collect()),
-        ("cap_top", top.into_iter().collect()),
-    ] {
-        for f in list {
-            faces.push(f.v);
-            uvs.extend(f.uv);
-            nrms.extend(f.nrm);
-            tags.push(tag);
+    for (is_last, tag) in [(false, "cap_bottom"), (true, "cap_top")] {
+        let Some(i) = caps[usize::from(is_last)] else {
+            continue;
+        };
+        let order: Vec<usize> = if is_last {
+            (0..segs).collect()
+        } else {
+            (0..segs).rev().collect()
+        };
+        let ny = if is_last { 1.0 } else { -1.0 };
+        faces.corners.extend(order.iter().map(|&s| vid(i, s)));
+        faces.offsets.push(faces.corners.len() as u32);
+        faces.uv.extend(order.iter().map(|&s| {
+            let (sn, cs) = ring_sc[s];
+            [0.5 + 0.5 * sn, 0.5 + 0.5 * cs]
+        }));
+        if want_nrm {
+            faces.nrm.extend(std::iter::repeat_n(
+                to_axis(opts.axis, [0.0, ny, 0.0]),
+                segs,
+            ));
         }
+        tags.push(tag);
     }
-    let mut mesh = Mesh::from_polygons(&pos, &faces).map_err(|e| {
-        ShapeError::new(
-            "profile",
-            format!("built an invalid mesh: {e}"),
-            "a simple outline",
-            "check for repeated or crossing points",
-        )
-    })?;
+    let (uvs, nrms) = (faces.uv, faces.nrm);
+    let mut mesh = Mesh::from_flat_polygons_no_report(&pos, &faces.corners, &faces.offsets)
+        .map_err(|e| {
+            ShapeError::new(
+                "profile",
+                format!("built an invalid mesh: {e}"),
+                "a simple outline",
+                "check for repeated or crossing points",
+            )
+        })?;
     let order: Vec<usize> = mesh
         .faces()
         .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()))
