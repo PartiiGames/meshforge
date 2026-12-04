@@ -74,7 +74,10 @@ fn load(path: &str) -> CliResult<Loaded> {
     })
 }
 
-fn query(session: &mut Session, cmd: Value) -> Value {
+fn query(session: &mut Session, mut cmd: Value) -> Value {
+    // Full whatever the session's `default_reply` (a replayed .mfs may set
+    // brief, which drops counts' edges and slots).
+    cmd["reply"] = Value::String("full".into());
     let r: Value =
         serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
     r["result"]["query"].clone()

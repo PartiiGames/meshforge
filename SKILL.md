@@ -48,7 +48,7 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30}.
 - `query` object, include: list of counts, bbox, volume (adds area, closed),
-  closed, validate, selection, tags.
+  closed, validate, selection, tags. Changed objects' bbox: in `objects`.
   `{"op":"query","object":"top","include":["volume","closed"]}`
 - `export_glb` objects?, path?, normals?=auto|flat|smooth.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];

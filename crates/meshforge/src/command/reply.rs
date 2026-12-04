@@ -378,7 +378,10 @@ pub(super) fn drop_summarized_bbox(line: &mut Value, objs: &[Value]) {
     };
     if same(&qlo, &slo) && same(&qhi, &shi) {
         if let Some(Value::Object(q)) = line.get_mut("query") {
-            q.remove("bbox");
+            // Keep it when it is all the query asked for (no `{}` payload).
+            if q.len() > 1 {
+                q.remove("bbox");
+            }
         }
     }
 }

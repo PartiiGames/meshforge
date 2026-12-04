@@ -568,3 +568,17 @@ fn brief_query_is_lean() {
     );
     assert!(f["result"]["query"]["counts"]["edges"].is_number(), "{f}");
 }
+
+#[test]
+fn brief_query_keeps_a_lone_bbox() {
+    let mut s = Session::new();
+    s.set_reply_mode(ReplyMode::Brief);
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"query","object":"a","include":["bbox"]}
+        ]),
+    );
+    assert!(r["results"][0]["query"]["bbox"].is_object(), "{r}");
+}

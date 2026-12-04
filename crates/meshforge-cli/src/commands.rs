@@ -249,7 +249,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP [OP...]: those ops in full (fields, defaults, ranges, examples); --sig: one line of fields per op; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
+const INDEX_USAGE: &str = "meshforge ops OP: one op in full (fields, defaults, ranges, examples); ops OP1 OP2 ...: several, as signatures (one line of fields per op; --long: in full); --sig: signatures; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

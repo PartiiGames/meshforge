@@ -336,11 +336,15 @@ fn selector_moved_in(cmd: Option<&Value>, key: &str) -> Option<String> {
     if !keys.iter().any(|k| k.key == key) || spec.fields.iter().any(|f| f.name == key) {
         return None;
     }
+    // A "select" that already holds keys (or is not an object): moving
+    // more in would guess at a merge; the usual hint says enough.
+    match c.get("select") {
+        None => {}
+        Some(Value::Object(o)) if o.is_empty() => {}
+        Some(_) => return None,
+    }
     let mut fixed = serde_json::Map::new();
-    let mut inner = match c.get("select") {
-        Some(Value::Object(o)) => o.clone(),
-        _ => serde_json::Map::new(),
-    };
+    let mut inner = serde_json::Map::new();
     for (k, v) in c {
         // Selector keys the op does not take itself (e.g. `within_deg`
         // next to `faces_facing`) move in too.
@@ -541,6 +545,13 @@ mod tests {
             json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0],"within_deg":20}}),
             "{h}"
         );
+        // A "select" that already holds keys: the usual hint, no merge.
+        let r = fail(
+            &mut s,
+            json!({"op":"select","object":"a","select":{"tag":"top"},"faces_facing":[0,1,0]}),
+        );
+        let h = r["error"]["hint"].as_str().unwrap();
+        assert!(!h.contains("selector key"), "{h}");
         // One letter is no hint ("y" is in "boundary" by chance).
         let edges = ["border", "between", "vertical", "horizontal", "boundary"];
         assert!(nearest("y", edges.iter().copied(), 1).is_empty());

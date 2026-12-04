@@ -2183,6 +2183,27 @@ fn ops_index_signatures_and_several_ops() {
     assert!(r.stdout.starts_with("transform\n") && r.stdout.contains("\nboolean\n"));
     let r = run_in(&d, &["ops", "transform", "boolean", "--text"], None);
     assert!(r.stdout.starts_with("transform: "), "{}", r.stdout);
+    // --all takes no op names.
+    assert_eq!(
+        run_in(&d, &["ops", "extrude", "bevel", "--all"], None).code,
+        2
+    );
+    // `info` reads full counts even from a session saved brief.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "brief.mfs",
+            "-e",
+            r#"[{"op":"set_limits","default_reply":"brief"},{"op":"create_primitive","kind":"cube","name":"a"}]"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = run_in(&d, &["info", "brief.mfs"], None).json();
+    assert_eq!(j["totals"]["edges"], 12, "{j}");
+    assert_eq!(j["object_details"][0]["edges"], 12, "{j}");
     // An unknown name anywhere fails with a suggestion.
     let r = run_in(&d, &["ops", "transform", "extrdue"], None);
     assert_eq!(r.code, 2);
