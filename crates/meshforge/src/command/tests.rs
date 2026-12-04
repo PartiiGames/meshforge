@@ -1519,6 +1519,8 @@ fn rename_object_accounts_a_copy_on_write() {
         json!({"op":"rename_object","object":"ball","name":"orb"}),
     );
     let unshared = s.history_bytes() - before;
+    // (The call's own snapshot for the brief reply shares the object for a
+    // moment; that copy is gone when the call returns and does not count.)
     assert!(unshared < 512, "unshared rename costs {unshared} bytes");
     // A checkpoint shares the object: the rename copies it (the name lives
     // in the shared object), and the history counts the copy.
@@ -1530,6 +1532,7 @@ fn rename_object_accounts_a_copy_on_write() {
     );
     let shared = s.history_bytes() - before;
     let mesh = approx_mesh_bytes(&s.object("globe").unwrap().mesh);
+    assert!(s.history_bytes() < 4 * mesh, "counted once, not per holder");
     assert!(
         shared >= mesh,
         "shared rename counted {shared} of {mesh} bytes"

@@ -1194,19 +1194,39 @@ impl Session {
     }
 
     /// Renames object `idx`. The name lives inside the shared object, so
-    /// when an undo step or a checkpoint still holds it, the object is
-    /// copied (copy on write; the modifier cache is kept, the geometry is
-    /// unchanged). Returns the bytes copied (0 when it was not shared), for
-    /// the history's memory accounting.
+    /// when something else holds it the object is copied (copy on write;
+    /// the modifier cache is kept, the geometry is unchanged). Returns the
+    /// bytes of that copy when the original stays alive in the undo
+    /// history or a checkpoint (it is then memory the history keeps), for
+    /// the history's memory cap; 0 otherwise (a call's own short-lived
+    /// snapshot for the brief reply does not count).
     fn rename_at(&mut self, idx: usize, name: &str) -> usize {
-        let copied = if Arc::strong_count(&self.objects[idx]) > 1 {
-            let o = &self.objects[idx];
-            approx_mesh_bytes(&o.mesh) + o.selection.ids.len() * 4 + 64
+        let cur = &self.objects[idx];
+        let retained = Arc::strong_count(cur) > 1 && self.history_holds(cur);
+        let copied = if retained {
+            checkpoints::object_bytes(cur) + cur.selection.ids.len() * 4 + 64
         } else {
             0
         };
         Arc::make_mut(&mut self.objects[idx]).name = name.to_string();
         copied
+    }
+
+    /// Whether an undo/redo step or a checkpoint holds this very object.
+    fn history_holds(&self, o: &Arc<SessionObject>) -> bool {
+        let in_saved = |s: &Saved| match s {
+            Saved::Object { state: Some(a), .. } => Arc::ptr_eq(a, o),
+            Saved::Scene { objects, .. } => objects.iter().any(|a| Arc::ptr_eq(a, o)),
+            _ => false,
+        };
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .any(|e| e.items.iter().any(in_saved))
+            || self
+                .checkpoints
+                .iter()
+                .any(|c| c.objects.iter().any(|a| Arc::ptr_eq(a, o)))
     }
 
     /// `rename_object`: only the name changes. Nothing else in a session
