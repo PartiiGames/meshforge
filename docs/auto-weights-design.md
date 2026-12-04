@@ -3792,3 +3792,33 @@ vertices were not dumped.)
 share above the skin's own. A candidate (not run): in the collar zone, no row's neck-group share
 above its skin source's own neck-group share (the above-neck joints dropped), with the smoothing
 kept.
+
+### 21.12 W9: the collar's neck share capped at the skin's (boat bx_g2cym7zs, meshforge 5a6100c)
+
+`TransferOptions::collar_skin_cap` (opt-in): last in the collar step (after the smoothing and the
+glue), in the collar zone no row carries more of the neck joint than the skin under it, the
+skin's joints above the neck dropped and its row renormalised; the excess goes to the row's other
+joints in proportion. W9 = W6 + the cap.
+
+**Scoring is now exact.** The true re-cut (hlab's decimator inputs replayed on boat, 96/96
+identical) with hlab's shipped rest for every vertex the cuts share (its stand-off and tucks)
+reproduces hlab's shipped measures with hlab's rows exactly: 0 cells worse or better at either
+tier, folds over 80 262 = 262 and 89 = 89, neck-through over bound 40 = 40 and 105 = 105, sh.top
+1,230 = 1,230 and 941 = 941. The man's tee big shrug at game is now scored: W6 82.3 (hlab's
+authoritative W2 82).
+
+**Gate 1 fails:** man_htpack big shrug at game, sweatshirt 109.4 and tee 82.3 for both W6 and W9.
+The cap did not touch the rib: W9's rows at u1643/1646/1648/1656 and the tee's u1219/1231/1232 equal
+W6's (Neck 0.51-0.57, skin under them 0.34-0.42 + hl_neck02 0.08-0.15). It changed 1,461 other
+cells (56 on man_htpack's sweatshirt), so the cap runs but these vertices get no cap: either outside
+the collar zone (band x sphere) or skipped as held rows. That also means the rib's extra Neck share
+is not (only) the zone blend of §21.11: the fold of the skin's above-neck share into Neck
+(0.34 + 0.15 = 0.49) plus the garment smoothing gives about what we see. Not yet measured per step.
+
+**W9 loses W6's table** (uncut, 3,360 cells): worse 701 vs 579, better 1,753 vs 1,818, folds over
+80 1,244 vs 1,124, head poses worse 156 vs 80. True re-cut, game: worse 489 vs 432, folds over 80
+222 vs 205, neck-through over bound 17 vs 27; phone: worse 298 vs 314, folds over 80 63 vs 56,
+neck-through 87 vs 98. sh.top hero 4,555 vs 4,540 (hlab 2,685). No w9 files were packed.
+
+Next: dump, at the rib vertices, the zone value, the held flag and the row after each collar
+step (fold, blend, smoothing, glue, cap), before any new rule.
