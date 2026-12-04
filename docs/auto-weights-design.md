@@ -3887,3 +3887,32 @@ split tears the collar where the coronal plane crosses it) and is worse than W6 
 No files were packed (gate 1 fails for both). W10 is the best base so far. hlab is revising its
 test poses (an anatomical shoulder with scapulohumeral rhythm); the next step is to re-score W6
 and W10 on the new poses before any further rule.
+
+### 21.15 W10's phone neck-through rise: a cut shift at the edge of the bound (boat bx_awdyvs8f, meshforge 01bbb46)
+
+From the W10 run's tables (§21.14), phone: 98 cells over the bound for W6, 124 for W10 (hlab 105).
+50 cells newly over, 24 no longer. The net rise is one family: heavy's bomber, over the bound in 4
+of 35 cells for W6, 31 for W10 (hlab 9), mean 19.7 -> 21.2 (hlab 19.7), the same +3 in nearly
+every pose, bind and arms down included. Elsewhere W10 is level with W6 (57 vs 58 over; hlab 56).
+The head-down poses gain the most per cell (+10 to +13 on sweatshirt and hoodie), but over all 96
+of them W10 is level (36 over vs 38; hlab 42).
+
+**Heavy bomber, phone, bind (the top at rest, so only the cut can change the count):** W6 19, W10 22,
+hlab 19, bound 20. The three extra skin vertices (s224-s226, front right of the collar, 7.3-7.5 cm
+from the neck joint) lose the cut top within 3 mm: the nearest cut surface along their rays is 4,
+8 and 10 mm off. The two exact re-cuts keep different collar vertices: W6 alone keeps u846, u848,
+u1831, u1906; W10 alone keeps u370, u847, u1827, u1839, u1900. Those are where W10 moved the most
+weight (the bomber's stand collar: W6 Neck 0.94-1.00, W10 Spine2 0.69-0.77 / Neck 0.23-0.31; hlab
+Neck 0.37, Spine2 0.36, hl_neck02 0.24), so hlab's decimator, whose collapse cost reads the skin
+weights, reduces the collar differently. The same three skin vertices count in every pose (across
+the chest: 30 -> 33, hlab 27). A cut shift, not a weights effect on the pose.
+
+**Heavy sweatshirt, phone, head down forward:** W6 13, W10 26, hlab 25. Here both cuts keep the same
+collar vertices; the 15 extra skin vertices sit at the front of the neck, 8.8-11.5 cm from the neck
+joint (gaps 4-20 mm). That is the rows: with the above-neck share on Spine2, the collar front
+follows the head forward less, as hlab's does. W10 lands on hlab's own number.
+
+**For hlab:** your decimator's kept set near a collar is weight-sensitive: a weight change on the
+collar moves which vertices survive at phone, and on heavy's bomber the cell sits at 19 against a
+bound of 20 (yours at 19 too), so a three-vertex shift crosses it in every pose. No weights rule
+is made for it here.
