@@ -732,9 +732,10 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         let c = half_cos[i];
         (1.0 - c * c).max(0.0).sqrt() / c
     };
+    let tan_halves: Vec<f32> = (0..r).map(tan_half).collect();
     let reach = |rg: &Ring, i: usize, k: usize| -> f32 {
         let w = add(scale(rg.side, outer[k][0]), scale(rg.up, outer[k][1]));
-        (dot(w, bend[i]) * rg.s).max(0.0) * tan_half(i)
+        (dot(w, bend[i]) * rg.s).max(0.0) * tan_halves[i]
     };
     let mut factor = vec![1.0f32; r];
     let mut worst: Option<(f32, usize)> = None;
@@ -831,8 +832,16 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         let t = acc[n].max(1e-30);
         acc.iter().map(|x| x / t).collect()
     };
-    let mut faces: Vec<Vec<u32>> = Vec::new();
-    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    // Faces as flat corner lists (`offsets[f]..offsets[f + 1]`).
+    let side_faces = loops.len() * segs * n;
+    let mut corners: Vec<u32> = Vec::with_capacity(4 * side_faces + 8 * n);
+    let mut offsets: Vec<u32> = Vec::with_capacity(side_faces + 2 * n + 1);
+    offsets.push(0);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(corners.capacity());
+    let mut face = |corners: &mut Vec<u32>, v: &[u32]| {
+        corners.extend_from_slice(v);
+        offsets.push(corners.len() as u32);
+    };
     for (l, prof) in loops.iter().enumerate() {
         let u = perim(prof);
         for i in 0..segs {
@@ -841,16 +850,16 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
                 let (a, b, c, d) = (vid(l, i, k), vid(l, i, k + 1), vid(l, i + 1, k + 1), vid(l, i + 1, k));
                 let (ua, ub) = (u[k], u[k + 1]);
                 if l == 0 {
-                    faces.push(vec![a, b, c, d]);
+                    face(&mut corners, &[a, b, c, d]);
                     uvs.extend([[ua, v0], [ub, v0], [ub, v1], [ua, v1]]);
                 } else {
-                    faces.push(vec![a, d, c, b]);
+                    face(&mut corners, &[a, d, c, b]);
                     uvs.extend([[ua, v0], [ua, v1], [ub, v1], [ub, v0]]);
                 }
             }
         }
     }
-    let side_count = faces.len() as u32;
+    let side_count = side_faces as u32;
     let caps = o.caps && !closed;
     let (mut cs, mut ce) = (0u32, 0u32);
     if caps {
@@ -862,9 +871,11 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
         let last = r - 1;
         match &inner {
             None => {
-                faces.push((0..n).rev().map(|k| vid(0, 0, k)).collect());
+                let v: Vec<u32> = (0..n).rev().map(|k| vid(0, 0, k)).collect();
+                face(&mut corners, &v);
                 uvs.extend((0..n).rev().map(|k| cap_uv(outer[k])));
-                faces.push((0..n).map(|k| vid(0, last, k)).collect());
+                let v: Vec<u32> = (0..n).map(|k| vid(0, last, k)).collect();
+                face(&mut corners, &v);
                 uvs.extend((0..n).map(|k| cap_uv(outer[k])));
                 cs = 1;
                 ce = 1;
@@ -872,12 +883,12 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             Some(inn) => {
                 for k in 0..n {
                     let k1 = (k + 1) % n;
-                    faces.push(vec![vid(0, 0, k), vid(1, 0, k), vid(1, 0, k1), vid(0, 0, k1)]);
+                    face(&mut corners, &[vid(0, 0, k), vid(1, 0, k), vid(1, 0, k1), vid(0, 0, k1)]);
                     uvs.extend([cap_uv(outer[k]), cap_uv(inn[k]), cap_uv(inn[k1]), cap_uv(outer[k1])]);
                 }
                 for k in 0..n {
                     let k1 = (k + 1) % n;
-                    faces.push(vec![vid(0, last, k), vid(0, last, k1), vid(1, last, k1), vid(1, last, k)]);
+                    face(&mut corners, &[vid(0, last, k), vid(0, last, k1), vid(1, last, k1), vid(1, last, k)]);
                     uvs.extend([cap_uv(outer[k]), cap_uv(outer[k1]), cap_uv(inn[k1]), cap_uv(inn[k])]);
                 }
                 cs = n as u32;
@@ -893,7 +904,7 @@ pub fn sweep(o: &SweepOptions) -> Result<SweepResult, SweepError> {
             "use scene units (metres): lower scale or the profile's coordinates",
         ));
     }
-    let (mut mesh, report) = Mesh::from_polygons_with_report(&pos, &faces).map_err(|e| {
+    let (mut mesh, report) = Mesh::from_flat_polygons(&pos, &corners, &offsets).map_err(|e| {
         err(
             "path",
             format!("the swept surface could not be built: {e}"),
