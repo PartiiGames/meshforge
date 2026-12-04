@@ -3847,3 +3847,43 @@ to the zone blend was wrong. W8's proportional drop only partly undoes it (u1648
 
 Proposed (not run): the above-neck share goes to the neck joint's parent (Spine2 here, from the
 skeleton) instead of into the neck, in the collar's step 1.
+
+### 21.14 W10 / W10f: the above-neck share to the neck's parent (boat bx_br9hds5q, meshforge 1953c80)
+
+`TransferOptions::neck_fold_parent` (opt-in): in the collar's step 1, the share of the joints
+above the neck goes to the neck joint's parent (Spine2) instead of the neck; 1 everywhere (W10),
+2 only ahead of the neck joint's coronal plane, the front read off the feet (W10f). Both on W6.
+
+The rows changed as planned (sweatshirt u1656 Neck 0.518 -> 0.346, Spine2 0.258 -> 0.430;
+u1646 0.532 -> 0.439; u1648 0.571 -> 0.467; tee u1219 0.507 -> 0.420), and **gate 1 did not
+move at all**: on the true re-cut the man's big shrug at game is 109.4 (sweatshirt) and 82.3 (tee)
+for W6, W10 and W10f alike, and on the uncut game top 75.3 for all three. A Neck/Spine2 swap leaves
+the fold unchanged to 0.1 deg, so in the big shrug the neck and Spine2 must move together (inferred
+from the numbers, not read from the clip). The fold is then decided by the clavicle shares across
+the rib/shoulder-line triangle: ours RightShoulder 0.372 (u1643) -> 0.224 (u1656), hlab's 0.38 ->
+0.251 plus LeftShoulder 0.020. The Neck excess of §21.13 is real but is not this cell's cause.
+
+**W10 improves on W6's table:**
+
+| measure | W6 | W10 |
+|---|---|---|
+| uncut, worse / better | 579 / 1,818 | 480 / 1,961 |
+| uncut, folds over 80 | 1,124 | 1,050 |
+| uncut, head poses worse / better | 80 / 105 | 54 / 142 |
+| sh.top hero (hlab 2,685) | 4,540 | 4,403 |
+| true re-cut game, worse / better / over 80 | 432 / 587 / 205 | 368 / 631 / 167 |
+| true re-cut phone, worse / better / over 80 | 314 / 547 / 56 | 281 / 566 / 55 |
+| true re-cut head poses worse, game / phone | 58 / 45 | 33 / 19 |
+| neck-through over bound, game / phone (hlab 40 / 105) | 27 / 98 | 31 / 124 |
+| sh.top game / phone (hlab 1,230 / 941) | 1,532 / 1,252 | 1,529 / 1,263 |
+
+Skin-out trunk/arm 82.9 / 79.2. The product test passes (hooded head turn 32.3, preset 19.9,
+within the slack of 15). One outlier improves (r51_random1 bomber hero arms raised 25.4, hlab 63).
+
+**W10f fails the product test** (hooded head turn 172.6 against the preset's 19.9: the front/back
+split tears the collar where the coronal plane crosses it) and is worse than W6 on head poses
+(uncut 142 worse / 76 better). Dropped.
+
+No files were packed (gate 1 fails for both). W10 is the best base so far. hlab is revising its
+test poses (an anatomical shoulder with scapulohumeral rhythm); the next step is to re-score W6
+and W10 on the new poses before any further rule.
