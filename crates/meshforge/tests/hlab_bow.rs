@@ -893,6 +893,52 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                 }
                 let zone: Vec<usize> = (0..crest_b.len()).filter(|&v| used[v] && length(sub(crest_b[v], neck)) < 0.14 * kc).collect();
                 let cnames = cut.glb.animation_names();
+                // HLAB_GK_RECUT=<dir> with HLAB_GK_RECUT_SETS=label=set:rows,...
+                // (design §21.10): the same measures on another cut of this
+                // top, `<dir>/<set>/<body>/<top>/cut_<ct>.json` ({cut_to_uncut,
+                // tris}: hlab's real cut maps, triangles rebuilt by a private
+                // harness), the rows `hlab` (the kit's) or one of our variants.
+                // The cut's rest is the uncut top's, pushed 1 mm out along its
+                // normals (what hlab's cut files show).
+                let mut recuts: Vec<(String, String, Char, Vec<P3>)> = Vec::new();
+                if let (Some(rdir), Ok(sets)) = (std::env::var_os("HLAB_GK_RECUT"), std::env::var("HLAB_GK_RECUT_SETS")) {
+                    let mut vn = vec![[0.0f32; 3]; topc.raw.len()];
+                    for t in &topc.tris {
+                        let n = cross(sub(topc.raw[t[1] as usize], topc.raw[t[0] as usize]), sub(topc.raw[t[2] as usize], topc.raw[t[0] as usize]));
+                        for &v in t {
+                            for c in 0..3 {
+                                vn[v as usize][c] += n[c];
+                            }
+                        }
+                    }
+                    for spec in sets.split(',') {
+                        let (label, rest) = spec.split_once('=').expect("label=set:rows");
+                        let (set, rows) = rest.split_once(':').expect("set:rows");
+                        let rp = PathBuf::from(&rdir).join(set).join(body).join(top).join(format!("cut_{ct}.json"));
+                        let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rp).unwrap_or_else(|e| panic!("{}: {e}", rp.display()))).expect("recut json");
+                        let rmap: Vec<usize> = rj["cut_to_uncut"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+                        let rtris: Vec<[u32; 3]> = rj["tris"].as_array().unwrap().iter().map(|t| [0, 1, 2].map(|q| t[q].as_u64().unwrap() as u32)).collect();
+                        let (sj, sw): (&[[usize; 4]], &[[f32; 4]]) = if rows == "hlab" {
+                            (&topc.joints, &topc.weights)
+                        } else {
+                            let o = ours.iter().find(|o| o.0 == rows).unwrap_or_else(|| panic!("recut rows {rows}: not a variant in this run"));
+                            (&o.1, &o.2)
+                        };
+                        let mut cv = Char::load_parts(&cp, &["mh_*"]);
+                        cv.raw = rmap.iter().map(|&u| {
+                            let n = normalize3(vn[u]).unwrap_or([0.0; 3]);
+                            [0, 1, 2].map(|c| topc.raw[u][c] + 0.001 * n[c])
+                        }).collect();
+                        cv.tris = rtris;
+                        cv.joints = rmap.iter().map(|&u| sj[u].map(|j| to_cut[j])).collect();
+                        cv.weights = rmap.iter().map(|&u| sw[u]).collect();
+                        for m in cv.morphs.iter_mut() {
+                            m.clear();
+                        }
+                        let crest_v = cv.posed(None);
+                        recuts.push((format!("{label}@{set}"), rows.to_string(), cv, crest_v));
+                    }
+                }
                 for (ai, clip) in cnames.iter().enumerate() {
                     let Some(pose) = clip.strip_prefix("probe_") else { continue };
                     let Some(ki) = names.iter().position(|n| n == clip) else { continue };
@@ -925,6 +971,25 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                     let fh_cut = fold(&crest, &hc, &cut.tris, &panel);
                     let shd = |pc: &[P3]| if SHOULDER_POSES.contains(&pose) { shoulder_folds(&crest, pc, &cut.tris, &cut, kc) } else { 0 };
                     let sh_h = shd(&hc);
+                    for (label, rows, cv, crest_v) in &recuts {
+                        let pw = match ours.iter().find(|o| o.0 == *rows) {
+                            Some(o) => topc.posed_rows_nomorph(Some(ki), &o.1, &o.2),
+                            None => hw.clone(),
+                        };
+                        let pc = cv.posed_rows_nomorph(Some(ai), &cv.joints, &cv.weights);
+                        let gw = TriGrid::new(&pw, &topc.tris, 0.02);
+                        let gc = TriGrid::new(&pc, &cv.tris, 0.02);
+                        let neck_r = zone
+                            .iter()
+                            .filter(|&&v| {
+                                let Some(n) = normalize3(nb[v]) else { return false };
+                                gw.hit(&pw, &topc.tris, pb[v], n, 0.0, 0.02) && !gc.hit(&pc, &cv.tris, pb[v], n, 0.0, 0.003)
+                            })
+                            .count();
+                        let fr = fold(crest_v, &pc, &cv.tris, &panel);
+                        let shr = if SHOULDER_POSES.contains(&pose) { shoulder_folds(crest_v, &pc, &cv.tris, cv, kc) } else { 0 };
+                        println!("GR\t{body}\t{top}\t{ct}\t{pose}\t{label}\t{neck_r}\t{:.1}\t{shr}\t{nh}\t{:.1}\t{sh_h}", fr.0, fh_cut.0);
+                    }
                     for (var, oj, ow, _) in &ours {
                         let pw = topc.posed_rows_nomorph(Some(ki), oj, ow);
                         let cj: Vec<[usize; 4]> = map.iter().map(|&u| oj[u].map(|j| to_cut[j])).collect();
