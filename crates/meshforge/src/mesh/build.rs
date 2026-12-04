@@ -27,6 +27,7 @@
 
 use super::{HalfEdge, Mesh, DEAD, NONE};
 use crate::math::Point3;
+use std::borrow::Cow;
 use std::fmt;
 
 /// Why a polygon soup could not be turned into a mesh.
@@ -156,6 +157,16 @@ impl Mesh {
         offsets: &[u32],
     ) -> Result<Mesh, BuildError> {
         build(positions, corners, offsets, false, None).map(|(m, _)| m)
+    }
+
+    /// [`Mesh::from_flat_polygons`] from owned positions (no copy), with
+    /// the repair counts instead of a report (no origin maps are built).
+    pub(crate) fn from_flat_polygons_counted(
+        positions: Vec<Point3>,
+        corners: &[u32],
+        offsets: &[u32],
+    ) -> Result<(Mesh, BuildCounts), BuildError> {
+        build_counted(Cow::Owned(positions), corners, offsets, false, None).map(|(m, _, c)| (m, c))
     }
 
     /// Like [`Mesh::from_flat_polygons`], but an edge used by more than two
@@ -312,6 +323,26 @@ fn flatten_faces<F: AsRef<[u32]>>(faces: &[F]) -> Result<(Vec<u32>, Vec<u32>), B
     Ok((c, o))
 }
 
+/// Repair counts of a build, available with or without a [`BuildReport`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BuildCounts {
+    /// Input faces dropped as degenerate.
+    pub dropped_faces: usize,
+    /// Vertex copies created (repeated-in-face + extra fans).
+    pub split_vertices: usize,
+    /// Undirected input edges cut.
+    pub nonmanifold_edges: usize,
+    /// Boundary half-edges (one per unpaired face corner).
+    pub boundary_half_edges: usize,
+}
+
+/// Below this many vertices the fan check runs on one thread (rayon's
+/// fork/join costs more than the work). Tests use 0 to cover both paths.
+#[cfg(all(feature = "rayon", not(test)))]
+const PAR_MIN_VERTS: usize = 16_384;
+#[cfg(all(feature = "rayon", test))]
+const PAR_MIN_VERTS: usize = 0;
+
 /// `groups`: optional group id per input face. An edge used by more than two
 /// faces is normally cut; with groups, its uses are paired within each group
 /// that has exactly one use in each direction (e.g. two solids touching along
@@ -323,6 +354,39 @@ pub(crate) fn build(
     want_report: bool,
     groups: Option<&[u32]>,
 ) -> Result<(Mesh, Option<BuildReport>), BuildError> {
+    build_counted(
+        Cow::Borrowed(positions),
+        corners,
+        offsets,
+        want_report,
+        groups,
+    )
+    .map(|(m, r, _)| (m, r))
+}
+
+/// True if every face has 3 to 8 corners, all distinct: then the cleaning
+/// pass (steps 1 and 2) would leave the soup exactly as it is.
+fn faces_clean(corners: &[u32], offsets: &[u32], tri: bool) -> bool {
+    if tri {
+        return corners
+            .chunks_exact(3)
+            .all(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
+    }
+    offsets.windows(2).all(|w| {
+        let f = &corners[w[0] as usize..w[1] as usize];
+        (3..=8).contains(&f.len()) && (1..f.len()).all(|i| !f[..i].contains(&f[i]))
+    })
+}
+
+/// [`build`] taking the positions by value when the caller has them owned,
+/// and also returning the repair counts (which need no report).
+pub(crate) fn build_counted(
+    positions: Cow<'_, [Point3]>,
+    corners: &[u32],
+    offsets: &[u32],
+    want_report: bool,
+    groups: Option<&[u32]>,
+) -> Result<(Mesh, Option<BuildReport>, BuildCounts), BuildError> {
     let np = positions.len();
     if np >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize {
         return Err(BuildError::TooLarge);
@@ -351,77 +415,104 @@ pub(crate) fn build(
     }
 
     // --- 1+2: clean faces ------------------------------------------------
-    let mut pos = positions.to_vec();
+    // All triangles (offsets 0, 3, 6, ...): corner arithmetic below.
+    let tri = offsets
+        .iter()
+        .enumerate()
+        .all(|(i, &o)| o as usize == 3 * i);
+    let clean = !offsets.is_empty() && faces_clean(corners, offsets, tri);
+    let mut pos = positions.into_owned();
     let mut vorig: Vec<u32> = if want_report {
         (0..np as u32).collect()
     } else {
         Vec::new()
     };
-    let mut fv: Vec<u32> = Vec::with_capacity(corners.len());
-    let mut foff: Vec<u32> = Vec::with_capacity(nf_in + 1);
-    foff.push(0);
     let mut forig: Vec<u32> = Vec::new();
-    let mut corig: Vec<u32> = Vec::new();
+    // `None`: corner c of the cleaned soup is input corner c.
+    let mut corig: Option<Vec<u32>> = None;
     let mut dropped: Vec<u32> = Vec::new();
-    let mut stamp: Vec<u32> = vec![u32::MAX; np];
     let mut split_vertices = 0usize;
-    for f in 0..nf_in {
-        let (a, b) = (offsets[f] as usize, offsets[f + 1] as usize);
-        let start = fv.len();
-        for (k, &v) in corners[a..b].iter().enumerate() {
-            if fv.len() > start && fv[fv.len() - 1] == v {
+    let (fv, foff): (Cow<'_, [u32]>, Cow<'_, [u32]>) = if clean {
+        // Nothing to clean: the soup is used as it is.
+        if want_report {
+            forig = (0..nf_in as u32).collect();
+        }
+        (Cow::Borrowed(corners), Cow::Borrowed(offsets))
+    } else {
+        let mut fv: Vec<u32> = Vec::with_capacity(corners.len());
+        let mut foff: Vec<u32> = Vec::with_capacity(nf_in + 1);
+        foff.push(0);
+        let mut co: Vec<u32> = Vec::new();
+        let mut stamp: Vec<u32> = vec![u32::MAX; np];
+        for f in 0..nf_in {
+            let (a, b) = (offsets[f] as usize, offsets[f + 1] as usize);
+            let start = fv.len();
+            for (k, &v) in corners[a..b].iter().enumerate() {
+                if fv.len() > start && fv[fv.len() - 1] == v {
+                    continue;
+                }
+                fv.push(v);
+                if want_report {
+                    co.push((a + k) as u32);
+                }
+            }
+            while fv.len() > start + 1 && fv[fv.len() - 1] == fv[start] {
+                fv.pop();
+                if want_report {
+                    co.pop();
+                }
+            }
+            if fv.len() - start < 3 {
+                fv.truncate(start);
+                if want_report {
+                    co.truncate(start);
+                }
+                dropped.push(f as u32);
                 continue;
             }
-            fv.push(v);
-            if want_report {
-                corig.push((a + k) as u32);
-            }
-        }
-        while fv.len() > start + 1 && fv[fv.len() - 1] == fv[start] {
-            fv.pop();
-            if want_report {
-                corig.pop();
-            }
-        }
-        if fv.len() - start < 3 {
-            fv.truncate(start);
-            if want_report {
-                corig.truncate(start);
-            }
-            dropped.push(f as u32);
-            continue;
-        }
-        for i in start..fv.len() {
-            let v = fv[i] as usize;
-            if stamp[v] == f as u32 {
-                let nv = pos.len() as u32;
-                pos.push(pos[v]);
-                if want_report {
-                    vorig.push(vorig[v]);
+            for i in start..fv.len() {
+                let v = fv[i] as usize;
+                if stamp[v] == f as u32 {
+                    let nv = pos.len() as u32;
+                    pos.push(pos[v]);
+                    if want_report {
+                        vorig.push(vorig[v]);
+                    }
+                    stamp.push(f as u32);
+                    fv[i] = nv;
+                    split_vertices += 1;
+                } else {
+                    stamp[v] = f as u32;
                 }
-                stamp.push(f as u32);
-                fv[i] = nv;
-                split_vertices += 1;
-            } else {
-                stamp[v] = f as u32;
+            }
+            foff.push(fv.len() as u32);
+            if want_report {
+                forig.push(f as u32);
             }
         }
-        foff.push(fv.len() as u32);
-        if want_report {
-            forig.push(f as u32);
-        }
-    }
-    drop(stamp);
+        corig = Some(co);
+        (Cow::Owned(fv), Cow::Owned(foff))
+    };
+    let (fv, foff) = (&fv[..], &foff[..]);
+    // Cleaning keeps an all-triangle soup all-triangle only if it changed
+    // nothing; otherwise use the general corner walks.
+    let tri = tri && clean;
     let nc = fv.len();
     let nf = foff.len() - 1;
     let nv0 = pos.len();
 
     // Target vertex of each corner's directed edge.
     let mut cto: Vec<u32> = vec![0; nc];
-    for f in 0..nf {
-        let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
-        cto[s..e - 1].copy_from_slice(&fv[s + 1..e]);
-        cto[e - 1] = fv[s];
+    if tri {
+        for (t, f) in cto.chunks_exact_mut(3).zip(fv.chunks_exact(3)) {
+            t.copy_from_slice(&[f[1], f[2], f[0]]);
+        }
+    } else {
+        for f in 0..nf {
+            let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
+            cto[s..e - 1].copy_from_slice(&fv[s + 1..e]);
+            cto[e - 1] = fv[s];
+        }
     }
 
     // --- 3: edge pairing (bucket by min endpoint, sort bucket by max) ----
@@ -434,9 +525,9 @@ pub(crate) fn build(
     }
     let mut partner: Vec<u32> = vec![NONE; nc];
     let nonmanifold_edges = match groups {
-        None => pair_edges(&fv, &cto, &cnt, &mut partner, |_, _| false),
-        Some(g) => pair_edges(&fv, &cto, &cnt, &mut partner, |run, p| {
-            pair_by_group(run, g, &forig, &foff, &fv, p)
+        None => pair_edges_fast(fv, &cto, &cnt, &mut partner),
+        Some(g) => pair_edges(fv, &cto, &cnt, &mut partner, |run, p| {
+            pair_by_group(run, g, &forig, foff, fv, p)
         }),
     };
     drop(cnt);
@@ -445,11 +536,14 @@ pub(crate) fn build(
     // edge; each unpaired corner gets an edge with a boundary twin.
     let mut c2h: Vec<u32> = vec![NONE; nc];
     let mut ne: u32 = 0;
+    let mut boundary_half_edges = 0usize;
     for c in 0..nc {
         if c2h[c] == NONE {
             c2h[c] = 2 * ne;
             if partner[c] != NONE {
                 c2h[partner[c] as usize] = 2 * ne + 1;
+            } else {
+                boundary_half_edges += 1;
             }
             ne += 1;
         }
@@ -462,119 +556,257 @@ pub(crate) fn build(
         face: NONE,
     };
     let mut he: Vec<HalfEdge> = vec![blank; nh];
-    for f in 0..nf {
-        let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
-        for c in s..e {
-            let cn = if c + 1 == e { s } else { c + 1 };
-            let cp = if c == s { e - 1 } else { c - 1 };
-            he[c2h[c] as usize] = HalfEdge {
-                from: fv[c],
-                next: c2h[cn],
-                prev: c2h[cp],
-                face: f as u32,
+    if tri {
+        for (f, (t, h)) in fv.chunks_exact(3).zip(c2h.chunks_exact(3)).enumerate() {
+            let f = f as u32;
+            he[h[0] as usize] = HalfEdge {
+                from: t[0],
+                next: h[1],
+                prev: h[2],
+                face: f,
+            };
+            he[h[1] as usize] = HalfEdge {
+                from: t[1],
+                next: h[2],
+                prev: h[0],
+                face: f,
+            };
+            he[h[2] as usize] = HalfEdge {
+                from: t[2],
+                next: h[0],
+                prev: h[1],
+                face: f,
             };
         }
-    }
-    for c in 0..nc {
-        if partner[c] == NONE {
-            let b = (c2h[c] ^ 1) as usize;
-            he[b].from = cto[c];
+    } else {
+        for f in 0..nf {
+            let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
+            for c in s..e {
+                let cn = if c + 1 == e { s } else { c + 1 };
+                let cp = if c == s { e - 1 } else { c - 1 };
+                he[c2h[c] as usize] = HalfEdge {
+                    from: fv[c],
+                    next: c2h[cn],
+                    prev: c2h[cp],
+                    face: f as u32,
+                };
+            }
         }
     }
-    drop(partner);
+    if boundary_half_edges > 0 {
+        for c in 0..nc {
+            if partner[c] == NONE {
+                let b = (c2h[c] ^ 1) as usize;
+                he[b].from = cto[c];
+            }
+        }
+    }
     drop(cto);
 
     // --- 4: vertex fans ----------------------------------------------------
-    let mut vcnt: Vec<u32> = vec![0; nv0 + 1];
-    for &v in &fv {
-        vcnt[v as usize + 1] += 1;
+    // A vertex whose corners all have paired edges and form one closed fan
+    // (the common case: an interior vertex of a manifold) keeps its number
+    // and gets its first corner's half-edge; nothing else changes for it.
+    // That check is read-only and per vertex (parallel with rayon); only
+    // the other vertices take the general fan walk below, in vertex order,
+    // so the numbering of split copies is the same as walking every vertex.
+    let mut first: Vec<u32> = vec![NONE; nv0];
+    for (c, &v) in fv.iter().enumerate().rev() {
+        first[v as usize] = c as u32;
     }
-    for i in 0..nv0 {
-        vcnt[i + 1] += vcnt[i];
-    }
-    let mut vout: Vec<u32> = vec![0; nc];
-    {
-        let mut fill = vcnt.clone();
-        for c in 0..nc {
-            let v = fv[c] as usize;
-            vout[fill[v] as usize] = c2h[c];
-            fill[v] += 1;
+    let cprev: Vec<u32> = if tri {
+        Vec::new()
+    } else {
+        let mut p = vec![0u32; nc];
+        for f in 0..nf {
+            let (s, e) = (foff[f] as usize, foff[f + 1] as usize);
+            p[s] = (e - 1) as u32;
+            for c in s + 1..e {
+                p[c] = (c - 1) as u32;
+            }
         }
-    }
+        p
+    };
+    let prev = |c: u32| -> u32 {
+        if tri {
+            if c % 3 == 0 {
+                c + 2
+            } else {
+                c - 1
+            }
+        } else {
+            cprev[c as usize]
+        }
+    };
+    // Length of the closed fan walked from v's first corner (0 for an
+    // unused vertex), or NONE if the walk meets an unpaired edge. The walk
+    // c -> partner(prev(c)) is injective, so it returns to its start or
+    // stops at NONE. v is simple iff its fan covers all its corners.
+    let fan = |v: usize| -> u32 {
+        let c0 = first[v];
+        if c0 == NONE {
+            return 0;
+        }
+        let (mut c, mut k) = (c0, 0u32);
+        loop {
+            let t = partner[prev(c) as usize];
+            if t == NONE {
+                return NONE;
+            }
+            k += 1;
+            if t == c0 {
+                return k;
+            }
+            c = t;
+        }
+    };
+    // Every fan length is at most its vertex's corner count, so the sum is
+    // nc exactly when every vertex is simple.
+    let fan_sum = |k: u32| if k == NONE { nc as u64 + 1 } else { k as u64 };
+    #[cfg(feature = "rayon")]
+    let total: u64 = if nv0 >= PAR_MIN_VERTS {
+        use rayon::prelude::*;
+        (0..nv0).into_par_iter().map(|v| fan_sum(fan(v))).sum()
+    } else {
+        (0..nv0).map(|v| fan_sum(fan(v))).sum()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let total: u64 = (0..nv0).map(|v| fan_sum(fan(v))).sum();
+    let is_simple: Vec<bool> = if total == nc as u64 {
+        Vec::new()
+    } else {
+        let mut deg: Vec<u32> = vec![0; nv0];
+        for &v in fv {
+            deg[v as usize] += 1;
+        }
+        (0..nv0).map(|v| fan(v) == deg[v]).collect()
+    };
+    drop(cprev);
+    drop(partner);
+
     let mut v_he: Vec<u32> = vec![NONE; nv0];
-    let mut visited: Vec<bool> = vec![false; nh];
-    for v in 0..nv0 {
-        let mut first_fan = true;
-        for &h0 in &vout[vcnt[v] as usize..vcnt[v + 1] as usize] {
-            if visited[h0 as usize] {
+    if total == nc as u64 {
+        for (h, &c) in v_he.iter_mut().zip(&first) {
+            if c != NONE {
+                *h = c2h[c as usize];
+            }
+        }
+    } else {
+        let mut vcnt: Vec<u32> = vec![0; nv0 + 1];
+        for &v in fv {
+            vcnt[v as usize + 1] += 1;
+        }
+        for i in 0..nv0 {
+            vcnt[i + 1] += vcnt[i];
+        }
+        let mut vout: Vec<u32> = vec![0; nc];
+        {
+            let mut fill = vcnt.clone();
+            for c in 0..nc {
+                let v = fv[c] as usize;
+                vout[fill[v] as usize] = c2h[c];
+                fill[v] += 1;
+            }
+        }
+        let mut visited: Vec<bool> = vec![false; nh];
+        for v in 0..nv0 {
+            if is_simple[v] {
+                if first[v] != NONE {
+                    v_he[v] = c2h[first[v] as usize];
+                }
                 continue;
             }
-            let vid = if first_fan {
-                v as u32
-            } else {
-                let nv = pos.len() as u32;
-                pos.push(pos[v]);
-                if want_report {
-                    vorig.push(vorig[v]);
+            let mut first_fan = true;
+            for &h0 in &vout[vcnt[v] as usize..vcnt[v + 1] as usize] {
+                if visited[h0 as usize] {
+                    continue;
                 }
-                v_he.push(NONE);
-                split_vertices += 1;
-                nv
-            };
-            first_fan = false;
-            // Walk forwards (h -> twin(prev(h))) from h0: back at h0 means a
-            // closed fan (interior vertex), a boundary twin ends an open one.
-            let mut h = h0;
-            let (last, closed) = loop {
-                visited[h as usize] = true;
-                he[h as usize].from = vid;
-                let t = he[h as usize].prev ^ 1;
-                if he[t as usize].face == NONE {
-                    break (h, false);
-                }
-                if t == h0 {
-                    break (h, true);
-                }
-                h = t;
-            };
-            let mut start = h0;
-            if !closed {
-                // Walk backwards (h -> next(twin(h))) to the fan's start and
-                // cover the part before h0.
-                loop {
-                    let t = (start ^ 1) as usize;
-                    if he[t].face == NONE {
-                        break;
+                let vid = if first_fan {
+                    v as u32
+                } else {
+                    let nv = pos.len() as u32;
+                    pos.push(pos[v]);
+                    if want_report {
+                        vorig.push(vorig[v]);
                     }
-                    start = he[t].next;
-                }
-                let mut h = start;
-                while h != h0 {
+                    v_he.push(NONE);
+                    split_vertices += 1;
+                    nv
+                };
+                first_fan = false;
+                // Walk forwards (h -> twin(prev(h))) from h0: back at h0 means a
+                // closed fan (interior vertex), a boundary twin ends an open one.
+                let mut h = h0;
+                let (last, closed) = loop {
                     visited[h as usize] = true;
                     he[h as usize].from = vid;
-                    h = he[h as usize].prev ^ 1;
+                    let t = he[h as usize].prev ^ 1;
+                    if he[t as usize].face == NONE {
+                        break (h, false);
+                    }
+                    if t == h0 {
+                        break (h, true);
+                    }
+                    h = t;
+                };
+                let mut start = h0;
+                if !closed {
+                    // Walk backwards (h -> next(twin(h))) to the fan's start and
+                    // cover the part before h0.
+                    loop {
+                        let t = (start ^ 1) as usize;
+                        if he[t].face == NONE {
+                            break;
+                        }
+                        start = he[t].next;
+                    }
+                    let mut h = start;
+                    while h != h0 {
+                        visited[h as usize] = true;
+                        he[h as usize].from = vid;
+                        h = he[h as usize].prev ^ 1;
+                    }
                 }
-            }
-            if closed {
-                v_he[vid as usize] = start;
-            } else {
-                let bo = he[last as usize].prev ^ 1;
-                let bi = start ^ 1;
-                he[bo as usize].from = vid;
-                he[bi as usize].next = bo;
-                he[bo as usize].prev = bi;
-                v_he[vid as usize] = bo;
+                if closed {
+                    v_he[vid as usize] = start;
+                } else {
+                    let bo = he[last as usize].prev ^ 1;
+                    let bi = start ^ 1;
+                    he[bo as usize].from = vid;
+                    he[bi as usize].next = bo;
+                    he[bo as usize].prev = bi;
+                    v_he[vid as usize] = bo;
+                }
             }
         }
     }
-    drop(visited);
-    drop(vout);
+    drop(first);
+    drop(is_simple);
 
-    let f_he: Vec<u32> = (0..nf).map(|f| c2h[foff[f] as usize]).collect();
+    let f_he: Vec<u32> = if tri {
+        c2h.iter().step_by(3).copied().collect()
+    } else {
+        (0..nf).map(|f| c2h[foff[f] as usize]).collect()
+    };
+    let counts = BuildCounts {
+        dropped_faces: dropped.len(),
+        split_vertices,
+        nonmanifold_edges,
+        boundary_half_edges,
+    };
     let report = if want_report {
         let mut corner_origin = vec![NONE; nh];
-        for c in 0..nc {
-            corner_origin[c2h[c] as usize] = corig[c];
+        match &corig {
+            Some(co) => {
+                for c in 0..nc {
+                    corner_origin[c2h[c] as usize] = co[c];
+                }
+            }
+            None => {
+                for (c, &h) in c2h.iter().enumerate() {
+                    corner_origin[h as usize] = c as u32;
+                }
+            }
         }
         Some(BuildReport {
             vertex_origin: vorig,
@@ -594,7 +826,59 @@ pub(crate) fn build(
         f_he,
         ..Mesh::default()
     };
-    Ok((mesh, report))
+    Ok((mesh, report, counts))
+}
+
+/// [`pair_edges`] without face groups, where the order of an edge's uses
+/// does not matter (only runs of exactly two are paired, symmetrically):
+/// each bucket entry carries its max endpoint and direction in one `u64`
+/// key, so the sort and the run scan never look up the corner arrays.
+fn pair_edges_fast(fv: &[u32], cto: &[u32], cnt: &[u32], partner: &mut [u32]) -> usize {
+    let nc = fv.len();
+    // Corner ids fit in 30 bits (the builder caps corners at DEAD / 4).
+    const DIR: u64 = 1 << 31;
+    let mut bucket: Vec<u64> = vec![0; nc];
+    let mut fill = cnt.to_vec();
+    for c in 0..nc {
+        let (a, b) = (fv[c], cto[c]);
+        let (lo, hi, dir) = if a < b { (a, b, 0) } else { (b, a, DIR) };
+        let slot = &mut fill[lo as usize];
+        bucket[*slot as usize] = ((hi as u64) << 32) | dir | c as u64;
+        *slot += 1;
+    }
+    drop(fill);
+    let mut nonmanifold = 0;
+    for w in cnt.windows(2) {
+        let bk = &mut bucket[w[0] as usize..w[1] as usize];
+        match bk.len() {
+            0 | 1 => continue,
+            2 => {}
+            _ => bk.sort_unstable(),
+        }
+        let mut i = 0;
+        while i < bk.len() {
+            let h = bk[i] >> 32;
+            let mut j = i + 1;
+            while j < bk.len() && bk[j] >> 32 == h {
+                j += 1;
+            }
+            if j - i == 2 {
+                // Opposite directions (fv[c0] != fv[c1]): a manifold edge.
+                if (bk[i] ^ bk[i + 1]) & DIR != 0 {
+                    let c0 = (bk[i] & (DIR - 1)) as usize;
+                    let c1 = (bk[i + 1] & (DIR - 1)) as usize;
+                    partner[c0] = c1 as u32;
+                    partner[c1] = c0 as u32;
+                } else {
+                    nonmanifold += 1;
+                }
+            } else if j - i > 2 {
+                nonmanifold += 1;
+            }
+            i = j;
+        }
+    }
+    nonmanifold
 }
 
 /// Pairs the corners of each undirected edge used exactly once in each
