@@ -2727,3 +2727,80 @@ nearest skin), changed 0.36. The men's files with only trousers fused
 the body rows is therefore local on the body. Its locality check has to
 count the transferred shells' rows over the changed body rows as part of
 the change, not as a leak.
+
+#### 20.14.2 The trunk profile pass: first run (strength 0.5 and 1.0)
+
+**The pass** (branch `trunk-profile`, 48893e7 + ed2a901 + 04167c0, on
+bf7ce02; `heat/profile.rs`, `AutoWeightsOptions::trunk_profile`, default
+0 = off).
+- **Where it runs:** after the clavicle pass, on body rows between the arm
+  roots, from `Chest`'s head to the clavicle line, front and back. It
+  fades in over the last 0.15 of the half span, the band below `Chest`'s
+  head and the band under the clavicle line.
+- **What it moves:** the clavicles' and `UpperChest`'s shares, `strength ·
+  fade` of the way toward the target. What is left of the pool (`Chest`,
+  the joint below it, `UpperChest`, the clavicles) goes to `Chest` and the
+  joint below it in their own proportion. Arm, neck and every other column
+  keep their weights. A continuous top-k follows.
+- **Constants:** two 2 × 5 × 5 tables in the code. Each cell is the median
+  over hlab's ten cast bodies of MakeHuman's mean share in that cell:
+  summary statistics only, with no rows or meshes. Height is anchored on
+  the spine joints (§20.14.1).
+- **Licence:** hlab's MakeHuman weights are MakeHuman's
+  `rigs/default_weights.mhw` (makehumancommunity/makehuman a8bc2d5),
+  which hlab's THIRD_PARTY_NOTICES lists as CC0 1.0. The bodies are
+  hlab's ("proprietary, inputs CC0"); only the statistics are committed.
+- **Measuring on hlab's files:** `trunk_profile_rows` applies the pass to
+  finished rows. `hlab_bow` uses it on the files' clothes rows as a
+  stand-in for the pass on the body followed by hlab's transfer. This is
+  close because the pass is local and affine in the row, but not exact.
+
+**Run** (boat bx_jqv7jnca): hlab's 26 cells, our measure on hlab's files.
+More than 10° worse than MakeHuman: bf7ce02 23, strength 0.5 16,
+strength 1.0 13.
+
+| cell (MakeHuman, ours) | bf7ce02 | 0.5 | 1.0 |
+|---|---|---|---|
+| man hero bow (57.1) | 103.9 | 50.1 | 21.0 |
+| older hero bow (58.9) | 112.1 | 85.5 | 122.9 |
+| young hero bow (10.9) | 50.6 | 27.1 | 16.1 |
+| r51_random2 hero bow (38.1) | 56.7 | 30.7 | 16.7 |
+| athlete hero bow (17.7) | 26.9 | 21.2 | 16.4 |
+| tall hero twist (11.1) | 33.3 | 16.6 | 12.2 |
+| woman hero shoulders back (134.7) | 168.6 | 132.1 | 119.5 |
+| young hero shoulders back (122.3) | 149.1 | 137.3 | 132.8 |
+| man hero shoulders back (117.2) | 129.2 | 137.6 | 144.1 |
+| curvy hero shoulders forward down (116.8) | 130.9 | 157.6 | 144.7 |
+| curvy hero head down forward (121.4) | 156.8 | 154.8 | 165.9 |
+| athlete hero shoulders forward down (118.1) | 129.4 | 134.6 | 124.0 |
+| curvy game reach to camera (43.7) | 120.6 | 76.0 | 91.2 |
+| curvy game shoulders forward down (49.0) | 72.3 | 35.7 | 43.1 |
+| older game shoulders forward down (52.8) | 130.3 | 151.0 | 48.8 |
+| tall game reach to camera (43.4) | 76.5 | 78.7 | 85.4 |
+| curvy hero arms out 90 / elbows 140, tall game big shrug | 121.1, 120.2, 100.1 | unchanged | unchanged |
+
+- **Shoulders back 20° (chest_fold):** ridge 0 at 0.5; 2–5 at 1.0.
+- **Port tee cells:** the man's shoulders back goes 19–21 → 98–114 at both
+  strengths (game and full).
+- **Determinism:** default hashes unchanged; native = wasm (simd on and
+  off) on all 9 CC0 cases at 0.5 and at 1.0.
+- **Locality against bf7ce02 outside the pass's own rows:**
+  - 0 body rows moved on 33 of 37 files at 1.0.
+  - The exceptions: the older's three tiers (17–24 rows by up to 0.004 at
+    the front of the neck) and hlab's woman crowd sample (7 rows by up to
+    0.014 at the side). A later pass reads the changed rows; not
+    identified yet.
+  - Garment-shell rows followed the body as expected.
+  - The run at 0.5 shared temp files with the run at 1.0 (fixed in
+    04167c0), so its locality lines are unreliable.
+- **Clippy:** failed on a doc list in `tee_fold` (fixed in 04167c0).
+
+**Reading.** Neither strength clears hlab's bar. The bow cells (front, the
+arms at bind) improve a lot, and the woman and young shoulders-back cells
+too. But the man's shoulders back, curvy shoulders forward-down and head
+down forward, and older game shoulders forward-down (at 0.5) get worse.
+The older's bow is worse at 1.0 than at 0.5. In the poses that move the
+clavicles, taking the clavicle share off the side of the chest and the
+back hurts. The pass should probably act on `UpperChest` (finding 3) and
+leave the clavicle share alone, or act on the front only. That is the
+next note.
