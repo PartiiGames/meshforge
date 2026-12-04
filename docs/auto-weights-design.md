@@ -2872,3 +2872,139 @@ worst edge:
 shoulders-back poses. The clavicle part (C) fixes the bow and
 forward-down cells it touches, but breaks every shoulders-back pose that
 moves the clavicles. No variant clears hlab's bar on these 26 cells.
+
+#### 20.14.4 Next design: UpperChest only, the neck base, pass order (design note, no runs)
+
+Inputs: the ablation (bx_9x6vfk7n), hlab's rows (§20.14.1), the
+MakeHuman table, and a Python re-implementation of the rule applied to
+printed rows (scratchpad `pt/sim.py`). The arithmetic below is the rule's
+own on the given rows, not a new solve.
+
+**1. Why A at 1.0 makes older game shoulders forward-down worse (130 →
+165): the top-4 cut, not the target.** The worst edge (v1960–v1971,
+right side, front, (−13.1, 125.7, 16.9) cm) sits at h 0.65–0.87, |x|
+0.6–0.8 of the half span, fully inside the region. Its rows already hold
+four joints. A adds `UpperChest` as a fifth, and the continuous top-4
+then takes the fifth-largest off each of the other four. That moves
+arm and clavicle weight, which A is meant to leave alone. bf7ce02 → A
+1.0 (the moving share = arm + clavicle, the joints shoulders forward-down
+turns; `Chest` and `UpperChest` stay still in that pose):
+
+| row | bf7ce02 | A at 1.0 | moving share |
+|---|---|---|---|
+| v1960 | Chest .53, RUpperArm .25, RShoulder .13, RArmTwist .08 | Chest .44, RUpperArm .29, UpperChest .19, RShoulder .08 | .46 → .37 |
+| v1969 | RUpperArm .40, Chest .29, RShoulder .17, RArmTwist .13 | RUpperArm .52, UpperChest .23, RShoulder .16, RArmTwist .09 | .70 → .77 |
+| v1971 | Chest .48, RUpperArm .25, RShoulder .17, UpperChest .10 | Chest .36, RUpperArm .25, UpperChest .22, RShoulder .17 | .42 → .42 |
+| v1961 | Chest .73, RUpperArm .11, RShoulder .10, UpperChest .07 | Chest .62, UpperChest .18, RUpperArm .11, RShoulder .10 | .21 → .21 |
+
+Across the edge the moving share's step grows from .24 to .40 (v1960 →
+v1969). The right clavicle and upper arm then pull one triangle forward
+and down while the other stays, and the tee folds. The same cut runs
+inside our solve: the output keeps four influences per row.
+**Fix:** the pass must never change an arm, clavicle or neck column.
+`UpperChest` takes a slot only from the trunk joints already in the row
+(`Chest`, the joint below). When the row has no free slot, the smaller
+trunk joint is merged into the larger one first. If the row has no trunk
+joint to give, `UpperChest` is not added.
+
+**2. The neck base (§20.13), sized on the three collar cells.** Both
+edges sit above the pass's region:
+- curvy hero arms out 90 / elbows 140 at h 1.74, |x| 0.46;
+- tall game big shrug at h 1.82, |x| 0.41 (the clavicle line is at
+  1.5–1.6).
+
+MakeHuman's rows across the cast, in the same coordinates (h 1.5 to
+2.25 in bands of 0.25, |x| 0 to 0.6), fit one profile as well as the
+chest did:
+- clavicle: residual .006–.045 front, .006–.016 back;
+- neck: .019–.090 front, .020–.036 back;
+- the older is out again: clavicle front .08, neck front .25.
+
+MakeHuman's profile:
+- clavicle front 0.42–0.48 at h 1.5–1.75 and |x| 0.3–0.6, falling to
+  0.22–0.39 at 1.75–2.0 and 0 above the neck joint;
+- neck front 0.06–0.13 below h 1.75, then 0.30–0.52 at 1.75–2.0 and
+  0.6–0.8 above.
+
+The step in the neck's share is at h 1.75, the collar line. Against it,
+bf7ce02 has:
+- curvy: clavicle .60–.67 against .45–.49, neck .03–.05 against
+  .02–.19;
+- tall: clavicle .36–.52 against .30–.46, neck .08–.26 against .20–.36.
+
+So about 0.10–0.15 of the row should move from the clavicle to the neck
+at h 1.6–2.0. **Proposal:** a second table (clavicle and neck by h 1.5–2.25
+and |x| 0–0.6, front and back; median over the ten bodies), applied the
+same way as A. It moves weight only between the clavicles, the neck
+joints and `UpperChest`, with the same slot rule. It replaces the neck
+base cap's excess-to-spine behaviour in that band.
+
+**3. The fade-out band and the low front chest.** The unfixed reach cells
+are not in a fade band:
+- tall game reach to camera and shoulders forward-down: h 1.00, |x|
+  0.59;
+- curvy game reach forward and reach to camera: h 1.00, |x| 0.69;
+- both have fade 1.0 and front 1.0;
+- r51_random1 game: h 0.26 on the back, fade 1.0.
+
+Extending A's region would not change them. The ablation adds:
+- A left tall at 76.5 and 58.2 and r51 at 47.4;
+- C (the front clavicle reduction) made tall reach worse (76.5 → 85.4)
+  and moved curvy reach only 120.6 → 109.8.
+
+Nothing in the data says a height-limited clavicle reduction fixes them
+without the shoulders-back break. These are reach poses (arms forward
+80–90°), and the fold there comes from the arm and clavicle shares
+themselves. Likely the same top-4 effect contributes, since C also adds
+weight to rows that are full; the slot rule in 1 removes that, and the
+re-run will show how much is left. r51_random1's MakeHuman row has
+`UpperChest` 0.24 where the cast median is 0.05: a per-body difference a
+shared profile cannot follow.
+
+**4. The leaks.** Pick: **run the trunk profile (and the neck base table)
+last among the body passes**, after the face pass and the final
+smoothing, before finalize. The alternative, freezing those passes'
+inputs, would change two passes that work. Running last:
+- the profile's rows are final, so locality is exactly the pass's own
+  rows plus the garments transferred from them;
+- the rule is already smooth (bilinear table, smooth fades, slot rule),
+  so it does not need the final smoothing;
+- the face pass does not need to see it: the profile's region stops
+  below the neck base cap's, and the neck table's region stops at h
+  2.25, below the jaw.
+
+**5. The combined proposal: A' + the neck base table + the slot rule, run
+last, strength 1.0.**
+- Expected to clear: the eleven cells A at 1.0 already clears (athlete
+  hero bow, curvy hero head down forward and shoulders forward down,
+  man and young hero shoulders back, r51_random2 hero bow and game hands
+  together low, tall hero twist, woman game reach and squat, plus
+  r51_random1 hero, which was never over). Also older game shoulders
+  forward-down, if the slot rule removes A's regression; the bf7ce02
+  value 130 is still 77 over, so it clears only if the target helps
+  without the cut. Possibly the three collar cells (2).
+- Not expected to clear:
+  - older hero bow (85.5 at best);
+  - woman hero shoulders back (148.8 against 134.7);
+  - man hero bow (68.4 against 57.1) and young hero bow (35.8 against
+    10.9): C fixed them, but C is out;
+  - curvy game ×3, tall game reach and shoulders forward-down,
+    r51_random1 game reach.
+  - That is 8–9 cells, so the bar is not reached on all 26.
+- **Honest answer: per-pass tuning against shares will not reach hlab's
+  bar on every cell.** The remaining cells are the clavicle motion
+  (breaks shoulders back if changed), the reach poses, and two bodies
+  that differ from the cast median.
+- **The alternative.** hlab's bodies are MakeHuman's base mesh, with
+  every vertex of the skin known to the generator. MakeHuman's default
+  weights are CC0, and on those bodies they are the bar itself. For
+  hlab, meshforge could take the trunk and girdle columns from
+  MakeHuman's weights by vertex (or blend toward them) and keep its own
+  solve where MakeHuman's weights don't reach: hands and fingers (the
+  council and grip work), the face pass, garments, and non-MakeHuman
+  meshes.
+  - A second, generic alternative: optimise the trunk rows directly
+    against the bend measure (a small least-squares on the moving share's
+    gradients over the probe poses).
+  - The first is simpler and meets the bar by construction on the trunk.
+    It needs hlab's vertex correspondence (a product decision with hlab).
