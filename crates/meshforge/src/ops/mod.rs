@@ -81,6 +81,8 @@ pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POIN
 #[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;
 pub use loop_cut::{loop_cut, LoopCutResult};
+#[cfg(feature = "modifiers")]
+pub(crate) use merge::clusters as merge_clusters;
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};

@@ -200,7 +200,7 @@ pub fn merge_vertices_by_distance(
 
 /// Union-find root per live vertex (as an index into `live`); roots are the
 /// lowest index of their cluster.
-fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
+pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     let n = live.len();
     let mut parent: Vec<u32> = (0..n as u32).collect();
     if n < 2 {
