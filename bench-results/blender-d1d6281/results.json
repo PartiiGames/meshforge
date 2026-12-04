@@ -1,0 +1,1641 @@
+{
+ "rows": [
+  {
+   "case": "extrude_faces",
+   "op": "extrude_faces",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 424.445076999973,
+     "ours_ms": 11.859816,
+     "speedup": 35.788504391634156,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 449.65983099996265,
+     "ours_ms": 13.181381,
+     "speedup": 34.11325649413841,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 470.32909100016695,
+     "ours_ms": 13.010161,
+     "speedup": 36.15090474285191,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 13.010161,
+   "blender_ms": 449.65983099996265,
+   "speedup": 35.788504391634156,
+   "speedup_range": [
+    34.11325649413841,
+    36.15090474285191
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "subdivide_cc_cube_l2",
+   "op": "subdivide_cc",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 0.7439020000674645,
+     "ours_ms": 0.006091,
+     "speedup": 122.13134133433994,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 6.0e-6% mean 1.6e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.3e-7",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 0.8064749999903142,
+     "ours_ms": 0.005710000000000001,
+     "speedup": 141.23905428902174,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 6.0e-6% mean 1.6e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.3e-7",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 1.136408999627747,
+     "ours_ms": 0.00574,
+     "speedup": 197.9806619560535,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 6.0e-6% mean 1.6e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.3e-7",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 0.00574,
+   "blender_ms": 0.8064749999903142,
+   "speedup": 141.23905428902174,
+   "speedup_range": [
+    122.13134133433994,
+    197.9806619560535
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "subdivide_cc_cube_l3",
+   "op": "subdivide_cc",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 1.2708930000826513,
+     "ours_ms": 0.02047,
+     "speedup": 62.085637522357175,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 7.3e-6% mean 1.9e-6% \u00b7 n 0.00\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.8e-7",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 1.514093000196226,
+     "ours_ms": 0.036849,
+     "speedup": 41.089120469923905,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 7.3e-6% mean 1.9e-6% \u00b7 n 0.00\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.8e-7",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 1.5384319999611762,
+     "ours_ms": 0.040751,
+     "speedup": 37.75200608478752,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 7.3e-6% mean 1.9e-6% \u00b7 n 0.00\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.8e-7",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 0.036849,
+   "blender_ms": 1.514093000196226,
+   "speedup": 41.089120469923905,
+   "speedup_range": [
+    37.75200608478752,
+    62.085637522357175
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "subdivide_cc_sphere64_l2",
+   "op": "subdivide_cc",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 20.53204500020911,
+     "ours_ms": 3.29911,
+     "speedup": 6.2235102801086075,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-5% mean 1.2e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.07\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.7e-9",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 19.424370000024282,
+     "ours_ms": 3.394385,
+     "speedup": 5.722500541342329,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-5% mean 1.2e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.07\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.7e-9",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 21.095449999847915,
+     "ours_ms": 3.223066,
+     "speedup": 6.545149866570499,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-5% mean 1.2e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.07\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.7e-9",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 3.29911,
+   "blender_ms": 20.53204500020911,
+   "speedup": 6.2235102801086075,
+   "speedup_range": [
+    5.722500541342329,
+    6.545149866570499
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "subdivide_cc_sphere64_l3",
+   "op": "subdivide_cc",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 157.7429060000668,
+     "ours_ms": 11.458971,
+     "speedup": 13.765887530395775,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 5.2e-5% mean 1.8e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.14\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.0e-10",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 162.4390570000287,
+     "ours_ms": 12.709053999999998,
+     "speedup": 12.781364922993381,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 5.2e-5% mean 1.8e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.14\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.0e-10",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 157.23395199984225,
+     "ours_ms": 13.043766999999999,
+     "speedup": 12.054336143833469,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 5.2e-5% mean 1.8e-6% \u00b7 n 0.01\u00b0/0.03\u00b0/0.14\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.0e-10",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 12.709053999999998,
+   "blender_ms": 157.7429060000668,
+   "speedup": 12.781364922993381,
+   "speedup_range": [
+    12.054336143833469,
+    13.765887530395775
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "mirror_x",
+   "op": "mirror",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 158.50549299989325,
+     "ours_ms": 36.303523,
+     "speedup": 4.36611876483429,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 3072 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 149.06071099994733,
+     "ours_ms": 38.090184,
+     "speedup": 3.9133628495978736,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 3072 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 165.6386379995638,
+     "ours_ms": 41.437215,
+     "speedup": 3.9973400239268924,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 3072 bnd/0 nm/0 mis both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 38.090184,
+   "blender_ms": 158.50549299989325,
+   "speedup": 3.9973400239268924,
+   "speedup_range": [
+    3.9133628495978736,
+    4.36611876483429
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "merge_by_distance",
+   "op": "merge_by_distance",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 1325.8674779999637,
+     "ours_ms": 101.75703399999999,
+     "speedup": 13.029737855763011,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 1414.9301120000928,
+     "ours_ms": 103.572998,
+     "speedup": 13.661187175445987,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 1398.777402000178,
+     "ours_ms": 106.654631,
+     "speedup": 13.11501796860727,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 2048 bnd/0 nm/0 mis both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 103.572998,
+   "blender_ms": 1398.777402000178,
+   "speedup": 13.11501796860727,
+   "speedup_range": [
+    13.029737855763011,
+    13.661187175445987
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "vertex_normals",
+   "op": "vertex_normals",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 17.359808000037447,
+     "ours_ms": 8.439482,
+     "speedup": 2.0569755347588212,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "vs f64 ref: ours mean 1.4e-6\u00b0 p99 4.5e-6\u00b0 max 7.8e-6\u00b0; Blender mean 4.0e-4\u00b0 p99 4.8e-3\u00b0 max 6.4e-2\u00b0 \u00b7 ours vs Blender max 6.4e-2\u00b0",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 14.976987999943958,
+     "ours_ms": 9.396523,
+     "speedup": 1.593886164057062,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "vs f64 ref: ours mean 1.4e-6\u00b0 p99 4.5e-6\u00b0 max 7.8e-6\u00b0; Blender mean 4.0e-4\u00b0 p99 4.8e-3\u00b0 max 6.4e-2\u00b0 \u00b7 ours vs Blender max 6.4e-2\u00b0",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 15.353557000253204,
+     "ours_ms": 10.05948,
+     "speedup": 1.5262774020379983,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "vs f64 ref: ours mean 1.4e-6\u00b0 p99 4.5e-6\u00b0 max 7.8e-6\u00b0; Blender mean 4.0e-4\u00b0 p99 4.8e-3\u00b0 max 6.4e-2\u00b0 \u00b7 ours vs Blender max 6.4e-2\u00b0",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 9.396523,
+   "blender_ms": 15.353557000253204,
+   "speedup": 1.593886164057062,
+   "speedup_range": [
+    1.5262774020379983,
+    2.0569755347588212
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "gltf_export",
+   "op": "gltf_export",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 1143.6775639999723,
+     "ours_ms": 215.998604,
+     "speedup": 5.29483775737723,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "round trip vs input: pos err 0.0e0 / 0.0e0, normal err 0.0e0\u00b0 / 0.0e0\u00b0, H 0% / 0% (ours / Blender) \u00b7 V 1002001 / 1002001, tris 2000000 / 2000000 \u00b7 size 48.0 / 48.0 MB",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 1405.321289999847,
+     "ours_ms": 221.16927,
+     "speedup": 6.3540531195850445,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "round trip vs input: pos err 0.0e0 / 0.0e0, normal err 0.0e0\u00b0 / 0.0e0\u00b0, H 0% / 0% (ours / Blender) \u00b7 V 1002001 / 1002001, tris 2000000 / 2000000 \u00b7 size 48.0 / 48.0 MB",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 1583.6199389996182,
+     "ours_ms": 221.551631,
+     "speedup": 7.1478595388883335,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "round trip vs input: pos err 0.0e0 / 0.0e0, normal err 0.0e0\u00b0 / 0.0e0\u00b0, H 0% / 0% (ours / Blender) \u00b7 V 1002001 / 1002001, tris 2000000 / 2000000 \u00b7 size 48.0 / 48.0 MB",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 221.16927,
+   "blender_ms": 1405.321289999847,
+   "speedup": 6.3540531195850445,
+   "speedup_range": [
+    5.29483775737723,
+    7.1478595388883335
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "bevel",
+   "op": "bevel",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 48.78657699987343,
+     "ours_ms": 10.380611,
+     "speedup": 4.69977894363573,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.001% mean 3.5e-7% \u00b7 n 0.00\u00b0/0.00\u00b0/0.45\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.6e-10",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 38.153119000071456,
+     "ours_ms": 10.948827,
+     "speedup": 3.484676395021262,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.001% mean 3.5e-7% \u00b7 n 0.00\u00b0/0.00\u00b0/0.45\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.6e-10",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 37.621377000050416,
+     "ours_ms": 9.783595,
+     "speedup": 3.8453530629641164,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.001% mean 3.5e-7% \u00b7 n 0.00\u00b0/0.00\u00b0/0.45\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 1.6e-10",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 10.380611,
+   "blender_ms": 38.153119000071456,
+   "speedup": 3.8453530629641164,
+   "speedup_range": [
+    3.484676395021262,
+    4.69977894363573
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "bevel_s1",
+   "op": "bevel",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 38.828362000003835,
+     "ours_ms": 12.434426,
+     "speedup": 3.1226501327848855,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 43.60991400017156,
+     "ours_ms": 10.775539,
+     "speedup": 4.047121355151845,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 40.612671999952,
+     "ours_ms": 10.339673000000001,
+     "speedup": 3.927848782060322,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 10.775539,
+   "blender_ms": 40.612671999952,
+   "speedup": 3.927848782060322,
+   "speedup_range": [
+    3.1226501327848855,
+    4.047121355151845
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "bevel_s2",
+   "op": "bevel",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 42.21321499994701,
+     "ours_ms": 9.640125,
+     "speedup": 4.3789074311740785,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.7e-6% mean 1.4e-9% \u00b7 n 0.00\u00b0/0.00\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 33.457402999829355,
+     "ours_ms": 9.451307000000002,
+     "speedup": 3.5399763228333763,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.7e-6% mean 1.4e-9% \u00b7 n 0.00\u00b0/0.00\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 40.248665000035544,
+     "ours_ms": 10.016691,
+     "speedup": 4.018159789498902,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.7e-6% mean 1.4e-9% \u00b7 n 0.00\u00b0/0.00\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 9.6e-14",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 9.640125,
+   "blender_ms": 40.248665000035544,
+   "speedup": 4.018159789498902,
+   "speedup_range": [
+    3.5399763228333763,
+    4.3789074311740785
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "bevel_s5",
+   "op": "bevel",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 47.55857999998625,
+     "ours_ms": 10.718841,
+     "speedup": 4.436914401471787,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 1.1e-6% \u00b7 n 0.00\u00b0/0.00\u00b0/0.90\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.1e-9",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 46.46825899999385,
+     "ours_ms": 11.130315999999999,
+     "speedup": 4.174927198831898,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 1.1e-6% \u00b7 n 0.00\u00b0/0.00\u00b0/0.90\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.1e-9",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 47.14545100023315,
+     "ours_ms": 10.746069,
+     "speedup": 4.387227645777553,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 1.1e-6% \u00b7 n 0.00\u00b0/0.00\u00b0/0.90\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.1e-9",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 10.746069,
+   "blender_ms": 47.14545100023315,
+   "speedup": 4.387227645777553,
+   "speedup_range": [
+    4.174927198831898,
+    4.436914401471787
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "boolean_union",
+   "op": "boolean",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 309.8393230000056,
+     "ours_ms": 17.729803999999998,
+     "speedup": 17.47562031706643,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.4e-9",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 355.48787900006573,
+     "ours_ms": 16.067072000000003,
+     "speedup": 22.12524341709962,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.4e-9",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 309.2765880001025,
+     "ours_ms": 19.488931,
+     "speedup": 15.86934593796358,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 4.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.4e-9",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 17.729803999999998,
+   "blender_ms": 309.8393230000056,
+   "speedup": 17.47562031706643,
+   "speedup_range": [
+    15.86934593796358,
+    22.12524341709962
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "boolean_difference",
+   "op": "boolean",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 812.3444269999709,
+     "ours_ms": 33.550701000000004,
+     "speedup": 24.212442744489028,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.6e-6% mean 9.3e-8% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 5.0e-9",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 867.0832239999982,
+     "ours_ms": 38.133835,
+     "speedup": 22.73789730301183,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.6e-6% mean 9.3e-8% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 5.0e-9",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 825.6738700001733,
+     "ours_ms": 34.511714,
+     "speedup": 23.924452723506384,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.6e-6% mean 9.3e-8% \u00b7 n 0.01\u00b0/0.03\u00b0/0.04\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 5.0e-9",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 34.511714,
+   "blender_ms": 825.6738700001733,
+   "speedup": 23.924452723506384,
+   "speedup_range": [
+    22.73789730301183,
+    24.212442744489028
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "uv_unwrap_pack",
+   "op": "uv_unwrap_pack",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 56.5261350000128,
+     "ours_ms": 151.40763199999998,
+     "speedup": 0.37333742198684416,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0008 vs 1.0224 \u00b7 max 1.04 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 61.4% vs 56.6% \u00b7 charts 8 vs 6 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 60.007638999650226,
+     "ours_ms": 160.64471899999998,
+     "speedup": 0.373542556351636,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0008 vs 1.0224 \u00b7 max 1.04 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 61.4% vs 56.6% \u00b7 charts 8 vs 6 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 58.48085999969044,
+     "ours_ms": 137.44558600000002,
+     "speedup": 0.4254837256082595,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0008 vs 1.0224 \u00b7 max 1.04 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 61.4% vs 56.6% \u00b7 charts 8 vs 6 (ours vs Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 151.40763199999998,
+   "blender_ms": 58.48085999969044,
+   "speedup": 0.373542556351636,
+   "speedup_range": [
+    0.37333742198684416,
+    0.4254837256082595
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "uv_project_pack",
+   "op": "uv_project_pack",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 63.998467999908826,
+     "ours_ms": 16.469285,
+     "speedup": 3.8859287455350264,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0011 vs 1.0224 \u00b7 max 1.12 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 67.9% vs 56.6% \u00b7 charts 26 vs 6 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 61.38102000022627,
+     "ours_ms": 19.633205,
+     "speedup": 3.1263881775912936,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0011 vs 1.0224 \u00b7 max 1.12 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 67.9% vs 56.6% \u00b7 charts 26 vs 6 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 59.140420999938215,
+     "ours_ms": 20.809013,
+     "speedup": 2.8420579582481023,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0011 vs 1.0224 \u00b7 max 1.12 vs 1.59 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.00% \u00b7 pack 67.9% vs 56.6% \u00b7 charts 26 vs 6 (ours vs Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 19.633205,
+   "blender_ms": 61.38102000022627,
+   "speedup": 3.1263881775912936,
+   "speedup_range": [
+    2.8420579582481023,
+    3.8859287455350264
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "uv_project_body",
+   "op": "uv_project_pack",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 20.127372000160904,
+     "ours_ms": 10.530827,
+     "speedup": 1.9112812317741905,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0013 vs 1.0185 \u00b7 max 1.34 vs 1.68 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.02% \u00b7 pack 39.1% vs 27.9% \u00b7 charts 784 vs 487 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 20.483655000134604,
+     "ours_ms": 10.303472,
+     "speedup": 1.9880342276986442,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0013 vs 1.0185 \u00b7 max 1.34 vs 1.68 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.02% \u00b7 pack 39.1% vs 27.9% \u00b7 charts 784 vs 487 (ours vs Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 21.649892999903386,
+     "ours_ms": 8.730343999999999,
+     "speedup": 2.4798442077314924,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "L2 1.0013 vs 1.0185 \u00b7 max 1.34 vs 1.68 \u00b7 flips 0 vs 0 \u00b7 overlap 0.00% vs 0.02% \u00b7 pack 39.1% vs 27.9% \u00b7 charts 784 vs 487 (ours vs Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 10.303472,
+   "blender_ms": 20.483655000134604,
+   "speedup": 1.9880342276986442,
+   "speedup_range": [
+    1.9112812317741905,
+    2.4798442077314924
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "decimate_50pct",
+   "op": "decimate",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 8026.71486700001,
+     "ours_ms": 1715.1920499999999,
+     "speedup": 4.679776160926125,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 6.2e-4% / 3.2e-4%, mean 1.4e-4% / 9.1e-5%, normal mean 0.12\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 7.7e-4% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 8950.190397999904,
+     "ours_ms": 1834.75476,
+     "speedup": 4.878139898108183,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 6.2e-4% / 3.2e-4%, mean 1.4e-4% / 9.1e-5%, normal mean 0.12\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 7.7e-4% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 7779.7326429999885,
+     "ours_ms": 1593.446059,
+     "speedup": 4.882331974188269,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 6.2e-4% / 3.2e-4%, mean 1.4e-4% / 9.1e-5%, normal mean 0.12\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 7.7e-4% \u00b7 closed both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 1715.1920499999999,
+   "blender_ms": 8026.71486700001,
+   "speedup": 4.878139898108183,
+   "speedup_range": [
+    4.679776160926125,
+    4.882331974188269
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "differs"
+   ]
+  },
+  {
+   "case": "decimate_50pct_guard",
+   "op": "decimate",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 8211.54512299995,
+     "ours_ms": 8678.229576,
+     "speedup": 0.9462235414593452,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 4.4e-4% / 3.2e-4%, mean 1.3e-4% / 9.1e-5%, normal mean 0.14\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 6.8e-4% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 8895.977339000183,
+     "ours_ms": 9217.491997,
+     "speedup": 0.9651190738104835,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 4.4e-4% / 3.2e-4%, mean 1.3e-4% / 9.1e-5%, normal mean 0.14\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 6.8e-4% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 8264.322491999792,
+     "ours_ms": 8452.811594,
+     "speedup": 0.97770101700433,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 4.4e-4% / 3.2e-4%, mean 1.3e-4% / 9.1e-5%, normal mean 0.14\u00b0 / 0.12\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 6.8e-4% \u00b7 closed both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 8678.229576,
+   "blender_ms": 8264.322491999792,
+   "speedup": 0.9651190738104835,
+   "speedup_range": [
+    0.9462235414593452,
+    0.97770101700433
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "differs"
+   ]
+  },
+  {
+   "case": "decimate_10pct",
+   "op": "decimate",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 15523.21383399999,
+     "ours_ms": 3495.181635,
+     "speedup": 4.441318207487088,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.003% / 0.002%, mean 7.6e-4% / 5.3e-4%, normal mean 0.34\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 15499.76257499975,
+     "ours_ms": 3333.878217,
+     "speedup": 4.649168795657826,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.003% / 0.002%, mean 7.6e-4% / 5.3e-4%, normal mean 0.34\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 13348.23790199971,
+     "ours_ms": 2973.711859,
+     "speedup": 4.488746231952835,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.003% / 0.002%, mean 7.6e-4% / 5.3e-4%, normal mean 0.34\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 3333.878217,
+   "blender_ms": 15499.76257499975,
+   "speedup": 4.488746231952835,
+   "speedup_range": [
+    4.441318207487088,
+    4.649168795657826
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "differs"
+   ]
+  },
+  {
+   "case": "decimate_10pct_guard",
+   "op": "decimate",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 14530.007826999963,
+     "ours_ms": 18746.836836,
+     "speedup": 0.7750645057675886,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.002% / 0.002%, mean 7.0e-4% / 5.3e-4%, normal mean 0.33\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 15504.13719900007,
+     "ours_ms": 18248.592514,
+     "speedup": 0.8496072881843116,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.002% / 0.002%, mean 7.0e-4% / 5.3e-4%, normal mean 0.33\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 13153.843613999925,
+     "ours_ms": 16522.016277,
+     "speedup": 0.7961403374424194,
+     "counts_match": true,
+     "verdict": "differs",
+     "quality_status": "ok",
+     "quality_summary": "vs input: H 0.002% / 0.002%, mean 7.0e-4% / 5.3e-4%, normal mean 0.33\u00b0 / 0.32\u00b0, flipped 0 / 0 (ours / Blender) \u00b7 ours vs Blender H 0.003% \u00b7 closed both",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 18248.592514,
+   "blender_ms": 14530.007826999963,
+   "speedup": 0.7961403374424194,
+   "speedup_range": [
+    0.7750645057675886,
+    0.8496072881843116
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "differs"
+   ]
+  },
+  {
+   "case": "revolve_vase",
+   "op": "revolve",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 16.40271200017196,
+     "ours_ms": 12.229503,
+     "speedup": 1.3412410954208,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.49\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.1e-15 \u00b7 vs reference: H 4.8e-4% / 4.8e-4%, mean 1.7e-4% / 1.7e-4%, normal mean 22.190\u00b0 / 22.190\u00b0, vol err 2.5e-5 / 2.5e-5 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 13.669569999819942,
+     "ours_ms": 10.948995,
+     "speedup": 1.2484771433195414,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.49\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.1e-15 \u00b7 vs reference: H 4.8e-4% / 4.8e-4%, mean 1.7e-4% / 1.7e-4%, normal mean 22.190\u00b0 / 22.190\u00b0, vol err 2.5e-5 / 2.5e-5 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 13.89484099991023,
+     "ours_ms": 11.277899,
+     "speedup": 1.232041624056948,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.5e-6% mean 1.1e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.49\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 2.1e-15 \u00b7 vs reference: H 4.8e-4% / 4.8e-4%, mean 1.7e-4% / 1.7e-4%, normal mean 22.190\u00b0 / 22.190\u00b0, vol err 2.5e-5 / 2.5e-5 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 11.277899,
+   "blender_ms": 13.89484099991023,
+   "speedup": 1.2484771433195414,
+   "speedup_range": [
+    1.232041624056948,
+    1.3412410954208
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "loft_circle_square",
+   "op": "loft",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 30.217855000046256,
+     "ours_ms": 1.546337,
+     "speedup": 19.54157146860371,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 3.1e-6% mean 2.0e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.7e-9 \u00b7 vs reference: H 0.081% / 0.082%, mean 0.010% / 0.010%, normal mean 5.945\u00b0 / 5.974\u00b0, vol err 6.0e-9 / 2.3e-9 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 32.22764899965114,
+     "ours_ms": 1.2595180000000001,
+     "speedup": 25.587287358855637,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 3.1e-6% mean 2.0e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.7e-9 \u00b7 vs reference: H 0.081% / 0.082%, mean 0.010% / 0.010%, normal mean 5.945\u00b0 / 5.974\u00b0, vol err 6.0e-9 / 2.3e-9 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 28.5468869997203,
+     "ours_ms": 2.078553,
+     "speedup": 13.734019291170494,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 3.1e-6% mean 2.0e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.7e-9 \u00b7 vs reference: H 0.081% / 0.082%, mean 0.010% / 0.010%, normal mean 5.945\u00b0 / 5.974\u00b0, vol err 6.0e-9 / 2.3e-9 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 1.546337,
+   "blender_ms": 30.217855000046256,
+   "speedup": 19.54157146860371,
+   "speedup_range": [
+    13.734019291170494,
+    25.587287358855637
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "sweep_pipe_knot",
+   "op": "sweep_pipe",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 6.4960259999224945,
+     "ours_ms": 6.026175,
+     "speedup": 1.0779683630034798,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 9.2e-4% \u00b7 n 1.89\u00b0/6.07\u00b0/7.39\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.5e-5 \u00b7 vs reference: H 0.004% / 0.004%, mean 0.002% / 0.002%, normal mean 1.959\u00b0 / 1.964\u00b0, vol err 2.5e-3 / 2.5e-3 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 6.078697999782889,
+     "ours_ms": 4.381628,
+     "speedup": 1.3873149431633378,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 9.2e-4% \u00b7 n 1.89\u00b0/6.07\u00b0/7.39\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.5e-5 \u00b7 vs reference: H 0.004% / 0.004%, mean 0.002% / 0.002%, normal mean 1.959\u00b0 / 1.964\u00b0, vol err 2.5e-3 / 2.5e-3 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 6.02716599996711,
+     "ours_ms": 4.278179,
+     "speedup": 1.40881576015569,
+     "counts_match": true,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 9.2e-4% \u00b7 n 1.89\u00b0/6.07\u00b0/7.39\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 3.5e-5 \u00b7 vs reference: H 0.004% / 0.004%, mean 0.002% / 0.002%, normal mean 1.959\u00b0 / 1.964\u00b0, vol err 2.5e-3 / 2.5e-3 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 4.381628,
+   "blender_ms": 6.078697999782889,
+   "speedup": 1.3873149431633378,
+   "speedup_range": [
+    1.0779683630034798,
+    1.40881576015569
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "helix_spring",
+   "op": "helix_tube",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 2.6799550000760064,
+     "ours_ms": 1.419494,
+     "speedup": 1.8879650073026066,
+     "counts_match": false,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 0.001% \u00b7 n 1.48\u00b0/6.68\u00b0/8.49\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 192 bnd/0 nm/0 mis \u00b7 vs reference: H 0.108% / 0.108%, mean 0.014% / 0.014%, normal mean 2.359\u00b0 / 2.356\u00b0, vol err 4.0e-3 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 2.670257000318088,
+     "ours_ms": 1.916123,
+     "speedup": 1.3935728553532776,
+     "counts_match": false,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 0.001% \u00b7 n 1.48\u00b0/6.68\u00b0/8.49\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 192 bnd/0 nm/0 mis \u00b7 vs reference: H 0.108% / 0.108%, mean 0.014% / 0.014%, normal mean 2.359\u00b0 / 2.356\u00b0, vol err 4.0e-3 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 3.108019000137574,
+     "ours_ms": 2.589142,
+     "speedup": 1.200404999083702,
+     "counts_match": false,
+     "verdict": "within tolerance",
+     "quality_status": "ok",
+     "quality_summary": "H 0.002% mean 0.001% \u00b7 n 1.48\u00b0/6.68\u00b0/8.49\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 192 bnd/0 nm/0 mis \u00b7 vs reference: H 0.108% / 0.108%, mean 0.014% / 0.014%, normal mean 2.359\u00b0 / 2.356\u00b0, vol err 4.0e-3 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 1.916123,
+   "blender_ms": 2.6799550000760064,
+   "speedup": 1.3935728553532776,
+   "speedup_range": [
+    1.200404999083702,
+    1.8879650073026066
+   ],
+   "counts_match": false,
+   "verdicts": [
+    "within tolerance"
+   ]
+  },
+  {
+   "case": "text_ttf",
+   "op": "text",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 3.5047849999045866,
+     "ours_ms": 1.951357,
+     "speedup": 1.796075756463111,
+     "counts_match": false,
+     "verdict": "unjudged (own reference)",
+     "quality_status": "ok",
+     "quality_summary": "H 0.084% mean 0.013% \u00b7 n 2.20\u00b0/2.65\u00b0/164.31\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 10012 bnd/0 nm/0 mis \u00b7 vs reference: H 0.003% / 0.085%, mean 1.4e-4% / 0.013%, normal mean 0.265\u00b0 / 1.875\u00b0, vol err 3.4e-5 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 3.5274340002615645,
+     "ours_ms": 2.111554,
+     "speedup": 1.6705393280311869,
+     "counts_match": false,
+     "verdict": "unjudged (own reference)",
+     "quality_status": "ok",
+     "quality_summary": "H 0.084% mean 0.013% \u00b7 n 2.20\u00b0/2.65\u00b0/164.31\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 10012 bnd/0 nm/0 mis \u00b7 vs reference: H 0.003% / 0.085%, mean 1.4e-4% / 0.013%, normal mean 0.265\u00b0 / 1.875\u00b0, vol err 3.4e-5 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 3.710149999733403,
+     "ours_ms": 3.7504600000000003,
+     "speedup": 0.9892519850187451,
+     "counts_match": false,
+     "verdict": "unjudged (own reference)",
+     "quality_status": "ok",
+     "quality_summary": "H 0.084% mean 0.013% \u00b7 n 2.20\u00b0/2.65\u00b0/164.31\u00b0 (mean/p95/max) \u00b7 ours closed, Blender 10012 bnd/0 nm/0 mis \u00b7 vs reference: H 0.003% / 0.085%, mean 1.4e-4% / 0.013%, normal mean 0.265\u00b0 / 1.875\u00b0, vol err 3.4e-5 / \u2013 (Blender's not closed) (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 2.111554,
+   "blender_ms": 3.5274340002615645,
+   "speedup": 1.6705393280311869,
+   "speedup_range": [
+    0.9892519850187451,
+    1.796075756463111
+   ],
+   "counts_match": false,
+   "verdicts": [
+    "unjudged (own reference)"
+   ]
+  },
+  {
+   "case": "array_linear",
+   "op": "array",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 1.9951579999997193,
+     "ours_ms": 2.350816,
+     "speedup": 0.8487087037010635,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.5e-6% mean 2.5e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 6.7e-6% / 6.7e-6%, mean 2.9e-7% / 2.9e-7%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 3.4e-8 / 3.4e-8 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 2.0264239997231925,
+     "ours_ms": 2.7308190000000003,
+     "speedup": 0.7420572362075964,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.5e-6% mean 2.5e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 6.7e-6% / 6.7e-6%, mean 2.9e-7% / 2.9e-7%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 3.4e-8 / 3.4e-8 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 1.9916830001420749,
+     "ours_ms": 4.399531,
+     "speedup": 0.45270348138064603,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.5e-6% mean 2.5e-7% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 6.7e-6% / 6.7e-6%, mean 2.9e-7% / 2.9e-7%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 3.4e-8 / 3.4e-8 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 2.7308190000000003,
+   "blender_ms": 1.9951579999997193,
+   "speedup": 0.7420572362075964,
+   "speedup_range": [
+    0.45270348138064603,
+    0.8487087037010635
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "array_linear_merge",
+   "op": "array",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 15.043683999920177,
+     "ours_ms": 20.847064,
+     "speedup": 0.7216212316477839,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 4160 bnd/0 nm/0 mis both \u00b7 vs reference: H 0% / 0%, mean 0% / 0%, normal mean 0.000\u00b0 / 0.000\u00b0 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 14.587262000077317,
+     "ours_ms": 18.695972,
+     "speedup": 0.7802355502071417,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 4160 bnd/0 nm/0 mis both \u00b7 vs reference: H 0% / 0%, mean 0% / 0%, normal mean 0.000\u00b0 / 0.000\u00b0 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 13.859944000159885,
+     "ours_ms": 17.055646,
+     "speedup": 0.8126308437780595,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 0% mean 0% \u00b7 n 0.00\u00b0/0.00\u00b0/0.00\u00b0 (mean/p95/max) \u00b7 4160 bnd/0 nm/0 mis both \u00b7 vs reference: H 0% / 0%, mean 0% / 0%, normal mean 0.000\u00b0 / 0.000\u00b0 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 18.695972,
+   "blender_ms": 14.587262000077317,
+   "speedup": 0.7802355502071417,
+   "speedup_range": [
+    0.7216212316477839,
+    0.8126308437780595
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "array_radial",
+   "op": "array",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 0.9954839999863907,
+     "ours_ms": 0.110353,
+     "speedup": 9.020905639052772,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.4e-5% mean 5.3e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/11.25\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 6.0e-7 \u00b7 vs reference: H 1.3e-5% / 2.4e-5%, mean 1.7e-6% / 5.3e-6%, normal mean 0.004\u00b0 / 0.004\u00b0, vol err 5.4e-8 / 6.5e-7 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 1.0602470001686015,
+     "ours_ms": 0.08390099999999999,
+     "speedup": 12.636881564803776,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.4e-5% mean 5.3e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/11.25\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 6.0e-7 \u00b7 vs reference: H 1.3e-5% / 2.4e-5%, mean 1.7e-6% / 5.3e-6%, normal mean 0.004\u00b0 / 0.004\u00b0, vol err 5.4e-8 / 6.5e-7 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 0.8916749998206797,
+     "ours_ms": 0.074261,
+     "speedup": 12.007312045632023,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 2.4e-5% mean 5.3e-6% \u00b7 n 0.00\u00b0/0.02\u00b0/11.25\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 6.0e-7 \u00b7 vs reference: H 1.3e-5% / 2.4e-5%, mean 1.7e-6% / 5.3e-6%, normal mean 0.004\u00b0 / 0.004\u00b0, vol err 5.4e-8 / 6.5e-7 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 0.08390099999999999,
+   "blender_ms": 0.9954839999863907,
+   "speedup": 12.007312045632023,
+   "speedup_range": [
+    9.020905639052772,
+    12.636881564803776
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "stl_export",
+   "op": "stl_export",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 44.09684899997046,
+     "ours_ms": 19.560814,
+     "speedup": 2.2543463170791593,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "read back vs input: H 1.9e-6% / 3.0e-6%, flipped 0 / 0, facet normal err 7.2e-6\u00b0 / 7.2e-6\u00b0, welded closed / closed (ours / Blender) \u00b7 V 130562 / 130562, tris 261120 / 261120 (want 261120) \u00b7 size 13.06 / 13.06 MB",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 47.439985000437446,
+     "ours_ms": 19.346351000000002,
+     "speedup": 2.4521412332711963,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "read back vs input: H 1.9e-6% / 3.0e-6%, flipped 0 / 0, facet normal err 7.2e-6\u00b0 / 7.2e-6\u00b0, welded closed / closed (ours / Blender) \u00b7 V 130562 / 130562, tris 261120 / 261120 (want 261120) \u00b7 size 13.06 / 13.06 MB",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 36.8687189998127,
+     "ours_ms": 18.594012,
+     "speedup": 1.982827536080578,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "read back vs input: H 1.9e-6% / 3.0e-6%, flipped 0 / 0, facet normal err 7.2e-6\u00b0 / 7.2e-6\u00b0, welded closed / closed (ours / Blender) \u00b7 V 130562 / 130562, tris 261120 / 261120 (want 261120) \u00b7 size 13.06 / 13.06 MB",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 19.346351000000002,
+   "blender_ms": 44.09684899997046,
+   "speedup": 2.2543463170791593,
+   "speedup_range": [
+    1.982827536080578,
+    2.4521412332711963
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  },
+  {
+   "case": "stl_import",
+   "op": "stl_import",
+   "rounds": [
+    {
+     "round": "r1",
+     "blender_ms": 55.284281999774976,
+     "ours_ms": 70.702447,
+     "speedup": 0.7819288347937232,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.9e-6% mean 3.5e-9% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 1.9e-6% / 1.9e-6%, mean 3.5e-9% / 3.5e-9%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 0.0e0 / 0.0e0 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r2",
+     "blender_ms": 48.30876000005446,
+     "ours_ms": 71.504477,
+     "speedup": 0.6756046897602574,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.9e-6% mean 3.5e-9% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 1.9e-6% / 1.9e-6%, mean 3.5e-9% / 3.5e-9%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 0.0e0 / 0.0e0 (ours / Blender)",
+     "errors": []
+    },
+    {
+     "round": "r3",
+     "blender_ms": 48.89705599998706,
+     "ours_ms": 57.618229,
+     "speedup": 0.8486386487163127,
+     "counts_match": true,
+     "verdict": "match",
+     "quality_status": "ok",
+     "quality_summary": "H 1.9e-6% mean 3.5e-9% \u00b7 n 0.01\u00b0/0.03\u00b0/0.03\u00b0 (mean/p95/max) \u00b7 closed both \u00b7 vol \u0394 0.0e0 \u00b7 vs reference: H 1.9e-6% / 1.9e-6%, mean 3.5e-9% / 3.5e-9%, normal mean 0.006\u00b0 / 0.006\u00b0, vol err 0.0e0 / 0.0e0 (ours / Blender)",
+     "errors": []
+    }
+   ],
+   "n_rounds": 3,
+   "ours_ms": 70.702447,
+   "blender_ms": 48.89705599998706,
+   "speedup": 0.7819288347937232,
+   "speedup_range": [
+    0.6756046897602574,
+    0.8486386487163127
+   ],
+   "counts_match": true,
+   "verdicts": [
+    "match"
+   ]
+  }
+ ],
+ "rounds": [
+  "r1",
+  "r2",
+  "r3"
+ ]
+}

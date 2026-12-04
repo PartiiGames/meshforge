@@ -62,6 +62,12 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 
 ## Benchmarks against Blender
 
+![meshforge vs headless Blender 5.0.1, speed per op](bench-results/blender-d1d6281/speed.png)
+
+Every case of the harness in one run: meshforge at d1d6281 (main after 0.4.0) and headless Blender 5.0.1 on the same boat.dev xlarge VM (16 vCPU), 4 threads each, 3 paired rounds (median, range in grey), 1-minute load 0.90 at the start of timing. Geometric mean 4.36x over the 30 cases with matching output; 24 of those 30 are faster than Blender, 6 are slower and listed in orange. Raw numbers: [results.json](bench-results/blender-d1d6281/results.json).
+
+The table below is from earlier single runs on quiet farm nodes, with the quality measure of each row.
+
 Same machine, same thread count, headless Blender 5.0.1 (`blender -b`) running our own scripts through its public Python API. Each row's speed and quality come from one farm job (listed per row); the harness, the cases and every raw number are in [bench-blender/README.md](bench-blender/README.md). Speed-up is Blender's median time divided by ours (above 1 = meshforge is faster). Synthetic and CC0 inputs only.
 
 | op | speed-up vs Blender | quality, ours vs Blender | verdict | job, machine |
