@@ -53,35 +53,42 @@ struct Char {
 
 impl Char {
     fn load(path: &Path) -> Char {
+        Char::load_parts(path, &["garments", "clothes"])
+    }
+
+    /// The primitives whose material is one of `want`, merged in file
+    /// order (each primitive's triangles and morph deltas offset).
+    fn load_parts(path: &Path, want: &[&str]) -> Char {
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let glb = Glb::parse(&bytes).expect("glb");
         let mats: Vec<String> = glb.json["materials"].as_array().map(|a| a.iter().map(|m| m["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
         let prims = glb.json["meshes"][0]["primitives"].as_array().expect("primitives").clone();
-        let pi = prims.iter().position(|p| p["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| n == "garments" || n == "clothes")).expect("a garments or clothes primitive");
-        let prim = meshforge::io::gltf::read_primitive(&bytes, 0, pi).expect("garments primitive");
-        let pos = prim.attribute("POSITION").expect("POSITION");
-        let raw: Vec<P3> = pos.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-        let j = prim.attribute("JOINTS_0").expect("JOINTS_0");
-        let w = prim.attribute("WEIGHTS_0").expect("WEIGHTS_0");
-        let joints: Vec<[usize; 4]> = j.chunks(4).map(|c| [0, 1, 2, 3].map(|k| c[k] as usize)).collect();
-        let weights: Vec<[f32; 4]> = w
-            .chunks(4)
-            .map(|c| {
+        let pis: Vec<usize> = (0..prims.len()).filter(|&i| prims[i]["material"].as_u64().and_then(|m| mats.get(m as usize)).is_some_and(|n| want.contains(&n.as_str()))).collect();
+        assert!(!pis.is_empty(), "{}: no primitive with material {want:?}", path.display());
+        let (mut raw, mut joints, mut weights, mut tris) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut morphs: Vec<Vec<(u32, P3)>> = Vec::new();
+        for pi in pis {
+            let prim = meshforge::io::gltf::read_primitive(&bytes, 0, pi).expect("primitive");
+            let off = raw.len() as u32;
+            let pos = prim.attribute("POSITION").expect("POSITION");
+            raw.extend(pos.chunks(3).map(|c| [c[0], c[1], c[2]]));
+            let j = prim.attribute("JOINTS_0").expect("JOINTS_0");
+            let w = prim.attribute("WEIGHTS_0").expect("WEIGHTS_0");
+            joints.extend(j.chunks(4).map(|c| [0, 1, 2, 3].map(|k| c[k] as usize)));
+            weights.extend(w.chunks(4).map(|c| {
                 let s: f32 = c.iter().sum();
                 [0, 1, 2, 3].map(|k| c[k] / s.max(1e-9))
-            })
-            .collect();
-        let tris: Vec<[u32; 3]> = prim.indices.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-        let morphs: Vec<Vec<(u32, P3)>> = prim
-            .targets
-            .iter()
-            .map(|t| {
-                t.iter()
-                    .find(|c| c.name == "POSITION")
-                    .map(|c| c.deltas.indices.iter().zip(&c.deltas.values).map(|(&i, &d)| (i, d)).collect())
-                    .unwrap_or_default()
-            })
-            .collect();
+            }));
+            tris.extend(prim.indices.chunks(3).map(|c| [c[0] + off, c[1] + off, c[2] + off]));
+            for (t, tg) in prim.targets.iter().enumerate() {
+                if morphs.len() <= t {
+                    morphs.resize(t + 1, Vec::new());
+                }
+                if let Some(c) = tg.iter().find(|c| c.name == "POSITION") {
+                    morphs[t].extend(c.deltas.indices.iter().zip(&c.deltas.values).map(|(&i, &d)| (i + off, d)));
+                }
+            }
+        }
         let skin = &glb.json["skins"][0];
         let nodes: Vec<usize> = skin["joints"].as_array().expect("joints").iter().map(|x| x.as_u64().unwrap() as usize).collect();
         let all = glb.node_names();
@@ -94,6 +101,11 @@ impl Char {
     /// Skinned positions at animation `ai` (`None` = rest), its morph
     /// weights applied first.
     fn posed(&self, ai: Option<usize>) -> Vec<P3> {
+        self.posed_with(ai, &self.joints, &self.weights)
+    }
+
+    /// [`Char::posed`] with other rows.
+    fn posed_with(&self, ai: Option<usize>, joints: &[[usize; 4]], weights: &[[f32; 4]]) -> Vec<P3> {
         let world = self.glb.world_at(ai, 0.0).expect("world_at");
         let sk: Vec<Mat4> = (0..self.nodes.len()).map(|j| mat4_mul(&world[self.nodes[j]], &self.ibm[j])).collect();
         let mut src = self.raw.clone();
@@ -115,9 +127,9 @@ impl Char {
             .map(|v| {
                 let mut o = [0.0f32; 3];
                 for q in 0..4 {
-                    let w = self.weights[v][q];
+                    let w = weights[v][q];
                     if w > 0.0 {
-                        let p = xf(&sk[self.joints[v][q]], src[v]);
+                        let p = xf(&sk[joints[v][q]], src[v]);
                         for c in 0..3 {
                             o[c] += w * p[c];
                         }
@@ -349,4 +361,152 @@ fn hlab_bow_cells() {
     eprintln!("== {checked} cells measured; no files for: {}", if missing.is_empty() { "-".into() } else { missing.join("; ") });
     eprintln!("== cells where our measure differs from hlab's by more than 3 deg: {}", if off.is_empty() { "none".into() } else { off.join("; ") });
     assert!(checked > 0, "no cell measured");
+}
+
+/// meshforge's garment transfer against hlab's (design §21): for each of
+/// hlab's 26 located cells, the MakeHuman file's body rows (the `skin`
+/// primitives) are transferred onto its clothes (the garments primitive,
+/// rest mesh) with `transfer_weights_with` and the settings `auto_weights`
+/// uses for garment shells, then the tee fold is measured on the cell's
+/// probe clip beside hlab's own clothes rows (hlab's copy-and-smooth
+/// transfer from the same body rows). Also the mean row gap between the two
+/// over the panel. `HLAB_BOW_DIR` as for [`hlab_bow_cells`].
+#[test]
+fn hlab_garment_transfer() {
+    let Some(dir) = std::env::var_os("HLAB_BOW_DIR").map(PathBuf::from) else {
+        eprintln!("hlab_garment_transfer: HLAB_BOW_DIR unset; skipped");
+        return;
+    };
+    let tsv = std::fs::read_to_string(dir.join("cells_bf7ce02.tsv")).expect("cells_bf7ce02.tsv");
+    let mut lines = tsv.lines();
+    let head: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let col = |n: &str| head.iter().position(|h| *h == n).unwrap_or_else(|| panic!("column {n}"));
+    let topts = meshforge::weights::AutoWeightsOptions::default().transfer;
+    let mut cache: HashMap<String, (Char, Vec<P3>, Vec<[usize; 4]>, Vec<[f32; 4]>, f32)> = HashMap::new();
+    let (mut n, mut worse_h, mut worse_m) = (0, 0, 0);
+    let mut rows_out = Vec::new();
+    for l in lines {
+        let f: Vec<&str> = l.split('\t').collect();
+        let (body, tier, pose) = (f[col("body")], f[col("tier")], f[col("pose")]);
+        let file = format!("{body}_tee_{tier}_makehuman.glb");
+        if !dir.join(&file).exists() {
+            continue;
+        }
+        if !cache.contains_key(&file) {
+            let cl = Char::load(&dir.join(&file));
+            let rest = cl.posed(None);
+            // the source: the uncut body (`HLAB_BODY_DIR/<body>.glb`, hlab's
+            // body_full with MakeHuman's rows; joints mapped by name) when
+            // given, else the file's own skin (cut under the clothes)
+            let (srest, sidx, srows, src_name) = match std::env::var_os("HLAB_BODY_DIR").map(|d| PathBuf::from(d).join(format!("{body}.glb"))).filter(|p| p.exists()) {
+                Some(bp) => {
+                    let (scene, _) = meshforge::io::gltf::import_with(&std::fs::read(&bp).unwrap(), &meshforge::io::gltf::ImportOptions::default(), None).expect("body");
+                    let o = scene.objects.iter().find(|o| o.mesh.skin_weights().is_some()).expect("skinned body");
+                    let bsk = &scene.skeletons[o.skeleton.unwrap()];
+                    let m = &o.mesh;
+                    let (bj, bw) = m.skin_weights().unwrap().to_fixed4();
+                    let mut idx = Vec::new();
+                    for fc in m.faces() {
+                        let vs: Vec<u32> = m.face_vertices(fc).map(|v| v.index() as u32).collect();
+                        for t in 1..vs.len() - 1 {
+                            idx.extend_from_slice(&[vs[0], vs[t], vs[t + 1]]);
+                        }
+                    }
+                    // body joint -> this file's skin joint, by hlab's naming
+                    let hl = |n: &str| -> String {
+                        match n {
+                            "Spine1" => "hl_spine04".into(),
+                            "Spine2" => "Spine1".into(),
+                            "Chest" => "hl_spine02".into(),
+                            "UpperChest" => "Spine2".into(),
+                            "Neck1" => "hl_neck02".into(),
+                            "Neck2" => "hl_neck03".into(),
+                            x => x.replace("UpperArm", "Arm").replace("LowerArm", "ForeArm").replace("UpperLeg", "UpLeg").replace("LowerLeg", "Leg"),
+                        }
+                    };
+                    let map: Vec<u16> = bsk
+                        .bones
+                        .iter()
+                        .map(|b| {
+                            let bn = short(&b.name);
+                            cl.names.iter().position(|n| hl(&short(n)) == bn || short(n) == bn).unwrap_or(0) as u16
+                        })
+                        .collect();
+                    let unmapped: Vec<&str> = bsk.bones.iter().enumerate().filter(|(i, b)| map[*i] == 0 && short(&b.name) != short(&cl.names[0])).map(|(_, b)| b.name.as_str()).collect();
+                    let rows: Vec<meshforge::weights::Influences4> = bj.iter().zip(&bw).map(|(j, w)| (j.map(|x| map[x as usize]), *w)).collect();
+                    let used: std::collections::BTreeSet<&str> = bj.iter().zip(&bw).flat_map(|(j, w)| (0..4).filter(|&q| w[q] > 0.0).map(|q| bsk.bones[j[q] as usize].name.as_str()).collect::<Vec<_>>()).filter(|n| unmapped.contains(n)).collect();
+                    if !used.is_empty() {
+                        eprintln!("   {body}: body joints with weight but no match in the file: {used:?}");
+                    }
+                    // the skin part only (the fused base layer follows it)
+                    let bytes = std::fs::read(&bp).unwrap();
+                    let g = Glb::parse(&bytes).unwrap();
+                    let ns = g.json["scenes"][0]["extras"]["hlab_baseline"]["skin_and_base_layer"][0]["vertices"].as_u64().map_or(m.positions().len(), |x| x as usize);
+                    let idx: Vec<u32> = idx.chunks(3).filter(|t| t.iter().all(|&v| (v as usize) < ns)).flatten().copied().collect();
+                    (m.positions()[..ns].to_vec(), idx, rows[..ns].to_vec(), "uncut body_full (skin part)")
+                }
+                None => {
+                    let sk = Char::load_parts(&dir.join(&file), &["skin"]);
+                    let srest = sk.posed(None);
+                    let sidx: Vec<u32> = sk.tris.iter().flatten().copied().collect();
+                    let srows: Vec<meshforge::weights::Influences4> = (0..srest.len()).map(|v| (sk.joints[v].map(|j| j as u16), sk.weights[v])).collect();
+                    (srest, sidx, srows, "the file's cut skin")
+                }
+            };
+            // how far the clothes sit from the source (frames must agree)
+            let far = rest.iter().filter(|p| srest.iter().map(|q| length(sub(**p, *q))).fold(f32::MAX, f32::min) > 0.03).count();
+            eprintln!("   {file}: source {src_name}, {} verts; clothes vertices more than 3 cm from it: {far} of {}", srest.len(), rest.len());
+            let didx: Vec<u32> = cl.tris.iter().flatten().copied().collect();
+            let t0 = std::time::Instant::now();
+            let out = meshforge::weights::transfer_weights_with(
+                &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },
+                &meshforge::weights::TriMeshRef::new(&rest, &didx),
+                &topts,
+            )
+            .expect("transfer");
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let j: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|x| x as usize)).collect();
+            let w: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
+            eprintln!("== {file}: body {} verts / {} tris -> clothes {} verts / {} tris in {ms:.0} ms", srest.len(), sidx.len() / 3, rest.len(), cl.tris.len());
+            cache.insert(file.clone(), (cl, rest, j, w, ms));
+        }
+        let (cl, rest, oj, ow, _) = &cache[&file];
+        let log = std::fs::read_to_string(dir.join("logs").join(format!("{body}_{tier}_makehuman.txt"))).unwrap_or_default();
+        let k: f32 = log.lines().find_map(|l| l.strip_prefix("MB body scale k ").and_then(|r| r.split(';').next()).and_then(|x| x.trim().parse().ok())).unwrap_or_else(|| panic!("{body} {tier}: no k"));
+        let waist = cl.joint_pos("Hips")[1] + 0.08 * k;
+        let arm_x = cl.joint_pos("LeftUpperArm")[0].abs();
+        let panel = move |p: P3| p[0].abs() < 0.85 * arm_x && p[1] > waist + 0.06 * k;
+        let clip = format!("probe_{}", pose.replace(' ', "_"));
+        let Some(ai) = cl.glb.animation_names().iter().position(|x| *x == clip) else { continue };
+        let ph = cl.posed(Some(ai));
+        let pm = cl.posed_with(Some(ai), oj, ow);
+        let (fh, _, ch, _) = fold(rest, &ph, &cl.tris, &panel);
+        let (fm, _, cmf, _) = fold(rest, &pm, &cl.tris, &panel);
+        // mean row gap (half L1 over joints) on the panel's vertices
+        let mut gap = 0.0f32;
+        let mut cnt = 0;
+        for v in 0..rest.len() {
+            if !panel(rest[v]) {
+                continue;
+            }
+            let mut m: HashMap<usize, f32> = HashMap::new();
+            for q in 0..4 {
+                *m.entry(cl.joints[v][q]).or_default() += cl.weights[v][q];
+                *m.entry(oj[v][q]).or_default() -= ow[v][q];
+            }
+            gap += 0.5 * m.values().map(|x| x.abs()).sum::<f32>();
+            cnt += 1;
+        }
+        let hlab_mh: f32 = f[col("makehuman_deg")].parse().unwrap();
+        n += 1;
+        worse_m += (fm > fh + 10.0) as usize;
+        worse_h += (fh > fm + 10.0) as usize;
+        rows_out.push(format!("{body} | {tier} | {pose} | hlab's rows {fh:.1} (hlab measured {hlab_mh:.1}) at {} | ours {fm:.1} at {} | row gap {:.3}", cm(ch), cm(cmf), gap / cnt.max(1) as f32));
+    }
+    eprintln!("== garment transfer: hlab's clothes rows (MakeHuman body) against meshforge transfer_weights from the same body rows");
+    for r in &rows_out {
+        eprintln!("   {r}");
+    }
+    eprintln!("== {n} cells; ours more than 10 deg worse than hlab's rows: {worse_m}; hlab's more than 10 deg worse than ours: {worse_h}");
+    assert!(n > 0, "no cell measured");
 }
