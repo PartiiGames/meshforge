@@ -3293,3 +3293,84 @@ is far under it today, so there is room).
 - the cut tops at game and phone, for neck-through and for hero_tee's
   fold bound, which is asserted on the cut top;
 - a way to rebuild the correctives for our weights (hlab's code).
+
+### 21.3 First garment rules: collar and smoothing (boat bx_7egr4924)
+
+**Rules.** `TransferOptions`, opt-in, default off. The default hashes
+are unchanged (determinism passed in the run). Branch `garment-transfer`
+4d527e7. Everything is derived from the skeleton and the geometry; there
+are no region names:
+- `garment_smoothing`: rounds of half-self / half-neighbour smoothing
+  over the garment's own mesh after the transfer. Vertices in the exact
+  band (on the skin) are held.
+- `neck_collar`, with the skeleton of the cuff cap:
+  - the weight on the neck joint's descendants is folded into the neck
+    joint;
+  - rows within 0.15·k of the neck joint are blended toward the zone's
+    mean (fully inside 0.6 of that), then smoothed 40 rounds over the
+    zone;
+  - cloth 8–22 mm·k off the skin within 0.19·k of the neck takes the
+    skin's row back (glue).
+
+**Variants on the fair table** (3,360 cells each; hlab's rows and ours
+both without correctives). The arm skin-out is hlab 78.5 cm²:
+
+| variant | ours > 10° worse | better | folds > 80 (hlab 1,628) | skin-out trunk / arm cm² (hlab 165.0 / 78.5) | head poses worse / better (of 288) |
+|---|---|---|---|---|---|
+| base (`for_garments`) | 1,770 | 723 | 2,154 | 77.1 / 74.7 | 241 / 11 |
+| v1 collar | 1,216 | 1,111 | 1,715 | 77.7 / 74.7 | 150 / 53 |
+| v2 smoothing 4 | 1,201 | 1,091 | 1,805 | 81.3 / 81.4 | 212 / 14 |
+| v3 smoothing 8 | **1,101** | 1,153 | 1,788 | 84.7 / 85.8 | 206 / 16 |
+| v4a collar + 4 | 1,131 | 1,178 | 1,667 | 81.8 / 81.2 | 152 / 51 |
+| v4b collar + 8 | 1,129 | **1,193** | **1,664** | 85.0 / 85.5 | 151 / 53 |
+
+- **Transfer time:** 13–38 ms per top (base 13–24, v4b 18–38).
+- **hero_tee's cells** (htpack heroes, tee and sweatshirt, game, uncut):
+  over 80 drops from 35 (base) to 16 with v1, v3 or v4b (hlab: 21).
+- **Per top and tier:**
+  - the collar rule helps the hero tops (tee hero 154 → 64 worse,
+    sweatshirt hero 217 → 106 with v4a) and the hoodie and bomber at game;
+  - it *hurts* the tee and sweatshirt at game (sweatshirt game: base 179,
+    v1 196, v3 84, v4b 195);
+  - smoothing alone is best on the game crew necks (sweatshirt game over
+    80: 20 with v2 against hlab's 62).
+- **Per pose:**
+  - the collar fixes head down and head tilt (net 76 → 24, 67 → 8) but not
+    head turn (87 → 66: the bomber's stand collar and the hood);
+  - smoothing fixes bow (+50 → −32), arms raised (56 → 7) and the twists;
+  - combined, the collar undoes smoothing's arms-raised gain (v4b 34).
+    The 0.15·k sphere reaches the shoulder tops and blends them toward
+    the collar's mean.
+- **Skin-out:** trunk stays at half of hlab's in every variant. Arm
+  skin-out rises with smoothing to 81–86 against hlab's 78.5: smoothing
+  pulls held rows' neighbours off the arm.
+
+**Reading.** Each rule fixes its own poses, and they interact through the
+collar zone's shape:
+- At game the sphere and the 40 zone rounds reach about √3 farther in
+  mesh terms (hlab notes the same of its rounds), which costs the crew
+  necks.
+- At the shoulders the sphere takes the shoulder tops into the collar.
+
+**Next (one run, when approved):**
+1. *The collar from the neck opening.* Make the zone a geodesic band
+   from the garment's boundary loop nearest the neck joint (the opening),
+   not a sphere round the joint. It stays off the shoulder tops on any
+   garment, and the hood and stand collar are inside it by geometry. Scale
+   the zone's smoothing by the mesh's mean edge length, so game and hero
+   reach the same distance.
+2. *Smoothing 8* with the exact band held, as v3/v4b. Watch arm skin-out:
+   if it stays over hlab's, hold the arm-dominant rows near the skin as
+   well.
+3. Then the armpit and sleeve rules, both derived:
+   - arm-dominant source rows define the sleeve, which takes the arm's
+     rows;
+   - the armpit is the band between the sleeve and the trunk, near the
+     upper arm joint, and gets harder smoothing.
+
+   These cover the arms-raised, arms-down and raised-arm cells left.
+   After that, the hem: leg weight to the hips joint, the hem riding the
+   trousers' rows where a lower garment is given.
+4. When a variant leads on our table, write its weights in hlab's
+   WEIGHTS_FORMAT.md for all 96 tops. hlab's tool rebuilds the correctives
+   and gives the authoritative fold, neck-through and skin-out.
