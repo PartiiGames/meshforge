@@ -531,8 +531,12 @@ edges meet get a patch of quads. Name the edges with exactly one of:
 `width` is the bevel size, measured per `width_mode`: `offset` (default:
 from the old edge along each face), `width` (across the new strip), `depth`
 (from the old edge in to the strip) or `percent` (of the neighbouring edge
-lengths). `clamp` (default true) shrinks the width evenly where bevels would
-overlap, with a warning. With `"clamp":false` a width past what fits is kept
+lengths). `clamp` (default true) shrinks the width where bevels would
+overlap, with a warning. Only edges that can meet are shrunk together (a
+chain of bevelled edges and the faces between them): a tight spot such as
+the tiny facets of a hole's rim clamps that rim, and the other bevelled
+edges keep the full width (the warning then says `on 8 of the 16 bevelled
+edges`). With `"clamp":false` a width past what fits is kept
 and the bevels overlap, so the mesh crosses itself; the result then warns
 `"clamp is false and the width is 162% of what fits: the bevels overlap, so
 the mesh crosses itself (query validate reports self_intersections); use
