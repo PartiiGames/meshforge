@@ -173,6 +173,16 @@ For game code written against rc.1, the short upgrade guide is
   bounds-checking and tripped a debug assertion in debug builds of crates
   that depend on meshforge.
 
+### Changed
+
+- `sweep`: about 2.2x faster (direct half-edge build of the sweep's quad
+  grid instead of the general polygon builder), output byte-identical.
+  `sweep_pipe_knot` (1024-point knot, 48-point tube) 3.24 -> 1.45 ms,
+  median of 20 paired runs 2.21x (2.26x with all cases in one process),
+  against perf-newops a06a799 on one boat.dev xlarge (16 vCPU), run
+  bx_4ub7t86j; extrude, subdivide, boolean, helix, text and array
+  unchanged (0.99-1.03x).
+
 ## [0.3.1] - 2026-12-04
 
 Fewer tokens per agent call, and rigging as JSON commands: compact `ops`
