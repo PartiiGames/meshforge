@@ -219,6 +219,20 @@ pub struct TransferOptions {
     /// skin under it changes joint quickly. 0 = closest point only (the
     /// default here; [`AutoWeightsOptions`] uses 1.0 for garment shells).
     pub loose_blend: f32,
+    /// Garment smoothing (design §21.3): rounds of half-self /
+    /// half-neighbour-mean smoothing of the transferred rows over the
+    /// destination's own mesh, after the match, the inpainting and the part
+    /// rules. Vertices in the exact band (on the skin) are held, so cloth on
+    /// the skin still moves with it. 0 (the default) = off.
+    pub garment_smoothing: u32,
+    /// Collar rule (design §21.3), derived from the skeleton of
+    /// [`Self::cuff_cap`] (no-op without it): the weight on joints above the
+    /// neck joint (the neck joint's descendants) is folded into the neck
+    /// joint; the rows within `0.15·k` of the neck joint (`k` = the source's
+    /// height / 1.75) are blended toward the zone's mean (fully inside 0.6
+    /// of that), and cloth 8–22 mm·k off the skin within `0.19·k` of the
+    /// neck takes the skin's row back (the glue). Default off.
+    pub neck_collar: bool,
     /// Sleeve cuffs on the transfer path (design §15): caps the hand and
     /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
     /// does for garment shells in the combined body + garment call. It
@@ -361,6 +375,8 @@ impl Default for TransferOptions {
             fallback_smoothing_iters: 10,
             loose_blend: 0.0,
             cuff_cap: None,
+            garment_smoothing: 0,
+            neck_collar: false,
         }
     }
 }

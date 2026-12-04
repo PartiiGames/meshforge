@@ -547,6 +547,141 @@ fn cap_cuffs(c: &CuffCap, rig: &Rig, pos: &[Point3], rigid: &[bool], weights: &m
     }
 }
 
+/// The collar rule ([`TransferOptions::neck_collar`], design §21.3), all
+/// of it derived from the skeleton and the geometry: the neck joint is the
+/// rig's (the upper spine's child towards the head), the zone a distance
+/// from it scaled by the source's height.
+fn neck_collar(
+    source: &Source,
+    c: &CuffCap,
+    rig: &Rig,
+    pos: &[Point3],
+    rigid: &[bool],
+    stiffness: &super::sparse::SymCsc,
+    weights: &mut SkinWeights,
+) {
+    let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
+    let skel = &c.skeleton;
+    // joints above the neck: its descendants
+    let nj = skel.len();
+    let mut above = vec![false; nj];
+    for j in 0..nj {
+        let mut p = skel.bones[j].parent;
+        while let Some(q) = p {
+            if q == neck {
+                above[j] = true;
+                break;
+            }
+            p = skel.bones[q as usize].parent;
+        }
+    }
+    let fold = |row: &[Influence]| -> Vec<Influence> {
+        let mut out: Vec<Influence> = Vec::with_capacity(row.len());
+        for x in row {
+            let b = if (x.bone as usize) < nj && above[x.bone as usize] { neck } else { x.bone };
+            match out.iter_mut().find(|o| o.bone == b) {
+                Some(o) => o.weight += x.weight,
+                None => out.push(Influence { bone: b, weight: x.weight }),
+            }
+        }
+        out
+    };
+    let n = weights.len().min(pos.len());
+    // the source's height and the neck joint
+    let (lo, hi) = source.positions.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+    let k = ((hi - lo) / 1.75).clamp(0.3, 3.0);
+    let np = rig.pos[neck as usize];
+    let (reach, inner) = (0.15 * k, 0.6 * 0.15 * k);
+    let (glue_reach, glue_inner) = (0.19 * k, 0.7 * 0.19 * k);
+    let (off0, off1) = (0.008 * k, 0.022 * k);
+    let ss = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    // 1. fold everywhere
+    for v in 0..n {
+        if rigid[v] {
+            continue;
+        }
+        let r = fold(weights.get(v));
+        super::heat::set_row(weights, v, &r);
+    }
+    // 2. the collar zone, blended toward its mean
+    let zone: Vec<f32> = (0..n).map(|v| if rigid[v] { 0.0 } else { 1.0 - ss((length(sub(pos[v], np)) - inner) / (reach - inner)) }).collect();
+    let mut mean: Vec<(u16, f32)> = Vec::new();
+    let mut cnt = 0.0f32;
+    for v in 0..n {
+        if zone[v] >= 1.0 {
+            let row = weights.get(v);
+            let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+            for x in row {
+                match mean.iter_mut().find(|m| m.0 == x.bone) {
+                    Some(m) => m.1 += x.weight / s,
+                    None => mean.push((x.bone, x.weight / s)),
+                }
+            }
+            cnt += 1.0;
+        }
+    }
+    if cnt > 0.0 {
+        for v in 0..n {
+            let t = zone[v];
+            if t <= 0.0 {
+                continue;
+            }
+            let row = weights.get(v);
+            let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+            let mut out: Vec<Influence> = row.iter().map(|x| Influence { bone: x.bone, weight: (1.0 - t) * x.weight / s }).collect();
+            for &(b, m) in &mean {
+                let add = t * m / cnt;
+                match out.iter_mut().find(|o| o.bone == b) {
+                    Some(o) => o.weight += add,
+                    None => out.push(Influence { bone: b, weight: add }),
+                }
+            }
+            out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+            out.truncate(MAX_INFLUENCES);
+            super::heat::set_row(weights, v, &out);
+        }
+        // smoothed over the zone, as one piece
+        let mask: Vec<bool> = zone.iter().map(|&t| t > 0.0).collect();
+        smooth(weights, stiffness, 40, 0.5, Some(&mask));
+    }
+    // 3. the glue: cloth close to the skin near the neck takes the skin's row
+    let mut b = Blend::default();
+    for v in 0..n {
+        if rigid[v] {
+            continue;
+        }
+        let dn = length(sub(pos[v], np));
+        let zg = 1.0 - ss((dn - glue_inner) / (glue_reach - glue_inner));
+        if zg <= 0.0 {
+            continue;
+        }
+        let Some(hit) = source.bvh.closest_point(pos[v], off1 * off1) else { continue };
+        let d = hit.dist2.sqrt();
+        let g = zg * (1.0 - ss((d - off0) / (off1 - off0)));
+        if g <= 0.0 {
+            continue;
+        }
+        let skin = fold(&source.closest_copy(pos[v], &mut b).as_influences());
+        let row = weights.get(v);
+        let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+        let ss_: f32 = skin.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+        let mut out: Vec<Influence> = row.iter().map(|x| Influence { bone: x.bone, weight: (1.0 - g) * x.weight / s }).collect();
+        for x in &skin {
+            let add = g * x.weight / ss_;
+            match out.iter_mut().find(|o| o.bone == x.bone) {
+                Some(o) => o.weight += add,
+                None => out.push(Influence { bone: x.bone, weight: add }),
+            }
+        }
+        out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
+        out.truncate(MAX_INFLUENCES);
+        super::heat::set_row(weights, v, &out);
+    }
+}
+
 /// Welded vertices of the shells chosen by `sel`.
 fn select_shells(sel: &ShellSelector, w: &Weld, shells: &Shells, keep: &mut [bool]) {
     let mut chosen = vec![false; shells.count()];
@@ -933,6 +1068,29 @@ pub fn transfer_weights_prepared(
     if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
         cap_cuffs(cc, rig, &w.positions, &rigid_vertex, &mut weights);
         clock.lap("cuff cap", &mut report.timings_ms);
+    }
+
+    // --- Garment rules (design §21.3), opt-in: smoothing over the garment
+    // with the exact band held, then the collar rule.
+    if opts.garment_smoothing > 0 || opts.neck_collar {
+        let lap_owned;
+        let lap_ref = match lap.as_ref() {
+            Some(l) => l,
+            None => {
+                lap_owned = robust_laplacian(&w.positions, &w.tris, &LaplacianOptions::default());
+                &lap_owned
+            }
+        };
+        if opts.garment_smoothing > 0 {
+            let mask: Vec<bool> = (0..n).map(|v| status[v] != Status::Exact && !rigid_vertex[v]).collect();
+            smooth(&mut weights, &lap_ref.stiffness, opts.garment_smoothing as usize, 0.5, Some(&mask));
+        }
+        if opts.neck_collar {
+            if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
+                neck_collar(&source, cc, rig, &w.positions, &rigid_vertex, &lap_ref.stiffness, &mut weights);
+            }
+        }
+        clock.lap("garment rules", &mut report.timings_ms);
     }
 
     // --- Report per shell.

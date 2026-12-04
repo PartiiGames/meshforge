@@ -761,17 +761,35 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
     let srows: Vec<meshforge::weights::Influences4> = (0..nsv).map(|v| (skin_all.joints[v].map(|j| bone_of[j]), skin_all.weights[v])).collect();
     let sidx: Vec<u32> = stris.iter().flatten().copied().collect();
     let tidx: Vec<u32> = topc.tris.iter().flatten().copied().collect();
-    let topts = meshforge::weights::TransferOptions::for_garments(&skel);
-    let t0 = std::time::Instant::now();
-    let out = meshforge::weights::transfer_weights_with(
-        &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },
-        &meshforge::weights::TriMeshRef::new(&trest, &tidx),
-        &topts,
-    )
-    .expect("transfer");
-    let ms = t0.elapsed().as_secs_f32() * 1e3;
-    let oj: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|b| *back.get(&b).unwrap_or(&0))).collect();
-    let ow: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
+    // the variants (`HLAB_GK_VARIANTS`, default `base`): base = the preset;
+    // v1 = + collar rule; v2 / v3 = + garment smoothing 4 / 8 rounds; v4a /
+    // v4b = v1 + v2 / v3 (design §21.3)
+    let variants: Vec<String> = std::env::var("HLAB_GK_VARIANTS").unwrap_or_else(|_| "base".into()).split(',').map(|x| x.trim().to_string()).collect();
+    let mut ours: Vec<(String, Vec<[usize; 4]>, Vec<[f32; 4]>, f32)> = Vec::new();
+    for var in &variants {
+        let mut topts = meshforge::weights::TransferOptions::for_garments(&skel);
+        let (sm, nc) = match var.as_str() {
+            "v1" => (0, true),
+            "v2" => (4, false),
+            "v3" => (8, false),
+            "v4a" => (4, true),
+            "v4b" => (8, true),
+            _ => (0, false),
+        };
+        topts.garment_smoothing = sm;
+        topts.neck_collar = nc;
+        let t0 = std::time::Instant::now();
+        let out = meshforge::weights::transfer_weights_with(
+            &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },
+            &meshforge::weights::TriMeshRef::new(&trest, &tidx),
+            &topts,
+        )
+        .expect("transfer");
+        let ms = t0.elapsed().as_secs_f32() * 1e3;
+        let oj: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|b| *back.get(&b).unwrap_or(&0))).collect();
+        let ow: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
+        ours.push((var.clone(), oj, ow, ms));
+    }
     // joint sets: descendants of Head and the hands (skip), of the upper arms (arm)
     let nodes_children: Vec<Vec<usize>> = topc.glb.json["nodes"].as_array().unwrap().iter().map(|n| n["children"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap() as usize).collect()).unwrap_or_default()).collect();
     let all_names = topc.glb.node_names();
@@ -826,9 +844,8 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         // shipped), hlab's rows without, ours without
         let ph = topc.posed(Some(ai));
         let ph0 = topc.posed_rows_nomorph(Some(ai), &topc.joints, &topc.weights);
-        let po0 = topc.posed_rows_nomorph(Some(ai), &oj, &ow);
         let f = |pt: &[P3]| fold(&trest, pt, &topc.tris, &panel).0;
-        let (fh, fh0, fo0) = (f(&ph), f(&ph0), f(&po0));
+        let (fh, fh0) = (f(&ph), f(&ph0));
         let skin_out = |pt: &[P3]| -> (f32, f32) {
             let grid = TriGrid::new(pt, &topc.tris, 0.03 * k);
             let (mut s, mut sa) = (0.0f32, 0.0f32);
@@ -855,10 +872,14 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             (s / (k * k) * 1e4, sa / (k * k) * 1e4)
         };
         let (sh0, sha0) = skin_out(&ph0);
-        let (so0, soa0) = skin_out(&po0);
-        lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}"));
+        for (var, oj, ow, _) in &ours {
+            let po0 = topc.posed_rows_nomorph(Some(ai), oj, ow);
+            let fo0 = f(&po0);
+            let (so0, soa0) = skin_out(&po0);
+            lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}\t{var}"));
+        }
     }
-    eprintln!("== {body} {top} {tier}: skin {nsv} v / top {} v, k {k:.3}, transfer {ms:.0} ms, {} covered skin triangles", trest.len(), covered.len());
+    eprintln!("== {body} {top} {tier}: skin {nsv} v / top {} v, k {k:.3}, transfer {} ms, {} covered skin triangles", trest.len(), ours.iter().map(|o| format!("{} {:.0}", o.0, o.3)).collect::<Vec<_>>().join(" / "), covered.len());
     for l in lines {
         println!("{l}");
     }
