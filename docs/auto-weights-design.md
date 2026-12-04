@@ -2475,6 +2475,13 @@ on our port, 7 bodies (athlete and r51 not in it):
 - The front-midline profile against MakeHuman did not run (the VM had no
   numpy: a staging error).
 
+**Decision: δ dropped.** On hlab's own files the bad cells are not on the
+front midline (§20.14). A second run at δ 0.12 (bx_9mt3v3s5) made the
+front-midline profile worse against MakeHuman on every body: mean error
+0.07–0.12 → 0.10–0.16, with UpperChest overshooting the upper chest. The
+`MF_SD` hook stays on the diagnostic branch `front-split` and is not for
+merge.
+
 **Still open until hlab's files arrive:** whether hlab's 111° is this
 edge. Our port's tee reaches only 68.7° there. Measuring hlab's own
 bf7ce02 tee rows (`TEE_OLDER_MF`) settles it.
@@ -2639,3 +2646,84 @@ fits all ten shapes within about 0.1. A post-solve rule has no
 diffusion, so it changes only the rows it writes; locality is then the
 mask of those rows. The locality mismatch above has to be explained
 first.
+
+#### 20.14.1 All 26 cells, the profile table, and the locality leak
+
+**All 26 bad cells** (boat bx_h2s9s7pv). hlab's game files for curvy,
+older, r51_random1/2 and tall arrived, so every cell now has files. Our
+worst edge is hlab's edge in 25 of 26. The exception is r51_random1 hero
+reach to camera, where we read 153.9 against hlab's 167.5 and our worst
+edge is at the collar; 8-bit weights are the likely cause. The game
+tier's clothes differ by a few vertices between the weight sets, so
+MakeHuman's rows there are matched by rest position. Tally over the 26
+cells (bf7ce02 against MakeHuman at the worst edge, differences over
+0.05):
+
+| mechanism | cells |
+|---|---|
+| clavicle share left (0.08–0.37 against 0–0.04) | 15 |
+| UpperChest share missing (0.00–0.16 against 0.11–0.44) | 17 |
+| both | 10 |
+| arm share differs | 6 (always with one of the above) |
+| none at the edge's mean rows (man, young and athlete bow; tall game big shrug) | 4 |
+
+The game cells follow the hero cells. For example curvy game (three
+poses, one edge): clavicle 0.18 against 0.04, UpperChest 0.13 against
+0.22. Tall game reach and shoulders forward-down: clavicle 0.17 against
+0.03.
+
+**The profile table** (local, no run: MakeHuman's rows on the ten cast
+bodies' uncut skin; script in the scratchpad). The coordinates are |x|
+from the neck joint over the half span to the arm root (0–1, five bins),
+front or back of the Chest joint, and a height band. The target in each
+cell is the median of the other nine bodies (leave one out). Residuals
+are the mean / max over the cells:
+
+| body | clav front | clav back | UpperChest front | UpperChest back |
+|---|---|---|---|---|
+| older | .040 / .145 | .001 / .019 | .117 / .278 | .112 / .325 |
+| man | .011 / .067 | .005 / .052 | .014 / .087 | .041 / .143 |
+| woman | .016 / .082 | .008 / .079 | .021 / .126 | .060 / .176 |
+| tall | .016 / .068 | .013 / .088 | .015 / .068 | .068 / .218 |
+| curvy | .011 / .067 | .008 / .076 | .030 / .137 | .064 / .204 |
+| heavy | .009 / .051 | .008 / .090 | .016 / .156 | .050 / .191 |
+| young | .010 / .067 | .006 / .045 | .010 / .055 | .028 / .092 |
+| athlete | .018 / .103 | .005 / .032 | .022 / .099 | .034 / .177 |
+| r51_random1 | .010 / .054 | .007 / .054 | .024 / .087 | .049 / .180 |
+| r51_random2 | .008 / .040 | .014 / .095 | .014 / .061 | .051 / .160 |
+
+The height is anchored on the joints: Chest's head is 0, UpperChest's
+head 1, the neck joint 2. With height as a share of hips to neck instead,
+the older and the athlete fit worse (older UpperChest .135 / .195,
+athlete back .117).
+- One profile fits nine of ten bodies within 0.07 on average, including
+  the proportions the coordinator asked about: curvy .011–.064, heavy
+  .008–.050, young .006–.028.
+- Single cells reach 0.13–0.22. That happens on the back where
+  UpperChest ramps from 0.3 to 0.85 within one band, so the band's
+  position matters there.
+- The older does not fit the UpperChest profile (.117 front, .112 back).
+  MakeHuman's own older rows differ from the rest of the cast.
+- MakeHuman's clavicle share is 0 below UpperChest's head on the front
+  and the back, rising to 0.1–0.17 above it and 0.3–0.45 near the
+  clavicle line at the outer half. UpperChest is about 0.2 across the
+  front from halfway between Chest and UpperChest, and 0.3–0.4 on the
+  back there, then 0.8–0.9 above UpperChest's head.
+
+**The δ locality leak, explained** (boat bx_a4n676h9; test
+`locality_ref` pass-mask on `front-split` 6b27e97). Rows outside the
+clavicle pass's mask are split into body-shell rows and rows of other
+shells. On all 37 files: **0 body-shell rows moved** outside the mask.
+Every moved row belongs to a fused garment shell (the women's
+sweatshirt, the curvy tee, the young hoodie, the tees in hlab's
+samples and in the chest2 files). Step 5 of the pipeline
+(`transfer_from_body`, heat.rs, "weights for the Other shells") gives
+those shells their rows from the finished body rows, after the passes.
+So they follow any change to the body rows under them by design.
+Example: hero-woman full v17179 at (11, 128, 14) cm, the sweatshirt over
+the bust (hlab's part `garment_mh_sweatshirt-crew-crowd`, 6 mm from the
+nearest skin), changed 0.36. The men's files with only trousers fused
+(older, hero man, heavy) had no rows outside at all. A post-solve rule on
+the body rows is therefore local on the body. Its locality check has to
+count the transferred shells' rows over the changed body rows as part of
+the change, not as a leak.
