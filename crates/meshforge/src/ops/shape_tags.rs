@@ -58,8 +58,15 @@ pub struct TagRange {
 /// into the [`TAG_LAYER`] bits and returns the contiguous runs.
 pub fn write_face_tags(m: &mut Mesh, tags: &[&'static str]) -> Vec<TagRange> {
     let mut l = vec![0i32; m.face_slots()];
+    // Tags come in long runs: look each run's bits up once.
+    let mut last: Option<(&str, i32)> = None;
     for (i, t) in tags.iter().enumerate() {
-        l[i] = shape_tag_bits(t) as i32;
+        let b = match last {
+            Some((lt, b)) if lt == *t => b,
+            _ => shape_tag_bits(t) as i32,
+        };
+        last = Some((t, b));
+        l[i] = b;
     }
     m.remove_attr(AttrDomain::Face, TAG_LAYER);
     let _ = m.set_attr(AttrDomain::Face, TAG_LAYER, AttrData::I32(l));
