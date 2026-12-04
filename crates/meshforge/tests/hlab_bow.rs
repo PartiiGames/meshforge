@@ -429,9 +429,16 @@ fn hlab_garment_transfer() {
                         .iter()
                         .map(|b| {
                             let bn = short(&b.name);
-                            cl.names.iter().position(|n| hl(&short(n)) == bn || short(n) == bn).unwrap_or(0) as u16
+                            // hlab's name mapped to the body's first; the
+                            // same name only when no hlab name maps to it
+                            // (`Spine1` is a different joint in each)
+                            cl.names.iter().position(|n| hl(&short(n)) == bn).unwrap_or(0) as u16
                         })
                         .collect();
+                    if cache.is_empty() {
+                        let show: Vec<String> = bsk.bones.iter().enumerate().filter(|(_, b)| ["Spine", "Spine1", "Spine2", "hl_spine02", "hl_spine04", "Neck", "hl_neck02", "LeftShoulder", "LeftArm", "LeftArmTwist", "LeftForeArm"].contains(&short(&b.name).as_str())).map(|(i, b)| format!("{} -> {}", short(&b.name), short(&cl.names[map[i] as usize]))).collect();
+                        eprintln!("   joint map (body -> file): {}", show.join(", "));
+                    }
                     let unmapped: Vec<&str> = bsk.bones.iter().enumerate().filter(|(i, b)| map[*i] == 0 && short(&b.name) != short(&cl.names[0])).map(|(_, b)| b.name.as_str()).collect();
                     let rows: Vec<meshforge::weights::Influences4> = bj.iter().zip(&bw).map(|(j, w)| (j.map(|x| map[x as usize]), *w)).collect();
                     let used: std::collections::BTreeSet<&str> = bj.iter().zip(&bw).flat_map(|(j, w)| (0..4).filter(|&q| w[q] > 0.0).map(|q| bsk.bones[j[q] as usize].name.as_str()).collect::<Vec<_>>()).filter(|n| unmapped.contains(n)).collect();
