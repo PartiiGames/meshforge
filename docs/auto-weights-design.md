@@ -3116,3 +3116,68 @@ Caveats:
 - the skin-out measure;
 - for item 1, the probe clips for every pose (or the pose list) on the
   MakeHuman files.
+
+### 21.1 Step 2: where our transfer differs from hlab's rows (26 cells, no tuning)
+
+Boat bx_yrtggctb, `garment-transfer` 843298c. The test prints two things:
+- the mean difference (hlab − ours) per joint group over each file's tee
+  panel, split inner (|x| < 0.6 of the upper arm joint's) or side, front
+  or back;
+- for our worst edge in each cell, the four vertices' rows (ours, hlab's)
+  beside the nearest body vertex and its row.
+
+Findings:
+
+1. **Ours is the nearest body row, copied; hlab's is smoothed.** In 22 of
+   the 26 worst edges our rows equal the nearest body vertex's to two
+   decimals (0.3–2.1 cm away). hlab's rows are flatter. Examples:
+   - tall hero twist: ours has `UpperChest` 0.03 → 0.26 across one edge
+     (the body's own step, sampled at two spots 2 cm apart); hlab's has
+     0.08 → 0.14 there.
+   - older hero bow (155° against 59°): ours Spine2 0.45 / Chest 0.29
+     against hlab's Chest 0.38–0.41 / Spine2 0.37–0.38, the body rows
+     under it taken as they are.
+
+   Copying gives the garment the body's sharpest steps, and the panel
+   folds on them. hlab's copy-and-smooth averages them out.
+2. **The neck: ours carries `Neck1` onto the collar, hlab's never does.**
+   On every collar edge ours has Neck1 0.05–0.14 (from the body). hlab's
+   rows have the neck joint alone, plus a little Chest. Over the inner
+   panel, ours has 0.02–0.04 more neck weight on the heroes and 0.05–0.10
+   more at game, and less UpperChest (0.02–0.07) and clavicle
+   (0.01–0.04). This is hlab's neck rule (the neck glue our port modelled
+   in `tee_rows`).
+3. **The side panel: hlab's has more arm.** By the armpit hlab's rows carry
+   0.03–0.13 more arm (mostly the twist joint), ours more `UpperChest` and
+   `Chest`. Examples:
+   - man hero shoulders back (the one hero cell where ours is better),
+     back: hlab RightArmTwist 0.22–0.42 where the body under it, and
+     ours, have 0.02–0.13.
+   - tall and woman hero side back: hlab has 0.11–0.13 more arm.
+   hlab spreads the sleeve's arm share onto the side panel, which our
+   closest-point copy does not.
+4. **The settings.** The baseline used `AutoWeightsOptions::default()
+   .transfer`, not `TransferOptions::for_garments(skel)` (meshforge's own
+   garment preset, which needs the skeleton). It also had no row
+   smoothing on the garment, no excluded joints and no per-part rules.
+   Those are the knobs that map onto findings 1–3:
+   - boundary or garment smoothing for 1;
+   - excluding or merging `Neck1`, and a neck part rule, for 2;
+   - the sleeve and side-panel blend for 3.
+
+**What the kit changes once it lands.**
+- *TRANSFER.md* (hlab's functions, settings and per-region rules per
+  tier) turns 1–3 from inference into a spec: the smoothing rounds and
+  radius, the neck rule and the sleeve blend. Step 3 can then match them
+  setting for setting.
+- *The uncut tops with their current weights* replace the probe files'
+  merged clothes primitive as the target. The tee alone becomes the
+  scored mesh, and the sweatshirt, hoodie and bomber can be scored too,
+  on all bodies and tiers.
+- *TESTS.md* and the *probe clips for every pose* give step 1's fair
+  table (every pose, every body, game/phone/hero, hero_tee's folds over
+  80), in place of these 26 cells chosen for the body.
+- *SKINOUT.md* adds the poke-through check that every transfer change has
+  to pass.
+
+No tuning run before the fair table (step 1).
