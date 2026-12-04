@@ -399,7 +399,7 @@ fn cap_query(q: &mut Value) {
             }
         }
     };
-    for k in ["objects", "skeletons", "faces", "vertices"] {
+    for k in ["scene", "objects", "skeletons", "faces", "vertices"] {
         cap(q.get_mut(k));
     }
     cap(q.get_mut("selection").and_then(|s| s.get_mut("ids")));

@@ -264,7 +264,7 @@ pub fn info(path: &str) -> CliResult<Out> {
     }
     mats_all.sort_unstable();
     mats_all.dedup();
-    let objs = query(&mut l.session, json!({"op":"query"}));
+    let objs = query(&mut l.session, json!({"op":"query","include":["objects"]}));
     let skeletons = objs["skeletons"].clone();
     let materials = if l.doc.is_some() {
         doc_len(&l.doc, "materials")

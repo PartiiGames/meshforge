@@ -179,7 +179,9 @@ so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
-`undo` works across calls. `query` and `export_glb` are not logged.
+`undo` works across calls. `query` and `export_glb` are not logged. To
+check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
+returns a row per object (see "query" in `docs/command-api.md`).
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a `Session` (objects, selections and the

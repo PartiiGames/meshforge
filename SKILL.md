@@ -11,9 +11,9 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
 
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
    changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` steps back.
-2. The reply lists only lines with news (payloads, select counts, `warnings`),
-   `applied` (commands run) and `objects`: `tris`, `shells`,
-   `boundary_loops` (0 = closed), `bbox` per object changed.
+2. Replies list only news (payloads, select counts, `warnings`), `applied`
+   and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
+   per changed object.
 3. Ops not below: `meshforge ops OP1 OP2` (one line each); unknown fields
    are errors. Index: `meshforge ops`.
 
@@ -24,32 +24,34 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 
 - `create_primitive` kind, name?, center?=[0,0,0] (bbox centre). `cube`
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
-  capped?=true; `uv_sphere` radius?=0.5 segments?=16 rings?=8; `torus`
-  radius?=0.5 minor_radius?=0.15 segments?=24 rings?=12; `capsule`
-  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY plane).
+  capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5
+  minor_radius?=0.15; `capsule`
+  radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
-  scale, rotate, then translate; nothing selected: the whole object.
-  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0],"translate":[0,0.75,0],"pivot":"origin"}`
+  nothing selected: the whole object.
+  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0],"pivot":"origin"}`
 - `boolean` object, with, mode union|difference|intersection; closed
   operands; `with` stays: delete it.
 - `delete_object` object. `duplicate` object, name?, translate?.
-- `set_material` object, name?, color? linear [r,g,b], metallic?=0,
-  roughness?=0.8, target?=object|selection.
+- `set_material` object, name?, color? linear [r,g,b], target?=object|selection.
 - `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,
-  center?=[0,0,0], rotate_copies?=true. Copies stay in one object.
+  rotate_copies?=true. Copies stay in one object.
 - `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
   center?. Axis to axis, or capped: a closed solid.
 - `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
-  in_box {min,max}, tag ("top", "side", "cap", "extruded"), all true,
+  in_box {min,max}, tag ("top","side","cap"), all true,
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
-  object, width, segments?, select? {"sharper_than_deg":30}.
+  object, width, segments?, select? {"sharper_than_deg":30} or
+  `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
 - `query` object, include: list of counts, bbox, volume (adds area, closed),
   closed, validate, selection, tags. Changed objects' bbox: in `objects`.
-  `{"op":"query","object":"top","include":["volume","closed"]}`
-- `export_glb` objects?, path?, normals?=auto|flat|smooth.
+  Check all at the end: `{"op":"query","objects":"*","include":["volume","closed"]}`
+- `pipe` path [[x,y,z],...], radius, name?, inner_radius? (hollow),
+  smooth? n (rounds the bends).
+- `export_glb` path?, objects?.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
   `transfer_weights` object, from. Files: `meshforge weights --help`.

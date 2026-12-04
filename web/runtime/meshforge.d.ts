@@ -600,13 +600,15 @@ declare module "meshforge" {
     /** How the new set combines with the current selection: replace, add (union), subtract, intersect (add/subtract/intersect need the same domain; none/invert/grow/shrink only with replace). Default "replace". */
     mode?: "replace" | "add" | "subtract" | "intersect";
   }
-  /** Reads information without changing anything. Without object, lists the session's objects and skeletons.
+  /** Reads information without changing anything. Without object (or with objects), a scene table: one row per object with what include asks for (default bbox and closed).
    *  @example {"include":["counts","bbox","faces"],"limit":50,"object":"box","op":"query"} */
   export interface QueryCommand {
     op: "query";
-    /** Object name. Default: none (session listing). */
+    /** Object name: that object's detail. Default: none (a scene table). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
+    /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default ["bbox","closed"]). */
+    objects?: string | string[];
+    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
     include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];

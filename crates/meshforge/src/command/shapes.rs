@@ -28,6 +28,47 @@ pub(super) fn revolve_axis(a: Option<Axis>) -> RevolveAxis {
 
 /// The kernel options of a `revolve` command.
 #[allow(clippy::too_many_arguments)]
+/// The warning when [`close_repeated_start`] closes a profile.
+pub(super) const REVOLVE_CLOSED_WARNING: &str =
+    "revolve: the last point repeats the first: read as closed (point dropped)";
+
+/// A `revolve` profile whose last point repeats its first (within 1e-6 of
+/// its size) describes a closed outline: drop the repeat and set `closed`
+/// (a `sharp` index on the dropped point moves to point 0). True when it
+/// did. An explicit `closed: true` profile, or one under 4 points, is left
+/// alone.
+pub(super) fn close_repeated_start(
+    profile: &mut Vec<[f32; 2]>,
+    closed: &mut Option<bool>,
+    sharp: &mut Option<Vec<u32>>,
+) -> bool {
+    let n = profile.len();
+    if *closed == Some(true) || n < 4 {
+        return false;
+    }
+    let scale = profile
+        .iter()
+        .flat_map(|p| [p[0].abs(), p[1].abs()])
+        .fold(0.0f32, f32::max);
+    let eps = scale * 1e-6;
+    let (f, l) = (profile[0], profile[n - 1]);
+    if (f[0] - l[0]).abs() > eps || (f[1] - l[1]).abs() > eps {
+        return false;
+    }
+    profile.pop();
+    *closed = Some(true);
+    if let Some(s) = sharp {
+        for i in s.iter_mut() {
+            if *i as usize == n - 1 {
+                *i = 0;
+            }
+        }
+        s.sort_unstable();
+        s.dedup();
+    }
+    true
+}
+
 pub(super) fn revolve_options(
     segments: Option<u32>,
     angle_deg: Option<f32>,
