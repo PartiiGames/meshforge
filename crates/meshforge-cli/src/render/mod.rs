@@ -1369,12 +1369,20 @@ mod tests {
             {"op":"create_primitive","kind":"cube","name":"wall","size":[5,3,0.2],"center":[0,0,-0.1]},
             {"op":"create_primitive","kind":"cube","name":"shutter","size":[0.35,0.95,0.06],"center":[-0.7,0,0.03]}
         ]));
+        let mut bad = Vec::new();
         for size in [128u32, 384, 512, 1024] {
             for view in [View::ThreeQuarter, View::Front, View::Right, View::Top] {
                 let (cv, st) = tile_with(&s, view, size, Style::Debug);
-                assert_eq!((hatch_px(&cv), st.any_tris), (0, 0), "{size} {view:?}");
+                if (hatch_px(&cv), st.any_tris) != (0, 0) {
+                    bad.push(format!(
+                        "{size} {view:?}: {} hatch px, {} tris",
+                        hatch_px(&cv),
+                        st.any_tris
+                    ));
+                }
             }
         }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]
