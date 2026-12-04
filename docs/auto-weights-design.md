@@ -2198,6 +2198,23 @@ The candidates are a post-solve rule on the arm share at the back of the
 armpit, or moving the attachment boundary outward by more than §20.9.1's
 plane did. Either needs a new note.
 
+#### 20.9.3 State: parked
+
+Parked after six flat runs: four cap runs (§20.9), the arm-root plane
+(§20.9.1, bx_484xdg2d) and the `H` band (§20.9.2, bx_gmu3uvbg). What is
+known:
+- the arm's share on the back of the armpit arrives through the solve;
+- the attachment boundary already sits at about 0.73 of the half span;
+- sharpening the blur does not move the 0.7 cell;
+- any in-solve change fails locality on all 37 files.
+
+Its cells rank low in the harness table against hlab's bar (upper back: 3
+cells of 39, §20.12), so the front chest split comes first. Reopen with a
+post-solve rule on the arm's share behind the armpit, or a larger move
+of the attachment boundary, as a note first. The diagnostic branches
+`diag-armpit` (stage dump), `armpit-heat` (plane hook) and
+`armpit-hband` (`MF_HF` hook) are kept for that and are not for merge.
+
 ### 20.10 The b9719a6 leak against eda9df1, and the locality gate against a reference build
 
 hlab's gate on b9719a6 fixed the older body's bow but worsened cells
