@@ -228,12 +228,14 @@ impl Mesh {
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
             };
             // Not a diagonal the mesh already has, if the other is free and
-            // does not fold the quad (or the quad has no area to fold).
-            let flat = length(n) <= 1e-6 * length(sub(p2, p0)) * length(sub(p3, p1));
-            let use_a = match (joined(h0, h2), joined(h1, h3)) {
-                (true, false) if b_ok || flat => false,
-                (false, true) if a_ok || flat => true,
-                _ => use_a,
+            // does not fold the quad (or the quad has no area to fold). The
+            // chosen diagonal is looked up first: one ring walk per quad
+            // unless it is joined.
+            let flat = || length(n) <= 1e-6 * length(sub(p2, p0)) * length(sub(p3, p1));
+            let use_a = if use_a {
+                !(joined(h0, h2) && !joined(h1, h3) && (b_ok || flat()))
+            } else {
+                joined(h1, h3) && !joined(h0, h2) && (a_ok || flat())
             };
             if use_a {
                 out.push([id(h0), id(h1), id(h2)]);
