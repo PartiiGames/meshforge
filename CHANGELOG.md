@@ -13,6 +13,27 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Performance
+
+- Faster 0.3.0 shape ops, with byte-identical output (same vertex, face and
+  half-edge order and the same attributes; 94 cases checked against the
+  previous build, plus equivalence proptests). Median of 14 paired
+  before/after runs, `meshforge-bench --threads 4`, boat.dev xlarge
+  (16 vCPU, shared hardware; job ab-5 at 88f2b7c against 9204e21):
+  `array_linear` 3.7x, `array_radial` 2.2x, `array_linear_merge` 1.5x,
+  `revolve_vase` 3.4x, `helix_spring` 2.0x, `text_ttf` 2.1x,
+  `sweep_pipe_knot` 1.7x. Other bench cases are unchanged (0.94x-1.06x,
+  within noise).
+  - array builds one copy and repeats its half-edges with shifted ids
+    instead of rebuilding every copy;
+  - revolve, sweep, helix and text build from flat corner buffers (no
+    `Vec` per face) and compute ring sin/cos once; revolve's corner
+    normals are only computed when they are kept;
+  - mesh builder: one walk per closed vertex fan;
+  - merge by distance: 5 sorted neighbour walks instead of 13;
+  - text: strip index for side windings (capped at 8 entries per piece),
+    grid for the ear test.
+
 ### Changed (breaking)
 
 - `revolve` without `closed`: a profile whose last point repeats its first
