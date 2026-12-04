@@ -775,6 +775,10 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
     );
     let hint = hints::for_api_error(&err, failed_cmd, ctx);
     let mut e = CliError::command(&code, format!("{prefix}{api_msg}")).hint(hint);
+    let mut err = err;
+    if let Value::Object(m) = &mut err {
+        meshforge::command::hints::slim_error(m);
+    }
     if let Value::Object(m) = &err {
         for (k, v) in m {
             if k != "message" && k != "code" {
@@ -788,16 +792,20 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx) -> CliErro
             body.insert(k.into(), v.clone());
         }
     }
+    // A brief failed batch carries no `results` (it was rolled back).
     if let Some(r) = reply.get("results") {
         let mut r = r.clone();
         elide_base64(&mut r);
         body.insert("results".into(), r);
-        if failed_cmd.is_some() {
-            if let Some(i) = reply.get("failed_index") {
-                body.insert("failed_index".into(), i.clone());
-            }
-        }
-        body.insert("note".into(), json!("nothing was saved: --session is unchanged and -o was not written; fix the failing command and run the whole batch again"));
+    }
+    if let Some(i) = reply.get("failed_index").filter(|_| failed_cmd.is_some()) {
+        body.insert("failed_index".into(), i.clone());
+        body.insert(
+            "note".into(),
+            json!(format!(
+                "nothing was saved; fix command {i} and resend the whole batch"
+            )),
+        );
     }
     e.body = Box::new(body);
     e

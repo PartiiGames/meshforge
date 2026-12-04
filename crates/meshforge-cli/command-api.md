@@ -139,17 +139,27 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   line has news keeps them all, without `applied` or indices. Results a
   command asked in full (`"reply":"full"`) are never dropped;
 * the reply ends with **one summary per object** the command or batch
-  touched, as it is afterwards: `"objects":[{"name","tris","shells",
+  changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated; the box rounded to 4 decimals), or
-  `{"name","deleted":true}`; then `redo` when there are steps to redo. The
-  undo depth is not in brief replies (full results carry `history`).
+  modifiers evaluated), or `{"name","deleted":true}`. An object whose
+  summary is the same as before the call (a `query`, a `select`, a
+  `set_material`) is left out, and so is one made and deleted in the same
+  call (a cutter); with nothing changed there is no `objects`. Then `redo`
+  when there are steps to redo. The undo depth is not in brief replies
+  (full results carry `history`);
+* **floats have 5 significant digits** (`1.2385`, `0.96282`), whole ones
+  are written as integers, and in a 3-number array (a position, size,
+  normal or box corner) a value under 1e-6 reads `0`. Full results keep
+  every digit.
 
 Id lists, counts and selections are left out: chain with selections (an
-edit selects its result) or `query` when you need them. **Errors are
-always full**, with every field and the message; a failed batch also
-carries the lines and the summary of what ran before it. `"reply":"full"`
-on a command overrides a brief session.
+edit selects its result) or `query` when you need them. A **failed
+batch** was rolled back, so its brief reply is only `failed_index`, the
+`error` and (CLI) a `note`: no lines or summary of what ran before it.
+The error keeps `code`, `message`, `field` and the fix in `hint`; a parse
+error names the field and lists what it takes once, in `message` (the
+parser's `detail` and a `one of ...` `expected` are left out, as they
+repeated it). `"reply":"full"` on a command overrides a brief session.
 
 Brief replies stay small however long the batch:
 
@@ -767,7 +777,8 @@ negative when the faces point inwards and meaningful only when closed;
 `area`, the surface area; and `closed`, true when there are no boundary
 loops; all of what export writes; `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
-shared space twice). `faces` entries
+shared space twice), `closed` (only `closed`), `valid` (the same as
+`validate`). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).

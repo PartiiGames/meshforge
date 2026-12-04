@@ -36,7 +36,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object touched. Pass `--full` (or
+   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
    and iso views into one PNG. Back faces are hatched magenta; the reply's
@@ -68,7 +69,7 @@ voids old ids, so select again.
 | `revolve` | `profile` [[r,y],...], `name?`, `segments?`=24, `axis?`=`y`, `caps?`=true, `center?`. Axis to axis, or capped: closed. |
 | `select` | `object`, `select`: one of `faces_facing` [x,y,z] (+`within_deg`=10), `in_box` {min,max}, `tag` (`top`, `side`, `cap`, `extruded`, ...), `all` true, `faces` [ids], `grow` n, `invert` true; `mode?`=`replace`\|`add`\|`subtract`\|`intersect` |
 | `extrude`, `inset`, `bevel` | on the selection: `distance`; `thickness`, `depth?`=0; `width`, `segments?`=1, `select?` {"sharper_than_deg":30} |
-| `query` | `object?`, `include?` [`counts`, `bbox`, `selection`, `faces`, `tags`, `volume` (volume, area, closed), ...] |
+| `query` | `object?`, `include?` [`counts`, `bbox`, `selection`, `faces`, `tags`, `volume` (adds volume, area, closed), `closed`, `validate`, ...] |
 | `export_glb` | `objects?` (all), `path?`, `normals?`=`auto`\|`flat`\|`smooth`\|`keep` |
 
 ```json

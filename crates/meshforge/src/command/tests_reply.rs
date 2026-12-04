@@ -108,8 +108,8 @@ fn brief_errors_stay_full() {
         .as_str()
         .unwrap()
         .contains("does not exist"));
-    // A failed brief batch: lines for what ran, the full error, and the
-    // summary of what the batch touched.
+    // A failed brief batch was rolled back: the error only, no lines or
+    // summary of what ran before it.
     let (e, _) = run(
         &mut s,
         &brief(&json!([
@@ -119,11 +119,10 @@ fn brief_errors_stay_full() {
     );
     assert_eq!(e["ok"], false);
     assert_eq!(e["failed_index"], 1);
-    // The create_primitive line only echoed the request: counted, not listed.
-    assert_eq!(e["results"], json!([]));
-    assert_eq!(e["applied"], 1);
     assert_eq!(e["error"]["code"], "unknown_object");
-    assert_eq!(e["objects"][0]["name"], "a");
+    for k in ["results", "applied", "objects"] {
+        assert!(e.get(k).is_none(), "{k}: {e}");
+    }
 }
 
 #[test]
@@ -169,15 +168,13 @@ fn brief_reply_sizes() {
     assert_eq!(b["ok"], true, "{b}");
     println!("chair batch (10 ops): full {nf} bytes (~{} tokens est.), brief {nb} bytes (~{} tokens est.)", nf / 4, nb / 4);
     println!("brief reply: {b}");
-    // The summary: the joined chair (6 closed parts) and the joined-away
-    // sources.
+    // The summary: the joined chair (6 closed parts); the sources were
+    // made and joined away in the same batch, so they are left out.
     let objs = b["objects"].as_array().unwrap();
     let chair = objs.iter().find(|o| o["name"] == "chair").unwrap();
     assert_eq!(chair["shells"], 6);
     assert_eq!(chair["boundary_loops"], 0);
-    assert!(objs
-        .iter()
-        .any(|o| o["name"] == "leg2" && o["deleted"] == true));
+    assert_eq!(objs.len(), 1, "{b}");
     assert!(
         nb * 4 < nf,
         "brief {nb} should be under a quarter of full {nf}"
@@ -333,12 +330,9 @@ fn brief_batch_drops_echo_lines() {
             {"op":"extrude","object":"a","distance":0.2},
             {"op":"query","object":"b","include":["counts"]},
             {"op":"delete_object","object":"b"},
-            {"op":"set_material","object":"a","name":"none","faces":[]},
         ])),
     );
-    // The last command fails (an empty face list); the rest stay counted.
-    assert_eq!(out["ok"], false, "{out}");
-    assert_eq!(out["failed_index"], 8);
+    assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["applied"], 8);
     let lines = out["results"].as_array().unwrap();
     let kept: Vec<(&str, u64)> = lines
@@ -348,12 +342,11 @@ fn brief_batch_drops_echo_lines() {
     assert_eq!(kept, [("select", 4), ("query", 6)], "{out}");
     assert_eq!(lines[0]["selected"], json!({"faces": 1}));
     assert_eq!(lines[1]["query"]["counts"]["faces"], 6);
-    // The summary still names every object touched, the deleted one too.
+    // The summary names what changed: `a`; `b` was made and deleted in
+    // the batch, so it is left out.
     let objs = out["objects"].as_array().unwrap();
-    assert!(objs.iter().any(|o| o["name"] == "a" && o["shells"] == 1));
-    assert!(objs
-        .iter()
-        .any(|o| o["name"] == "b" && o["deleted"] == true));
+    assert_eq!(objs.len(), 1, "{out}");
+    assert!(objs[0]["name"] == "a" && objs[0]["shells"] == 1);
     assert!(out.get("undo").is_none(), "no undo depth in brief replies");
     assert!(n < 900, "{n} bytes: {out}");
 
@@ -406,7 +399,7 @@ fn echo_lines() {
         json!({"op":"array","object":"a","ok":true,"selected":{"faces":54}}),
         json!({"op":"set_material","object":"a","ok":true,"material":{"name":"w"},"assigned_faces":6}),
     ] {
-        assert!(reply::is_echo(&l, &["a", "v"]), "{l}");
+        assert!(reply::is_echo(&l, &[]), "{l}");
     }
     for l in [
         json!({"op":"select","object":"a","ok":true,"selected":{"faces":1}}),
@@ -418,13 +411,63 @@ fn echo_lines() {
         // Old ids are void: news.
         json!({"op":"boolean","object":"a","ok":true,"renumbered":true}),
     ] {
-        assert!(!reply::is_echo(&l, &["a", "v"]), "{l}");
+        assert!(!reply::is_echo(&l, &[]), "{l}");
     }
-    // A name the summary leaves out is news.
+    // A name the summary had no room for is news.
     for l in [
         json!({"op":"create_primitive","object":"z","ok":true,"new":["z"]}),
         json!({"op":"delete_object","object":"z","ok":true,"deleted":["z"]}),
     ] {
-        assert!(!reply::is_echo(&l, &["a"]), "{l}");
+        assert!(!reply::is_echo(&l, &["z".to_string()]), "{l}");
     }
+}
+
+#[test]
+fn brief_summary_lists_changed_objects_and_rounds() {
+    let mut s = Session::new();
+    s.set_reply_mode(ReplyMode::Brief);
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"create_primitive","kind":"cube","name":"a","size":[1.2,0.3,2.7]},
+            {"op":"create_primitive","kind":"cube","name":"b"},
+            {"op":"transform","object":"a","target":"object","rotate_deg":[0,33,0]}
+        ]),
+    );
+    assert_eq!(r["objects"].as_array().unwrap().len(), 2, "{r}");
+    // Floats: 5 significant digits; whole ones as integers.
+    let bbox = &r["objects"][0]["bbox"];
+    assert_eq!(bbox[0][0], json!(-1.2385), "{r}");
+    assert_eq!(bbox[0][1], json!(-0.15), "{r}");
+    assert!(r.to_string().len() < 400, "{r}");
+    // Reading or selecting changes no summary: no `objects`.
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"query","object":"a","include":["bbox","volume"]}),
+    );
+    assert!(r.get("objects").is_none(), "{r}");
+    let q = &r["result"]["query"];
+    assert_eq!(q["volume"], json!(0.972), "{r}");
+    assert_eq!(q["bbox"]["center"], json!([0, 0, 0]), "{r}");
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"select","object":"a","select":{"all":true}},
+            {"op":"set_material","object":"b","name":"red","color":[1,0,0]},
+            {"op":"transform","object":"b","translate":[0,1,0]}
+        ]),
+    );
+    let objs = r["objects"].as_array().unwrap();
+    assert_eq!(objs.len(), 1, "only b moved: {r}");
+    assert_eq!(objs[0]["name"], "b");
+    // Full replies keep every digit.
+    let f = ok(
+        &mut s,
+        json!({"op":"query","object":"a","include":["bbox"],"reply":"full"}),
+    );
+    let x = f["result"]["query"]["bbox"]["min"][0].as_f64().unwrap();
+    assert!(
+        (x + 1.2385).abs() > 1e-6 && (x + 1.2385).abs() < 1e-4,
+        "{f}"
+    );
 }

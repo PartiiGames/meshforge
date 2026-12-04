@@ -59,6 +59,17 @@ fn select_cmd(object: &str, sel: &str) -> String {
     )
 }
 
+/// `Example: {...} (more: ...)`, for errors whose message already names
+/// the fields.
+pub fn example_only(op: &str, env: &dyn HintEnv) -> Option<String> {
+    let spec = schema::op_spec(op)?;
+    Some(format!(
+        "Example: {} (more: {})",
+        spec.example,
+        env.ops_ref(Some(op))
+    ))
+}
+
 /// `'extrude' takes: object, faces, distance. Example: {...} (more: ...)`.
 pub fn example_line(op: &str, env: &dyn HintEnv) -> Option<String> {
     let spec = schema::op_spec(op)?;
@@ -109,13 +120,9 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             ));
             s
         }
-        "parse" => {
-            let h = parse_hint(err["detail"].as_str().unwrap_or(""), cmd, env);
-            match (err["field"].as_str(), err["expected"].as_str()) {
-                (Some(f), Some(t)) if f != "op" => format!("'{f}' takes {t}. {h}"),
-                _ => h,
-            }
-        }
+        // The message names the field and what it takes; the hint adds
+        // the fix.
+        "parse" => parse_hint(err["detail"].as_str().unwrap_or(""), cmd, env),
         "unknown_object" => {
             let name = err["name"].as_str().unwrap_or("");
             let avail: Vec<&str> = err["available"]
@@ -170,7 +177,7 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             if let Some(h) = err["hint"].as_str().filter(|h| !h.is_empty()) {
                 s = format!("{h}. {s}");
             }
-            match op.and_then(|o| example_line(o, env)) {
+            match op.and_then(|o| example_only(o, env)) {
                 Some(e) => format!("{s}. {e}"),
                 None => s,
             }
@@ -250,17 +257,25 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
     }
     if detail.contains("unknown variant") {
         let bad = first_backticked(detail).unwrap_or_default();
-        let near = nearest(&bad, ALL_OPS.iter().copied(), 3);
         let mut s = String::new();
-        if !near.is_empty() {
-            s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
+        if op.is_some_and(|o| !ALL_OPS.contains(&o)) {
+            // The op name itself (the message lists the valid ops).
+            let near = nearest(&bad, ALL_OPS.iter().copied(), 3);
+            if !near.is_empty() {
+                s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
+            }
+            s.push_str(&format!("{} lists every op", env.ops_ref(None)));
+            return s;
         }
-        s.push_str(&format!(
-            "Valid ops: {}. {} has examples",
-            ALL_OPS.join(", "),
-            env.ops_ref(None)
-        ));
-        return s;
+        // A value of an enum field (the message lists the allowed ones).
+        let expected = expected_names(detail);
+        if let Some(n) = nearest(&bad, expected.iter().map(String::as_str), 1).first() {
+            s.push_str(&format!("did you mean '{n}'? "));
+        }
+        if let Some(e) = op.and_then(|o| example_only(o, env)) {
+            s.push_str(&e);
+        }
+        return s.trim().to_string();
     }
     if detail.contains("unknown field") {
         let bad = first_backticked(detail).unwrap_or_default();
@@ -270,12 +285,11 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
         if let Some(n) = near.first() {
             s.push_str(&format!("did you mean '{n}'? "));
         }
-        if !expected.is_empty() {
-            s.push_str(&format!("Valid fields here: {}. ", expected.join(", ")));
-        } else {
+        // The message lists the valid fields.
+        if expected.is_empty() {
             s.push_str("This takes no fields besides op. ");
         }
-        if let Some(e) = op.and_then(|o| example_line(o, env)) {
+        if let Some(e) = op.and_then(|o| example_only(o, env)) {
             s.push_str(&e);
         }
         return s.trim().to_string();
@@ -297,7 +311,7 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
     if detail.contains("expected value") || detail.contains("EOF while parsing") {
         return "the command is not valid JSON (check quotes, commas and brackets); each command is a JSON object like {\"op\":\"query\"}".into();
     }
-    match op.and_then(|o| example_line(o, env)) {
+    match op.and_then(|o| example_only(o, env)) {
         Some(e) => format!("check the value types. {e}"),
         None => format!("check the command against {}", env.ops_ref(None)),
     }
@@ -345,6 +359,23 @@ pub fn annotate_failure(reply: &mut Value, cmds: &Value, env: &dyn HintEnv) {
             e.insert("message".into(), Value::String(m));
         }
         e.insert("hint".into(), Value::String(hint));
+        slim_error(e);
+    }
+}
+
+/// Drops what a failed reply's error says twice: a parse error's `detail`
+/// (the parser's text, which the message carries; the hint is made from it
+/// first).
+pub fn slim_error(e: &mut serde_json::Map<String, Value>) {
+    if e.get("code").and_then(Value::as_str) == Some("parse") {
+        e.remove("detail");
+        // A list of allowed values is in the message already.
+        if e.get("expected")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.starts_with("one of "))
+        {
+            e.remove("expected");
+        }
     }
 }
 
@@ -393,7 +424,12 @@ pub fn nearest<'a, I: IntoIterator<Item = &'a str>>(
         .map(|c| {
             let lc = c.to_ascii_lowercase();
             let d = levenshtein(&lname, &lc);
-            let bonus = if !lname.is_empty() && (lc.contains(&lname) || lname.contains(&lc)) {
+            // A substring match counts only for names of 3 or more
+            // characters (a lone "y" is in "boundary" by chance).
+            let bonus = if lname.chars().count() >= 3
+                && lc.chars().count() >= 3
+                && (lc.contains(&lname) || lname.contains(&lc))
+            {
                 0
             } else {
                 1
@@ -450,6 +486,9 @@ mod tests {
             nearest("subdiv", ALL_OPS.iter().copied(), 1),
             vec!["subdivide"]
         );
+        // One letter is no hint ("y" is in "boundary" by chance).
+        let edges = ["border", "between", "vertical", "horizontal", "boundary"];
+        assert!(nearest("y", edges.iter().copied(), 1).is_empty());
     }
 
     #[test]

@@ -682,6 +682,10 @@ impl Session {
     pub fn apply_json(&mut self, input: &str) -> String {
         let mut touched = Vec::new();
         let mut any_brief = false;
+        // The objects as the call found them (shared, so this copies
+        // pointers): the brief summary lists only what changed.
+        let before = self.objects.clone();
+        let mut summary = None;
         let mut out = match serde_json::from_str::<Value>(input) {
             Err(e) => {
                 json!({"ok": false, "error": error_json(&CommandError::Parse { detail: e.to_string(), field: None, expected: None })})
@@ -710,7 +714,13 @@ impl Session {
                 }
                 self.batch_step = None;
                 let applied = results.len();
-                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &touched);
+                let mut cut = Vec::new();
+                if any_brief && failure.is_none() {
+                    let (objs, c) = self.brief_summary(&touched, &before);
+                    summary = Some(objs);
+                    cut = c;
+                }
+                let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &cut);
                 let mut out = match failure {
                     None => json!({"ok": true, "results": results}),
                     Some((i, e)) => json!({
@@ -728,9 +738,21 @@ impl Session {
                 Err(e) => json!({"ok": false, "error": error_json(&e)}),
             },
         };
-        if any_brief {
+        let brief = any_brief || self.opts.default_reply == ReplyMode::Brief;
+        if brief && out["ok"] == json!(false) {
+            // A failed batch was rolled back: what ran before it, and the
+            // objects it touched, are no longer news.
             if let Value::Object(m) = &mut out {
-                m.insert("objects".into(), self.brief_summary(&touched));
+                m.remove("results");
+                m.remove("applied");
+            }
+        } else if any_brief {
+            let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before).0);
+            if let Value::Object(m) = &mut out {
+                // Only objects the call changed; none when it changed none.
+                if !objs.is_empty() {
+                    m.insert("objects".into(), Value::Array(objs));
+                }
                 let h = self.history();
                 if h.redo > 0 {
                     m.insert("redo".into(), json!(h.redo));
@@ -3201,6 +3223,9 @@ impl Session {
                     q.volume = closed.then_some(v);
                     q.area = Some(a);
                     q.closed = Some(closed);
+                }
+                QueryItem::Closed => {
+                    q.closed = Some(o.evaluated().boundary_loops().is_empty());
                 }
                 QueryItem::Objects => unreachable!("handled above"),
             }

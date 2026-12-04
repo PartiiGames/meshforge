@@ -330,9 +330,11 @@ check(p.apply({ op: "delete_object", object: "vase_copy" }));
 
 `reply: "brief"` on a command (or `{ op: "set_limits", default_reply:
 "brief" }` for the session) makes each command answer in one short line,
-and the reply end with a summary per object touched (`tris`, `shells`,
-`boundary_loops`, rounded `bbox`). Errors stay full, so `check` works on
-both; base64 payloads are elided (use `exportGlb()` for bytes).
+and the reply end with a summary per object changed (`tris`, `shells`,
+`boundary_loops`, `bbox`; floats to 5 significant digits). A failed brief
+batch carries only `failed_index` and the `error` (with its `hint`), so
+`check` works on both; base64 payloads are elided (use `exportGlb()` for
+bytes).
 
 ```js
 const lamp = [

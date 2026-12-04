@@ -566,7 +566,12 @@ fn error_paths_print_fix_hints() {
         .as_str()
         .unwrap()
         .starts_with("command 1 (subdivide) failed"));
-    assert_eq!(j["results"].as_array().unwrap().len(), 1);
+    // Rolled back: no lines for what ran before it.
+    assert!(j.get("results").is_none(), "{j}");
+    assert_eq!(
+        j["note"],
+        "nothing was saved; fix command 1 and resend the whole batch"
+    );
 
     let j = assert_fixable(
         &run_in(
@@ -1239,7 +1244,11 @@ fn lindii_followups_cli() {
     assert_eq!(j["error"]["field"], "noise.seed");
     assert_eq!(j["error"]["expected"], "int");
     assert_eq!(j["failed_index"], 1);
-    assert!(r.stderr.contains("'noise.seed' takes int"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("noise.seed") && r.stderr.contains("(expected int)"),
+        "{}",
+        r.stderr
+    );
     // Unknown modifier type: the hint lists modifier types, not ops.
     let r = run_in(
         &d,
@@ -1880,7 +1889,8 @@ fn apply_batches_reply_brief_by_default() {
         None,
     );
     assert_eq!(e.json()["session"], "b.mfs");
-    // Errors stay full; the summary of what ran comes along.
+    // A failed batch: the error and its fix, nothing about what ran (it was
+    // rolled back), in a few hundred bytes.
     let bad = format!(r#"[{CUBE},{{"op":"extrude","object":"zz","distance":1}}]"#);
     let e = run_in(&d, &["apply", "-e", &bad], None);
     assert_eq!(e.code, 1);
@@ -1890,7 +1900,58 @@ fn apply_batches_reply_brief_by_default() {
         .as_str()
         .unwrap()
         .contains("does not exist"));
-    assert_eq!(j["objects"][0]["name"], "box");
+    assert!(
+        j["error"]["hint"].as_str().unwrap().contains("query"),
+        "{j}"
+    );
+    assert_eq!(j["error"]["available"], json!(["box"]), "{j}");
+    assert!(j.get("objects").is_none(), "{j}");
+    assert!(
+        e.stdout.len() < 450,
+        "{} bytes: {}",
+        e.stdout.len(),
+        e.stdout
+    );
+    // A parse error says each thing once: the field and its values in the
+    // message, the fix in the hint; the valid ops only for an unknown op.
+    let bad = format!(r#"[{CUBE},{{"op":"query","object":"box","include":["counts","closd"]}}]"#);
+    let e = run_in(&d, &["apply", "-e", &bad], None);
+    let j = e.json();
+    assert_eq!(j["error"]["field"], "include", "{j}");
+    let m = j["error"]["message"].as_str().unwrap();
+    assert!(m.contains("one of counts, bbox"), "{m}");
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(
+        h.starts_with("did you mean 'closed'?") && h.contains("Example:"),
+        "{h}"
+    );
+    assert!(
+        !h.contains("Valid ops") && !h.contains("counts, bbox"),
+        "{h}"
+    );
+    assert!(j["error"].get("detail").is_none() && j["error"].get("expected").is_none());
+    assert_eq!(
+        e.stdout.matches("volume").count(),
+        1,
+        "values once: {}",
+        e.stdout
+    );
+    assert!(
+        e.stdout.len() < 600,
+        "{} bytes: {}",
+        e.stdout.len(),
+        e.stdout
+    );
+    let e = run_in(&d, &["apply", "-e", r#"{"op":"extrud"}"#], None);
+    let j = e.json();
+    assert!(j["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("`extrude`"));
+    assert!(j["error"]["hint"]
+        .as_str()
+        .unwrap()
+        .starts_with("did you mean 'extrude'?"));
 }
 
 #[test]

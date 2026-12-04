@@ -28,9 +28,9 @@ declare module "meshforge" {
     message: string;
     /** The argument at fault (dotted path for nested keys, e.g. "noise.seed"). On: parse, invalid_argument, budget_exceeded. */
     field?: string;
-    /** The parser's own message. On: parse. */
+    /** The parser's own message (the runtime leaves it out: `message` carries it). On: parse. */
     detail?: string;
-    /** The type the field takes, with its bound when a number breaks it ("int, count >= 1"). On: parse. */
+    /** The type the field takes, with its bound when a number breaks it ("int, count >= 1"); a "one of ..." list is left out by the runtime (`message` carries it). On: parse. */
     expected?: string;
     /** What is accepted ("count >= 1", "< about 0.0500"). On: invalid_argument. */
     valid_range?: string;
@@ -606,8 +606,8 @@ declare module "meshforge" {
     op: "query";
     /** Object name. Default: none (session listing). */
     object?: string;
-    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "objects" | "modifiers" | "tags" | "volume" | "area">;
+    /** What to report. Default ["counts","bbox","selection"], or ["objects"] without an object. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */

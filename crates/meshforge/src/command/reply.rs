@@ -24,9 +24,10 @@
 //!   warnings are never cut.
 
 use super::types::*;
-use super::{mesh_tris, object_bboxes, Session};
+use super::{mesh_tris, object_bboxes, Session, SessionObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 /// How results are written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,12 +86,50 @@ const PAYLOAD: &[&str] = &[
     "skin",
 ];
 
-fn round4(x: f32) -> Value {
-    let r = ((x as f64) * 1e4).round() / 1e4;
+/// Significant digits of a float in a brief reply (`"reply":"full"` keeps
+/// every digit).
+pub const BRIEF_SIG_DIGITS: usize = 5;
+/// In a brief reply, a vector component (a number in a 3-number array:
+/// a position, size, normal, bbox corner) smaller than this reads 0.
+pub const BRIEF_VEC_EPS: f64 = 1e-6;
+
+/// `x` to [`BRIEF_SIG_DIGITS`] significant digits; an integer when whole.
+fn sig(x: f64) -> Value {
+    if x == 0.0 {
+        return json!(0);
+    }
+    if !x.is_finite() {
+        return json!(x);
+    }
+    let r: f64 = format!("{:.*e}", BRIEF_SIG_DIGITS - 1, x)
+        .parse()
+        .unwrap_or(x);
     if r.fract() == 0.0 && r.abs() < 1e15 {
         json!(r as i64)
     } else {
         json!(r)
+    }
+}
+
+/// Rounds every float in a brief line (see [`sig`], [`BRIEF_VEC_EPS`]).
+/// Integers (ids, counts) are left alone.
+pub(super) fn round_floats(v: &mut Value) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            *v = sig(n.as_f64().unwrap_or(0.0));
+        }
+        Value::Array(a) => {
+            let vec3 = a.len() == 3 && a.iter().all(Value::is_number);
+            for x in a.iter_mut() {
+                if vec3 && x.as_f64().is_some_and(|f| f.abs() < BRIEF_VEC_EPS) {
+                    *x = json!(0);
+                } else {
+                    round_floats(x);
+                }
+            }
+        }
+        Value::Object(m) => m.values_mut().for_each(round_floats),
+        _ => {}
     }
 }
 
@@ -164,7 +203,9 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     if !r.warnings.is_empty() {
         out.insert("warnings".into(), json!(r.warnings));
     }
-    Value::Object(out)
+    let mut out = Value::Object(out);
+    round_floats(&mut out);
+    out
 }
 
 /// Caps every list in a brief `query` payload at [`BRIEF_MAX_ITEMS`] and
@@ -211,17 +252,17 @@ const ECHO_KEYS: &[&str] = &[
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
 /// the news), an open shape (`closed` false) or a material that reached no
-/// face. `shown` names the objects the reply's summary lists: a line that
-/// made or removed an object the summary leaves out (it keeps the last
-/// [`BRIEF_MAX_OBJECTS`]) is news.
-pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
+/// face. `cut` names the changed objects the summary had no room for (it
+/// keeps the last [`BRIEF_MAX_OBJECTS`]): a line that made or removed one
+/// of them is news.
+pub(super) fn is_echo(line: &Value, cut: &[String]) -> bool {
     let Some(m) = line.as_object() else {
         return false;
     };
     let listed = |k: &str| {
         m.get(k).and_then(Value::as_array).is_none_or(|a| {
             a.iter()
-                .all(|n| n.as_str().is_some_and(|n| shown.contains(&n)))
+                .all(|n| n.as_str().is_some_and(|n| !cut.iter().any(|c| c == n)))
         })
     };
     m.keys().all(|k| ECHO_KEYS.contains(&k.as_str()))
@@ -239,17 +280,11 @@ pub(super) fn is_echo(line: &Value, shown: &[&str]) -> bool {
 /// results (`brief[i]` false) are never dropped as echoes. When anything
 /// was dropped, each kept line carries its `index` in the batch and the
 /// function returns true (the reply then says how many commands ran).
-pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[String]) -> bool {
-    let shown: Vec<&str> = touched
-        .iter()
-        .rev()
-        .take(BRIEF_MAX_OBJECTS)
-        .map(String::as_str)
-        .collect();
+pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], cut: &[String]) -> bool {
     let kept: Vec<(usize, Value)> = std::mem::take(lines)
         .into_iter()
         .enumerate()
-        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, &shown)))
+        .filter(|(i, l)| !(brief.get(*i).copied().unwrap_or(false) && is_echo(l, cut)))
         .collect();
     let total = brief.len();
     let tail = kept.len().saturating_sub(BRIEF_MAX_LINES);
@@ -282,38 +317,68 @@ pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], touched: &[
 }
 
 impl Session {
-    /// The final summary of `names` (objects the results named): one entry
-    /// per object, `{"name","deleted":true}` for one that is gone now.
-    pub(super) fn brief_summary(&self, names: &[String]) -> Value {
+    /// The final summary of `names` (objects the results named) that the
+    /// call changed, against `before` (the objects as the call found
+    /// them): one entry per object made or whose entry differs, and
+    /// `{"name","deleted":true}` for one that is gone now. An object made
+    /// and removed in the same call is left out. Also returns the names
+    /// the summary had no room for (it keeps the last
+    /// [`BRIEF_MAX_OBJECTS`]).
+    pub(super) fn brief_summary(
+        &self,
+        names: &[String],
+        before: &[Arc<SessionObject>],
+    ) -> (Vec<Value>, Vec<String>) {
         let mut objs = Vec::new();
+        let mut listed = Vec::new();
         for n in names {
-            match self.object(n) {
-                None => objs.push(json!({"name": n, "deleted": true})),
-                Some(o) => {
-                    let ev = o.evaluated();
-                    let mut m = Map::new();
-                    m.insert("name".into(), json!(n));
-                    m.insert("tris".into(), json!(mesh_tris(&ev)));
-                    m.insert("shells".into(), json!(ev.shell_ids().1));
-                    m.insert("boundary_loops".into(), json!(ev.boundary_loops().len()));
-                    if let (Some(b), _) = object_bboxes(o) {
-                        m.insert(
-                            "bbox".into(),
-                            json!([
-                                b.min.iter().map(|&x| round4(x)).collect::<Vec<_>>(),
-                                b.max.iter().map(|&x| round4(x)).collect::<Vec<_>>()
-                            ]),
-                        );
+            let old = before.iter().find(|o| &o.name == n);
+            let now = self.objects.iter().find(|o| &o.name == n);
+            let entry = match (old, now) {
+                (None, None) => continue,
+                (Some(_), None) => json!({"name": n, "deleted": true}),
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b) => continue,
+                (old, Some(o)) => {
+                    let e = summary_entry(o);
+                    if old.is_some_and(|a| summary_entry(a) == e) {
+                        continue;
                     }
-                    objs.push(Value::Object(m));
+                    e
                 }
-            }
+            };
+            objs.push(entry);
+            listed.push(n.clone());
         }
+        let mut cut = Vec::new();
         if objs.len() > BRIEF_MAX_OBJECTS {
             let n = objs.len() - BRIEF_MAX_OBJECTS;
             objs.drain(..n);
+            cut = listed.drain(..n).collect();
             objs.insert(0, truncated_marker(n));
         }
-        Value::Array(objs)
+        (objs, cut)
     }
+}
+
+/// One object's summary entry: `tris`, `shells`, `boundary_loops`, `bbox`
+/// (of what export writes).
+fn summary_entry(o: &SessionObject) -> Value {
+    let ev = o.evaluated();
+    let mut m = Map::new();
+    m.insert("name".into(), json!(o.name));
+    m.insert("tris".into(), json!(mesh_tris(&ev)));
+    m.insert("shells".into(), json!(ev.shell_ids().1));
+    m.insert("boundary_loops".into(), json!(ev.boundary_loops().len()));
+    if let (Some(b), _) = object_bboxes(o) {
+        m.insert(
+            "bbox".into(),
+            json!([
+                b.min.iter().map(|&x| x as f64).collect::<Vec<_>>(),
+                b.max.iter().map(|&x| x as f64).collect::<Vec<_>>()
+            ]),
+        );
+    }
+    let mut v = Value::Object(m);
+    round_floats(&mut v);
+    v
 }
