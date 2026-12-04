@@ -68,9 +68,9 @@ fuzz_target!(|data: &[u8]| {
             Flatten::Isometric
         },
         arap_iterations: b.below(24) as u32,
-        // Up to 0.04: wide margins with many charts take tens of seconds
-        // in the packer (known, found by this target; see the soak report).
-        margin: b.f32_in(0.0, 0.04),
+        // The full range the API allows (packing time is bounded since
+        // uv-pack-margin).
+        margin: b.f32_in(0.0, 0.2),
         rotation: [
             PackRotation::None,
             PackRotation::Ninety,
