@@ -262,12 +262,6 @@ Rather than relying on that, select by tag: every primitive tags its faces
 (`top`, `bottom`, `side`, `cap`, `front`, `back`, `left`, `right`; see
 "Tags"; the reply does not list them, to stay short).
 
-### delete_object
-
-```json
-{"op":"delete_object","object":"pillar"}
-```
-
 ### rename_object
 
 Renames an object; its geometry, selection, modifiers, materials, tags and
@@ -282,13 +276,19 @@ skeleton, not the object). A checkpoint keeps the name the object had when
 it was made: `restore` brings that name back.
 
 ```json
-{"op":"rename_object","object":"box","name":"crate"}
+{"op":"rename_object","object":"pillar","name":"column"}
 ```
 
-Result: `{"op":"rename_object","object":"crate","created_objects":["crate"],"deleted_objects":["box"],"changed_objects":["crate"],"counts":{...},...}`
+Result: `{"op":"rename_object","object":"column","created_objects":["column"],"deleted_objects":["pillar"],"changed_objects":["column"],"counts":{...},...}`
 (the new name in `created_objects`, the old one in `deleted_objects`, so
 a viewer redraws the object under its new name); brief:
-`{"op":"rename_object","object":"crate","ok":true,"new":["crate"],"deleted":["box"]}`.
+`{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}`.
+
+### delete_object
+
+```json
+{"op":"delete_object","object":"column"}
+```
 
 ### select
 
