@@ -3540,3 +3540,78 @@ the same run):
 
 Gate: the fair table with no cell more than 10° worse, skin-out
 (trunk and arm) no worse than W2, and the product test passing as written.
+
+### 21.6 W5 (collar rules v5), W2's files for hlab, and neck-through on the cut tops
+
+**W5** (`collar_v5`, `collar_standoff`, opt-in; branch `garment-transfer`
+f2a7e52), run on boat bx_6wnfpq9x:
+- the band cut to a 0.15·k sphere at the neck;
+- only the head (the eyes' parent) and above folded, into the joint under
+  the head;
+- the glue in its whole sphere, toward the skin's trunk share (the
+  collar keeps its own neck share), its share evened over 6 rounds;
+- the standoff band.
+
+| variant | worse | better | folds > 80 (hlab 1,628) | skin-out trunk / arm | head poses worse / better |
+|---|---|---|---|---|---|
+| W2 | 581 | 1,805 | 1,134 | 82.3 / 79.2 | 82 / 105 |
+| W5 = W5a | 1,278 | 1,075 | 1,879 | 81.9 / 79.0 | 202 / 23 |
+
+- **The outliers (ours, hlab):**
+  - older sweatshirt game arms raised: W2 169.9, W5 **47.6** (56.4);
+  - r51_random1 bomber hero arms raised: 166.1 → 122.4 (63.0);
+  - woman_htpack hoodie game squat: 154.7 → 157.4 (43.7);
+  - woman hoodie hero twist: 125.3 both (20.5).
+- **Standoff band (rule 4):** W5 and W5a are identical, so it never
+  changed a row.
+- **garment_synth:** passes with W5 (cape arms up 48.0 against the
+  preset's 63.0; CC0 top 20.6 against 27.0). W2 still fails it
+  (120.3, 62.1).
+- **Reading:** rule 1 (the sphere) is what the product test needs.
+  Rules 2–3 together cost the kit badly: tee game 84 → 223 worse, head
+  poses 82 → 202. Keeping `Neck1` and gluing only the trunk share leaves
+  the collar neck-heavy where hlab's is not. W5 does not beat W2, so it
+  is not sent.
+- **Next:** rule 1 alone on W2, then the glue's trunk-share target alone.
+
+**W2's weights for hlab** (`hlab-garment-weights/1`), boat bx_ftkuw3f6:
+- 96 files: 12 bodies × 4 tops × `weights_hero.tsv` / `weights_budget.tsv`.
+- Each row is the kit GLB's top primitive in order: 4 joint names
+  (`mixamorig:…`, `-` for an empty slot), then 4 weights, each f32
+  written exactly.
+- Checked before writing:
+  - row count = `top_vertices`;
+  - every row sums to 1 within 1e-4;
+  - seam copies agree within 1e-4;
+  - the text reads back bit for bit.
+- hlab's own 96 template files read through the same reader and match
+  their GLBs' 8-bit weights within 2/255.
+- The table from the same run is unchanged (581 / 1,805 / 1,134).
+- Determinism passes: the v5 refactor had changed W2's rounding in the
+  glue; fixed (fcffd02) and confirmed against the recorded hashes.
+- Packed at `.worktrees/cast/out/w2_weights.tar.xz` (6.3 MB, sha256
+  5542e838…5ea), hlab data, never committed.
+
+**Neck-through on hlab's cut tops** (`HLAB_GK_CUT`, boat bx_uj264whd):
+- the measure is hero_tee's: drawn skin within 0.14·k of the neck
+  joint; the posed normal ray hits the uncut top within 2 cm but not the
+  cut top within 3 mm;
+- our rows are carried through hlab's map (hlab re-cuts with our weights,
+  so its numbers are the reference);
+- both tops are scored without their correctives.
+
+| top | tier | over the bound (game 50 / phone 20), hlab / W2 | max hlab / W2 | mean hlab / W2 |
+|---|---|---|---|---|
+| tee | game | 0 / 0 | 42 / 36 | 21.0 / 21.1 |
+| tee | phone | 0 / 0 | 20 / 17 | 11.5 / 11.5 |
+| sweatshirt | game | 0 / 0 | 47 / 45 | 22.1 / 21.8 |
+| sweatshirt | phone | 14 / 9 | 28 / 27 | 13.5 / 13.1 |
+| hoodie | game | 21 / 8 | 78 / 68 | 26.7 / 26.5 |
+| hoodie | phone | 26 / 24 | 35 / 33 | 15.3 / 15.4 |
+| bomber | game | 19 / 17 | 78 / 88 | 26.2 / 27.4 |
+| bomber | phone | 65 / 62 | 41 / 42 | 16.6 / 17.3 |
+
+- hero_tee's own cells (htpack heroes, tee and sweatshirt, game and
+  phone): 0 over the bound in either (max hlab 35, W2 36).
+- W2 is more than 10 over hlab in 18 cells, 14 of them the bomber at game
+  in the head poses (head turn 11 → 36, head down 46 → 67).
