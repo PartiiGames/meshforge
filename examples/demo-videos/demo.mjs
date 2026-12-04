@@ -1,0 +1,992 @@
+// meshforge demo videos: one page, three demos (?video=1|2|3).
+// Every number on screen is measured in this page: meshforge runs here as
+// wasm (the published 0.3.1 browser runtime) and performance.now() times
+// each apply() call. record.mjs drives window.prepare() and
+// window.renderAt(t) frame by frame in headless Chromium.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import meshforge, { toThree } from 'meshforge';
+import { figureSteps, figureJoints, figureObjects, jacketCmds } from './figure.mjs';
+import { sceneSteps, machineSteps, machinePivots } from './scenes.mjs';
+
+const params = new URLSearchParams(location.search);
+const VIDEO = params.get('video') || '1';
+const W = 1920;
+const H = 1080;
+
+// ---------------------------------------------------------------- scene ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1f27);
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.05, 50);
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3026, 1.25));
+const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+sun.position.set(2.2, 4.5, 3.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -1.5, right: 1.5, top: 2.2, bottom: -0.5, near: 0.5, far: 12 });
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0x9fc4ff, 1.1);
+rim.position.set(-3, 2.5, -3.5);
+scene.add(rim);
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(2.2, 72),
+  new THREE.MeshStandardMaterial({ color: 0x2c333f, roughness: 0.95 }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ---------------------------------------------------------------- overlay ---
+const $ = (id) => document.getElementById(id);
+const VERSION = meshforge.version;
+const setTitle = (main, sub) => { $('title').innerHTML = `${main}<small>${sub}</small>`; };
+const setCaption = (html) => {
+  $('cap-t').innerHTML = html;
+  $('cap').style.display = html ? '' : 'none';
+};
+const setStep = (html) => { $('step').innerHTML = html; };
+const showLegend = (label) => {
+  $('legend').style.display = label ? 'block' : 'none';
+  if (label) $('legend-t').textContent = label;
+};
+const ms = (x) => (x < 10 ? x.toFixed(1) : Math.round(x).toString()) + ' ms';
+const num = (x) => x.toLocaleString('en-US');
+const smooth = (x) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
+
+const check = (r, what) => {
+  if (!r.ok) throw new Error(`${what}: ${r.error.code}: ${r.error.message} (${r.error.hint})`);
+  return r;
+};
+const timed = (s, cmds, what) => {
+  const t0 = performance.now();
+  const r = s.apply(cmds);
+  const dt = performance.now() - t0;
+  check(r, what);
+  return { r, dt };
+};
+
+function orbit(angle, radius, height, target) {
+  camera.position.set(target.x + Math.sin(angle) * radius, height, target.z + Math.cos(angle) * radius);
+  camera.lookAt(target);
+}
+
+// Polygon edges (not triangle diagonals) of a meshData() result.
+function polygonEdges(data) {
+  const p = data.positions;
+  const key = (i) => `${p[3 * i].toFixed(5)},${p[3 * i + 1].toFixed(5)},${p[3 * i + 2].toFixed(5)}`;
+  const edges = new Map();
+  const idx = data.indices;
+  for (let t = 0; t < idx.length / 3; t++) {
+    const f = data.triFaces[t];
+    for (let e = 0; e < 3; e++) {
+      const a = idx[3 * t + e];
+      const b = idx[3 * t + ((e + 1) % 3)];
+      const ka = key(a);
+      const kb = key(b);
+      const k = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+      const prev = edges.get(k);
+      if (!prev) edges.set(k, { a, b, faces: new Set([f]) });
+      else prev.faces.add(f);
+    }
+  }
+  const out = [];
+  for (const { a, b, faces } of edges.values()) {
+    if (faces.size === 1) {
+      // Both triangles of this edge belong to one polygon: a diagonal. Keep it
+      // only if it is open (a single triangle), which closed meshes never have.
+      continue;
+    }
+    out.push(p[3 * a], p[3 * a + 1], p[3 * a + 2], p[3 * b], p[3 * b + 1], p[3 * b + 2]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  return g;
+}
+
+const wireMat = new THREE.LineBasicMaterial({ color: 0x0b0d12, transparent: true, opacity: 0.32 });
+
+function makeObject(data) {
+  const mesh = toThree(THREE, data);
+  for (const m of mesh.material) {
+    m.emissive = new THREE.Color(0xffc861);
+    m.emissiveIntensity = 0;
+  }
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  const wire = new THREE.LineSegments(polygonEdges(data), wireMat);
+  const group = new THREE.Group();
+  group.add(mesh, wire);
+  group.userData.mesh = mesh;
+  return group;
+}
+
+function hashData(d) {
+  let h = d.positions.length * 31 + d.indices.length;
+  for (let i = 0; i < d.positions.length; i += 7) h = (h * 33 + Math.round(d.positions[i] * 1e5)) | 0;
+  return h;
+}
+
+// Bones of a loaded glTF, by name (GLTFLoader drops ':' from names).
+const normName = (n) => n.replace(/[^A-Za-z0-9_]/g, '');
+function bonesByName(root) {
+  const map = new Map();
+  root.traverse((o) => {
+    if (o.isBone) {
+      const k = normName(o.name);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(o);
+      o.userData.rest = o.quaternion.clone();
+    }
+  });
+  return map;
+}
+const tmpQ = new THREE.Quaternion();
+const tmpE = new THREE.Euler();
+const D2R = Math.PI / 180;
+// pose: { boneName: [xDeg, yDeg, zDeg] } (local; binds carry no rotation).
+function applyPose(bones, pose) {
+  for (const list of bones.values()) for (const b of list) b.quaternion.copy(b.userData.rest);
+  for (const [name, deg] of Object.entries(pose)) {
+    const list = bones.get(normName(name));
+    if (!list) throw new Error(`no bone ${name}`);
+    tmpE.set(deg[0] * D2R, deg[1] * D2R, deg[2] * D2R, 'XYZ');
+    tmpQ.setFromEuler(tmpE);
+    for (const b of list) b.quaternion.copy(b.userData.rest).multiply(tmpQ);
+  }
+}
+function mixPose(a, b, w) {
+  const out = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const x = a[k] || [0, 0, 0];
+    const y = b[k] || [0, 0, 0];
+    out[k] = [0, 1, 2].map((i) => x[i] + (y[i] - x[i]) * w);
+  }
+  return out;
+}
+// beats: [{ dur, pose, caption }]; each beat blends from the previous pose
+// over its first `blend` fraction, then holds.
+function poseAt(beats, t, blend = 0.45) {
+  let t0 = 0;
+  let prev = {};
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    if (t < t0 + b.dur || i === beats.length - 1) {
+      const w = smooth((t - t0) / (b.dur * blend));
+      return { pose: mixPose(prev, b.pose, w), beat: b, index: i };
+    }
+    t0 += b.dur;
+    prev = b.pose;
+  }
+  return { pose: {}, beat: null, index: -1 };
+}
+
+// Turbo-like ramp, 0 = deep blue, 1 = dark red (matches the CSS legend).
+const RAMP = [0x30123b, 0x4686fb, 0x1be5b5, 0xa4fc3c, 0xfbb938, 0xe4460a, 0x7a0403].map((c) => new THREE.Color(c));
+function ramp(w, out) {
+  const x = Math.min(0.9999, Math.max(0, w)) * (RAMP.length - 1);
+  const i = Math.floor(x);
+  return out.copy(RAMP[i]).lerp(RAMP[i + 1], x - i);
+}
+
+async function loadGlb(bytes) {
+  const loader = new GLTFLoader();
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const gltf = await loader.parseAsync(buf, '');
+  const skinned = [];
+  gltf.scene.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.frustumCulled = false;
+      if (o.isSkinnedMesh) skinned.push(o);
+    }
+  });
+  return { root: gltf.scene, skinned };
+}
+
+// Weight of one joint per vertex, as vertex colours on a copy of the material.
+function heatMaterials(skinned, boneName) {
+  const c = new THREE.Color();
+  return skinned.map((m) => {
+    const bones = m.skeleton.bones;
+    const target = bones.findIndex((b) => normName(b.name) === normName(boneName));
+    if (target < 0) throw new Error(`heat: no bone ${boneName}`);
+    const si = m.geometry.attributes.skinIndex;
+    const sw = m.geometry.attributes.skinWeight;
+    const col = new Float32Array(si.count * 3);
+    for (let v = 0; v < si.count; v++) {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (si.getComponent(v, k) === target) w += sw.getComponent(v, k);
+      ramp(w, c);
+      col.set([c.r, c.g, c.b], 3 * v);
+    }
+    m.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
+  });
+}
+
+// ------------------------------------------------- poke-through measure ---
+// Counts garment vertices that sit more than `tol` under the posed body's
+// surface (closest-triangle signed distance). Measured on the CPU with
+// three.js's own skinning (getVertexPosition), the same pose as rendered.
+function posedPositions(meshes) {
+  const pts = [];
+  const tris = [];
+  const v = new THREE.Vector3();
+  for (const m of meshes) {
+    m.updateMatrixWorld(true);
+    m.skeleton?.update();
+    const base = pts.length / 3;
+    const n = m.geometry.attributes.position.count;
+    for (let i = 0; i < n; i++) {
+      m.getVertexPosition(i, v);
+      v.applyMatrix4(m.matrixWorld);
+      pts.push(v.x, v.y, v.z);
+    }
+    const idx = m.geometry.index.array;
+    for (let i = 0; i < idx.length; i++) tris.push(base + idx[i]);
+  }
+  return { pts, tris };
+}
+function closestOnTri(p, a, b, c, out) {
+  // Ericson, Real-Time Collision Detection, 5.1.5.
+  const ab = new THREE.Vector3().subVectors(b, a);
+  const ac = new THREE.Vector3().subVectors(c, a);
+  const ap = new THREE.Vector3().subVectors(p, a);
+  const d1 = ab.dot(ap);
+  const d2 = ac.dot(ap);
+  if (d1 <= 0 && d2 <= 0) return out.copy(a);
+  const bp = new THREE.Vector3().subVectors(p, b);
+  const d3 = ab.dot(bp);
+  const d4 = ac.dot(bp);
+  if (d3 >= 0 && d4 <= d3) return out.copy(b);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return out.copy(a).addScaledVector(ab, d1 / (d1 - d3));
+  const cp = new THREE.Vector3().subVectors(p, c);
+  const d5 = ab.dot(cp);
+  const d6 = ac.dot(cp);
+  if (d6 >= 0 && d5 <= d6) return out.copy(c);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return out.copy(a).addScaledVector(ac, d2 / (d2 - d6));
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    return out.copy(b).addScaledVector(new THREE.Vector3().subVectors(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)));
+  }
+  const den = 1 / (va + vb + vc);
+  return out.copy(a).addScaledVector(ab, vb * den).addScaledVector(ac, vc * den);
+}
+function pokeThrough(bodyMeshes, garmentMeshes, tol = 0.001) {
+  const body = posedPositions(bodyMeshes);
+  const cell = 0.04;
+  const grid = new Map();
+  const P = (i) => new THREE.Vector3(body.pts[3 * i], body.pts[3 * i + 1], body.pts[3 * i + 2]);
+  const nt = body.tris.length / 3;
+  const A = [];
+  const B = [];
+  const C = [];
+  const N = [];
+  for (let t = 0; t < nt; t++) {
+    const a = P(body.tris[3 * t]);
+    const b = P(body.tris[3 * t + 1]);
+    const c = P(body.tris[3 * t + 2]);
+    A.push(a); B.push(b); C.push(c);
+    N.push(new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize());
+    const lo = [0, 1, 2].map((k) => Math.floor(Math.min(a.getComponent(k), b.getComponent(k), c.getComponent(k)) / cell));
+    const hi = [0, 1, 2].map((k) => Math.floor(Math.max(a.getComponent(k), b.getComponent(k), c.getComponent(k)) / cell));
+    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+      const k = `${x},${y},${z}`;
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(t);
+    }
+  }
+  const g = posedPositions(garmentMeshes);
+  // Garment glb vertices are split at seams: count unique positions.
+  const seen = new Set();
+  let total = 0;
+  const pokes = [];
+  const p = new THREE.Vector3();
+  const q = new THREE.Vector3();
+  for (let i = 0; i < g.pts.length / 3; i++) {
+    p.set(g.pts[3 * i], g.pts[3 * i + 1], g.pts[3 * i + 2]);
+    const key = `${p.x.toFixed(5)},${p.y.toFixed(5)},${p.z.toFixed(5)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    total++;
+    const cx = Math.floor(p.x / cell);
+    const cy = Math.floor(p.y / cell);
+    const cz = Math.floor(p.z / cell);
+    let best = Infinity;
+    let sign = 1;
+    const done = new Set();
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (let z = cz - 1; z <= cz + 1; z++) {
+      for (const t of grid.get(`${x},${y},${z}`) || []) {
+        if (done.has(t)) continue;
+        done.add(t);
+        closestOnTri(p, A[t], B[t], C[t], q);
+        const d = p.distanceTo(q);
+        if (d < best - 1e-9) {
+          best = d;
+          sign = Math.sign(N[t].dot(new THREE.Vector3().subVectors(p, q))) || 1;
+        }
+      }
+    }
+    if (best < cell && sign < 0 && best > tol) pokes.push({ x: p.x, y: p.y, z: p.z, depth: best });
+  }
+  return { total, pokes };
+}
+
+// ================================================================ video 1 ===
+// A step-by-step build: each step is one timed apply() batch; the preview
+// shows the objects after it, with the polygon wireframe and a flash on what
+// changed. opts: title, sub, intro, outro (s), step (s), view(t, phase, u),
+// introCaption, outroCaption(total), wire, onOutro(live), animate(u, live).
+async function buildDemo(stepsIn, opts) {
+  const s = meshforge.session({});
+  const steps = [];
+  let cmds = 0;
+  let total = 0;
+  let lastHash = new Map();
+  for (const st of stepsIn) {
+    const { dt } = timed(s, st.cmds, st.caption);
+    cmds += st.cmds.length;
+    total += dt;
+    const objs = new Map();
+    const changed = new Set();
+    let tris = 0;
+    for (const name of s.objects()) {
+      const d = s.meshData(name);
+      const h = hashData(d);
+      if (lastHash.get(name) !== h) changed.add(name);
+      objs.set(name, d);
+      tris += d.indices.length / 3;
+    }
+    lastHash = new Map([...objs].map(([n, d]) => [n, hashData(d)]));
+    steps.push({ caption: st.caption, ms: dt, n: st.cmds.length, objs, changed, tris });
+  }
+  const last = steps[steps.length - 1];
+  const INTRO = opts.intro ?? 2.5;
+  const STEP = opts.step ?? 2.6;
+  const OUTRO = opts.outro ?? 9;
+  const wireOpacity = opts.wire ?? 0.32;
+  let shown = -1;
+  const live = new Map();
+  const flash = new Map();
+  let outroStarted = false;
+  setTitle(opts.title, opts.sub);
+
+  function show(k) {
+    const st = steps[k];
+    for (const [name, g] of live) {
+      if (!st.objs.has(name) || st.changed.has(name)) {
+        scene.remove(g);
+        g.userData.mesh.geometry.dispose();
+        live.delete(name);
+      }
+    }
+    for (const [name, d] of st.objs) {
+      if (!live.has(name)) {
+        const g = makeObject(d);
+        scene.add(g);
+        live.set(name, g);
+      }
+      if (st.changed.has(name)) flash.set(name, k);
+    }
+  }
+  const summary = { ms: total, commands: cmds, tris: last.tris, objects: last.objs.size };
+
+  return {
+    duration: INTRO + STEP * steps.length + OUTRO,
+    times: steps.map((s1) => ({ step: s1.caption, ms: +s1.ms.toFixed(2), commands: s1.n })),
+    total: { ...summary, ms: +total.toFixed(2) },
+    renderAt(t) {
+      const k = Math.min(steps.length - 1, Math.floor((t - INTRO) / STEP));
+      if (t >= INTRO && k !== shown) {
+        show(k);
+        shown = k;
+      }
+      const t1 = INTRO + STEP * steps.length;
+      const inOutro = t >= t1;
+      if (t < INTRO) {
+        setCaption(opts.introCaption);
+        setStep('');
+      } else if (!inOutro) {
+        const st = steps[k];
+        setCaption(`${st.caption} · <b>${ms(st.ms)}</b>`);
+        setStep(`step ${k + 1} / ${steps.length}<br>${st.objs.size} objects · ${num(st.tris)} triangles`);
+      } else {
+        setCaption(opts.outroCaption(summary));
+        setStep(`done<br>${last.objs.size} objects · ${num(last.tris)} triangles`);
+        if (!outroStarted) {
+          outroStarted = true;
+          opts.onOutro?.(live);
+        }
+        opts.animate?.((t - t1) / OUTRO, live, t - t1);
+      }
+      const stepT = t - INTRO - STEP * Math.max(0, k);
+      for (const [name, g] of live) {
+        const fk = flash.get(name);
+        const amt = fk === k && !inOutro ? Math.max(0, 1 - stepT / 1.1) * 0.35 : 0;
+        for (const m of g.userData.mesh.material) m.emissiveIntensity = amt;
+      }
+      wireMat.opacity = inOutro ? wireOpacity * (1 - smooth((t - t1) / 1.5)) : wireOpacity;
+      opts.view(t, inOutro ? 'outro' : t < INTRO ? 'intro' : 'build', inOutro ? (t - t1) / OUTRO : 0);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
+async function prepare1() {
+  const target = new THREE.Vector3(0, 0.8, 0);
+  return buildDemo(figureSteps, {
+    title: `meshforge ${VERSION} · building a dressed mannequin`,
+    sub: 'JSON commands, run as wasm in headless Chromium, CPU only',
+    introCaption: `meshforge ${VERSION} in this browser: <b>${figureSteps.length} steps</b>, one command batch each`,
+    outroCaption: (x) => `dressed mannequin · ${num(x.tris)} triangles · <b>${x.commands} commands in ${ms(x.ms)}</b>`,
+    view(t, phase, u) {
+      const a = -0.55 + t * 0.045 + (phase === 'outro' ? smooth(u) * Math.PI * 2 : 0);
+      orbit(a, 4.3, 1.2, target);
+    },
+  });
+}
+
+// ================================================================ video 4 ===
+async function prepare4() {
+  scene.remove(ground);
+  scene.background = new THREE.Color(0x9cc3e0);
+  scene.fog = new THREE.Fog(0x9cc3e0, 12, 30);
+  Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 20 });
+  sun.position.set(4, 7, 3);
+  sun.shadow.camera.updateProjectionMatrix();
+  $('title').style.color = '#10202e';
+  $('step').style.color = '#24384a';
+  document.styleSheets[0].insertRule('#title small { color: #2c4256 !important; }');
+  const target = new THREE.Vector3(-0.4, 0.4, 0.4);
+  return buildDemo(sceneSteps, {
+    title: `meshforge ${VERSION} · a small island scene`,
+    sub: 'terrain, rocks, trees, a cottage and a bridge from JSON commands, run as wasm',
+    introCaption: `meshforge ${VERSION} in this browser: <b>${sceneSteps.length} steps</b>, one command batch each`,
+    outroCaption: (x) => `island scene · ${num(x.tris)} triangles · <b>${x.commands} commands in ${ms(x.ms)}</b>`,
+    wire: 0.12,
+    step: 2.5,
+    outro: 12,
+    view(t, phase, u) {
+      if (phase !== 'outro') {
+        orbit(0.6 + t * 0.02, 8.2, 4.2, target);
+      } else {
+        // Slow descending fly-around, ending low near the cottage.
+        const e = smooth(u);
+        const a = 0.6 + (2.5 + sceneSteps.length * 2.5) * 0.02 + e * 2.4;
+        const r = 8.2 - e * 2.6;
+        const tgt = new THREE.Vector3(-0.4 + e * 0.4, 0.4 + e * 0.15, 0.4);
+        orbit(a, r, 4.2 - e * 2.3, tgt);
+      }
+    },
+  });
+}
+
+// ================================================================ video 5 ===
+async function prepare5() {
+  const target = new THREE.Vector3(1.0, 0.75, 0);
+  const pivots = new Map();
+  const axisVec = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+  const demo = await buildDemo(machineSteps, {
+    title: `meshforge ${VERSION} · a robot arm and a gear train`,
+    sub: 'every part built from JSON commands in wasm; three.js turns them about their pivots',
+    introCaption: `meshforge ${VERSION} in this browser: <b>${machineSteps.length} steps</b>, one command batch each`,
+    outroCaption: (x) => `${x.objects} parts · ${num(x.tris)} triangles · <b>${x.commands} commands in ${ms(x.ms)}</b> · three.js moves the pivots`,
+    step: 2.4,
+    outro: 14,
+    onOutro(live) {
+      // Re-parent each moving part under a pivot group at its joint.
+      for (const [name, p] of Object.entries(machinePivots)) {
+        const g = new THREE.Group();
+        g.position.fromArray(p.at);
+        pivots.set(name, { g, p });
+      }
+      for (const [name, { g, p }] of pivots) {
+        const parent = p.parent ? pivots.get(p.parent) : null;
+        if (parent) {
+          parent.g.add(g);
+          g.position.sub(new THREE.Vector3().fromArray(parent.p.at));
+        } else {
+          scene.add(g);
+        }
+        const obj = live.get(name);
+        scene.remove(obj);
+        obj.position.fromArray(p.at).negate();
+        g.add(obj);
+      }
+    },
+    animate(u, live, t) {
+      const set = (name, rad) => {
+        const { g, p } = pivots.get(name);
+        g.quaternion.setFromAxisAngle(axisVec[p.axis], rad);
+      };
+      const w = smooth(Math.min(1, t / 1.2));
+      set('turret', w * Math.sin(t * 0.55) * 1.1);
+      set('upper', w * (0.25 + Math.sin(t * 0.8 + 0.5) * 0.35) - w * 0.25 * 0);
+      set('fore', w * (Math.sin(t * 1.1) * 0.6));
+      set('hand', t * 1.6 * w);
+      // Gears: A has 24 teeth, B 15; they turn opposite ways at 15:24.
+      const aA = t * 0.9;
+      set('gearA', aA);
+      set('gearB', -aA * (24 / 15) + Math.PI / 15);
+    },
+    view(t, phase, u) {
+      const a = 0.35 + t * 0.02 + (phase === 'outro' ? Math.sin(smooth(u) * Math.PI) * 0.6 : 0);
+      orbit(a, 4.6, 1.9, target);
+    },
+  });
+  return demo;
+}
+
+// ================================================================ video 2 ===
+async function prepare2() {
+  const s = meshforge.session({});
+  let build = 0;
+  let n = 0;
+  for (const st of figureSteps) {
+    build += timed(s, st.cmds, st.caption).dt;
+    n += st.cmds.length;
+  }
+  const skel = timed(s, { op: 'create_skeleton', name: 'rig', joints: figureJoints }, 'create_skeleton');
+  // One auto_weights per part, all in one batch (one apply call).
+  // Collar and buttons are small separate shells: they copy the shirt's
+  // weights (transfer_weights) so they ride on it.
+  const solids = figureObjects.filter((o) => o !== 'collar' && o !== 'buttons');
+  const aw = timed(s, [
+    ...solids.map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })),
+    { op: 'transfer_weights', object: 'collar', from: 'shirt' },
+    { op: 'transfer_weights', object: 'buttons', from: 'shirt' },
+  ], 'auto_weights');
+  let verts = 0;
+  for (const r of aw.r.results) verts += r.skin.vertices;
+  const t0 = performance.now();
+  const glb = s.exportGlb(figureObjects);
+  const exportMs = performance.now() - t0;
+  const { root, skinned } = await loadGlb(glb);
+  scene.add(root);
+  const bones = bonesByName(root);
+  const normalMats = skinned.map((m) => m.material);
+  const heat = heatMaterials(skinned, 'L_upperarm');
+  const ghost = skinned.map((m) => {
+    const g = m.material.clone();
+    g.transparent = true;
+    g.opacity = 0.3;
+    g.depthWrite = false;
+    return g;
+  });
+
+  // Bone sticks, drawn over the figure.
+  const stickMat = new THREE.MeshBasicMaterial({ color: 0xffd479, depthTest: false, transparent: true });
+  const jointMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+  const sticks = [];
+  const skelGroup = new THREE.Group();
+  for (const list of bones.values()) {
+    const b = list[0];
+    const sph = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), jointMat);
+    sph.renderOrder = 11;
+    skelGroup.add(sph);
+    const stick = b.parent?.isBone ? new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1, 8), stickMat) : null;
+    if (stick) {
+      stick.renderOrder = 10;
+      skelGroup.add(stick);
+    }
+    sticks.push({ b, sph, stick });
+  }
+  scene.add(skelGroup);
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+  function updateSticks(opacity) {
+    skelGroup.visible = opacity > 0.01;
+    stickMat.opacity = opacity;
+    jointMat.opacity = opacity;
+    root.updateMatrixWorld(true);
+    for (const { b, sph, stick } of sticks) {
+      b.getWorldPosition(va);
+      sph.position.copy(va);
+      if (stick) {
+        b.parent.getWorldPosition(vb);
+        stick.position.copy(va).add(vb).multiplyScalar(0.5);
+        const d = new THREE.Vector3().subVectors(va, vb);
+        stick.scale.set(1, Math.max(1e-4, d.length()), 1);
+        stick.quaternion.setFromUnitVectors(up, d.normalize());
+      }
+    }
+  }
+
+  const jointsMade = skel.r.result.skeleton.joints;
+  const glbKb = Math.round(glb.length / 1024);
+  const heatBeats = [
+    { dur: 1.2, pose: {} },
+    { dur: 2.6, pose: { L_upperarm: [0, 0, 70] } },
+    { dur: 2.6, pose: { L_upperarm: [-55, 0, 20], L_forearm: [-80, 0, 0] } },
+    { dur: 2.2, pose: {} },
+  ];
+  const poseBeats = [
+    { dur: 3.4, pose: { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80], L_shoulder: [0, 0, 10], R_shoulder: [0, 0, -10] }, caption: 'raise both arms' },
+    { dur: 3.4, pose: { L_upperarm: [-30, 0, 25], R_upperarm: [-30, 0, -25], L_forearm: [-100, 0, 0], R_forearm: [-100, 0, 0] }, caption: 'bend the elbows' },
+    { dur: 3.6, pose: { spine: [0, 20, 0], chest: [0, 20, 0], neck: [0, 15, 0], head: [8, 15, 0], L_upperarm: [-20, 0, 15], R_upperarm: [20, 0, -15] }, caption: 'turn the chest and head' },
+    { dur: 3.6, pose: { L_thigh: [-60, 0, 0], L_shin: [75, 0, 0], L_foot: [-10, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] }, caption: 'lift a knee' },
+    { dur: 3.6, pose: { hips: [0, 0, 0], L_thigh: [-75, 0, 4], R_thigh: [-75, 0, -4], L_shin: [95, 0, 0], R_shin: [95, 0, 0], L_foot: [-20, 0, 0], R_foot: [-20, 0, 0], spine: [20, 0, 0], L_upperarm: [-70, 0, 10], R_upperarm: [-70, 0, -10] }, caption: 'crouch: hips, knees and ankles' },
+    { dur: 3.4, pose: { spine: [0, 0, 12], chest: [0, 0, 10], R_upperarm: [0, 0, -150], R_forearm: [0, 0, -30], L_upperarm: [0, 0, 20], head: [0, 0, -8] }, caption: 'lean and reach' },
+    { dur: 2.6, pose: {}, caption: 'back to rest' },
+  ];
+  const crouchDrop = 0.31; // root offset so the crouch keeps its feet on the ground
+  const T = { intro: 3, skel: 4.5, aw: 4, heat: heatBeats.reduce((a, b) => a + b.dur, 0), exp: 3.5 };
+  const tPose0 = T.intro + T.skel + T.aw + T.heat + T.exp;
+  const duration = tPose0 + poseBeats.reduce((a, b) => a + b.dur, 0);
+  setTitle(`meshforge ${VERSION} · skeleton and skin weights`, 'create_skeleton + auto_weights in wasm; the skinned glTF posed by three.js');
+  const target = new THREE.Vector3(0, 0.8, 0);
+
+  return {
+    duration,
+    times: { build_ms: +build.toFixed(2), build_commands: n, create_skeleton_ms: +skel.dt.toFixed(2), auto_weights_ms: +aw.dt.toFixed(2), export_glb_ms: +exportMs.toFixed(2), glb_bytes: glb.length, weighted_vertices: verts, joints: jointsMade },
+    renderAt(t) {
+      let mats = normalMats;
+      let stick = 0;
+      let pose = {};
+      let drop = 0;
+      showLegend('');
+      if (t < T.intro) {
+        setCaption(`the mannequin from video 1, rebuilt: ${n} commands · <b>${ms(build)}</b>`);
+        setStep('');
+      } else if (t < T.intro + T.skel) {
+        const u = t - T.intro;
+        stick = smooth(u / 0.8);
+        mats = ghost;
+        setCaption(`create_skeleton: ${figureJoints.length} joints · <b>${ms(skel.dt)}</b>`);
+        setStep(`${jointsMade} joints incl. tips`);
+      } else if (t < T.intro + T.skel + T.aw) {
+        const u = t - T.intro - T.skel;
+        stick = 1 - smooth(u / 1.5);
+        mats = u < 0.6 ? ghost : normalMats;
+        setCaption(`auto skin weights: ${figureObjects.length} parts, ${num(verts)} vertices · <b>${ms(aw.dt)}</b>`);
+        setStep('auto_weights per part; collar and buttons<br>copy the shirt (transfer_weights)');
+      } else if (t < T.intro + T.skel + T.aw + T.heat) {
+        const u = t - T.intro - T.skel - T.aw;
+        mats = heat;
+        pose = poseAt(heatBeats, u).pose;
+        showLegend('left upper arm');
+        setCaption('one joint\'s weights as colour: the left upper arm');
+        setStep('heat map: weight per vertex');
+      } else if (t < tPose0) {
+        setCaption(`export_glb: skinned glTF, ${glbKb} KB · <b>${ms(exportMs)}</b>`);
+        setStep('three.js poses it from here');
+      } else {
+        const { pose: p, beat } = poseAt(poseBeats, t - tPose0);
+        pose = p;
+        const crouch = poseBeats[4].pose;
+        // How far into the crouch we are, from the knee angle.
+        drop = crouchDrop * ((p.L_shin?.[0] ?? 0) > 0 && (p.R_shin?.[0] ?? 0) > 0 ? Math.min(p.L_shin[0], p.R_shin[0]) / crouch.L_shin[0] : 0);
+        setCaption(`${beat.caption}`);
+        setStep('skinned in three.js<br>weights from meshforge');
+      }
+      skinned.forEach((m, i) => { m.material = mats[i]; });
+      applyPose(bones, pose);
+      root.position.y = -drop;
+      updateSticks(stick);
+      orbit(-0.4 + t * 0.03, 4.3, 1.2, target);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
+// ================================================================ video 3 ===
+async function prepare3cc0() {
+  const base = '/cc0/';
+  const text = async (f) => {
+    const r = await fetch(base + f);
+    if (!r.ok) throw new Error(`fetch ${f}: ${r.status}`);
+    return r.text();
+  };
+  const b64 = (str) => btoa(str);
+  const [bodyObj, topObj, shortsObj, skelTxt] = await Promise.all(['body_game.obj', 'top.obj', 'shorts.obj', 'skeleton.txt'].map(text));
+  // skeleton.txt: name parent_index x y z
+  const rows = skelTxt.split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => {
+    const [name, p, x, y, z] = l.trim().split(/\s+/);
+    return { name, p: +p, head: [+x, +y, +z] };
+  });
+  const kids = rows.map(() => 0);
+  rows.forEach((r) => { if (r.p >= 0) kids[r.p]++; });
+  const joints = rows.map((r, i) => {
+    const j = { name: r.name, head: r.head };
+    if (r.p >= 0) j.parent = rows[r.p].name;
+    if (!kids[i]) {
+      // A leaf gets a short tail along its parent's direction.
+      const ph = r.p >= 0 ? rows[r.p].head : [r.head[0], r.head[1] - 0.1, r.head[2]];
+      const d = r.head.map((v, k) => v - ph[k]);
+      const L = Math.hypot(...d) || 1;
+      j.tail = r.head.map((v, k) => v + (d[k] / L) * 0.03);
+    }
+    return j;
+  });
+
+  const s = meshforge.session({});
+  const imp = timed(s, [
+    { op: 'import_obj', name: 'body', data: b64(bodyObj) },
+    { op: 'import_obj', name: 'top', data: b64(topObj) },
+    { op: 'import_obj', name: 'shorts', data: b64(shortsObj) },
+  ], 'import');
+  check(s.apply([
+    { op: 'set_material', object: 'body', name: 'mannequin', color: [0.55, 0.47, 0.4], roughness: 0.65 },
+    { op: 'set_material', object: 'top', name: 'top', color: [0.75, 0.3, 0.05], roughness: 0.85 },
+    { op: 'set_material', object: 'shorts', name: 'shorts', color: [0.05, 0.12, 0.35], roughness: 0.85 },
+  ]), 'materials');
+  const counts = Object.fromEntries(['body', 'top', 'shorts'].map((o) => [o, check(s.apply({ op: 'query', object: o, include: ['counts'] }), 'query').result.query.counts]));
+  const skel = timed(s, { op: 'create_skeleton', name: 'rig', joints }, 'create_skeleton');
+  const aw = timed(s, { op: 'auto_weights', objects: ['body'], skeleton: 'rig' }, 'auto_weights');
+  const twTop = timed(s, { op: 'transfer_weights', object: 'top', from: 'body' }, 'transfer top');
+  const twShorts = timed(s, { op: 'transfer_weights', object: 'shorts', from: 'body' }, 'transfer shorts');
+  const t0 = performance.now();
+  const glb = s.exportGlb(['body', 'top', 'shorts']);
+  const exportMs = performance.now() - t0;
+  const { root, skinned } = await loadGlb(glb);
+  const FEET = 0.817;
+  root.position.y = FEET;
+  scene.add(root);
+  const bones = bonesByName(root);
+  const part = (name) => skinned.filter((m) => {
+    let o = m;
+    while (o && !/^(body|top|shorts)/.test(o.name)) o = o.parent;
+    return o && o.name.startsWith(name);
+  });
+  const bodyM = part('body');
+  const topM = part('top');
+  const shortsM = part('shorts');
+  if (!bodyM.length || !topM.length || !shortsM.length) throw new Error(`parts not found: ${skinned.map((m) => m.name)}`);
+
+  const P = (n) => `mixamorig:${n}`;
+  const beats = [
+    { dur: 3.4, pose: {}, caption: 'rest pose' },
+    { dur: 3.8, pose: { [P('LeftArm')]: [0, 0, 55], [P('RightArm')]: [0, 0, -55], [P('LeftShoulder')]: [0, 0, 8], [P('RightShoulder')]: [0, 0, -8] }, caption: 'arms up' },
+    { dur: 3.8, pose: { [P('Spine')]: [0, 18, 0], [P('Spine1')]: [0, 15, 0], [P('Spine2')]: [0, 12, 0], [P('Neck')]: [0, 10, 0], [P('LeftArm')]: [-25, 0, 20], [P('RightArm')]: [25, 0, -20] }, caption: 'twist the torso' },
+    { dur: 3.8, pose: { [P('LeftUpLeg')]: [-70, 0, 0], [P('LeftLeg')]: [80, 0, 0], [P('RightArm')]: [-35, 0, 0], [P('LeftArm')]: [30, 0, 0] }, caption: 'lift a knee' },
+    { dur: 3.8, pose: { [P('Spine')]: [25, 0, 0], [P('Spine1')]: [15, 0, 0], [P('LeftArm')]: [-40, 0, 10], [P('RightArm')]: [-40, 0, -10], [P('LeftForeArm')]: [-40, 0, 0], [P('RightForeArm')]: [-40, 0, 0] }, caption: 'bend forward' },
+    { dur: 3.8, pose: { [P('Spine')]: [0, 0, 15], [P('Spine1')]: [0, 0, 10], [P('RightArm')]: [0, 0, -110], [P('LeftArm')]: [0, 0, 10], [P('Head')]: [0, 0, -8] }, caption: 'side bend, arm overhead' },
+    { dur: 2.8, pose: {}, caption: 'back to rest' },
+  ];
+  // Measure at each beat's held pose (the same pose the frames show).
+  const measure = (pose) => {
+    applyPose(bones, pose);
+    root.updateMatrixWorld(true);
+    const top = pokeThrough(bodyM, topM);
+    const shorts = pokeThrough(bodyM, shortsM);
+    return { top, shorts };
+  };
+  const results = beats.map((b) => {
+    const m = measure(b.pose);
+    return { caption: b.caption, top: m.top.pokes.length, top_total: m.top.total, shorts: m.shorts.pokes.length, shorts_total: m.shorts.total, where: whereIs([...m.top.pokes, ...m.shorts.pokes]), maxDepthMm: +(Math.max(0, ...[...m.top.pokes, ...m.shorts.pokes].map((p) => p.depth)) * 1000).toFixed(1) };
+  });
+  applyPose(bones, {});
+
+  function whereIs(pokes) {
+    if (!pokes.length) return '';
+    // Name the region by the body landmark nearest to the pokes' centre.
+    const c = pokes.reduce((a, p) => [a[0] + p.x, a[1] + p.y, a[2] + p.z], [0, 0, 0]).map((v) => v / pokes.length);
+    const marks = [
+      ['the left armpit', 'LeftArm', -0.04], ['the right armpit', 'RightArm', -0.04],
+      ['the left shoulder', 'LeftArm', 0.03], ['the right shoulder', 'RightArm', 0.03],
+      ['the neckline', 'Neck', 0], ['the waist', 'Spine', 0], ['the chest', 'Spine2', 0],
+      ['the left hip', 'LeftUpLeg', 0], ['the right hip', 'RightUpLeg', 0],
+      ['the left thigh', 'LeftLeg', 0.2], ['the right thigh', 'RightLeg', 0.2],
+      ['the seat', 'Hips', -0.03],
+    ];
+    let best = null;
+    const v = new THREE.Vector3();
+    for (const [label, bone, dy] of marks) {
+      const b = bones.get(normName(P(bone)))?.[0];
+      if (!b) continue;
+      b.getWorldPosition(v);
+      v.y += dy;
+      const d = v.distanceTo(new THREE.Vector3(...c));
+      if (!best || d < best.d) best = { label, d };
+    }
+    return best.label;
+  }
+
+  const T = { intro: 3.5, rig: 4, xfer: 4.5 };
+  const tPose0 = T.intro + T.rig + T.xfer;
+  const duration = tPose0 + beats.reduce((a, b) => a + b.dur, 0);
+  setTitle(`meshforge ${VERSION} · clothes that follow the body`, 'CC0 MakeHuman body with a base-layer top and shorts; weights transferred body to garment');
+  const target = new THREE.Vector3(0, 0.95, 0);
+  const totalTop = results[0].top_total;
+  const totalShorts = results[0].shorts_total;
+
+  return {
+    duration,
+    times: { import_ms: +imp.dt.toFixed(2), create_skeleton_ms: +skel.dt.toFixed(2), auto_weights_ms: +aw.dt.toFixed(2), transfer_top_ms: +twTop.dt.toFixed(2), transfer_shorts_ms: +twShorts.dt.toFixed(2), export_glb_ms: +exportMs.toFixed(2), glb_bytes: glb.length, counts, joints: joints.length },
+    poke: results,
+    renderAt(t) {
+      let pose = {};
+      let camA = 0.5 + t * 0.03;
+      let radius = 3.0;
+      if (t < T.intro) {
+        setCaption(`import body, top and shorts (OBJ, ${num(counts.body.faces + counts.top.faces + counts.shorts.faces)} faces) · <b>${ms(imp.dt)}</b>`);
+        setStep('CC0 1.0 body (MakeHuman)');
+      } else if (t < T.intro + T.rig) {
+        setCaption(`create_skeleton (${joints.length} joints) · <b>${ms(skel.dt)}</b> · auto_weights on the body · <b>${ms(aw.dt)}</b>`);
+        setStep(`${num(counts.body.vertices)} body vertices`);
+      } else if (t < tPose0) {
+        setCaption(`transfer_weights body → top · <b>${ms(twTop.dt)}</b> · body → shorts · <b>${ms(twShorts.dt)}</b>`);
+        setStep('the garments copy the body\'s weights');
+      } else {
+        const { pose: p, index } = poseAt(beats, t - tPose0);
+        pose = p;
+        const r = results[index];
+        const n = r.top + r.shorts;
+        const msg = n === 0
+          ? 'no poke-through in this pose'
+          : `<b>poke-through at ${r.where} in this pose</b>: ${n} garment vertices under the skin (max ${r.maxDepthMm} mm)`;
+        setCaption(`${r.caption} · ${msg}`);
+        setStep(`measured per pose: garment vertices<br>under the skin (of ${num(totalTop + totalShorts)})`);
+      }
+      applyPose(bones, pose);
+      orbit(camA, radius, 1.35, target);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
+
+// ================================================================ video 3 ===
+// The mannequin (already dressed in shirt and trousers) gets a jacket made
+// with meshforge ops; the jacket copies the shirt's weights.
+async function prepare3() {
+  const s = meshforge.session({});
+  let build = 0;
+  for (const st of figureSteps) build += timed(s, st.cmds, st.caption).dt;
+  timed(s, { op: 'create_skeleton', name: 'rig', joints: figureJoints }, 'create_skeleton');
+  const solids = figureObjects.filter((o) => o !== 'collar' && o !== 'buttons');
+  const aw = timed(s, [
+    ...solids.map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })),
+    { op: 'transfer_weights', object: 'collar', from: 'shirt' },
+    { op: 'transfer_weights', object: 'buttons', from: 'shirt' },
+  ], 'auto_weights');
+  const jacket = timed(s, jacketCmds, 'jacket');
+  const jq = check(s.apply({ op: 'query', object: 'jacket', include: ['counts'] }), 'query').result.query.counts;
+  const tw = timed(s, { op: 'transfer_weights', object: 'jacket', from: 'shirt' }, 'transfer_weights');
+  const objs = [...figureObjects, 'jacket'];
+  const t0 = performance.now();
+  const glb = s.exportGlb(objs);
+  const exportMs = performance.now() - t0;
+  const { root, skinned } = await loadGlb(glb);
+  scene.add(root);
+  const bones = bonesByName(root);
+  const part = (name) => skinned.filter((m) => {
+    let o = m;
+    while (o && !objs.includes(o.name.replace(/_\d+$/, ''))) o = o.parent;
+    return o && o.name.replace(/_\d+$/, '') === name;
+  });
+  const jacketM = part('jacket');
+  const underM = [...part('shirt'), ...part('trousers')];
+  if (!jacketM.length || !underM.length) throw new Error(`parts not found: ${skinned.map((m) => m.name)}`);
+  for (const m of jacketM) {
+    m.material.emissive = new THREE.Color(0xffc861);
+    m.material.emissiveIntensity = 0;
+  }
+
+  const beats = [
+    { dur: 3.2, pose: {}, caption: 'rest pose' },
+    { dur: 3.6, pose: { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80], L_shoulder: [0, 0, 10], R_shoulder: [0, 0, -10] }, caption: 'arms up' },
+    { dur: 3.6, pose: { L_upperarm: [-40, 0, 20], R_upperarm: [-40, 0, -20], L_forearm: [-110, 0, 0], R_forearm: [-110, 0, 0] }, caption: 'elbows bent' },
+    { dur: 3.6, pose: { spine: [0, 22, 0], chest: [0, 22, 0], neck: [0, 12, 0], L_upperarm: [-20, 0, 15], R_upperarm: [20, 0, -15] }, caption: 'twist the torso' },
+    { dur: 3.6, pose: { spine: [28, 0, 0], chest: [15, 0, 0], L_upperarm: [-60, 0, 10], R_upperarm: [-60, 0, -10] }, caption: 'bend forward' },
+    { dur: 3.6, pose: { spine: [0, 0, 14], chest: [0, 0, 12], R_upperarm: [0, 0, -150], R_forearm: [0, 0, -25], L_upperarm: [0, 0, 15], head: [0, 0, -8] }, caption: 'side bend, arm overhead' },
+    { dur: 3.6, pose: { L_thigh: [-70, 0, 0], L_shin: [85, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] }, caption: 'lift a knee' },
+    { dur: 2.6, pose: {}, caption: 'back to rest' },
+  ];
+  const labels = {
+    hips: 'the hem', spine: 'the waist', chest: 'the chest', neck: 'the collar', head: 'the collar',
+    L_shoulder: 'the left shoulder', R_shoulder: 'the right shoulder', L_upperarm: 'the left armpit', R_upperarm: 'the right armpit',
+    L_forearm: 'the left elbow', R_forearm: 'the right elbow', L_thigh: 'the hem', R_thigh: 'the hem',
+  };
+  const near = (pokes) => {
+    if (!pokes.length) return '';
+    const c = new THREE.Vector3(...pokes.reduce((a, p) => [a[0] + p.x, a[1] + p.y, a[2] + p.z], [0, 0, 0]).map((v) => v / pokes.length));
+    let best = null;
+    const v = new THREE.Vector3();
+    for (const [k, label] of Object.entries(labels)) {
+      bones.get(k)[0].getWorldPosition(v);
+      const d = v.distanceTo(c);
+      if (!best || d < best.d) best = { d, label };
+    }
+    return best.label;
+  };
+  const results = beats.map((b) => {
+    applyPose(bones, b.pose);
+    root.updateMatrixWorld(true);
+    const r = pokeThrough(underM, jacketM);
+    return { caption: b.caption, pokes: r.pokes.length, of: r.total, where: near(r.pokes), maxDepthMm: +(Math.max(0, ...r.pokes.map((p) => p.depth)) * 1000).toFixed(1) };
+  });
+  applyPose(bones, {});
+
+  const T = { intro: 3.5, jacket: 4, xfer: 4 };
+  const tPose0 = T.intro + T.jacket + T.xfer;
+  const duration = tPose0 + beats.reduce((a, b) => a + b.dur, 0);
+  setTitle(`meshforge ${VERSION} · a jacket that follows the body`, 'garment built with meshforge ops; weights copied with transfer_weights; posed by three.js');
+  const target = new THREE.Vector3(0, 1.0, 0);
+  return {
+    duration,
+    times: { build_ms: +build.toFixed(2), auto_weights_ms: +aw.dt.toFixed(2), jacket_ms: +jacket.dt.toFixed(2), jacket_commands: jacketCmds.length, jacket_faces: jq.faces, jacket_vertices: jq.vertices, transfer_weights_ms: +tw.dt.toFixed(2), export_glb_ms: +exportMs.toFixed(2), glb_bytes: glb.length },
+    poke: results,
+    renderAt(t) {
+      let pose = {};
+      let jacketOn = t >= T.intro;
+      let glow = 0;
+      if (t < T.intro) {
+        setCaption(`the mannequin from video 2, skinned: auto_weights · <b>${ms(aw.dt)}</b>`);
+        setStep('shirt and trousers carry the weights');
+      } else if (t < T.intro + T.jacket) {
+        glow = Math.max(0, 1 - (t - T.intro) / 1.5) * 0.6;
+        setCaption(`a jacket: loft, loop cut, sweep the sleeves, mirror, union · ${jacketCmds.length} commands · <b>${ms(jacket.dt)}</b>`);
+        setStep(`${num(jq.faces)} faces`);
+      } else if (t < tPose0) {
+        glow = Math.max(0, 1 - (t - T.intro - T.jacket) / 1.5) * 0.6;
+        setCaption(`transfer_weights shirt → jacket · ${num(jq.vertices)} vertices · <b>${ms(tw.dt)}</b>`);
+        setStep('the jacket copies the shirt\'s weights');
+      } else {
+        const { pose: p, index } = poseAt(beats, t - tPose0);
+        pose = p;
+        const r = results[index];
+        const msg = r.pokes === 0
+          ? 'no poke-through in this pose'
+          : `<b>${r.maxDepthMm < 10 ? 'small ' : ''}poke-through at ${r.where}</b>: ${r.pokes} of ${num(r.of)} jacket vertices, up to ${r.maxDepthMm} mm`;
+        setCaption(`${r.caption} · ${msg}`);
+        setStep('measured in each pose: jacket vertices<br>inside the shirt or trousers');
+      }
+      for (const m of jacketM) {
+        m.visible = jacketOn;
+        m.material.emissiveIntensity = glow;
+      }
+      applyPose(bones, pose);
+      orbit(0.5 * Math.sin(t * 0.13), 3.3, 1.35, target);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- entry ---
+window.prepare = async () => {
+  const info = await meshforge.init();
+  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5 };
+  const demo = await demos[VIDEO]();
+  window.renderAt = demo.renderAt;
+  demo.renderAt(0);
+  const { renderAt, ...report } = demo;
+  return { version: info.version, ...report };
+};
+window.demoReady = true;

@@ -1,0 +1,11 @@
+{
+  "name": "meshforge-demo-videos",
+  "private": true,
+  "type": "module",
+  "description": "Headless recordings of meshforge demos (see README.md)",
+  "license": "MIT OR Apache-2.0",
+  "dependencies": {
+    "playwright": "1.57.0",
+    "three": "0.170.0"
+  }
+}
