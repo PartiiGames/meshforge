@@ -16,6 +16,9 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
    per changed object.
 3. Ops not below: `meshforge ops OP1 OP2` (one line each); unknown fields
    are errors. Index: `meshforge ops`.
+4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
+   faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
+   presentation render (no hatch, no depth cue).
 
 Y up, front +Z, metres; a prop sits on y = 0. Every object is exported:
 delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select again.

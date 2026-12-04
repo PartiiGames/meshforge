@@ -262,10 +262,32 @@ Rather than relying on that, select by tag: every primitive tags its faces
 (`top`, `bottom`, `side`, `cap`, `front`, `back`, `left`, `right`; see
 "Tags"; the reply does not list them, to stay short).
 
+### rename_object
+
+Renames an object; its geometry, selection, modifiers, materials, tags and
+skin stay as they are, and later commands use the new name. Undoable
+(`undo` brings the old name back). The new `name` must not be empty, and
+no other object may have it (`object_exists`: pick another name);
+renaming to the name the object already has changes nothing and adds a
+warning. Nothing else holds an object's name: ops that take a second
+object (`boolean` `with`, `transfer_weights` `from`, `join`) read it when
+they run, and a skinned object keeps its skeleton (the skin names the
+skeleton, not the object). A checkpoint keeps the name the object had when
+it was made: `restore` brings that name back.
+
+```json
+{"op":"rename_object","object":"pillar","name":"column"}
+```
+
+Result: `{"op":"rename_object","object":"column","created_objects":["column"],"deleted_objects":["pillar"],"changed_objects":["column"],"counts":{...},...}`
+(the new name in `created_objects`, the old one in `deleted_objects`, so
+a viewer redraws the object under its new name); brief:
+`{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}`.
+
 ### delete_object
 
 ```json
-{"op":"delete_object","object":"pillar"}
+{"op":"delete_object","object":"column"}
 ```
 
 ### select
@@ -1438,7 +1460,9 @@ Errors (`invalid_argument`, `field` names the section): fewer than 2
 sections; a first section without `points`; an outline with fewer than 3
 points, a repeated point, or no area (`sections[k].points`); a scale of 0
 (`sections[k]`); a section at the same place as the previous one
-(`sections[k]`); sections that enclose no volume (`sections`).
+(`sections[k]`); sections that enclose no volume (`sections`). A key of
+the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
+takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### create_text
 
@@ -1696,7 +1720,7 @@ these codes with their fields, generated from the parser.
 |---|---|
 | `parse` | not JSON, unknown `op`, unknown or missing field, wrong type; `field` is the full path of the bad key (`noise.seed`, `modifier.count`, `select.max_angle_deg`) and `expected` its type (`int`, `number[3]`, or for an unknown modifier type `one of subdivide, mirror, ...`; a number outside the field's bound adds it: `"expected":"int, count >= 1"` for `"count":-3`): `{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}` |
 | `unknown_object` | no such object; `available` lists the names |
-| `object_exists` | the name is taken |
+| `object_exists` | the name is taken; `free_name` is one that is free (`"crate.1"`, `"crate.2"`, ...) |
 | `face_not_found`, `vertex_not_found` | a bad id; the message gives the valid range |
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |

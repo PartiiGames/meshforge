@@ -1301,3 +1301,245 @@ fn query_volume_area_closed() {
     );
     assert_eq!(r["query"]["area"], 1.0);
 }
+
+#[test]
+fn rename_object_renames_and_undo_restores_the_old_name() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    cube(&mut s, "other");
+    ok(
+        &mut s,
+        json!({"op":"select","object":"a","select":{"tag":"top"}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"subdivide","levels":1}]}),
+    );
+    let before = s.object("a").unwrap().clone();
+    let undo_before = s.history().undo;
+    let r = ok(
+        &mut s,
+        json!({"op":"rename_object","object":"a","name":"b"}),
+    );
+    assert_eq!(r["object"], "b", "{r}");
+    assert_eq!(r["created_objects"], json!(["b"]), "{r}");
+    assert_eq!(r["deleted_objects"], json!(["a"]), "{r}");
+    assert_eq!(r["changed_objects"], json!(["b"]), "{r}");
+    assert_eq!(r["history"]["undo"], undo_before + 1, "{r}");
+    assert!(s.object("a").is_none());
+    // Everything but the name stays, and the object keeps its place.
+    let b = s.object("b").unwrap();
+    assert_eq!(b.mesh, before.mesh);
+    assert_eq!(b.selection, before.selection);
+    assert_eq!(b.modifiers.entries(), before.modifiers.entries());
+    assert_eq!(s.objects[0].name, "b");
+    // The new name works for later commands; the old one does not.
+    let t = ok(
+        &mut s,
+        json!({"op":"transform","object":"b","target":"object","translate":[1,0,0]}),
+    );
+    assert_eq!(t["object"], "b");
+    let e = err(
+        &mut s,
+        json!({"op":"transform","object":"a","target":"object","translate":[1,0,0]}),
+    );
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // Undo the transform, then the rename: the old name comes back.
+    ok(&mut s, json!({"op":"undo"}));
+    let u = ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(u["reverted"], json!(["rename_object a"]), "{u}");
+    assert!(
+        u["changed_objects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("a")),
+        "{u}"
+    );
+    assert_eq!(u["deleted_objects"], json!(["b"]), "{u}");
+    assert!(s.object("b").is_none());
+    let a = s.object("a").unwrap();
+    assert_eq!(a.mesh, before.mesh);
+    assert_eq!(a.selection, before.selection);
+    assert_eq!(a.modifiers.entries(), before.modifiers.entries());
+    assert_eq!(s.objects[0].name, "a");
+    // Redo renames it again.
+    let r = ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(r["deleted_objects"], json!(["a"]), "{r}");
+    assert!(s.object("a").is_none() && s.object("b").is_some());
+    assert_eq!(s.object("b").unwrap().mesh, before.mesh);
+    // A batch that fails after a rename keeps the rename (like any command
+    // before the failing one); undo reverts it.
+    let out: Value = serde_json::from_str(
+        &s.apply_json(
+            &json!([
+                {"op":"rename_object","object":"b","name":"c"},
+                {"op":"extrude","object":"nope","distance":1}
+            ])
+            .to_string(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(out["ok"], false, "{out}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.object("b").is_some() && s.object("c").is_none());
+}
+
+#[test]
+fn rename_object_errors_say_how_to_fix() {
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    cube(&mut s, "b");
+    let undo = s.history().undo;
+    // Taken by another object.
+    let e = err(
+        &mut s,
+        json!({"op":"rename_object","object":"a","name":"b"}),
+    );
+    assert_eq!(e["code"], "object_exists", "{e}");
+    assert_eq!(e["name"], "b", "{e}");
+    // No such object (checked before the name).
+    let e = err(
+        &mut s,
+        json!({"op":"rename_object","object":"zz","name":"b"}),
+    );
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    assert_eq!(e["available"], json!(["a", "b"]), "{e}");
+    // Empty name: rejected like create_primitive's.
+    for name in ["", "  "] {
+        let e = err(
+            &mut s,
+            json!({"op":"rename_object","object":"a","name":name}),
+        );
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert_eq!(e["field"], "name", "{e}");
+    }
+    // Missing name: a parse error naming it.
+    let e = err(&mut s, json!({"op":"rename_object","object":"a"}));
+    assert_eq!(e["code"], "parse", "{e}");
+    assert_eq!(e["field"], "name", "{e}");
+    // Its own name: nothing changes, no undo step, a warning.
+    let r = ok(
+        &mut s,
+        json!({"op":"rename_object","object":"a","name":"a"}),
+    );
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("nothing changed"),
+        "{r}"
+    );
+    assert!(r.get("deleted_objects").is_none(), "{r}");
+    assert_eq!(s.history().undo, undo);
+    assert!(s.object("a").is_some() && s.object("b").is_some());
+}
+
+#[test]
+fn loft_section_shape_errors_name_the_section_and_key() {
+    let mut s = Session::new();
+    let sq = json!([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]);
+    // What an agent sent: offset as [x, z].
+    let e = err(
+        &mut s,
+        json!({"op":"loft","name":"hull","sections":[{"y":-1.5,"scale":[0.72,0.85],"offset":[0,-0.12],"points":sq},{"y":-1,"offset":[0,-0.04]}]}),
+    );
+    assert_eq!(e["code"], "parse", "{e}");
+    assert_eq!(e["field"], "sections[0].offset", "{e}");
+    assert_eq!(e["expected"], "number[3]", "{e}");
+    let m = e["message"].as_str().unwrap();
+    assert!(
+        m.starts_with("invalid command: sections[0].offset: ") && m.contains("length 3"),
+        "{m}"
+    );
+    // A later section, and the other keys with two shapes.
+    for (cmd, field, expected) in [
+        (
+            json!({"op":"loft","sections":[{"points":sq},{"y":1},{"y":2,"offset":[0,1]}]}),
+            "sections[2].offset",
+            "number[3]",
+        ),
+        (
+            json!({"op":"loft","sections":[{"points":sq},{"y":1,"rotate_deg":[0,10]}]}),
+            "sections[1].rotate_deg",
+            "number | number[3]",
+        ),
+        (
+            json!({"op":"loft","sections":[{"points":sq},{"y":1,"scale":[1,2,3]}]}),
+            "sections[1].scale",
+            "number | number[2]",
+        ),
+        (
+            json!({"op":"loft","sections":[{"points":[[0,0,0],[1,0,0],[0,1,0]]},{"y":1}]}),
+            "sections[0].points",
+            "number[2][]",
+        ),
+        (
+            json!({"op":"loft","sections":[{"points":sq},{"y":"1"}]}),
+            "sections[1].y",
+            "number",
+        ),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["code"], "parse", "{cmd}: {e}");
+        assert_eq!(e["field"], field, "{cmd}: {e}");
+        assert_eq!(e["expected"], expected, "{cmd}: {e}");
+        assert!(e["message"].as_str().unwrap().contains(field), "{cmd}: {e}");
+    }
+    // An unknown section key is named with its section.
+    let e = err(
+        &mut s,
+        json!({"op":"loft","sections":[{"points":sq},{"height":1}]}),
+    );
+    assert_eq!(e["field"], "sections[1].height", "{e}");
+    // Joints get the same paths.
+    let e = err(
+        &mut s,
+        json!({"op":"create_skeleton","name":"r","joints":[{"name":"a","head":[0,0,0]},{"name":"b","parent":"a","head":[0,1]}]}),
+    );
+    assert_eq!(e["field"], "joints[1].head", "{e}");
+    // Valid sections parse as before (both shapes of scale and rotate_deg).
+    ok(
+        &mut s,
+        json!({"op":"loft","name":"ok","sections":[{"points":sq,"offset":[0,0,0.1],"scale":[1,0.8]},{"y":1,"scale":0.5,"rotate_deg":15},{"y":2,"rotate_deg":[0,0,10]}]}),
+    );
+    assert_eq!(s.objects.len(), 1);
+}
+
+#[test]
+fn rename_object_accounts_a_copy_on_write() {
+    // Unshared: the rename copies nothing and its undo step is tiny.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":64,"rings":32}),
+    );
+    let before = s.history_bytes();
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"ball","name":"orb"}),
+    );
+    let unshared = s.history_bytes() - before;
+    // (The call's own snapshot for the brief reply shares the object for a
+    // moment; that copy is gone when the call returns and does not count.)
+    assert!(unshared < 512, "unshared rename costs {unshared} bytes");
+    // A checkpoint shares the object: the rename copies it (the name lives
+    // in the shared object), and the history counts the copy.
+    ok(&mut s, json!({"op":"checkpoint","name":"c"}));
+    let before = s.history_bytes();
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"orb","name":"globe"}),
+    );
+    let shared = s.history_bytes() - before;
+    let mesh = approx_mesh_bytes(&s.object("globe").unwrap().mesh);
+    assert!(s.history_bytes() < 4 * mesh, "counted once, not per holder");
+    assert!(
+        shared >= mesh,
+        "shared rename counted {shared} of {mesh} bytes"
+    );
+    // Undo and redo still work, with the copy accounted both ways.
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.object("orb").is_some());
+    ok(&mut s, json!({"op":"redo"}));
+    assert!(s.object("globe").is_some());
+}

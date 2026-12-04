@@ -66,6 +66,14 @@ pub enum Command {
         /// Object name.
         object: String,
     },
+    /// Renames an object. Its geometry, selection, modifiers, materials,
+    /// tags and skin stay as they are.
+    RenameObject {
+        /// Current name.
+        object: String,
+        /// New name (must not be empty or taken by another object).
+        name: String,
+    },
     /// Extrudes faces along their normals (region extrude).
     Extrude {
         /// Object name.
@@ -1211,6 +1219,7 @@ pub enum SectionRotate {
 pub const ALL_OPS: &[&str] = &[
     "create_primitive",
     "delete_object",
+    "rename_object",
     "extrude",
     "subdivide",
     "mirror",
@@ -1270,6 +1279,7 @@ impl Command {
         match self {
             Command::CreatePrimitive { .. } => "create_primitive",
             Command::DeleteObject { .. } => "delete_object",
+            Command::RenameObject { .. } => "rename_object",
             Command::Extrude { .. } => "extrude",
             Command::Subdivide { .. } => "subdivide",
             Command::Mirror { .. } => "mirror",

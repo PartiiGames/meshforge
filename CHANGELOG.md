@@ -44,6 +44,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- `rename_object` (`{"op":"rename_object","object":"a","name":"b"}`):
+  undoable, `object_exists` if the name is taken (the hint suggests a free
+  name).
+- `preview --style beauty` (and `apply --preview OUT.png --style
+  beauty`): a presentation render without the back-face hatch or depth cue,
+  key + fill + hemisphere lighting, 2x2 anti-aliasing; the JSON reply has the
+  same fields plus `"style"`. `debug` stays the default.
+- A primitive kind used as an op (`{"op":"torus"}`, `meshforge ops torus`)
+  gets a hint to use `create_primitive` with that `kind`.
+- `loft` section errors name the section and field (`field:
+  "sections[0].offset"`) and the hint shows a correct section.
+
 - `query` scene table: `"objects":"*"` (or a list of names, or no
   `object`) returns `query.scene`, one row per object with what `include`
   asks for (`bbox` as `[min, max]`, `counts` as `tris` / `shells`,
@@ -85,7 +97,15 @@ For game code written against rc.1, the short upgrade guide is
   from below and behind. New headless check
   `web/runtime/test/lighting-headless.mjs` (gate and release-check): a cube
   and a metal sphere from 14 directions, no face below luminance 0.15.
-
+- `preview`: closed, correctly wound meshes no longer show magenta specks
+  along their outlines or where parts touch (a back face won the exact
+  depth tie on its own silhouette edge; the front face wins now).
+- `preview`: the rasteriser left 1-pixel cracks on some shared triangle
+  edges (a quad's diagonal), letting a back face or the background show
+  through; shared edges are now watertight, each pixel drawn once.
+- `preview`: steep but continuous faces (a seat at 128 px, a roof slope
+  seen nearly edge-on) were painted black by the depth-cue outline; it now
+  outlines only real depth jumps.
 - Bevel overlap clamping is per cluster of edges that can meet, not one
   scale for the whole bevel: a tight spot (e.g. the tiny facets of a
   drilled hole's rim caught by an `edges: between` selector) no longer

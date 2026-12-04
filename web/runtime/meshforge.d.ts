@@ -309,6 +309,15 @@ declare module "meshforge" {
     /** Object name. */
     object: string;
   }
+  /** Renames an object (undoable); its geometry, selection, modifiers, materials, tags and skin stay. The reply lists the new name in created_objects and the old one in deleted_objects.
+   *  @example {"name":"crate","object":"box","op":"rename_object"} */
+  export interface RenameObjectCommand {
+    op: "rename_object";
+    /** The object's current name. */
+    object: string;
+    /** The new name: not empty, not taken by another object (object_exists). The same name is a no-op with a warning. */
+    name: string;
+  }
   /** Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.
    *  @example {"distance":0.2,"faces":[3],"object":"box","op":"extrude"} */
   export interface ExtrudeCommand {
@@ -1069,6 +1078,7 @@ declare module "meshforge" {
   export type Command =
     | CreatePrimitiveCommand
     | DeleteObjectCommand
+    | RenameObjectCommand
     | ExtrudeCommand
     | SubdivideCommand
     | MirrorCommand

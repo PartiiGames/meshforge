@@ -28,6 +28,8 @@ pub struct RunArgs {
     pub preview_highlight: bool,
     /// `--preview` without `--no-materials`.
     pub preview_materials: bool,
+    /// --style: debug (hatch, depth cue) or beauty.
+    pub preview_style: render::Style,
     pub keep_base64: bool,
     /// `--full`: full replies (brief is the default for every command).
     pub full: bool,
@@ -576,20 +578,29 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             opts.wireframe = a.preview_wireframe;
             opts.highlight = a.preview_highlight;
             opts.materials = a.preview_materials;
+            opts.style = a.preview_style;
+            opts.depth_cue = a.preview_style == render::Style::Debug;
             let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
             let png = render::render_session(&session, &names, &opts)?;
             write_file(path, &png.bytes)?;
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
             if png.back_faces_visible > 0 {
                 eprintln!(
-                    "warning: {path}: {} visible back faces ({} px, magenta hatch): flipped normals or open geometry seen from inside",
-                    png.back_faces_visible, png.back_face_pixels
+                    "warning: {path}: {} visible back faces ({} px, {}): flipped normals or open geometry seen from inside",
+                    png.back_faces_visible,
+                    png.back_face_pixels,
+                    if opts.style == render::Style::Debug {
+                        "magenta hatch"
+                    } else {
+                        "not drawn in --style beauty; debug hatches them"
+                    }
                 );
             }
             let mut pv = json!({"path": path, "width": png.width, "height": png.height,
                 "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
                 "highlight": opts.highlight, "wireframe": opts.wireframe,
-                "depth_cue": opts.depth_cue, "materials": opts.materials});
+                "depth_cue": opts.depth_cue, "materials": opts.materials,
+                "style": opts.style.name()});
             if let Some(o) = pv.as_object_mut() {
                 o.extend(png.back_faces_json());
             }

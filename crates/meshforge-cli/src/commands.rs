@@ -186,6 +186,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "duplicate",
             "join",
             "delete_object",
+            "rename_object",
         ],
     ),
     (
@@ -373,12 +374,22 @@ fn resolve(name: &str) -> CliResult<&'static str> {
     if let Some((_, o)) = schema::OP_ALIASES.iter().find(|(a, _)| *a == name) {
         return Ok(o);
     }
+    Err(unknown_op(name))
+}
+
+/// The usage error for an op name that is not an op: a primitive's name
+/// points to create_primitive; anything else gets the nearest ops.
+fn unknown_op(name: &str) -> CliError {
+    if let Some(h) = meshforge::command::hints::primitive_instead(name, None) {
+        return CliError::usage(format!("unknown op '{name}'"))
+            .hint(format!("{h} (more: 'meshforge ops create_primitive')"));
+    }
     let near = apidoc::nearest(name, ALL_OPS.iter().copied(), 3);
     let mut h = format!("valid ops: {}", ALL_OPS.join(", "));
     if !near.is_empty() {
         h = format!("did you mean '{}'? {h}", near.join("' or '"));
     }
-    Err(CliError::usage(format!("unknown op '{name}'")).hint(h))
+    CliError::usage(format!("unknown op '{name}'")).hint(h)
 }
 
 /// `meshforge ops [OP...] [--sig] [--all]` (JSON format).
@@ -523,10 +534,6 @@ pub fn export(format: &str, ops: &[String]) -> CliResult<Out> {
         }
     };
     use meshforge::command::schema_export as ex;
-    let unknown = |name: &str| {
-        CliError::usage(format!("unknown op '{name}'"))
-            .hint(format!("valid ops: {}", ALL_OPS.join(", ")))
-    };
     let (json, text) = match (format, op) {
         ("json-schema", None) => {
             let v = ex::json_schema();
@@ -536,7 +543,7 @@ pub fn export(format: &str, ops: &[String]) -> CliResult<Out> {
         ("json-schema", Some(name)) => {
             let spec = ex::available_ops()
                 .find(|s| s.op == name)
-                .ok_or_else(|| unknown(name))?;
+                .ok_or_else(|| unknown_op(name))?;
             let v = ex::op_json_schema(spec);
             let t = serde_json::to_string_pretty(&v).unwrap_or_default();
             (v, t)

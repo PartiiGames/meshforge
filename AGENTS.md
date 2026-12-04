@@ -40,9 +40,13 @@ CLI details: [docs/cli.md](docs/cli.md).
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
-   and iso views into one PNG. Back faces are hatched magenta; the reply's
-   `back_faces_visible` should be 0 for a closed, correctly wound prop.
-   `--highlight-selection` shows what is selected.
+   and iso views into one PNG. This default `debug` style is for checking:
+   back faces are hatched magenta; the reply's `back_faces_visible` should
+   be 0 for a closed, correctly wound prop, and a depth cue darkens far
+   surfaces and outlines depth jumps. `--highlight-selection` shows what is
+   selected. For a picture to show someone, `--style beauty` draws back
+   faces in their material colour, with soft key + fill + sky lighting,
+   anti-aliasing and no depth cue (the reply still counts back faces).
 6. **Undo instead of patching.** `{"op":"undo"}` (or `"steps":N`) returns to
    the last good state, selection included.
 7. **Ship.** `export_glb` (or `-o file.glb` on the CLI), then

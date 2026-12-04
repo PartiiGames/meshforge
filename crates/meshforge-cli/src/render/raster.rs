@@ -23,6 +23,50 @@ pub struct Sv {
     pub z: f32,
 }
 
+/// One triangle edge in canonical form: its endpoints sorted (by x, then
+/// y), so both triangles sharing the edge evaluate the same function bit
+/// for bit, with opposite signs (`flip`).
+#[derive(Clone, Copy)]
+struct Edge {
+    px: f32,
+    py: f32,
+    dx: f32,
+    dy: f32,
+    /// -1 when the endpoints were swapped to sort them.
+    flip: f32,
+}
+
+impl Edge {
+    fn new(p: Sv, q: Sv) -> Edge {
+        let (p, q, flip) = if (p.x, p.y) <= (q.x, q.y) {
+            (p, q, 1.0)
+        } else {
+            (q, p, -1.0)
+        };
+        Edge {
+            px: p.x,
+            py: p.y,
+            dx: q.x - p.x,
+            dy: q.y - p.y,
+            flip,
+        }
+    }
+
+    /// Twice the signed area of (p, q, (x, y)) for the sorted endpoints.
+    #[inline]
+    fn eval(&self, x: f32, y: f32) -> f32 {
+        self.dx * (y - self.py) - self.dy * (x - self.px)
+    }
+}
+
+/// Twice the signed area of (p, q, (x, y)); `edge(p, q) == -edge(q, p)`
+/// exactly.
+#[cfg(test)]
+fn edge(p: Sv, q: Sv, x: f32, y: f32) -> f32 {
+    let e = Edge::new(p, q);
+    e.flip * e.eval(x, y)
+}
+
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -62,10 +106,17 @@ impl Canvas {
 
     /// [`Canvas::triangle`] that records `id` where it wins the depth test
     /// (when the canvas keeps ids).
-    pub fn triangle_id(
+    pub fn triangle_id(&mut self, v: [Sv; 3], id: u32, shade: impl FnMut(f32, f32, f32) -> Rgb) {
+        self.triangle_zoff(v, id, |_, _, _| 0.0, shade);
+    }
+
+    /// [`Canvas::triangle_id`] with a per-pixel depth offset `zoff(b0, b1,
+    /// b2)` added before the depth test (and stored in the z-buffer).
+    pub fn triangle_zoff(
         &mut self,
         v: [Sv; 3],
         id: u32,
+        mut zoff: impl FnMut(f32, f32, f32) -> f32,
         mut shade: impl FnMut(f32, f32, f32) -> Rgb,
     ) {
         let [a, b, c] = v;
@@ -81,17 +132,39 @@ impl Canvas {
         if minx > maxx || miny > maxy {
             return;
         }
+        // Edges opposite a, b, c. A pixel centre on an edge (value exactly
+        // 0) goes to the triangle on the edge's positive side only (`own`):
+        // the same as nudging the sample by (-0, +0) towards +y, so every
+        // pixel of a closed fan of triangles is drawn exactly once, and the
+        // ids do not depend on the drawing order.
+        let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
+        let sgn = area.signum();
+        let own = edges.map(|e| e.flip * sgn > 0.0);
+        let inv_k = edges.map(|e| e.flip * inv);
         for py in miny..=maxy {
             let fy = py as f32 + 0.5;
             for px in minx..=maxx {
                 let fx = px as f32 + 0.5;
-                let w0 = ((c.x - b.x) * (fy - b.y) - (c.y - b.y) * (fx - b.x)) * inv;
-                let w1 = ((a.x - c.x) * (fy - c.y) - (a.y - c.y) * (fx - c.x)) * inv;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                // Edge functions evaluated the same way (bit for bit) by
+                // both triangles sharing an edge, with opposite signs, so a
+                // pixel centre on a shared edge belongs to exactly one of
+                // them: no cracks for the background or a back face to
+                // show through (the old `1 - w0 - w1` rounded both ways).
+                let mut w = [0.0f32; 3];
+                let mut inside = true;
+                for k in 0..3 {
+                    let e = edges[k].eval(fx, fy);
+                    w[k] = e * inv_k[k];
+                    if !(w[k] > 0.0 || (e == 0.0 && own[k])) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if !inside {
                     continue;
                 }
-                let z = w0 * a.z + w1 * b.z + w2 * c.z;
+                let [w0, w1, w2] = w;
+                let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
                 let i = py as usize * self.w + px as usize;
                 if z > self.z[i] {
                     self.z[i] = z;
@@ -173,6 +246,127 @@ impl Canvas {
                 }
             }
             x += 6 * scale;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_edges_leave_no_cracks() {
+        // Quads split along diagonals of many slopes: every pixel centre
+        // inside the quad is covered (the old rasteriser missed pixel
+        // centres lying exactly on some diagonals).
+        for (w, h) in [
+            (5.0f32, 3.0f32),
+            (7.0, 2.0),
+            (3.3, 4.7),
+            (1.0, 1.0),
+            (9.0, 6.0),
+        ] {
+            let mut cv = Canvas::new(200, 200, [0, 0, 0]).with_ids();
+            let s = 160.0 / w.max(h);
+            let (x0, y0) = (100.0 - w * s / 2.0, 100.0 - h * s / 2.0);
+            let p = |x: f32, y: f32| Sv {
+                x: x0 + x * s,
+                y: y0 + y * s,
+                z: 0.0,
+            };
+            let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(w, h), p(0.0, h));
+            cv.triangle_id([a, b, c], 1, |_, _, _| [1.0; 3]);
+            cv.triangle_id([a, c, d], 2, |_, _, _| [1.0; 3]);
+            for y in 0..200 {
+                for x in 0..200 {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let inside = fx > a.x && fx < c.x && fy > a.y && fy < c.y;
+                    if inside {
+                        assert_ne!(cv.id[y * 200 + x], NO_ID, "{w}x{h}: crack at {x},{y}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            edge(
+                Sv {
+                    x: 0.3,
+                    y: 0.1,
+                    z: 0.0
+                },
+                Sv {
+                    x: 7.7,
+                    y: 3.9,
+                    z: 0.0
+                },
+                2.5,
+                1.5
+            ),
+            -edge(
+                Sv {
+                    x: 7.7,
+                    y: 3.9,
+                    z: 0.0
+                },
+                Sv {
+                    x: 0.3,
+                    y: 0.1,
+                    z: 0.0
+                },
+                2.5,
+                1.5
+            )
+        );
+    }
+
+    #[test]
+    fn shared_edge_pixels_are_drawn_once() {
+        // A fan of 8 triangles around a vertex on a pixel centre, edges
+        // through many pixel centres (axis-aligned and diagonal): every
+        // pixel is covered by exactly one triangle, so ids do not depend
+        // on the drawing order.
+        let c = Sv {
+            x: 50.5,
+            y: 50.5,
+            z: 0.0,
+        };
+        let ring: Vec<Sv> = [
+            (90.5, 50.5),
+            (90.5, 90.5),
+            (50.5, 90.5),
+            (10.5, 90.5),
+            (10.5, 50.5),
+            (10.5, 10.5),
+            (50.5, 10.5),
+            (90.5, 10.5),
+        ]
+        .iter()
+        .map(|&(x, y)| Sv { x, y, z: 0.0 })
+        .collect();
+        let mut count = vec![0u32; 100 * 100];
+        for k in 0..8 {
+            let mut cv = Canvas::new(100, 100, [0, 0, 0]).with_ids();
+            // Alternate the winding: the rule must not depend on it.
+            let t = if k % 2 == 0 {
+                [c, ring[k], ring[(k + 1) % 8]]
+            } else {
+                [c, ring[(k + 1) % 8], ring[k]]
+            };
+            cv.triangle_id(t, k as u32, |_, _, _| [1.0; 3]);
+            for (n, &id) in count.iter_mut().zip(&cv.id) {
+                *n += (id != NO_ID) as u32;
+            }
+        }
+        for y in 0..100 {
+            for x in 0..100 {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let inside = fx > 10.5 && fx < 90.5 && fy > 10.5 && fy < 90.5;
+                let n = count[y * 100 + x];
+                assert!(n <= 1, "pixel {x},{y} drawn {n} times");
+                if inside {
+                    assert_eq!(n, 1, "pixel {x},{y} not drawn");
+                }
+            }
         }
     }
 }

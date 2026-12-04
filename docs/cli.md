@@ -78,7 +78,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ```
 meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
-                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection]]
+                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]
 ```
 
@@ -204,8 +204,23 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
                   [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
-                  [--per-object] [--object NAME]... [--no-labels] [--commands JSON]
+                  [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
+                  [--commands JSON]
 ```
+
+**Two styles.** `--style debug` (the default) is for checking a model, and
+is what agents should look at while building: back faces hatched, a depth
+cue, view-relative lighting; everything below describes it.
+`--style beauty` is for showing a finished model (a review sheet, a judge,
+a thumbnail): no hatch (back faces are drawn in their material colour, lit
+from the side the camera sees), a key light from the upper left, a fill
+from the camera and a sky/ground hemisphere ambient (a face turned towards
+the camera never reads black), material base colours, 2×2 supersampling,
+no depth cue. Its JSON reply has the same fields, `"style":"beauty"` and
+`"depth_cue":false`; `apply --preview OUT.png --style beauty` renders the
+same way. Back faces are still counted
+(`back_faces_visible`, ...) the same way, only not drawn. Use the debug
+style to find inside-out faces; a beauty sheet hides them.
 
 A CPU software renderer: orthographic views framed on the geometry, a rim
 light, labels, a world-axis gizmo (X red,
@@ -216,13 +231,18 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 stay grey. A **depth cue** keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
-from above on a larger crate). `--no-depth-cue` turns it off.
+from above on a larger crate); a surface that is merely steep (a roof
+slope or a seat seen at a grazing angle) is continuous, so it is not
+outlined. `--no-depth-cue` turns it off.
 **Back faces are hatched magenta and black**, on any material: the
 diagonal stripes cannot come from a material (materials are flat colours),
 so an inside-out part reads even when it is painted red. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
-so it shows as clean stripes, not flicker. The reply counts them:
+so it shows as clean stripes, not flicker; on a silhouette edge (where a
+back face meets a front face of the same surface, and the two tie exactly)
+the front face wins, so a closed mesh shows no specks along its outline or
+where parts touch. The reply counts them:
 `"back_faces_visible"` is the number of back-facing triangles with real
 visible area after the depth test, summed over the views (a triangle seen
 in two views counts twice); `"back_face_pixels"` is those triangles'
@@ -232,7 +252,7 @@ owns at least 4 interior pixels at the default 512 px tile (scaled with
 the tile's area, at least 1), an interior pixel being one whose 8
 neighbours are back-face pixels too. That leaves out the specks a closed
 mesh shows along its silhouettes (a nearly edge-on triangle behind the rim
-winning a pixel or a 1-2 px sliver), which the hatch still draws. A closed,
+winning a pixel or a 1-2 px sliver), which the hatch may still draw. A closed,
 consistently wound prop (box, sphere, torus, a kart of boxes and
 cylinders, a solidified bowl: its inner wall faces the camera) has 0; an
 inward extrusion's walls or an open bowl without thickness seen from above
