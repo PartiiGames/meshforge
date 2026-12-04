@@ -13,6 +13,8 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Performance
 
 - Faster 0.3.0 shape ops, with byte-identical output (same vertex, face and

@@ -6,9 +6,9 @@ declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.3.1". */
+    /** The release (the folder in the URL), e.g. "0.4.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.3.1". */
+    /** The meshforge crate version inside it, e.g. "0.4.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -246,7 +246,7 @@ declare module "meshforge" {
     error: CommandErrorInfo;
   }
 
-  /** The release version, e.g. "0.3.1" (null in a source checkout). */
+  /** The release version, e.g. "0.4.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
