@@ -248,9 +248,9 @@
       "phase": "0.3.0",
       "input": { "generator": "none", "params": {} },
       "op": "helix_tube",
-      "op_params": { "radius": 1.0, "pitch": 0.3, "turns": 6.0, "segments_per_turn": 64, "tube_radius": 0.08, "tube_segments": 48, "capped": true },
-      "quality": { "reference": "tube of radius 0.08 around the smooth helix: 1024 rings of 128 per turn, Frenet frames, flat end caps" },
-      "expect": { "verts": 18480, "edges": 36912, "faces": 18434 }
+      "op_params": { "radius": 1.0, "pitch": 0.3, "turns": 6.0, "segments_per_turn": 64, "tube_radius": 0.08, "tube_segments": 48, "capped": false },
+      "quality": { "reference": "tube of radius 0.08 around the smooth helix: 1024 rings of 128 per turn, Frenet frames, open ends (both sides leave the ends open: README, New ops)" },
+      "expect": { "verts": 18480, "edges": 36912, "faces": 18432 }
     },
     {
       "name": "text_ttf",
