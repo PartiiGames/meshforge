@@ -2478,3 +2478,60 @@ on our port, 7 bodies (athlete and r51 not in it):
 **Still open until hlab's files arrive:** whether hlab's 111° is this
 edge. Our port's tee reaches only 68.7° there. Measuring hlab's own
 bf7ce02 tee rows (`TEE_OLDER_MF`) settles it.
+
+### 20.13 Neck base under the collar: the girdle keeps what MakeHuman gives the neck (design note, no fix runs)
+
+Rank 2 in the harness table (§20.12): 8 cells, sum 305°. The worst are
+tall forward raised twist (+60 to +65 at every tier), tall arms raised
+(phone +37) and shoulders back (phone +31), and hero man big shrug (+14
+to +22). All sit at the side of the neck base under the crew collar
+(x 6–9 cm, y 155–161, z −4 to 3).
+
+**Dump** (boat bx_mvuq8zmk, branch `diag-collar` 7eba5e5: `diag-front`'s
+print-only hooks, plus `TEE_TEE_EDGE`, which prints the worst tee edge's
+port rows beside MakeHuman's and the skin under it; determinism passes).
+Skin rows within 2.5 cm of the collar spots on tall and hero man, full
+and game, plus 1- and 2-ring neighbours (85–141 rows), averaged by group
+(girdle = clavicle + arm, neck = Neck + hl_neck02/03 + Head, UpperChest =
+mixamorig:Spine2):
+
+| file | raw heat (girdle / neck / UpperChest) | after the clavicle pass (final) | MakeHuman |
+|---|---|---|---|
+| tall full | .32 / .38 / .29 | .26 / .39 / .35 | .18 / .49 / .34 |
+| tall game | .35 / .37 / .27 | .28 / .39 / .33 | .20 / .46 / .34 |
+| man full | .55 / .30 / .15 | .45 / .27 / .27 | .28 / .50 / .22 |
+| man game | .50 / .32 / .17 | .37 / .33 / .30 | .23 / .51 / .25 |
+
+At the worst tee edges the skin under the collar has the clavicle at
+0.37–0.56 and the neck at 0.13–0.30. MakeHuman has 0.14–0.37 and
+0.31–0.49. The edges' neighbouring rows swap which joint leads (the
+clavicle 0.55 next to 0.38 on hero man game, big shrug), so the collar
+crosses a steep girdle/neck boundary.
+
+**Mechanism.** Raw heat gives the girdle 0.3–0.55 at the neck base. The
+clavicle pass takes 0.02–0.14 of it off, but almost all of that goes to
+the spine chain (UpperChest +0.03–0.12). The neck base cap (§20.2), which
+should hand the girdle's share to the neck, barely acts here: the neck
+ends 0.10–0.24 under MakeHuman. The locality cut, the twist ramp and the
+later passes change nothing. So the shortfall is in where the neck base
+cap reaches and where its excess goes, not in the solve.
+
+**Caveat on the measure.** At the collar our port is far from hlab's tee:
+MakeHuman's own rows through the port fold 92° in the tall's forward
+raised twist (phone) against 47° on the file's tee, with a mean row gap
+of 0.18. The collar cells compare port against port, so the skin rows
+above are the solid part. hlab's bf7ce02 cast table (on its way) will say
+how many of these cells are real.
+
+**Proposal (note only).** Extend the neck base cap (`neck_cap`) over the
+side of the neck base up to the collar line, out to about 0.5 of the half
+span (the clavicle's inner third) and down to the clavicle's level. Cap
+the girdle there at MakeHuman's 0.2–0.3 and send the excess to the neck
+(`to_neck`), not to the spine chain, fading out towards the shoulder.
+- Run: one hook for the cap's reach and level (two or three settings).
+- Checks: the table's neck and collar cells, plus big shrug and arms
+  raised on every body, since the girdle must still lift the trapezius
+  in a shrug.
+- Also: neck-through (criterion c, once hlab's uncut tops arrive),
+  shoulders back 20°, and locality outside a neck-base region committed
+  first.
