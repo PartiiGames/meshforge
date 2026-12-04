@@ -2149,8 +2149,20 @@ fn ops_index_signatures_and_several_ops() {
         .sum();
     assert_eq!(listed, all_ops.len(), "each op once: {j}");
     assert_eq!(j["aliases"]["lathe"], "revolve");
-    // Several ops in full, in the order asked; aliases resolve.
-    let r = run_in(&d, &["ops", "transform", "lathe", "boolean"], None);
+    // Several ops: signatures by default, in the order asked; aliases
+    // resolve.
+    let r = run_in(&d, &["ops", "pipe", "sweep"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["signatures"][0]["op"], "pipe", "{j}");
+    assert_eq!(j["signatures"][1]["op"], "sweep", "{j}");
+    assert!(r.stdout.len() < 2_500, "{} bytes", r.stdout.len());
+    // --long: the full entries.
+    let r = run_in(
+        &d,
+        &["ops", "transform", "lathe", "boolean", "--long"],
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let j = r.json();
     let names: Vec<&str> = j["commands"]
@@ -2163,8 +2175,14 @@ fn ops_index_signatures_and_several_ops() {
     // One op keeps its old shape (the entry itself).
     let one = run_in(&d, &["ops", "extrude"], None).json();
     assert_eq!(one["op"], "extrude");
-    let r = run_in(&d, &["ops", "transform", "boolean", "--text"], None);
+    let r = run_in(
+        &d,
+        &["ops", "transform", "boolean", "--long", "--text"],
+        None,
+    );
     assert!(r.stdout.starts_with("transform\n") && r.stdout.contains("\nboolean\n"));
+    let r = run_in(&d, &["ops", "transform", "boolean", "--text"], None);
+    assert!(r.stdout.starts_with("transform: "), "{}", r.stdout);
     // An unknown name anywhere fails with a suggestion.
     let r = run_in(&d, &["ops", "transform", "extrdue"], None);
     assert_eq!(r.code, 2);

@@ -19,7 +19,7 @@ CLI details: [docs/cli.md](docs/cli.md).
 ## The loop
 
 1. **Know the commands.** "Common ops" below covers a typical prop with
-   exact field names. For anything else, `meshforge ops OP1 OP2 --sig` prints
+   exact field names. For anything else, `meshforge ops OP1 OP2` prints
    one line of fields, types and defaults per op plus an example;
    `meshforge ops OP` the full detail; plain `meshforge ops` an index of every
    op. Use the field names exactly: unknown fields are errors, never silently

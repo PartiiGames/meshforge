@@ -10,14 +10,12 @@ JSON-command modelling kernel, driven through a CLI session. More: AGENTS.md.
 ## Loop
 
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
-   changes nothing: fix it from `error.hint`, resend.
+   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` steps back.
 2. The reply lists only lines with news (payloads, select counts, `warnings`),
    `applied` (commands run) and `objects`: `tris`, `shells`,
-   `boundary_loops` (0 = closed), `bbox` per object changed. `--full`: all.
-3. Ops not below: `meshforge ops OP1 OP2 --sig` (one line each); unknown
-   fields are errors. Index: `meshforge ops`.
-4. `meshforge preview S.mfs -o shot.png` (magenta: back faces); write with
-   `meshforge apply --session S.mfs -o out.glb`; `{"op":"undo"}` steps back.
+   `boundary_loops` (0 = closed), `bbox` per object changed.
+3. Ops not below: `meshforge ops OP1 OP2` (one line each); unknown fields
+   are errors. Index: `meshforge ops`.
 
 Y up, front +Z, metres; a prop sits on y = 0. Every object is exported:
 delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select again.
@@ -46,11 +44,12 @@ delete cutters. After `boolean`, `subdivide`, `decimate` ids change: select agai
 - `select` object, select: one of faces_facing [x,y,z] (+within_deg=10),
   in_box {min,max}, tag ("top", "side", "cap", "extruded"), all true,
   faces [ids], grow n, invert true; mode?=replace|add|subtract|intersect.
+  `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
   Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
   object, width, segments?, select? {"sharper_than_deg":30}.
 - `query` object, include: list of counts, bbox, volume (adds area, closed),
   closed, validate, selection, tags.
-  `{"op":"query","object":"top","include":["bbox","volume"]}`
+  `{"op":"query","object":"top","include":["volume","closed"]}`
 - `export_glb` objects?, path?, normals?=auto|flat|smooth.
 - Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
   `transfer_weights` object, from. Files: `meshforge weights --help`.

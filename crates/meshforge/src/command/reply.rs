@@ -281,6 +281,7 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     let mut full = serde_json::to_value(r).unwrap_or(Value::Null);
     if let Some(q) = full.get_mut("query") {
         cap_query(q);
+        brief_counts(q);
     }
     for k in PAYLOAD {
         if let Some(v) = full.get(*k) {
@@ -320,6 +321,66 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
         out["query"] = q;
     }
     out
+}
+
+/// A brief `query`'s `counts`: `vertices`, `faces`, `triangles`,
+/// `shells`, `boundary_loops`; `edges` is left out, and the id ranges
+/// (`vertex_slots`, `face_slots`) too unless deleted ids leave holes
+/// (they differ from the live counts). `evaluated` keeps its counts but
+/// `edges`. `"reply":"full"` has them all.
+fn brief_counts(q: &mut Value) {
+    let Some(Value::Object(c)) = q.get_mut("counts") else {
+        return;
+    };
+    c.remove("edges");
+    for (slots, live) in [("vertex_slots", "vertices"), ("face_slots", "faces")] {
+        if c.get(slots) == c.get(live) {
+            c.remove(slots);
+        }
+    }
+    if let Some(Value::Object(e)) = c.get_mut("evaluated") {
+        e.remove("edges");
+    }
+}
+
+/// Leaves a brief `query` line's `bbox` out when the reply's `objects`
+/// summary (`objs`) carries the same box for that object (to its
+/// rounding): the summary says it once.
+pub(super) fn drop_summarized_bbox(line: &mut Value, objs: &[Value]) {
+    let Some(name) = line.get("object").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(sb) = objs
+        .iter()
+        .find(|o| o["name"] == name)
+        .and_then(|o| o.get("bbox"))
+    else {
+        return;
+    };
+    let Some(qb) = line.get("query").and_then(|q| q.get("bbox")) else {
+        return;
+    };
+    let v3 = |v: &Value| -> Option<Vec<f64>> {
+        v.as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<Vec<_>>>()
+    };
+    let (Some(qlo), Some(qhi), Some(slo), Some(shi)) =
+        (v3(&qb["min"]), v3(&qb["max"]), v3(&sb[0]), v3(&sb[1]))
+    else {
+        return;
+    };
+    let extent = qlo.iter().zip(&qhi).map(|(a, b)| b - a).fold(0.0, f64::max);
+    let tol = extent * 2e-4 + 1e-6;
+    let same = |a: &[f64], b: &[f64]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+    };
+    if same(&qlo, &slo) && same(&qhi, &shi) {
+        if let Some(Value::Object(q)) = line.get_mut("query") {
+            q.remove("bbox");
+        }
+    }
 }
 
 /// Caps every list in a brief `query` payload at [`BRIEF_MAX_ITEMS`] and

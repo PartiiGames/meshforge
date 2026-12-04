@@ -723,6 +723,9 @@ impl Session {
                 let mut cut = Vec::new();
                 if any_brief {
                     let (objs, c) = self.brief_summary(&touched, &before, &named);
+                    for (l, _) in results.iter_mut().zip(&brief).filter(|(_, b)| **b) {
+                        reply::drop_summarized_bbox(l, &objs);
+                    }
                     summary = Some(objs);
                     cut = c;
                 }
@@ -751,6 +754,9 @@ impl Session {
         };
         if any_brief {
             let objs = summary.unwrap_or_else(|| self.brief_summary(&touched, &before, &named).0);
+            if let Some(r) = out.get_mut("result") {
+                reply::drop_summarized_bbox(r, &objs);
+            }
             if let Value::Object(m) = &mut out {
                 // A failed batch keeps what ran before the failing command
                 // (`undo` reverts it; the CLI does not save it): say so.

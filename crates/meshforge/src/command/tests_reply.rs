@@ -505,3 +505,66 @@ fn brief_summary_lists_changed_objects_and_rounds() {
     assert!(w > 1.19 && w < 1.21, "{r}");
     assert!(q["center"][0].is_f64(), "{r}");
 }
+
+#[test]
+fn brief_query_is_lean() {
+    let mut s = Session::new();
+    s.set_reply_mode(ReplyMode::Brief);
+    // The summary carries the box: the query line leaves it out; counts
+    // drop edges and id ranges without holes.
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"create_primitive","kind":"cube","name":"a"},
+            {"op":"transform","object":"a","target":"object","translate":[0,1,0]},
+            {"op":"query","object":"a","include":["counts","bbox","volume"]}
+        ]),
+    );
+    let q = &r["results"][0]["query"];
+    assert!(q.get("bbox").is_none(), "{r}");
+    assert_eq!(
+        q["counts"],
+        json!({"vertices":8,"faces":6,"triangles":12,"shells":1,"boundary_loops":0}),
+        "{r}"
+    );
+    assert_eq!(
+        r["objects"][0]["bbox"],
+        json!([[-0.5, 0.5, -0.5], [0.5, 1.5, 0.5]])
+    );
+    // A box that changed after the query stays in the query line.
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"query","object":"a","include":["bbox"]},
+            {"op":"transform","object":"a","target":"object","translate":[0,1,0]}
+        ]),
+    );
+    assert_eq!(
+        r["results"][0]["query"]["bbox"]["min"][1],
+        json!(0.5),
+        "{r}"
+    );
+    // Without a summary entry (nothing changed) the box stays.
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"query","object":"a","include":["bbox"]}),
+    );
+    assert!(r["result"]["query"]["bbox"].is_object(), "{r}");
+    // Deleted ids leave holes: the id range comes back.
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"delete_faces","object":"a","faces":[0]},
+            {"op":"query","object":"a","include":["counts"]}
+        ]),
+    );
+    let c = &r["results"][0]["query"]["counts"];
+    assert_eq!(c["face_slots"], 6, "{r}");
+    assert_eq!(c["faces"], 5, "{r}");
+    // Full replies keep every count.
+    let f = ok(
+        &mut s,
+        json!({"op":"query","object":"a","include":["counts"],"reply":"full"}),
+    );
+    assert!(f["result"]["query"]["counts"]["edges"].is_number(), "{f}");
+}

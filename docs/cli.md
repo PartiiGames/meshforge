@@ -286,8 +286,9 @@ examples come from `docs/command-api.md`.
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
 meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
-meshforge ops transform boolean revolve   # several ops in full: {"commands":[...]}, in the order asked
-meshforge ops transform boolean --sig     # signatures: one line of fields, types and defaults per op, then an example
+meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
+meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
 meshforge ops --all         # the whole API: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...}
 meshforge ops --text        # any of the above as plain text (--all --text: the full list for humans)

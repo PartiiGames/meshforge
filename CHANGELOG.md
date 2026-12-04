@@ -25,6 +25,15 @@ shape: see "Changed (breaking)". Release notes:
 
 ### Changed (breaking)
 
+- Brief `query` replies are leaner: `counts` keeps `vertices`, `faces`,
+  `triangles`, `shells` and `boundary_loops` (no `edges`; `vertex_slots`
+  and `face_slots` only when deleted ids leave holes; `evaluated` without
+  `edges`), and `bbox` is left out when the same reply's `objects` summary
+  carries that object's box. `"reply":"full"` / `--full` keep everything.
+- CLI: `meshforge ops OP1 OP2 ...` (several ops) prints signatures by
+  default (one line of fields per op plus an example; `ops pipe sweep` is
+  about 0.8 KB, was 8 KB); `--long` gives the full entries
+  (`{"commands":[...]}`). One op still prints its full entry.
 - Brief replies round floats: 5 significant digits on a line, 7 in a
   `query` payload; boxes (`bbox`, `min` / `max`) are rounded outwards to
   the digits of their own extent, so a small part far from the origin
@@ -79,6 +88,9 @@ shape: see "Changed (breaking)". Release notes:
 
 ### Added
 
+- A selector key put next to `"op"` (`{"op":"select","faces_facing":[0,1,0]}`)
+  fails as before, and the hint now shows the command with it moved
+  inside `"select"`.
 - `query` `include` accepts `closed` (only `closed`) and `valid` (the same
   as `validate`).
 - Rigging in the command API (native and wasm): `create_skeleton` (joints

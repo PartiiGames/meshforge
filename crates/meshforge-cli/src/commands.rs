@@ -399,7 +399,9 @@ pub fn commands(names: &[String], sig: bool, all: bool) -> CliResult<Out> {
             js.push(j);
             t.push_str(&s);
         }
-        t.push_str("Fields: name?: optional, = default. Full detail: meshforge ops OP\n");
+        t.push_str(
+            "Fields: name?: optional, = default. Full detail: meshforge ops OP (several: --long)\n",
+        );
         return Ok(Out {
             json: json!({"signatures": js}),
             text: t,
