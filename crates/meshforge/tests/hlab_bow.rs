@@ -916,12 +916,44 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
                     let hw = topc.posed_rows_nomorph(Some(ki), &topc.joints, &topc.weights);
                     let hc = cut.posed_rows_nomorph(Some(ai), &cut.joints, &cut.weights);
                     let nh = count(&hw, &hc);
+                    // the chest fold on the cut top (hero_tee measures the cut)
+                    let crest = cut.posed(None);
+                    let fh_cut = fold(&crest, &hc, &cut.tris, &panel);
+                    let shd = |pc: &[P3]| if SHOULDER_POSES.contains(&pose) { shoulder_folds(&crest, pc, &cut.tris, &cut, kc) } else { 0 };
+                    let sh_h = shd(&hc);
                     for (var, oj, ow, _) in &ours {
                         let pw = topc.posed_rows_nomorph(Some(ki), oj, ow);
                         let cj: Vec<[usize; 4]> = map.iter().map(|&u| oj[u].map(|j| to_cut[j])).collect();
                         let cw: Vec<[f32; 4]> = map.iter().map(|&u| ow[u]).collect();
                         let pc = cut.posed_rows_nomorph(Some(ai), &cj, &cw);
-                        println!("GN\t{body}\t{top}\t{ct}\t{pose}\t{nh}\t{}\t{var}\t{}", count(&pw, &pc), zone.len());
+                        let fo_cut = fold(&crest, &pc, &cut.tris, &panel);
+                        println!("GN\t{body}\t{top}\t{ct}\t{pose}\t{nh}\t{}\t{var}\t{}\t{:.1}\t{:.1}\t{sh_h}\t{}", count(&pw, &pc), zone.len(), fh_cut.0, fo_cut.0, shd(&pc));
+                        let want = format!("{body}/{top}/{ct}-cut/{pose}");
+                        if std::env::var("HLAB_GK_DUMP").is_ok_and(|d| d.split(';').any(|x| x == want)) {
+                            for (lab, f, rows_j, rows_w, posed) in [("ours", &fo_cut, &cj, &cw, &pc), ("hlab", &fh_cut, &cut.joints, &cut.weights, &hc)] {
+                                let at = f.2;
+                                eprintln!("DUMP {want} {var} {lab}: fold {:.1} at [{:.1},{:.1},{:.1}]", f.0, at[0] * 100.0, at[1] * 100.0, at[2] * 100.0);
+                                let (a, b2) = f.1;
+                                let key = |p: P3| p.map(|x| (x * 1e5).round() as i32);
+                                let (ka, kb) = (key(crest[a as usize]), key(crest[b2 as usize]));
+                                let mut vs: Vec<usize> = Vec::new();
+                                for t in &cut.tris {
+                                    let ks: Vec<[i32; 3]> = t.iter().map(|&v| key(crest[v as usize])).collect();
+                                    if ks.contains(&ka) && ks.contains(&kb) {
+                                        vs.extend(t.iter().map(|&v| v as usize).filter(|v| !vs.contains(v)).collect::<Vec<_>>());
+                                    }
+                                }
+                                for v in vs {
+                                    let row = |j: &[usize; 4], w: &[f32; 4]| -> String {
+                                        let mut r: Vec<(usize, f32)> = (0..4).map(|q| (j[q], w[q])).filter(|x| x.1 > 0.0).collect();
+                                        r.sort_by(|a, b| b.1.total_cmp(&a.1));
+                                        r.iter().map(|(j, w)| format!("{} {w:.2}", short(&cut.names[*j]))).collect::<Vec<_>>().join(", ")
+                                    };
+                                    eprintln!("DUMP   v{v} {} moved {} | ours {} | hlab {}", cm(crest[v]), cm(sub(posed[v], crest[v])), row(&cj[v], &cw[v]), row(&cut.joints[v], &cut.weights[v]));
+                                    let _ = (rows_j, rows_w);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -970,6 +1002,10 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
             let (so0, soa0) = skin_out(&po0);
             // the worst edge's rest centre (cm), for the triage by region
             lines.push(format!("GK\t{body}\t{top}\t{tier}\t{pose}\t{fh:.1}\t{fh0:.1}\t{fo0:.1}\t{sh0:.2}\t{sha0:.2}\t{so0:.2}\t{soa0:.2}\t{var}\t{:.1},{:.1},{:.1}", at[0] * 100.0, at[1] * 100.0, at[2] * 100.0));
+            // sh.top on the uncut top (the hero tier ships it uncut)
+            if SHOULDER_POSES.contains(&pose) {
+                lines.push(format!("GS\t{body}\t{top}\t{tier}\t{pose}\t{}\t{}\t{var}", shoulder_folds(&trest, &ph0, &topc.tris, &topc, k), shoulder_folds(&trest, &po0, &topc.tris, &topc, k)));
+            }
             // HLAB_GK_DUMP="body/top/tier/pose;…": the worst edge's rows,
             // ours against hlab's, and the nearest skin vertex's
             let want = format!("{body}/{top}/{tier}/{pose}");
@@ -1115,4 +1151,48 @@ fn check_seams(pos: &[P3], rows: &[Vec<(String, f32)>], what: &str) {
         }
     }
     assert!(bad.is_empty(), "{what}: {} seam pairs differ, first {:?}", bad.len(), &bad[..bad.len().min(5)]);
+}
+
+/// The five shoulder-extreme probe poses (cast_tail's `PR_EXTREMES`).
+const SHOULDER_POSES: [&str; 5] = ["raised_overhead", "far_forward", "far_back", "across_the_chest", "raised_arm"];
+
+/// The cast table's `sh.top` (cast_tail's shoulder rows, ported): triangles
+/// of the top folded in the pose (the face normal against the summed
+/// normals of the faces round its corners, welded) and not at rest, every
+/// corner within `1.4 · 0.16·k` of either upper arm joint's head; both
+/// sides summed.
+fn shoulder_folds(rest: &[P3], posed: &[P3], tris: &[[u32; 3]], c: &Char, k: f32) -> usize {
+    let flipped = |pos: &[P3]| -> Vec<bool> {
+        let key = |p: P3| p.map(|x| (x * 1e5).round() as i32);
+        let mut weld: HashMap<[i32; 3], usize> = HashMap::new();
+        let w: Vec<usize> = rest.iter().map(|&p| { let n = weld.len(); *weld.entry(key(p)).or_insert(n) }).collect();
+        let face: Vec<P3> = tris.iter().map(|t| cross(sub(pos[t[1] as usize], pos[t[0] as usize]), sub(pos[t[2] as usize], pos[t[0] as usize]))).collect();
+        let mut vn = vec![[0.0f32; 3]; weld.len()];
+        for (t, f) in tris.iter().zip(&face) {
+            for &i in t {
+                for q in 0..3 {
+                    vn[w[i as usize]][q] += f[q];
+                }
+            }
+        }
+        tris.iter()
+            .zip(&face)
+            .map(|(t, f)| {
+                let Some(fu) = normalize3(*f) else { return false };
+                let mut around = [0.0f32; 3];
+                for &i in t {
+                    for q in 0..3 {
+                        around[q] += vn[w[i as usize]][q] - f[q];
+                    }
+                }
+                normalize3(around).is_some_and(|a| dot(fu, a) < 0.0)
+            })
+            .collect()
+    };
+    let (r0, r1) = (flipped(rest), flipped(posed));
+    let r = 1.4 * 0.16 * k;
+    let arms: Vec<P3> = ["mixamorig:LeftArm", "mixamorig:RightArm"].iter().map(|n| c.joint_pos(n)).collect();
+    arms.iter()
+        .map(|a| tris.iter().enumerate().filter(|(q, t)| r1[*q] && !r0[*q] && t.iter().all(|&i| length(sub(rest[i as usize], *a)) < r)).count())
+        .sum()
 }
