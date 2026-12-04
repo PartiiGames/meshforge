@@ -63,6 +63,15 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Preview page (`index.html`/`app.js`) and the Block Builder example: faces
+  seen from below rendered near-black (a near-black hemisphere ground colour
+  and one light from above), and metals were black (no environment). They
+  are now lit from every side: a `RoomEnvironment` environment map (preview
+  page), a light neutral hemisphere ground colour, a key light and a fill
+  from below and behind. New headless check
+  `web/runtime/test/lighting-headless.mjs` (gate and release-check): a cube
+  and a metal sphere from 14 directions, no face below luminance 0.15.
+
 - Bevel overlap clamping is per cluster of edges that can meet, not one
   scale for the whole bevel: a tight spot (e.g. the tiny facets of a
   drilled hole's rim caught by an `edges: between` selector) no longer

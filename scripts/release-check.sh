@@ -7,7 +7,8 @@
 # Steps: tests, clippy -D warnings (default and CLI without default features),
 # the feature matrix, both wasm targets (wasm-bindgen builds + the WASI CLI),
 # node tests of the preview page and the runtime, determinism (native vs
-# wasm32-wasip1 hashes), the npm package (+ WASI CLI smoke), the release
+# wasm32-wasip1 hashes), the preview page's lighting in headless Chromium
+# (Playwright, installed when missing), the npm package (+ WASI CLI smoke), the release
 # folder, crate file lists (no hlab data), cargo publish dry runs, licences.
 #
 # Farm (Linux x86_64):
@@ -126,6 +127,21 @@ console.log('npm library ok', meshforge.version, glb.length, 'bytes');
   MF="$d/node_modules/.bin/meshforge" "$REPO/scripts/wasi-cli-smoke.sh"
 )
 
+lighting() {
+  # The preview page in the release folder, in headless Chromium: no face of
+  # a cube or a metal sphere renders near-black from any of 14 directions.
+  set -euo pipefail
+  if ! node -e "require('playwright')" 2>/dev/null; then
+    npm i --no-save --no-package-lock --silent playwright@1.57.0
+  fi
+  if [ "$(id -u)" = 0 ]; then npx playwright install --with-deps chromium
+  else
+    sudo -n true 2>/dev/null && sudo -n env PATH="$PATH" npx playwright install-deps chromium || true
+    npx playwright install chromium
+  fi
+  node web/runtime/test/lighting-headless.mjs --dir "dist/partii/meshforge/$VER"
+}
+
 no_hlab_in_git() {
   set -euo pipefail
   git check-ignore -q testdata/hlab
@@ -146,6 +162,7 @@ step wasip1-cli cargo build -p meshforge-cli --target wasm32-wasip1 --profile re
 step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs
 step release-folder env FORCE=1 SKIP_BUILD=1 scripts/partii-release.sh "$VER"
 step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test web/runtime/test/runtime.test.mjs
+step lighting lighting
 step determinism det_hashes
 step npm env SKIP_BUILD=1 scripts/npm-package.sh "$VER"
 step npm-cli-smoke scripts/wasi-cli-smoke.sh dist/npm/meshforge

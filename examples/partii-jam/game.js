@@ -22,10 +22,17 @@ camera.position.set(3.2, 2.6, 4.2);
 camera.lookAt(0, 0, 0);
 const pivot = new THREE.Group(); // holds the block; a drag turns it
 scene.add(pivot);
-scene.add(new THREE.HemisphereLight(0xddeeff, 0x334455, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+// Light from every side (no face goes black, from below too): a hemisphere
+// with a light ground colour, a sun, and a soft fill from below and behind.
+// Partii's import map has no three/addons/, so no RoomEnvironment here; the
+// preview page (web/app.js) adds one for metals.
+scene.add(new THREE.HemisphereLight(0xe6ebf5, 0x8c8a84, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2.0);
 sun.position.set(3, 5, 2);
 scene.add(sun);
+const fill = new THREE.DirectionalLight(0xdfe6f0, 0.6);
+fill.position.set(-3, -5, -4);
+scene.add(fill);
 const grid = new THREE.GridHelper(10, 20, 0x556080, 0x2c3448);
 grid.position.y = -1;
 scene.add(grid);

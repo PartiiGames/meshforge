@@ -3,6 +3,7 @@
 // an attribute when its size changes); the scene graph is never rebuilt.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import init, { Session } from './pkg/meshforge_wasm.js';
 import { EXAMPLES, abbreviate, affectedObjects, faceColors, label, parseInput } from './core.js';
 
@@ -25,10 +26,22 @@ camera.position.set(3, 2.5, 4);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x30302a, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+// Lit from every side, so no face renders black from any angle (from below
+// too): a small procedural room as the environment (PBR and metal materials
+// reflect it), a hemisphere with a light neutral ground colour, a key light
+// from above and a soft fill from below and behind. The key keeps faces
+// distinct in shade (web/runtime/test/lighting-headless.mjs checks both).
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.3;
+pmrem.dispose();
+scene.add(new THREE.HemisphereLight(0xe6ebf5, 0x8c8a84, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
 sun.position.set(4, 8, 5);
 scene.add(sun);
+const fillLight = new THREE.DirectionalLight(0xdfe6f0, 0.4);
+fillLight.position.set(-3, -5, -4);
+scene.add(fillLight);
 const grid = new THREE.GridHelper(20, 20, 0x3a3f4b, 0x262a33);
 grid.position.y = -0.001;
 scene.add(grid);
