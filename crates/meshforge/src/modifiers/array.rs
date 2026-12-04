@@ -696,7 +696,6 @@ mod tests {
         assert!(array(&mut far.clone(), &o).is_err());
         let xf = transforms(&o, [0.0; 3]).unwrap();
         assert!(build_soup(&far, &xf).is_err());
-        {}
     }
 
     /// Merging over the candidate vertices only gives the mesh a merge over
