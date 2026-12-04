@@ -135,6 +135,7 @@ pub(super) fn trunk_profile_pass(
     let height = |y: f32| if y < uy { (y - cy) / (uy - cy) } else { 1.0 + (y - uy) / (ny - uy) };
     let clav_line = rig.shoulders.iter().map(|s| height(p(s.clavicle)[1])).fold(f32::MAX, f32::min);
     let mut buf: Vec<Influence> = Vec::with_capacity(12);
+    let parts = std::env::var("MF_TP_PARTS").ok();
     for v in 0..n {
         let q = pos[v];
         let side = rig.shoulders.iter().find(|s| (q[0] - cx) * (p(s.arm)[0] - cx) > 0.0);
@@ -173,8 +174,18 @@ pub(super) fn trunk_profile_pass(
             continue;
         }
         let s = strength * fade;
-        let mut c1 = (c + s * (tc - c)).max(0.0);
-        let mut u1 = (u + s * (tu - u)).max(0.0);
+        // DIAG (trunk-ablate, not for merge): `MF_TP_PARTS` picks the parts:
+        // `uc` (UpperChest, front and back), `uc-front`, `clav-front`,
+        // `uc+clav-front`; unset = both parts, front and back.
+        let (su, sc) = match parts.as_deref() {
+            Some("uc") => (s, 0.0),
+            Some("uc-front") => (s * f, 0.0),
+            Some("clav-front") => (0.0, s * f),
+            Some("uc+clav-front") => (s, s * f),
+            _ => (s, s),
+        };
+        let mut c1 = (c + sc * (tc - c)).max(0.0);
+        let mut u1 = (u + su * (tu - u)).max(0.0);
         if c1 + u1 > pool {
             let k = pool / (c1 + u1);
             c1 *= k;

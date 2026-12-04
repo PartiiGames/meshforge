@@ -190,9 +190,32 @@ pub fn auto_weights_with(
     let tp = std::env::var("MF_TP").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(opts.trunk_profile);
     let tp_mask = std::env::var_os("MF_TP_MASK_OUT");
     let tp_before = tp_mask.as_ref().map(|_| body_w.clone());
+    // DIAG (trunk-ablate, print-only): `MF_TP_TRACE` = "x,y,z;…" prints the
+    // body rows within 12 mm of each point after each step from here on.
+    let trace_pts: Vec<Point3> = std::env::var("MF_TP_TRACE")
+        .ok()
+        .map(|t| {
+            t.split(';')
+                .filter_map(|q| {
+                    let v: Vec<f32> = q.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    (v.len() == 3).then(|| [v[0], v[1], v[2]])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let trace_rows: Vec<usize> = (0..body.positions.len()).filter(|&v| trace_pts.iter().any(|q| length(sub(body.positions[v], *q)) < 0.012)).collect();
+    let trace = |stage: &str, w: &SkinWeights| {
+        for &v in &trace_rows {
+            let p = body.positions[v];
+            let row: Vec<String> = w.get(v).iter().map(|x| format!("{}:{:.4}", skel.bones[x.bone as usize].name.rsplit(':').next().unwrap_or(""), x.weight)).collect();
+            eprintln!("TPTRACE {stage} v{v} [{:.1},{:.1},{:.1}] {}", p[0] * 100.0, p[1] * 100.0, p[2] * 100.0, row.join(" "));
+        }
+    };
+    trace("before-profile", &body_w);
     if tp > 0.0 {
         profile::trunk_profile_pass(&mut body_w, &body.positions, &rig, chain.as_ref(), k_out, tp.min(1.0));
     }
+    trace("after-profile", &body_w);
     if let (Some(path), Some(b)) = (tp_mask, tp_before) {
         let mut text = String::new();
         let mut all = String::new();
@@ -220,6 +243,7 @@ pub fn auto_weights_with(
             k_out,
         );
     }
+    trace("after-face", &body_w);
     // The Hlab shoulder's piecewise falloff leaves steps between the rows it
     // set and their neighbours: smooth the region it touched plus one ring.
     if let Some(mut mask) = shoulder_mask {
@@ -250,6 +274,7 @@ pub fn auto_weights_with(
             smooth(&mut body_w, &heat.stiffness, 1, 0.5, Some(&mask));
         }
     }
+    trace("after-shoulder-smoothing", &body_w);
     if opts.finger_blend > 0.0 {
         finger_pass(
             &mut body_w,
@@ -283,6 +308,7 @@ pub fn auto_weights_with(
             None,
         );
     }
+    trace("after-smoothing", &body_w);
     drop(heat.stiffness);
     clock.lap(&mut report, "passes");
 
