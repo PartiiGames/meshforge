@@ -286,6 +286,10 @@ pub struct TransferOptions {
     /// the skin under it (its joints above the neck dropped, renormalised);
     /// the excess goes to the row's other joints. Default off.
     pub collar_skin_cap: bool,
+    /// Diagnostics only: input vertices whose row is recorded after each
+    /// step in `TransferStats::trace`. Empty by default.
+    #[doc(hidden)]
+    pub trace_vertices: Vec<u32>,
     /// Sleeve cuffs on the transfer path (design §15): caps the hand and
     /// finger weight around each wrist, as [`AutoWeightsOptions::sleeve_hand_cap`]
     /// does for garment shells in the combined body + garment call. It
@@ -460,6 +464,7 @@ impl Default for TransferOptions {
             glue_trunk: false,
             neck_drop: false,
             collar_skin_cap: false,
+            trace_vertices: Vec::new(),
         }
     }
 }

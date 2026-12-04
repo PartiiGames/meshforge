@@ -803,14 +803,48 @@ fn garment_file(body: &str, top: &str, tier: &str, path: &Path) {
         topts.garment_band = band;
         topts.hold_arm_rows = hold;
         topts.sleeve_rule = sleeve;
+        // HLAB_GK_TRACE=body/top:u,u,...;... (design §21.13): those vertices
+        // and their 1-ring traced through every step, game tier only
+        let traced: Vec<u32> = if tier == "game" {
+            std::env::var("HLAB_GK_TRACE").ok().and_then(|t| t.split(';').find_map(|c| c.strip_prefix(&format!("{body}/{top}:")).map(|l| l.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).collect::<Vec<u32>>()))).map(|seed| {
+                let mut all: Vec<u32> = seed.clone();
+                for t in &topc.tris {
+                    if t.iter().any(|v| seed.contains(v)) {
+                        all.extend(t.iter().copied());
+                    }
+                }
+                all.sort_unstable();
+                all.dedup();
+                all
+            }).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        topts.trace_vertices = traced.clone();
         let t0 = std::time::Instant::now();
-        let out = meshforge::weights::transfer_weights_with(
+        let (out, tstats) = meshforge::weights::transfer_weights_detailed(
             &meshforge::weights::SkinnedMeshRef { mesh: meshforge::weights::TriMeshRef::new(&srest, &sidx), weights: &srows },
             &meshforge::weights::TriMeshRef::new(&trest, &tidx),
             &topts,
         )
         .expect("transfer");
         let ms = t0.elapsed().as_secs_f32() * 1e3;
+        if !traced.is_empty() {
+            let bname = |b: u16| back.get(&b).map_or(format!("b{b}"), |&j| short(&topc.names[j]));
+            let fmt = |r: &[(u16, f32)]| r.iter().filter(|x| x.1 > 0.005).map(|(b, w)| format!("{} {w:.3}", bname(*b))).collect::<Vec<_>>().join(", ");
+            for &u in &traced {
+                let p = trest[u as usize];
+                let (si, sd) = (0..nsv).map(|s| (s, length(sub(srest[s], p)))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                let hrow: Vec<(u16, f32)> = (0..4).filter(|&q| topc.weights[u as usize][q] > 0.0).map(|q| (bone_of[topc.joints[u as usize][q]], topc.weights[u as usize][q])).collect();
+                let srow: Vec<(u16, f32)> = (0..4).filter(|&q| skin_all.weights[si][q] > 0.0).map(|q| (bone_of[skin_all.joints[si][q]], skin_all.weights[si][q])).collect();
+                eprintln!("TRACE {body}/{top} {var} u{u} at {} | hlab {} | nearest skin vertex {:.1} mm: {}", cm(p), fmt(&hrow), sd * 1000.0, fmt(&srow));
+                for t in tstats.trace.iter().filter(|t| t.vertex == u) {
+                    eprintln!("TRACE {body}/{top} {var} u{u}   {:<52} {:>8.4} | {}", t.step, t.value, fmt(&t.row));
+                }
+                let fr: Vec<(u16, f32)> = (0..4).filter(|&q| out.weights[u as usize].1[q] > 0.0).map(|q| (out.weights[u as usize].0[q], out.weights[u as usize].1[q])).collect();
+                eprintln!("TRACE {body}/{top} {var} u{u}   {:<52} {:>8} | {}", "final (4 influences)", "", fmt(&fr));
+            }
+        }
         let oj: Vec<[usize; 4]> = out.weights.iter().map(|r| r.0.map(|b| *back.get(&b).unwrap_or(&0))).collect();
         let ow: Vec<[f32; 4]> = out.weights.iter().map(|r| r.1).collect();
         ours.push((var.clone(), oj, ow, ms));

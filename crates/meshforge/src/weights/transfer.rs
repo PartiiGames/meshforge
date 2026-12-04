@@ -82,6 +82,39 @@ pub struct TransferStats {
     /// with [`TransferOptions::garment_band`]); 0 when the garment has no
     /// neck opening (no collar rule ran) or the rule is off.
     pub collar_vertices: usize,
+    /// Diagnostics only ([`TransferOptions::trace_vertices`]): each traced
+    /// vertex's row after each step.
+    #[doc(hidden)]
+    pub trace: Vec<TraceRow>,
+}
+
+/// One traced row ([`TransferStats::trace`]): the input vertex, the step,
+/// a value the step reports (match status, zone, glue share, ...), the row.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TraceRow {
+    pub vertex: u32,
+    pub step: &'static str,
+    pub value: f32,
+    pub row: Vec<(u16, f32)>,
+}
+
+/// Records traced rows (input vertex, welded vertex).
+struct Tracer {
+    ids: Vec<(u32, u32)>,
+    rows: Vec<TraceRow>,
+}
+
+impl Tracer {
+    fn rec(&mut self, step: &'static str, weights: &SkinWeights, value: impl Fn(usize) -> f32) {
+        for &(i, m) in &self.ids {
+            let row = weights.get(m as usize);
+            let s: f32 = row.iter().map(|x| x.weight).sum::<f32>().max(1e-9);
+            let mut r: Vec<(u16, f32)> = row.iter().map(|x| (x.bone, x.weight / s)).collect();
+            r.sort_by(|a, b| b.1.total_cmp(&a.1));
+            self.rows.push(TraceRow { vertex: i, step, value: value(m as usize), row: r });
+        }
+    }
 }
 
 /// Transfers skin weights from `src` onto `dst` (design §7 customer
@@ -786,6 +819,7 @@ fn neck_collar(
     glue5: bool,
     drop_above: bool,
     skin_cap: bool,
+    tr: &mut Tracer,
 ) {
     let Some(neck) = rig.shoulders.first().and_then(|s| s.neck) else { return };
     let skel = &c.skeleton;
@@ -873,12 +907,16 @@ fn neck_collar(
         let r = fold(weights.get(v));
         super::heat::set_row(weights, v, &r);
     }
+    tr.rec("collar 1 fold", weights, |v| rigid[v] as u8 as f32);
     // 2. the collar zone, blended toward its mean: the band from the neck
     // opening when given (no opening = no collar rule), else a sphere round
     // the neck joint
     let zone: Vec<f32> = match band {
         Some(Some(b)) => (0..n).map(|v| if rigid[v] { 0.0 } else { b[v] }).collect(),
-        Some(None) => return,
+        Some(None) => {
+            tr.rec("collar: no neck opening, rule stops", weights, |_| 0.0);
+            return;
+        }
         None => (0..n).map(|v| if rigid[v] { 0.0 } else { 1.0 - ss((length(sub(pos[v], np)) - inner) / (reach - inner)) }).collect(),
     };
     let mut mean: Vec<(u16, f32)> = Vec::new();
@@ -916,9 +954,11 @@ fn neck_collar(
             out.truncate(MAX_INFLUENCES);
             super::heat::set_row(weights, v, &out);
         }
+        tr.rec("collar 2 blend (value: zone)", weights, |v| zone[v]);
         // smoothed over the zone, as one piece
         let mask: Vec<bool> = zone.iter().map(|&t| t > 0.0).collect();
         smooth(weights, stiffness, rounds, 0.5, Some(&mask));
+        tr.rec("collar 3 zone smoothing (value: zone)", weights, |v| zone[v]);
     }
     // 3. the glue: cloth close to the skin near the neck takes the skin's row
     let mut gl = vec![0.0f32; n];
@@ -999,6 +1039,7 @@ fn neck_collar(
     // joint than the skin under it does, the skin's joints above the neck
     // dropped and its row renormalised; the excess goes to the row's other
     // joints in proportion. After the smoothing and the glue.
+    tr.rec("collar 4 glue (value: glue share)", weights, |v| gl[v]);
     if skin_cap {
         let is_above = |b: u16| (b as usize) < nj && neck_group[b as usize] && b != neck;
         for v in 0..n {
@@ -1022,6 +1063,7 @@ fn neck_collar(
             out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
             super::heat::set_row(weights, v, &out);
         }
+        tr.rec("collar 5 cap", weights, |v| zone[v]);
     }
 }
 
@@ -1155,6 +1197,7 @@ pub fn transfer_weights_prepared(
     let cuff_rig = opts.cuff_cap.as_ref().map(cuff_rig).transpose()?;
     let mut report = WeightsReport::default();
     let mut stats = TransferStats::default();
+    let mut tr = Tracer { ids: Vec::new(), rows: Vec::new() };
     if src.positions.is_empty() {
         report
             .warnings
@@ -1204,6 +1247,7 @@ pub fn transfer_weights_prepared(
         None => vertex_normals(&w.positions, &w.tris),
     };
     clock.lap("weld", &mut report.timings_ms);
+    tr.ids = opts.trace_vertices.iter().filter_map(|&i| w.vert_map.get(i as usize).filter(|&&m| m != UNMAPPED).map(|&m| (i, m))).collect();
 
     // --- Match.
     let exact = opts
@@ -1301,6 +1345,13 @@ pub fn transfer_weights_prepared(
             .map_err(|_| WeightsError::NonFinitePosition(0))?;
     }
     drop(rows);
+    if !tr.ids.is_empty() {
+        // value: match status (2 exact, 1 matched, 0 unmatched); then the distance to the skin
+        tr.rec("match (value: 2 exact, 1 matched, 0 unmatched)", &weights, |v| match status[v] { Status::Exact => 2.0, Status::Matched => 1.0, Status::Unmatched => 0.0 });
+        let d: Vec<f32> = tr.ids.iter().map(|&(_, m)| source.bvh.closest_point(w.positions[m as usize], f32::MAX).map_or(f32::MAX, |h| h.dist2.sqrt())).collect();
+        let ids = tr.ids.clone();
+        tr.rec("distance to the skin (value, model units)", &weights, |v| ids.iter().position(|x| x.1 as usize == v).map_or(0.0, |k| d[k]));
+    }
     let lap: Option<Laplacian> = (n_unknown > 0 || need_smoothing)
         .then(|| robust_laplacian(&w.positions, &w.tris, &LaplacianOptions::default()));
     clock.lap("laplacian", &mut report.timings_ms);
@@ -1378,6 +1429,7 @@ pub fn transfer_weights_prepared(
         }
     }
     clock.lap("smooth", &mut report.timings_ms);
+    tr.rec("inpaint + boundary smoothing", &weights, |_| 0.0);
 
     // --- Part rules.
     let mut rigid_vertex = vec![false; n];
@@ -1411,6 +1463,7 @@ pub fn transfer_weights_prepared(
     if let (Some(cc), Some(rig)) = (opts.cuff_cap.as_ref(), cuff_rig.as_ref()) {
         cap_cuffs(cc, rig, &w.positions, &rigid_vertex, &mut weights);
         clock.lap("cuff cap", &mut report.timings_ms);
+        tr.rec("part rules + cuff cap (value: part-rigid)", &weights, |v| rigid_vertex[v] as u8 as f32);
     }
 
     // --- Garment rules (design §21.3, §21.4), opt-in: the sleeves, the
@@ -1440,6 +1493,7 @@ pub fn transfer_weights_prepared(
             let mask: Vec<bool> = held.iter().map(|&h| !h).collect();
             smooth(&mut weights, &lap_ref.stiffness, rounds, 0.5, Some(&mask));
         }
+        tr.rec("garment smoothing (value: held)", &weights, |v| held[v] as u8 as f32);
         if let (true, Some(gc)) = (opts.sleeve_rule, g.as_ref()) {
             let zone = gc.armpits(&w.positions);
             let mask: Vec<bool> = (0..n).map(|v| zone[v] && !held[v]).collect();
@@ -1454,7 +1508,7 @@ pub fn transfer_weights_prepared(
                     stats.collar_vertices = b.iter().filter(|&&x| x > 0.0).count();
                 }
                 let rounds = g.as_ref().map_or(40, |gc| gc.rounds(40, opts.garment_band));
-                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop, opts.collar_skin_cap);
+                neck_collar(&source, cc, rig, &w.positions, &w.tris, &rigid_vertex, &lap_ref.stiffness, &mut weights, band.as_ref(), rounds, opts.collar_v5, opts.collar_v5 || opts.glue_trunk, opts.neck_drop, opts.collar_skin_cap, &mut tr);
             }
         }
         clock.lap("garment rules", &mut report.timings_ms);
@@ -1490,6 +1544,7 @@ pub fn transfer_weights_prepared(
             inpainted: inpainted[s],
         });
     }
+    stats.trace = std::mem::take(&mut tr.rows);
     stats.exact_distance = exact;
     stats.max_distance = d_max;
 
