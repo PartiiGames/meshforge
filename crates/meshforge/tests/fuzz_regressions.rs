@@ -493,28 +493,42 @@ fn auto_weights_rejects_coordinates_too_far_out() {
     use meshforge::command::Session;
     use meshforge::weights::{auto_weights_with, AutoWeightsOptions, TriMeshRef, WeightsError};
     use meshforge::Skeleton;
-    let rig = r#"{"op":"auto_weights","objects":["pole"],"skeleton":"pole_rig","joints":[{"head":[2,0,0],"name":"base"},{"head":[2,1,0],"name":"top","parent":"base","tail":[8,2,0]}]}"#;
-    for (pole, ok) in [
+    let rig = |far: &str| {
+        format!(
+            r#"{{"op":"auto_weights","objects":["pole"],"skeleton":"pole_rig","joints":[{{"head":[2,0,0],"name":"base"}},{{"head":[2,1,0],"name":"top","parent":"base","tail":[8,{far},0]}}]}}"#
+        )
+    };
+    let pole = |args: &str| {
+        format!(
+            r#"[{{"op":"create_primitive","kind":"cylinder","name":"pole",{args}}},{{"op":"loop_cut","object":"pole","cuts":5,"select":{{"edges":"vertical"}}}}]"#
+        )
+    };
+    // The two fuzz inputs: since the command coordinate limit (±1e9) the
+    // mesh itself is refused.
+    for (args, field) in [
         (
             r#""center":[4,1,0],"height":2111111111111111111111111111111111111,"radius":0.05,"segments":3"#,
-            false,
+            "height",
         ),
         (
             r#""center":[1,1,4444444444444444444444444444440],"height":1,"radius":905.05,"segments":43"#,
-            false,
-        ),
-        (
-            r#""center":[4,1,0],"height":1.9e9,"radius":0.05,"segments":3"#,
-            true,
+            "center",
         ),
     ] {
         let mut s = Session::new();
-        let r = s.apply_json(&format!(
-            r#"[{{"op":"create_primitive","kind":"cylinder","name":"pole",{pole}}},{{"op":"loop_cut","object":"pole","cuts":5,"select":{{"edges":"vertical"}}}}]"#
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(&pole(args))).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["error"]["field"], field, "{r}");
+    }
+    // A pole 1e9 tall binds; a joint beyond 1e9 is refused by auto_weights.
+    for (far, ok) in [("2", true), ("2e9", false)] {
+        let mut s = Session::new();
+        let r = s.apply_json(&pole(
+            r#""center":[4,1,0],"height":1e9,"radius":0.05,"segments":3"#,
         ));
         assert!(r.contains(r#""ok":true"#), "{r}");
-        let r: serde_json::Value = serde_json::from_str(&s.apply_json(rig)).unwrap();
-        assert_eq!(r["ok"], ok, "{pole}: {r}");
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(&rig(far))).unwrap();
+        assert_eq!(r["ok"], ok, "{far}: {r}");
         if !ok {
             assert_eq!(r["error"]["code"], "invalid_argument", "{r}");
             assert_eq!(r["error"]["field"], "positions", "{r}");
