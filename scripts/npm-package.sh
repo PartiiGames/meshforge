@@ -31,7 +31,10 @@ CLI_WASM=$TARGET_DIR/wasm32-wasip1/release-wasm/meshforge.wasm
 
 if [ -z "${SKIP_BUILD:-}" ]; then
   FORCE=1 scripts/partii-release.sh "$VER"
-  cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features
+  # strip: drops the wasm name section (function names; not used by error
+  # messages), as scripts/build-wasm.sh does for the library builds.
+  CARGO_PROFILE_RELEASE_WASM_STRIP=symbols \
+    cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features
 fi
 [ -d "$REL" ] || { echo "missing $REL (run scripts/partii-release.sh $VER)" >&2; exit 1; }
 [ -f "$CLI_WASM" ] || { echo "missing $CLI_WASM" >&2; exit 1; }

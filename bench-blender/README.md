@@ -506,6 +506,64 @@ triangles to the file as it goes, 3.1 MB; we build the buffer first,
 17.9 MB). meshforge also uses more memory on the UV cases, sweep and STL
 import; helix is even.
 
+## Footprint (`footprint.sh`): size and memory vs Blender
+
+Goal: meshforge about 100x smaller than Blender. `footprint.sh` measures both
+on the same machine and writes `footprint.json` (schema
+`meshforge-footprint/1`) and `footprint.md` (the board table, with ratios
+Blender / meshforge, so above 1 means meshforge is smaller):
+
+```sh
+cargo build --release -p meshforge-cli
+BLENDER_CACHE=~/.cache/blender-bench bench-blender/footprint.sh --out /tmp/fp   # --runs 3 (default)
+```
+
+* **installed:** the CLI binary (`MESHFORGE_BIN`, default
+  `target/release/meshforge`) vs Blender's extracted folder (every file,
+  symlinks not followed);
+* **download:** the CLI release archive (`MESHFORGE_ARCHIVE`, else
+  `dist/release/meshforge-<ver>-*linux*.tar.gz`, else one built the way
+  `scripts/release-binaries.sh` builds it) vs Blender's `.tar.xz`;
+* **wasm:** every `.wasm` in `dist/partii/meshforge/<ver>/` (else `web/pkg*`,
+  or `MESHFORGE_WASM`): raw, gzip -9 and brotli -q 11 (when the `brotli`
+  tool or Python module exists);
+* **max RSS** (GNU `/usr/bin/time -f %M`, median of `--runs`): idle start-up
+  (`meshforge --version` vs `blender -b --factory-startup -noaudio -P` a
+  script that only does `import bpy`) and one small job, the same both sides:
+  a 1 m cube, bevel all 12 edges (3 segments, width 0.1, applied), write a
+  `.glb` (`meshforge apply -e ... -o x.glb` vs `bpy` cube + Bevel modifier +
+  `export_scene.gltf`). Both runs must exit 0 and write a non-empty file.
+
+GNU time is the launcher on purpose: Linux keeps the parent's RSS
+high-water mark across fork/vfork + exec, so `wait4()` from Python reports
+Python's own ~14 MB as the floor. The launcher's floor (`/bin/true`, 1.1 MB
+on luzz) is recorded as `max_rss.launcher_floor`. Max RSS counts resident
+pages, shared and clean ones included: for meshforge most of it is code
+pages of the binary and of glibc (see below), not heap.
+
+Where meshforge's resident memory goes (0.4.x, x86_64 glibc, luzz; process
+paused at `exit_group`, `/proc/PID/smaps`): idle 4.2 MB = shared libraries
+2.1 MB (libc 1.36, libm 0.37, ld.so 0.22, libgcc_s 0.16) + our code pages
+1.08 MB + read-only data 0.84 MB (half of it is the dynamic relocations,
+`.rela.dyn` 263 KB, and the `.data.rel.ro` they patch, 242 KB: PIE) + heap
+and stack 0.25 MB. The small job adds about 2 MB of code pages (the kernel
+maps 64 KB around each code page fault) and almost no heap (cube: 150 KB);
+the rayon pool costs nothing measurable here (`RAYON_NUM_THREADS=1` reads
+the same). So there is no cheap cut left: the relocations (about 0.5 MB)
+go only with a non-PIE binary (no ASLR) or RELR packing (glibc 2.36+, but
+the release binaries target glibc 2.17), and the 2.1 MB of shared libraries
+only with a static musl build (with a slower allocator). Neither is a cheap
+or free change, so neither is done; 2.5 MB idle is out of reach without one.
+
+Size cuts made for this goal: the wasm-bindgen builds drop the wasm `name`
+section (`--remove-name-section`, scripts/build-wasm.sh; 0.4.0:
+meshforge_bg.wasm 5.85 -> 3.08 MB raw, 1.23 -> 0.99 MB gzip;
+weights 1.42 -> 0.83 MB raw, 0.35 -> 0.29 MB gzip), the npm WASI CLI is
+built stripped, and the native CLI is stripped by the release profile
+(`[profile.release.package.meshforge-cli] strip`, 13.4 -> 11.6 MB; the
+release archives were already stripped). Code generation is unchanged, so
+speed is unchanged.
+
 ## meshforge-bench: the contract for the Rust side
 
 The runners call it as:
