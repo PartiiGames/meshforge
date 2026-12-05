@@ -83,6 +83,8 @@ parse_bench_args() {
 run_suite() {
   local blender="$1"
   local cases_json="$BENCH_DIR/cases.json"
+  local order="${BENCH_ORDER:-blender-first}"
+  case "$order" in blender-first|meshforge-first) ;; *) die "BENCH_ORDER must be blender-first or meshforge-first, not $order" ;; esac
   local node; node="$(hostname -s 2>/dev/null || hostname)"
   [[ -n "$OUT_DIR" ]] || OUT_DIR="$REPO_ROOT/bench-results/$node/$(date +%Y-%m-%d)"
   mkdir -p "$OUT_DIR"
@@ -147,7 +149,6 @@ run_suite() {
       log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
     fi
   }
-  local order="${BENCH_ORDER:-blender-first}"
   echo "$order" > "$OUT_DIR/order.txt"
   case "$order" in
     blender-first) _bench_blender_side; _bench_ours_side ;;
