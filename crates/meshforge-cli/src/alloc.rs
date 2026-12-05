@@ -1,45 +1,38 @@
 //! Process allocator policy of the native `meshforge` CLI.
 //!
 //! meshforge-bench includes this same file (`#[path]`), so the benchmark's
-//! timing process runs with exactly the allocator the CLI ships. Two builds:
+//! timing process and memory pass run with exactly the allocator setting the
+//! CLI ships.
 //!
-//! * default: the system allocator. On glibc, [`configure`] keeps freed heap
-//!   pages for reuse (`mallopt`: heap trim threshold [`TRIM_THRESHOLD`],
-//!   blocks up to 32 MiB from the heap, heap grown 64 MiB at a time). glibc's
-//!   defaults give freed heap tops and large blocks back to the kernel at
-//!   `free`, so the next op faults them in again (about 2 us per 4 KiB page
-//!   on VMs with free page reporting). Blender's jemalloc keeps freed pages
-//!   for 10 s in the same way. Env `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's
-//!   defaults.
-//! * feature `mimalloc`: mimalloc (MIT, vendored C) as the global allocator,
-//!   with its own defaults; [`configure`] then does nothing.
+//! On Linux with glibc, [`configure`] keeps freed heap pages for reuse, as
+//! Blender's jemalloc does (it keeps freed pages for 10 s): `mallopt` with
+//! heap trim threshold [`TRIM_THRESHOLD`], blocks up to 32 MiB served from
+//! the heap (`M_MMAP_THRESHOLD`, glibc's maximum) and the heap grown 64 MiB
+//! at a time (`M_TOP_PAD`; address space, pages count only once touched).
+//! glibc's defaults give freed heap tops and large blocks back to the kernel
+//! at `free`, so the next op faults them in again (about 1-2 us per 4 KiB
+//! page on VMs with free page reporting). Env `MESHFORGE_MALLOC_RETAIN=0`
+//! keeps glibc's defaults. Elsewhere (macOS, Windows, musl) nothing changes.
 //!
 //! Never in the library crate and never on wasm (the wasm allocator never
-//! returns memory to the host anyway).
+//! returns memory to the host anyway). mimalloc as the global allocator was
+//! measured against this and not taken (bench-blender/README "Allocator").
 
 /// Heap top kept resident after frees, at most (glibc `M_TRIM_THRESHOLD`).
-#[allow(dead_code)] // unused in the mimalloc build
 pub const TRIM_THRESHOLD: i32 = 64 << 20;
-
-#[cfg(all(feature = "mimalloc", not(target_family = "wasm")))]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Applies the policy above; call first thing in `main`, before threads
 /// start. `off_var` names the env switch (`MESHFORGE_MALLOC_RETAIN` for the
 /// CLI): `0` keeps the allocator's defaults. Returns a description for
 /// reports.
 pub fn configure(off_var: &str) -> String {
-    if cfg!(all(feature = "mimalloc", not(target_family = "wasm"))) {
-        return "mimalloc (defaults)".into();
-    }
     if std::env::var(off_var).as_deref() == Ok("0") {
         return format!("system allocator defaults ({off_var}=0)");
     }
     retain()
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
 fn retain() -> String {
     unsafe extern "C" {
@@ -64,7 +57,7 @@ fn retain() -> String {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc"))))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn retain() -> String {
     "system allocator defaults".into()
 }

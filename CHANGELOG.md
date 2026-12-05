@@ -69,14 +69,22 @@ For game code written against rc.1, the short upgrade guide is
   one slot per half-edge and per face). On the 263k-vertex benchmark grid it
   faults in about a third as many fresh pages (VM page faults cost about
   2 us per 4 KiB page on boat.dev xlarge). Output unchanged.
-- bench (`meshforge-bench`, not a crate change): the timing process keeps
-  freed heap pages for reuse (glibc `mallopt`: no heap trim, heap blocks up to
-  32 MiB), as Blender's timing process already does with jemalloc's 10 s
-  decay. With glibc's defaults alternate repeats faulted their arrays in
-  again, which on VMs with free page reporting made short ops 2-4x slower than
-  their warm time (array_linear 1.32 vs 0.39 ms). The memory pass is
-  unchanged. `MESHFORGE_BENCH_RETAIN=0` restores the old behaviour;
-  `hostprobe` prints a host's fault, wake-up and fill costs.
+- CLI (native Linux/glibc builds): keeps freed heap pages for reuse
+  (`mallopt`: trim threshold 64 MiB, heap blocks up to 32 MiB, heap grown
+  64 MiB at a time), as Blender's jemalloc does. Short ops no longer fault
+  their arrays in again on every call: across the benchmark 0.88x of the
+  time (geomean), e.g. array_linear 0.46 -> 0.15 ms, helix_spring 0.32 ->
+  0.21 ms, subdivide_cc_sphere64_l2 0.72 -> 0.34 ms on one boat.dev VM.
+  Idle and small-job memory are unchanged; a long session keeps more resident
+  (167-188 vs about 100-115 MiB for a 61-op session).
+  `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults. macOS, Windows, wasm and
+  the library crate are unchanged. meshforge-bench uses the same setting (the
+  same source file), so the benchmark measures what the CLI ships.
+- New release-check step `session-rss`: a 61-op CLI session must end under
+  224 MiB resident (`scripts/session-rss.sh`; `MESHFORGE_REPORT_RSS=1` makes
+  the CLI print its resident and peak memory at exit).
+- meshforge-bench: `hostprobe` prints a host's page-fault, thread wake-up and
+  parallel-fill costs (to tell host effects from code effects).
 - `array`: repeats the finished copy 0 instead of rebuilding a soup of all
   copies, and merges only vertices that can meet. Byte-identical.
 - `import_stl`: fused parse + weld with an open-addressing table (parallel

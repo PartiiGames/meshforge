@@ -23,8 +23,6 @@ path = "src/main.rs"
 default = ["parallel", "experimental"]
 parallel = ["meshforge/rayon"]
 experimental = ["meshforge/face", "meshforge/hair", "dep:image-webp"]
-# mimalloc as the global allocator (native only; see src/alloc.rs).
-mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 meshforge = { path = "../meshforge", version = "=0.4.0", features = ["command"] }
@@ -33,7 +31,3 @@ serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
 # WebP decoding for hair atlases in `hair-coverage` (pure Rust, MIT OR Apache-2.0).
 image-webp = { version = "0.2", optional = true }
-
-# mimalloc (MIT; vendors Microsoft's mimalloc C sources, MIT), feature "mimalloc".
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-mimalloc = { version = "0.1", optional = true, default-features = false }

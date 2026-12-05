@@ -56,11 +56,6 @@ to crates/meshforge with features "command" and "rayon" (listed above). All pure
 - image-webp 0.2 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp; decodes the WebP
   hair atlases read by `hair-coverage`
   - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
-- Optional, feature "mimalloc" (off by default; native targets only): mimalloc 0.1 and
-  libmimalloc-sys 0.1 (MIT), https://github.com/purpleprotocol/mimalloc_rust, which vendor and
-  compile Microsoft's mimalloc 3 C sources (MIT, Copyright (c) 2018-2025 Microsoft Corporation,
-  Daan Leijen), https://github.com/microsoft/mimalloc. The only C code the CLI can link;
-  also used by meshforge-bench's feature "mimalloc" (with cty, MIT OR Apache-2.0).
 - The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
 
 Further crates in the shipped dependency graph (scripts/licenses.mjs lists every crate with its

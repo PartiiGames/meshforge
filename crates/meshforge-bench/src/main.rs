@@ -521,16 +521,9 @@ mod mem {
 
 /// Returns the allocator's free memory to the OS before the memory pass
 /// measures, so the op cannot reuse pages left resident by setup; Blender's
-/// side does the same (zero jemalloc decay). glibc: `malloc_trim(0)` (it
-/// ignores the retain thresholds of `alloc::configure`); mimalloc:
-/// `mi_collect(true)` (frees and purges the calling thread's heap and its
-/// abandoned segments; the setup runs on this thread).
-#[cfg(all(feature = "mimalloc", not(target_family = "wasm")))]
-fn trim() {
-    // SAFETY: mi_collect takes no pointers.
-    unsafe { libmimalloc_sys::mi_collect(true) }
-}
-#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc")))]
+/// side does the same (zero jemalloc decay). glibc `malloc_trim(0)` ignores
+/// the retain thresholds `alloc::configure` sets.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> i32;
@@ -540,23 +533,13 @@ fn trim() {
         malloc_trim(0);
     }
 }
-#[cfg(not(any(
-    all(feature = "mimalloc", not(target_family = "wasm")),
-    all(target_os = "linux", target_env = "gnu")
-)))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn trim() {}
 
-const ALLOCATOR_RESET: &str = if cfg!(feature = "mimalloc") {
-    "mimalloc mi_collect(true)"
-} else {
-    "glibc malloc_trim(0) (system allocator)"
-};
+const ALLOCATOR_RESET: &str = "glibc malloc_trim(0) (system allocator)";
 
 fn trim_supported() -> bool {
-    cfg!(any(
-        feature = "mimalloc",
-        all(target_os = "linux", target_env = "gnu")
-    ))
+    cfg!(all(target_os = "linux", target_env = "gnu"))
 }
 
 /// Memory-pass child (`--mem-pass`, a fresh process per case): setup and the
