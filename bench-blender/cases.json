@@ -178,6 +178,26 @@
       "expect": { "verts": 8129, "edges": 16383, "faces": 8256 }
     },
     {
+      "name": "uv_unwrap_pack_4k_below",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 63, "rings": 64, "radius": 1.0 } },
+      "op": "uv_unwrap_pack",
+      "op_params": { "method": "auto", "seams": "auto", "margin": 0.001 },
+      "quality": { "gate": "no worse than Smart UV Project: L2 and max stretch, pack efficiency, flips, overlap" },
+      "expect": { "verts": 3971, "edges": 8001, "faces": 4032 }
+    },
+    {
+      "name": "uv_unwrap_pack_4k_above",
+      "status": "active",
+      "phase": "M4",
+      "input": { "generator": "uv_sphere", "params": { "segments": 65, "rings": 64, "radius": 1.0 } },
+      "op": "uv_unwrap_pack",
+      "op_params": { "method": "auto", "seams": "auto", "margin": 0.001 },
+      "quality": { "gate": "no worse than Smart UV Project: L2 and max stretch, pack efficiency, flips, overlap" },
+      "expect": { "verts": 4097, "edges": 8255, "faces": 4160 }
+    },
+    {
       "name": "uv_project_pack",
       "status": "active",
       "phase": "M4",

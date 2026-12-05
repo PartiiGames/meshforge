@@ -25,10 +25,10 @@ For game code written against rc.1, the short upgrade guide is
   pack efficiency, flips and overlap on the `uv_quality` inputs (one known
   exception, `cylinder_256x96` packing): it cuts edges sharper than 60
   degrees, runs ARAP only on charts whose LSCM map has a worst-triangle
-  stretch above 1.3, segments meshes of 8192 faces or more on small patches
-  of faces, and packs few charts with a wider search (every base strategy
-  width-refined up to 64 charts; more placement orders and a width sweep up
-  to 8). `quality: "high"` gives the same charts, flattening and packing as
+  stretch above 1.3, segments meshes of 4096 faces or more on patches of
+  16 to 32 faces, and packs few charts with a wider search on a smaller
+  raster (every base strategy width-refined up to 64 charts; more placement
+  orders and a width sweep up to 5). `quality: "high"` gives the same charts, flattening and packing as
   before. Existing UV layouts made with the default change; pass
   `quality: "high"` for the previous ones. CLI session files log the
   quality each `uv_unwrap` ran with, so they replay the same after a future

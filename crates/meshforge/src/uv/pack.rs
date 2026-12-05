@@ -120,7 +120,12 @@ const MAX_MARGIN_TEXELS: f64 = 128.0;
 
 /// Up to this many charts, [`Grid`] adds placement orders (each chart
 /// moved to the front and to the back of the first order).
-const FEW_CHARTS: usize = 8;
+const FEW_CHARTS: usize = 5;
+
+/// Smallest raster (texels of chart area) for [`PackEffort::Thorough`]
+/// (250k for the other efforts). At 100k texels `torus_90x45` packed
+/// below Smart UV Project; 150k and 250k pass every `uv_quality` input.
+const THOROUGH_MIN_TEXELS: f64 = 150_000.0;
 
 /// Width sweep steps for [`FEW_CHARTS`] or fewer charts.
 const SWEEP_STEPS: usize = 16;
@@ -281,7 +286,14 @@ pub(crate) fn pack(
         PackEffort::Full | PackEffort::Thorough => 1500.0,
         PackEffort::Fast => 600.0,
     };
-    let target = (per_chart * nc as f64).clamp(250_000.0, 1_500_000.0);
+    // (Thorough, the standard quality: a smaller floor; few-chart layouts
+    // are cheap at 150k texels and pack as well on the uv_quality inputs.)
+    let tex_min = if effort == PackEffort::Thorough {
+        THOROUGH_MIN_TEXELS
+    } else {
+        250_000.0
+    };
+    let target = (per_chart * nc as f64).clamp(tex_min, 1_500_000.0);
     // Slivers can have a long side but no area: cap the raster size.
     let max_side = size.iter().map(|s| s[0].max(s[1])).fold(0.0, f64::max);
     let mut k = (target / area_tot).sqrt();
