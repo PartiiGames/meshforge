@@ -788,7 +788,7 @@ not change.
   one (`cylinder_256x96` packs below Smart UV): it also
   cuts edges sharper than 60 degrees, runs the stretch-minimising (ARAP)
   refinement only on charts whose conformal map stretches noticeably, and
-  segments meshes of 4096 faces or more on small patches of faces. `high`
+  segments meshes of 2048 faces or more on small patches of faces. `high`
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).

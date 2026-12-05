@@ -294,8 +294,20 @@ fn main() {
     // `--set big`: larger inputs (8k to 131k faces) for the patch-segmentation
     // threshold; the CC0 meshes are read from testdata by both sides.
     let big = get("--set").as_deref() == Some("big");
+    // `--set board`: the UV spheres of the benchmark board's
+    // `uv_unwrap_pack*` rows (bench-blender/cases.json).
+    let board = get("--set").as_deref() == Some("board");
     let mut paths: Vec<(&str, &str)> = vec![("body_game", body_path.as_str())];
-    let inputs: Vec<(&str, Poly)> = if big {
+    let inputs: Vec<(&str, Poly)> = if board {
+        paths.clear();
+        vec![
+            ("uv_sphere_63x64", uv_sphere(63, 64)),
+            ("uv_sphere_65x64", uv_sphere(65, 64)),
+            ("uv_sphere_127x64", uv_sphere(127, 64)),
+            ("uv_sphere_129x64", uv_sphere(129, 64)),
+            ("uv_sphere_256x128_b", uv_sphere(256, 128)),
+        ]
+    } else if big {
         paths = vec![
             ("cc0_base", "testdata/cc0/makehuman/base.obj"),
             ("cc0_body_full", "testdata/cc0/makehuman/body_full.obj"),

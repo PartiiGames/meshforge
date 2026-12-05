@@ -369,24 +369,27 @@ impl<'c, 'a> Seg<'c, 'a> {
     fn seed_order(&self) -> Vec<u32> {
         let m = self.ctx.mesh;
         let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
-        let mut order: Vec<(f64, u32)> = super::par_map(&faces, |&f| {
+        // Key: `-flat` mapped onto u64 in `f64::total_cmp` order, then the
+        // face id (integer keys sort faster than the float comparison; the
+        // same order).
+        let mut order: Vec<(u64, u32)> = super::par_map(&faces, |&f| {
             let n = self.g.normal[f as usize];
             let flat = self
                 .nbrs(f as usize)
                 .iter()
                 .map(|&(o, _)| dot3(n, self.g.normal[o as usize]))
                 .fold(1.0f64, f64::min);
-            (-flat, f)
+            let b = (-flat).to_bits();
+            (if b >> 63 == 1 { !b } else { b | (1 << 63) }, f)
         });
         // Keys are unique (face ids break ties), so any sort gives this order.
-        let cmp = |a: &(f64, u32), b: &(f64, u32)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
         #[cfg(feature = "rayon")]
         {
             use rayon::slice::ParallelSliceMut;
-            order.par_sort_unstable_by(cmp);
+            order.par_sort_unstable();
         }
         #[cfg(not(feature = "rayon"))]
-        order.sort_unstable_by(cmp);
+        order.sort_unstable();
         order.into_iter().map(|x| x.1).collect()
     }
 
@@ -656,6 +659,8 @@ impl<'c, 'a> Seg<'c, 'a> {
     fn merge(&mut self, pt: Option<&patch::Patches>) {
         let m = self.ctx.mesh;
         let total: f64 = self.stats.iter().map(|s| s.a).sum();
+        // Scratch for `can_merge`: vertex slots seen (all false between calls).
+        let mut seen = vec![false; m.vertex_slots()];
         for _round in 0..16 {
             let mut map: std::collections::HashMap<(u32, u32), f64> =
                 std::collections::HashMap::new();
@@ -686,7 +691,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 let relax = tiny(a) || tiny(b);
                 let enclosed = (tiny(a) && self.enclosed_by(a, b as u32))
                     || (tiny(b) && self.enclosed_by(b, a as u32));
-                let Some((st, k)) = self.can_merge(a, b, relax, enclosed) else {
+                let Some((st, k)) = self.can_merge(a, b, relax, enclosed, &mut seen) else {
                     continue;
                 };
                 let (keep, gone) = if self.charts[a].len() >= self.charts[b].len() {
@@ -728,7 +733,14 @@ impl<'c, 'a> Seg<'c, 'a> {
         })
     }
 
-    fn can_merge(&self, a: usize, b: usize, relax: bool, enclosed: bool) -> Option<(Stats, f64)> {
+    fn can_merge(
+        &self,
+        a: usize,
+        b: usize,
+        relax: bool,
+        enclosed: bool,
+        seen: &mut [bool],
+    ) -> Option<(Stats, f64)> {
         let lim = self.lim;
         let st = self.stats[a].merged(&self.stats[b]);
         if !enclosed {
@@ -751,12 +763,21 @@ impl<'c, 'a> Seg<'c, 'a> {
             b
         };
         let (la, lb) = (a as u32, b as u32);
-        let mut verts: Vec<u32> = self.charts[small]
-            .iter()
-            .flat_map(|&f| self.face_verts(f.index()).iter().copied())
-            .collect();
+        // The chart's vertices, each once, ascending (`seen` marks them and
+        // is cleared again right away).
+        let mut verts: Vec<u32> = Vec::new();
+        for &f in &self.charts[small] {
+            for &v in self.face_verts(f.index()) {
+                if !seen[v as usize] {
+                    seen[v as usize] = true;
+                    verts.push(v);
+                }
+            }
+        }
+        for &v in &verts {
+            seen[v as usize] = false;
+        }
         verts.sort_unstable();
-        verts.dedup();
         let mut k = self.curvs[a] + self.curvs[b];
         for v in verts {
             let vi = v as usize;
@@ -888,7 +909,7 @@ fn par_csr<T: Send + Sync + Copy>(
     n: usize,
     row: impl Fn(usize, &mut Vec<T>) + Sync + Send,
 ) -> (Vec<u32>, Vec<T>) {
-    const CHUNK: usize = 4096;
+    const CHUNK: usize = 1024;
     let chunks: Vec<usize> = (0..n.div_ceil(CHUNK)).collect();
     let parts: Vec<(Vec<u32>, Vec<T>)> = super::par_map(&chunks, |&c| {
         let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(n));

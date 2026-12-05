@@ -23,32 +23,65 @@ use std::collections::BinaryHeap;
 
 /// Faces per patch for a mesh of `faces` live faces: 1 (no patches: the
 /// face-level path) below [`PATCH_MIN_FACES`], then `faces / 2048` clamped
-/// to 16 ..= 32 (16 below 34,816 faces, then faces / 2048, 32 from 64k).
+/// to 12 ..= 32 (12 below 26,624 faces, then faces / 2048, 32 from 64k).
 pub(super) fn patch_size(faces: usize) -> usize {
     if faces < PATCH_MIN_FACES {
         1
     } else {
-        (faces / 2048).clamp(16, 32)
+        (faces / 2048).clamp(12, 32)
     }
 }
 
 /// Meshes from this many faces segment on patches (standard quality).
-/// Chosen from the speed/quality curve of the `uv_quality --set big`
-/// inputs (spheres and tori of 2k to 131k faces, the CC0 base and full
-/// bodies, a large cylinder; the benchmark spheres not included), patches
-/// of 16 faces vs face-level segmentation, same packing: at 2048 faces the
-/// face path was faster (sphere 4.5 vs 5.8 ms, torus 7.6 vs 8.4); from
-/// about 4k faces the patch path was faster on every input (1.2x to 1.7x:
-/// sphere 4050 faces 10.4 vs 7.1 ms, 8192 faces 16.6 vs 11.6, 16k faces
-/// 32.9 vs 19.5; tori 14.2 vs 11.9 and 19.6 vs 14.2), and every input
-/// stayed no worse than Blender's Smart UV Project (except the known
-/// `cylinder_256x96` packing, which fails on both paths).
-const PATCH_MIN_FACES: usize = 4096;
+///
+/// History: patches started at 4096 faces, with a fixed 5-degree patch
+/// angle and 16 to 32 faces per patch. On coarse meshes the 5 degrees were
+/// below the angle between neighbouring faces (about 5.6 degrees around a
+/// 63 x 64 UV sphere), so patches held about 3 faces and the patch path
+/// saved little; below 4096 faces the face-level growth and its four Lloyd
+/// rounds were most of the unwrap. With the patch angle scaled to the
+/// mesh ([`patch_cos`]) and 12 faces per patch, the patch path is faster
+/// from 2048 faces (uv_sphere 63 x 64: segmentation 5.0 -> 2.6 ms on 4
+/// threads) and every `uv_quality` input (base, `--set big` and `--set
+/// board`) stays no worse than Blender's Smart UV Project (except the known
+/// `cylinder_256x96` packing, which improved from 71.8 % to 72.8 %).
+const PATCH_MIN_FACES: usize = 2048;
 
-/// Cosine of the largest angle (5 degrees) between a patch's faces and its
-/// seed face. A literal, not `cos()` at run time: libm results may differ in
-/// the last bit between targets, and the threshold must not.
+/// Cosine of the smallest patch angle limit (5 degrees). Literals, not
+/// `cos()` at run time: libm results may differ in the last bit between
+/// targets, and the thresholds must not.
 const PATCH_COS: f64 = 0.996_194_698_091_745_5;
+/// Cosine of the largest patch angle limit (12 degrees).
+const PATCH_COS_MAX_ANGLE: f64 = 0.978_147_600_733_805_7;
+/// Cosine of 4 degrees: from this angle between neighbours on, three times
+/// it is past the 12-degree cap.
+const COS_4_DEG: f64 = 0.997_564_050_259_824_2;
+
+/// Cosine of the patch angle limit of a mesh: three times the angle
+/// between neighbouring face normals at the 75th percentile (over the
+/// uncut adjacencies), clamped to 5 ..= 12 degrees. A coarse mesh gets
+/// patches of several faces in every direction; a fine one keeps the
+/// 5-degree patches (`cylinder_256x96`, the 256 x 128 and finer spheres).
+/// Computed with the triple-angle formula, so no libm call.
+fn patch_cos(seg: &Seg<'_, '_>) -> f64 {
+    let mut c: Vec<f64> = Vec::with_capacity(seg.adj.len());
+    for f in 0..seg.label.len() {
+        let n = seg.g.normal[f];
+        c.extend(seg.nbrs(f).iter().map(|&(o, _)| dot3(n, seg.g.normal[o as usize])));
+    }
+    if c.is_empty() {
+        return PATCH_COS;
+    }
+    // The 25th percentile of the cosines is the 75th of the angles.
+    let i = c.len() / 4;
+    let (_, &mut q, _) = c.select_nth_unstable_by(i, |a, b| a.total_cmp(b));
+    if q.is_nan() || q <= COS_4_DEG {
+        return PATCH_COS_MAX_ANGLE;
+    }
+    // cos 3θ = 4 cos³θ - 3 cos θ (θ < 4 degrees here).
+    let c3 = 4.0 * q * q * q - 3.0 * q;
+    c3.clamp(PATCH_COS_MAX_ANGLE, PATCH_COS)
+}
 
 /// The patch graph.
 pub(super) struct Patches {
@@ -120,10 +153,11 @@ impl Patches {
 
     /// Builds patches of at most `k` faces by breadth-first growth from the
     /// faces in `order` (flattest first), over uncut edges, keeping every
-    /// face within 5 degrees of the seed's normal.
+    /// face within the patch angle ([`patch_cos`], 5 to 12 degrees) of the
+    /// seed's normal.
     pub(super) fn build(seg: &Seg<'_, '_>, order: &[u32], k: usize) -> Patches {
         let nf = seg.label.len();
-        let cos_p = PATCH_COS;
+        let cos_p = patch_cos(seg);
         let mut of = vec![NOLABEL; nf];
         let mut start = vec![0u32];
         let mut faces: Vec<u32> = Vec::with_capacity(nf);
@@ -186,7 +220,10 @@ impl Patches {
             let mut sides = 0u32;
             let mut safe = true;
             let mut row: Vec<(u32, f64, u32)> = Vec::new();
+            // The patch's vertices in first-seen order (`seen`: the same,
+            // sorted, for the lookups).
             let mut verts: Vec<u32> = Vec::new();
+            let mut seen: Vec<u32> = Vec::new();
             for &f in pf {
                 let fi = f as usize;
                 let af = seg.area(fi);
@@ -208,7 +245,8 @@ impl Patches {
                 }
                 sides += deg - inner_sides;
                 for &v in seg.face_verts(fi) {
-                    if !verts.contains(&v) {
+                    if let Err(i) = seen.binary_search(&v) {
+                        seen.insert(i, v);
                         verts.push(v);
                     }
                 }
