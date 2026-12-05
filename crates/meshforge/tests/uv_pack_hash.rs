@@ -58,6 +58,9 @@ fn ordinary_margin_layouts_are_unchanged() {
     // Recorded on main before the wide-margin fix (a148581), x86_64 Linux.
     // Torus re-pinned on branch perf-uv: ARAP now stops at a 1e-3 relative
     // step (was 1e-5) and its local step uses sqrt instead of hypot.
+    // perf-uv-small: standard packing on a 150k-texel floor (was 250k), the
+    // few-chart extras up to 5 charts, patches from 4096 faces: cube, torus
+    // and soup Auto re-pinned; project unchanged.
     // Cube and torus re-pinned on perf-uv-seg: the standard quality default
     // (sharp-edge cuts, ARAP only on stretched charts) and the packer's
     // extra strategies; the soup (one chart per triangle, > 64 charts) and
@@ -70,42 +73,42 @@ fn ordinary_margin_layouts_are_unchanged() {
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.005,
-            0x0730e628b5a69d92,
+            0xefee535582c56e61,
         ),
         (
             "cube",
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.02,
-            0x8a80d31881fbaabd,
+            0x5471cbdc13c314b1,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.005,
-            0x6785903222ac05f6,
+            0xfca00a66668746ab,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.02,
-            0x31b291d122bec078,
+            0x2e74ff4156c7da7b,
         ),
         (
             "soup152",
             soup(152, 7),
             ChartMode::Auto,
             0.005,
-            0x85a96f728163926b,
+            0x0882efa6b43efd8f,
         ),
         (
             "soup152",
             soup(152, 7),
             ChartMode::Auto,
             0.02,
-            0xd84f0fe108214d8b,
+            0x2c157a803fbe5367,
         ),
         (
             "soup152",
@@ -182,7 +185,7 @@ fn cube_sphere(n: u32) -> Mesh {
     Mesh::from_polygons(&pos, &faces).unwrap()
 }
 
-/// Meshes from 8192 faces segment on patches (`uv/segment_patch.rs`,
+/// Meshes from 4096 faces segment on patches (`uv/segment_patch.rs`,
 /// standard quality). Pinned like the layouts above; with the `rayon`
 /// feature also checked identical in pools of 1, 2, 4 and 8 threads. The cube-sphere (bit-identical input everywhere) is
 /// pinned on every target, wasm32 included; the `sin`/`cos` primitives
@@ -194,25 +197,25 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         (
             "cube_sphere74",
             || cube_sphere(74),
-            0xc2c647c799c86819,
+            0x56760e676ce2865d,
             true,
         ),
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
-            0xc6f87cb734555548,
+            0x895370dad77f0e85,
             false,
         ),
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
-            0x3589ba33ec0c267d,
+            0x2e701470d95d4433,
             false,
         ),
     ];
     let run = |make: fn() -> Mesh| {
         let mut m = make();
-        assert!(m.num_faces() >= 8192, "the patch path starts at 8192 faces");
+        assert!(m.num_faces() >= 4096, "the patch path starts at 4096 faces");
         unwrap(&mut m, &UnwrapOptions::default()).unwrap();
         uv_hash(&m)
     };

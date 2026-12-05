@@ -96,9 +96,10 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     {
         let sys = arap_system(cm, &frames, &chol, &slots, vars)?;
         arap(cm, &frames, &sys, vars, &mut uv, o.arap_iterations)?;
-    }
-    if count_flips(cm, &frames, &uv) > 0 {
-        return Err(ParamFail::Flipped);
+        // (Without ARAP the LSCM result was checked above.)
+        if count_flips(cm, &frames, &uv) > 0 {
+            return Err(ParamFail::Flipped);
+        }
     }
     if boundary_self_intersects(cm, &uv) {
         return Err(ParamFail::Overlap);

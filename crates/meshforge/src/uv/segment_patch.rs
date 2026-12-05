@@ -22,26 +22,28 @@ use crate::uv::geom::*;
 use std::collections::BinaryHeap;
 
 /// Faces per patch for a mesh of `faces` live faces: 1 (no patches: the
-/// face-level path) below [`PATCH_MIN_FACES`], then `faces / 2048` (4 at
-/// the threshold), at most 32.
+/// face-level path) below [`PATCH_MIN_FACES`], then `faces / 2048` clamped
+/// to 16 ..= 32 (16 up to 64k faces).
 pub(super) fn patch_size(faces: usize) -> usize {
     if faces < PATCH_MIN_FACES {
         1
     } else {
-        (faces / 2048).min(32)
+        (faces / 2048).clamp(16, 32)
     }
 }
 
 /// Meshes from this many faces segment on patches (standard quality).
 /// Chosen from the speed/quality curve of the `uv_quality --set big`
-/// inputs (spheres and tori of 8k to 131k faces, the CC0 base and full
-/// bodies, a large cylinder; the benchmark sphere not included): from 8192
-/// faces (patches of 4 faces) the patch path was faster on every sphere and
-/// torus (1.35x to 1.75x at 8k faces, about 1.5x above) and every input
-/// stayed no worse than Blender's Smart UV Project on stretch and packing.
-/// On many-chart meshes (CC0 bodies) the time is mostly packing, so the
-/// path matters less there.
-const PATCH_MIN_FACES: usize = 8192;
+/// inputs (spheres and tori of 2k to 131k faces, the CC0 base and full
+/// bodies, a large cylinder; the benchmark spheres not included), patches
+/// of 16 faces vs face-level segmentation, same packing: at 2048 faces the
+/// face path was faster (sphere 4.5 vs 5.8 ms, torus 7.6 vs 8.4); from
+/// about 4k faces the patch path was faster on every input (1.2x to 1.7x:
+/// sphere 4050 faces 10.4 vs 7.1 ms, 8192 faces 16.6 vs 11.6, 16k faces
+/// 32.9 vs 19.5; tori 14.2 vs 11.9 and 19.6 vs 14.2), and every input
+/// stayed no worse than Blender's Smart UV Project (except the known
+/// `cylinder_256x96` packing, which fails on both paths).
+const PATCH_MIN_FACES: usize = 4096;
 
 /// Cosine of the largest angle (5 degrees) between a patch's faces and its
 /// seed face. A literal, not `cos()` at run time: libm results may differ in
@@ -73,6 +75,10 @@ pub(super) struct Patches {
     bv: Vec<u32>,
     /// All faces of the patch are `Seg::safe`.
     safe: Vec<bool>,
+    /// Unit mean normal of the patch and the largest distance of a face
+    /// normal from it: bounds every face's acceptance test at once.
+    nrm: Vec<V3>,
+    spread: Vec<f64>,
 }
 
 impl Patches {
@@ -167,6 +173,8 @@ impl Patches {
             adj: Vec<(u32, f64, u32)>,
             inner_defect: f64,
             bv: Vec<u32>,
+            nrm: V3,
+            spread: f64,
         }
         let pids: Vec<u32> = (0..np as u32).collect();
         let infos: Vec<Info> = super::super::par_map(&pids, |&p| {
@@ -229,7 +237,14 @@ impl Patches {
                     bv.push(v);
                 }
             }
+            let nrm = norm3(st.m);
+            let spread = pf
+                .iter()
+                .map(|&f| len3(sub3(seg.g.normal[f as usize], nrm)))
+                .fold(0.0, f64::max);
             Info {
+                nrm,
+                spread,
                 stats: st,
                 centroid: scale3(c, 1.0 / a.max(1e-300)),
                 perim: per.max(1e-300),
@@ -245,6 +260,8 @@ impl Patches {
         let mut perim = Vec::with_capacity(np);
         let mut outside = Vec::with_capacity(np);
         let mut safe = Vec::with_capacity(np);
+        let mut nrm = Vec::with_capacity(np);
+        let mut spread = Vec::with_capacity(np);
         let mut inner_defect = Vec::with_capacity(np);
         let mut adj_start = Vec::with_capacity(np + 1);
         let mut bv_start = Vec::with_capacity(np + 1);
@@ -259,6 +276,8 @@ impl Patches {
             perim.push(x.perim);
             outside.push(x.outside);
             safe.push(x.safe);
+            nrm.push(x.nrm);
+            spread.push(x.spread);
             inner_defect.push(x.inner_defect);
             adj.extend_from_slice(&x.adj);
             adj_start.push(adj.len() as u32);
@@ -279,6 +298,8 @@ impl Patches {
             bv_start,
             bv,
             safe,
+            nrm,
+            spread,
         }
     }
 }
@@ -302,6 +323,20 @@ impl Seg<'_, '_> {
     /// per-face deviation of `fit` and the cone around the mean normal `mn`.
     fn patch_faces_fit(&self, pt: &Patches, p: usize, fit: &(f64, V3, f64), mn: V3) -> bool {
         let lim = self.lim;
+        // Every face normal is within `spread` of the patch's unit mean
+        // normal `c`, so its deviation is within `spread` of c's and its
+        // dot with `mn` too (unit axis and `mn`): decide without the faces
+        // when the bound is clear by a margin, else test each face (the
+        // same answer either way).
+        let (c, r) = (pt.nrm[p], pt.spread[p] + 1e-9);
+        let dev_c = (dot3(c, fit.1) - fit.2).abs();
+        let cone_c = dot3(c, mn);
+        if dev_c + r <= lim.face_tol && cone_c - r >= lim.cone_cos {
+            return true;
+        }
+        if dev_c - r > lim.face_tol || cone_c + r < lim.cone_cos {
+            return false;
+        }
         pt.faces_of(p).iter().all(|&f| {
             let f = f as usize;
             self.dev(f, fit) <= lim.face_tol && dot3(self.g.normal[f], mn) >= lim.cone_cos

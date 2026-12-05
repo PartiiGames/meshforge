@@ -81,8 +81,9 @@ pub enum UvQuality {
     /// (`cylinder_256x96` packs below Smart UV), and fast. Auto charts
     /// are also cut at edges sharper than 60 degrees (box-like parts pack
     /// into near-rectangles), ARAP runs only on charts whose conformal (LSCM)
-    /// map has a worst-triangle stretch above 1.3, and meshes from 8192
-    /// faces segment on small patches of faces instead of single faces.
+    /// map has a worst-triangle stretch above 1.3, meshes from 4096 faces
+    /// segment on small patches of faces instead of single faces, and few
+    /// charts are packed with a wider search on a smaller raster.
     #[default]
     Standard,
     /// Least stretch and fewest seams: face-level segmentation without the
