@@ -15,6 +15,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- **OUTPUT CHANGE (`uv_unwrap` / `uv::unwrap`, default `standard` quality,
+  auto charts, meshes from 2048 faces):** patch segmentation now
+  starts at 2048 faces (was 4096), patches hold 12 to 32 faces (was 16 to
+  32) and the patch angle scales with the mesh: three times the
+  75th-percentile angle between neighbouring faces, clamped to 5 to 12
+  degrees (was a fixed 5). On coarse meshes the fixed 5 degrees was below
+  the angle between neighbours, so patches held about 3 faces. Layouts of
+  meshes below 26,624 faces, and of coarser ones above (neighbouring faces
+  more than about 1.7 degrees apart), change: still no worse than
+  Blender's Smart UV Project on every `uv_quality` input (`cylinder_256x96`
+  packs 72.8% instead of 71.8%). `quality: "high"` is unchanged. One pinned
+  hash (`torus256x128`, patch path) was re-pinned.
 - UV unwrap: ARAP now stops once the proposed move of every UV point is under
   0.1% of the chart's size (still at most 12 iterations). Layouts can differ
   slightly from 0.4.0; two torus pack hashes were re-pinned.
@@ -25,8 +37,8 @@ For game code written against rc.1, the short upgrade guide is
   pack efficiency, flips and overlap on the `uv_quality` inputs (one known
   exception, `cylinder_256x96` packing): it cuts edges sharper than 60
   degrees, runs ARAP only on charts whose LSCM map has a worst-triangle
-  stretch above 1.3, segments meshes of 4096 faces or more on patches of
-  16 to 32 faces, and packs few charts with a wider search on a smaller
+  stretch above 1.3, segments meshes of 2048 faces or more on patches of
+  12 to 32 faces, and packs few charts with a wider search on a smaller
   raster (every base strategy width-refined up to 64 charts; more placement
   orders and a width sweep up to 5). `quality: "high"` gives the same charts, flattening and packing as
   before. Existing UV layouts made with the default change; pass

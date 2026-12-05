@@ -185,7 +185,7 @@ fn cube_sphere(n: u32) -> Mesh {
     Mesh::from_polygons(&pos, &faces).unwrap()
 }
 
-/// Meshes from 4096 faces segment on patches (`uv/segment_patch.rs`,
+/// Meshes from 2048 faces segment on patches (`uv/segment_patch.rs`,
 /// standard quality). Pinned like the layouts above; with the `rayon`
 /// feature also checked identical in pools of 1, 2, 4 and 8 threads. The cube-sphere (bit-identical input everywhere) is
 /// pinned on every target, wasm32 included; the `sin`/`cos` primitives
@@ -193,6 +193,10 @@ fn cube_sphere(n: u32) -> Mesh {
 #[test]
 fn patch_path_layouts_are_pinned_and_thread_independent() {
     type Case = (&'static str, fn() -> Mesh, u64, bool);
+    // torus256x128 re-pinned on perf-uv-smallseg: the patch angle now scales
+    // with the angle between neighbouring faces (3 x 2.8 = 8.4 degrees on
+    // this torus, was 5); the cube-sphere and the 256 x 128 sphere keep 5
+    // degrees and 16-face patches, so their layouts are unchanged.
     let cases: [Case; 3] = [
         (
             "cube_sphere74",
@@ -209,13 +213,13 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
-            0x2e701470d95d4433,
+            0xd1295d651eb18aea,
             false,
         ),
     ];
     let run = |make: fn() -> Mesh| {
         let mut m = make();
-        assert!(m.num_faces() >= 4096, "the patch path starts at 4096 faces");
+        assert!(m.num_faces() >= 2048, "the patch path starts at 2048 faces");
         unwrap(&mut m, &UnwrapOptions::default()).unwrap();
         uv_hash(&m)
     };

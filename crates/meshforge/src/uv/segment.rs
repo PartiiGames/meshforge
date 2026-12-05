@@ -369,24 +369,27 @@ impl<'c, 'a> Seg<'c, 'a> {
     fn seed_order(&self) -> Vec<u32> {
         let m = self.ctx.mesh;
         let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();
-        let mut order: Vec<(f64, u32)> = super::par_map(&faces, |&f| {
+        // Key: `-flat` mapped onto u64 in `f64::total_cmp` order, then the
+        // face id (integer keys sort faster than the float comparison; the
+        // same order).
+        let mut order: Vec<(u64, u32)> = super::par_map(&faces, |&f| {
             let n = self.g.normal[f as usize];
             let flat = self
                 .nbrs(f as usize)
                 .iter()
                 .map(|&(o, _)| dot3(n, self.g.normal[o as usize]))
                 .fold(1.0f64, f64::min);
-            (-flat, f)
+            let b = (-flat).to_bits();
+            (if b >> 63 == 1 { !b } else { b | (1 << 63) }, f)
         });
         // Keys are unique (face ids break ties), so any sort gives this order.
-        let cmp = |a: &(f64, u32), b: &(f64, u32)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
         #[cfg(feature = "rayon")]
         {
             use rayon::slice::ParallelSliceMut;
-            order.par_sort_unstable_by(cmp);
+            order.par_sort_unstable();
         }
         #[cfg(not(feature = "rayon"))]
-        order.sort_unstable_by(cmp);
+        order.sort_unstable();
         order.into_iter().map(|x| x.1).collect()
     }
 
@@ -888,7 +891,7 @@ fn par_csr<T: Send + Sync + Copy>(
     n: usize,
     row: impl Fn(usize, &mut Vec<T>) + Sync + Send,
 ) -> (Vec<u32>, Vec<T>) {
-    const CHUNK: usize = 4096;
+    const CHUNK: usize = 1024;
     let chunks: Vec<usize> = (0..n.div_ceil(CHUNK)).collect();
     let parts: Vec<(Vec<u32>, Vec<T>)> = super::par_map(&chunks, |&c| {
         let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(n));
