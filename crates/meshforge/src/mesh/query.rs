@@ -180,6 +180,7 @@ impl Mesh {
     /// if possible. Only degenerate polygons (e.g. corners at the same
     /// position, or a quad whose diagonal is also an edge of a neighbour)
     /// can need this. `None` if no polygon changed.
+    #[cfg(feature = "decimate")]
     pub(crate) fn triangulate_avoiding_overused_edges(&self) -> Option<Vec<[HalfEdgeId; 3]>> {
         use std::collections::HashMap;
         let mut tri = self.triangulate();
