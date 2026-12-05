@@ -63,12 +63,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Performance
 
-- `extrude_faces` touches less memory: it grows the mesh arrays once, to
-  their final size, instead of doubling them, and keeps its lookups to the
-  region (a sorted border table and region-ordered face normals instead of
-  one slot per half-edge and per face). On the 263k-vertex benchmark grid it
-  faults in about a third as many fresh pages (VM page faults cost about
-  2 us per 4 KiB page on boat.dev xlarge). Output unchanged.
+- `extrude_faces` touches less memory: it grows the mesh arrays at most once
+  per call, by the larger of what it adds and 1/8 of their length (amortised,
+  so repeated small extrudes on one mesh rarely reallocate), instead of
+  doubling them, and keeps its lookups to the region (a sorted border table
+  and region-ordered face normals instead of one slot per half-edge and per
+  face). Output unchanged. Op memory on the 263k-vertex benchmark grid
+  (boat.dev xlarge): 10.2 MiB before; with glibc's defaults 5.5 MiB; under the
+  shipped CLI's allocator setting (below) 21.6 MiB, because the grown
+  half-edge array is copied inside the heap instead of remapped (Blender:
+  78 MiB).
 - CLI (native Linux/glibc builds): keeps freed heap pages for reuse
   (`mallopt`: trim threshold 64 MiB, heap blocks up to 32 MiB, heap grown
   64 MiB at a time), as Blender's jemalloc does. Short ops no longer fault

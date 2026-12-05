@@ -573,8 +573,8 @@ with glibc's defaults (local, 12 threads). Lowering the trim threshold to
 32 or 16 MiB did not change that (the kept pages are heap holes below the top
 and the 32 MiB mmap threshold), and capping glibc arenas made the parallel
 ops slower, so neither is used. One case pays: extrude_faces' op memory
-(21.6 vs 10.3 MiB; its grown arrays are copied in the heap instead of
-remapped).
+(21.6 vs 10.3 MiB on main; its grown half-edge array is copied in the heap
+instead of remapped).
 
 ## Footprint (`footprint.sh`): size and memory vs Blender
 

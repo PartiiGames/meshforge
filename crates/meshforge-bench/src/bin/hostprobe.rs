@@ -32,13 +32,13 @@ fn main() {
     let mut first = Vec::new();
     for _ in 0..7 {
         let t = Instant::now();
+        // One byte per page into the fresh allocation's spare capacity
+        // (no set_len over memory that was never written).
         let mut v: Vec<u8> = Vec::with_capacity(n);
-        let p = v.as_mut_ptr();
-        for i in (0..n).step_by(page) {
-            unsafe { p.add(i).write(1) };
+        for b in v.spare_capacity_mut().iter_mut().step_by(page) {
+            b.write(1);
         }
-        unsafe { v.set_len(n) };
-        black_box(&v);
+        black_box(v.spare_capacity_mut().as_ptr());
         first.push(t.elapsed().as_secs_f64() * 1e9 / (n / page) as f64);
         drop(v);
     }

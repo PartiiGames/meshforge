@@ -4,21 +4,25 @@
 //! timing process and memory pass run with exactly the allocator setting the
 //! CLI ships.
 //!
-//! On Linux with glibc, [`configure`] keeps freed heap pages for reuse, as
-//! Blender's jemalloc does (it keeps freed pages for 10 s): `mallopt` with
-//! heap trim threshold [`TRIM_THRESHOLD`], blocks up to 32 MiB served from
+//! On 64-bit Linux with glibc, [`configure`] keeps freed heap pages for
+//! reuse, as Blender's jemalloc does (it keeps freed pages for 10 s):
+//! `mallopt` with heap trim threshold 64 MiB, blocks up to 32 MiB served from
 //! the heap (`M_MMAP_THRESHOLD`, glibc's maximum) and the heap grown 64 MiB
 //! at a time (`M_TOP_PAD`; address space, pages count only once touched).
 //! glibc's defaults give freed heap tops and large blocks back to the kernel
 //! at `free`, so the next op faults them in again (about 1-2 us per 4 KiB
 //! page on VMs with free page reporting). Env `MESHFORGE_MALLOC_RETAIN=0`
-//! keeps glibc's defaults. Elsewhere (macOS, Windows, musl) nothing changes.
+//! keeps glibc's defaults. Elsewhere (macOS, Windows, musl, 32-bit glibc,
+//! whose mmap threshold maximum is below 32 MiB) nothing changes.
 //!
 //! Never in the library crate and never on wasm (the wasm allocator never
 //! returns memory to the host anyway). mimalloc as the global allocator was
 //! measured against this and not taken (bench-blender/README "Allocator").
 
 /// Heap top kept resident after frees, at most (glibc `M_TRIM_THRESHOLD`).
+/// Only 64-bit glibc: there all three values are within glibc's limits, so
+/// the setting never half-applies.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
 pub const TRIM_THRESHOLD: i32 = 64 << 20;
 
 /// Applies the policy above; call first thing in `main`, before threads
@@ -32,7 +36,7 @@ pub fn configure(off_var: &str) -> String {
     retain()
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
 #[allow(unsafe_code)]
 fn retain() -> String {
     unsafe extern "C" {
@@ -57,7 +61,7 @@ fn retain() -> String {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64")))]
 fn retain() -> String {
     "system allocator defaults".into()
 }

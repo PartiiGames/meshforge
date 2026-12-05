@@ -12,7 +12,7 @@
 //! and returns a [`Remap`]. See `docs/mesh-core.md`.
 
 mod build;
-mod edit;
+pub(crate) mod edit;
 pub(crate) mod flatten;
 mod query;
 mod validate;
