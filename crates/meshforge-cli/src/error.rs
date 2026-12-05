@@ -120,6 +120,15 @@ pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
 
 /// Writes a file, creating missing parent directories (reported on stderr).
 pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
+    write_file_with(path, |f| std::io::Write::write_all(f, bytes))
+}
+
+/// Creates `path` (and missing parent directories, reported on stderr) and
+/// lets `fill` write it, so large outputs can be streamed.
+pub fn write_file_with<T>(
+    path: &str,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>,
+) -> CliResult<T> {
     if let Some(dir) = std::path::Path::new(path)
         .parent()
         .filter(|d| !d.as_os_str().is_empty() && !d.exists())
@@ -133,8 +142,10 @@ pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
         })?;
         eprintln!("created directory {}", dir.display());
     }
-    std::fs::write(path, bytes).map_err(|e| {
-        CliError::io(format!("cannot write '{path}': {e}"))
-            .hint("check that the path is not a directory and is writable")
-    })
+    std::fs::File::create(path)
+        .and_then(|mut f| fill(&mut f))
+        .map_err(|e| {
+            CliError::io(format!("cannot write '{path}': {e}"))
+                .hint("check that the path is not a directory and is writable")
+        })
 }

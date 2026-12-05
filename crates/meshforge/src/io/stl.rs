@@ -799,50 +799,114 @@ pub fn stl_size(triangles: usize) -> usize {
     84 + 50 * triangles
 }
 
+/// Triangles [`export_stl`] writes for `meshes`: every face of degree `d`
+/// gives `d - 2` (see [`Mesh::triangulate`]).
+pub fn stl_triangles(meshes: &[&Mesh]) -> usize {
+    meshes
+        .iter()
+        .map(|m| m.faces().map(|f| m.face_degree(f) - 2).sum::<usize>())
+        .sum()
+}
+
 /// Writes meshes as one binary STL (every face triangulated, facet normals
 /// from the triangles; zero-area triangles get a zero normal). With `z_up`
 /// the Y-up meshes are turned to Z-up (`(x, y, z) -> (x, -z, y)`).
+///
+/// Same bytes as [`export_stl_to`], collected in memory.
 pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
-    let tris: Vec<Vec<[u32; 3]>> = meshes.iter().map(|m| m.to_triangles()).collect();
-    let n: usize = tris.iter().map(Vec::len).sum();
+    let n = checked_stl_triangles(meshes)?;
+    let mut out = Vec::with_capacity(stl_size(n));
+    write_stl(meshes, z_up, n, &mut out).expect("writing to a Vec cannot fail");
+    Ok(out)
+}
+
+/// [`export_stl`] streamed to `w`: faces are triangulated one at a time and
+/// records are written in 1 MiB chunks, so memory stays small and constant
+/// whatever the mesh size (`w` need not be buffered). Returns the bytes
+/// written. A mesh too large for the format is refused before anything is
+/// written, as an [`std::io::ErrorKind::InvalidInput`] error wrapping
+/// [`StlError::TooLarge`].
+pub fn export_stl_to<W: std::io::Write>(
+    meshes: &[&Mesh],
+    z_up: bool,
+    mut w: W,
+) -> std::io::Result<usize> {
+    let n = checked_stl_triangles(meshes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    write_stl(meshes, z_up, n, &mut w)?;
+    w.flush()?;
+    Ok(stl_size(n))
+}
+
+fn checked_stl_triangles(meshes: &[&Mesh]) -> Result<usize, StlError> {
+    let n = stl_triangles(meshes);
     if n > u32::MAX as usize {
         return Err(StlError::TooLarge {
             triangles: n as u64,
             max: u32::MAX as usize,
         });
     }
-    let mut out = Vec::with_capacity(stl_size(n));
-    let mut header = [b' '; 80];
+    Ok(n)
+}
+
+/// Writes the header for `n` triangles and every face's triangles, in face
+/// slot order (the order of [`Mesh::to_triangles`]).
+fn write_stl<W: std::io::Write>(
+    meshes: &[&Mesh],
+    z_up: bool,
+    n: usize,
+    w: &mut W,
+) -> std::io::Result<()> {
+    // Just under 1 MiB of records: few write calls (each costs a system
+    // call; expensive in sandboxed VMs), small fixed memory.
+    const CHUNK: usize = 50 * 20971;
+    let mut header = [b' '; 84];
     let h = b"meshforge binary STL";
     header[..h.len()].copy_from_slice(h);
-    out.extend_from_slice(&header);
-    out.extend_from_slice(&(n as u32).to_le_bytes());
+    header[80..].copy_from_slice(&(n as u32).to_le_bytes());
+    w.write_all(&header)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK.min(50 * n));
+    let mut tris = Vec::new();
+    let mut scratch = Vec::new();
     let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
-    for (m, ts) in meshes.iter().zip(&tris) {
-        let pos = m.positions();
-        for t in ts {
-            let [a, b, c] = t.map(|v| conv(pos[v as usize]));
-            let nrm = cross(sub(b, a), sub(c, a));
-            let l2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
-            let nrm = if l2 > 0.0 && l2.is_finite() {
-                normalize(nrm)
-            } else {
-                [0.0; 3]
-            };
-            for v in [nrm, a, b, c] {
-                for x in v {
-                    out.extend_from_slice(&x.to_le_bytes());
+    let mut written = 0usize;
+    for m in meshes {
+        let pos = &m.pos;
+        for f in m.faces() {
+            tris.clear();
+            m.triangulate_face_into(f, &mut tris, &mut scratch);
+            for t in &tris {
+                let [a, b, c] = t.map(|h| conv(pos[m.he[h.index()].from as usize]));
+                let nrm = cross(sub(b, a), sub(c, a));
+                let l2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+                let nrm = if l2 > 0.0 && l2.is_finite() {
+                    normalize(nrm)
+                } else {
+                    [0.0; 3]
+                };
+                let mut rec = [0u8; 50];
+                for (k, x) in [nrm, a, b, c].iter().flatten().enumerate() {
+                    rec[4 * k..4 * k + 4].copy_from_slice(&x.to_le_bytes());
+                }
+                buf.extend_from_slice(&rec);
+                if buf.len() + 50 > CHUNK {
+                    w.write_all(&buf)?;
+                    written += buf.len();
+                    buf.clear();
                 }
             }
-            out.extend_from_slice(&[0, 0]);
         }
     }
-    Ok(out)
+    w.write_all(&buf)?;
+    written += buf.len();
+    debug_assert_eq!(written, 50 * n);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handles::FaceId;
 
     fn export_stl_ok(m: &[&Mesh], z_up: bool) -> Vec<u8> {
         export_stl(m, z_up).unwrap()
@@ -867,6 +931,75 @@ mod tests {
         }
         s.push_str("endsolid tet\n");
         s
+    }
+
+    /// The exporter before streaming (whole-mesh `to_triangles`), frozen:
+    /// the streamed one must write the same bytes.
+    fn old_export_stl(meshes: &[&Mesh], z_up: bool) -> Vec<u8> {
+        let tris: Vec<Vec<[u32; 3]>> = meshes.iter().map(|m| m.to_triangles()).collect();
+        let n: usize = tris.iter().map(Vec::len).sum();
+        let mut out = Vec::new();
+        let mut header = [b' '; 80];
+        let h = b"meshforge binary STL";
+        header[..h.len()].copy_from_slice(h);
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
+        for (m, ts) in meshes.iter().zip(&tris) {
+            let pos = m.positions();
+            for t in ts {
+                let [a, b, c] = t.map(|v| conv(pos[v as usize]));
+                let nrm = cross(sub(b, a), sub(c, a));
+                let l2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+                let nrm = if l2 > 0.0 && l2.is_finite() {
+                    normalize(nrm)
+                } else {
+                    [0.0; 3]
+                };
+                for v in [nrm, a, b, c] {
+                    for x in v {
+                        out.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&[0, 0]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn streamed_export_matches_the_frozen_exporter() {
+        // Concave n-gon (ear clipping), quads, triangles, convex n-gon caps,
+        // a deleted face (dead slot) and a mesh big enough for several chunks.
+        let l = Mesh::from_polygons(
+            &[
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [0.0, 2.0, 0.0],
+            ],
+            &[[0u32, 1, 2, 3, 4, 5]],
+        )
+        .unwrap();
+        let mut holed = Mesh::uv_sphere(1.0, 16, 8);
+        holed.delete_face(FaceId(3), false).unwrap();
+        let big = Mesh::uv_sphere(1.0, 256, 128); // ~3 MiB: several write chunks
+        let cyl = Mesh::cylinder(0.5, 3.0, 9, true);
+        let cube = Mesh::cube(1.0);
+        let sets: [&[&Mesh]; 4] = [&[&l], &[&holed, &cyl], &[&big], &[&cube, &l, &big, &holed]];
+        for meshes in sets {
+            for z_up in [false, true] {
+                let want = old_export_stl(meshes, z_up);
+                assert_eq!(stl_triangles(meshes), (want.len() - 84) / 50);
+                assert_eq!(export_stl_ok(meshes, z_up), want);
+                let mut got = Vec::new();
+                let n = export_stl_to(meshes, z_up, &mut got).unwrap();
+                assert_eq!(n, want.len());
+                assert!(got == want, "streamed bytes differ");
+            }
+        }
     }
 
     #[test]
