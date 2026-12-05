@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLI guide - meshforge</title>
+<meta name="description" content="CLI guide for meshforge, a pure-Rust CPU 3D modelling kernel driven by JSON commands.">
+<style id="css">:root{--fg:#1c1d1f;--mute:#5d6168;--line:#e3e4e6;--bg:#fbfbfa;--code:#f1f1ef;--acc:#2a5db0;--warn:#b25a00}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--acc);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.86em}
+code{background:var(--code);padding:.1em .3em;border-radius:3px}
+pre{background:var(--code);padding:1em 1.1em;border-radius:6px;overflow-x:auto;line-height:1.5}
+pre code{background:none;padding:0;font-size:1em}
+.top{max-width:60rem;margin:0 auto;padding:1.4rem 1.5rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;align-items:baseline;justify-content:space-between}
+.brand{font-weight:650;color:var(--fg);font-size:1.1rem}
+.top nav a{margin-left:1.1rem;color:var(--mute);font-size:.95rem}
+.top nav a:first-child{margin-left:0}
+main{max-width:60rem;margin:0 auto;padding:0 1.5rem 3rem}
+section{padding:3rem 0 1rem;border-top:1px solid var(--line)}
+h1{font-size:2.3rem;line-height:1.2;font-weight:650;margin:2.5rem 0 1rem;letter-spacing:-.01em}
+h2{font-size:1.45rem;font-weight:620;margin:0 0 1rem}
+h3{font-size:1.1rem;font-weight:620;margin:2rem 0 .5rem}
+.doc h2{margin-top:3rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.lede{font-size:1.2rem;color:var(--mute);max-width:42rem}
+.small,.gen{font-size:.85rem;color:var(--mute)}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem 2rem;margin:1.5rem 0 2rem;padding:0;list-style:none}
+.stats li{border-left:2px solid var(--line);padding-left:1rem}
+.stats b{display:block;font-size:2rem;font-weight:620;line-height:1.2}
+.stats span{color:var(--mute);font-size:.95rem}
+img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}
+.table{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;font-size:.92rem;min-width:100%}
+th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid var(--line)}
+th{font-weight:600}
+ul,ol{padding-left:1.3rem}
+li{margin:.25rem 0}
+.exp{color:var(--warn);font-size:.85rem;font-weight:600}
+.toc{margin:1rem 0 2rem;font-size:.95rem}
+.toc ul{list-style:none;padding-left:0;columns:2 16rem}
+.toc .l3{padding-left:1rem}
+footer{border-top:1px solid var(--line);max-width:60rem;margin:0 auto;padding:1.5rem;color:var(--mute);font-size:.9rem}
+@media (max-width:600px){body{font-size:16px}h1{font-size:1.8rem}.top nav a{margin-left:.8rem}.stats b{font-size:1.6rem}}
+.narrow{max-width:min(100%,30rem)}
+.right{text-align:right}.center{text-align:center}
+p code,li code,td code{overflow-wrap:anywhere}
+main{overflow-wrap:break-word}
+@media (max-width:600px){.stats{grid-template-columns:1fr}}
+.wrap{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+</head>
+<body class="doc">
+<header class="top"><a class="brand" href="./">meshforge</a>
+<nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
+<main>
+<p class="gen"><strong>This reference documents main, which is ahead of the 0.4.0 release.</strong> Features marked "since 0.5.0" are not in 0.4.0 yet. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<details class="toc"><summary>Contents</summary><ul>
+<li class="l2"><a href="#quickstart">Quickstart</a></li>
+<li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
+<li class="l2"><a href="#commands">Commands</a></li>
+<li class="l3"><a href="#apply-alias-run">apply (alias: run)</a></li>
+<li class="l3"><a href="#session-files-mfs">Session files (<code>.mfs</code>)</a></li>
+<li class="l3"><a href="#preview-alias-render-preview">preview (alias: render-preview)</a></li>
+<li class="l3"><a href="#ops-alias-commands">ops (alias: commands)</a></li>
+<li class="l3"><a href="#info">info</a></li>
+<li class="l3"><a href="#validate">validate</a></li>
+<li class="l3"><a href="#weights">weights</a></li>
+<li class="l3"><a href="#transfer">transfer</a></li>
+<li class="l2"><a href="#worked-example-a-chair-from-a-cube">Worked example: a chair from a cube</a></li>
+<li class="l2"><a href="#experimental-commands">Experimental commands</a></li>
+<li class="l2"><a href="#notes">Notes</a></li>
+</ul></details>
+<h1 id="meshforge-cli">meshforge CLI</h1>
+<p>This page is for agents working in a shell (and the people writing them).
+The <code>meshforge</code> binary drives the same JSON command API as the Rust library
+and the wasm build (<code>docs/command-api.md</code>): a batch you write here runs
+unchanged in the browser.</p>
+<p>Install it with <code>cargo install meshforge-cli</code> (or build it from the
+repository with <code>cargo build --release -p meshforge-cli</code>; the binary is
+<code>target/release/meshforge</code>). It is pure Rust with no C dependencies. The npm
+package (coming soon) will run the same CLI as WebAssembly (<code>npx meshforge ...</code>,
+single-threaded, without the experimental subcommands).</p>
+<h2 id="quickstart">Quickstart</h2>
+<pre><code>meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
+meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
+meshforge preview crate.glb -o crate.png         # look at it
+meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)</code></pre>
+<p>To make many small edits, keep the state in a session file:</p>
+<pre><code>meshforge apply --session crate.mfs -e '{"op":"create_primitive","kind":"cube","name":"crate"}'
+meshforge apply --session crate.mfs -e '{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}'
+meshforge apply --session crate.mfs -e '{"op":"extrude","object":"crate","distance":0.1}'
+meshforge preview crate.mfs -o crate.png --wireframe
+meshforge apply --session crate.mfs -o crate.glb   # write the asset when it looks right</code></pre>
+<h2 id="output-and-exit-codes">Output and exit codes</h2>
+<ul>
+<li><code>meshforge apply</code> always prints <strong>one JSON object on stdout</strong>: the reply of
+<code>Session::apply_json</code>, unchanged, except that exported files are written to
+disk and reported as <code>glb_path</code> (plus <code>glb_bytes</code>) instead of a base64
+blob. Logs (one line per command, warnings) go to <strong>stderr</strong>.</li>
+<li><code>info</code>, <code>validate</code> and <code>ops</code> also print one JSON object by default; pass
+<code>--text</code> for a human-readable version. (<code>--json</code> is still accepted.)</li>
+<li><code>preview</code>, <code>weights</code> and <code>transfer</code> print text by default, or one JSON
+object with <code>--json</code>.</li>
+<li>Every output path (<code>-o</code>, <code>export_glb</code> <code>"path"</code>, <code>--preview</code>, <code>--session</code>)
+gets its missing directories created; stderr says <code>created directory ...</code>.</li>
+<li>On failure the JSON is <code>{"ok":false,"error":{"code","message","hint",...}}</code>,
+with the API's own error fields (<code>field</code>, <code>reason</code>, <code>available</code>, <code>face</code>,
+<code>faces</code>, ...) and, for a batch, <code>results</code> (what succeeded) and
+<code>failed_index</code>. stderr shows the same message and a <code>fix:</code> line.</li>
+</ul>
+<div class="table"><table>
+<thead><tr><th>exit</th><th>meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>ok</td></tr>
+<tr><td>1</td><td>a command failed, or a file could not be read, decoded or written (<code>code</code> says which: <code>parse</code>, <code>face_not_found</code>, <code>io</code>, ...). The JSON error is on stdout.</td></tr>
+<tr><td>2</td><td>usage error: unknown flag, bad <code>--views</code>, wrong output extension, ...</td></tr>
+</tbody></table></div>
+<p>Every error says how to fix it. Examples:</p>
+<pre><code>error: face 99 does not exist; mesh 'box' has 6 faces (ids 0..5)
+  fix: Run 'meshforge apply - --in box.glb' with {"op":"query","object":"box","include":["faces"]} on stdin to list faces, or select by direction instead of ids: {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}}
+
+error: invalid command: unknown variant `extrud`, expected one of `create_primitive`, ...
+  fix: did you mean 'extrude'? Valid ops: create_primitive, delete_object, extrude, ...
+
+error: invalid command: unknown field `distanse`, expected one of `object`, `faces`, `distance`
+  fix: did you mean 'distance'? Valid fields here: object, faces, distance. ...
+
+error: malformed JSON in &lt;stdin&gt; at line 3, column 11: expected value at line 3 column 11
+  {"op": 'query'}
+         ^
+  fix: JSON strings need double quotes ("), not single quotes</code></pre>
+<h2 id="commands">Commands</h2>
+<h3 id="apply-alias-run">apply (alias: run)</h3>
+<pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
+                [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
+                [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
+                [--keep-base64] [--brief | --full]</code></pre>
+<ul>
+<li>Commands come from <code>FILE</code>, <code>-</code> (stdin) and/or <code>-e '&lt;json&gt;'</code> (repeatable,
+applied after FILE). Each is one command object or an array; together they
+run as one batch, which stops at the first failure. <strong>A failed batch saves
+nothing</strong>: the <code>--session</code> file is left as it was (the reply has
+<code>"session_saved":false</code>) and <code>-o</code> is not written, so fix the failing
+command and run the batch again. (<code>results</code> still shows what the commands
+before <code>failed_index</code> returned.)</li>
+<li><code>--in chair.glb</code> loads a file first, as object <code>chair</code> (the file stem);
+<code>--in seat=chair.glb</code> names it <code>seat</code>. A glTF with several meshes keeps
+its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code> and <code>.stl</code>
+(binary or ASCII, through <code>import_stl</code> with its defaults: corners welded
+within 1e-5, axes kept) are read.</li>
+<li>A command that needs <code>"object"</code> and leaves it out gets <code>--object NAME</code>, or
+the session's only object if there is exactly one. (Asked from the API's
+deserializer, so this works for new ops too.)</li>
+<li><code>-o out.glb</code> writes every object after the batch (<code>export_glb</code> with its
+defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) and adds
+<code>glb_path</code>, <code>glb_bytes</code>, <code>triangles</code>, <code>vertices</code> (glTF vertices, split at
+hard edges and UV seams) and <code>bbox</code> to the reply. <code>-o out.obj</code> writes OBJ,
+which keeps quads (no skins or materials); <code>-o out.stl</code> writes binary STL
+(<code>export_stl</code> with its defaults: evaluated stacks, axes kept). Both report <code>out_path</code>,
+<code>out_bytes</code>, <code>triangles</code>, <code>vertices</code> and <code>bbox</code>. The GLB <code>bbox</code> is the
+evaluated modifier stacks (what the file holds); OBJ holds each object's
+own mesh (the cage, modifiers not written; stderr notes it), so its <code>bbox</code>
+is the cages'.</li>
+<li><code>{"op":"export_glb","path":"out/x.glb"}</code> writes that file; the result has
+<code>glb_path</code>, <code>glb_bytes</code> and the export's <code>stats</code>. An <code>export_glb</code> without <code>path</code> has its base64
+elided unless <code>--keep-base64</code>. <code>export_stl</code> with a <code>path</code> works the same
+way, reporting <code>stl_path</code> and <code>stl_bytes</code>.</li>
+<li><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code> reads the
+font file and sends its bytes as <code>data</code>, so <code>create_text</code> can use
+<code>"font":"sign"</code> (a session file logs the bytes, so replays need no file).</li>
+<li><code>--dry-run</code> applies everything in memory and adds
+<code>"dry_run":{"objects":[{"name","counts","bbox"}]}</code> (plus <code>cage_bbox</code>, and
+<code>counts.evaluated</code> with the evaluated stack's counts, for objects with
+modifiers, see "Notes"); nothing is written
+(no <code>-o</code>, no export paths, no session save).</li>
+<li><code>--max-faces N</code> sets the session's per-object face budget and
+<code>--max-total-faces N</code> the budget for all objects together; both are stored
+in the session file. The check itself is done by the core before each op
+allocates (<code>"code":"budget_exceeded"</code>, imports with <code>--in</code> included); see
+"Notes".</li>
+<li><strong>Every reply is brief by default</strong> (batches since 0.3.0, a single
+command since the next release; pass <code>--full</code> for the old shape): in a
+batch, a short line only for commands with news (warnings, a payload
+such as <code>query</code>, a <code>select</code> count), with its <code>index</code>, and <code>"applied"</code>
+counting the commands that ran; a single command keeps its one short
+line (<code>result</code>); then a final <code>"objects"</code> summary of every object
+changed (<code>tris</code>, <code>shells</code>, <code>boundary_loops</code>, <code>bbox</code>; unchanged objects
+are left out), floats rounded (5 significant digits, 7 in a <code>query</code>,
+boxes outwards), see "Brief replies" in <code>docs/command-api.md</code>. Payloads stay: <code>query</code> (lists capped
+at 32 entries, with a marker), <code>export_glb</code>'s <code>glb_path</code>, <code>undo</code>'s
+<code>reverted</code>. A brief reply leaves out the undo depth and the <code>--session</code>
+path (errors too). <code>--full</code> (or <code>"reply":"full"</code> on one command) gives
+every field: counts, selection, stats, ids, <code>history</code>, and the <code>session</code>
+path. <code>--brief</code> is the default and kept for compatibility. <code>--full</code> also
+overrides a session file saved with <code>default_reply</code> brief. <code>export_glb</code> always gets its bytes, so the CLI can
+write <code>glb_path</code>. A failed batch replies only <code>failed_index</code>, a <code>note</code>
+and the <code>error</code> (<code>code</code>, <code>message</code>, <code>field</code>, <code>hint</code>): the CLI saves
+nothing on failure (the session file and <code>-o</code> are untouched), so what
+ran before it is not listed (<code>--full</code> lists it).</li>
+<li><code>--preview OUT.png</code> also renders the contact sheet with <code>preview</code>'s
+defaults: material colours, export shading, depth cue, no wireframe and no
+selection highlight. Add <code>--wireframe</code> and/or <code>--highlight-selection</code> to
+show them, <code>--no-materials</code> for a shape-only grey pass. The reply says
+what was drawn and how many back faces are visible (see <code>preview</code>):
+<code>"preview":{"path":"p.png","width":1024,"height":1024,"shading":"auto","angle_deg":30,"highlight":false,"wireframe":false,"depth_cue":true,"materials":true,"back_faces_visible":10,"back_face_pixels":202306,"back_faces_by_view":[{"view":"front","count":2,"pixels":70560},{"view":"side","count":2,"pixels":70560},{"view":"top","count":0,"pixels":0},{"view":"iso","count":6,"pixels":61186}]}</code>
+(that is a red box whose top was extruded inwards, <code>distance</code> -0.4; a clean
+box gives 0 in every view). Visible back faces also print a <code>warning:</code> on
+stderr.</li>
+</ul>
+<pre><code>meshforge apply crate.json -o out/crate.glb
+meshforge apply crate.json --dry-run
+cat steps.json | meshforge apply - --session crate.mfs
+meshforge apply --session crate.mfs -e '{"op":"extrude","object":"crate","distance":0.1}'
+meshforge apply --in model.obj -o model.glb       # convert, no commands
+meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out</code></pre>
+<p>Reply (abridged):</p>
+<pre><code>{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}</code></pre>
+<h3 id="session-files-mfs">Session files (<code>.mfs</code>)</h3>
+<p><code>--session crate.mfs</code> creates the file if it is missing and updates it after
+every successful batch, atomically (a temp file renamed over it). A failed
+batch leaves it untouched, and a missing session is only created once
+something was logged: a mistyped <code>--session typo.mfs</code> with a failing or
+read-only command creates no file (stderr says so). A GLB round trip triangulates (glTF stores triangles),
+so the session is meshforge's own format: a JSON log of every state-changing
+command (file imports embedded), replayed through the command API on load.
+The kernel is deterministic, so replay restores the exact state: quads,
+object names, face and vertex ids, selections and the undo/redo history.
+<code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged. To
+check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
+returns a row per object (see "query" in <code>docs/command-api.md</code>).
+Loading replays the whole log; that is fast for props (milliseconds for a
+few hundred commands). Snapshots every N steps (to skip the replay) are
+planned once the core can serialize a <code>Session</code> (objects, selections and the
+undo stack); the format's <code>version</code> field will mark the change.
+<code>meshforge info crate.mfs</code> reports the session's objects (counts, bbox,
+selection), limits (<code>max_faces</code>, <code>max_total_faces</code>, <code>total_faces</code>) and
+history. An object with modifiers also gets <code>modifiers</code>: the <code>stack</code>, per
+stage counts (<code>stages</code>) and the <code>evaluated</code> counts (vertices, edges, faces,
+triangles) next to the cage counts; <code>totals</code> adds <code>evaluated_faces</code> and
+<code>evaluated_triangles</code>. <code>--text</code> prints <code>modifiers: array -&gt; evaluated
+(exported) 40 verts, 30 faces (60 tris); the counts above are the cage</code>.</p>
+<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
+<h3 id="preview-alias-render-preview">preview (alias: render-preview)</h3>
+<pre><code>meshforge preview &lt;file.mfs|file.glb|file.obj&gt; -o OUT.png [--views front,side,top,iso]
+                  [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
+                  [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
+                  [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
+                  [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]</code></pre>
+<p><strong>Two styles.</strong> <code>--style debug</code> (the default) is for checking a model, and
+is what agents should look at while building: back faces hatched, a depth
+cue, view-relative lighting; everything below describes it.
+<code>--style beauty</code> is for showing a finished model (a review sheet, a judge,
+a thumbnail): no hatch (back faces are drawn in their material colour, lit
+from the side the camera sees), a key light from the upper left, a fill
+from the camera and a sky/ground hemisphere ambient (a face turned towards
+the camera never reads black), material base colours, 2×2 supersampling,
+no depth cue. Its JSON reply has the same fields, <code>"style":"beauty"</code> and
+<code>"depth_cue":false</code>; <code>apply --preview OUT.png --style beauty</code> renders the
+same way. Back faces are still counted
+(<code>back_faces_visible</code>, ...) the same way, only not drawn. Use the debug
+style to find inside-out faces; a beauty sheet hides them. <strong>Transparency:</strong>
+the beauty style blends faces whose material alpha is below 1 (glass at
+0.3) over what is behind them, back to front after every opaque face, so
+a candle shows through a lantern's panes; they hide nothing, so back faces
+behind them still count. The see-through faces' own back faces are not
+counted in beauty (flipped glass would read as normal glass there); the
+debug style draws them opaque, so flipped or open glass is hatched and
+counted like any other face.</p>
+<p>A CPU software renderer: orthographic views framed on the geometry, a rim
+light, labels, a world-axis gizmo (X red,
+Y green, Z blue), tiled into one PNG (2×2 for four views). Views: <code>front</code>
+(camera on +Z), <code>back</code>, <code>side</code>/<code>right</code> (+X), <code>left</code>, <code>iso</code>/<code>three-quarter</code>,
+<code>top</code> (+Y), <code>bottom</code>. Faces are drawn in their <strong>material colour</strong>
+(<code>set_material</code> base colour, times the lighting); faces without a material
+stay grey. A <strong>depth cue</strong> keeps stacked parts apart in the flat views
+(top, front, ...): faces farther from the camera fade toward the
+background, and a dark outline is drawn where the depth jumps (a lid seen
+from above on a larger crate); a surface that is merely steep (a roof
+slope or a seat seen at a grazing angle) is continuous, so it is not
+outlined. <code>--no-depth-cue</code> turns it off.
+<strong>Back faces are hatched magenta and black</strong>, on any material: the
+diagonal stripes cannot come from a material (materials are flat colours),
+so an inside-out part reads even when it is painted red. They mean flipped
+normals (an inward extrusion's walls, a mirrored part), or open geometry
+seen from inside. A back face lying exactly on a front face wins the tie,
+so it shows as clean stripes, not flicker; on a silhouette edge (where a
+back face meets a front face of the same surface, and the two tie exactly)
+the front face wins, so a closed mesh shows no specks along its outline or
+where parts touch. The reply counts them:
+<code>"back_faces_visible"</code> is the number of back-facing triangles with real
+visible area after the depth test, summed over the views (a triangle seen
+in two views counts twice); <code>"back_face_pixels"</code> is those triangles'
+visible pixels; <code>"back_faces_by_view"</code> gives <code>[{"view","count","pixels"}]</code>
+per tile (with <code>"object"</code> under <code>--per-object</code>). Real area: the triangle
+owns at least 4 interior pixels at the default 512 px tile (scaled with
+the tile's area, at least 1), an interior pixel being one whose 8
+neighbours are back-face pixels too. That leaves out the specks a closed
+mesh shows along its silhouettes (a nearly edge-on triangle behind the rim
+winning a pixel or a 1-2 px sliver), which the hatch may still draw. A closed,
+consistently wound prop (box, sphere, torus, a kart of boxes and
+cylinders, a solidified bowl: its inner wall faces the camera) has 0; an
+inward extrusion's walls or an open bowl without thickness seen from above
+(the inside of its outward skin) count; the text output and <code>apply
+--preview</code>'s stderr warning add "N visible back faces (P px)" only then. <code>--no-materials</code> draws every face grey (shape only).
+<code>--highlight-selection</code> colours selected faces
+orange (selected vertices yellow); with a <code>.mfs</code> the session's selection is
+used, or set one with <code>--commands</code>. <code>--per-object</code> draws one row per object.
+Output is deterministic (same input, same PNG bytes). About 25 ms per
+512×512 view for 100k triangles (release build).</p>
+<p><strong>Shading matches the export.</strong> By default the sheet shades with the
+normals a plain <code>export_glb</code> writes (<code>auto</code>: hard edges where faces meet at
+more than 30 degrees, smooth elsewhere), so a crate looks crisp and a
+sphere round, as in the game. <code>--shading flat</code> shows every facet,
+<code>smooth</code> and <code>keep</code> (normals stored by an unedited import) match the
+export options of the same name, and <code>--angle-deg N</code> changes the <code>auto</code>
+threshold. A model file (<code>.glb</code>/<code>.gltf</code>/<code>.obj</code>) whose objects all carry
+normals is drawn with <strong>the file's own normals</strong> (<code>keep</code>), so an asset
+exported with <code>"normals":"flat"</code> previews faceted, as the game shows it;
+pass <code>--shading auto</code> (or <code>flat</code>, <code>smooth</code>) to recompute them instead.
+If any stored normal is NaN or zero length, the file's normals are not
+used (the default is the export's <code>auto</code>, and <code>--shading keep</code> falls back to
+<code>auto</code> for that object). The
+JSON reply (<code>--json</code>) says what was used:
+<code>"shading":"auto","angle_deg":30</code> (or <code>"shading":"keep"</code>).</p>
+<p><strong>Modifiers are drawn evaluated</strong>, as <code>export_glb</code> writes them (its
+<code>apply_modifiers</code> default): an object with an <code>array</code> modifier shows every
+copy. <code>--cage</code> draws the objects' own meshes instead (the cage that edit
+commands and selection ids refer to); selection highlighting only applies
+to the cage, so an object with modifiers shows its selection with <code>--cage</code>.
+The reply says <code>"modifiers":"evaluated"</code> or <code>"cage"</code>.</p>
+<p><strong>Rigs.</strong> A posed object (the <code>pose</code> op) is drawn in its pose. <code>--pose
+'{"knee":[60,0,0]}'</code> poses every drawn skinned object for this preview
+only (joint name -&gt; <code>[rx, ry, rz]</code> Euler degrees about X, then Y, then Z,
+in the joint's frame; the session is not saved), so an agent can check a
+rig bends without changing anything. <code>--skeleton</code> draws the joints (dots)
+and bones (lines) over the mesh, in the pose, seen through the surface;
+skeletons no drawn object is bound to (made with <code>create_skeleton</code>, before
+<code>auto_weights</code>) are drawn in bind pose, to check the joints sit inside the
+mesh. <code>--weights JOINT</code> colours skinned faces by that joint's weight: blue
+0, cyan, green, yellow, red 1 (materials are ignored). All three work
+with every view and shading. The reply adds <code>"posed"</code> (the objects drawn
+in a pose), <code>"skeleton":true</code> and <code>"weights":"JOINT"</code> when used.</p>
+<pre><code>meshforge preview crate.mfs -o crate.png
+meshforge preview tree.glb -o tree.png --views front,side,top,iso --wireframe --size 512
+meshforge preview creature.mfs -o bend.png --pose '{"knee_l":[50,0,0]}' --skeleton
+meshforge preview creature.mfs -o weights.png --weights knee_l --views side
+meshforge preview crate.mfs -o sel.png --highlight-selection --views iso
+meshforge preview crate.mfs -o uv.png --uv --object crate</code></pre>
+<p><strong>UV layout.</strong> <code>--uv</code> (layer <code>uv0</code>, or <code>--uv uv1</code>) draws the UV layout
+instead of 3D views, one tile per object: the unit square with a quarter
+grid, every face filled in its chart's colour, chart borders (seams) dark,
+inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
+(glTF convention: v down, so the image reads like the texture). The reply
+lists the charts per object: <code>"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]</code>.
+An object without the layer fails with <code>no_uv_layer</code> and a <code>uv_unwrap</code>
+hint.</p>
+<h3 id="ops-alias-commands">ops (alias: commands)</h3>
+<p>Shows the commands of the API, generated from the core's schema
+(<code>meshforge::command::schema::ops_schema()</code>), which its tests check against
+the parser: every op, every field the parser accepts with its type,
+whether it is required, default, range and allowed values; the full
+<code>select</code> selector; every error code with its fields. Prose and extra
+examples come from <code>docs/command-api.md</code>.</p>
+<pre><code>meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
+meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
+meshforge ops extrude --sig               # one op as a signature
+meshforge ops --sig         # every op as a signature (about 11 KB)
+meshforge ops --all         # the whole API: {"commands":[...],"selector":{...},"modifier":{...},"error_codes":[...],"types":{...},...} (takes no op names)
+meshforge ops --text        # any of the above as plain text (--all --text: the full list for humans)
+meshforge ops --format json-schema          # JSON Schema (2020-12) of one command or a batch
+meshforge ops extrude --format json-schema  # one op's schema
+meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for constrained decoding</code></pre>
+<p>A signature reads <code>op: field: type, field?: type = default, ...</code>: <code>?</code>
+marks an optional field, an enum lists its values in place of the type
+(<code>mode: union|difference|intersection</code>), and <code>select</code> / bevel-style ops add
+one line with the selector's keys. For an agent: the index once (or the
+common ops in SKILL.md), then <code>meshforge ops A B</code> for the ops it needs in
+one call (signatures; <code>--long</code> for full entries);
+<code>meshforge ops OP</code> when a field's meaning or range matters. Op aliases
+(<code>lathe</code>, <code>tube</code>) resolve to their op.</p>
+<p><code>--format json-schema</code> and <code>--format gbnf</code> are generated
+(<code>meshforge::command::schema_export</code>) from the same tables as <code>--all</code>'s
+JSON, never written by hand; the core's tests check that every example in
+<code>docs/command-api.md</code> validates against both. They print the document
+itself (no <code>"ok"</code> key). The JSON Schema lists every key of every op (other
+keys are invalid), types, enums, defaults, numeric ranges, the modifier and
+selector objects, and the <code>reply</code> key every command takes. The grammar has
+the same keys and types but expects each object's keys in schema order
+(<code>op</code>, then the fields as <code>meshforge ops</code> lists them, then <code>reply</code>), as
+GBNF has no unordered sets; it does not check numeric ranges.</p>
+<p>Size (tokens estimated as bytes / 4): JSON Schema about 40.8 KB (about
+10,200 tokens), GBNF about 19.2 KB (about 4,800 tokens), the default
+<code>ops_schema</code> JSON (<code>ops --all</code>, without the docs' prose) about 42.6 KB (about 10,700 tokens). The largest ops are
+<code>create_primitive</code>, <code>bevel</code> and <code>uv_unwrap</code> (about 2.3 to 2.6 KB of schema
+each); most are 300 to 1,000 bytes.</p>
+<p>One entry:</p>
+<pre><code>{"op":"extrude","summary":"Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.","fields":[{"name":"object","type":"string","required":true,"doc":"Object name."},{"name":"faces","type":"int[]","required":false,"doc":"Face ids (non-empty). Default: the object's current face selection."},{"name":"distance","type":"number","required":true,"doc":"Distance along the normals; negative extrudes inwards."}],"example":{"op":"extrude","object":"box","faces":[3],"distance":0.2},"examples":[...]}</code></pre>
+<p>Types: <code>string</code>, <code>number</code>, <code>int</code>, <code>bool</code>, <code>number[3]</code>, <code>int[]</code>, <code>int[2]</code>,
+<code>string[]</code>, <code>int[2][]</code>, <code>modifier</code>, <code>modifier[]</code> (see <code>"modifier"</code>), <code>number | number[3]</code>, <code>string | number[3]</code>, <code>number[3|4]</code>,
+<code>object</code> (keys under <code>fields</code>), <code>base64</code>, <code>selector</code> (see <code>"selector"</code>).
+<code>range</code> is <code>{"min","max","min_exclusive"}</code>.</p>
+<h3 id="info">info</h3>
+<pre><code>meshforge info chair.glb [--text]
+meshforge info crate.mfs [--text]      # a session: its objects, selections and history</code></pre>
+<p>With <code>--text</code>:</p>
+<pre><code>chair.glb (glb, 4236 bytes)
+  1 object(s): 56 vertices, 162 edges, 108 faces, 108 triangles; 0 material(s)
+  bbox min [-0.5000, -0.8750, -0.5000] max [0.5000, 0.9750, 0.5000] size [1.0000, 1.8500, 1.0000]
+  'chair': 56 verts, 162 edges, 108 faces (108 tris); 1 shell(s), closed
+      attributes: corner[normal, uv0]
+  skeletons: none
+  morph targets: none</code></pre>
+<p>JSON fields (the default output): <code>objects</code>, <code>totals</code> (vertices, edges, faces, triangles), <code>bbox</code>
+(what export writes: with modifiers, the evaluated stacks), <code>cage_bbox</code> (only
+when some object has modifiers: the objects' own meshes),
+<code>materials</code>, <code>skins</code>, <code>skeletons</code> (name, bones), <code>joints</code>, <code>morph_targets</code>
+(meshforge does not import them), <code>animations</code>, <code>object_details[]</code> (per
+object: counts, <code>shells</code>, <code>boundary_loops</code>, <code>boundary_edges</code>, <code>closed</code>,
+<code>bbox</code> and <code>cage_bbox</code> (null without modifiers),
+<code>attributes</code>, <code>skinned</code>, <code>max_influences</code>, <code>import</code> repairs:
+non-manifold edges cut, vertices split, degenerate faces dropped;
+<code>selection</code>: domain and count). For a <code>.mfs</code>, also <code>session</code>
+(<code>logged_commands</code>, <code>max_faces</code>, <code>history</code>).</p>
+<h3 id="validate">validate</h3>
+<pre><code>meshforge validate prop.glb [--text]      # also takes a .mfs</code></pre>
+<p>Imports the file and lists problems, each with <code>severity</code> (error, warning,
+info), <code>kind</code>, <code>message</code> and <code>fix</code>: non-manifold geometry cut on import,
+degenerate or zero-area faces, zero-length edges, isolated vertices, NaN
+positions, open meshes, faces of one connected surface passing through each
+other (<code>self_intersection</code>, an error: an unclamped bevel, a folded inset, an
+over-thick solidify; the fix names <code>clamp</code>, <code>boolean</code> and solidify
+<code>thickness</code>), separate parts of one object overlapping (<code>overlapping_parts</code>,
+a warning: normal for kitbashed game props, the file stays valid; boolean
+union them only if they must be one watertight surface), vertices of one
+surface touching without sharing an edge (<code>touching_vertices</code>, a warning:
+the surface pinches onto itself, typically a zero-thickness wall left by a
+boolean of parts that only touch along a face; fine for rendering, but tools
+that weld by distance count non-manifold edges there), broken connectivity
+(<code>invalid_topology</code>, a meshforge bug: report the file),
+suspicious scale, skin problems (no skeleton, joints out of range, unweighted
+vertices, weights not summing to 1), and morph targets/animations that a
+meshforge re-export would drop. Exit 1 if there is any error. With <code>--text</code>:</p>
+<pre><code>fin.obj: valid (0 error(s), 1 warning(s))
+  warning: 'fin' is non-manifold: 1 edges were shared by 3+ faces or had inconsistent winding (cut on import), 4 vertices split
+      fix: in the source, remove duplicate/internal faces, make face winding (normals) consistent, ...
+  info: 'fin' is open: 3 boundary loop(s) (holes or open edges)
+      fix: fine for planes, cloth and cards; a solid prop should be closed (fill the holes in the source)</code></pre>
+<p>A box bevelled with <code>"width":0.8,"clamp":false</code>, exported and validated:</p>
+<pre><code>block.glb: INVALID (1 error(s), 0 warning(s))
+  error: 252 face pairs of one connected surface of 'block' pass through each other (e.g. faces [[12,15],[12,16],...])
+      fix: an unclamped bevel or a folded inset does this: redo it with clamp: true or a smaller width. Parts welded into one surface that overlap: boolean union them instead. A solidify thicker than the gaps folds the inner shell: use a smaller thickness. query {"include":["faces"],"faces":[ids]} shows where those faces are</code></pre>
+<p>A crate with a smaller lid box overlapping it, joined into one object (exit 0):</p>
+<pre><code>crate.glb: valid (0 error(s), 1 warning(s))
+  warning: 8 face pairs of separate parts of 'crate' overlap (e.g. faces [[6,14],[6,15],...])
+      fix: fine for games (overlapping kitbashed parts render correctly); boolean union them if they must be one watertight surface (3D printing, booleans, solidify)</code></pre>
+<h3 id="weights">weights</h3>
+<pre><code>meshforge weights robot.glb --skeleton-from rig.glb --out robot_skinned.glb [--skin N] [--json]</code></pre>
+<p>Automatic skin weights (bone heat) for every mesh of the first file, against
+the skeleton of a glTF skin in <code>--skeleton-from</code> (default: the same file).
+Prints the weights report (shells and how each was weighted, unattached
+vertices, fallback, timings, warnings) and the number of vertices dominated
+by each joint. Without <code>--out</code> nothing is written.</p>
+<h3 id="transfer">transfer</h3>
+<pre><code>meshforge transfer robot_skinned.glb backpack.glb --out backpack_skinned.glb [--exclude-joints antenna_] [--json]</code></pre>
+<p>Copies skin weights from a skinned source onto every object of the
+destination (robust closest-point transfer with inpainting). The output is
+bound to the source's skeleton. <code>--exclude-joints</code> takes joint-name prefixes
+(repeatable or comma-separated).</p>
+<h2 id="worked-example-a-chair-from-a-cube">Worked example: a chair from a cube</h2>
+<p>Every step below is a real command run against meshforge 0.1.0. No vertex
+or face ids are needed: the cube's faces are tagged (<code>top</code>, <code>bottom</code>,
+<code>front</code>, ...; see "Tags" in <code>docs/command-api.md</code>), and edges are named by
+rule.</p>
+<p><code>chair.json</code>:</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]},
+  {"op":"loop_cut","object":"chair","select":{"edges":"horizontal"},"cuts":2},
+  {"op":"select","object":"chair","select":{"tag":"bottom"}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-0.17,-1,-1],"max":[0.17,1,1]}},"mode":"subtract"},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-0.17],"max":[1,1,0.17]}},"mode":"subtract"},
+  {"op":"extrude","object":"chair","distance":0.8},
+  {"op":"select","object":"chair","select":{"tag":"top"}},
+  {"op":"select","object":"chair","select":{"in_box":{"min":[-1,-1,-1],"max":[1,1,-0.17]}},"mode":"intersect"},
+  {"op":"extrude","object":"chair","distance":0.9}
+]</code></pre>
+<pre><code># 1. A cube flattened into a seat (1 x 0.15 x 1); one loop_cut with
+#    "edges":"horizontal" cuts both horizontal rings, so the seat is a 3x3
+#    grid; the four bottom corner cells are extruded down into legs, the
+#    back row of the top up into a backrest.
+meshforge apply chair.json --session chair.mfs
+
+# 2. Look at it, then write the asset.
+meshforge preview chair.mfs -o chair.png --wireframe
+meshforge apply --session chair.mfs -o chair.glb
+meshforge validate chair.glb --text</code></pre>
+<p>stderr of step 1 (with <code>--full</code>; the default brief reply prints only the
+lines with news, without counts or ids):</p>
+<pre><code>[0] create_primitive 'chair'; created: chair; 8 verts, 12 edges, 6 faces; selection: 0 faces []
+[1] transform 'chair'; moved 8 vertices; 8 verts, 12 edges, 6 faces; selection: 0 faces []
+[2] loop_cut 'chair'; new faces: 24; new vertices: 24; 32 verts, 60 edges, 30 faces; selection: 0 faces []
+[3] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 9 faces [2,8,9,14,15,16,17,18,19]
+[4] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 6 faces [2,8,14,15,18,19]
+[5] select 'chair'; 32 verts, 60 edges, 30 faces; selection: 4 faces [2,8,14,18]
+[6] extrude 'chair'; new tags: extrude_wall, extruded; new faces: 16; new vertices: 16; 48 verts, 92 edges, 46 faces; selection: 4 faces [2,8,14,18]
+[7] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 9 faces [3,12,13,22,23,24,25,26,27]
+[8] select 'chair'; 48 verts, 92 edges, 46 faces; selection: 3 faces [3,12,13]
+[9] extrude 'chair'; new faces: 8; new vertices: 8; 56 verts, 108 edges, 54 faces; selection: 3 faces [3,12,13]</code></pre>
+<p>Before tags this took three calls: create and flatten the cube, <code>query</code>
+its faces to look up vertex ids, then two loop cuts named by vertex pairs
+(<code>"edge":[0,1]</code>, <code>"edge":[0,4]</code>) and the rest of the batch. The commands
+shrink from 892 to 778 bytes and the replies the agent reads from 5520 to
+4172 bytes (full replies), in one call instead of three, for the same chair (the test
+<code>chair_example_with_tags_matches_the_id_version</code> checks it).</p>
+<p>If something goes wrong, <code>{"op":"undo"}</code> (or <code>{"op":"undo","steps":3}</code>)
+against the same session steps back.</p>
+<h2 id="experimental-commands">Experimental commands</h2>
+<p><code>face-corner-metrics</code>, <code>hair-cards</code>, <code>hair-metrics</code>, <code>hair-synth</code>,
+<code>hair-bench</code> and <code>hair-coverage</code> serve one character pipeline (heads and
+hair cards). They are hidden from <code>meshforge --help</code>, may change in any
+release, and are built only with the <code>experimental</code> cargo feature (on by
+default; <code>cargo install meshforge-cli --no-default-features</code> leaves them out).
+<code>meshforge &lt;command&gt; --help</code> still documents each; see
+<a href="https://github.com/PartiiGames/meshforge/blob/main/docs/face-corner-target.md">face-corner-target.md</a> and
+<a href="https://github.com/PartiiGames/meshforge/blob/main/docs/hair-coverage.md">hair-coverage.md</a>.</p>
+<h2 id="notes">Notes</h2>
+<ul>
+<li><strong>Face budget.</strong> Every op predicts its output face count from its
+arguments <em>before</em> allocating, failing with
+<code>{"code":"budget_exceeded","estimated_faces":N,"limit":200000,"limit_kind":"object","field":"segments","hint":"lower segments/rings"}</code>
+(exit code 1, nothing changed). The default limit is 200000; <code>--max-faces N</code>
+(or <code>{"op":"set_limits","max_faces":N}</code>) changes it, and the session file
+stores it so later calls (and the replay) use the same limit. The session
+as a whole has <code>max_total_faces</code> (default 1000000; <code>--max-total-faces N</code>);
+going over it says <code>"limit_kind":"total"</code> (the per-object limit says
+<code>"limit_kind":"object"</code>). A file imported with <code>--in</code>
+that is too big fails the same way, with <code>fix:</code> naming the flag to raise.</li>
+<li><strong>Error fields.</strong> A malformed command names the bad key by its full path
+and the type it takes: <code>{"code":"parse","field":"noise.seed","expected":"int",...}</code>,
+and stderr says <code>fix: 'noise.seed' takes int. ...</code>. A number outside the
+field's bound says the bound: <code>{"op":"array","count":-3}</code> gives
+<code>"field":"count","expected":"int, count &gt;= 1"</code>, and
+<code>set_modifier</code> <code>"set":{"count":-1}</code> gives
+<code>{"code":"invalid_argument","field":"set.count","reason":"must be a whole number with count &gt;= 1, got -1","valid_range":"count &gt;= 1"}</code>.
+An unknown modifier type lists the modifier types (<code>subdivide, mirror, bevel, ...</code>).</li>
+<li><strong>Bounding boxes.</strong> <code>bbox</code> everywhere (<code>info</code>, result <code>stats</code>, <code>query</code>,
+<code>--dry-run</code>, <code>-o</code> replies) is what export writes: for an object with a
+modifier stack, the evaluated mesh. Such objects also report <code>cage_bbox</code>,
+the box of their own mesh, which edits and selectors (<code>faces_in_box</code>, ...)
+act on. A radial fence (one 0.2 post at x=2, <code>array</code> count 8 around Y)
+reports <code>"bbox":{"min":[-2.1,-0.1,-2.1],"max":[2.1,0.1,2.1],...}</code> and
+<code>"cage_bbox":{"min":[1.9,-0.1,-0.1],"max":[2.1,0.1,0.1],...}</code>.
+Result <code>stats</code> counts follow the same rule: <code>tris</code>, <code>vertices</code>, <code>faces</code>
+are what export writes (the fence: 96 tris, 64 vertices, 48 faces) and
+<code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> the post itself (12, 8, 6).
+The result's <code>counts</code> and <code>query</code> <code>counts</code> stay the cage's (their ids
+are what edits take); <code>query</code> adds <code>counts.evaluated</code> for the stack.</li>
+<li><strong>Skinning</strong> subcommands (<code>weights</code>, <code>transfer</code>) call <code>meshforge::weights</code>
+directly; the same work is also available as JSON commands
+(<code>create_skeleton</code>, <code>auto_weights</code>, <code>transfer_weights</code>).</li>
+<li><strong>Memory (native Linux builds).</strong> The CLI keeps freed heap pages for reuse
+(glibc <code>mallopt</code>, the same policy as Blender's jemalloc), so repeated ops
+do not fault their arrays in again; a long session stays near its peak
+resident memory. Since 0.5.0: <code>MESHFORGE_MALLOC_RETAIN=0</code> keeps glibc's defaults;
+<code>MESHFORGE_REPORT_RSS=1</code> prints <code>rss_end_kib</code> and <code>rss_peak_kib</code> on stderr
+at exit. See bench-blender/README.md "Allocator".</li>
+<li>Units are metres, Y is up, the front of a model faces +Z.</li>
+</ul>
+</main>
+<footer><p>meshforge is built with AI coding agents. MIT OR Apache-2.0. <a href="https://partii.games">made by Partii</a></p></footer>
+</body>
+</html>

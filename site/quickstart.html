@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick start - meshforge</title>
+<meta name="description" content="A 30-second meshforge CLI session: a primitive, a bevel, a boolean, glTF export, validation and a preview.">
+<style id="css">:root{--fg:#1c1d1f;--mute:#5d6168;--line:#e3e4e6;--bg:#fbfbfa;--code:#f1f1ef;--acc:#2a5db0;--warn:#b25a00}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--acc);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.86em}
+code{background:var(--code);padding:.1em .3em;border-radius:3px}
+pre{background:var(--code);padding:1em 1.1em;border-radius:6px;overflow-x:auto;line-height:1.5}
+pre code{background:none;padding:0;font-size:1em}
+.top{max-width:60rem;margin:0 auto;padding:1.4rem 1.5rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;align-items:baseline;justify-content:space-between}
+.brand{font-weight:650;color:var(--fg);font-size:1.1rem}
+.top nav a{margin-left:1.1rem;color:var(--mute);font-size:.95rem}
+.top nav a:first-child{margin-left:0}
+main{max-width:60rem;margin:0 auto;padding:0 1.5rem 3rem}
+section{padding:3rem 0 1rem;border-top:1px solid var(--line)}
+h1{font-size:2.3rem;line-height:1.2;font-weight:650;margin:2.5rem 0 1rem;letter-spacing:-.01em}
+h2{font-size:1.45rem;font-weight:620;margin:0 0 1rem}
+h3{font-size:1.1rem;font-weight:620;margin:2rem 0 .5rem}
+.doc h2{margin-top:3rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.lede{font-size:1.2rem;color:var(--mute);max-width:42rem}
+.small,.gen{font-size:.85rem;color:var(--mute)}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem 2rem;margin:1.5rem 0 2rem;padding:0;list-style:none}
+.stats li{border-left:2px solid var(--line);padding-left:1rem}
+.stats b{display:block;font-size:2rem;font-weight:620;line-height:1.2}
+.stats span{color:var(--mute);font-size:.95rem}
+img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}
+.table{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;font-size:.92rem;min-width:100%}
+th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid var(--line)}
+th{font-weight:600}
+ul,ol{padding-left:1.3rem}
+li{margin:.25rem 0}
+.exp{color:var(--warn);font-size:.85rem;font-weight:600}
+.toc{margin:1rem 0 2rem;font-size:.95rem}
+.toc ul{list-style:none;padding-left:0;columns:2 16rem}
+.toc .l3{padding-left:1rem}
+footer{border-top:1px solid var(--line);max-width:60rem;margin:0 auto;padding:1.5rem;color:var(--mute);font-size:.9rem}
+@media (max-width:600px){body{font-size:16px}h1{font-size:1.8rem}.top nav a{margin-left:.8rem}.stats b{font-size:1.6rem}}
+.narrow{max-width:min(100%,30rem)}
+.right{text-align:right}.center{text-align:center}
+p code,li code,td code{overflow-wrap:anywhere}
+main{overflow-wrap:break-word}
+@media (max-width:600px){.stats{grid-template-columns:1fr}}
+.wrap{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+</head>
+<body class="doc">
+<header class="top"><a class="brand" href="./">meshforge</a>
+<nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
+<main>
+<h1>Quick start</h1>
+<p class="lede">Thirty seconds in a shell: a cube, a bevel on its edges, a hole drilled with a boolean, a glTF file, a check and a picture.</p>
+
+<h2>1. Install</h2>
+<pre><code>cargo install meshforge-cli</code></pre>
+<p>or <code>brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp; brew install meshforge</code>, or a binary from <a href="https://github.com/PartiiGames/meshforge/releases/latest">GitHub releases</a>. Check it with <code>meshforge --version</code>.</p>
+
+<h2>2. Run</h2>
+<p>This is a real session with meshforge 0.4.0, output pasted unchanged. Lines starting with <code>[0]</code>, <code>[1]</code>, <code>wrote</code> or a count are the log on stderr; each JSON object is the reply on stdout.</p>
+<pre class="wrap"><code><b>$ meshforge apply --session crate.mfs -e '{"op":"create_primitive","kind":"cube","name":"crate"}'</b>
+[0] create_primitive 'crate'; new: crate
+{"ok":true,"result":{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+<b>$ meshforge apply --session crate.mfs -e '{"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3}'</b>
+[0] bevel 'crate'; new tags: bevel
+{"ok":true,"result":{"op":"bevel","object":"crate","ok":true,"new_tags":["bevel"],"selected":{"faces":92},"edges":12},"objects":[{"name":"crate","tris":188,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+<b>$ meshforge apply --session crate.mfs -e '[{"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":2,"segments":32},{"op":"boolean","object":"crate","with":"drill","mode":"difference"},{"op":"delete_object","object":"drill"}]'</b>
+[1] boolean 'crate'; new tags: cut_wall; RENUMBERED: old ids are void, query again
+3 commands applied; 2 lines that only echo the request left out (--full shows every line)
+{"ok":true,"results":[{"op":"boolean","object":"crate","ok":true,"new_tags":["cut_wall"],"renumbered":true,"index":1}],"applied":3,"objects":[{"name":"drill","deleted":true},{"name":"crate","tris":448,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+<b>$ meshforge apply --session crate.mfs -o crate.glb</b>
+wrote crate.glb (19484 bytes)
+{"ok":true,"results":[],"glb_path":"crate.glb","glb_bytes":19484,"triangles":448,"vertices":497,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0.0,0.0,0.0],"size":[1.0,1.0,1.0]}}
+<b>$ meshforge validate crate.glb --text</b>
+crate.glb: valid (0 error(s), 0 warning(s))
+<b>$ meshforge preview crate.glb -o crate.png --style beauty</b>
+wrote crate.png (1024x1024, 4 views, 448 triangles, keep shading, 235 ms)</code></pre>
+<p>What happened:</p>
+<ul>
+<li><code>--session crate.mfs</code> keeps the scene between calls, so each command is small.</li>
+<li>The bevel picked its edges by meaning (<code>sharper_than_deg</code>), not by id.</li>
+<li>The third call is a batch: make a cylinder, subtract it, delete it. The reply lists only news; <code>boundary_loops: 0</code> says the crate is still closed, and <code>renumbered</code> says old face ids are void.</li>
+<li><code>-o crate.glb</code> writes glTF 2.0; <code>validate</code> exits 1 if the file has errors.</li>
+</ul>
+
+<h2>3. Look</h2>
+<p><code>crate.png</code> from the last command:</p>
+<p><img src="img/quickstart-crate.png" width="1024" height="1024" alt="Four views of a cube with beveled edges and a round hole through it from top to bottom" class="narrow"></p>
+<p>Without <code>--style beauty</code> the preview is a checking view: inside-out faces are hatched magenta, and with <code>--json</code> the reply counts them (<code>back_faces_visible</code>).</p>
+
+<h2>4. Next</h2>
+<ul>
+<li><code>meshforge ops --text</code>: every op, grouped.</li>
+<li><code>meshforge ops bevel boolean</code>: the fields, types and defaults of the ops you name.</li>
+<li><a href="cli.html">CLI guide</a> (a worked chair), <a href="commands.html">command reference</a>, <a href="llms.txt">llms.txt</a> for agents.</li>
+</ul>
+</main>
+<footer><p>meshforge is built with AI coding agents. MIT OR Apache-2.0. <a href="https://github.com/PartiiGames/meshforge">Source</a> · <a href="https://partii.games">made by Partii</a></p></footer>
+</body>
+</html>

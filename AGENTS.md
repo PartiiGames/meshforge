@@ -10,7 +10,7 @@ example. Contributors to this repository: see "Working on meshforge" at the end.
 |---|---|---|
 | a shell | the `meshforge` CLI (`cargo install meshforge-cli`) | a session file: `--session NAME.mfs` |
 | Rust | `meshforge::command::Session::apply_json` | the `Session` value |
-| JavaScript (browser or node) | the npm package / `web/runtime` (`meshforge.session().apply(...)`) | the session object |
+| JavaScript (browser or node) | `web/runtime` (the npm package is coming soon) (`meshforge.session().apply(...)`) | the session object |
 
 All three take the same JSON commands and give the same replies, so a batch
 that works in one works in the others. Reference: [docs/command-api.md](docs/command-api.md);
@@ -142,7 +142,9 @@ workers, phone budgets).
 
 ## Rigging
 
-Skin weights are not JSON commands yet. Use the CLI (`meshforge weights
+Skin weights are JSON commands: `create_skeleton`, `auto_weights`,
+`transfer_weights` and `pose` (see docs/command-api.md). They are also
+available from the CLI (`meshforge weights
 model.glb --skeleton-from rig.glb -o skinned.glb`, `meshforge transfer
 skinned.glb backpack.glb -o backpack_skinned.glb`), the library
 (`meshforge::weights::{auto_weights, transfer_weights}`) or the runtime
