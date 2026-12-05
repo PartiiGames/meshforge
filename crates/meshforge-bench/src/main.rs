@@ -529,6 +529,50 @@ fn trim() {
 }
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn trim() {}
+
+/// The timing process keeps freed heap pages for reuse, as Blender's does.
+///
+/// Blender 5.0.1 links jemalloc, which keeps freed pages resident for 10 s
+/// (dirty decay) in its timing process, so its repeats reuse warm pages.
+/// glibc by default returns the top of the heap (trim threshold) and every
+/// chunk above its dynamic mmap threshold to the kernel at `free`, so a
+/// repeat's allocations fault fresh pages in again; on VMs with free page
+/// reporting a fault costs about 2 us per 4 KiB page (`hostprobe`), and the
+/// glibc pattern made alternate repeats 2-4x slower (see bench-blender/README
+/// "Allocator"). The same policy as jemalloc's: never trim the heap top
+/// (`M_TRIM_THRESHOLD`), serve blocks up to 32 MiB from the heap
+/// (`M_MMAP_THRESHOLD`, glibc's maximum), grow the heap 64 MiB at a time
+/// (`M_TOP_PAD`, address space; pages count only once touched). Only the
+/// timing process: the memory pass child keeps glibc's defaults and its
+/// `malloc_trim(0)`, as Blender's child gets zero jemalloc decay.
+/// `MESHFORGE_BENCH_RETAIN=0` turns it off. Returns what was set.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn retain_freed_pages() -> Value {
+    if std::env::var("MESHFORGE_BENCH_RETAIN").as_deref() == Ok("0") {
+        return json!("glibc defaults (MESHFORGE_BENCH_RETAIN=0)");
+    }
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_TOP_PAD: i32 = -2;
+    const M_MMAP_THRESHOLD: i32 = -3;
+    // SAFETY: mallopt takes no pointers; called before any thread starts.
+    let ok = unsafe {
+        mallopt(M_TRIM_THRESHOLD, i32::MAX) == 1
+            && mallopt(M_MMAP_THRESHOLD, 32 << 20) == 1
+            && mallopt(M_TOP_PAD, 64 << 20) == 1
+    };
+    if ok {
+        json!("glibc, freed pages kept (M_TRIM_THRESHOLD 2 GiB, M_MMAP_THRESHOLD 32 MiB, M_TOP_PAD 64 MiB)")
+    } else {
+        json!("glibc defaults (mallopt refused)")
+    }
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn retain_freed_pages() -> Value {
+    json!("system allocator defaults")
+}
 fn trim_supported() -> bool {
     cfg!(all(target_os = "linux", target_env = "gnu"))
 }
@@ -1205,6 +1249,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Before the first big allocation; never in the memory-pass child.
+    let allocator = if args.mem_pass {
+        json!("glibc defaults (memory pass)")
+    } else {
+        retain_freed_pages()
+    };
     let cases_dir = std::path::Path::new(&args.cases)
         .canonicalize()
         .ok()
@@ -1323,6 +1373,7 @@ fn main() -> ExitCode {
         "cases_sha256": meshforge_bench::sha256::hex(&bytes),
         "timestamp": timestamp(),
         "startup_ms": null,
+        "allocator": allocator,
         "cases": results,
     });
     let text = serde_json::to_string_pretty(&out).expect("serialisable");

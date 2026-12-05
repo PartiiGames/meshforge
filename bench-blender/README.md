@@ -511,6 +511,33 @@ triangles to the file as it goes, 3.1 MB; we build the buffer first,
 17.9 MB). meshforge also uses more memory on the UV cases, sweep and STL
 import; helix is even.
 
+## Allocator (timing process)
+
+Blender 5.0.1 links jemalloc, which keeps freed pages resident for 10 s, so
+its repeats run on warm pages. glibc, meshforge-bench's allocator, by default
+gives the heap top and every block above its dynamic mmap threshold back to
+the kernel at `free`, so a repeat's arrays fault in fresh pages again (in an
+alternating pattern: one repeat reuses a hole, the next does not). Since
+meshforge-bench sets the same policy as jemalloc's in its **timing process
+only**: `mallopt(M_TRIM_THRESHOLD, 2 GiB)`, `M_MMAP_THRESHOLD` 32 MiB (glibc's
+maximum), `M_TOP_PAD` 64 MiB. The result file records it under `allocator`.
+The memory pass child keeps glibc's defaults and `malloc_trim(0)` (as
+Blender's child gets zero jemalloc decay), so memory figures do not change.
+`MESHFORGE_BENCH_RETAIN=0` turns it off.
+
+Why it matters: on boat.dev xlarge VMs (Firecracker, `page_reporting` on the
+kernel line, so freed guest pages go back to the host) a page fault costs
+about 2 us per 4 KiB page (`target/release/hostprobe`: 2.0 us vs 1.4 us on a
+local Ryzen box). Same VM, 20 repeats, 4 threads (sandbox bx_askwpud5), glibc
+defaults vs kept pages: array_linear 1.32 vs 0.39 ms (alternate repeats
+1.5 / 0.39 ms), helix_spring 0.99 vs 0.80, revolve_vase 11.5 vs 8.4,
+mirror_x 39.2 vs 16.1, subdivide_cc_sphere64_l2 2.11 vs 2.00, loft, sweep,
+text unchanged. One thread vs four made no difference on the short ops
+(subdivide_cc_sphere64_l2 2.25 vs 2.11 ms), so rayon wake-ups (56-143 us
+after 1-10 ms idle on that VM) were not the cause. The same VM runs a fixed
+FP loop 1.7x slower than the local box, which is the share Blender's side
+lost too.
+
 ## Footprint (`footprint.sh`): size and memory vs Blender
 
 Goal: meshforge about 100x smaller than Blender. `footprint.sh` measures both

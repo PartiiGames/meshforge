@@ -140,6 +140,11 @@ impl AttrData {
         each!(self, v => v.resize(len, Default::default()))
     }
 
+    /// Reserves room for exactly `extra` more values (no growth doubling).
+    pub(crate) fn reserve_exact(&mut self, extra: usize) {
+        each!(self, v => v.reserve_exact(extra))
+    }
+
     /// Appends a copy of value `src` (used by ops that split an element).
     pub fn push_copy(&mut self, src: usize) {
         each!(self, v => { let x = v[src]; v.push(x) })
@@ -294,6 +299,12 @@ impl AttrLayers {
     pub(crate) fn push_copy(&mut self, src: usize) {
         for (_, d) in &mut self.layers {
             d.push_copy(src);
+        }
+    }
+    /// Reserves room for exactly `extra` more values in every layer.
+    pub(crate) fn reserve_exact(&mut self, extra: usize) {
+        for (_, d) in &mut self.layers {
+            d.reserve_exact(extra);
         }
     }
     pub(crate) fn gather(&mut self, src: &[u32]) {

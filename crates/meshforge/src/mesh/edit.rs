@@ -96,6 +96,21 @@ impl Mesh {
         VertId(v)
     }
 
+    /// Reserves room for exactly `nv` more vertices, `ne` more edges and
+    /// `nf` more faces (positions, connectivity and attribute layers), so an
+    /// op that appends a known number of elements grows each array once to
+    /// its final size instead of doubling it (a doubled multi-MiB array is a
+    /// fresh mapping whose pages all fault in).
+    pub(crate) fn reserve_exact(&mut self, nv: usize, ne: usize, nf: usize) {
+        self.v_he.reserve_exact(nv);
+        self.pos.reserve_exact(nv);
+        self.vattrs.reserve_exact(nv);
+        self.he.reserve_exact(2 * ne);
+        self.cattrs.reserve_exact(2 * ne);
+        self.f_he.reserve_exact(nf);
+        self.fattrs.reserve_exact(nf);
+    }
+
     /// Appends a new edge `a -> b` with both halves on the boundary and
     /// unlinked (`next`/`prev` = NONE). Caller must link it. Returns `a -> b`.
     pub(crate) fn new_edge(&mut self, a: u32, b: u32) -> u32 {

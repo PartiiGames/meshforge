@@ -63,6 +63,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Performance
 
+- `extrude_faces` grows the mesh arrays once, to their final size, instead
+  of doubling them: on a 263k-vertex grid the op faults in about half as many
+  fresh pages (VM page faults cost about 2 us per 4 KiB page on boat.dev
+  xlarge). Output unchanged.
+- bench (`meshforge-bench`, not a crate change): the timing process keeps
+  freed heap pages for reuse (glibc `mallopt`: no heap trim, heap blocks up to
+  32 MiB), as Blender's timing process already does with jemalloc's 10 s
+  decay. With glibc's defaults alternate repeats faulted their arrays in
+  again, which on VMs with free page reporting made short ops 2-4x slower than
+  their warm time (array_linear 1.32 vs 0.39 ms). The memory pass is
+  unchanged. `MESHFORGE_BENCH_RETAIN=0` restores the old behaviour;
+  `hostprobe` prints a host's fault, wake-up and fill costs.
 - `array`: repeats the finished copy 0 instead of rebuilding a soup of all
   copies, and merges only vertices that can meet. Byte-identical.
 - `import_stl`: fused parse + weld with an open-addressing table (parallel

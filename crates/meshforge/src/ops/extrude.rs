@@ -78,6 +78,9 @@ pub fn extrude_faces(
         }
     }
     let nb = bhe.len();
+    // nb vertex copies, 2 * nb edges (one vertical, one top per border
+    // half-edge), nb side faces: grow each array once, to its final size.
+    mesh.reserve_exact(nb, 2 * nb, nb);
 
     // Fans: each border half-edge `o` starts one selected fan at from(o);
     // walking backwards around the vertex through selected faces ends at an
