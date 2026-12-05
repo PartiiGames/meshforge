@@ -56,6 +56,8 @@ fn uv_hash(m: &Mesh) -> u64 {
 #[test]
 fn ordinary_margin_layouts_are_unchanged() {
     // Recorded on main before the wide-margin fix (a148581), x86_64 Linux.
+    // Torus re-pinned on branch perf-uv: ARAP now stops at a 1e-3 relative
+    // step (was 1e-5) and its local step uses sqrt instead of hypot.
     // The layouts use sin/cos/atan2 from the platform libm, so other
     // targets may differ in the last bit: there the hashes are printed only.
     let cases: [(&str, Mesh, ChartMode, f32, u64); 8] = [
@@ -78,14 +80,14 @@ fn ordinary_margin_layouts_are_unchanged() {
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.005,
-            0xc9107df8654849ed,
+            0xb0be18bf15869631,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.02,
-            0x8822123c2df4bdfa,
+            0x73c237050b5e814d,
         ),
         (
             "soup152",

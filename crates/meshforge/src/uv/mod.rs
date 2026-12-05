@@ -98,7 +98,9 @@ pub struct UnwrapOptions {
     pub max_deviation_deg: f32,
     /// Flattening method. Default [`Flatten::Isometric`].
     pub flatten: Flatten,
-    /// ARAP iterations for [`Flatten::Isometric`]. Default 12.
+    /// Most ARAP iterations for [`Flatten::Isometric`]; a chart stops
+    /// earlier once an iteration proposes moving no UV point by more than
+    /// 0.1% of the chart's size. Default 12.
     pub arap_iterations: u32,
     /// Minimum gap between charts and to the atlas border, in UV units
     /// (0 ..= 0.2). Default 0.005.
@@ -371,10 +373,23 @@ fn flatten_charts(
     let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::new();
     while !pending.is_empty() {
         // Topology: make every pending chart a disk (sequential; edits ctx).
+        // Charts are disjoint and a cut or split only changes its own
+        // chart, so the pending charts are built up front in parallel; the
+        // pieces of splits are built as they come (processed first, as a
+        // stack, the same order as building everything in turn).
         let mut ready: Vec<ChartMesh> = Vec::new();
-        let mut queue = std::mem::take(&mut pending);
-        while let Some(faces) = queue.pop() {
-            let mut cm = ctx.build(faces);
+        let c: &Ctx = ctx;
+        let mut built: Vec<ChartMesh> =
+            par_map_owned(std::mem::take(&mut pending), |faces| c.build_scratch(faces));
+        let mut queue: Vec<Vec<FaceId>> = Vec::new();
+        loop {
+            let mut cm = match queue.pop() {
+                Some(faces) => ctx.build(faces),
+                None => match built.pop() {
+                    Some(cm) => cm,
+                    None => break,
+                },
+            };
             let mut guard = 0;
             while cm.loops.len() >= 2 && !cm.nonmanifold && guard < 64 {
                 if !ctx.cut_between_loops(&cm) {

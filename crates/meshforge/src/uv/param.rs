@@ -25,7 +25,7 @@
 
 use super::chart::ChartMesh;
 use super::geom::*;
-use super::solve::Chol;
+use super::solve::{Chol, Factor};
 use faer::c64;
 
 /// Why a chart could not be flattened as is.
@@ -78,12 +78,19 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         }
     }
     let chol = Chol::analyse(n - 1, &pairs).ok_or(ParamFail::Solver)?;
-    let mut uv = lscm(cm, &frames, &chol, vars, pb)?;
+    let slots = tri_slots(cm, &chol, vars);
+    // The ARAP system does not depend on the LSCM result: with rayon, it is
+    // assembled and factored while LSCM runs.
+    let (uv, sys) = join(
+        || lscm(cm, &frames, &chol, &slots, vars, pb),
+        || (o.arap_iterations > 0).then(|| arap_system(cm, &frames, &chol, &slots, vars)),
+    );
+    let mut uv = uv?;
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }
-    if o.arap_iterations > 0 {
-        arap(cm, &frames, &chol, vars, &mut uv, o.arap_iterations)?;
+    if let Some(sys) = sys {
+        arap(cm, &frames, &sys?, vars, &mut uv, o.arap_iterations)?;
     }
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
@@ -92,6 +99,58 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         return Err(ParamFail::Overlap);
     }
     Ok(uv)
+}
+
+#[cfg(feature = "rayon")]
+fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
+    rayon::join(a, b)
+}
+#[cfg(not(feature = "rayon"))]
+fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
+/// No slot: the wedge is pinned.
+const NO_SLOT: u32 = u32::MAX;
+
+/// Per triangle, the value-array positions its entries add into: the
+/// diagonal of corners 0, 1, 2, then the lower-triangle entry of the corner
+/// pairs (0, 1), (1, 2), (0, 2); [`NO_SLOT`] where a corner is pinned.
+fn tri_slots(cm: &ChartMesh, chol: &Chol, vars: Vars) -> Vec<[u32; 6]> {
+    cm.tris
+        .iter()
+        .map(|t| {
+            let v = t.map(|w| vars.of(w as usize));
+            let mut s = [NO_SLOT; 6];
+            for k in 0..3 {
+                if let Some(a) = v[k] {
+                    s[k] = chol.at(a as u32, a as u32) as u32;
+                }
+            }
+            for (x, y) in [(0, 1), (1, 2), (0, 2)] {
+                if let (Some(a), Some(b)) = (v[x], v[y]) {
+                    s[pair_slot(x, y)] = chol.at(a.max(b) as u32, a.min(b) as u32) as u32;
+                }
+            }
+            s
+        })
+        .collect()
+}
+
+/// Index into a [`tri_slots`] entry of the entry between corners `p` and `q`
+/// (`p == q`: the diagonal).
+#[inline]
+fn pair_slot(p: usize, q: usize) -> usize {
+    if p == q {
+        p
+    } else {
+        // {0,1} -> 3, {1,2} -> 4, {0,2} -> 5.
+        match p + q {
+            1 => 3,
+            3 => 4,
+            _ => 5,
+        }
+    }
 }
 
 /// Fallback for charts with no area: project onto the two widest axes.
@@ -323,6 +382,7 @@ fn lscm(
     cm: &ChartMesh,
     frames: &[Option<[V2; 3]>],
     chol: &Chol,
+    slots: &[[u32; 6]],
     vars: Vars,
     pb: u32,
 ) -> Result<Vec<V2>, ParamFail> {
@@ -331,7 +391,7 @@ fn lscm(
     let zero = c64::new(0.0, 0.0);
     let mut vals = vec![zero; chol.nnz()];
     let mut dsum = 0.0;
-    for (t, fr) in cm.tris.iter().zip(frames) {
+    for ((t, fr), sl) in cm.tris.iter().zip(frames).zip(slots) {
         let Some(x) = fr else { continue };
         let w = 1.0 / (2.0 * orient2(x[0], x[1], x[2])); // 1 / (4A)
         let eps: [c64; 3] = std::array::from_fn(|k| {
@@ -350,7 +410,7 @@ fn lscm(
                     continue;
                 }
                 let h = eps[p].conj() * eps[q] * w;
-                vals[chol.at(vp as u32, vq as u32)] += h;
+                vals[sl[pair_slot(p, q)] as usize] += h;
                 if p == q {
                     dsum += h.re;
                 }
@@ -392,37 +452,43 @@ fn lscm(
     Ok(uv)
 }
 
-/// ARAP refinement of `uv` in place on the shared pattern (wedge
-/// `vars.pin` keeps its position), `iters` local/global steps with the
-/// inversion-free line search.
-fn arap(
+/// The ARAP global system: cotangent weights per triangle and the factored
+/// cotangent Laplacian (`None` if no unknowns).
+struct ArapSystem<'c> {
+    wts: Vec<[f64; 3]>,
+    fac: Option<Factor<'c, f64>>,
+}
+
+/// Assembles and factors the ARAP system on the shared pattern (wedge
+/// `vars.pin` is pinned).
+fn arap_system<'c>(
     cm: &ChartMesh,
     frames: &[Option<[V2; 3]>],
-    chol: &Chol,
+    chol: &'c Chol,
+    slots: &[[u32; 6]],
     vars: Vars,
-    uv: &mut [V2],
-    iters: u32,
-) -> Result<(), ParamFail> {
-    let n = cm.pos.len();
+) -> Result<ArapSystem<'c>, ParamFail> {
     let nf = chol.n();
-    if nf == 0 {
-        return Ok(());
-    }
     let wts = cot_weights(frames);
+    if nf == 0 {
+        return Ok(ArapSystem { wts, fac: None });
+    }
     let mut vals = vec![0.0f64; chol.nnz()];
     let mut dsum = 0.0;
-    for (t, w) in cm.tris.iter().zip(&wts) {
+    for ((t, w), sl) in cm.tris.iter().zip(&wts).zip(slots) {
         for k in 0..3 {
-            let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
+            let (ci, cj) = ((k + 1) % 3, (k + 2) % 3);
+            let (i, j) = (t[ci] as usize, t[cj] as usize);
             let wk = w[k];
             let (a, b) = (vars.of(i), vars.of(j));
-            for v in [a, b].into_iter().flatten() {
-                vals[chol.at(v as u32, v as u32)] += wk;
-                dsum += wk.abs();
+            for (v, c) in [(a, ci), (b, cj)] {
+                if v.is_some() {
+                    vals[sl[c] as usize] += wk;
+                    dsum += wk.abs();
+                }
             }
-            if let (Some(a), Some(b)) = (a, b) {
-                let (r, c) = (a.max(b), a.min(b));
-                vals[chol.at(r as u32, c as u32)] -= wk;
+            if let (Some(_), Some(_)) = (a, b) {
+                vals[sl[pair_slot(ci, cj)] as usize] -= wk;
             }
         }
     }
@@ -431,11 +497,34 @@ fn arap(
         vals[chol.at(i as u32, i as u32)] += 1e-9 * mean;
     }
     let fac = chol.factor(&vals).ok_or(ParamFail::Solver)?;
+    Ok(ArapSystem {
+        wts,
+        fac: Some(fac),
+    })
+}
+
+/// ARAP refinement of `uv` in place on the shared pattern (wedge
+/// `vars.pin` keeps its position), `iters` local/global steps with the
+/// inversion-free line search.
+fn arap(
+    cm: &ChartMesh,
+    frames: &[Option<[V2; 3]>],
+    sys: &ArapSystem<'_>,
+    vars: Vars,
+    uv: &mut [V2],
+    iters: u32,
+) -> Result<(), ParamFail> {
+    let n = cm.pos.len();
+    let Some(fac) = &sys.fac else {
+        return Ok(());
+    };
+    let wts = &sys.wts;
+    let nf = fac.n();
     let pin = vars.pin;
     // The pinned wedge keeps its position: its couplings `(unknown, weight)`
     // move to the right-hand side.
     let mut pin_cpl: Vec<(usize, f64)> = Vec::new();
-    for (t, w) in cm.tris.iter().zip(&wts) {
+    for (t, w) in cm.tris.iter().zip(wts) {
         for k in 0..3 {
             let (i, j) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
             for (a, b) in [(i, j), (j, i)] {
@@ -453,7 +542,7 @@ fn arap(
     let mut mem = fac.scratch(2);
     for _ in 0..iters {
         rhs.iter_mut().for_each(|x| *x = 0.0);
-        local_step(cm, frames, &wts, uv, |i, r| {
+        local_step(cm, frames, wts, uv, |i, r| {
             if let Some(a) = vars.of(i) {
                 rhs[a] += r[0];
                 rhs[nf + a] += r[1];
@@ -482,12 +571,22 @@ fn arap(
             uv[i][0] += step * d[i][0];
             uv[i][1] += step * d[i][1];
         }
-        if step * dmax < 1e-5 * diam {
+        // Converged when the global step proposes no real move (judged on
+        // the proposed move, not the flip-guarded step actually taken: a
+        // held-back step is not convergence).
+        if dmax < ARAP_STOP * diam {
             break;
         }
     }
     Ok(())
 }
+
+/// ARAP stops once a global step proposes moving no wedge by more than this
+/// fraction of the chart's UV size. The local/global iteration converges linearly after a
+/// large first step. Against the former 1e-5 (which never stopped early),
+/// on the `uv_quality` inputs L2 stretch moved by at most 1e-4 and max
+/// stretch by at most 0.01, for 2-4x fewer iterations on large charts.
+const ARAP_STOP: f64 = 1e-3;
 
 /// Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
 fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
@@ -548,7 +647,9 @@ fn local_step(
         }
         let a = s[0][0] + s[1][1];
         let b = s[1][0] - s[0][1];
-        let len = a.hypot(b);
+        // Not `hypot`: |a|, |b| are far from overflow, and `sqrt` is
+        // correctly rounded on every target (and several times faster).
+        let len = (a * a + b * b).sqrt();
         let (cs, sn) = if len > 0.0 {
             (a / len, b / len)
         } else {

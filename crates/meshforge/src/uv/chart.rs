@@ -22,6 +22,9 @@ pub(crate) struct Ctx<'a> {
     pub cut: Vec<bool>,
     /// Scratch: corner index per half-edge slot (valid only while building one chart).
     corner_idx: Vec<u32>,
+    /// Free scratch buffers for [`Ctx::build_scratch`] (one per thread at
+    /// most), dropped with the `Ctx` at the end of the unwrap.
+    pool: std::sync::Mutex<Vec<Vec<u32>>>,
     /// Next unused chart id.
     pub next_label: u32,
 }
@@ -48,6 +51,7 @@ impl<'a> Ctx<'a> {
             label: vec![u32::MAX; mesh.face_slots()],
             cut,
             corner_idx: vec![u32::MAX; mesh.halfedge_slots()],
+            pool: std::sync::Mutex::new(Vec::new()),
             next_label: 0,
         }
     }
@@ -83,21 +87,18 @@ impl<'a> Ctx<'a> {
         cm
     }
 
-    /// [`Ctx::build_with`] with a per-thread scratch buffer (allocated
-    /// once per thread and grown as needed), so charts can be built in
-    /// parallel without a mesh-sized allocation per task.
+    /// [`Ctx::build_with`] with a scratch buffer from this `Ctx`'s pool,
+    /// so charts can be built in parallel without a mesh-sized allocation
+    /// per task. A buffer goes back to the pool only after a build that
+    /// returned (so all its entries are `u32::MAX` again); if a build
+    /// panics, its buffer is dropped. The pool is freed with the `Ctx`.
     pub fn build_scratch(&self, faces: Vec<FaceId>) -> ChartMesh {
-        thread_local! {
-            static SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        SCRATCH.with(|s| {
-            let mut s = s.borrow_mut();
-            let n = self.mesh.halfedge_slots();
-            if s.len() < n {
-                s.resize(n, u32::MAX);
-            }
-            self.build_with(&mut s, faces)
-        })
+        let n = self.mesh.halfedge_slots();
+        let taken = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let mut s = taken.unwrap_or_else(|| vec![u32::MAX; n]);
+        let cm = self.build_with(&mut s, faces);
+        self.pool.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+        cm
     }
 
     /// [`Ctx::build`] with caller-owned scratch (one per thread; every
