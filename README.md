@@ -62,9 +62,11 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 
 ## Benchmarks against Blender
 
-![meshforge vs headless Blender 5.0.1, speed and memory per op](bench-results/blender-a82648b/board.png)
+![meshforge vs headless Blender 5.0.1, speed and memory per op](bench-results/blender-f2b8bc4/board.png)
 
-Every case of the harness in one run: meshforge at a82648b (main) and headless Blender 5.0.1 on the same boat.dev xlarge VM (16 vCPU), 4 threads each, 3 paired rounds, 1-minute load 0.89 at the start of timing. Speed: 30 of 32 cases faster than Blender, geometric mean 5.98x. Peak memory (each op's own extra memory, measured in a fresh process per op on each side with the allocator and kernel peak reset first; method in [bench-blender/README.md](bench-blender/README.md)): 23 of 30 cases use less, geometric mean 1.85x less. Where meshforge is slower or uses more it is shown in orange. Numbers: [board.md](bench-results/blender-a82648b/board.md).
+Every case of the harness, meshforge at f2b8bc4 (main) against headless Blender 5.0.1, on two boat.dev xlarge VMs (16 vCPU, AMD EPYC), 3 paired rounds each: every row's Blender and meshforge runs go back to back on the same VM, 4 threads each side, and each row shows the median of the 6 rounds. 1-minute load at the start of timing 0.97 and 0.90. **Speed: faster on 28 of 37 cases, geometric mean 3.32x.** Slower than Blender: the six `uv_unwrap` rows (0.51x to 0.94x), both decimate `guard` rows (0.98x, 0.77x) and `array_linear` (0.998x, a tie). Peak memory (each op's own extra memory, measured in a fresh process per op on each side with the allocator and kernel peak reset first; method in [bench-blender/README.md](bench-blender/README.md)): 28 of 36 cases use less, geometric mean 1.82x less. Where meshforge is slower or uses more it is shown in orange. Numbers: [board.md](bench-results/blender-f2b8bc4/board.md), and each VM on its own: [VM 1](bench-results/blender-f2b8bc4/board-vm1-bx_bm8he46h.md) (3.31x), [VM 2](bench-results/blender-f2b8bc4/board-vm2-bx_e6fc6ajm.md) (3.38x).
+
+The earlier board at a82648b ([board.md](bench-results/blender-a82648b/board.md), 32 cases, 5.98x) ran on a faster VM host. Timing a82648b and f2b8bc4 on one VM shows no regression (f2b8bc4 is about 6% faster, [regression-a82648b.md](bench-results/blender-f2b8bc4/regression-a82648b.md)); boat hosts differ, and on today's hosts meshforge's short multi-threaded ops slowed more than Blender's. The new board also adds five UV rows (`high` and four smaller meshes) that are below 1x.
 
 The table below is from earlier single runs on quiet farm nodes, with the quality measure of each row.
 
