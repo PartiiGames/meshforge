@@ -4,7 +4,7 @@
 #![cfg(feature = "uv")]
 
 use meshforge::attr::AttrDomain;
-use meshforge::uv::{unwrap, ChartMode, UnwrapOptions};
+use meshforge::uv::{unwrap, ChartMode, UnwrapOptions, UvQuality};
 use meshforge::Mesh;
 
 /// `n` separate triangles of mixed size and orientation (one chart each).
@@ -182,9 +182,9 @@ fn cube_sphere(n: u32) -> Mesh {
     Mesh::from_polygons(&pos, &faces).unwrap()
 }
 
-/// Meshes from 32768 faces segment on patches (`uv/segment_patch.rs`).
-/// Pinned like the layouts above, and identical in rayon pools of 1, 2, 4
-/// and 8 threads. The cube-sphere (bit-identical input everywhere) is
+/// Meshes from 8192 faces segment on patches (`uv/segment_patch.rs`,
+/// standard quality). Pinned like the layouts above; with the `rayon`
+/// feature also checked identical in pools of 1, 2, 4 and 8 threads. The cube-sphere (bit-identical input everywhere) is
 /// pinned on every target, wasm32 included; the `sin`/`cos` primitives
 /// only on x86_64 Linux (their inputs differ in the last bits elsewhere).
 #[test]
@@ -212,10 +212,7 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
     ];
     let run = |make: fn() -> Mesh| {
         let mut m = make();
-        assert!(
-            m.num_faces() >= 32_768,
-            "the patch path starts at 32768 faces"
-        );
+        assert!(m.num_faces() >= 8192, "the patch path starts at 8192 faces");
         unwrap(&mut m, &UnwrapOptions::default()).unwrap();
         uv_hash(&m)
     };
@@ -241,4 +238,35 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         }
     }
     assert!(bad.is_empty(), "patch-path UVs moved: {bad:?}");
+}
+
+/// `quality: high` keeps the layouts from before the quality presets byte
+/// for byte (same charts, flattening and packing): these are main's pins of
+/// `ordinary_margin_layouts_are_unchanged` before the standard default.
+#[test]
+fn high_quality_layouts_equal_the_previous_default() {
+    let cases: [(&str, Mesh, u64); 2] = [
+        ("cube", Mesh::cube(1.0), 0xbedf51170eded2b2),
+        ("torus", Mesh::torus(0.5, 0.15, 24, 12), 0xb0be18bf15869631),
+    ];
+    let mut bad = Vec::new();
+    for (name, mut m, want) in cases {
+        unwrap(
+            &mut m,
+            &UnwrapOptions {
+                margin: 0.005,
+                quality: UvQuality::High,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let got = uv_hash(&m);
+        println!("UVHASH high (\"{name}\", {got:#018x})");
+        if got != want {
+            bad.push((name, got, want));
+        }
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!(bad.is_empty(), "high-quality UVs moved from main: {bad:?}");
+    }
 }

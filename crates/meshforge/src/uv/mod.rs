@@ -555,7 +555,10 @@ fn finish(
         .collect();
     let effort = if opts.charts == ChartMode::Project {
         pack::PackEffort::Fast
+    } else if opts.quality == UvQuality::Standard {
+        pack::PackEffort::Thorough
     } else {
+        // High: the packing search as before the quality presets.
         pack::PackEffort::Full
     };
     let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);

@@ -46,6 +46,28 @@ pub fn is_logged(cmd: &Value) -> bool {
         .is_some_and(|op| READ_ONLY.contains(&op))
 }
 
+/// The command as logged: defaults that a later meshforge version may
+/// change are written in, so a saved session replays to the same result.
+/// `uv_unwrap` without `quality` logs the quality it ran with.
+pub fn pin_defaults(cmd: &Value) -> Value {
+    let mut c = cmd.clone();
+    if c.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
+        if let Some(o) = c.as_object_mut() {
+            o.entry("quality")
+                .or_insert_with(|| Value::from(default_uv_quality()));
+        }
+    }
+    c
+}
+
+/// The `uv_unwrap` quality used when a command names none.
+fn default_uv_quality() -> &'static str {
+    match meshforge::uv::UnwrapOptions::default().quality {
+        meshforge::uv::UvQuality::Standard => "standard",
+        meshforge::uv::UvQuality::High => "high",
+    }
+}
+
 impl SessionFile {
     /// Opens `path` (a missing file is a new, empty session) and replays it.
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
@@ -100,7 +122,7 @@ impl SessionFile {
 
     pub fn push(&mut self, cmd: &Value) {
         if is_logged(cmd) {
-            self.log.push(cmd.clone());
+            self.log.push(pin_defaults(cmd));
         }
     }
 

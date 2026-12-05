@@ -2986,6 +2986,50 @@ fn uv_unwrap_quality_round_trip() {
     // Standard cuts the cube's sharp edges into six squares; high keeps folds.
     assert_eq!(charts[0], 6, "{charts:?}");
     assert!(charts[1] < 6, "{charts:?}");
+    // The session log pins the quality a uv_unwrap ran with, so the saved
+    // session replays the same after a future default change.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"uv_unwrap","object":"box","layer":"uv1"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("q.mfs")).unwrap()).unwrap();
+    let logged: Vec<&Value> = saved["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["op"] == "uv_unwrap")
+        .collect();
+    assert_eq!(logged.len(), 3, "{saved}");
+    assert_eq!(logged[0]["quality"], "standard");
+    assert_eq!(logged[1]["quality"], "high");
+    assert_eq!(
+        logged[2]["quality"], "standard",
+        "default pinned: {}",
+        logged[2]
+    );
+    // Replaying the session reproduces the layers.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "--full",
+            "-e",
+            r#"{"op":"query","object":"box","include":["counts"]}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
     // A quality the schema does not know is an error with the choices.
     let r = run_in(
         &d,

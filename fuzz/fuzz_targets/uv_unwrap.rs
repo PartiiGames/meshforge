@@ -11,7 +11,7 @@ use common::{any_primitive, check_mesh, subset, transform, Bytes};
 use libfuzzer_sys::fuzz_target;
 use meshforge::attr::AttrDomain;
 use meshforge::ops::extrude_faces;
-use meshforge::uv::{measure, unwrap, ChartMode, Flatten, PackRotation, UnwrapOptions};
+use meshforge::uv::{measure, unwrap, ChartMode, Flatten, PackRotation, UnwrapOptions, UvQuality};
 use meshforge::{EdgeId, FaceId, Mesh};
 
 fuzz_target!(|data: &[u8]| {
@@ -78,6 +78,11 @@ fuzz_target!(|data: &[u8]| {
         ][b.below(3)],
         angle_limit_deg: b.f32_in(0.0, 180.0),
         area_weight: b.f32_in(0.0, 1.0),
+        quality: if flags & 32 != 0 {
+            UvQuality::High
+        } else {
+            UvQuality::Standard
+        },
     };
     let before = m.clone();
     let Ok(rep) = unwrap(&mut m, &opts) else {

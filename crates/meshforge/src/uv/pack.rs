@@ -51,8 +51,15 @@ pub(crate) struct PackChart<'a> {
 /// How hard the packer searches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PackEffort {
-    /// Six (order, scoring) strategies, then up to six width refinements.
+    /// Six (order, scoring) strategies, then up to six width refinements of
+    /// the best one ([`UvQuality::High`](super::UvQuality::High): the same
+    /// layouts as before the quality presets).
     Full,
+    /// [`PackEffort::Full`], and for few charts more: up to
+    /// [`REFINE_ALL_MAX_CHARTS`] charts the six base strategies are all
+    /// width-refined; up to [`FEW_CHARTS`], more placement orders and a
+    /// width sweep ([`UvQuality::Standard`](super::UvQuality::Standard)).
+    Thorough,
     /// Two strategies, up to three width refinements, a coarser x step and
     /// fewer texels per chart.
     Fast,
@@ -271,7 +278,7 @@ pub(crate) fn pack(
     // (Fast: fewer texels per chart; costs well under 1 % of efficiency on
     // many-chart inputs and cuts the layout time.)
     let per_chart = match effort {
-        PackEffort::Full => 1500.0,
+        PackEffort::Full | PackEffort::Thorough => 1500.0,
         PackEffort::Fast => 600.0,
     };
     let target = (per_chart * nc as f64).clamp(250_000.0, 1_500_000.0);
@@ -331,7 +338,7 @@ fn search(
     degrade: bool,
 ) -> (Option<(Layout, f64, usize)>, bool, u64) {
     let k_first = k;
-    let mut g = Grid::new(charts, k);
+    let mut g = Grid::new(charts, k, effort == PackEffort::Thorough);
     let mut grid_work = g.work;
     // Evaluate every (order, scoring) at the first width, then refine the
     // width with the best one.
@@ -348,7 +355,7 @@ fn search(
     }
     // Width refinements and the coarse x step (footprint / stride_div).
     let (refinements, stride_div) = match effort {
-        PackEffort::Full => (6, 8),
+        PackEffort::Full | PackEffort::Thorough => (6, 8),
         PackEffort::Fast => {
             strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
             (3, 4)
@@ -369,7 +376,7 @@ fn search(
             return 1.0;
         }
         let f = MAX_MARGIN_TEXELS / mt;
-        *g = Grid::new(charts, g.k * f);
+        *g = Grid::new(charts, g.k * f, effort == PackEffort::Thorough);
         f
     };
     // (Coarsening rebuilds the grid: its rasterising counts as work too.)
@@ -427,7 +434,8 @@ fn search(
     // Few charts (cheap layouts, Full effort): refine the width of every
     // strategy, not only the best at the first width; the smallest layout
     // wins, so this never packs worse.
-    let refine_all = effort == PackEffort::Full && charts.len() <= REFINE_ALL_MAX_CHARTS;
+    let thorough = effort == PackEffort::Thorough;
+    let refine_all = thorough && charts.len() <= REFINE_ALL_MAX_CHARTS;
     if refine_all {
         for x in at_w0.iter().take(base_strategies) {
             if x.0 != cand[0].0 {
@@ -436,12 +444,20 @@ fn search(
         }
     }
     let (k0, m00) = (g.k, ors_m);
-    let ors0 = ors.clone();
+    let ors0 = if cand.len() > 1 {
+        ors.clone()
+    } else {
+        Vec::new()
+    };
+    // The raster scale after the best strategy's own refinement: the
+    // degraded fallback below uses that raster (as before the extra
+    // strategies existed).
+    let mut k_best = g.k;
     for (ci, &((oi, sc), _, h0, ok0)) in cand.iter().enumerate() {
         if ci > 0 {
             // Start each strategy from the first width's raster.
             if g.k != k0 {
-                g = Grid::new(charts, k0);
+                g = Grid::new(charts, k0, thorough);
                 work += g.work;
             }
             ors = ors0.clone();
@@ -485,14 +501,17 @@ fn search(
             }
             w *= adj;
         }
+        if ci == 0 {
+            k_best = g.k;
+        }
     }
     // Very few charts: also sweep the atlas width around the first width
     // with the best strategy (the skyline's result depends on the width in
     // steps), on the first raster.
-    if charts.len() <= FEW_CHARTS {
+    if thorough && charts.len() <= FEW_CHARTS {
         if let Some((oi, sc)) = best_st {
             if g.k != k0 {
-                g = Grid::new(charts, k0);
+                g = Grid::new(charts, k0, thorough);
                 work += g.work;
                 ors_m = usize::MAX;
             }
@@ -511,11 +530,16 @@ fn search(
             }
         }
     }
-    // (The degraded fallback uses the best strategy at the first width.)
+    // (The degraded fallback uses the best strategy at the first width, on
+    // the raster its refinement left.)
     let (oi, sc) = cand[0].0;
     match best {
         Some((_, l, k, m)) => (Some((l, k, m)), true, work),
         None if degrade => {
+            if g.k != k_best {
+                g = Grid::new(charts, k_best, thorough);
+                work += g.work;
+            }
             // No layout kept the margin: the first width on the current
             // raster, with the margin it gives.
             let w = w0 * g.k / k_first;
@@ -540,7 +564,10 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(charts: &[PackChart<'_>], k: f64) -> Grid {
+    /// `extra_orders`: with [`FEW_CHARTS`] or fewer charts, also the orders
+    /// with each chart moved to the front and to the back
+    /// ([`PackEffort::Thorough`]).
+    fn new(charts: &[PackChart<'_>], k: f64, extra_orders: bool) -> Grid {
         let rasters: Vec<(usize, usize, [Vec<i32>; 4])> = super::par_map(charts, |c| raster(c, k));
         let texels: Vec<f64> = rasters
             .iter()
@@ -566,7 +593,7 @@ impl Grid {
         // Very few charts: the greedy order matters most and layouts are
         // cheap, so also try each chart of the first order moved to the
         // front and to the back.
-        if charts.len() <= FEW_CHARTS {
+        if extra_orders && charts.len() <= FEW_CHARTS {
             let base = orders[0].clone();
             for i in 0..base.len() {
                 for front in [true, false] {
