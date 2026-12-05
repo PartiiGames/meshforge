@@ -283,6 +283,68 @@ fn commands_keep_coordinates_finite_and_within_1e9() {
     }
 }
 
+/// A command that fails the coordinate check (field `result`) is like any
+/// failed command: the redo stack survives it, and in a batch the commands
+/// before it stay applied (`failed_index`, `"rolled_back": false`).
+#[cfg(feature = "command")]
+#[test]
+fn coordinate_result_failure_keeps_redo_and_earlier_batch_commands() {
+    use meshforge::command::Session;
+    let json = |s: &mut Session, cmd: &str| -> serde_json::Value {
+        serde_json::from_str(&s.apply_json(cmd)).unwrap()
+    };
+    let too_big = r#"{"op":"transform","object":"box","target":"object","scale":1e9}"#;
+    let mut s = Session::new();
+    json(
+        &mut s,
+        r#"{"op":"create_primitive","kind":"cube","name":"box","size":1000}"#,
+    );
+    let r = json(
+        &mut s,
+        r#"{"op":"transform","object":"box","target":"object","translate":[0,5,0]}"#,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let moved = s.object("box").unwrap().mesh.clone();
+    assert_eq!(json(&mut s, r#"{"op":"undo"}"#)["ok"], true);
+    let (undo, redo) = (s.history().undo, s.history().redo);
+    assert_eq!(redo, 1);
+    let r = json(&mut s, too_big);
+    assert_eq!(r["error"]["field"], "result", "{r}");
+    assert_eq!((s.history().undo, s.history().redo), (undo, redo));
+    assert_eq!(json(&mut s, r#"{"op":"redo"}"#)["ok"], true);
+    assert!(
+        s.object("box").unwrap().mesh == moved,
+        "redo after the failure"
+    );
+
+    // Mid-batch: the first two commands stay, the third fails on `result`.
+    let mut s = Session::new();
+    let r = json(
+        &mut s,
+        &format!(
+            r#"[{{"op":"create_primitive","kind":"cube","name":"box","size":1000}},{{"op":"transform","object":"box","target":"object","translate":[0,5,0]}},{too_big}]"#
+        ),
+    );
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["failed_index"], 2, "{r}");
+    assert_eq!(r["error"]["field"], "result", "{r}");
+    assert!(
+        s.object("box").unwrap().mesh == moved,
+        "earlier commands kept"
+    );
+
+    // Angles get their own hint.
+    let r = json(
+        &mut s,
+        r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,2e9,0]}"#,
+    );
+    assert_eq!(r["error"]["field"], "rotate_deg", "{r}");
+    assert!(
+        r["error"]["hint"].as_str().unwrap().contains("degrees"),
+        "{r}"
+    );
+}
+
 /// fuzz target `text` (minimised input, 18 bytes; the font is its last
 /// 12): a font collection header claiming 0x78fe7278 faces made ttf-parser
 /// 0.25.1 size its offset table first and trip a debug assertion
