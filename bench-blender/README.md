@@ -178,7 +178,7 @@ Ten cases cover the ops added for 0.3.0 (`"phase": "0.3.0"` in `cases.json`). Sh
 | `array_linear_merge` | grid n = 32, size 1 | same, merge distance 1e-4 | same, merge on, threshold 1e-4, first/last merge off | copies touch at x = ±0.5: 63 seams of 33 vertices welded |
 | `array_radial` | cylinder 32 segments, r 0.1, h 0.5, centred at (1, 0, 0) | `modifiers::array` radial: 24 copies about +Z through the origin, 360°, each copy turned | Array modifier with an object offset: an empty at the origin rotated 15° about Z (copy k = that rotation k times) | same 24 angles |
 | `stl_export` | UV sphere 512 x 256 (131,072 faces) | `io::stl::export_stl_to` streamed into the file (binary, axes unchanged; same bytes as `export_stl`) | `bpy.ops.wm.stl_export` (binary, all objects, forward Y / up Z, i.e. no conversion, scale 1) | both files go to the mesh dir and are read back by bench-quality's own reader |
-| `stl_import` | the same sphere, fan-triangulated (261,120 triangles), written untimed as one binary STL (fixed header, zero facet normals) | read + `io::stl::import_stl`, exact weld | `bpy.ops.wm.stl_import` (no facet normals, no axis change, scale 1) | both sides build the file with their own code and record its sha256; bench-quality checks the two are equal |
+| `stl_import` | the same sphere, fan-triangulated (261,120 triangles), written untimed as one binary STL (fixed header, zero facet normals) | read + `io::stl::import_stl_owned` (frees the file before the mesh build; same result as `import_stl`), exact weld | `bpy.ops.wm.stl_import` (no facet normals, no axis change, scale 1) | both sides build the file with their own code and record its sha256; bench-quality checks the two are equal |
 
 ### Reference surfaces
 
