@@ -429,18 +429,18 @@ fn uv_case(
     if qm.out_of_bounds > 0 {
         worse.push(format!("{} UVs outside [0,1]²", qm.out_of_bounds));
     }
-    let mut notes = Vec::new();
     if qm.pack_efficiency < qb.pack_efficiency {
-        notes.push(format!(
-            "pack efficiency lower ({:.1}% vs {:.1}%)",
+        worse.push(format!(
+            "pack efficiency {:.1}% < {:.1}%",
             qm.pack_efficiency * 100.0,
             qb.pack_efficiency * 100.0
         ));
     }
+    let mut notes = Vec::new();
     let v = if worse.is_empty() {
         notes.insert(
             0,
-            "stretch, flips and overlap no worse than Smart UV Project; charts differ by design"
+            "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design"
                 .into(),
         );
         "within tolerance"

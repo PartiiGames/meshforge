@@ -611,6 +611,8 @@ declare module "meshforge" {
     angle_limit_deg?: number;
     /** project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area. Default 0. Range >= 0, <= 1. */
     area_weight?: number;
+    /** auto/seams: standard (fast; no worse than Blender's Smart UV Project on stretch and packing) or high (least stretch and fewest seams: no cuts at sharp edges, ARAP on every chart; slower). Default "standard". */
+    quality?: "standard" | "high";
   }
   /** Sets the object's selection (faces or vertices) by direction, region, ids or topology; edit ops then act on it. Not recorded in undo history.
    *  @example {"object":"box","op":"select","select":{"faces_facing":[0,1,0],"within_deg":10}} */

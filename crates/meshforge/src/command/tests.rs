@@ -1039,6 +1039,7 @@ fn uv_unwrap_command() {
         r#"{"op":"uv_unwrap","object":"box","method":"lscm"}"#,
         r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":0}"#,
         r#"{"op":"uv_unwrap","object":"box","method":"project","area_weight":2}"#,
+        r#"{"op":"uv_unwrap","object":"box","quality":"best"}"#,
     ] {
         let out: Value = serde_json::from_str(&s.apply_json(bad)).unwrap();
         assert_eq!(out["ok"], false, "{bad}");
@@ -1058,6 +1059,22 @@ fn uv_unwrap_command() {
         w.contains("margin 0.2 is too wide") && w.contains("packed with margin"),
         "{w}"
     );
+    // Quality: standard (default) cuts the cube's 90-degree edges into six
+    // squares; high keeps developable folds (fewer charts). Both stretch-free.
+    let mut charts_by_q = Vec::new();
+    for q in ["standard", "high"] {
+        let out: Value = serde_json::from_str(&s.apply_json(&format!(
+            r#"{{"op":"uv_unwrap","object":"box","quality":"{q}","layer":"uvq"}}"#
+        )))
+        .unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let uv = &out["result"]["uv"];
+        assert_eq!(uv["flipped"], 0, "{uv}");
+        assert!(uv["max_stretch"].as_f64().unwrap() < 1.0001, "{q}: {uv}");
+        charts_by_q.push(uv["charts"].as_u64().unwrap());
+    }
+    assert_eq!(charts_by_q[0], 6, "{charts_by_q:?}");
+    assert!(charts_by_q[1] < 6, "{charts_by_q:?}");
     // Project mode: a cube projects into its six faces without stretch.
     let out: Value = serde_json::from_str(&s.apply_json(
         r#"{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"area_weight":0.5,"layer":"uv2"}"#,

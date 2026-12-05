@@ -22,8 +22,8 @@ use crate::uv::geom::*;
 use std::collections::BinaryHeap;
 
 /// Faces per patch for a mesh of `faces` live faces: 1 (no patches: the
-/// face-level path, unchanged) below [`PATCH_MIN_FACES`], then
-/// `faces / 2048` (16 at the minimum), at most 32.
+/// face-level path) below [`PATCH_MIN_FACES`], then `faces / 2048` (4 at
+/// the threshold), at most 32.
 pub(super) fn patch_size(faces: usize) -> usize {
     if faces < PATCH_MIN_FACES {
         1
@@ -32,10 +32,16 @@ pub(super) fn patch_size(faces: usize) -> usize {
     }
 }
 
-/// Meshes from this many faces segment on patches. Below it the face-level
-/// growth is kept: on the CC0 bodies (6k to 27k faces) patches of any size
-/// moved the worst-triangle stretch by up to +10%.
-const PATCH_MIN_FACES: usize = 32_768;
+/// Meshes from this many faces segment on patches (standard quality).
+/// Chosen from the speed/quality curve of the `uv_quality --set big`
+/// inputs (spheres and tori of 8k to 131k faces, the CC0 base and full
+/// bodies, a large cylinder; the benchmark sphere not included): from 8192
+/// faces (patches of 4 faces) the patch path was faster on every sphere and
+/// torus (1.35x to 1.75x at 8k faces, about 1.5x above) and every input
+/// stayed no worse than Blender's Smart UV Project on stretch and packing.
+/// On many-chart meshes (CC0 bodies) the time is mostly packing, so the
+/// path matters less there.
+const PATCH_MIN_FACES: usize = 8192;
 
 /// Cosine of the largest angle (5 degrees) between a patch's faces and its
 /// seed face. A literal, not `cos()` at run time: libm results may differ in

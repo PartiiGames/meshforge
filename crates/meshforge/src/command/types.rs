@@ -418,6 +418,10 @@ pub enum Command {
         /// choosing projection directions, 1 = by face area.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         area_weight: Option<f32>,
+        /// `standard` (default: fast, no worse than Blender's Smart UV
+        /// Project) or `high` (least stretch, fewest seams; slower).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality: Option<UvQualityLevel>,
     },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
@@ -1870,6 +1874,16 @@ pub enum UvFlatten {
     Isometric,
     /// LSCM only: least angle distortion.
     Conformal,
+}
+
+/// `uv_unwrap` speed/quality preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvQualityLevel {
+    /// Fast; no worse than Blender's Smart UV Project.
+    Standard,
+    /// Least stretch and fewest seams; slower.
+    High,
 }
 
 /// `uv_unwrap` packing rotation.

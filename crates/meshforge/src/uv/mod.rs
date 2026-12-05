@@ -71,6 +71,25 @@ pub enum ChartMode {
     Project,
 }
 
+/// Speed/quality preset of [`unwrap`] (auto and seam charts; project mode
+/// ignores it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UvQuality {
+    /// The default: no worse than Blender's Smart UV Project on stretch
+    /// (L2 and max), packing efficiency, flips and overlap on every input of
+    /// `uv_quality` (see `bench-blender/README.md`), and fast. Auto charts
+    /// are also cut at edges sharper than 60 degrees (box-like parts pack
+    /// into near-rectangles), ARAP runs only on charts whose conformal (LSCM)
+    /// map has a worst-triangle stretch above 1.3, and meshes from 8192
+    /// faces segment on small patches of faces instead of single faces.
+    #[default]
+    Standard,
+    /// Least stretch and fewest seams: face-level segmentation without the
+    /// sharp-edge cuts and ARAP on every chart (up to
+    /// [`UnwrapOptions::arap_iterations`]). Slower.
+    High,
+}
+
 /// How each chart is flattened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Flatten {
@@ -116,6 +135,8 @@ pub struct UnwrapOptions {
     /// Project charts: how much face area (1) versus face count (0) decides
     /// the projection directions. Range 0 ..= 1. Default 0.
     pub area_weight: f32,
+    /// Speed/quality preset. Default [`UvQuality::Standard`].
+    pub quality: UvQuality,
 }
 
 impl Default for UnwrapOptions {
@@ -132,6 +153,7 @@ impl Default for UnwrapOptions {
             rotation: PackRotation::Arbitrary,
             angle_limit_deg: 66.0,
             area_weight: 0.0,
+            quality: UvQuality::Standard,
         }
     }
 }
@@ -272,6 +294,9 @@ fn compute(
     for e in opts.seams.iter().chain(existing) {
         ctx.cut[e.index()] = true;
     }
+    if opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard {
+        cut_sharp_edges(mesh, &mut ctx);
+    }
     let done = match opts.charts {
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
@@ -358,7 +383,7 @@ fn flatten_charts(
         ChartMode::Auto => {
             let g = segment::face_geometry(ctx);
             let tol = (opts.max_deviation_deg as f64).to_radians().sin();
-            segment::auto_charts(ctx, &g, tol)
+            segment::auto_charts(ctx, &g, tol, opts.quality == UvQuality::Standard)
         }
         _ => segment::seam_charts(ctx),
     };
@@ -368,6 +393,8 @@ fn flatten_charts(
         } else {
             0
         },
+        // Standard quality: ARAP only where the conformal map stretches.
+        arap_above: (opts.quality == UvQuality::Standard).then_some(ARAP_ABOVE),
     };
 
     let mut pending: Vec<Vec<FaceId>> = charts;
@@ -440,8 +467,14 @@ fn flatten_charts(
                     None => {
                         // A single face that cannot be flattened cleanly:
                         // keep the LSCM layout without refinement.
-                        let uv = param::parameterize(&cm, &ParamOpts { arap_iterations: 0 })
-                            .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+                        let uv = param::parameterize(
+                            &cm,
+                            &ParamOpts {
+                                arap_iterations: 0,
+                                arap_above: None,
+                            },
+                        )
+                        .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
                         report.warnings.push(format!(
                             "face {} could not be flattened without folds",
                             cm.faces[0].raw()
@@ -453,6 +486,49 @@ fn flatten_charts(
         }
     }
     done
+}
+
+/// [`UvQuality::Standard`]: ARAP runs only on charts whose LSCM map has a
+/// normalised worst-triangle (`L∞`) stretch above this. Chosen on the
+/// `uv_quality` inputs (base and `--set big`): the smallest number of ARAP
+/// runs that keeps every input no worse than Blender's Smart UV Project
+/// (1.1 and 1.2 also pass but run ARAP on more charts; LSCM alone does not:
+/// body_game max stretch 1.88 vs 1.69).
+const ARAP_ABOVE: f64 = 1.3;
+
+/// Cuts every interior edge whose two faces' normals differ by more than
+/// 60 degrees ([`UvQuality::Standard`] auto charts). Developable segmentation
+/// would otherwise keep straight folds inside a chart, and the unfolded box
+/// nets pack poorly (`mechanical`: 69% vs Blender's 77%; 78% with the cuts).
+/// Face normals are Newell normals (no libm), so the cuts are identical on
+/// every target.
+fn cut_sharp_edges(mesh: &Mesh, ctx: &mut Ctx) {
+    let fidx: Vec<u32> = (0..mesh.face_slots() as u32).collect();
+    let normal: Vec<V3> = par_map(&fidx, |&fi| {
+        let f = crate::handles::FaceId::new(fi);
+        if !mesh.is_face_alive(f) {
+            return [0.0; 3];
+        }
+        let n = mesh.face_newell(f);
+        [n[0] as f64, n[1] as f64, n[2] as f64]
+    });
+    for e in mesh.edges() {
+        let h = e.halfedge(0);
+        let (Some(f), Some(g)) = (mesh.face(h), mesh.face(h.twin())) else {
+            continue;
+        };
+        let (a, b) = (normal[f.index()], normal[g.index()]);
+        let (la, lb) = (geom::dot3(a, a), geom::dot3(b, b));
+        if la <= 0.0 || lb <= 0.0 {
+            continue;
+        }
+        // cos(angle) < cos(60°) = 1/2, without a square root:
+        // dot < 0 or 4·dot² < |a|²·|b|².
+        let d = geom::dot3(a, b);
+        if d < 0.0 || 4.0 * d * d < la * lb {
+            ctx.cut[e.index()] = true;
+        }
+    }
 }
 
 /// Packs the flattened charts and builds the corner values and the report.

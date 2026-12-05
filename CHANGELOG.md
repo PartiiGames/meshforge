@@ -18,6 +18,22 @@ For game code written against rc.1, the short upgrade guide is
 - UV unwrap: ARAP now stops once the proposed move of every UV point is under
   0.1% of the chart's size (still at most 12 iterations). Layouts can differ
   slightly from 0.4.0; two torus pack hashes were re-pinned.
+- **OUTPUT CHANGE (`uv_unwrap` / `uv::unwrap`, auto and seam charts):** a
+  new `quality` option (`UnwrapOptions::quality`, `UvQuality`; command field
+  `quality`). The default, `standard`, is about 1.6x faster on the benchmark
+  sphere and no worse than Blender's Smart UV Project on L2 and max stretch,
+  pack efficiency, flips and overlap on the `uv_quality` inputs (one known
+  exception, `cylinder_256x96` packing): it cuts edges sharper than 60
+  degrees, runs ARAP only on charts whose LSCM map has a worst-triangle
+  stretch above 1.3, segments meshes of 8192 faces or more on small patches
+  of faces, and packs few charts with a wider search (every base strategy
+  width-refined up to 64 charts; more placement orders and a width sweep up
+  to 8). `quality: "high"` gives the same charts, flattening and packing as
+  before. Existing UV layouts made with the default change; pass
+  `quality: "high"` for the previous ones. CLI session files log the
+  quality each `uv_unwrap` ran with, so they replay the same after a future
+  default change. `UnwrapOptions` has a new public field (struct literals
+  need `..Default::default()`).
 
 ### Added
 

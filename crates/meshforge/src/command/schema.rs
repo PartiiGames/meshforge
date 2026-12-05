@@ -602,6 +602,9 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("max_deviation_deg", "number", "auto: allowed RMS normal deviation from a chart's developable proxy; smaller gives more, flatter charts.").def("12").above_up_to(0.0, 90.0),
             Field::opt("angle_limit_deg", "number", "project: largest angle between face normals in one chart (each face within about half of it of its projection direction); smaller gives more charts and less stretch.").def("66").above_up_to(0.0, 180.0),
             Field::opt("area_weight", "number", "project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area.").def("0").range(0.0, 1.0),
+            Field::opt("quality", "string", "auto/seams: standard (fast; no worse than Blender's Smart UV Project on stretch and packing) or high (least stretch and fewest seams: no cuts at sharp edges, ARAP on every chart; slower).")
+                .def("\"standard\"")
+                .enums(&["standard", "high"]),
         ],
         example: r#"{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}"#,
     },

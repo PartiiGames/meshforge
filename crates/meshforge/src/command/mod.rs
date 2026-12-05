@@ -2539,10 +2539,17 @@ impl Session {
                 max_deviation_deg,
                 angle_limit_deg,
                 area_weight,
+                quality,
             } => {
                 let idx = self.require(&object)?;
                 let o = &self.objects[idx];
                 let mut opts = crate::uv::UnwrapOptions::default();
+                if let Some(q) = quality {
+                    opts.quality = match q {
+                        UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
+                        UvQualityLevel::High => crate::uv::UvQuality::High,
+                    };
+                }
                 if let Some(mth) = method {
                     opts.charts = match mth {
                         UvMethod::Auto => crate::uv::ChartMode::Auto,

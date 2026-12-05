@@ -58,6 +58,10 @@ fn ordinary_margin_layouts_are_unchanged() {
     // Recorded on main before the wide-margin fix (a148581), x86_64 Linux.
     // Torus re-pinned on branch perf-uv: ARAP now stops at a 1e-3 relative
     // step (was 1e-5) and its local step uses sqrt instead of hypot.
+    // Cube and torus re-pinned on perf-uv-seg: the standard quality default
+    // (sharp-edge cuts, ARAP only on stretched charts) and the packer's
+    // extra strategies; the soup (one chart per triangle, > 64 charts) and
+    // project mode are unchanged.
     // The layouts use sin/cos/atan2 from the platform libm, so other
     // targets may differ in the last bit: there the hashes are printed only.
     let cases: [(&str, Mesh, ChartMode, f32, u64); 8] = [
@@ -66,28 +70,28 @@ fn ordinary_margin_layouts_are_unchanged() {
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.005,
-            0xbedf51170eded2b2,
+            0x0730e628b5a69d92,
         ),
         (
             "cube",
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.02,
-            0x785c8eb29a326dde,
+            0x8a80d31881fbaabd,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.005,
-            0xb0be18bf15869631,
+            0x6785903222ac05f6,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.02,
-            0x73c237050b5e814d,
+            0x31b291d122bec078,
         ),
         (
             "soup152",
@@ -190,19 +194,19 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         (
             "cube_sphere74",
             || cube_sphere(74),
-            0x480e016eca3ff678,
+            0xc2c647c799c86819,
             true,
         ),
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
-            0x2b8ed13927601ec3,
+            0xc6f87cb734555548,
             false,
         ),
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
-            0xc5999c7e0fb3f6ab,
+            0x3589ba33ec0c267d,
             false,
         ),
     ];

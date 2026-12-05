@@ -2954,3 +2954,49 @@ fn validate_finds_surfaces_touching_themselves() {
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert!(!r.stdout.contains("touching_vertices"), "{}", r.stdout);
 }
+
+#[test]
+fn uv_unwrap_quality_round_trip() {
+    let d = tmpdir("uv-quality");
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"create_primitive","kind":"cube","name":"box"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let mut charts = Vec::new();
+    for q in ["standard", "high"] {
+        let cmd = format!(r#"{{"op":"uv_unwrap","object":"box","quality":"{q}"}}"#);
+        let r = run_in(
+            &d,
+            &["apply", "--session", "q.mfs", "--full", "-e", &cmd],
+            None,
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let uv = r.json()["result"]["uv"].clone();
+        assert_eq!(uv["flipped"], 0, "{uv}");
+        charts.push(uv["charts"].as_u64().unwrap());
+    }
+    // Standard cuts the cube's sharp edges into six squares; high keeps folds.
+    assert_eq!(charts[0], 6, "{charts:?}");
+    assert!(charts[1] < 6, "{charts:?}");
+    // A quality the schema does not know is an error with the choices.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"uv_unwrap","object":"box","quality":"best"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1, "{}", r.stdout);
+}

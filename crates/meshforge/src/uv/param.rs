@@ -43,6 +43,9 @@ pub(crate) enum ParamFail {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ParamOpts {
     pub arap_iterations: u32,
+    /// Run ARAP only on charts whose LSCM result has a normalised `L∞`
+    /// stretch above this; `None`: always (when `arap_iterations > 0`).
+    pub arap_above: Option<f64>,
 }
 
 /// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
@@ -87,7 +90,10 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }
-    if o.arap_iterations > 0 {
+    if o.arap_iterations > 0
+        && o.arap_above
+            .is_none_or(|b| chart_linf(cm, &frames, &uv) > b)
+    {
         let sys = arap_system(cm, &frames, &chol, &slots, vars)?;
         arap(cm, &frames, &sys, vars, &mut uv, o.arap_iterations)?;
     }
@@ -141,6 +147,40 @@ fn pair_slot(p: usize, q: usize) -> usize {
             _ => 5,
         }
     }
+}
+
+/// Largest normalised `L∞` stretch of the chart's triangles (as
+/// `metrics::measure`, normalised by the chart's own UV/3D area ratio).
+fn chart_linf(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> f64 {
+    let (mut a3, mut auv) = (0.0, 0.0);
+    let mut worst: f64 = 0.0;
+    for (t, f) in cm.tris.iter().zip(frames) {
+        let Some(x) = f else { continue };
+        let u = t.map(|i| uv[i as usize]);
+        let (ua, ub) = (sub2(u[1], u[0]), sub2(u[2], u[0]));
+        let (xa, xb) = (sub2(x[1], x[0]), sub2(x[2], x[0]));
+        let du = cross2(ua, ub);
+        let dx = cross2(xa, xb);
+        if du.abs() <= 0.0 || dx.abs() <= 0.0 {
+            continue;
+        }
+        a3 += 0.5 * dx.abs();
+        auv += 0.5 * du.abs();
+        // N = X U^-1 (UV -> 3D-local); its largest singular value.
+        let inv = 1.0 / du;
+        let n00 = (xa[0] * ub[1] - xb[0] * ua[1]) * inv;
+        let n01 = (xb[0] * ua[0] - xa[0] * ub[0]) * inv;
+        let n10 = (xa[1] * ub[1] - xb[1] * ua[1]) * inv;
+        let n11 = (xb[1] * ua[0] - xa[1] * ub[0]) * inv;
+        let fro = n00 * n00 + n01 * n01 + n10 * n10 + n11 * n11;
+        let det = n00 * n11 - n01 * n10;
+        let g = (0.5 * (fro + (fro * fro - 4.0 * det * det).max(0.0).sqrt())).sqrt();
+        worst = worst.max(g);
+    }
+    if a3 <= 0.0 {
+        return 0.0;
+    }
+    worst * (auv / a3).sqrt()
 }
 
 /// Fallback for charts with no area: project onto the two widest axes.

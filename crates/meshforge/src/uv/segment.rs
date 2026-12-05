@@ -187,7 +187,14 @@ const SHARP_DEFECT: f64 = 0.02;
 
 /// Labels every live face with a chart id (in `ctx.label`); returns the
 /// charts' face lists.
-pub(crate) fn auto_charts(ctx: &mut Ctx, g: &FaceGeom, tol: f64) -> Vec<Vec<FaceId>> {
+/// `patches`: large meshes may segment on patches (see `segment_patch.rs`);
+/// false keeps the face-level growth at any size.
+pub(crate) fn auto_charts(
+    ctx: &mut Ctx,
+    g: &FaceGeom,
+    tol: f64,
+    patches: bool,
+) -> Vec<Vec<FaceId>> {
     let lim = Limits {
         tol,
         face_tol: 2.5 * tol,
@@ -198,7 +205,11 @@ pub(crate) fn auto_charts(ctx: &mut Ctx, g: &FaceGeom, tol: f64) -> Vec<Vec<Face
     let charts = {
         let mut seg = Seg::new(ctx, g, lim);
         let order = seg.seed_order();
-        let k = patch::patch_size(ctx.mesh.num_faces());
+        let k = if patches {
+            patch::patch_size(ctx.mesh.num_faces())
+        } else {
+            1
+        };
         if k > 1 {
             // Large mesh: growth and Lloyd on patches of about k faces.
             let pt = patch::Patches::build(&seg, &order, k);
