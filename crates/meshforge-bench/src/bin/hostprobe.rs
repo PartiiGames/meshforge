@@ -42,7 +42,12 @@ fn main() {
         first.push(t.elapsed().as_secs_f64() * 1e9 / (n / page) as f64);
         drop(v);
     }
-    println!("PROBE fault_ns_per_page {:.0} (first {:.0}, all {:?})", median(first.clone()), first[0], first.iter().map(|x| *x as u64).collect::<Vec<_>>());
+    println!(
+        "PROBE fault_ns_per_page {:.0} (first {:.0}, all {:?})",
+        median(first.clone()),
+        first[0],
+        first.iter().map(|x| *x as u64).collect::<Vec<_>>()
+    );
 
     // Medium allocs (1 MiB, like one op's arrays): alloc, touch, free, x many.
     let m = 1 << 20;

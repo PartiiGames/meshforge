@@ -63,10 +63,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Performance
 
-- `extrude_faces` grows the mesh arrays once, to their final size, instead
-  of doubling them: on a 263k-vertex grid the op faults in about half as many
-  fresh pages (VM page faults cost about 2 us per 4 KiB page on boat.dev
-  xlarge). Output unchanged.
+- `extrude_faces` touches less memory: it grows the mesh arrays once, to
+  their final size, instead of doubling them, and keeps its lookups to the
+  region (a sorted border table and region-ordered face normals instead of
+  one slot per half-edge and per face). On the 263k-vertex benchmark grid it
+  faults in about a third as many fresh pages (VM page faults cost about
+  2 us per 4 KiB page on boat.dev xlarge). Output unchanged.
 - bench (`meshforge-bench`, not a crate change): the timing process keeps
   freed heap pages for reuse (glibc `mallopt`: no heap trim, heap blocks up to
   32 MiB), as Blender's timing process already does with jemalloc's 10 s
