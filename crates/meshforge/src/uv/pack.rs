@@ -604,9 +604,11 @@ impl Grid {
                     } else {
                         o.push(base[i]);
                     }
-                    if !orders.contains(&o) {
-                        orders.push(o);
-                    }
+                    // Duplicates are kept: the number of orders must not
+                    // depend on the raster (a strategy index chosen on one
+                    // raster is reused after a rebuild at another scale). A
+                    // duplicate makes the same layout, never strictly better.
+                    orders.push(o);
                 }
             }
         }

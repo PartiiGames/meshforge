@@ -77,7 +77,8 @@ pub enum ChartMode {
 pub enum UvQuality {
     /// The default: no worse than Blender's Smart UV Project on stretch
     /// (L2 and max), packing efficiency, flips and overlap on every input of
-    /// `uv_quality` (see `bench-blender/README.md`), and fast. Auto charts
+    /// `uv_quality` (see `bench-blender/README.md`) except one known case
+    /// (`cylinder_256x96` packs below Smart UV), and fast. Auto charts
     /// are also cut at edges sharper than 60 degrees (box-like parts pack
     /// into near-rectangles), ARAP runs only on charts whose conformal (LSCM)
     /// map has a worst-triangle stretch above 1.3, and meshes from 8192

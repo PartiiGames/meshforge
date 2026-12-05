@@ -584,3 +584,40 @@ fn project_rejects_bad_options() {
         assert!(matches!(unwrap(&mut m, &o), Err(UvError::InvalidOption(_))));
     }
 }
+
+/// Few charts and wide margins: the standard packer's extra placement
+/// orders must not change in number when the raster is rebuilt at another
+/// scale (coarsening, refinement, the degraded fallback). Regression: a
+/// 32 x 16 sphere in seam mode at margin 0.2 indexed past the order list.
+#[test]
+fn few_charts_wide_margins_pack_without_panicking() {
+    let meshes = [
+        Mesh::uv_sphere(1.0, 32, 16),
+        Mesh::cube(1.0),
+        Mesh::cylinder(0.5, 1.0, 16, true),
+        Mesh::torus(0.5, 0.15, 24, 12),
+        Mesh::uv_sphere(0.5, 12, 6),
+    ];
+    for m0 in &meshes {
+        for charts in [ChartMode::Auto, ChartMode::Seams] {
+            for margin in [0.05f32, 0.1, 0.15, 0.2] {
+                for quality in [UvQuality::Standard, UvQuality::High] {
+                    let mut m = m0.clone();
+                    let r = unwrap(
+                        &mut m,
+                        &UnwrapOptions {
+                            charts,
+                            margin,
+                            quality,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert!(r.charts >= 1);
+                    let q = measure(&m, &UnwrapOptions::default().layer).unwrap();
+                    assert_eq!(q.out_of_bounds, 0, "{charts:?} {margin} {quality:?}");
+                }
+            }
+        }
+    }
+}
