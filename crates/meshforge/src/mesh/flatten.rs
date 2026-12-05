@@ -3,6 +3,7 @@
 
 use super::{Mesh, DEAD, NONE};
 use crate::attr::AttrData;
+use crate::handles::HalfEdgeId;
 
 /// Indexed triangle list with per-output-vertex provenance.
 pub(crate) struct Flat {
@@ -21,6 +22,15 @@ pub(crate) struct Flat {
 /// seams in `corner_layers` and without tombstones, output vertex `i` is mesh
 /// vertex `i`.
 pub(crate) fn flatten(mesh: &Mesh, corner_layers: &[&AttrData]) -> Flat {
+    flatten_with(mesh, corner_layers, mesh.triangulate())
+}
+
+/// [`flatten`] with the given triangulation (corners of `mesh`).
+pub(crate) fn flatten_with(
+    mesh: &Mesh,
+    corner_layers: &[&AttrData],
+    tri: Vec<[HalfEdgeId; 3]>,
+) -> Flat {
     let nv = mesh.v_he.len();
     let mut vert_src = Vec::with_capacity(nv);
     let mut corner_src = Vec::with_capacity(nv);
@@ -60,7 +70,6 @@ pub(crate) fn flatten(mesh: &Mesh, corner_layers: &[&AttrData]) -> Flat {
             }
         }
     }
-    let tri = mesh.triangulate();
     let tris = tri
         .iter()
         .map(|t| t.map(|h| corner_out[h.index()]))

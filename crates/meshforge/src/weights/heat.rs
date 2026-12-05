@@ -114,6 +114,15 @@ pub fn auto_weights_with(
     if rig.bones.is_empty() {
         return Err(WeightsError::NoDeformingJoints);
     }
+    // Far out, squared distances overflow `f32` and no vertex can be bound
+    // (every row would be left empty).
+    let too_large = |p: &Point3| p.iter().any(|c| c.abs() > super::MAX_COORDINATE);
+    if let Some(v) = mesh.positions.iter().position(too_large) {
+        return Err(WeightsError::PositionTooLarge(v));
+    }
+    if let Some(j) = rig.pos.iter().position(too_large) {
+        return Err(WeightsError::JointTooLarge(j));
+    }
     let k_out = if opts.max_influences > 4 { 8 } else { 4 };
     let n_in = mesh.positions.len();
     if mesh.indices.is_empty() || n_in == 0 {
@@ -1381,9 +1390,19 @@ fn reach_cap(
         }
         if filled.is_empty() {
             // Every shell has attached vertices (heat_solve attaches a shell
-            // that sees no bone without the visibility test), so every
-            // empty row has a filled one in its component.
+            // that sees no bone without the visibility test, which needs
+            // finite distances: `auto_weights_with` rejects coordinates
+            // beyond MAX_COORDINATE), so every empty row has a filled one
+            // in its component. Should one not, it takes its nearest bone.
             debug_assert!(rest.is_empty(), "{} rows left empty", rest.len());
+            for &v in &rest {
+                let (j, _) = nearest_bone_row(pos[v as usize], rig);
+                let row = [Influence {
+                    bone: j[0],
+                    weight: 1.0,
+                }];
+                set_row(w, v as usize, &row);
+            }
             break;
         }
         for (v, r) in filled {
@@ -2837,7 +2856,8 @@ fn make_rigid(s: usize, wd: &Weld, shells: &Shells, w: &mut SkinWeights) {
 
 /// Nearest bone (by segment distance) as a full-weight row.
 fn nearest_bone_row(p: Point3, rig: &Rig) -> Influences4 {
-    let mut best = (f32::INFINITY, 0u16);
+    // The first bone if no distance is below infinity (overflow, NaN).
+    let mut best = (f32::INFINITY, rig.bones.first().map_or(0, |b| b.joint));
     for b in &rig.bones {
         let d = b.closest(p).1;
         if d < best.0 {

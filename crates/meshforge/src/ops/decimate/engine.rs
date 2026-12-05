@@ -249,6 +249,9 @@ pub(super) struct Work {
     /// through collapses), so drift over many collapses cannot flip a face.
     n0: Vec<[f32; 3]>,
     pub live_tris: usize,
+    /// Some input edge is shared by more than two triangles (the
+    /// triangulation of a polygon reused an existing edge).
+    pub overused_edge: bool,
     pub na: usize,
     pub wattr: Vec<f64>,
     /// Per attribute dim: `(quadric index, weight)` if it is in the quadric.
@@ -392,7 +395,9 @@ fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
         return dot(bp, bp);
     }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+    // `d1 > d3`: edge ab has non-zero length (`d1 - d3` is its squared
+    // length); a collapsed edge falls through to the other regions.
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 > d3 {
         let v = d1 / (d1 - d3);
         let q = sub(ap, [ab[0] * v, ab[1] * v, ab[2] * v]);
         return dot(q, q);
@@ -404,19 +409,25 @@ fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
         return dot(cp, cp);
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 > d6 {
         let w = d2 / (d2 - d6);
         let q = sub(ap, [ac[0] * w, ac[1] * w, ac[2] * w]);
         return dot(q, q);
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         let bc = sub(c, b);
         let q = sub(bp, [bc[0] * w, bc[1] * w, bc[2] * w]);
         return dot(q, q);
     }
     let denom = 1.0 / (va + vb + vc);
+    if !denom.is_finite() {
+        // Degenerate (zero-area) triangle: the nearest of its edges.
+        return seg_dist2(p, a, b)
+            .min(seg_dist2(p, a, c))
+            .min(seg_dist2(p, b, c));
+    }
     let v = vb * denom;
     let w = vc * denom;
     let q = [
@@ -426,6 +437,21 @@ fn point_tri_dist2(p: [f64; 3], t: &[[f64; 3]; 3]) -> f64 {
     ];
     let d = sub(p, q);
     dot(d, d)
+}
+
+/// Squared distance from `p` to segment `ab` (a point if `a == b`).
+#[cold]
+fn seg_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = sub(b, a);
+    let ap = sub(p, a);
+    let l2 = dot(ab, ab);
+    let t = if l2 > 0.0 {
+        (dot(ap, ab) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = sub(ap, [ab[0] * t, ab[1] * t, ab[2] * t]);
+    dot(q, q)
 }
 
 /// A triangle of a fan being evaluated: `(triangle, corner positions)`.
@@ -559,6 +585,7 @@ impl Work {
             tw: inp.tw,
             n0: Vec::new(),
             live_tris: nt,
+            overused_edge: false,
             na: inp.na,
             wattr: inp.wattr,
             qmap,
@@ -646,12 +673,12 @@ impl Work {
         }
 
         // Classification (parallel), then constraint planes (sequential, few).
-        let mut cls = vec![(Kind::Free, false); nv];
+        let mut cls = vec![(Kind::Free, false, false); nv];
         {
             let w = &work;
             par_fill(&mut cls, |v, out| {
                 if w.stamp[v] == NONE {
-                    *out = (Kind::Fixed, false);
+                    *out = (Kind::Fixed, false, false);
                     return;
                 }
                 *out = w.classify(v as u32, inp.locked[v]);
@@ -660,6 +687,7 @@ impl Work {
         for v in 0..nv {
             work.kind[v] = cls[v].0;
             work.border[v] = cls[v].1;
+            work.overused_edge |= cls[v].2;
         }
         drop(cls);
         for v in 0..nv as u32 {
@@ -901,12 +929,15 @@ impl Work {
     }
 
     /// `(kind, on a boundary)` of a live vertex.
-    fn classify(&self, v: u32, locked: bool) -> (Kind, bool) {
+    /// Kind of `v`, whether it is on a border, and whether an edge at it
+    /// has more than two triangles.
+    fn classify(&self, v: u32, locked: bool) -> (Kind, bool, bool) {
         let Some((ring, n)) = self.ring(v) else {
-            return (Kind::Fixed, true);
+            return (Kind::Fixed, true, false);
         };
         let mut deg = 0usize;
         let mut border = false;
+        let mut overused = false;
         for &(x, cnt, t1, t2) in &ring[..n] {
             match cnt {
                 1 => {
@@ -918,7 +949,10 @@ impl Work {
                         deg += 1;
                     }
                 }
-                _ => deg += 3,
+                _ => {
+                    deg += 3;
+                    overused = true;
+                }
             }
         }
         let mut wedges = [0u32; MAX_WEDGES];
@@ -932,7 +966,7 @@ impl Work {
         } else {
             Kind::Fixed
         };
-        (kind, border)
+        (kind, border, overused)
     }
 
     /// Adds G&H boundary planes (perpendicular to the face, through the edge)

@@ -348,6 +348,17 @@ fn weights_err(op: &str, e: crate::weights::WeightsError) -> CommandError {
             "at least one joint not named root, ik_*, socket_* or *_end",
             "add joints along the parts that should move (give each a parent and a head inside the mesh)",
         ),
+        WeightsError::PositionTooLarge(_) | WeightsError::JointTooLarge(_) => {
+            CommandError::invalid_with(
+                "positions",
+                e.to_string(),
+                format!(
+                    "mesh and joint coordinates within ±{:e}",
+                    crate::weights::MAX_COORDINATE
+                ),
+                "move or scale the mesh and skeleton nearer the origin",
+            )
+        }
         e => CommandError::OpFailed {
             op: op.into(),
             reason: e.to_string(),

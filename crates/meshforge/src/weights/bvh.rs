@@ -707,7 +707,9 @@ pub(super) fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
         return (b, [0.0, 1.0, 0.0]);
     }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+    // `d1 > d3`: edge ab has non-zero length (`d1 - d3` is its squared
+    // length); a collapsed edge falls through to the other regions.
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 > d3 {
         let t = d1 / (d1 - d3);
         return (lerp(a, ab, t), [1.0 - t, t, 0.0]);
     }
@@ -718,12 +720,12 @@ pub(super) fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
         return (c, [0.0, 0.0, 1.0]);
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 > d6 {
         let t = d2 / (d2 - d6);
         return (lerp(a, ac, t), [1.0 - t, 0.0, t]);
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
         let t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         return (lerp(b, sub(c, b), t), [0.0, 1.0 - t, t]);
     }
@@ -800,7 +802,9 @@ fn closest_on_tri_f64(p: D3, a: D3, b: D3, c: D3) -> (D3, D3) {
         return (b, [0.0, 1.0, 0.0]);
     }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+    // `d1 > d3`: edge ab has non-zero length (`d1 - d3` is its squared
+    // length); a collapsed edge falls through to the other regions.
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 > d3 {
         let t = d1 / (d1 - d3);
         return (lerp64(a, ab, t), [1.0 - t, t, 0.0]);
     }
@@ -811,12 +815,12 @@ fn closest_on_tri_f64(p: D3, a: D3, b: D3, c: D3) -> (D3, D3) {
         return (c, [0.0, 0.0, 1.0]);
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 > d6 {
         let t = d2 / (d2 - d6);
         return (lerp64(a, ac, t), [1.0 - t, 0.0, t]);
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
         let t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         return (lerp64(b, sub64(c, b), t), [0.0, 1.0 - t, t]);
     }
@@ -848,6 +852,26 @@ fn closest_on_tri_f64(p: D3, a: D3, b: D3, c: D3) -> (D3, D3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A triangle with two corners at the same position (a zero-length
+    /// edge) gave 0/0 in that edge's region: a NaN point, so a BVH of only
+    /// such triangles found nothing (fuzz target `decimate`).
+    #[test]
+    fn closest_on_tri_zero_length_edge() {
+        let (a, c) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let p = [0.5, 1.0, 0.0];
+        for v in [[a, a, c], [a, c, a], [c, a, a]] {
+            let (q, _) = closest_on_tri(p, &v);
+            assert_eq!(q, [0.5, 0.0, 0.0], "{v:?}");
+            let d = [0.5, 1.0, 0.0].map(|x: f32| x as f64);
+            let v64 = v.map(|x| x.map(|y| y as f64));
+            let (q, _) = closest_on_tri_f64(d, v64[0], v64[1], v64[2]);
+            assert_eq!(q, [0.5, 0.0, 0.0], "{v:?}");
+        }
+        let b = Bvh::new(&[a, a, c], &[[0, 1, 2]]);
+        let hit = b.closest_point(p, f32::INFINITY).unwrap();
+        assert_eq!(hit.dist2, 1.0);
+    }
     use crate::Mesh;
 
     #[test]

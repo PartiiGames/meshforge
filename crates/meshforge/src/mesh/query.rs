@@ -173,6 +173,108 @@ impl Mesh {
         out
     }
 
+    /// [`Mesh::triangulate`], except that a polygon whose triangles would
+    /// put a third triangle on an edge (its diagonal is already an edge of
+    /// the mesh, or another polygon's diagonal) is split another way where
+    /// one exists: a fan from another corner, keeping the face orientation
+    /// if possible. Only degenerate polygons (e.g. corners at the same
+    /// position, or a quad whose diagonal is also an edge of a neighbour)
+    /// can need this. `None` if no polygon changed.
+    #[cfg(feature = "decimate")]
+    pub(crate) fn triangulate_avoiding_overused_edges(&self) -> Option<Vec<[HalfEdgeId; 3]>> {
+        use std::collections::HashMap;
+        let mut tri = self.triangulate();
+        let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
+        let vx = |h: HalfEdgeId| self.he[h.index()].from;
+        let mut count: HashMap<(u32, u32), u32, crate::hash::FxBuild> = HashMap::default();
+        let edges = |t: &[HalfEdgeId; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+        for t in &tri {
+            for (x, y) in edges(t) {
+                *count.entry(key(vx(x), vx(y))).or_default() += 1;
+            }
+        }
+        let is_diag = |x: HalfEdgeId, y: HalfEdgeId| self.he[x.index()].next != y.0;
+        let mut changed = false;
+        let mut corners = Vec::new();
+        let mut cand: Vec<[HalfEdgeId; 3]> = Vec::new();
+        let mut i = 0;
+        while i < tri.len() {
+            let f = self.he[tri[i][0].index()].face;
+            let mut j = i + 1;
+            while j < tri.len() && self.he[tri[j][0].index()].face == f {
+                j += 1;
+            }
+            let (s, e) = (i, j);
+            i = j;
+            if e - s < 2 {
+                continue;
+            }
+            let overused = tri[s..e].iter().any(|t| {
+                edges(t)
+                    .iter()
+                    .any(|&(x, y)| is_diag(x, y) && count[&key(vx(x), vx(y))] > 2)
+            });
+            if !overused {
+                continue;
+            }
+            for t in &tri[s..e] {
+                for (x, y) in edges(t) {
+                    *count.get_mut(&key(vx(x), vx(y))).expect("counted") -= 1;
+                }
+            }
+            corners.clear();
+            corners.extend(self.face_halfedges(FaceId(f)));
+            let m = corners.len();
+            let n = self.face_newell(FaceId(f));
+            let p = |h: HalfEdgeId| self.pos[vx(h) as usize];
+            let mut best: Option<(usize, bool)> = None;
+            for k in 0..m {
+                let fan = |i: usize| {
+                    [
+                        corners[k],
+                        corners[(k + i + 1) % m],
+                        corners[(k + i + 2) % m],
+                    ]
+                };
+                let free = (2..m - 1).all(|d| {
+                    let (a, b) = (vx(corners[k]), vx(corners[(k + d) % m]));
+                    count.get(&key(a, b)).copied().unwrap_or(0) == 0
+                });
+                if !free {
+                    continue;
+                }
+                let facing = (0..m - 2).all(|i| {
+                    let [a, b, c] = fan(i).map(p);
+                    dot(cross(sub(b, a), sub(c, a)), n) > 0.0
+                });
+                if best.is_none_or(|b| facing && !b.1) {
+                    best = Some((k, facing));
+                }
+                if facing {
+                    break;
+                }
+            }
+            if let Some((k, _)) = best {
+                cand.clear();
+                cand.extend((0..m - 2).map(|i| {
+                    [
+                        corners[k],
+                        corners[(k + i + 1) % m],
+                        corners[(k + i + 2) % m],
+                    ]
+                }));
+                tri[s..e].copy_from_slice(&cand);
+                changed = true;
+            }
+            for t in &tri[s..e] {
+                for (x, y) in edges(t) {
+                    *count.entry(key(vx(x), vx(y))).or_default() += 1;
+                }
+            }
+        }
+        changed.then_some(tri)
+    }
+
     /// Triangulated vertex indices (vertex slots), see [`Mesh::triangulate`].
     pub fn to_triangles(&self) -> Vec<[u32; 3]> {
         self.triangulate()

@@ -2,7 +2,9 @@
 //! from the minimised input.
 
 #[cfg(feature = "bevel")]
-use meshforge::{EdgeId, Mesh, VertId};
+use meshforge::EdgeId;
+#[cfg(any(feature = "bevel", feature = "decimate"))]
+use meshforge::{Mesh, VertId};
 
 #[cfg(feature = "bevel")]
 fn edges(m: &Mesh, pairs: &[(u32, u32)]) -> Vec<EdgeId> {
@@ -246,4 +248,195 @@ fn ttf_cmap_count_past_the_table_is_an_error() {
     }
     // The undamaged generated font still loads.
     TtfFont::parse(meshforge::text::fixture::font()).unwrap();
+}
+
+/// Decimates `faces` over `pos` (built like the `decimate` fuzz target's
+/// polygon soups) and checks the target's invariants: valid, closed stays
+/// closed, the shell count is kept (closed or `keep_shells`), finite error.
+#[cfg(feature = "decimate")]
+fn decimate_soup(
+    pos: &[[f32; 3]],
+    faces: &[&[u32]],
+    target: meshforge::ops::DecimateTarget,
+    opts: &meshforge::ops::DecimateOptions,
+) -> Mesh {
+    use meshforge::ops::decimate;
+    let faces: Vec<Vec<u32>> = faces.iter().map(|f| f.to_vec()).collect();
+    let mut m = Mesh::from_polygons(pos, &faces).unwrap();
+    m.validate().unwrap();
+    let closed = |m: &Mesh| m.edges().all(|e| !m.is_boundary_edge(e));
+    let (was_closed, shells) = (closed(&m), m.shells().len());
+    let r = decimate(&mut m, target, opts).unwrap();
+    m.validate().unwrap();
+    assert!(
+        r.max_error.is_finite() && r.max_error >= 0.0,
+        "max_error {}",
+        r.max_error
+    );
+    if was_closed {
+        assert!(closed(&m), "closed input got boundary edges");
+    }
+    if was_closed || opts.keep_shells {
+        assert_eq!(m.shells().len(), shells, "shell count changed");
+    }
+    m
+}
+
+/// fuzz target `decimate`, "closed input got boundary edges" (65 crashes)
+/// and "a shell vanished" (65; the count went up): a polygon with corners
+/// at the same position was triangulated along a diagonal that is already
+/// an edge of the mesh, so that edge had three or four triangles and the
+/// rebuild cut the mesh there, before any collapse. Such polygons are now
+/// split another way (a fan from another corner).
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_polygon_diagonal_on_an_existing_edge() {
+    use meshforge::ops::{DecimateOptions, DecimateTarget};
+    // A closed tetrahedron-like mesh whose quad has its two halves' shared
+    // diagonal 2-1 on an edge of both triangles (minimised input 019f40...).
+    let m = decimate_soup(
+        &[
+            [-1.0, -1.0, -1.0],
+            [-1.0, -1.0, -1.0],
+            [-0.875, -0.25, -1.0],
+            [-1.0, -1.0, 0.875],
+        ],
+        &[&[1, 2, 3], &[3, 2, 0, 1], &[1, 0, 2]],
+        DecimateTarget::Ratio(0.5),
+        &DecimateOptions {
+            boundary_weight: 0.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(m.num_faces(), 4);
+    // An open pentagon sharing two edges with a triangle (03fe99...),
+    // with `keep_shells`.
+    let p = [
+        [-0.5, -1.0, -1.0],
+        [-0.875, -1.0, -1.0],
+        [-1.0, -1.0, -1.0],
+        [-0.5, -1.0, -1.0],
+        [-0.875, -1.0, -1.0],
+    ];
+    let keep = DecimateOptions {
+        boundary_weight: 0.0,
+        keep_shells: true,
+        ..Default::default()
+    };
+    decimate_soup(
+        &p,
+        &[&[0, 2, 1], &[0, 1, 2, 3, 4]],
+        DecimateTarget::Triangles(5),
+        &keep,
+    );
+    // The same shape with locks, a 0° feature angle and an error target
+    // (08b605...).
+    let p = [
+        [-1.0, 0.0, 0.0],
+        [0.75, 0.375, -0.625],
+        [-1.0, -1.0, -1.0],
+        [0.75, 0.375, -0.625],
+        [-1.0, 0.0, 0.0],
+    ];
+    decimate_soup(
+        &p,
+        &[&[2, 0, 1], &[1, 0, 2, 3, 4]],
+        DecimateTarget::Error(0.0),
+        &DecimateOptions {
+            feature_angle_deg: Some(0.0),
+            locked_vertices: vec![VertId::new(0), VertId::new(4)],
+            ..keep
+        },
+    );
+}
+
+/// fuzz target `decimate`, "max_error inf" (21 crashes): three copies of
+/// an open triangle eroded away next to a closed shell made of zero-area
+/// triangles (two corners at the same position). The distance from the
+/// vanishing points to those triangles was 0/0 (the closest-point test's
+/// edge region of a zero-length edge), so no anchor was found and the
+/// vanish cost was infinite (minimised input 062d5c...). Zero-length edges
+/// now fall through to the other regions, and a zero-area triangle in the
+/// decimate guard is measured by its edges.
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_erosion_next_to_zero_area_shell_has_finite_error() {
+    use meshforge::ops::{DecimateOptions, DecimateTarget};
+    let (a, b, c) = ([-1.0, -1.0, -1.0], [-0.875, -1.0, -1.0], [-1.0, 1.0, -1.0]);
+    let m = decimate_soup(
+        &[a, a, b, c, [0.625, -0.5, -1.0], a, a, a, b, b, b, c, c],
+        &[
+            &[1, 0, 2],
+            &[5, 3, 8],
+            &[0, 1, 2],
+            &[6, 11, 9],
+            &[12, 10, 7],
+        ],
+        DecimateTarget::Ratio(1.64e-43),
+        &DecimateOptions {
+            boundary_weight: 0.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        m.num_faces(),
+        2,
+        "the open copies erode, the closed pair stays"
+    );
+}
+
+/// fuzz target `command_batch` (2 crashes): `auto_weights` on a mesh more
+/// than about 1.8e19 from its bones (a cylinder 2.1e36 tall; one centred
+/// at z = 4.4e30) tripped the debug assertion "N rows left empty" in the
+/// reach cap: squared distances overflowed `f32`, so no vertex (not even
+/// those of the shells attached without the visibility test) got heat,
+/// and in release the rows were filled from joint 0 whether it deforms or
+/// not. Coordinates beyond `MAX_COORDINATE` (1e9) are now an error.
+#[cfg(all(feature = "weights", feature = "command"))]
+#[test]
+fn auto_weights_rejects_coordinates_too_far_out() {
+    use meshforge::command::Session;
+    use meshforge::weights::{auto_weights_with, AutoWeightsOptions, TriMeshRef, WeightsError};
+    use meshforge::Skeleton;
+    let rig = r#"{"op":"auto_weights","objects":["pole"],"skeleton":"pole_rig","joints":[{"head":[2,0,0],"name":"base"},{"head":[2,1,0],"name":"top","parent":"base","tail":[8,2,0]}]}"#;
+    for (pole, ok) in [
+        (
+            r#""center":[4,1,0],"height":2111111111111111111111111111111111111,"radius":0.05,"segments":3"#,
+            false,
+        ),
+        (
+            r#""center":[1,1,4444444444444444444444444444440],"height":1,"radius":905.05,"segments":43"#,
+            false,
+        ),
+        (
+            r#""center":[4,1,0],"height":1.9e9,"radius":0.05,"segments":3"#,
+            true,
+        ),
+    ] {
+        let mut s = Session::new();
+        let r = s.apply_json(&format!(
+            r#"[{{"op":"create_primitive","kind":"cylinder","name":"pole",{pole}}},{{"op":"loop_cut","object":"pole","cuts":5,"select":{{"edges":"vertical"}}}}]"#
+        ));
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(rig)).unwrap();
+        assert_eq!(r["ok"], ok, "{pole}: {r}");
+        if !ok {
+            assert_eq!(r["error"]["code"], "invalid_argument", "{r}");
+            assert_eq!(r["error"]["field"], "positions", "{r}");
+        }
+    }
+    let pos = [[0.0, 0.0, 2e9], [1.0, 0.0, 2e9], [0.0, 1.0, 2e9]];
+    let mesh = TriMeshRef {
+        positions: &pos,
+        indices: &[0, 1, 2],
+        normals: None,
+    };
+    let mut skel = Skeleton::with_root("hips");
+    let mut bind = meshforge::math::MAT4_IDENTITY;
+    bind[13] = 1.0;
+    skel.add_bone("spine", Some(0), bind).unwrap();
+    assert_eq!(
+        auto_weights_with(&mesh, &skel, &AutoWeightsOptions::default()).err(),
+        Some(WeightsError::PositionTooLarge(0))
+    );
 }

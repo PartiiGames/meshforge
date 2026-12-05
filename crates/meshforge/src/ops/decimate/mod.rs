@@ -91,7 +91,8 @@ pub mod quality;
 mod tests;
 
 use crate::attr::{AttrData, AttrDomain};
-use crate::mesh::flatten::flatten;
+use crate::handles::HalfEdgeId;
+use crate::mesh::flatten::{flatten, flatten_with};
 use crate::skin::{SkinWeights, MAX_INFLUENCES};
 use crate::{FaceId, Mesh, VertId};
 use engine::{Input, Params, Work, NONE};
@@ -433,6 +434,18 @@ pub fn decimate(
         }
     }
 
+    decimate_with(mesh, target, opts, None)
+}
+
+/// [`decimate`] after the argument checks, on `tri` (the mesh's default
+/// triangulation if `None`).
+fn decimate_with(
+    mesh: &mut Mesh,
+    target: DecimateTarget,
+    opts: &DecimateOptions,
+    tri: Option<Vec<[HalfEdgeId; 3]>>,
+) -> Result<DecimateResult, DecimateError> {
+    let retriangulated = tri.is_some();
     // ----- wedges (corner-attribute splits) ------------------------------------
     let corner_names: Vec<String> = mesh
         .attr_names(AttrDomain::Corner)
@@ -442,7 +455,10 @@ pub fn decimate(
         .iter()
         .map(|n| mesh.attr(AttrDomain::Corner, n).expect("listed"))
         .collect();
-    let flat = flatten(mesh, &corner_layers);
+    let flat = match tri {
+        Some(tri) => flatten_with(mesh, &corner_layers, tri),
+        None => flatten(mesh, &corner_layers),
+    };
     let nv_slots = mesh.vertex_slots();
 
     // Position vertices: mesh vertices used by at least one triangle.
@@ -679,6 +695,16 @@ pub fn decimate(
         },
         params,
     );
+    if work.overused_edge && !retriangulated {
+        // A degenerate polygon's triangles put a third triangle on an edge
+        // (the rebuild would cut the mesh there: holes, split shells). Split
+        // those polygons another way and start again (nothing has changed
+        // yet). Valid meshes never get here.
+        if let Some(tri) = mesh.triangulate_avoiding_overused_edges() {
+            drop(work);
+            return decimate_with(mesh, target, opts, Some(tri));
+        }
+    }
     let fixed_vertices = work
         .kind
         .iter()
