@@ -27,23 +27,20 @@ const tree = (name, x, z, s, seed) => [
 ];
 
 // Where the machine and the mannequin stand on the paving.
-export const MACHINE_AT = [0.9, 0.08, -0.6];
-export const FIGURE_AT = [-1.7, 0.08, 0.7];
+// The paving's inset top is at 0.08 - 0.015; each group is also dropped onto it
+// with place (full contact), so nothing hovers.
+export const MACHINE_AT = [0.9, 0.065, -0.6];
+export const FIGURE_AT = [-1.7, 0.065, 0.7];
 const machineObjects = ['base', 'turret', 'upper', 'fore', 'hand', 'gearA', 'gearB', 'frame'];
 const moveAll = (names, at) => names.map((object) => ({ op: 'transform', object, target: 'object', translate: at }));
 export const launchPivots = Object.fromEntries(Object.entries(machinePivots).map(([k, p]) => [k, { ...p, at: p.at.map((v, i) => v + MACHINE_AT[i]) }]));
 
 export const courtyardSteps = [
   {
-    caption: 'lawn',
+    caption: 'ground: a lawn disc and a revolved ring of hills',
     cmds: [
       { op: 'create_primitive', kind: 'cylinder', name: 'lawn', radius: 7.2, height: 0.2, segments: 96, center: [0, -0.1, 0] },
       mat('lawn', 'grass', [0.2, 0.36, 0.1], 0.95),
-    ],
-  },
-  {
-    caption: 'hills: revolve a profile, subdivide',
-    cmds: [
       { op: 'revolve', name: 'hills', profile: [[6.4, -0.3], [8.5, 0.5], [11, 1.9], [14, 2.8], [17, 1.6], [20, -0.4], [6.4, -0.4]], segments: 64 },
       { op: 'subdivide', object: 'hills', levels: 2 },
       mat('hills', 'grass', [0.2, 0.36, 0.1], 0.95),
@@ -131,6 +128,7 @@ export const courtyardSteps = [
     cmds: [
       { op: 'pipe', name: 'lamp', path: [[3.0, 0.08, 1.4], [3.0, 2.5, 1.4], [2.9, 2.85, 1.4], [2.5, 2.8, 1.4]], radius: 0.05, segments: 12, smooth: 6 },
       mat('lamp', 'iron', [0.08, 0.08, 0.09], 0.5, { metallic: 0.6 }),
+      { op: 'place', object: 'lamp', on: 'paving' },
       { op: 'create_primitive', kind: 'uv_sphere', name: 'globe', radius: 0.16, segments: 16, rings: 10, center: [2.45, 2.6, 1.4] },
       mat('globe', 'glow', [1.0, 0.86, 0.55], 0.3),
       { op: 'join', objects: ['lamp', 'globe'], name: 'lamp' },
@@ -138,11 +136,11 @@ export const courtyardSteps = [
   },
   {
     caption: 'the robot arm (video 5)',
-    cmds: [...machineSteps.slice(0, 7).flatMap((s) => s.cmds), ...moveAll(['base', 'turret', 'upper', 'fore', 'hand'], MACHINE_AT)],
+    cmds: [...machineSteps.slice(0, 7).flatMap((s) => s.cmds), ...moveAll(['base', 'turret', 'upper', 'fore', 'hand'], MACHINE_AT), { op: 'place', object: 'base', on: 'paving', with: ['turret', 'upper', 'fore', 'hand'] }],
   },
   {
     caption: 'the gear train',
-    cmds: [...machineSteps.slice(7).flatMap((s) => s.cmds), ...moveAll(['gearA', 'gearB', 'frame'], MACHINE_AT)],
+    cmds: [...machineSteps.slice(7).flatMap((s) => s.cmds), ...moveAll(['gearA', 'gearB', 'frame'], MACHINE_AT), { op: 'place', object: 'frame', on: 'paving', with: ['gearA', 'gearB'] }],
   },
   {
     caption: 'the mannequin: trousers and shoes',
@@ -150,7 +148,7 @@ export const courtyardSteps = [
   },
   {
     caption: 'the mannequin: shirt, collar, hands, head',
-    cmds: [...figureSteps.slice(7).flatMap((s) => s.cmds), ...moveAll(figureObjects.filter((o) => o !== 'trousers' && o !== 'shoes'), FIGURE_AT)],
+    cmds: [...figureSteps.slice(7).flatMap((s) => s.cmds), ...moveAll(figureObjects.filter((o) => o !== 'trousers' && o !== 'shoes'), FIGURE_AT), { op: 'place', object: 'shoes', on: 'paving', with: figureObjects.filter((o) => o !== 'shoes') }],
   },
 ];
 export { machineObjects };

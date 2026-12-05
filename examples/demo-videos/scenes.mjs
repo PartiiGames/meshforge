@@ -108,6 +108,10 @@ export const sceneSteps = [
     caption: 'railings: pipes along the same arch',
     cmds: [
       { op: 'pipe', name: 'rail', path: [[-1.6, 0.5, 1.52], [-2.2, 0.75, 2.07], [-2.8, 0.55, 2.62]], radius: 0.015, segments: 8, smooth: 10 },
+      // Posts from the deck up to the rail at each control point.
+      ...[[-1.6, 0.5, 1.52], [-2.2, 0.75, 2.07], [-2.8, 0.55, 2.62]].map(([x, y, z], i) => (
+        { op: 'create_primitive', kind: 'cylinder', name: `post${i}`, radius: 0.012, height: 0.26, segments: 8, center: [x, y - 0.12, z] })),
+      { op: 'join', objects: ['rail', 'post0', 'post1', 'post2'], name: 'rail' },
       { op: 'duplicate', object: 'rail', name: 'rail2', translate: [-0.22, 0, -0.24] },
       { op: 'join', objects: ['rail', 'rail2'], name: 'rail' },
       mat('rail', 'wood', [0.42, 0.26, 0.12], 0.85),
@@ -120,6 +124,8 @@ export const sceneSteps = [
       { op: 'transform', object: 'islet', target: 'object', scale: [1, 0.55, 1] },
       { op: 'displace', object: 'islet', noise: { seed: 9, amplitude: 0.08, frequency: 3, octaves: 3 } },
       mat('islet', 'stone', [0.3, 0.29, 0.27], 0.9),
+      // Rest the bridge (and its railings) on both banks.
+      { op: 'place', object: 'bridge', on: ['island', 'islet'], contact: 'first', with: ['rail'] },
     ],
   },
 ];

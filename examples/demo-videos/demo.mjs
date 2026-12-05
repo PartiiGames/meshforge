@@ -1449,7 +1449,7 @@ async function prepareL() {
     #L-word { top: 12%; font-size: ${6 * vmin}px; font-weight: 700; letter-spacing: -0.01em; }
     #L-word small { display: block; font-size: ${2.6 * vmin}px; font-weight: 300; color: #8d96a3; margin-top: ${1 * vmin}px; letter-spacing: 0.02em; }
     .Ltag { position: absolute; transform: translate(-50%, 0); color: #f4f5f7; font: 600 ${3.0 * vmin}px "DejaVu Sans", sans-serif; text-align: center; opacity: 0; white-space: nowrap; }
-    .Ltag .track { width: ${PORTRAIT ? 60 * vmin : 30 * vmin}px; height: ${0.7 * vmin}px; background: rgba(255,255,255,0.12); border-radius: 99px; margin: ${1.6 * vmin}px auto ${1.2 * vmin}px; overflow: hidden; }
+    .Ltag .track { width: ${PORTRAIT ? 36 * vmin : 30 * vmin}px; height: ${0.7 * vmin}px; background: rgba(255,255,255,0.12); border-radius: 99px; margin: ${1.6 * vmin}px auto ${1.2 * vmin}px; overflow: hidden; }
     .Ltag .fill { height: 100%; width: 0; border-radius: 99px; }
     .Ltag .v { font: 400 ${3.2 * vmin}px "DejaVu Sans Mono", monospace; color: #c7ced8; height: ${4 * vmin}px; }
     #L-slow { bottom: ${PORTRAIT ? 3 : 6}%; font-size: ${1.9 * vmin}px; color: #6f7784; letter-spacing: 0.08em; }
@@ -1603,13 +1603,32 @@ async function prepareL() {
   const machineCenter = new THREE.Vector3(1.0, 0, -0.04);
   const SEP = PORTRAIT ? 2.35 : 2.25;
   if (PORTRAIT) {
-    mfM.position.set(-machineCenter.x, SEP, 0);
-    bl.root.position.set(-machineCenter.x, -SEP + 0.3, 0);
+    // Side by side on one floor, closer together.
+    mfM.position.set(-1.55 - machineCenter.x, 0, 0);
+    bl.root.position.set(1.55 - machineCenter.x, 0, 0);
   } else {
     mfM.position.set(-SEP - machineCenter.x, 0, 0);
     bl.root.position.set(SEP - machineCenter.x, 0, 0);
   }
   race.add(mfM, bl.root);
+  // A floor under both machines (y = 0, where both bases stand) that only
+  // catches their shadows, so nothing hangs in the dark.
+  const raceFloor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.45 }));
+  raceFloor.rotation.x = -Math.PI / 2;
+  raceFloor.receiveShadow = true;
+  race.add(raceFloor);
+  const anchorX = (g) => g.position.x + machineCenter.x;
+  const anchorZ = -0.1;
+  // A soft pool of light floor under each machine.
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.MeshStandardMaterial({ color: 0x1c2028, roughness: 1, transparent: true, opacity: 0.85 }));
+  for (const g of [mfM, bl.root]) {
+    const d = pool.clone();
+    d.rotation.x = -Math.PI / 2;
+    d.scale.set(PORTRAIT ? 1.6 : 1.9, PORTRAIT ? 1.1 : 1.2, 1);
+    d.position.set(anchorX(g), 0.001, anchorZ);
+    d.receiveShadow = true;
+    race.add(d);
+  }
   race.visible = false;
   scene.add(race);
   const SLOW = 20;
@@ -1661,6 +1680,23 @@ async function prepareL() {
   island.visible = false;
   scene.add(island);
 
+  // ---- audit: meshforge's own contact lint on every built scene ----------
+  const audit = {};
+  if (params.get('audit')) {
+    const lint = (sess, ground, tol = 0.005) => {
+      const r = sess.apply({ op: 'check_contacts', ground, tolerance: tol, limit: 1024 });
+      if (!r.ok) return { error: r.error };
+      const c = r.result?.contacts ?? r.results?.[0]?.contacts ?? r.result ?? r;
+      return { floating: c.floating, intersecting_count: c.intersecting, contact_count: c.contact, gap_count: c.gap, ground: c.ground };
+    };
+    audit.courtyard = lint(s, 'lawn');
+    audit.race_machine = lint(sm, undefined);
+    audit.figure = lint(sh, undefined);
+    audit.island = lint(si, 'island');
+    const minY = (o) => new THREE.Box3().setFromObject(o).min.y;
+    audit.race_min_y = { meshforge: +(minY(mfM) - mfM.position.y).toFixed(4), blender: +(minY(bl.root) - bl.root.position.y).toFixed(4) };
+  }
+
   // ---- timeline ----------------------------------------------------------
   const STEP = 1.15;
   const T = { open: 0, build: 4.0 };
@@ -1693,6 +1729,7 @@ async function prepareL() {
   return {
     duration: T.done,
     segments: { six: T.six },
+    audit,
     beats: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, +v.toFixed(2)])),
     times: { courtyard_ms: +buildMs.toFixed(2), courtyard_commands: nCmds, courtyard_steps: steps.length, courtyard_tris: yardTris, steps: steps.map((x) => ({ step: x.caption, ms: +x.ms.toFixed(2) })) },
     shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: `${SPEED.shown}x`, board: SPEED.board, geomean: SPEED.geomean }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-568f752/board.md extrude_faces' } },
@@ -1747,14 +1784,14 @@ async function prepareL() {
         setSun({ left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 30 }, [3, 8, 6]);
         const x = Math.max(0, ((t - T.run) * 1000) / SLOW);
         raceAt(t < T.run ? -1 : x);
-        const tg = new THREE.Vector3(0, PORTRAIT ? 0.45 : 0.5, 0);
+        const tg = PORTRAIT ? new THREE.Vector3(0, 0.35, 0) : new THREE.Vector3(0, 0.5, 0);
         const a = 0.07 * Math.sin((t - T.race) * 0.3);
-        lookFrom(sph(a, PORTRAIT ? 9.6 : 7.6, PORTRAIT ? 2.4 : 2.0, tg), tg);
-        camera.zoom = PORTRAIT ? 0.7 : 1;
+        lookFrom(sph(a, 7.6, PORTRAIT ? 2.6 : 2.0, tg), tg);
+        camera.zoom = PORTRAIT ? 0.42 : 1;
         camera.updateProjectionMatrix();
         const o = env(t, T.race + 0.3, T.six, 0.6, 0.5);
         const place = (tag, grp, end, total) => {
-          const anchor = new THREE.Vector3(grp.position.x + machineCenter.x, grp.position.y - 0.1, 0);
+          const anchor = new THREE.Vector3(anchorX(grp), -0.1, 0);
           const [px, py] = project(anchor);
           tag.style.left = `${px}px`;
           tag.style.top = `${py + vmin * 1.5}px`;
