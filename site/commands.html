@@ -1,0 +1,1698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command reference - meshforge</title>
+<meta name="description" content="Command reference for meshforge, a pure-Rust CPU 3D modelling kernel driven by JSON commands.">
+<style id="css">:root{--fg:#1c1d1f;--mute:#5d6168;--line:#e3e4e6;--bg:#fbfbfa;--code:#f1f1ef;--acc:#2a5db0;--warn:#b25a00}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--acc);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.86em}
+code{background:var(--code);padding:.1em .3em;border-radius:3px}
+pre{background:var(--code);padding:1em 1.1em;border-radius:6px;overflow-x:auto;line-height:1.5}
+pre code{background:none;padding:0;font-size:1em}
+.top{max-width:60rem;margin:0 auto;padding:1.4rem 1.5rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;align-items:baseline;justify-content:space-between}
+.brand{font-weight:650;color:var(--fg);font-size:1.1rem}
+.top nav a{margin-left:1.1rem;color:var(--mute);font-size:.95rem}
+.top nav a:first-child{margin-left:0}
+main{max-width:60rem;margin:0 auto;padding:0 1.5rem 3rem}
+section{padding:3rem 0 1rem;border-top:1px solid var(--line)}
+h1{font-size:2.3rem;line-height:1.2;font-weight:650;margin:2.5rem 0 1rem;letter-spacing:-.01em}
+h2{font-size:1.45rem;font-weight:620;margin:0 0 1rem}
+h3{font-size:1.1rem;font-weight:620;margin:2rem 0 .5rem}
+.doc h2{margin-top:3rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.lede{font-size:1.2rem;color:var(--mute);max-width:42rem}
+.small,.gen{font-size:.85rem;color:var(--mute)}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem 2rem;margin:1.5rem 0 2rem;padding:0;list-style:none}
+.stats li{border-left:2px solid var(--line);padding-left:1rem}
+.stats b{display:block;font-size:2rem;font-weight:620;line-height:1.2}
+.stats span{color:var(--mute);font-size:.95rem}
+img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}
+.table{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;font-size:.92rem;min-width:100%}
+th,td{text-align:left;vertical-align:top;padding:.45rem .7rem;border-bottom:1px solid var(--line)}
+th{font-weight:600}
+ul,ol{padding-left:1.3rem}
+li{margin:.25rem 0}
+.exp{color:var(--warn);font-size:.85rem;font-weight:600}
+.toc{margin:1rem 0 2rem;font-size:.95rem}
+.toc ul{list-style:none;padding-left:0;columns:2 16rem}
+.toc .l3{padding-left:1rem}
+footer{border-top:1px solid var(--line);max-width:60rem;margin:0 auto;padding:1.5rem;color:var(--mute);font-size:.9rem}
+@media (max-width:600px){body{font-size:16px}h1{font-size:1.8rem}.top nav a{margin-left:.8rem}.stats b{font-size:1.6rem}}
+.narrow{max-width:min(100%,30rem)}
+.right{text-align:right}.center{text-align:center}
+p code,li code,td code{overflow-wrap:anywhere}
+main{overflow-wrap:break-word}
+@media (max-width:600px){.stats{grid-template-columns:1fr}}
+.wrap{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+</head>
+<body class="doc">
+<header class="top"><a class="brand" href="./">meshforge</a>
+<nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
+<main>
+<p class="gen">Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<details class="toc"><summary>Contents</summary><ul>
+<li class="l2"><a href="#how-it-works">How it works</a></li>
+<li class="l3"><a href="#conventions">Conventions</a></li>
+<li class="l3"><a href="#what-every-result-contains">What every result contains</a></li>
+<li class="l3"><a href="#brief-replies">Brief replies</a></li>
+<li class="l2"><a href="#commands">Commands</a></li>
+<li class="l3"><a href="#create_primitive">create_primitive</a></li>
+<li class="l3"><a href="#rename_object">rename_object</a></li>
+<li class="l3"><a href="#delete_object">delete_object</a></li>
+<li class="l3"><a href="#select">select</a></li>
+<li class="l3"><a href="#tags">Tags</a></li>
+<li class="l3"><a href="#transform">transform</a></li>
+<li class="l3"><a href="#extrude">extrude</a></li>
+<li class="l3"><a href="#loop_cut">loop_cut</a></li>
+<li class="l3"><a href="#subdivide">subdivide</a></li>
+<li class="l3"><a href="#mirror">mirror</a></li>
+<li class="l3"><a href="#merge_by_distance">merge_by_distance</a></li>
+<li class="l3"><a href="#decimate">decimate</a></li>
+<li class="l3"><a href="#delete_faces">delete_faces</a></li>
+<li class="l3"><a href="#bevel">bevel</a></li>
+<li class="l3"><a href="#array">array</a></li>
+<li class="l3"><a href="#solidify">solidify</a></li>
+<li class="l3"><a href="#modifiers">Modifiers</a></li>
+<li class="l3"><a href="#add_modifier">add_modifier</a></li>
+<li class="l3"><a href="#set_modifier">set_modifier</a></li>
+<li class="l3"><a href="#move_modifier">move_modifier</a></li>
+<li class="l3"><a href="#set_modifiers">set_modifiers</a></li>
+<li class="l3"><a href="#remove_modifier">remove_modifier</a></li>
+<li class="l3"><a href="#apply_modifier">apply_modifier</a></li>
+<li class="l3"><a href="#uv_unwrap">uv_unwrap</a></li>
+<li class="l3"><a href="#query">query</a></li>
+<li class="l3"><a href="#import_gltf">import_gltf</a></li>
+<li class="l3"><a href="#import_obj">import_obj</a></li>
+<li class="l3"><a href="#export_glb">export_glb</a></li>
+<li class="l3"><a href="#helix">helix</a></li>
+<li class="l3"><a href="#thread">thread</a></li>
+<li class="l3"><a href="#import_stl">import_stl</a></li>
+<li class="l3"><a href="#export_stl">export_stl</a></li>
+<li class="l3"><a href="#set_limits">set_limits</a></li>
+<li class="l3"><a href="#inset">inset</a></li>
+<li class="l3"><a href="#displace">displace</a></li>
+<li class="l3"><a href="#set_material">set_material</a></li>
+<li class="l3"><a href="#duplicate">duplicate</a></li>
+<li class="l3"><a href="#join">join</a></li>
+<li class="l3"><a href="#undo-redo">undo / redo</a></li>
+<li class="l3"><a href="#boolean">boolean</a></li>
+<li class="l3"><a href="#checkpoint-restore-list_checkpoints-drop_checkpoint">checkpoint / restore / list_checkpoints / drop_checkpoint</a></li>
+<li class="l3"><a href="#tag">tag</a></li>
+<li class="l3"><a href="#untag">untag</a></li>
+<li class="l3"><a href="#sweep">sweep</a></li>
+<li class="l3"><a href="#pipe">pipe</a></li>
+<li class="l3"><a href="#revolve">revolve</a></li>
+<li class="l3"><a href="#loft">loft</a></li>
+<li class="l3"><a href="#create_text">create_text</a></li>
+<li class="l3"><a href="#load_font">load_font</a></li>
+<li class="l3"><a href="#create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</a></li>
+<li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
+<li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
+<li class="l3"><a href="#pose">pose</a></li>
+<li class="l2"><a href="#batches">Batches</a></li>
+<li class="l2"><a href="#error-codes">Error codes</a></li>
+</ul></details>
+<h1 id="meshforge-command-api">meshforge command API</h1>
+<p>This page is for agents (and the people writing them) that drive meshforge
+through JSON commands. The same contract works natively
+(<code>meshforge::command::Session::apply_json</code>) and in the browser
+(<code>meshforge-wasm</code>, <code>Session.apply_json</code>).</p>
+<h2 id="how-it-works">How it works</h2>
+<ul>
+<li>A <strong>session</strong> holds named <strong>objects</strong> (polygon meshes) and <strong>skeletons</strong>.
+Each object has its own <strong>selection</strong> (a set of face ids or vertex ids).</li>
+<li>Send one command as a JSON object with an <code>"op"</code> field, or several as a
+JSON array (applied in order; it stops at the first failure, and earlier
+commands stay applied).</li>
+<li>Every reply is JSON:
+<ul>
+<li>success: <code>{"ok":true,"result":{...}}</code>, or for an array
+<code>{"ok":true,"results":[...]}</code>;</li>
+<li>failure: <code>{"ok":false,"error":{"code":"...","message":"...", ...}}</code>. For
+an array, <code>results</code> holds the results that succeeded and <code>failed_index</code>
+names the command that failed.</li>
+</ul></li>
+<li><strong>A failed command changes nothing.</strong> Read <code>error.message</code>: it says what is
+wrong and what to do (for example
+<code>face 12 does not exist; mesh 'a' has 6 faces (ids 0..5)</code>).</li>
+<li>Unknown fields are errors, so a misspelled argument never silently falls
+back to a default.</li>
+</ul>
+<h3 id="conventions">Conventions</h3>
+<ul>
+<li><strong>Y is up.</strong> The front of a face is the side its normal points to; faces
+are wound counter-clockwise seen from the front. Units are whatever your
+engine uses (glTF assumes metres).</li>
+<li><strong>Ids are stable.</strong> Face and vertex ids are slot numbers. Deleting never
+renumbers anything, and new elements always get fresh ids, so ids from an
+earlier result stay valid. A fresh primitive or import has ids
+<code>0..faces-1</code> and <code>0..vertices-1</code>. (If a result ever says
+<code>"renumbered":true</code>, old ids are void; query again.)</li>
+<li><strong>You do not need ids.</strong> Use <code>select</code> to name geometry by tag, direction,
+region or topology (<code>{"tag":"top"}</code> = the faces tagged top,
+<code>{"faces_facing":[0,1,0]}</code> = the upward-facing faces), then run edit
+commands without <code>faces</code> / <code>vertices</code>; they act on the current selection.
+Name edges with an edge selector instead of vertex pairs
+(<code>{"edges":"border","of":{"tag":"top"}}</code> = the top rim). See "Tags".</li>
+<li>Commands that create faces select the new ones where it makes sense
+(extrude selects the extruded caps), so the next <code>transform</code> moves them.</li>
+<li><strong>Undo</strong> covers every command that changes geometry or objects. <code>select</code>
+and <code>query</code> are not recorded. Undo restores the selection that went with
+the geometry.</li>
+<li>Stored normals are dropped when geometry changes. <code>export_glb</code> writes
+normals per its <code>normals</code> option (default <code>auto</code>: hard edges where faces
+meet at more than 30 degrees, so a crate stays crisp and a sphere stays
+round). <code>"normals":"keep"</code> writes the normals of an unedited import.</li>
+<li><strong>Face budget.</strong> Every command that adds faces predicts the face count of
+the object it will produce from its arguments, <em>before</em> allocating
+anything. Over the session's <code>max_faces</code> (default 200000, see
+<code>set_limits</code>) it fails with <code>budget_exceeded</code> and changes nothing:
+<code>{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}</code>.
+Commands that do not add faces (transform, delete, merge, ...) never hit
+it. Imports are checked from the file header before decoding, and fail
+with <code>budget_exceeded</code> (field <code>data</code>) too.</li>
+<li><strong>Session face budget.</strong> <code>max_total_faces</code> (default 1000000, at most
+67108864) caps the faces of all objects together, counting each object's
+evaluated modifier stack. A command that would push the total over it
+fails with the same <code>budget_exceeded</code>, with <code>"limit_kind":"total"</code> (the
+per-object limit says <code>"limit_kind":"object"</code>):
+<code>{"code":"budget_exceeded","op":"duplicate","limit_kind":"total","estimated_faces":6400,"limit":5000,"field":"object","hint":"delete_object or decimate objects you no longer need, or make this one smaller","message":"..."}</code>.
+An edit counts only the change to its object (subdividing one object
+counts its growth), <code>join</code> without <code>keep_sources</code> replaces its sources,
+and a command that leaves the total no higher than it was always runs.</li>
+<li><strong>Coordinate limit.</strong> Sizes, radii, distances, offsets, scales and
+positions must be finite and within ±1e9 (<code>meshforge::MAX_COORDINATE</code>);
+beyond that <code>f32</code> positions lose all precision and products of two of
+them overflow. A larger argument is an <code>invalid_argument</code> naming it
+(e.g. <code>size_y</code>, <code>center</code>, <code>distance</code>, <code>noise.frequency</code>). A command whose
+result would put any coordinate of an object (its mesh or its evaluated
+modifier stack) outside ±1e9, or make one not a number (a scale applied
+twice, many array copies far apart, noise on a huge grid), fails with
+<code>invalid_argument</code>, field <code>result</code>, and changes nothing:
+<code>{"code":"invalid_argument","field":"result","valid_range":"every coordinate within -1e9..=1e9","hint":"sizes, offsets, scales and positions are in scene units ...","message":"..."}</code>.</li>
+<li><strong>Warnings.</strong> A command that does nothing, or leaves something you
+probably did not want, still succeeds but says so in <code>warnings</code>: a
+selection that matched nothing, extruding a whole closed surface, a zero
+distance or amplitude, a merge that merged nothing, an identity
+transform, a mirroring negative scale.</li>
+</ul>
+<h3 id="what-every-result-contains">What every result contains</h3>
+<div class="table"><table>
+<thead><tr><th>field</th><th>when</th></tr></thead>
+<tbody>
+<tr><td><code>op</code></td><td>always</td></tr>
+<tr><td><code>object</code></td><td>the object acted on</td></tr>
+<tr><td><code>created_objects</code>, <code>deleted_objects</code></td><td>objects added / removed</td></tr>
+<tr><td><code>changed_objects</code></td><td>objects whose geometry changed (a viewer redraws these)</td></tr>
+<tr><td><code>new_faces</code>, <code>new_vertices</code></td><td>ids created by this command</td></tr>
+<tr><td><code>deleted_faces</code>, <code>deleted_vertices</code></td><td>ids deleted by this command</td></tr>
+<tr><td><code>ids_truncated</code></td><td>an id list above was cut at 50 entries; <code>id_counts</code> gives each cut list's full length (e.g. <code>{"new_faces":80}</code>)</td></tr>
+<tr><td><code>id_counts</code></td><td>with <code>ids_truncated</code>: the full length of each list that was cut</td></tr>
+<tr><td><code>moved_vertices</code></td><td><code>transform</code>, <code>displace</code>, <code>shrinkwrap</code>, <code>snap_to_surface</code>, <code>place</code>, <code>align</code>: how many vertices moved</td></tr>
+<tr><td><code>counts</code></td><td><code>{vertices, edges, faces}</code> of <code>object</code> afterwards</td></tr>
+<tr><td><code>selection</code></td><td><code>{domain, count, ids}</code> of <code>object</code> afterwards; over 50 ids, <code>ids</code> holds the first 50 and <code>"truncated":true</code> (<code>count</code> stays exact)</td></tr>
+<tr><td><code>stats</code></td><td><code>{tris, vertices, faces, bbox}</code> of <code>object</code> afterwards, all of what export writes: the evaluated stack when <code>object</code> has modifiers, and then <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> and <code>cage_bbox</code> describe its own mesh (the cage, which edits and selectors act on; <code>counts</code> above are the cage's too); for <code>export_glb</code> <code>{tris, vertices, bbox, glb_bytes}</code> of the file (vertices after splitting at seams and hard edges)</td></tr>
+<tr><td><code>path</code></td><td><code>export_glb</code>: the <code>path</code> you passed (the CLI writes the file there)</td></tr>
+<tr><td><code>limits</code></td><td><code>set_limits</code>: <code>{max_faces, max_total_faces, total_faces}</code></td></tr>
+<tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> and how many faces got it</td></tr>
+<tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
+<tr><td><code>font</code></td><td><code>load_font</code>: <code>{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}</code></td></tr>
+<tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
+<tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
+<tr><td><code>uv</code></td><td><code>uv_unwrap</code>: charts, seams and quality numbers</td></tr>
+<tr><td><code>reverted</code>, <code>reapplied</code></td><td><code>undo</code>: labels of the steps reverted; <code>redo</code>: labels of the steps re-applied</td></tr>
+<tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
+<tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
+<tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
+<tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
+<tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
+<tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
+<tr><td><code>contacts</code></td><td><code>check_contacts</code>: <code>{objects, ground, tolerance, contact, intersecting, gap, floating, pairs}</code> (brief replies leave <code>pairs</code> out)</td></tr>
+<tr><td><code>face_groups</code></td><td><code>sweep</code>, <code>pipe</code>: face id ranges <code>[first, count]</code> by part: <code>side</code>, <code>inner</code> (a hollow pipe's inner wall), and on open paths <code>cap_start</code>, <code>cap_end</code></td></tr>
+<tr><td><code>objects</code>, <code>applied</code>, <code>redo</code></td><td>brief replies only, at the top level: see "Brief replies"</td></tr>
+<tr><td><code>warnings</code></td><td>non-fatal notes: no-ops (a zero-width bevel, an empty selection), a clamped bevel width, repairs on import, ...</td></tr>
+</tbody></table></div>
+<p>Fields that do not apply are left out.</p>
+<h3 id="brief-replies">Brief replies</h3>
+<p>Full results repeat counts, selection, stats and history for every
+command, which adds up in a batch. For agent loops, add <code>"reply":"brief"</code>
+to a command (or set it for the session with
+<code>{"op":"set_limits","default_reply":"brief"}</code>; the CLI uses brief replies
+for every command by default, <code>--full</code> or a command's <code>"reply":"full"</code>
+opting out; the Rust and JS <code>Session</code> APIs stay full by default). Then:</p>
+<ul>
+<li>each command's result is <strong>one short line</strong>: <code>op</code>, <code>object</code>, <code>"ok":true</code>,
+<code>new</code> / <code>deleted</code> (object names), <code>selected</code> (a count only, such as
+<code>{"faces":4}</code>, when the selection is not empty), <code>new_tags</code> (when
+non-empty), <code>closed</code>, <code>warnings</code>,
+<code>renumbered</code>, and the payload the command
+exists for: <code>query</code>, <code>uv</code>, <code>edges</code> (bevel), <code>limits</code>, <code>checkpoints</code>, <code>import</code>, <code>points</code>, <code>path_length</code>,
+<code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
+<code>path</code>, <code>stats</code> (<code>export_glb</code> only), <code>reverted</code>, <code>reapplied</code>.
+<code>glb_base64</code> and <code>stl_base64</code> read <code>"elided: reply full"</code>: ask with
+<code>"reply":"full"</code> for the bytes <code>face_groups</code> (sweep, pipe, revolve, loft) is
+left out: select parts by tag; a <code>points</code> path over 64 points reads
+<code>"elided (N): reply full"</code> (<code>path_length</code> stays);</li>
+<li>in a batch, <strong>lines that only echo the request are left out</strong>: a line
+is kept only when it has news, that is <code>warnings</code>, a payload (<code>query</code>,
+<code>uv</code>, <code>limits</code>, <code>checkpoints</code>, <code>import</code>, <code>points</code>, <code>text</code>, <code>font</code>,
+<code>glb_bytes</code>, <code>path</code>, <code>stats</code>, <code>reverted</code>, <code>reapplied</code>, <code>tagged_faces</code>,
+...), the count of a <code>select</code>, <code>closed: false</code> or <code>assigned_faces: 0</code>.
+A line carrying only <code>new</code>, <code>deleted</code>, <code>material</code>, <code>assigned_faces</code>,
+<code>closed: true</code>, <code>new_tags</code> or (for ops other than <code>select</code>) <code>selected</code> is
+dropped; <code>renumbered</code> (old ids are void) keeps it, and so do <code>new</code> /
+<code>deleted</code> names the <code>objects</code> summary leaves out. Then <code>"applied":n</code> counts the commands that ran
+and each kept line carries its <code>index</code> in the batch. A batch where every
+line has news keeps them all, without <code>applied</code> or indices. Results a
+command asked in full (<code>"reply":"full"</code>) are never dropped;</li>
+<li>the reply ends with <strong>one summary per object</strong> the command or batch
+changed, as it is afterwards: <code>"objects":[{"name","tris","shells",
+"boundary_loops","bbox":[min,max]}]</code> (of what export writes, so with
+modifiers evaluated), or <code>{"name","deleted":true}</code>. An object whose mesh
+and modifiers did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
+out; one made and deleted in the same call is listed as deleted only
+when a command gave it its <code>"name"</code>; with nothing changed there is no
+<code>objects</code>. Then <code>redo</code> when there are steps to redo. The undo depth is
+not in brief replies (full results carry <code>history</code>);</li>
+<li><strong>floats are rounded</strong>: 5 significant digits on a line (<code>0.96282</code>), 7 in
+a <code>query</code> payload; a box (<code>bbox</code>, or <code>min</code> / <code>max</code>) is rounded outwards
+(min down, max up) to the digits of its own extent, so a 1.2 m part at
+x = 12345 reads <code>12345.0727..12346.2671</code>; a value is written as an
+integer only when it is whole; a component of a named vector
+(<code>position</code>, <code>normal</code>, <code>centroid</code>, <code>center</code>, <code>size</code>, <code>min</code>, <code>max</code>,
+<code>bbox</code>, <code>points</code>) under 1e-6 reads <code>0</code>. Full results keep every digit.</li>
+</ul>
+<p>Id lists, counts and selections are left out: chain with selections (an
+edit selects its result) or <code>query</code> when you need them. A <strong>failed
+batch</strong> in a <code>Session</code> keeps what ran before the failing command (<code>undo</code>
+reverts it): its brief reply has the lines, <code>applied</code> and <code>objects</code> of
+that, <code>failed_index</code>, the <code>error</code> and <code>"rolled_back": false</code>. The CLI
+saves nothing on failure, so there the batch is rolled back and the
+reply is only <code>failed_index</code>, the <code>error</code> and a <code>note</code>. The error keeps <code>code</code>, <code>message</code>, <code>field</code> and the fix in <code>hint</code>; a parse
+error names the field and lists what it takes once, in <code>message</code> (the
+parser's <code>detail</code> and a <code>one of ...</code> <code>expected</code> are left out, as they
+repeated it). <code>"reply":"full"</code> on a command overrides a brief session.</p>
+<p>Brief replies stay small however long the batch:</p>
+<ul>
+<li>a batch keeps its <strong>last 50 lines</strong>, plus every line with <code>warnings</code>;
+when lines are left out, the list starts with
+<code>{"truncated":n,"hint":"reply full, or query"}</code> and each kept line
+carries its <code>index</code> in the batch;</li>
+<li><code>objects</code> keeps the <strong>last 32 summaries</strong>, after the same marker;</li>
+<li>each list in a <code>query</code> payload (<code>objects</code>, <code>skeletons</code>, <code>faces</code>,
+<code>vertices</code>, <code>selection.ids</code>) keeps its first 32 entries, and the payload
+gets <code>"brief_truncated":{"truncated":n,"hint":"reply full, or query"}</code>;</li>
+<li>a brief <code>query</code> is lean: <code>counts</code> has <code>vertices</code>, <code>faces</code>, <code>triangles</code>,
+<code>shells</code> and <code>boundary_loops</code> (no <code>edges</code>; <code>vertex_slots</code> /
+<code>face_slots</code> only when deleted ids leave holes, that is when they differ
+from the live counts; <code>evaluated</code> without <code>edges</code>), and <code>bbox</code> is left
+out when the reply's <code>objects</code> summary carries the same box for that
+object (a box that changed after the query stays).</li>
+</ul>
+<p><code>error</code> and <code>warnings</code> are never cut.</p>
+<pre><code>{"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}</code></pre>
+<p>Reply: <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
+<p>A batch (a single command keeps its line):</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"step_demo"},
+  {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
+  {"op":"extrude","object":"step_demo","distance":0.5}
+]</code></pre>
+<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>A 10-command chair batch (seat, bevel, four legs, back, join) replies in
+4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
+estimated as bytes / 4): every line only echoed its command, so the reply
+is <code>applied</code>, an empty <code>results</code> and the summary.</p>
+<h2 id="commands">Commands</h2>
+<p>Every <code>json</code> block below is a complete, valid command. Optional fields
+show their default in the description.</p>
+<h3 id="create_primitive">create_primitive</h3>
+<p>Adds an object. <code>kind</code>: <code>cube</code> (<code>size</code> 1, or <code>[x, y, z]</code> for a box of
+that extent), <code>grid</code> (<code>nx</code> 1, <code>ny</code> 1,
+<code>size_x</code> 1, <code>size_y</code> 1; lies in XY facing +Z), <code>uv_sphere</code> (<code>radius</code> 0.5,
+<code>segments</code> 16, <code>rings</code> 8), <code>cylinder</code> along Y (<code>radius</code> 0.5, <code>height</code> 1,
+<code>segments</code> 16, <code>capped</code> true), <code>cone</code> along Y with the apex up (<code>radius</code>
+0.5, <code>height</code> 1, <code>segments</code> 16, <code>capped</code> true), <code>torus</code> around Y
+(<code>radius</code> 0.5 to the tube centre, <code>minor_radius</code> 0.15 tube radius, below
+<code>radius</code>; <code>segments</code> 24 around Y, <code>rings</code> 12 around the tube), <code>capsule</code>
+along Y (<code>radius</code> 0.25, <code>height</code> 1 tip to tip, at least 2 x radius;
+<code>segments</code> 16, <code>rings</code> 4 per rounded end). Every shape is centred on its
+bounding box and has UVs. <code>center</code> moves it (default origin). <code>name</code>
+defaults to the kind, made unique (<code>cube</code>, <code>cube.1</code>, ...). Passing a
+parameter the kind does not take is an error. Face counts: cube 6, grid
+nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
+segments + 1, torus segments x rings, capsule segments x (2 rings + 1).</p>
+<pre><code>{"op":"create_primitive","kind":"cube","name":"box","size":2}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"cube","name":"plank","size":[1.2,0.05,0.3],"center":[0,0.5,0]}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"cylinder","name":"pillar","radius":0.25,"height":3,"segments":24,"center":[2,1.5,0]}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":8,"center":[0,1.4,0]}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"torus","name":"tyre","radius":0.4,"minor_radius":0.12,"segments":24,"rings":12,"center":[3,0,0]}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"capsule","name":"post","radius":0.1,"height":1.2,"segments":12,"rings":3}</code></pre>
+<p>Result: <code>{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}</code></p>
+<p>A cube's faces are 0: -Z, 1: +Z, 2: -Y (bottom), 3: +Y (top), 4: -X, 5: +X.
+Rather than relying on that, select by tag: every primitive tags its faces
+(<code>top</code>, <code>bottom</code>, <code>side</code>, <code>cap</code>, <code>front</code>, <code>back</code>, <code>left</code>, <code>right</code>; see
+"Tags"; the reply does not list them, to stay short).</p>
+<h3 id="rename_object">rename_object</h3>
+<p>Renames an object; its geometry, selection, modifiers, materials, tags and
+skin stay as they are, and later commands use the new name. Undoable
+(<code>undo</code> brings the old name back). The new <code>name</code> must not be empty, and
+no other object may have it (<code>object_exists</code>: pick another name);
+renaming to the name the object already has changes nothing and adds a
+warning. Nothing else holds an object's name: ops that take a second
+object (<code>boolean</code> <code>with</code>, <code>transfer_weights</code> <code>from</code>, <code>join</code>) read it when
+they run, and a skinned object keeps its skeleton (the skin names the
+skeleton, not the object). A checkpoint keeps the name the object had when
+it was made: <code>restore</code> brings that name back.</p>
+<pre><code>{"op":"rename_object","object":"pillar","name":"column"}</code></pre>
+<p>Result: <code>{"op":"rename_object","object":"column","created_objects":["column"],"deleted_objects":["pillar"],"changed_objects":["column"],"counts":{...},...}</code>
+(the new name in <code>created_objects</code>, the old one in <code>deleted_objects</code>, so
+a viewer redraws the object under its new name); brief:
+<code>{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}</code>.</p>
+<h3 id="delete_object">delete_object</h3>
+<pre><code>{"op":"delete_object","object":"column"}</code></pre>
+<h3 id="select">select</h3>
+<p>Sets the object's selection. <code>select</code> holds exactly one of:</p>
+<div class="table"><table>
+<thead><tr><th>key</th><th>selects</th></tr></thead>
+<tbody>
+<tr><td><code>faces_facing: [x,y,z]</code>, optional <code>within_deg</code> (10)</td><td>faces whose normal is within the angle of the direction</td></tr>
+<tr><td><code>in_box: {min, max}</code>, optional <code>domain</code> (<code>faces</code>)</td><td>faces whose centroid, or vertices (<code>"domain":"vertices"</code>) whose position, is inside the box</td></tr>
+<tr><td><code>faces: [ids]</code></td><td>these faces</td></tr>
+<tr><td><code>vertices: [ids]</code></td><td>these vertices</td></tr>
+<tr><td><code>all: true</code>, optional <code>domain</code> (<code>faces</code>)</td><td>everything</td></tr>
+<tr><td><code>none: true</code></td><td>nothing</td></tr>
+<tr><td><code>invert: true</code></td><td>everything not selected (same domain)</td></tr>
+<tr><td><code>grow: n</code></td><td>n more rings: faces sharing a vertex with the selection / neighbouring vertices</td></tr>
+<tr><td><code>shrink: n</code></td><td>n rings fewer</td></tr>
+<tr><td><code>tag: name</code></td><td>faces carrying the tag (see "Tags"), e.g. <code>{"tag":"top"}</code></td></tr>
+</tbody></table></div>
+<p><code>mode</code> combines a new set with the current one: <code>replace</code> (default), <code>add</code>,
+<code>subtract</code>, <code>intersect</code> (same domain only).</p>
+<pre><code>{"op":"select","object":"box","select":{"faces_facing":[0,1,0],"within_deg":10}}</code></pre>
+<pre><code>{"op":"select","object":"box","select":{"faces":[0,1]},"mode":"add"}</code></pre>
+<pre><code>{"op":"select","object":"box","select":{"grow":1}}</code></pre>
+<pre><code>{"op":"select","object":"box","select":{"in_box":{"min":[-2,0.9,-2],"max":[2,2,2]},"domain":"vertices"}}</code></pre>
+<pre><code>{"op":"select","object":"box","select":{"tag":"side"}}</code></pre>
+<p>Result: <code>{"op":"select","object":"box","counts":{...},"selection":{"domain":"faces","count":1,"ids":[3]},...}</code></p>
+<p>A <code>tag</code> no face carries selects nothing, with a warning listing the tags the
+object has; a name that is not a tag at all (<code>"tops"</code>) is an
+<code>invalid_argument</code> (<code>field</code> <code>select.tag</code>) whose <code>valid_range</code> lists them.</p>
+<h3 id="tags">Tags</h3>
+<p>Faces carry tags: names that say what a face is, so you can select it
+without ids or boxes. A face can have several. Tags follow their faces
+through every edit: faces split by <code>subdivide</code>, <code>loop_cut</code>, <code>bevel</code> or a
+boolean keep their parent's tags, <code>mirror</code>, <code>array</code>, <code>merge_by_distance</code>,
+<code>join</code> and <code>duplicate</code> keep them, and <code>decimate</code> keeps them on the faces
+that survive. Tags never change geometry or the exported file.</p>
+<div class="table"><table>
+<thead><tr><th>tag</th><th>written by</th></tr></thead>
+<tbody>
+<tr><td><code>top</code>, <code>bottom</code></td><td>cube +Y / -Y face; cylinder, cone, capsule ends; sphere and torus faces facing up / down</td></tr>
+<tr><td><code>side</code></td><td><code>create_text</code>'s walls; cube's four vertical faces; cylinder, cone and capsule walls; sphere and torus faces facing level; <code>sweep</code> / <code>pipe</code> walls (outer wall of a hollow pipe)</td></tr>
+<tr><td><code>cap</code></td><td>cylinder and cone end discs, capsule hemispheres, <code>sweep</code> / <code>pipe</code> end caps</td></tr>
+<tr><td><code>front</code>, <code>back</code>, <code>left</code>, <code>right</code></td><td>cube faces facing +Z / -Z / -X / +X (the front of a model faces +Z); a grid is <code>front</code>; <code>create_text</code>'s letter faces (+Z) and their backs (-Z)</td></tr>
+<tr><td><code>extruded</code></td><td><code>extrude</code>: the caps (they keep their other tags, so an extruded top is still <code>top</code>)</td></tr>
+<tr><td><code>extrude_wall</code></td><td><code>extrude</code>: the new side walls (no other built-in tags)</td></tr>
+<tr><td><code>inset</code></td><td><code>inset</code>: the inset faces (keeping their tags)</td></tr>
+<tr><td><code>inset_wall</code></td><td><code>inset</code>: the ring around them (keeping position tags such as <code>top</code>)</td></tr>
+<tr><td><code>bevel</code></td><td><code>bevel</code>: the new strips and corner patches (no other built-in tags); <code>create_text</code>'s bevel rings</td></tr>
+<tr><td><code>cut_wall</code></td><td><code>boolean</code> <code>difference</code> / <code>intersection</code>: faces that came from <code>with</code> (a drilled hole's walls; the cutter's own tags, built-in and user, are dropped). A <code>union</code> keeps <code>with</code>'s tags.</td></tr>
+<tr><td><code>inner</code></td><td><code>revolve</code>: sides hidden from outside along the radius (the inside of a mug, bowl or ring); <code>pipe</code>: the inner wall of a hollow pipe</td></tr>
+<tr><td><code>cap_start</code>, <code>cap_end</code></td><td><code>loft</code>: the first / last section's cap; <code>sweep</code> / <code>pipe</code> on an open path: the start / end cap (both also <code>cap</code>)</td></tr>
+<tr><td><code>side</code>, <code>cap</code>, <code>cap_start</code>, <code>cap_end</code></td><td><code>helix</code> tube: the tube wall is <code>side</code>; its start and end discs are <code>cap</code> plus <code>cap_start</code> / <code>cap_end</code></td></tr>
+<tr><td><code>side</code>, <code>top</code>, <code>bottom</code>, <code>cap</code></td><td><code>thread</code>: the threaded wall is <code>side</code>; the end discs are <code>cap</code> plus <code>top</code> / <code>bottom</code></td></tr>
+</tbody></table></div>
+<p><code>revolve</code> also writes <code>side</code>, and <code>top</code> + <code>cap</code> / <code>bottom</code> + <code>cap</code> on its caps. The selector names <code>cap_top</code> and <code>cap_bottom</code> match faces that are both <code>cap</code> and <code>top</code> (or <code>bottom</code>): a revolved vase's lid, a cylinder's or thread's end disc.</p>
+<p>Add your own with <code>tag</code> / <code>untag</code> (e.g. <code>handle</code>; at most 64 per object).
+Edit replies list tags the object did not have before in <code>new_tags</code>, and
+<code>query</code> reports <code>tags</code> (each tag present with its face count) with
+<code>"include":["tags"]</code> and each face's <code>tags</code> in <code>faces</code>. Modifiers keep tags on the faces they
+copy or split but do not add op tags (a bevel modifier's strips are not
+tagged <code>bevel</code>).</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"mug","segments":24},
+  {"op":"select","object":"mug","select":{"tag":"top"}},
+  {"op":"inset","object":"mug","thickness":0.05},
+  {"op":"extrude","object":"mug","distance":-0.8},
+  {"op":"bevel","object":"mug","select":{"edges":"border","of":{"tag":"inset_wall"}},"width":0.01}
+]</code></pre>
+<p><strong>Edge selectors</strong> name edges by rule wherever a command takes edges:
+<code>bevel</code> and <code>loop_cut</code> (<code>select</code>) and <code>uv_unwrap</code> (<code>seams_select</code>).
+Exactly one of:</p>
+<div class="table"><table>
+<thead><tr><th>selector</th><th>edges</th></tr></thead>
+<tbody>
+<tr><td><code>{"edges":"border","of":&lt;face selector&gt;}</code></td><td>the outline of a face region (edges with one side in it); without <code>of</code>, the current face selection's outline (an error if the selection is vertices). Open boundary edges of the region count too (an open grid's rim is its border). <code>{"edges":"border","of":{"tag":"top"}}</code> is a cube's top rim.</td></tr>
+<tr><td><code>{"edges":"between","a":&lt;face selector&gt;,"b":&lt;face selector&gt;}</code></td><td>edges with an <code>a</code> face on one side and a <code>b</code> face on the other, the two sides differing (an edge inside a region in both <code>a</code> and <code>b</code> is not between them): <code>"a":{"tag":"top"},"b":{"tag":"cut_wall"}</code> is the rim of a drilled hole</td></tr>
+<tr><td><code>{"edges":"vertical"}</code>, optional <code>within_deg</code> (10)</td><td>edges within the angle of the Y axis (a box's upright corners)</td></tr>
+<tr><td><code>{"edges":"horizontal"}</code>, optional <code>within_deg</code> (10)</td><td>edges within the angle of the XZ plane (zero-length edges are neither vertical nor horizontal)</td></tr>
+<tr><td><code>{"edges":"boundary"}</code></td><td>open edges (with one face)</td></tr>
+<tr><td><code>{"sharper_than_deg":30}</code></td><td>edges whose faces meet at more than 30 degrees</td></tr>
+<tr><td><code>{"all":true}</code></td><td>every edge</td></tr>
+</tbody></table></div>
+<p><code>of</code>, <code>a</code> and <code>b</code> take any <code>select</code> key (<code>{"tag":"top"}</code>,
+<code>{"faces_facing":[0,1,0]}</code>, <code>{"in_box":{...}}</code>, <code>{"faces":[3]}</code>, ...). A bad
+key inside names its path (<code>field</code> <code>select.of.tag</code>).</p>
+<h3 id="transform">transform</h3>
+<p>Scales, then rotates (Euler degrees, X then Y then Z), then translates
+vertices about a <code>pivot</code>: <code>centroid</code> (default; mean of the moved vertices),
+<code>bbox_center</code>, <code>origin</code>, or a point <code>[x,y,z]</code>. What moves: <code>faces</code> (their
+vertices) or <code>vertices</code> if given, else <code>target</code>: <code>selection</code> (default) or
+<code>object</code>. Without <code>target</code> and with nothing selected (a new object), the
+whole object moves and the result carries a warning saying so; an explicit
+<code>"target":"selection"</code> with nothing selected is an <code>empty_selection</code> error. <code>scale</code> is a number or <code>[x,y,z]</code>;
+a 0 on any axis is an <code>invalid_argument</code> (it would collapse faces to zero
+area; use 0.001 to flatten).</p>
+<pre><code>{"op":"transform","object":"box","translate":[0,0.5,0]}</code></pre>
+<pre><code>{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}</code></pre>
+<pre><code>{"op":"transform","object":"box","faces":[3],"scale":0.5}</code></pre>
+<p>Result adds <code>moved_vertices</code>.</p>
+<h3 id="extrude">extrude</h3>
+<p>Region-extrudes faces (default: the face selection) along their normals by
+<code>distance</code> (negative = inwards). Selects the extruded caps. Selecting
+every face of a closed surface leaves no outline to extrude: nothing
+changes and a warning suggests <code>inset</code> or a scale. <code>distance</code> 0 works (the
+caps are meant to be moved next) but warns.</p>
+<pre><code>{"op":"extrude","object":"box","faces":[3],"distance":0.2}</code></pre>
+<p>Result: <code>new_faces</code> (caps and sides), <code>new_vertices</code>, <code>selection</code> = caps.</p>
+<h3 id="loop_cut">loop_cut</h3>
+<p>Inserts <code>cuts</code> (default 1, up to 64) edge loops across the ring of quads
+through an edge. Name the edge by two vertex ids that are consecutive in a
+face (<code>query</code> with <code>"include":["faces"]</code> lists each face's vertices), or
+give <code>select</code>, an edge selector (see "Tags"): every ring of quads its edges
+lie on is cut once, so <code>{"edges":"horizontal"}</code> on a box cuts both
+horizontal rings (a 3 x 3 top with <code>"cuts":2</code>) and <code>{"edges":"vertical"}</code>
+adds horizontal loops around the sides. Give <code>edge</code> or <code>select</code>. A selector
+that matches no edge on a quad ring is a no-op with a warning.</p>
+<pre><code>{"op":"loop_cut","object":"box","edge":[0,2],"cuts":2}</code></pre>
+<pre><code>{"op":"loop_cut","object":"box","select":{"edges":"vertical"},"cuts":1}</code></pre>
+<h3 id="subdivide">subdivide</h3>
+<p>Catmull-Clark subdivision of the whole object, <code>levels</code> 1..=4 (default 1).
+Each level multiplies the face count by about 4.</p>
+<pre><code>{"op":"subdivide","object":"box","levels":2}</code></pre>
+<h3 id="mirror">mirror</h3>
+<p>Mirrors across the plane through the origin normal to <code>axis</code> (<code>x</code>, <code>y</code>,
+<code>z</code>) and joins the halves, welding vertices on the plane within
+<code>merge_distance</code> (default 0.0001). The mirrored faces swap their <code>left</code> /
+<code>right</code> tags (<code>x</code>), <code>top</code> / <code>bottom</code> (<code>y</code>) or <code>front</code> / <code>back</code> (<code>z</code>).</p>
+<pre><code>{"op":"mirror","object":"box","axis":"x","merge_distance":0.001}</code></pre>
+<h3 id="merge_by_distance">merge_by_distance</h3>
+<p>Welds vertices closer than <code>distance</code>. Restricted to <code>vertices</code> if given,
+else to the current selection's vertices, else applies to all vertices.</p>
+<pre><code>{"op":"merge_by_distance","object":"box","distance":0.0001}</code></pre>
+<h3 id="decimate">decimate</h3>
+<p>Simplifies the object by quadric edge collapse (<code>meshforge::ops::decimate</code>).
+Give exactly one target: <code>ratio</code> (fraction of the triangles to keep, in
+(0, 1]), <code>triangles</code> (keep at most this many) or <code>error</code> (stop when the
+collapse error would exceed this fraction of the bounding-box diagonal).
+Quads and n-gons are triangulated first; the result is all triangles and
+every id changes (the result reports the renumbering like <code>subdivide</code>).</p>
+<p>UVs, normals, colours and skin weights are carried across; UV seams and open
+boundaries only collapse along themselves. Optional: <code>lock_vertices</code> (ids
+that must not move; their faces are kept), <code>lock_selection</code> (also lock the
+current selection's vertices, e.g. a selected face or hands region),
+<code>feature_angle</code> (degrees; sharper edges are kept like seams), <code>lock_boundary</code>,
+<code>keep_shells</code> (never remove a small disconnected piece entirely),
+<code>preserve_seams</code> (default <code>true</code>; <code>false</code> lets UV seams move like any edge:
+lower shape error, UVs next to a seam may stretch). A <code>warnings</code> entry says
+if the target could not be reached.</p>
+<p>Every collapse is bounded by a measured Hausdorff guard, so the maximum
+error stays below Blender's on character meshes. The guard runs at roughly
+Blender's speed (0.8-0.9x on the bench sphere on the latest farm node) and is
+meant for offline LOD builds; the library's <code>hausdorff_guard: false</code>
+(quadric only, 4-6x Blender) is the speed path (see
+<code>bench-blender/README.md</code>).</p>
+<pre><code>{"op":"decimate","object":"box","ratio":0.5,"feature_angle":40}</code></pre>
+<p>For a phone tier: <code>{"op":"decimate","object":"body","triangles":7700}</code>.</p>
+<h3 id="delete_faces">delete_faces</h3>
+<p>Deletes faces (default: the face selection). Edges left without faces go
+too, and so do vertices left without edges unless
+<code>keep_isolated_vertices</code> is true.</p>
+<pre><code>{"op":"delete_faces","object":"box","faces":[3]}</code></pre>
+<p>Result: <code>deleted_faces</code>, <code>deleted_vertices</code> (ids of everything removed).</p>
+<h3 id="bevel">bevel</h3>
+<p>Rounds or chamfers edges: each edge becomes a strip of <code>segments</code> faces
+(default 1 = a flat chamfer) shaped by <code>profile</code> (0.5 = circular, the
+default; 0.25 = straight; towards 1 = boxy), and corners where bevelled
+edges meet get a patch of quads. Name the edges with exactly one of:</p>
+<ul>
+<li><code>edges</code>: <code>[[a,b],...]</code>, each edge by two vertex ids (as for <code>loop_cut</code>);</li>
+<li><code>faces</code>: face ids; the border edges of that face region are bevelled
+(bevelling a face's outline);</li>
+<li><code>vertices</code>: vertex ids; the edges between two of them, or with
+<code>"affect":"vertices"</code> the vertices themselves are cut off;</li>
+<li><code>select</code>: an edge selector (see "Tags"): <code>{"sharper_than_deg":30}</code>
+(edges whose faces meet at more than 30 degrees), <code>{"all":true}</code>,
+<code>{"edges":"border","of":{"tag":"top"}}</code> (the top rim),
+<code>{"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}</code>,
+<code>{"edges":"vertical"}</code>, <code>{"edges":"horizontal"}</code> or <code>{"edges":"boundary"}</code>;</li>
+<li>nothing: the current selection (a face selection bevels its border).</li>
+</ul>
+<p><code>width</code> (0 to 1000000) is the bevel size, measured per <code>width_mode</code>: <code>offset</code> (default:
+from the old edge along each face), <code>width</code> (across the new strip), <code>depth</code>
+(from the old edge in to the strip) or <code>percent</code> (of the neighbouring edge
+lengths). <code>clamp</code> (default true) shrinks the width where bevels would
+overlap, with a warning. Only edges that can meet are shrunk together (a
+chain of bevelled edges and the faces between them): a tight spot such as
+the tiny facets of a hole's rim clamps that rim, and the other bevelled
+edges keep the full width (the warning then says <code>on 8 of the 16 bevelled
+edges</code>; when clamped parts got different widths, <code>clamped to as little as
+X%</code>). Only new vertices on a shared edge are compared: offsets that cross
+inside one face with no such edge between them (an hourglass-shaped n-gon
+bevelled on both sides of a narrow waist) are not clamped. With <code>"clamp":false</code> a width past what fits is kept
+and the bevels overlap, so the mesh crosses itself; the result then warns
+<code>"clamp is false and the width is 162% of what fits: the bevels overlap, so
+the mesh crosses itself (query validate reports self_intersections); use
+clamp: true, or width &lt;= 0.4950"</code>, and <code>query</code> <code>validate</code> reports the crossings. <code>harden_normals</code> (default false) stores normals that
+keep the big faces flat-shaded. Open boundary edges cannot be bevelled and
+are skipped with a warning. A zero width or a target that matches nothing is
+a no-op with a warning, not an error. Original faces keep their ids; the new
+faces are selected.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"chest"},
+  {"op":"bevel","object":"chest","select":{"sharper_than_deg":30},"width":0.05,"segments":3}
+]</code></pre>
+<pre><code>{"op":"bevel","object":"chest","faces":[3],"width":0.02,"segments":2,"profile":0.25}</code></pre>
+<pre><code>{"op":"bevel","object":"chest","select":{"edges":"border","of":{"tag":"top"}},"width":0.02,"segments":2}</code></pre>
+<p>Result: <code>edges</code> (how many edges the target matched and bevelled, also in
+brief replies: check it when a selector may catch more than you meant),
+<code>new_faces</code> (strips and corner patches), <code>new_vertices</code>,
+<code>deleted_vertices</code> (the bevelled corners), <code>selection</code> = new faces,
+<code>warnings</code>.</p>
+<h3 id="array">array</h3>
+<p>Repeats the whole object <code>count</code> times (including the original). Linear:
+copy <em>k</em> is moved by <em>k</em> x <code>offset</code> (default <code>[1,0,0]</code>). Radial: give <code>axis</code>
+(<code>"x"</code>, <code>"y"</code>, <code>"z"</code> or a direction), <code>angle_deg</code> (default 360) and <code>center</code>
+(default origin); a full turn spaces the copies <code>360/count</code> degrees apart, a
+partial angle puts the last copy at <code>angle_deg</code>. <code>merge_distance</code> (default 0
+= off) welds coincident vertices where copies touch. The original keeps its
+ids; the copies' faces are selected.</p>
+<p>Radial copies turn with their position (spokes, a crown's points). With
+<code>"rotate_copies": false</code> they stay upright: only the object's bounding-box
+centre travels around the axis (stool legs, a ring of posts).</p>
+<p>Grids: <code>count2</code> with <code>offset2</code> repeats the whole row (linear or radial) that
+many times, and <code>count3</code> with <code>offset3</code> repeats all rows again: a 2D or 3D
+grid of tiles, or radial rings stacked along the axis. Copy
+<em>i + count (j + count2 l)</em> is row copy <em>i</em> moved by <em>j</em> x <code>offset2</code> + <em>l</em> x
+<code>offset3</code>. <code>count * count2 * count3</code> is at most 10000.</p>
+<pre><code>{"op":"array","object":"chest","count":3,"offset":[1.5,0,0]}</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"tooth","size":0.2,"center":[1,0,0]},
+  {"op":"array","object":"tooth","count":12,"axis":"y","angle_deg":360,"center":[0,0,0]}
+]</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"leg","radius":0.04,"height":0.6,"center":[0.25,0,0]},
+  {"op":"array","object":"leg","count":4,"axis":"y","rotate_copies":false},
+  {"op":"create_primitive","kind":"cube","name":"tile","size":0.9},
+  {"op":"array","object":"tile","count":4,"offset":[1,0,0],"count2":3,"offset2":[0,0,1]}
+]</code></pre>
+<h3 id="solidify">solidify</h3>
+<p>Gives a surface thickness: every face gets a reversed copy moved
+<code>thickness</code> against the normals, and open boundaries are closed with rim
+quads (<code>fill_rim</code>, default true). <code>offset</code> places the wall: -1 grows inwards
+(default), 1 outwards, 0 centred on the surface. <code>even_thickness</code> keeps the
+wall thickness at corners. The inner shell (the new reversed faces) is
+selected, whatever was selected before and also after earlier deletes.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"sheet","nx":2,"ny":2},
+  {"op":"solidify","object":"sheet","thickness":0.05}
+]</code></pre>
+<h3 id="modifiers">Modifiers</h3>
+<p>Every object has a <strong>modifier stack</strong>: an ordered list of operations that
+is evaluated on top of the object's mesh without changing it. The preview
+and <code>export_glb</code> show the evaluated result; edit commands (<code>extrude</code>,
+<code>transform</code>, <code>select</code> ids, ...) keep acting on the object's own mesh, the
+<em>cage</em>. Changing the cage or a modifier re-evaluates only what changed
+(each stage is cached). A modifier that fails is skipped (its input passes
+through) and the result says why in <code>warnings</code> and <code>modifiers.stages</code>.</p>
+<p>A modifier is a JSON object with a <code>"type"</code> and its parameters, plus
+optional <code>"enabled"</code> (default true):</p>
+<div class="table"><table>
+<thead><tr><th>type</th><th>parameters (defaults)</th></tr></thead>
+<tbody>
+<tr><td><code>subdivide</code></td><td><code>levels</code> (1, up to 4)</td></tr>
+<tr><td><code>mirror</code></td><td><code>axis</code>; <code>merge_distance</code> (0.0001)</td></tr>
+<tr><td><code>bevel</code></td><td><code>width</code>; <code>segments</code> (1), <code>profile</code> (0.5), <code>angle_deg</code> (all edges; else edges sharper than this), <code>width_mode</code> (<code>offset</code>), <code>clamp</code> (true), <code>harden_normals</code> (false)</td></tr>
+<tr><td><code>merge</code></td><td><code>distance</code></td></tr>
+<tr><td><code>transform</code></td><td><code>translate</code> ([0,0,0]), <code>rotate_deg</code> ([0,0,0], X then Y then Z), <code>scale</code> ([1,1,1]); about the origin</td></tr>
+<tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
+<tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
+</tbody></table></div>
+<p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
+to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:
+<code>type</code>, <code>enabled</code>, <code>faces</code>, <code>vertices</code> after it, and any <code>error</code> or
+<code>warnings</code>) and <code>evaluated</code> (counts of the final mesh). They are undoable.</p>
+<h3 id="add_modifier">add_modifier</h3>
+<p>Adds <code>modifier</code> at <code>index</code> (default: the end).</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"rounded"},
+  {"op":"add_modifier","object":"rounded","modifier":{"type":"bevel","width":0.05,"segments":3,"angle_deg":30}},
+  {"op":"add_modifier","object":"rounded","modifier":{"type":"array","count":4,"offset":[1.2,0,0]}}
+]</code></pre>
+<h3 id="set_modifier">set_modifier</h3>
+<p>Changes the modifier at <code>index</code>: <code>set</code> changes only the keys you give
+(merged into the current definition and validated as a whole; <code>type</code>
+cannot change), <code>modifier</code> replaces the whole definition, and <code>enabled</code>
+switches it on or off. Give <code>set</code> or <code>modifier</code>, not both. A bad key names
+itself: <code>{"code":"parse","field":"set.cont",...}</code>.</p>
+<pre><code>{"op":"set_modifier","object":"rounded","index":0,"set":{"segments":4}}</code></pre>
+<pre><code>{"op":"set_modifier","object":"rounded","index":0,"modifier":{"type":"bevel","width":0.1,"segments":4,"angle_deg":30}}</code></pre>
+<pre><code>{"op":"set_modifier","object":"rounded","index":1,"enabled":false}</code></pre>
+<h3 id="move_modifier">move_modifier</h3>
+<p>Moves the modifier at <code>from</code> to position <code>to</code>.</p>
+<pre><code>{"op":"move_modifier","object":"rounded","from":1,"to":0}</code></pre>
+<h3 id="set_modifiers">set_modifiers</h3>
+<p>Replaces the whole stack (an empty list clears it), e.g. with a <code>stack</code>
+saved from an earlier result or <code>query</code>.</p>
+<pre><code>{"op":"set_modifiers","object":"rounded","modifiers":[{"type":"bevel","width":0.05,"segments":2,"angle_deg":30},{"type":"subdivide","levels":1},{"type":"solidify","thickness":0.02,"enabled":false}]}</code></pre>
+<h3 id="remove_modifier">remove_modifier</h3>
+<pre><code>{"op":"remove_modifier","object":"rounded","index":2}</code></pre>
+<h3 id="apply_modifier">apply_modifier</h3>
+<p>Bakes a modifier into the object's mesh and removes it from the stack: the
+one at <code>index</code> (default 0) on its own (if it is not the first, the ones
+before it are not baked in; a warning says so), or with <code>"all":true</code> the
+whole evaluated stack. Ids may be renumbered (<code>renumbered</code>); query again.</p>
+<pre><code>{"op":"apply_modifier","object":"rounded","index":0}</code></pre>
+<pre><code>{"op":"apply_modifier","object":"rounded","all":true}</code></pre>
+<h3 id="uv_unwrap">uv_unwrap</h3>
+<p>UV-unwraps the whole object into a corner UV layer (default <code>uv0</code>; glTF
+convention, v down) and packs the charts into the unit square. Seams are
+corners with different UVs; <code>export_glb</code> splits vertices there, so ids do
+not change.</p>
+<ul>
+<li><code>method</code>: <code>auto</code> (default) cuts the mesh into low-distortion charts
+automatically and also cuts the given <code>seams</code>; <code>seams</code> cuts only along
+<code>seams</code> (plus mesh boundaries; charts that are not disks are still cut);
+<code>project</code> groups faces by normal direction and projects each group flat
+(no solve: several times faster than <code>auto</code>, with a little more stretch
+and more charts; like Blender's Smart UV Project, but with less stretch).</li>
+<li><code>seams</code>: edges to cut, each as two vertex ids (<code>[[0,2],[2,3]]</code>).</li>
+<li><code>seams_select</code>: more edges to cut, by an edge selector (see "Tags"):
+<code>{"edges":"border","of":{"tag":"cap"}}</code> cuts a cylinder's rims.</li>
+<li><code>keep_seams</code>: also keep the seams already in <code>layer</code> (default false).</li>
+<li><code>margin</code>: gap between charts and to the border, UV units (default 0.005, max 0.2).
+The packer cannot keep a margin of <code>1 / (1 + sqrt(n))</code> or more between <code>n</code>
+charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
+warning gives the margin used, which is a margin that works.</li>
+<li><code>flatten</code>: <code>isometric</code> (default: least stretch) or <code>conformal</code> (least angle distortion).</li>
+<li><code>rotate</code>: <code>arbitrary</code> (default), <code>ninety</code> or <code>none</code>.</li>
+<li><code>max_deviation_deg</code>: auto-chart tolerance (default 12; smaller gives more, flatter charts).</li>
+<li><code>angle_limit_deg</code>: project charts: the largest angle between the normals
+of faces in one chart (default 66, range (0, 180]). Each face is within
+about half of it of its chart's projection direction, so the worst stretch
+is about <code>1 / cos(angle_limit_deg / 2)</code>; smaller gives more charts and
+less stretch.</li>
+<li><code>area_weight</code>: project charts: 0 (default) lets every face count the same
+when choosing projection directions, 1 weights them by area.</li>
+<li><code>quality</code>: auto and seam charts. <code>standard</code> (default) is fast and no worse
+than Blender's Smart UV Project on stretch (L2 and worst triangle),
+packing efficiency, flips and overlap on every <code>uv_quality</code> input except
+one (<code>cylinder_256x96</code> packs below Smart UV): it also
+cuts edges sharper than 60 degrees, runs the stretch-minimising (ARAP)
+refinement only on charts whose conformal map stretches noticeably, and
+segments meshes of 2048 faces or more on small patches of faces. <code>high</code>
+gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
+every chart, face-level segmentation) and is slower.</li>
+<li><code>layer</code>: the corner layer to write (<code>uv0</code>, <code>uv1</code>, ...).</li>
+</ul>
+<pre><code>{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}</code></pre>
+<pre><code>{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"margin":0.005}</code></pre>
+<p>Result: <code>uv</code> = <code>{layer, charts, seam_edges, flipped, pack_efficiency,
+l2_stretch, max_stretch, angle_distortion_deg}</code>. <code>flipped</code> is 0: a chart that
+would fold is split. <code>l2_stretch</code> is 1.0 for a distortion-free unwrap.
+<code>warnings</code> says when <code>layer</code> already had UVs (replaced, or its seams kept
+with <code>keep_seams</code>), except for the UVs a primitive was created with:
+<code>create_primitive</code>'s <code>uv0</code> (kept through edits, <code>duplicate</code>, and <code>join</code> /
+<code>boolean</code> of primitives) is replaced quietly. Imported UVs and an earlier
+<code>uv_unwrap</code> still warn. It also warns when <code>method: "seams"</code> gave a single chart. The face
+count does not change, so <code>max_faces</code> never blocks it.</p>
+<h3 id="query">query</h3>
+<p>Reads information without changing anything. <code>include</code> lists any of:
+<code>counts</code> (live and slot counts, triangles, shells, boundary loops; 0 loops =
+closed; these are the object's own mesh, whose ids edits use, and for an
+object with modifiers <code>counts.evaluated</code> adds <code>{vertices, edges, faces,
+triangles}</code> of the evaluated stack, matching <code>bbox</code>), <code>bbox</code> (what export writes; for an object with modifiers the
+evaluated stack, plus <code>cage_bbox</code> for its own mesh; always the bind pose:
+a posed object adds <code>pose</code> with its rotations and the posed <code>bbox</code>,
+<code>volume</code> and <code>closed</code>), <code>selection</code>, <code>faces</code> (id, centroid, normal, area, vertex
+ids, tags), <code>vertices</code> (id, position), <code>validate</code> (topology, plus
+<code>zero_area_faces</code> / <code>degenerate_edges</code> counts with example ids, and
+<code>self_intersections</code>: the number of face pairs of one connected shell that
+pass through each other (the surface crosses itself), with up to 16
+<code>self_intersection_pairs</code>; <code>valid</code> is false if there are any.
+<code>touching_vertices</code> counts vertex pairs of one surface (a connected
+shell; vertices on a boundary are left out) within the weld tolerance
+(1e-6 of the bbox diagonal) that share no edge: the surface pinches onto
+itself (a boolean of parts that only touch along a face can leave such a
+zero-thickness wall), with up to 16 <code>touching_vertex_pairs</code> and a note in
+<code>warnings</code>; it leaves <code>valid</code> true. The count stops at 10000 (or after a
+bounded number of tests on a mesh with many vertices in one spot), and
+<code>touching_vertices_capped</code> is then true: read it as "10000+".
+<code>overlapping_parts</code> counts pairs from different shells (separate parts
+overlapping in one object, normal for kitbashed props), with up to 16
+<code>overlapping_part_pairs</code> and a note in <code>warnings</code>; they leave <code>valid</code> true.
+On meshes over 20000 triangles an even sample of 20000 is probed and
+<code>self_intersections_sampled</code> says so), <code>objects</code> (every object and
+skeleton), <code>modifiers</code> (the modifier stack, see above), <code>tags</code> (each face
+tag present with its face count, <code>{"side":4,"top":1,...}</code>), <code>volume</code> (or
+its synonym <code>area</code>: adds <code>volume</code>, the enclosed volume, signed so it is
+negative when the faces point inwards and meaningful only when closed;
+<code>area</code>, the surface area; and <code>closed</code>, true when there are no boundary
+loops; all of what export writes, in bind pose (the posed values are
+under <code>bbox</code>'s <code>pose</code>); <code>volume</code> is left out of an open mesh,
+and the shells of one object are summed, so overlapping shells count their
+shared space twice), <code>closed</code> (only <code>closed</code>), <code>valid</code> (the same as
+<code>validate</code>). <code>faces</code> entries
+also list each face's <code>tags</code>. Default: <code>["counts","bbox","selection"]</code>, or <code>["objects"]</code> when
+no <code>object</code> is given. <code>faces</code> / <code>vertices</code> details cover the given ids, else
+the selection, else everything, up to <code>limit</code> (256).</p>
+<pre><code>{"op":"query","object":"box","include":["counts","bbox","faces"],"limit":50}</code></pre>
+<p><strong>Scene table.</strong> Without <code>object</code> (or with <code>"objects":"*"</code> or a list of
+names), <code>query</code> returns one row per object in <code>query.scene</code>: <code>name</code> and
+what <code>include</code> asks for, of what export writes: <code>bbox</code> as <code>[min, max]</code>,
+<code>counts</code> as <code>tris</code> and <code>shells</code>, <code>volume</code> (when closed), <code>area</code>, <code>closed</code>,
+<code>validate</code> as <code>valid</code>. The default is <code>["bbox","closed"]</code>; <code>selection</code>,
+<code>faces</code>, <code>vertices</code>, <code>modifiers</code> and <code>tags</code> need one object. One call
+checks a whole build. A brief reply rounds the rows like any query and
+keeps the first 32 (then <code>brief_truncated</code>). Skeletons have no rows (a
+session holding only skeletons gets an empty <code>scene</code>): <code>["objects"]</code>
+without an object lists the objects and skeletons (counts, selection
+size).</p>
+<pre><code>{"op":"query"}</code></pre>
+<pre><code>{"op":"query","objects":"*","include":["volume","closed"]}</code></pre>
+<p>Result for a 2 m cube and an open grid:
+<code>"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}</code>.</p>
+<pre><code>{"op":"query","object":"chest","include":["modifiers"]}</code></pre>
+<pre><code>{"op":"query","object":"box","include":["volume"]}</code></pre>
+<p>Result for the 2 m cube: <code>"query":{"volume":8,"area":24,"closed":true}</code>.</p>
+<p>Result: <code>{"op":"query","object":"box","counts":{...},"query":{"counts":{"vertices":8,"edges":12,"faces":6,"triangles":12,"vertex_slots":8,"face_slots":6,"shells":1,"boundary_loops":0},"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]},"faces":[{"id":0,"centroid":[0,0,-1],"normal":[0,0,-1],"area":4,"vertices":[0,2,3,1]},...]},...}</code></p>
+<h3 id="import_gltf">import_gltf</h3>
+<p>Imports <code>.glb</code> or <code>.gltf</code> (embedded buffers) given as base64 (a
+<code>data:...;base64,</code> prefix is fine). Each mesh node becomes an object, each
+skin a skeleton. <code>name</code> names a single object, or prefixes several
+(<code>name/node</code>); default: the node names.</p>
+<pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
+<p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
+repairs (non-manifold edges cut, vertices split).</p>
+<h3 id="import_obj">import_obj</h3>
+<p>Imports Wavefront OBJ text given as base64, as one object (default name
+<code>obj</code>).</p>
+<pre><code>{"op":"import_obj","data":"diAwIDAgMAp2IDEgMCAwCnYgMSAxIDAKdiAwIDEgMApmIDEgMiAzIDQK","name":"quad"}</code></pre>
+<h3 id="export_glb">export_glb</h3>
+<p>Exports <code>objects</code> (default all) with their skeletons as binary glTF, with
+their modifier stacks evaluated (<code>"apply_modifiers":false</code> exports the
+cages instead).</p>
+<pre><code>{"op":"export_glb","objects":["box"]}</code></pre>
+<p>Options: <code>normals</code> <code>auto</code> (default; hard edges sharper than <code>angle_deg</code>,
+default 30), <code>flat</code> (faceted), <code>smooth</code>, or <code>keep</code> (normals stored by an
+unedited import). Vertices are split wherever normals or UVs differ, so
+hard edges stay hard in any engine. <code>path</code> is echoed back in the result:
+the core never touches the filesystem, the CLI writes the file there.
+Faces with a material (<code>set_material</code>) export as one glTF primitive per
+material, with PBR <code>baseColorFactor</code>, <code>metallicFactor</code> and
+<code>roughnessFactor</code>.</p>
+<pre><code>{"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}</code></pre>
+<pre><code>{"op":"export_glb","normals":"auto","angle_deg":40}</code></pre>
+<p>Skinned objects export in bind pose with their skin, whatever their
+<code>pose</code>. <code>"pose_clip":true</code> also writes the pose as a one-key animation
+clip named <code>pose</code> (time 0, one rotation channel per posed joint; those
+joint nodes carry <code>translation</code>/<code>rotation</code>/<code>scale</code> instead of <code>matrix</code>),
+so three.js (<code>AnimationMixer</code>) or Blender show the posed rig. It needs a
+posed object among the exported ones (else <code>invalid_argument</code>, field
+<code>pose_clip</code>); objects sharing a skeleton with different poses give a
+warning, and the clip uses the first one's (example under <code>pose</code>). A
+posed joint whose bind is scaled unevenly gets a warning: glTF applies the
+clip's rotation after that scale, so viewers show the pose only
+approximately.</p>
+<p>Result: <code>{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}</code></p>
+<h3 id="helix">helix</h3>
+<p>A helix rising along +Y, starting at <code>(radius, 0, 0)</code>: <code>turns</code> turns of
+<code>pitch</code> rise each (default 3 of 0.25 at radius 0.5), the radius scaled
+linearly to <code>radius * taper</code> at the end (default 1). <code>handedness</code> <code>right</code>
+(default) turns counter-clockwise seen from above while rising, like a
+standard screw; <code>left</code> the other way. <code>segments_per_turn</code> (default 32) sets
+the path resolution.</p>
+<p>By default a tube of <code>tube_radius</code> (0.05) with <code>tube_segments</code> (8) is swept
+along the helix (rotation-minimising frames, so it does not twist) and
+closed with flat caps (<code>capped</code>, default true): a spring, a coil, a spiral
+handle. The tube must stay clear of the axis (<code>tube_radius</code> below the
+smallest helix radius) and of the next turn (<code>2 * tube_radius</code> below
+<code>pitch</code>); otherwise the command fails and says which to change. The result
+also has <code>path_length</code>.</p>
+<pre><code>{"op":"helix","name":"spring","radius":0.3,"pitch":0.15,"turns":6,"tube_radius":0.03}</code></pre>
+<p>With <code>"output":"path"</code> no object is made: the result holds the path as
+<code>points</code> (<code>[[x,y,z],...]</code>, start to end, <code>center</code> added) and <code>path_length</code>,
+ready to pass to a sweep as its path. (This tube is a minimal built-in
+sweep; it will share the general sweep op's code once that lands.)</p>
+<pre><code>{"op":"helix","radius":0.5,"pitch":0.2,"turns":2,"segments_per_turn":16,"output":"path"}</code></pre>
+<h3 id="thread">thread</h3>
+<p>A threaded rod along Y, centred on the origin (a bolt shaft): a closed,
+manifold shell whose surface follows a trapezoid screw thread between the
+root radius <code>radius - depth</code> and the crest <code>radius</code> (default 0.25), with
+<code>pitch</code> (0.1) between crests over <code>length</code> (1). <code>depth</code> defaults to 0.6 x
+pitch. <code>runout</code> (default true) fades the thread out over one pitch at each
+end, so the ends are plain discs. <code>segments</code> (32) vertices around and
+<code>rows_per_pitch</code> (12) rows per pitch set the resolution; <code>handedness</code>
+<code>right</code> (default) or <code>left</code>. Join a head on top for a bolt:</p>
+<pre><code>[
+  {"op":"thread","name":"bolt","radius":0.1,"length":0.6,"pitch":0.05},
+  {"op":"create_primitive","kind":"cylinder","name":"head","radius":0.18,"height":0.1,"segments":6,"center":[0,0.35,0]},
+  {"op":"join","objects":["bolt","head"]}
+]</code></pre>
+<h3 id="import_stl">import_stl</h3>
+<p>Imports an STL file (binary or ASCII) given as base64, as one object
+(default name <code>stl</code>). STL repeats every corner per triangle; corners closer
+than <code>weld_distance</code> (default 1e-5; 0 = identical corners only) become one
+vertex, so the result is a proper half-edge mesh that edit ops, booleans and
+UV unwrap can use. <code>"z_up":true</code> turns a Z-up file (3D printing, CAD) to
+meshforge's Y-up. A binary file whose header starts with <code>solid</code> is still
+read as binary.</p>
+<pre><code>{"op":"import_stl","data":"c29saWQgdApmYWNldCBub3JtYWwgMCAwIDEKb3V0ZXIgbG9vcAp2ZXJ0ZXggMCAwIDAKdmVydGV4IDEgMCAwCnZlcnRleCAwIDEgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHQK","name":"tri"}</code></pre>
+<p>The result's <code>import</code> block says what was read and repaired:
+<code>{"format":"ascii","triangles":1,"vertices":3,"watertight":false,"degenerate":0,"nonmanifold_edges":0,"split_vertices":0,"boundary_edges":3}</code>.
+Non-manifold input is never rejected: edges used by 3+ triangles or with
+flipped winding are cut, shells touching at one vertex are split, and
+collapsed triangles are dropped, each counted there and in a warning. A
+closed result (<code>watertight</code> true) is ready for <code>boolean</code>; for an open one try
+a larger <code>weld_distance</code>.</p>
+<h3 id="export_stl">export_stl</h3>
+<p>Exports <code>objects</code> (default all) as one binary STL: every face triangulated,
+facet normals from the triangles, no materials or UVs. Modifier stacks are
+evaluated unless <code>"apply_modifiers":false</code>. <code>"z_up":true</code> writes Z-up for
+slicers and CAD. Posed objects (<code>pose</code>) are written in bind pose unless
+<code>"posed":true</code> (a 3D print of a posed figure). <code>path</code> is echoed back; the
+CLI writes the file there.</p>
+<pre><code>{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}</code></pre>
+<p>Result: <code>{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}</code></p>
+<h3 id="set_limits">set_limits</h3>
+<p>Sets the face budget <code>max_faces</code> (1..=16777216, default 200000): the
+largest face count one object may reach through any command, and
+<code>max_total_faces</code> (1..=67108864, default 1000000): the most faces all
+objects may have together (evaluated stacks included). Without fields it
+only reports the limits and the current <code>total_faces</code>. Lowering a limit
+below what the session already holds succeeds with a warning. Not recorded
+in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the
+same values.</p>
+<pre><code>{"op":"set_limits","max_faces":500000}</code></pre>
+<pre><code>{"op":"set_limits"}</code></pre>
+<pre><code>{"op":"set_limits","max_total_faces":2000000}</code></pre>
+<p>Result: <code>{"op":"set_limits","limits":{"max_faces":500000,"max_total_faces":2000000,"total_faces":1234},...}</code></p>
+<h3 id="inset">inset</h3>
+<p>Shrinks faces (default: the face selection) inside their own outline by
+<code>thickness</code> (&gt;= 0), joined to the old outline by a ring of quads, then
+moves them <code>depth</code> along their normals (default 0; negative = into the
+surface, for panels and recesses). By default the faces inset together as
+one region; <code>"individual":true</code> insets each face on its own (a panel per
+crate side). Selects the inset faces. A thickness that would fold a face
+over itself is an <code>invalid_argument</code> whose <code>valid_range</code> gives the largest
+that fits.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"crate"},
+  {"op":"select","object":"crate","select":{"all":true}},
+  {"op":"inset","object":"crate","thickness":0.08,"depth":-0.03,"individual":true}
+]</code></pre>
+<pre><code>{"op":"inset","object":"crate","faces":[3],"thickness":0.1}</code></pre>
+<h3 id="displace">displace</h3>
+<p>Moves vertices along their normals by seeded fractal noise: rocks,
+lumpy foliage, terrain. <code>noise</code>: <code>seed</code> (0), <code>amplitude</code> (0.1, world
+units, the peak offset), <code>frequency</code> (1, bumps per unit), <code>octaves</code> (1,
+up to 8; more = finer detail), <code>lacunarity</code> (2), <code>gain</code> (0.5). Acts on
+the whole object, or only on <code>faces</code> / <code>vertices</code> if given. The noise is
+gradient noise with an integer hash and only exact float arithmetic, so
+the same seed gives the same shape on every platform, wasm included.</p>
+<pre><code>{"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}</code></pre>
+<h3 id="set_material">set_material</h3>
+<p>Creates or updates a named material and assigns it. <code>name</code> defaults to
+the object name; an existing material of that name is reused, and the
+<code>color</code> / <code>metallic</code> / <code>roughness</code> you give update it (every face using it
+changes). <code>color</code> is linear <code>[r,g,b]</code> or <code>[r,g,b,a]</code> in 0..=1 (new
+materials: 0.8 grey, <code>metallic</code> 0, <code>roughness</code> 0.8). By default every
+face of the object gets it; <code>"target":"selection"</code> assigns the face
+selection, <code>faces</code> explicit ids. Materials stay on their faces through
+every edit, <code>duplicate</code> and <code>join</code>.</p>
+<pre><code>{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}</code></pre>
+<h3 id="duplicate">duplicate</h3>
+<p>Copies an object (geometry, materials, selection) to a new object, <code>name</code>
+defaulting to the source name made unique (<code>crate.1</code>). Optional
+<code>translate</code>, <code>rotate_deg</code>, <code>scale</code> and <code>pivot</code> transform the copy as
+<code>transform</code> with <code>"target":"object"</code> would.</p>
+<pre><code>{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}</code></pre>
+<h3 id="join">join</h3>
+<p>Merges two or more <code>objects</code> into one object <code>name</code> (default: the first
+one's name). The parts stay separate shells (nothing is welded) and keep
+their materials, UVs and other attributes. The sources are removed unless
+<code>keep_sources</code> is true.</p>
+<pre><code>{"op":"join","objects":["crate","crate2"],"name":"crates"}</code></pre>
+<p>Result: <code>created_objects</code> <code>["crates"]</code>, <code>deleted_objects</code> (the sources),
+<code>counts</code> of the result. When some parts have a material and others have
+none, <code>warnings</code> names the unpainted ones: they stay grey in the joined
+object. <code>set_material</code> them before joining (a <code>set_material</code> on the joined
+object without <code>faces</code> repaints every part).</p>
+<h3 id="undo-redo">undo / redo</h3>
+<p>Reverts or re-applies the last <code>steps</code> (default 1) recorded steps. Each
+command is one step; a session made with <code>batch_undo_step</code> (the browser
+runtime's sessions) records a whole batch (a JSON array) as one step,
+labelled after its first command (<code>"create_primitive drill (+2 more)"</code>). The
+history is bounded (256 steps and about 256 MB of snapshots by default; the
+oldest steps are dropped first).</p>
+<pre><code>{"op":"undo"}</code></pre>
+<pre><code>{"op":"redo","steps":1}</code></pre>
+<p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
+<code>"transform box"</code>), <code>changed_objects</code>. With nothing to undo or redo the
+error code is <code>nothing_to_undo</code> / <code>nothing_to_redo</code>.</p>
+<h3 id="boolean">boolean</h3>
+<p>Replaces <code>object</code> by <code>object</code> <code>mode</code> <code>with</code>: <code>union</code>, <code>difference</code> (<code>object</code>
+minus <code>with</code>) or <code>intersection</code>. Both objects must be closed (watertight);
+<code>with</code> is left unchanged (delete it with <code>delete_object</code> if it was only a
+cutter). The result is closed and manifold, robust to coplanar faces, shared
+edges and touching solids (exact arithmetic). Faces the other object does not
+cut keep their polygons; cut faces are triangulated. UVs and other corner
+layers are interpolated on cut faces, face layers such as <code>material</code> are
+copied from the source face. Faces of <code>with</code> that have no material take
+<code>object</code>'s most used material, so a drilled hole's walls match the object
+(<code>set_material</code> on the cutter first to give them their own). Every id of <code>object</code> is renumbered and its
+selection is cleared.</p>
+<pre><code>{"op":"create_primitive","kind":"cube","name":"plate","size":1}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":2,"segments":24}</code></pre>
+<pre><code>{"op":"boolean","object":"plate","with":"drill","mode":"difference"}</code></pre>
+<p>Result: <code>renumbered: true</code>, <code>warnings</code> when the result is a no-op (e.g.
+<code>"boolean difference: the operands do not overlap; B misses A, so the result
+is A unchanged"</code>, or an intersection of disjoint objects, which is empty).
+The exact result is rounded to 32-bit floats, which can leave slivers
+(zero-length edges, zero-area faces) where surfaces nearly touch; a
+clean-up pass collapses and flips them away, so the result passes
+<code>validate</code> (<code>stats</code> counts <code>slivers_collapsed</code>, <code>slivers_flipped</code>,
+<code>films_removed</code>).</p>
+<p>Errors: <code>invalid_argument</code> with <code>field</code> <code>object</code> or <code>with</code> if that operand
+is open (has boundary edges), with a hint: <code>merge_by_distance</code> welds
+cracks, <code>solidify</code> gives a sheet thickness, or rebuild the part from closed
+primitives. <code>op_failed</code> if an operand intersects itself; <code>invalid_argument</code>
+(field <code>with</code>) if the result could exceed the face limit.</p>
+<h3 id="checkpoint-restore-list_checkpoints-drop_checkpoint">checkpoint / restore / list_checkpoints / drop_checkpoint</h3>
+<p>Named save points for trying things: <code>checkpoint</code> saves the whole scene
+(every object with its selection and modifier stack, skeletons,
+materials) under <code>name</code>; <code>restore</code> puts it back. Use them instead of
+counting undo steps: checkpoint, try an edit, look, then keep it or
+restore.</p>
+<ul>
+<li><strong>Cheap.</strong> Objects are shared, not copied: making a checkpoint copies
+one pointer per object, and the first edit of an object afterwards
+copies only that object. <code>restore</code> costs nothing for objects that did not
+change since the checkpoint. (100k-triangle numbers: see the cost note
+below.)</li>
+<li><strong><code>restore</code> is undoable</strong>: it is one undo step, and <code>undo</code> returns to
+the scene before the restore. The checkpoint is kept, so you can restore
+it again. If the scene already matches, <code>restore</code> changes nothing and
+warns.</li>
+<li><code>checkpoint</code> with an existing name replaces it (with a warning). Making
+and dropping checkpoints is not an undo step.</li>
+<li><strong>Bounded, never silently evicted.</strong> All checkpoints together may hold
+about 512 MB and at most
+64 checkpoints (<code>SessionOptions::checkpoint_memory_cap</code>,
+<code>max_checkpoints</code>). Going over fails with <code>checkpoint_limit</code> and nothing
+changes; drop one with <code>drop_checkpoint</code> and try again.
+The cap counts the <strong>whole scene</strong> each checkpoint holds (geometry,
+attributes, selections and cached modifier outputs), not only what
+changed: an object shared between checkpoints, or still unchanged in the
+live scene, counts once. So a checkpoint of a 100k-triangle scene counts
+about 6 MB even though making it copied nothing.</li>
+<li><code>restore</code> warns when the restored scene is over <code>max_total_faces</code>.</li>
+<li>Checkpoints live in the session (and replay from a CLI <code>.mfs</code> session
+file); they are not written to exported files.</li>
+</ul>
+<pre><code>{"op":"checkpoint","name":"before_bevel"}</code></pre>
+<pre><code>{"op":"restore","name":"before_bevel"}</code></pre>
+<pre><code>{"op":"list_checkpoints"}</code></pre>
+<pre><code>{"op":"drop_checkpoint","name":"before_bevel"}</code></pre>
+<p>Result (all four): <code>checkpoints</code>:
+<code>{"list":[{"name":"before_bevel","objects":3,"bytes":5120}],"bytes":5120,"memory_cap":536870912,"max_checkpoints":64}</code>,
+where a checkpoint's <code>bytes</code> is what only it holds (what <code>drop_checkpoint</code>
+frees). <code>restore</code> also lists <code>changed_objects</code>, <code>created_objects</code> (objects
+the checkpoint has and the scene had lost) and <code>deleted_objects</code> (objects
+made after the checkpoint).</p>
+<p>Errors: <code>unknown_checkpoint</code> (<code>name</code>, <code>available</code>); <code>checkpoint_limit</code>
+(<code>limit_kind</code> <code>"memory"</code> or <code>"count"</code>, <code>would_hold</code>, <code>limit</code>, and
+<code>checkpoints</code> largest first, to pick one to drop).</p>
+<h3 id="tag">tag</h3>
+<p>Adds a tag to faces (<code>faces</code>, default: the face selection), so
+<code>{"tag":name}</code> selects them later. Use your own names (<code>handle</code>, <code>seat</code>,
+<code>left_leg</code>: 1 to 32 of a-z, 0-9, <code>_</code> and <code>-</code>, starting with a letter) or a
+built-in one. Your tags follow their faces like the built-in ones (extrude
+walls, subdivided and boolean pieces keep them; <code>join</code> keeps each part's).
+Result: <code>tagged_faces</code> (how many faces gained it) and <code>new_tags</code>. At most
+64 user tags per object (<code>invalid_argument</code>, field <code>name</code>, past that).</p>
+<pre><code>[
+  {"op":"select","object":"plate","select":{"tag":"cut_wall"}},
+  {"op":"tag","object":"plate","name":"hole"}
+]</code></pre>
+<h3 id="untag">untag</h3>
+<p>Removes a tag from faces (<code>faces</code>, default: the face selection). To remove
+it everywhere, select <code>{"tag":name}</code> first. <code>tagged_faces</code> says how many
+faces lost it; a name no face carries is an <code>invalid_argument</code>.</p>
+<pre><code>{"op":"untag","object":"plate","name":"hole"}</code></pre>
+<h3 id="sweep">sweep</h3>
+<p>Adds an object: a closed 2D <code>profile</code> swept along a 3D <code>path</code>. Use it for
+railings, sword guards, handles, horns, frames and trims: one command
+instead of a chain of extrudes.</p>
+<ul>
+<li><code>profile</code>: the outline <code>[[x, y], ...]</code>, 3+ points, either winding (do not
+repeat the first point). x runs across the path, y along <code>up</code>. It must
+not cross itself.</li>
+<li><code>path</code>: points <code>[[x, y, z], ...]</code> in order. As given it is a polyline with
+mitred corners (the ring at a corner is stretched so the bar keeps its
+thickness). <code>"smooth": N</code> rounds it into a Catmull-Rom curve through the
+same points with N samples per segment (centripetal, so no loops or
+cusps). The curve passes through every point, so at a sharp corner it
+bulges a little past it (about a tenth of the shorter leg; the 1 m rail
+below reaches x = 1.10): to keep a corner exact, leave <code>smooth</code> off or
+add points either side of it. Repeated points are dropped; a turn over
+175 degrees is an error.</li>
+<li><code>closed: true</code> (or a last point equal to the first) makes a loop: the end
+joins the start with no seam and no caps. A last point equal to the first
+with a <code>[start, end]</code> scale or a twist that is not a multiple of 360 stays
+open (with a warning), since those ends cannot meet.</li>
+<li>The profile is carried by rotation-minimizing frames, so it does not spin
+around the path on its own. <code>up</code> sets where the profile's +y points at
+the start (default +Y, or +Z if the path starts along Y). <code>twist_deg</code> adds
+a twist from start to end (on a closed path, a multiple of 360).</li>
+<li><code>scale</code>: one number, or <code>[start, end]</code> for a taper (a horn: <code>[1, 0.05]</code>).</li>
+<li><code>caps</code> (default true) closes the ends of an open path: one n-gon each.</li>
+<li><code>tight_turns</code>: where the profile reaches further across a bend than the
+turn radius, neighbouring rings would cross and fold the surface. <code>clamp</code>
+(default) shrinks the profile at those points just enough to stop it;
+<code>warn</code> keeps the size. Both add a warning naming the path point and the
+fix (smooth the path, space its points out, or make the profile smaller).
+The shrink tapers over 3 rings each side, so the bar narrows into the
+bend instead of notching.</li>
+<li>Not checked: a path that comes back near itself (an S that touches, a
+coil with too little pitch) can make the surface pass through itself.
+<code>query</code> <code>validate</code> reports self-intersections; keep the path's loops at
+least twice the profile's size apart.</li>
+</ul>
+<p>Faces: path segments x <code>smooth</code> x profile points, plus 2 caps. The budget
+is checked from these numbers before anything is built. UVs: U around the
+profile, V along the path; caps mapped flat.</p>
+<pre><code>{"op":"sweep","name":"rail","profile":[[-0.03,-0.02],[0.03,-0.02],[0.03,0.02],[-0.03,0.02]],"path":[[0,1,0],[1,1,0],[1,1,1]],"smooth":8}</code></pre>
+<pre><code>{"op":"sweep","name":"horn","profile":[[0.1,0],[0,0.1],[-0.1,0],[0,-0.1]],"path":[[0,0,0],[0,0.3,0.1],[0.1,0.5,0.4]],"smooth":8,"scale":[1,0.05],"twist_deg":90}</code></pre>
+<p>Result: <code>created_objects</code>, <code>counts</code>, <code>stats</code>, and <code>face_groups</code>, e.g.
+<code>{"side":[0,64],"cap_start":[64,1],"cap_end":[65,1]}</code> (face ids <code>first ..
+first+count</code>), so you can <code>select</code> <code>{"faces":[65]}</code> to inset or extrude an
+end. The faces also carry tags: <code>side</code> (walls), <code>cap</code> plus <code>cap_start</code> /
+<code>cap_end</code> (ends), and <code>inner</code> (a hollow pipe's inner wall; its range is
+<code>face_groups.inner</code>), so
+<code>{"select":{"tag":"cap_end"}}</code> works without ids. Warnings for dropped
+repeated points, an inferred closed path,
+<code>caps</code> on a closed path, and tight turns.</p>
+<p>Errors (<code>invalid_argument</code>, each with a hint): <code>profile</code> with fewer than 3
+distinct points, no area, or crossing edges; <code>path</code> with fewer than 2
+distinct points (3 when closed) or a turn over 175 degrees (the point is
+named); <code>twist_deg</code> not a multiple of 360 or a <code>[start, end]</code> <code>scale</code> on a
+closed path; <code>up</code> along the path's first segment; <code>smooth</code> over 64.</p>
+<h3 id="pipe">pipe</h3>
+<p>Adds an object: a circle of <code>radius</code> (<code>segments</code> around, default 16) swept
+along <code>path</code>, like <code>sweep</code>. <code>inner_radius</code> makes it hollow; the caps are
+then rings of quads. Also accepted as <code>"op":"tube"</code>. <code>path</code>, <code>closed</code>,
+<code>smooth</code>, <code>scale</code>, <code>caps</code>, <code>tight_turns</code>, the result's <code>face_groups</code> and the
+errors are as for <code>sweep</code>. Use it for mug handles, pipe runs, chair frames,
+cables and hoops.</p>
+<pre><code>{"op":"pipe","name":"handle","path":[[0.5,0.2,0],[0.75,0.2,0],[0.75,0.8,0],[0.5,0.8,0]],"radius":0.04,"segments":12,"smooth":6}</code></pre>
+<pre><code>{"op":"tube","name":"hoop","path":[[1,0,0],[0,0,1],[-1,0,0],[0,0,-1]],"closed":true,"smooth":8,"radius":0.05,"inner_radius":0.04}</code></pre>
+<p>Faces: path segments x <code>smooth</code> x <code>segments</code> (twice when hollow), plus
+caps (2 solid, 2 x <code>segments</code> hollow). Errors as for <code>sweep</code>, plus
+<code>radius</code> not positive and <code>inner_radius</code> not between 0 and <code>radius</code>. For
+<code>sweep</code> with a hole through the library (<code>ops::sweep</code>, <code>inner</code>), the hole
+must have the profile's points in the same order and lie strictly inside
+it.</p>
+<h3 id="revolve">revolve</h3>
+<p>Spins a 2D <code>profile</code> around an axis into a new object (a lathe; <code>"op":"lathe"</code>
+works too): vases, mugs, lamp posts, chess pawns, barrels. Each point is
+<code>[r, y]</code>: <code>r</code> is the distance from the axis (&gt;= 0), <code>y</code> the position along
+it. Options: <code>segments</code> (24) steps around; <code>angle_deg</code> (360) sweep, below
+360 the two ends stay open (warning, <code>closed: false</code>); <code>axis</code> (<code>y</code>; <code>x</code> or
+<code>z</code> lay it down); <code>closed</code> (false) when the profile is a loop; <code>caps</code>
+(true) closes open ends that are off the axis with a flat n-gon (full turns
+only); <code>sharp</code> (none) lists profile point indices with a hard crease and
+stores normals for them (<code>export_glb</code> with <code>"normals":"keep"</code> writes them;
+the default <code>auto</code> picks creases by angle); <code>center</code> moves the result;
+<code>name</code> defaults to <code>revolve</code>, made unique. When <code>closed</code> is not given, a
+profile whose last point repeats its first (within 1e-6 of its largest
+coordinate; an outline drawn back to its start) loses the repeat, with a
+warning: off the axis it is read as closed (<code>closed</code> set), on the axis
+(r = 0) it stays open, from the axis back to the axis. An explicit
+<code>"closed": false</code> keeps the old error.</p>
+<ul>
+<li>Points with <code>r = 0</code> become a single pole vertex with a triangle fan (no
+degenerate faces). Only the first and last point of an open profile may
+lie on the axis. A closed profile may touch the axis along exactly one
+segment (two consecutive points): that segment collapses.</li>
+<li>The profile's direction does not matter: faces always point out of the
+solid. A profile from the axis back to the axis, or with capped ends, or
+a closed loop, gives a closed manifold.</li>
+<li>Faces carry built-in tags (see <code>tag</code>): <code>side</code>, <code>inner</code> (sides hidden
+from outside along the radius: the inside of a mug, bowl or ring), and
+<code>top</code> + <code>cap</code> / <code>bottom</code> + <code>cap</code> on the caps, so <code>{"tag":"inner"}</code>,
+<code>{"tag":"cap_top"}</code> (a cap facing up the axis), <code>{"tag":"cap_bottom"}</code> or
+<code>{"tag":"cap"}</code> select them without ids. Tags follow their faces through
+edits (inset faces keep their cap's tags).</li>
+<li>Face count (checked against the budget first): segments x profile
+segments, plus one per cap.</li>
+<li>UVs: sides <code>u</code> around, <code>v</code> along the profile's length; caps a disk.</li>
+</ul>
+<pre><code>{"op":"revolve","name":"vase","profile":[[0,0],[0.3,0],[0.4,0.3],[0.15,0.8],[0.2,1]],"segments":24}</code></pre>
+<pre><code>{"op":"lathe","name":"cup","profile":[[0,0],[0.4,0],[0.4,1],[0.35,1],[0.35,0.1],[0,0.1]],"segments":32,"sharp":[1,2,3,4],"center":[1.5,0,0]}</code></pre>
+<pre><code>{"op":"revolve","name":"tyre_ring","profile":[[0.3,0],[0.5,0],[0.5,0.2],[0.3,0.2]],"closed":true,"segments":32,"center":[-1.5,0,0]}</code></pre>
+<p>Result (vase): <code>{"op":"revolve","object":"vase","created_objects":["vase"],"closed":true,"counts":{"vertices":97,"edges":192,"faces":97},...}</code>.
+The vase's top end is off the axis, so it is capped; select
+<code>{"tag":"cap_top"}</code>, then inset and extrude it downwards to hollow it.</p>
+<p>Errors (<code>invalid_argument</code>, <code>field</code> names the point): fewer than 2 points
+(3 closed); <code>r &lt; 0</code> (<code>profile[i]</code>); a repeated point; an interior point on
+the axis (split the shape into two revolves and <code>join</code> them, or use
+r = 0.001); a closed profile touching the axis anywhere but one segment;
+a profile that encloses no area with the axis (a flat line such as
+<code>[[0,0],[0.5,0]]</code>: give it a thickness); an open profile whose last point
+repeats the first (use <code>closed: true</code>); both open ends off the axis at the
+same height with caps on (the caps would overlap: <code>caps: false</code> for an
+open channel, or <code>closed: true</code>); a coordinate beyond 1e6; more than 1024
+points; <code>angle_deg</code> outside [0.01, 360]; <code>segments</code> below 3 on a full turn
+or above 4096; a <code>sharp</code> index past the end. Caps are tagged by the way they
+face: <code>cap_top</code> faces up the axis, <code>cap_bottom</code> down. A profile whose outline crosses itself is built with a
+warning (the surface intersects itself).</p>
+<h3 id="loft">loft</h3>
+<p>Skins two or more closed cross-sections into a new object: sword blades,
+tree trunks, bottles, table legs. <code>sections</code> lists them in order; each is
+<code>{points?, y?, offset?, scale?, rotate_deg?}</code>:</p>
+<ul>
+<li><code>points</code>: the closed outline as <code>[x, z]</code> points in the section's plane
+(the last point joins the first by itself). Omitted: the previous
+section's outline, so a taper is one outline plus a <code>scale</code> per section.
+The first section must give it.</li>
+<li><code>y</code>: height (default the section's index: 0, 1, 2, ...); <code>offset</code>:
+<code>[x, y, z]</code> added (bend a trunk sideways).</li>
+<li><code>scale</code>: a number or <code>[sx, sz]</code> in the section's plane (default 1; not 0:
+taper to a point with 0.01).</li>
+<li><code>rotate_deg</code>: a number twists the section around Y (degrees); <code>[rx, ry,
+rz]</code> (Euler, X then Y then Z) tilts it.</li>
+</ul>
+<p>Sections with fewer points are resampled to the largest count by splitting
+their longest edges, so corners stay corners. Point 0 of each section joins
+point 0 of the next, and every outline is wound the same way first, so the
+direction you list points in does not matter, and a mirrored section
+(<code>scale</code> <code>[-1, 1]</code>, <code>rotate_deg</code> <code>[180, 0, 0]</code>) is turned to match its
+neighbour instead of twisting the skin. Faces always point out.
+<code>caps</code> (true) closes both ends with flat polygons (closed manifold);
+<code>false</code> leaves a tube open at both ends. <code>name</code> defaults to <code>loft</code>, made
+unique. Faces are tagged <code>side</code>, <code>cap_start</code> (first section) and <code>cap_end</code>
+(last section), both caps also <code>cap</code>: select them with <code>{"tag":"cap_end"}</code>.
+Face count (checked against the budget first): points x (sections - 1),
+plus 2 caps.</p>
+<pre><code>{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}],"caps":true}</code></pre>
+<pre><code>{"op":"loft","name":"trunk","sections":[{"points":[[0.3,0],[0.21,0.21],[0,0.3],[-0.21,0.21],[-0.3,0],[-0.21,-0.21],[0,-0.3],[0.21,-0.21]],"y":0,"scale":1.2},{"y":0.3},{"y":1.5,"scale":0.8,"offset":[0.1,0,0]},{"y":2.5,"scale":0.5,"offset":[0.25,0,0],"rotate_deg":[0,0,-10]}]}</code></pre>
+<p>Result (blade): <code>{"op":"loft","object":"blade","created_objects":["blade"],"closed":true,"counts":{"faces":10,...},...}</code>.</p>
+<p>Errors (<code>invalid_argument</code>, <code>field</code> names the section): fewer than 2
+sections; a first section without <code>points</code>; an outline with fewer than 3
+points, a repeated point, or no area (<code>sections[k].points</code>); a scale of 0
+(<code>sections[k]</code>); a section at the same place as the previous one
+(<code>sections[k]</code>); sections that enclose no volume (<code>sections</code>). A key of
+the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
+takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
+<h3 id="create_text">create_text</h3>
+<p>Adds 3D text for signs, shop fronts, labels and titles: the string,
+extruded along Z into closed, manifold solids. The text reads along +X with
+Y up; the front faces +Z at <code>z = depth/2</code>, the back faces -Z (rotate it
+with <code>transform</code>, e.g. <code>"rotate_deg":[-90,0,0]</code> to lay it flat facing up).
+Glyphs come from the built-in font, a blocky geometric face drawn for
+meshforge (<code>A-Z a-z 0-9</code> and <code>. , ! ? - + = : ; ' " / ( ) _</code>), or from a
+TrueType font you load with <code>load_font</code> (<code>"font":"&lt;name&gt;"</code>).
+Holes (<code>o</code>, <code>a</code>, <code>8</code>, <code>A</code>) are real holes, dots (<code>i</code>, <code>!</code>, <code>:</code>) are
+separate shells, overlapping contours in a font are merged (nonzero fill),
+and every glyph is closed and manifold.
+Glyphs are not merged with each other: when letters touch or overlap
+(a tight <code>letter_spacing</code>, a script font, a kerning pair), each glyph is
+still its own closed solid, so one object holds solids that intersect.
+That renders fine; for one clean solid (e.g. for 3D printing), use
+<code>per_glyph</code> and join the parts with <code>boolean</code> <code>"mode":"union"</code>.</p>
+<ul>
+<li><code>text</code> (required): <code>\n</code> starts a new line, a tab is 4 spaces. A character
+the font lacks is left out (it advances like a space) with a warning.
+At most 10000 characters.</li>
+<li><code>size</code> (1): cap height, the height of a capital letter. Lowercase
+x-height is 5/7 of it, descenders reach 2/7 below the baseline, and
+lines are 11/7 x <code>size</code> apart.</li>
+<li><code>depth</code> (0.2): extrusion along Z, centred on z = 0.</li>
+<li><code>align</code> (<code>center</code>): each line <code>left</code> (starts at x = 0), <code>center</code> or
+<code>right</code> (ends at x = 0).</li>
+<li><code>valign</code> (<code>center</code>): <code>baseline</code> (first baseline at y = 0), <code>top</code> (first
+cap top at 0), <code>center</code> (first cap top to last baseline, centred) or
+<code>bottom</code> (last baseline at 0).</li>
+<li><code>letter_spacing</code> (0, -1..=10): extra space between letters as a
+fraction of <code>size</code>; negative tightens (below -1/7, letters can touch; a
+warning says so). <code>line_spacing</code> (1) scales the line distance.</li>
+<li><code>per_glyph</code> (false): one object per glyph, named <code>name/0</code>, <code>name/1</code>, ...
+in the order of the drawn characters (the text without whitespace, or
+<code>text.drawn</code> when some are missing), so each letter can be moved,
+coloured or animated alone. The names are listed once, in
+<code>created_objects</code>. Default: one object.</li>
+<li><code>center</code> ([0,0,0]) moves the laid-out text; <code>name</code> defaults to <code>text</code>,
+made unique.</li>
+<li><code>font</code> (<code>builtin</code>): or the <code>name</code> of a <code>load_font</code>. <code>size</code> is the
+font's cap height (from its OS/2 table, else the height of <code>H</code>); its
+own advances and <code>kern</code> pairs space the letters.</li>
+<li><code>bevel</code> (0): rounds or chamfers the front and back edges by this width
+(and depth); at most 0.45 x <code>depth</code> (wider is narrowed, with a warning).
+Where a glyph's strokes are too thin for it the bevel is narrowed for
+that glyph (<code>text.bevel_reduced</code> lists them, with a warning).
+<code>bevel_segments</code> (2, 1..=16): rings across it, 1 = a flat chamfer.
+Text is built on a fine grid (7168 steps per cap height in the built-in
+font, 16 per font unit in a loaded one): a
+bevel narrower than one step is left out, and a narrow bevel gets fewer
+rings, so that no two rings fall on the same grid point. Each warns
+(<code>bevel ... left out on ...</code>, <code>bevel_segments N lowered to M</code>).</li>
+<li><code>curve_segments</code> (8, 1..=64): straight pieces per curve of a loaded
+font's outlines (flat curves get 1). A glyph may have at most 50000
+points once flattened (composite glyphs count every part they use), a
+text's distinct glyphs at most 1000000 points together, and its outlines
+at most a fixed amount of work (about a second of CPU); past any of
+these, the command fails (field <code>curve_segments</code>, "too
+complex"), so a damaged or hostile font cannot stall a session.</li>
+</ul>
+<p>Every face carries one built-in tag (see "Tags"): <code>front</code>, <code>back</code>,
+<code>side</code> or <code>bevel</code>, so
+<code>{"select":{"tag":"front"}}</code> then <code>set_material</code> paints the letter faces
+and leaves the sides alone. Built-in glyphs without a bevel have caps made
+of the font's cells (quads and half-cell triangles); otherwise caps are
+triangulated. The object has generated UVs (front and back planar in units
+of <code>size</code>, sides along each edge). The face count is known
+from the text before anything is built (the face budget checks it exactly;
+with <code>per_glyph</code> all glyphs together count against <code>max_faces</code>).</p>
+<pre><code>{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}</code></pre>
+<pre><code>{"op":"create_text","text":"Bakery\nfresh daily","name":"shopfront","size":0.3,"depth":0.06,"align":"left","valign":"top","center":[-1.5,2.4,0.26]}</code></pre>
+<pre><code>{"op":"create_text","text":"WIN!","name":"title","per_glyph":true,"letter_spacing":0.1}</code></pre>
+<pre><code>{"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}</code></pre>
+<p>Result (582 bytes): <code>{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}</code>.
+<code>text.drawn</code> (the drawn characters in order) is sent only when it differs
+from the text without whitespace, i.e. when some characters are missing.</p>
+<p>Errors: <code>invalid_argument</code> (field <code>text</code>) for text with nothing to draw
+(only spaces, or no character the font has) or over 10000 characters;
+(field <code>size</code>, <code>depth</code>) outside 0.0001..=10000, (field <code>line_spacing</code>)
+for values that are not &gt; 0;
+<code>object_exists</code> if <code>name</code> (or one of <code>name/0</code>, <code>name/1</code>, ...) is taken;
+<code>budget_exceeded</code> (field <code>text</code>) when the text has more faces than
+<code>max_faces</code>; <code>invalid_argument</code> (field <code>font</code>) for a font that is not
+loaded (the hint shows <code>load_font</code>), (field <code>bevel</code>) for a negative bevel,
+(field <code>letter_spacing</code>) outside -1..=10; (field <code>curve_segments</code>) for a
+glyph that is too complex, and (field <code>font</code>) for a font whose outlines
+make no valid mesh (both name the character).</p>
+<h3 id="load_font">load_font</h3>
+<p>Loads a TrueType font (<code>.ttf</code>, or an <code>.otf</code> with TrueType <code>glyf</code>
+outlines) for <code>create_text</code>'s <code>font</code>. Fonts with CFF (PostScript)
+outlines are not supported yet; convert them to TrueType outlines first
+(e.g. with fonttools). <code>data</code> is the file's bytes, base64; the meshforge
+CLI also takes <code>"path"</code> and reads the file for you (the library and wasm
+never touch files). <code>name</code> defaults to <code>font</code>; loading a name again
+replaces that font (with a warning). Fonts stay in the session and are
+not undo steps; a session holds at most 8 fonts of at most 32 MB each
+(reusing a name replaces that font). No fonts ship with meshforge: bring
+one whose licence lets you use it in your game.</p>
+<p>A server that hosts sessions for others must keep refusing <code>path</code> (the
+library does): only a local tool such as the CLI should turn a path into
+<code>data</code>, or a client could make the server read its files.</p>
+<pre><code>{"op":"load_font","name":"sign","data":"AAEAAAAIAIAAAwAA..."}</code></pre>
+<pre><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code></pre>
+<p>Then <code>{"op":"create_text","text":"Old Mill","font":"sign","size":0.4,"depth":0.08,"bevel":0.01}</code>
+sets text in it.</p>
+<p>Result: <code>{"op":"load_font","font":{"name":"sign","family":"My Font","glyphs":412,"units_per_em":1000,"cap_height_em":0.7,"bytes":81234,"loaded":["sign"]},...}</code></p>
+<p>Errors: <code>invalid_argument</code> (field <code>data</code>) for bytes that are not a font
+(WOFF / WOFF2 must be decompressed first) or a font without outlines;
+(field <code>font</code>) for a font with CFF / CFF2 outlines (the hint says how to
+convert it);
+(field <code>path</code>) when <code>path</code> reaches the library instead of the CLI; (field
+<code>name</code>) for an empty name or <code>builtin</code>, or a ninth font; (field <code>data</code>)
+for data over 32 MB. Builds without the <code>ttf</code> cargo
+feature answer <code>unsupported_op</code>.</p>
+<h3 id="create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</h3>
+<p>Rigging: rig a model inside the session, and re-rig it after editing it. A
+<strong>skeleton</strong> is a named list of joints; objects bound to one carry skin
+weights, and <code>export_glb</code> writes them as a glTF skin (three.js, Godot,
+Unity and Blender read it). <code>import_gltf</code> of a rigged <code>.glb</code> keeps its
+skeleton, named like the import (<code>name</code>, else <code>skeleton</code>, made unique);
+<code>query</code> lists skeletons with their joint counts.</p>
+<p><code>create_skeleton</code> makes one from joints <code>{name, parent?, head, tail?}</code>,
+parents first. <code>head</code> is where the joint sits; a joint with children ends
+at the child it points to, and a joint without children ends at its
+<code>tail</code> (a <code>&lt;name&gt;_end</code> tip joint is added there; tips never take weight).
+Binds have no rotation. Joints named like helpers (<code>root</code>, <code>ik_*</code>,
+<code>socket_*</code>) take no weight: the result warns.</p>
+<pre><code>{"op":"create_skeleton","name":"leg_rig","joints":[{"name":"thigh","head":[0,1,0]},{"name":"shin","parent":"thigh","head":[0,0.5,0],"tail":[0,0,0]}]}</code></pre>
+<p>Result: <code>"skeleton":{"name":"leg_rig","joints":3,"tips":["shin_end"]}</code>.
+A bone of zero length (a <code>tail</code> at its own <code>head</code>, or a child at its
+parent's <code>head</code>) is an error. A joint named like a tip marker (a name
+ending in <code>end</code>, such as <code>legend</code>, or a hand finger 4 such as
+<code>LeftHandIndex4</code>) takes no weight, and the result warns.</p>
+<p><code>auto_weights</code> solves bone-heat weights for <code>objects</code> together (a body
+and its separate parts) against a skeleton: <code>skeleton</code> names one in the
+session, or inline <code>joints</code> make a new one, which <code>skeleton</code> names
+(default: <code>skeleton</code>, made unique). Without either, the session's only skeleton is
+used. The objects are bound to the skeleton and earlier weights are
+replaced, so run it again after editing (new vertices from <code>extrude</code>,
+<code>subdivide</code> and the like start without weights). Up to 4 influences per
+vertex, summing to 1.</p>
+<p>With several objects (or one object of several pieces), each piece is
+sorted first. Large pieces and pieces that enclose a joint of their own
+(hands, a head, trousers around the legs) are solved as the body; a joint
+on another piece's surface (a wrist at a sleeve's end cap) belongs to the
+piece it sits inside. Those pieces get the same weights as when weighted
+alone, unless one hides a bone from another. Small pieces that enclose no
+joint (shoes, a collar, buttons) copy the weights of the body surface
+nearest them, so they move with it; weighted alone, such a piece is its
+own body. A mirror-built figure weights symmetrically.</p>
+<p>Each joint's weight stays near its bone: it fades out along the surface
+within about one limb radius of the joint's own region, and a joint
+gives no weight where its bone cannot be seen through the body (no arm
+weight on the torso below the armpit, none from one finger on the next).
+Options: <code>profile</code> (<code>default</code>; <code>correctives_runtime</code> for runtimes that
+apply pose-driven corrective shapes; <code>hlab</code> for the pre-0.4 default,
+tuned to MakeHuman's weights, with the hip crease, clavicle and
+face passes and no reach cap) and <code>shoulder_style</code> (<code>heat</code>, or
+<code>correctives</code>). It is one undo
+step (with the skeleton it made). Builds without the <code>weights</code> cargo
+feature answer <code>unsupported_op</code>.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"arm","radius":0.2,"height":2,"segments":12,"center":[0,1,0]},
+  {"op":"loop_cut","object":"arm","select":{"edges":"vertical"},"cuts":7},
+  {"op":"create_skeleton","name":"arm_rig","joints":[{"name":"upper","head":[0,0,0]},{"name":"lower","parent":"upper","head":[0,1,0],"tail":[0,2,0]}]},
+  {"op":"auto_weights","objects":["arm"],"skeleton":"arm_rig"}
+]</code></pre>
+<p>Brief result line:
+<code>{"op":"auto_weights","object":"arm","ok":true,"skin":{"skeleton":"arm_rig","objects":1,"vertices":108,"weighted":108,"unweighted":0,"max_influences":2,"joints":3,"joints_used":2}}</code>.
+<code>unweighted</code> is 0, or a warning says how many vertices will not move. A
+full reply adds <code>skin.detail</code>: <code>dominant</code> (per joint, the vertices whose
+largest weight is on it), <code>objects</code> (<code>name</code>, <code>vertices</code>) and
+<code>fallback_used</code>.</p>
+<p>Inline joints, for a quick rig of a new prop (a bending pole):</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"pole","radius":0.05,"height":2,"segments":8,"center":[2,1,0]},
+  {"op":"loop_cut","object":"pole","select":{"edges":"vertical"},"cuts":5},
+  {"op":"auto_weights","objects":["pole"],"skeleton":"pole_rig","joints":[{"name":"base","head":[2,0,0]},{"name":"top","parent":"base","head":[2,1,0],"tail":[2,2,0]}]}
+]</code></pre>
+<p><code>transfer_weights</code> copies weights from a skinned object (<code>from</code>, here
+the arm weighted above) onto
+<code>object</code> (a sleeve, a prop held in a hand, an edited copy) by the closest
+source surface, filling the rest by inpainting, and binds it to the same
+skeleton. <code>exclude_joints</code> lists joint name prefixes the result must not
+use (<code>hair_</code> on a shirt). Full replies add <code>matched</code> and <code>inpainted</code>
+vertex counts to <code>skin.detail.objects</code>.</p>
+<pre><code>[
+  {"op":"duplicate","object":"arm","name":"sleeve","scale":[1.1,1,1.1],"pivot":[0,1,0]},
+  {"op":"transfer_weights","object":"sleeve","from":"arm"}
+]</code></pre>
+<pre><code>{"op":"transfer_weights","object":"sleeve","from":"arm","exclude_joints":["lower"]}</code></pre>
+<p>Errors: <code>invalid_argument</code> with a hint: field <code>joints</code> (a parent listed
+after its child, missing, or the joint itself; a repeated or empty name;
+a zero-length bone; over 1024 joints), <code>skeleton</code> (no such
+skeleton, a new skeleton's name already taken, several skeletons and none
+named, over 1024 joints, or no joint that can take weight), <code>objects</code> (empty, repeated, or
+an object without faces), <code>from</code> (not skinned, or the same object),
+<code>exclude_joints</code> (a prefix that matches no joint; the hint lists them).
+<code>budget_exceeded</code> (<code>"limit_kind":"weights"</code>) when live vertices x
+deforming joints is over 67108864: decimate first, or use fewer joints.</p>
+<h3 id="shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</h3>
+<p>Fitting one object onto another: a garment or hair onto a body, a part onto
+a surface. The target is read as export writes it (its modifier stack
+evaluated); the object's own vertices move. These commands never add
+faces.</p>
+<p><code>shrinkwrap</code> moves the object's vertices onto <code>target</code>'s surface, plus
+<code>offset</code> along the target's normal (negative goes inside), keeping the
+topology. <code>mode</code>: <code>nearest</code> (default) takes each vertex's closest surface
+point; <code>project</code> follows the vertex's own normal line, either way, to the
+nearest hit (vertices whose line misses stay, counted as <code>missed</code>).
+<code>select</code> (a selector, see <code>select</code>) wraps only those faces' vertices;
+without it the whole object wraps (the current selection is not used).
+<code>smooth</code> (0 to 100 passes) then evens out vertices the wrap bunched up:
+each pass moves every wrapped interior vertex halfway to its neighbours'
+mean and back onto the offset surface (border vertices of an open object
+stay put). The offset follows smooth normals (faces meeting at more than 60
+degrees keep their own), so a shell over a body is smooth and one over a box
+keeps flat sides; a vertex whose closest point is on an edge or corner of the
+target is offset along the direction from that point towards it, so the
+shell rounds the target's creases instead of bunching vertices on them or
+leaving gaps. Give the tube enough
+rings (<code>loop_cut</code>) to follow the body between them.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"capsule","name":"doll","radius":0.15,"height":0.8,"segments":24,"rings":6,"center":[5,0.4,0]},
+  {"op":"create_primitive","kind":"cylinder","name":"jacket","radius":0.12,"height":0.3,"segments":24,"capped":false,"center":[5,0.4,0]},
+  {"op":"loop_cut","object":"jacket","select":{"edges":"vertical"},"cuts":5},
+  {"op":"shrinkwrap","object":"jacket","target":"doll","offset":0.01,"smooth":2},
+  {"op":"check_poke_through","object":"jacket","against":"doll","clearance":0.009}
+]</code></pre>
+<p>Brief result lines:
+<code>{"op":"shrinkwrap","object":"jacket","ok":true,"fit":{"target":"doll","moved":168,"max_displacement":0.040004,"flipped":0}}</code> and
+<code>{"op":"check_poke_through","object":"jacket","ok":true,"poke_through":{"against":"doll","clean":true,"vertices":168,"inside":0,"max_depth":0,"crossings":0}}</code>.
+<code>fit</code> says how many vertices <code>moved</code>, the largest move
+(<code>max_displacement</code>), and how many faces turned over (<code>flipped</code>, with up to
+8 ids in <code>flipped_faces</code> and a warning): a fold where the wrap pulled a
+face inside out. <code>degenerate</code> (faces left with zero area) and
+<code>self_intersections</code> (face pairs of the object the wrap made cross) appear,
+with a warning, when they are not 0. Fix it with <code>smooth</code>, a larger <code>offset</code>, or by wrapping
+only the part near the body with <code>select</code>.</p>
+<p><code>snap_to_surface</code> places a whole part: it moves the object so its <code>anchor</code>
+lands on the closest point of <code>target</code>'s surface (plus <code>offset</code> along the
+normal). <code>anchor</code>: <code>min_y</code> (default: the centre of the bounding box's
+bottom, where a part stands), <code>center</code>, <code>origin</code> (the world origin, for
+parts modelled around it) or a point <code>[x, y, z]</code>. <code>align_normal</code> also
+turns the object about the anchor so its <code>axis</code> (default <code>y</code>) points along
+the surface normal: a hair clump grows out of the scalp, a button lies
+flat on a coat. Result: <code>snap</code> <code>{target, point, normal, translate,
+rotation_deg}</code>; for the clump below, brief:
+<code>"snap":{"target":"doll","point":[5.1358,0.67386,0.052687],"normal":[0.91627,0.1848,0.35537],"translate":[-0.11422,-0.016138,-0.047313],"rotation_deg":79.35}</code>.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cone","name":"clump","radius":0.03,"height":0.12,"segments":8,"center":[5.25,0.75,0.1]},
+  {"op":"snap_to_surface","object":"clump","target":"doll","anchor":"min_y","align_normal":true}
+]</code></pre>
+<p><code>check_poke_through</code> reports where <code>object</code> (a garment) and <code>against</code> (a
+body, closed) pass through each other, and changes nothing (no undo step).
+Two measures:</p>
+<ul>
+<li><code>inside</code>: garment vertices inside the body, or closer to its surface
+than <code>clearance</code> (default 0; pass the <code>offset</code> you wrapped with, a little
+less). Inside/outside is decided by the body's surface orientation, so
+the body must be closed (a warning says when it is not). <code>samples</code> lists
+the deepest <code>limit</code> (default 5, at most 64) as <code>{vertex, position,
+depth}</code>, deepest first; <code>depth</code> is how far past the allowed surface the
+vertex is, and <code>max_depth</code> the largest.</li>
+<li><code>crossings</code>: garment triangles that pass through body triangles (skin
+poking out between garment vertices shows here even when every garment
+vertex is outside). <code>crossing_points</code> lists up to <code>limit</code> places where
+they cross, spread over all of them. Touching surfaces do not count.
+The count stops after 20 million triangle-pair tests (a huge garment, or
+one large triangle over a dense body): then <code>"complete":false</code> and a
+warning say <code>crossings</code> is a lower bound.</li>
+</ul>
+<p>The garment is read as its own mesh (its cage, so <code>samples</code> ids are its
+vertex ids), the body as export writes it (modifiers applied).</p>
+<p><code>clean</code> is true when both are 0. To fix a dirty fit, <code>shrinkwrap</code> again
+with a larger <code>offset</code> (or <code>select</code> the region around the samples), or add
+rings so the garment follows the body more closely.</p>
+<pre><code>{"op":"check_poke_through","object":"jacket","against":"doll","clearance":0.009,"limit":3}</code></pre>
+<p>Errors: <code>invalid_argument</code> with a hint: <code>target</code> / <code>against</code> (the object
+itself, or an object without faces), <code>offset</code> (not finite), <code>smooth</code> (over
+100), <code>clearance</code> (negative), <code>limit</code> (outside 1..64); <code>parse</code> for an
+unknown <code>mode</code>, <code>anchor</code> or <code>axis</code>.</p>
+<h3 id="place-align-check_contacts">place / align / check_contacts</h3>
+<p>Putting parts on other parts, and a check that fails a build with floating
+parts. Geometry is read as export writes it (modifier stacks evaluated);
+the moved objects' own vertices move. None of these add faces.</p>
+<p><code>place</code> drops <code>object</code> along <code>direction</code> (default <code>[0,-1,0]</code>, straight
+down) until it rests on <code>on</code> (one object or a list: <code>["bank_l","bank_r"]</code>).
+<code>contact</code>:</p>
+<ul>
+<li><code>full</code> (default): the object's base reaches the lowest surface under its
+whole footprint, so no corner floats; where the ground rises, it goes into
+the object (<code>embed_max</code> says how deep). For buildings on terrain, props on
+floors, rails on a deck. Exact on triangle meshes: the footprint's
+corners, the surface's vertices inside it and every surface edge crossing
+its outline are measured.</li>
+<li><code>first</code>: stops at the first touch, like a lid set down, or a deck across
+two banks of different height (with <code>full</code> a span over a valley would
+drop into it).</li>
+</ul>
+<p><code>sink</code> (default 0) then pushes it that much further in: houses on terrain
+want a few centimetres so no gap shows at the walls. A negative sink
+leaves a gap of that size (a warning says so; <code>check_contacts</code> then sees
+the part floating unless the gap is within its tolerance).</p>
+<p><code>full</code> measures under the footprint's outline (the convex hull of the
+base): a table's legs over a dip go down to the dip, so the high side
+buries them. When the ground under the footprint rises more than half the
+object's height, a warning says so and suggests <code>"contact":"first"</code>.
+<code>at</code> <code>[x, z]</code> first moves the centre of <code>object</code>'s box there (vertical
+directions only). <code>align_normal</code> tilts it so its up side follows the
+surface under its footprint (a rock on a slope). <code>with</code> lists objects moved
+(and tilted) the same way: rails riding on their deck.</p>
+<p><code>snap_to_surface</code> is the other way to put one part on another: it moves one
+anchor point to the <em>closest</em> surface point, in any direction (a button on
+a curved chest); <code>place</code> rests a whole footprint along a direction.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"hill","nx":8,"ny":8,"size_x":20,"size_y":20},
+  {"op":"transform","object":"hill","target":"object","rotate_deg":[-90,0,0]},
+  {"op":"displace","object":"hill","noise":{"seed":3,"amplitude":0.4,"frequency":0.2}},
+  {"op":"create_primitive","kind":"cube","name":"cottage","size":[3,2.5,3],"center":[-5,6,-5]},
+  {"op":"place","object":"cottage","on":"hill","sink":0.05}
+]</code></pre>
+<p>Result <code>placement</code>: <code>on</code>, <code>moved</code> (the translation), <code>gap_closed</code> (how far
+it moved to reach the surface, before <code>sink</code>; positive: it floated that
+high), <code>sink</code>, <code>contact_points</code> (up to 4: where the base meets the lowest
+ground, or the first touch), <code>embed_max</code> (<code>full</code>: how deep the highest
+ground under the footprint goes into it, the sink included), <code>missed</code>
+(<code>full</code>: footprint corners with nothing under them: an overhang, also a
+warning) and <code>rotation_deg</code> (<code>align_normal</code>).</p>
+<p><code>align</code> moves <code>object</code> (and <code>with</code>) along one <code>axis</code> so its box's <code>mode</code>
+side (<code>min</code>, <code>center</code> (default), <code>max</code>) lines up with <code>to</code>'s <code>target_mode</code>
+side (default: the same as <code>mode</code>), plus <code>offset</code>:</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"toybox","size":1,"center":[8,0.5,0]},
+  {"op":"create_primitive","kind":"cube","name":"toybox_lid","size":[1.1,0.1,1.1],"center":[9,3,1]},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"y","mode":"min","target_mode":"max"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"x"},
+  {"op":"align","object":"toybox_lid","to":"toybox","axis":"z"}
+]</code></pre>
+<p><code>check_contacts</code> is the lint that ends a build. It changes nothing (no undo
+step). <code>objects</code> (default <code>"*"</code>, every object; the ground is always
+added), <code>ground</code> (the terrain object; default the plane y = 0), <code>tolerance</code> (default 0.002: surfaces
+closer than this touch). Every pair whose boxes come within the tolerance
+is one of:</p>
+<ul>
+<li><code>contact</code>: the surfaces are within <code>tolerance</code> (a part sunk less than that
+into another counts too);</li>
+<li><code>intersecting</code>: the surfaces cross, or one is inside the other by more
+than the tolerance. Containment needs a <strong>closed</strong> container: an open
+mesh (a terrain sheet, a tube without caps) cannot hold anything
+"inside", so a part within an open mesh's box counts as a gap, with a
+warning;</li>
+<li><code>gap</code>: near boxes, but <code>distance</code> apart.</li>
+</ul>
+<p>Contact pairs also carry <code>support</code> (vertices of either object within the
+tolerance of the other; 1 when an edge rests across an edge) and <code>spread</code>
+(how far apart those points are: 0 for a single point, about the base's
+diagonal for a box on a floor). An object floats when no chain of contacts
+or intersections links it to the ground (an object whose lowest point is
+within the tolerance of y = 0 and whose top is not buried below it, or the
+<code>ground</code> object): a deck and its
+rails hanging together above the banks all float. <code>floating</code> lists them:
+<code>{object, gap, below, group, fix}</code>: how far its group must drop to touch
+<code>below</code>, the group's base (<code>group</code>, on the other members) and, on the base,
+a <code>fix</code>: a <code>place</code> command (with <code>with</code> for the group), or <code>transform</code>s
+down to y = 0.</p>
+<p><code>require</code> <code>{"floating":0}</code> (or any count, and <code>"intersecting":n</code>, where
+pairs with the ground do not count) makes the command fail with
+<code>check_failed</code> when more are found. Put it last in a build batch. CLI
+(<code>meshforge apply</code>): nothing lands, the session stays as it was until the
+check passes. Runtime (<code>meshforge.js</code>): the build stays (the reply says
+<code>rolled_back: false</code>): <code>s.undo()</code> it, or run the fixes and check again.
+<code>"min_support": s</code> (world units, e.g. 0.05) also requires each contact
+that holds a part up to spread at least <code>s</code> (see <code>spread</code> below), so a
+part balanced on a single vertex or a sliver floats; intersecting pairs
+always hold.</p>
+<pre><code>{"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}</code></pre>
+<p>A floating rail fails like this:
+<code>{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}</code>.
+Run the <code>fix</code>, then check again. Result <code>contacts</code>: <code>objects</code>, <code>ground</code>,
+<code>tolerance</code>, the pair counts <code>contact</code>, <code>intersecting</code>, <code>gap</code>, <code>floating</code>,
+and in full replies <code>pairs</code> (<code>{a, b, kind, distance, support, spread}</code>,
+the first <code>limit</code>, default 64).</p>
+<p>Errors: <code>invalid_argument</code> with a hint: <code>on</code> (the object itself, <code>"*"</code>,
+an object without faces), <code>at</code> (nothing of <code>on</code> under the object:
+<code>valid_range</code> gives the surface's extent; or <code>at</code> with a sideways
+<code>direction</code>), <code>direction</code> (zero), <code>sink</code> /
+<code>offset</code> (not finite), <code>with</code> (the object or a target), <code>to</code> (the object
+itself), <code>tolerance</code> (negative), <code>limit</code> (outside 1..1024).</p>
+<h3 id="pose">pose</h3>
+<p>Bends a skinned object so you can see the rig work. <code>rotations</code> maps
+joint names to <code>[rx, ry, rz]</code>: Euler angles applied about X, then Y, then
+Z, in the joint's own bind frame (for <code>create_skeleton</code> joints, whose binds
+have no rotation, that is the world axes), about the joint, on top of its
+bind pose; children follow. Degrees by default (<code>"degrees":false</code>:
+radians). Joints not named stay in bind pose. Give <code>object</code> for one
+object, or <code>"skeleton":"rig"</code> instead to pose every object bound to that
+skeleton (a body and its clothes) in one undo step; the result's
+<code>pose.objects</code> lists them.</p>
+<p>The pose is stored on the object and is non-destructive: the object's
+mesh (the bind pose, which edits and selectors act on) and its weights
+do not change. Selectors and edits always use the bind pose, so
+<code>faces_facing</code>, <code>in_box</code>, ids and directions refer to the rest shape, not
+the bent one. The preview (CLI <code>preview</code>, the browser runtime's buffers),
+<code>query</code>'s <code>pose</code> (with <code>include</code> <code>bbox</code>), <code>export_glb</code>'s <code>pose_clip</code> and
+<code>export_stl</code>'s <code>posed</code> show it; everything else (<code>bbox</code>, <code>volume</code>, the
+objects summary, which adds <code>"posed":true</code>) stays the bind pose, as plain
+<code>export_glb</code> writes it.
+The posed mesh is linear blend skinning of the evaluated stack
+(<code>p' = sum w_j * posed_j * bind_j^-1 * p</code>); the trigonometry is
+portable, so native and wasm give the same bits. A pose is one undo
+step, it survives edits (it applies to the edited mesh), and
+<code>"reset":true</code> returns to the bind pose exactly. <code>"merge":true</code> keeps the
+joints already posed and sets only the ones given; otherwise the
+rotations replace the whole pose. <code>join</code> keeps the pose when every part
+has the same one (else it warns and the result is in bind pose);
+<code>auto_weights</code> / <code>transfer_weights</code> onto another skeleton clear it, with a
+warning.</p>
+<p>Bending the arm weighted above at its elbow:</p>
+<pre><code>{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}</code></pre>
+<p>Result: <code>"pose":{"skeleton":"arm_rig","rotations":{"lower":[60,0,0]},"bbox":{...},"bind_bbox":{...},"max_offset":1.02,"volume":0.24,"closed":true}</code>:
+<code>bbox</code> is the posed box, <code>bind_bbox</code> the rest pose's, <code>max_offset</code> the
+farthest any vertex moved (0 means the pose moved nothing), and <code>volume</code>
+/ <code>closed</code> the posed mesh's.</p>
+<pre><code>{"op":"pose","object":"arm","rotations":{"upper":[0,0,15]},"merge":true}</code></pre>
+<pre><code>{"op":"export_glb","objects":["arm"],"pose_clip":true,"path":"out/arm_posed.glb"}</code></pre>
+<pre><code>{"op":"pose","skeleton":"arm_rig","rotations":{"lower":[30,0,0]}}</code></pre>
+<pre><code>{"op":"pose","skeleton":"arm_rig","reset":true}</code></pre>
+<p>Warnings: a posed joint that moves no vertex (no weight on it or below
+it: tips and helpers; rotate the parent), other objects bound to the
+same skeleton that are not in the same pose (pose a body's clothes too,
+or pose by <code>skeleton</code>), and a pose that cannot show because a modifier
+dropped the skin weights (also in <code>query</code>).
+Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (not skinned: run
+<code>auto_weights</code> first; or neither <code>object</code> nor <code>skeleton</code>), <code>skeleton</code>
+(both given, no such skeleton, or nothing bound to it), <code>rotations</code> (a joint the skeleton does not have:
+the hint lists the joints and the nearest names; no joints given; a
+non-finite angle), <code>reset</code> (with rotations or merge).</p>
+<h2 id="batches">Batches</h2>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"a"},
+  {"op":"select","object":"a","select":{"faces_facing":[0,1,0]}},
+  {"op":"transform","object":"a","translate":[0,0.5,0]}
+]</code></pre>
+<h2 id="error-codes">Error codes</h2>
+<p><code>meshforge ops --all</code> (or <code>meshforge::command::schema::ops_schema()</code>) gives
+every op's fields with types, defaults and ranges, the selector keys and
+these codes with their fields, generated from the parser.</p>
+<div class="table"><table>
+<thead><tr><th>code</th><th>meaning</th></tr></thead>
+<tbody>
+<tr><td><code>parse</code></td><td>not JSON, unknown <code>op</code>, unknown or missing field, wrong type; <code>field</code> is the full path of the bad key (<code>noise.seed</code>, <code>modifier.count</code>, <code>select.max_angle_deg</code>) and <code>expected</code> its type (<code>int</code>, <code>number[3]</code>, or for an unknown modifier type <code>one of subdivide, mirror, ...</code>; a number outside the field's bound adds it: <code>"expected":"int, count &gt;= 1"</code> for <code>"count":-3</code>): <code>{"code":"parse","field":"noise.seed","expected":"int","message":"invalid command: noise.seed: invalid type: string \"x\", expected u32 (expected int)"}</code></td></tr>
+<tr><td><code>unknown_object</code></td><td>no such object; <code>available</code> lists the names</td></tr>
+<tr><td><code>object_exists</code></td><td>the name is taken; <code>free_name</code> is one that is free (<code>"crate.1"</code>, <code>"crate.2"</code>, ...)</td></tr>
+<tr><td><code>face_not_found</code>, <code>vertex_not_found</code></td><td>a bad id; the message gives the valid range</td></tr>
+<tr><td><code>edge_not_found</code></td><td>the two vertices are not joined by an edge</td></tr>
+<tr><td><code>empty_selection</code></td><td>the command needs a selection (or explicit ids)</td></tr>
+<tr><td><code>invalid_argument</code></td><td>a value is out of range; <code>field</code> and <code>reason</code> say which, <code>valid_range</code> what is accepted (from the field's own bound where it has one: <code>set_modifier</code> <code>"set":{"count":-1}</code> gives <code>"field":"set.count","reason":"must be a whole number with count &gt;= 1, got -1","valid_range":"count &gt;= 1"</code>), <code>hint</code> what to do</td></tr>
+<tr><td><code>budget_exceeded</code></td><td>the command (or import) would make more than <code>max_faces</code> faces in one object (<code>"limit_kind":"object"</code>), or with <code>"limit_kind":"total"</code> push all objects past <code>max_total_faces</code>; <code>estimated_faces</code>, <code>limit</code>, <code>field</code> (the argument to lower) and <code>hint</code>; nothing was allocated. <code>auto_weights</code> / <code>transfer_weights</code> use <code>"limit_kind":"weights"</code>: live vertices x deforming joints over a fixed cap of 67108864 (<code>estimated_faces</code> holds that product)</td></tr>
+<tr><td><code>not_implemented</code></td><td>the op is part of the API but not in this build yet</td></tr>
+<tr><td><code>unsupported_op</code></td><td>this meshforge build was compiled without the cargo feature the op needs (<code>boolean</code> needs <code>boolean</code>, <code>uv_unwrap</code> needs <code>uv</code>, <code>decimate</code> needs <code>decimate</code>); <code>op</code>, <code>feature</code> and <code>hint</code> say which; nothing changed</td></tr>
+<tr><td><code>op_failed</code></td><td>the kernel refused the edit; <code>reason</code> says why</td></tr>
+<tr><td><code>check_failed</code></td><td>a check's <code>require</code> was not met (<code>check_contacts</code>); <code>reason</code> says what, <code>failures</code> lists <code>{object, problem, detail, fix}</code> per object (<code>fix</code>: a ready command or batch); nothing changed, and a batch that ends in the check changes nothing either</td></tr>
+<tr><td><code>import</code>, <code>export</code></td><td>file decoding / encoding failed</td></tr>
+<tr><td><code>unknown_checkpoint</code></td><td>no checkpoint has that name; <code>available</code> lists them</td></tr>
+<tr><td><code>checkpoint_limit</code></td><td>a new checkpoint would go over the checkpoint memory cap (<code>"limit_kind":"memory"</code>) or count (<code>"count"</code>); <code>would_hold</code>, <code>limit</code>, <code>checkpoints</code> (largest first); nothing changed, drop one with <code>drop_checkpoint</code></td></tr>
+<tr><td><code>nothing_to_undo</code>, <code>nothing_to_redo</code></td><td>the undo / redo history is empty</td></tr>
+<tr><td><code>internal</code></td><td>a kernel bug; the command was rolled back</td></tr>
+</tbody></table></div>
+</main>
+<footer><p>meshforge is built with AI coding agents. MIT OR Apache-2.0. <a href="https://partii.games">made by Partii</a></p></footer>
+</body>
+</html>
