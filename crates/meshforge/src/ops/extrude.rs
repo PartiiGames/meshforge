@@ -46,29 +46,31 @@ pub fn extrude_faces(
     distance: Scalar,
 ) -> Result<ExtrudeResult, TopologyError> {
     let nf = mesh.f_he.len();
-    let mut in_region = vec![false; nf];
+    // Region index of each face slot (NONE outside the region). Lookups
+    // below touch only region faces; the per-mesh arrays here are kept to
+    // this one (no per-half-edge or per-face-normal dense arrays), so a call
+    // on a big mesh with a small region touches few fresh pages.
+    let mut reg_idx = vec![NONE; nf];
     let mut region: Vec<u32> = Vec::with_capacity(faces.len());
     for &f in faces {
         if !mesh.is_face_alive(f) {
             return Err(TopologyError::DeadElement);
         }
-        if !in_region[f.index()] {
-            in_region[f.index()] = true;
+        if reg_idx[f.index()] == NONE {
+            reg_idx[f.index()] = region.len() as u32;
             region.push(f.0);
         }
     }
-    let is_reg = |f: u32| f != NONE && in_region.get(f as usize).copied().unwrap_or(false);
+    let is_reg = |f: u32| f != NONE && reg_idx.get(f as usize).is_some_and(|&i| i != NONE);
 
     // Region border half-edges (inside a region face, twin outside).
     let nh0 = mesh.he.len();
-    let mut bidx = vec![NONE; nh0];
     let mut bhe: Vec<u32> = Vec::new();
     for &f in &region {
         let h0 = mesh.f_he[f as usize];
         let mut h = h0;
         loop {
             if !is_reg(mesh.he[(h ^ 1) as usize].face) {
-                bidx[h as usize] = bhe.len() as u32;
                 bhe.push(h);
             }
             h = mesh.he[h as usize].next;
@@ -78,6 +80,23 @@ pub fn extrude_faces(
         }
     }
     let nb = bhe.len();
+    // Border index of a half-edge (NONE if not a border half-edge): a sorted
+    // (half-edge, index) table, nb entries instead of one slot per half-edge.
+    let mut bsorted: Vec<(u32, u32)> = bhe
+        .iter()
+        .enumerate()
+        .map(|(k, &h)| (h, k as u32))
+        .collect();
+    bsorted.sort_unstable();
+    let bidx = |h: u32| -> u32 {
+        match bsorted.binary_search_by_key(&h, |e| e.0) {
+            Ok(i) => bsorted[i].1,
+            Err(_) => NONE,
+        }
+    };
+    // nb vertex copies, 2 * nb edges (one vertical, one top per border
+    // half-edge), nb side faces: grow each array at most once.
+    mesh.reserve_grow(nb, 2 * nb, nb);
 
     // Fans: each border half-edge `o` starts one selected fan at from(o);
     // walking backwards around the vertex through selected faces ends at an
@@ -94,8 +113,9 @@ pub fn extrude_faces(
         let mut steps = 0usize;
         loop {
             let p = mesh.he[x as usize].prev;
-            if bidx[p as usize] != NONE {
-                end_fan[bidx[p as usize] as usize] = k as u32;
+            let bp = bidx(p);
+            if bp != NONE {
+                end_fan[bp as usize] = k as u32;
                 break;
             }
             x = p ^ 1;
@@ -129,7 +149,7 @@ pub fn extrude_faces(
         top[k] = mesh.new_edge(copy[k], copy[ef]);
     }
     let r = |x: u32| -> u32 {
-        let b = bidx[x as usize];
+        let b = bidx(x);
         if b == NONE {
             x
         } else {
@@ -215,10 +235,11 @@ pub fn extrude_faces(
             }
         }
     }
-    let mut fnorm: Vec<Vec3> = vec![[0.0; 3]; nf];
-    for &f in &region {
-        fnorm[f as usize] = mesh.face_normal(FaceId(f));
-    }
+    // Normals of the region faces, in region order.
+    let fnorm: Vec<Vec3> = region
+        .iter()
+        .map(|&f| mesh.face_normal(FaceId(f)))
+        .collect();
     let offsets: Vec<Vec3> = moved
         .iter()
         .map(|&v| {
@@ -232,7 +253,7 @@ pub fn extrude_faces(
                 let a = normalize(sub(mesh.pos[mesh.he[h.index() ^ 1].from as usize], p));
                 let b = normalize(sub(mesh.pos[mesh.he[x.prev as usize].from as usize], p));
                 let ang = acos_fast(dot(a, b).clamp(-1.0, 1.0));
-                acc = add(acc, scale(fnorm[x.face as usize], ang));
+                acc = add(acc, scale(fnorm[reg_idx[x.face as usize] as usize], ang));
             }
             scale(normalize(acc), distance)
         })

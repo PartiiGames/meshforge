@@ -9,7 +9,8 @@
 # node tests of the preview page and the runtime, determinism (native vs
 # wasm32-wasip1 hashes), the preview page's lighting in headless Chromium
 # (Playwright, installed when missing), the npm package (+ WASI CLI smoke), the release
-# folder, crate file lists (no hlab data), cargo publish dry runs, licences.
+# folder, crate file lists (no hlab data), cargo publish dry runs, licences,
+# and the CLI's long-session memory (scripts/session-rss.sh).
 #
 # Farm (Linux x86_64):
 #   --needs "rust@1.100.1+target:wasm32-unknown-unknown+target:wasm32-wasip1,node@22"
@@ -151,6 +152,15 @@ no_hlab_in_git() {
   echo "testdata/hlab is ignored; no hlab or Human Generator files are tracked"
 }
 
+# Long-session memory of the shipped native CLI (its allocator setting on):
+# end RSS of a 61-op session against the budget in scripts/session-rss.sh.
+# Linux only (it reads /proc); skipped elsewhere.
+session_rss() {
+  if [ "$(uname -s)" != Linux ]; then echo "session-rss: skipped (Linux only)"; return 0; fi
+  cargo build --release --locked -p meshforge-cli
+  scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
+}
+
 step no-hlab no_hlab_in_git
 step test cargo test --workspace --release --locked --no-fail-fast
 step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -171,6 +181,7 @@ step package-lists package_lists
 step publish-dry-run publish_dry_run
 step publish-dry-run-single publish_dry_run_single
 step licenses node scripts/licenses.mjs
+step session-rss session_rss
 
 echo
 echo "release-check $VER at $(git rev-parse --short HEAD):"

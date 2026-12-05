@@ -511,6 +511,71 @@ triangles to the file as it goes, 3.1 MB; we build the buffer first,
 17.9 MB). meshforge also uses more memory on the UV cases, sweep and STL
 import; helix is even.
 
+## Allocator (shipped CLI and benchmark)
+
+The native `meshforge` CLI ships an allocator setting, and meshforge-bench uses
+the same one: one source file, `crates/meshforge-cli/src/alloc.rs`, called
+first thing in the CLI's `main` and included by meshforge-bench (`#[path]`),
+which calls it in its timing process and in its memory-pass child. On Linux
+with glibc it keeps freed heap pages for reuse: `mallopt(M_TRIM_THRESHOLD,
+64 MiB)`, `M_MMAP_THRESHOLD` 32 MiB (glibc's maximum), `M_TOP_PAD` 64 MiB.
+Blender's jemalloc retains freed pages in the same way (10 s decay), so its
+repeats run on warm pages too. On macOS, Windows and musl nothing changes,
+and the library crate and the wasm builds never set anything (the wasm
+allocator never returns memory anyway). Off switches:
+`MESHFORGE_MALLOC_RETAIN=0` (CLI), `MESHFORGE_BENCH_RETAIN=0` (bench). The
+result file records the setting under `allocator`.
+
+The memory pass is unchanged in method: the child runs with the shipped
+setting, then `malloc_trim(0)` (which ignores the thresholds) gives free
+memory back before the op, as Blender's child runs with zero jemalloc decay.
+
+Why: glibc's defaults give the heap top and blocks above the dynamic mmap
+threshold back to the kernel at `free`, so the next op faults its arrays in
+again; on boat.dev xlarge VMs (Firecracker with `page_reporting`, so freed
+guest pages go back to the host) a fault costs about 0.7-2 us per 4 KiB page
+(`target/release/hostprobe`), and alternate repeats ran 2-4x slower than their
+warm time (array_linear 1.32 vs 0.39 ms on sandbox bx_askwpud5). One thread vs
+four made no difference on the short ops, so rayon wake-ups were not the
+cause.
+
+### Measured: glibc default vs this setting vs mimalloc (sandbox bx_y399cnr4)
+
+One boat.dev xlarge VM (16 vCPU AMD EPYC, kernel 6.8.0-117), every case,
+3 rounds with the arm order rotated, Blender timed alongside each arm as the
+host control; 1-min load 0.84 at timing start, 1.10 at the end. Arms: main
+434b367 (glibc defaults), this setting ("mallopt"), mimalloc 0.1.52 (v3) as
+global allocator with its defaults, and mimalloc with
+`MIMALLOC_ARENA_EAGER_COMMIT=0`. The mallopt and mimalloc arms also carry the
+extrude change of the same branch. Op memory: each arm's memory-pass child
+with that arm's allocator (mimalloc reset: `mi_collect(true)`).
+
+| | main (glibc) | mallopt (shipped) | mimalloc | mimalloc, eager commit off |
+|---|---:|---:|---:|---:|
+| geomean speed-up vs Blender, 37 cases | 4.62x | 5.28x | 5.57x | 5.24x |
+| time vs main, geomean over cases | 1 | 0.876 | 0.838 | 0.877 |
+| op memory vs main, geomean (34 cases >= 1 MiB) | 1 | 1.05x | 2.62x | 1.22x |
+| cases with op memory > 10% above main | - | 6 | 32 | 21 |
+| CLI max RSS, idle (`--version`) | 4.5 MB | 4.5 MB | 10.5 MB | 4.9 MB |
+| CLI max RSS, small job | 8.0 MB | 8.0 MB | 17.9 MB | 8.5 MB |
+| CLI long session (61 ops), RSS at exit | (see below) | 167-188 MiB | 328-398 MiB | 256-271 MiB |
+| CLI binary / release archive | 11.31 / 4.32 MB | 11.31 / 4.32 MB | 11.54 / 4.40 MB | same |
+
+mallopt is shipped: nearly all of mimalloc's speed (0.876 vs 0.838 of main's
+time), op memory and idle/small-job RSS at main's level (the footprint ratios
+stay 61x idle and 40x small job vs Blender), and the lowest long-session RSS
+of the retaining allocators. mimalloc's defaults cost 2.3x idle RSS and 2.6x op
+memory; with eager commit off it is no faster than mallopt and still uses
+more memory. The cost of keeping pages: in the long session
+(`scripts/session-rss.sh`, a release-check step with a 224 MiB budget) the
+process ends near its peak, 167-188 MiB on the VM against about 100-115 MiB
+with glibc's defaults (local, 12 threads). Lowering the trim threshold to
+32 or 16 MiB did not change that (the kept pages are heap holes below the top
+and the 32 MiB mmap threshold), and capping glibc arenas made the parallel
+ops slower, so neither is used. One case pays: extrude_faces' op memory
+(21.6 vs 10.3 MiB on main; its grown half-edge array is copied in the heap
+instead of remapped).
+
 ## Footprint (`footprint.sh`): size and memory vs Blender
 
 Goal: meshforge about 100x smaller than Blender. `footprint.sh` measures both

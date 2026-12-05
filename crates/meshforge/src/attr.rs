@@ -140,6 +140,11 @@ impl AttrData {
         each!(self, v => v.resize(len, Default::default()))
     }
 
+    /// Room for `extra` more values, grown as `mesh::edit::grow` does.
+    pub(crate) fn reserve_grow(&mut self, extra: usize) {
+        each!(self, v => crate::mesh::edit::grow(v, extra))
+    }
+
     /// Appends a copy of value `src` (used by ops that split an element).
     pub fn push_copy(&mut self, src: usize) {
         each!(self, v => { let x = v[src]; v.push(x) })
@@ -294,6 +299,12 @@ impl AttrLayers {
     pub(crate) fn push_copy(&mut self, src: usize) {
         for (_, d) in &mut self.layers {
             d.push_copy(src);
+        }
+    }
+    /// Room for `extra` more values in every layer (see `AttrData::reserve_grow`).
+    pub(crate) fn reserve_grow(&mut self, extra: usize) {
+        for (_, d) in &mut self.layers {
+            d.reserve_grow(extra);
         }
     }
     pub(crate) fn gather(&mut self, src: &[u32]) {

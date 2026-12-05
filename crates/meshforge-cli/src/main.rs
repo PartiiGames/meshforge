@@ -5,7 +5,10 @@
 //! and `transfer` print text, or JSON with `--json`. Diagnostics go to
 //! stderr. Exit codes:
 //! 0 ok, 1 command error, 2 usage error. See docs/cli.md.
-#![forbid(unsafe_code)]
+// Unsafe only in alloc.rs (one glibc mallopt call).
+#![deny(unsafe_code)]
+
+mod alloc;
 
 mod apidoc;
 mod b64;
@@ -899,6 +902,19 @@ fn print_stdout(s: &str) {
 }
 
 fn main() -> ExitCode {
+    alloc::configure("MESHFORGE_MALLOC_RETAIN");
+    let code = real_main();
+    // Long-session memory check (scripts/session-rss.sh): resident and peak
+    // memory just before exit.
+    if std::env::var("MESHFORGE_REPORT_RSS").as_deref() == Ok("1") {
+        if let Some((rss, hwm)) = alloc::rss_kib() {
+            eprintln!("meshforge: rss_end_kib={rss} rss_peak_kib={hwm}");
+        }
+    }
+    code
+}
+
+fn real_main() -> ExitCode {
     // Under WASI (the npm package runs this binary in Node's WASI) the
     // launcher mounts the host file system and passes the host's working
     // directory here, so relative, parent and absolute paths all behave as

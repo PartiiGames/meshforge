@@ -96,6 +96,23 @@ impl Mesh {
         VertId(v)
     }
 
+    /// Makes room for `nv` more vertices, `ne` more edges and `nf` more
+    /// faces (positions, connectivity and attribute layers) before an op
+    /// appends a known number of elements. An array that is too small grows
+    /// once, by the larger of the need and 1/8 of its length: amortised
+    /// (repeated small edits on the same mesh reallocate rarely), without
+    /// doubling a multi-MiB array (a doubled array above the allocator's
+    /// mmap threshold is a fresh mapping whose pages all fault in).
+    pub(crate) fn reserve_grow(&mut self, nv: usize, ne: usize, nf: usize) {
+        grow(&mut self.v_he, nv);
+        grow(&mut self.pos, nv);
+        self.vattrs.reserve_grow(nv);
+        grow(&mut self.he, 2 * ne);
+        self.cattrs.reserve_grow(2 * ne);
+        grow(&mut self.f_he, nf);
+        self.fattrs.reserve_grow(nf);
+    }
+
     /// Appends a new edge `a -> b` with both halves on the boundary and
     /// unlinked (`next`/`prev` = NONE). Caller must link it. Returns `a -> b`.
     pub(crate) fn new_edge(&mut self, a: u32, b: u32) -> u32 {
@@ -438,6 +455,14 @@ impl Mesh {
             halfedges: hmap,
             faces: fmap,
         }
+    }
+}
+
+/// Room for `extra` more values in `v`: if short, grow by the larger of
+/// `extra` and 1/8 of the length (see [`Mesh::reserve_grow`]).
+pub(crate) fn grow<T>(v: &mut Vec<T>, extra: usize) {
+    if v.capacity() - v.len() < extra {
+        v.reserve_exact(extra.max(v.len() / 8));
     }
 }
 

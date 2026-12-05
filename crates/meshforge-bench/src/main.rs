@@ -29,6 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// The shipped CLI's allocator policy: the same source file as the CLI.
+#[path = "../../meshforge-cli/src/alloc.rs"]
+mod alloc;
+
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -506,7 +510,7 @@ mod mem {
             "method": if b.reset_ok { "linux-vmhwm-clear_refs" } else { "linux-vmhwm-noreset (lower bound)" },
             "reset_ok": b.reset_ok,
             "malloc_trim": super::trim_supported(),
-            "allocator_reset": "glibc malloc_trim(0) (system allocator)",
+            "allocator_reset": super::ALLOCATOR_RESET,
             "rss_before_kib": b.rss_before,
             "peak_kib": peak,
             "rss_after_kib": rss_after,
@@ -515,8 +519,10 @@ mod mem {
     }
 }
 
-/// Returns freed heap pages to the OS (glibc), so the memory pass cannot
-/// reuse pages left resident by earlier repeats; Blender's side does the same.
+/// Returns the allocator's free memory to the OS before the memory pass
+/// measures, so the op cannot reuse pages left resident by setup; Blender's
+/// side does the same (zero jemalloc decay). glibc `malloc_trim(0)` ignores
+/// the retain thresholds `alloc::configure` sets.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim() {
     unsafe extern "C" {
@@ -529,6 +535,9 @@ fn trim() {
 }
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn trim() {}
+
+const ALLOCATOR_RESET: &str = "glibc malloc_trim(0) (system allocator)";
+
 fn trim_supported() -> bool {
     cfg!(all(target_os = "linux", target_env = "gnu"))
 }
@@ -1205,6 +1214,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The CLI's allocator policy (crates/meshforge-cli/src/alloc.rs, the
+    // same file), in the timing process and the memory-pass child alike.
+    let allocator = json!(alloc::configure("MESHFORGE_BENCH_RETAIN"));
     let cases_dir = std::path::Path::new(&args.cases)
         .canonicalize()
         .ok()
@@ -1323,6 +1335,7 @@ fn main() -> ExitCode {
         "cases_sha256": meshforge_bench::sha256::hex(&bytes),
         "timestamp": timestamp(),
         "startup_ms": null,
+        "allocator": allocator,
         "cases": results,
     });
     let text = serde_json::to_string_pretty(&out).expect("serialisable");

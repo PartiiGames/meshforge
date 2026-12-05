@@ -63,6 +63,32 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Performance
 
+- `extrude_faces` touches less memory: it grows the mesh arrays at most once
+  per call, by the larger of what it adds and 1/8 of their length (amortised,
+  so repeated small extrudes on one mesh rarely reallocate), instead of
+  doubling them, and keeps its lookups to the region (a sorted border table
+  and region-ordered face normals instead of one slot per half-edge and per
+  face). Output unchanged. Op memory on the 263k-vertex benchmark grid
+  (boat.dev xlarge): 10.2 MiB before; with glibc's defaults 5.5 MiB; under the
+  shipped CLI's allocator setting (below) 21.6 MiB, because the grown
+  half-edge array is copied inside the heap instead of remapped (Blender:
+  78 MiB).
+- CLI (native Linux/glibc builds): keeps freed heap pages for reuse
+  (`mallopt`: trim threshold 64 MiB, heap blocks up to 32 MiB, heap grown
+  64 MiB at a time), as Blender's jemalloc does. Short ops no longer fault
+  their arrays in again on every call: across the benchmark 0.88x of the
+  time (geomean), e.g. array_linear 0.46 -> 0.15 ms, helix_spring 0.32 ->
+  0.21 ms, subdivide_cc_sphere64_l2 0.72 -> 0.34 ms on one boat.dev VM.
+  Idle and small-job memory are unchanged; a long session keeps more resident
+  (167-188 vs about 100-115 MiB for a 61-op session).
+  `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults. macOS, Windows, wasm and
+  the library crate are unchanged. meshforge-bench uses the same setting (the
+  same source file), so the benchmark measures what the CLI ships.
+- New release-check step `session-rss`: a 61-op CLI session must end under
+  224 MiB resident (`scripts/session-rss.sh`; `MESHFORGE_REPORT_RSS=1` makes
+  the CLI print its resident and peak memory at exit).
+- meshforge-bench: `hostprobe` prints a host's page-fault, thread wake-up and
+  parallel-fill costs (to tell host effects from code effects).
 - `array`: repeats the finished copy 0 instead of rebuilding a soup of all
   copies, and merges only vertices that can meet. Byte-identical.
 - `import_stl`: fused parse + weld with an open-addressing table (parallel
