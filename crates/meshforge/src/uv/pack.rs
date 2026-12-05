@@ -421,8 +421,8 @@ fn search(
     // Every strategy at the first width (in parallel; same result as in
     // sequence), then refine the width with the best one.
     let m0 = margin_texels(w0, 1.05);
-    let mut ors = orient_all(&g, m0);
-    let mut ors_m = m0;
+    let ors = orient_all(&g, m0);
+    let ors_m = m0;
     let first: Vec<(Layout, bool)> =
         super::par_map(&strategies, |&(oi, sc)| run(&g, &ors, w0, m0, oi, sc));
     let mut work: u64 = grid_work + first.iter().map(|(l, _)| l.work).sum::<u64>();
@@ -455,26 +455,21 @@ fn search(
             }
         }
     }
-    let (k0, m00) = (g.k, ors_m);
-    let ors0 = if cand.len() > 1 {
-        ors.clone()
-    } else {
-        Vec::new()
-    };
-    // The raster scale after the best strategy's own refinement: the
-    // degraded fallback below uses that raster (as before the extra
-    // strategies existed).
-    let mut k_best = g.k;
-    for (ci, &((oi, sc), _, h0, ok0)) in cand.iter().enumerate() {
-        if ci > 0 {
-            // Start each strategy from the first width's raster.
-            if g.k != k0 {
-                g = Grid::new(charts, k0, thorough);
-                work += g.work;
-            }
-            ors = ors0.clone();
-            ors_m = m00;
-        }
+    // Each candidate's width refinement is a chain of layouts that depends
+    // only on its own results, from the same start (the first width's
+    // raster and orientations), so the chains run in parallel; their best
+    // layouts are merged in candidate order, the same choice as running
+    // them one after another (the first strictly smallest wins).
+    let k0 = g.k;
+    let (base, ors0, m00) = (&g, &ors, ors_m);
+    let chain = |&((oi, sc), _, h0, ok0): &((usize, Scoring), usize, usize, bool)| {
+        // The chain's own raster (once coarsened) and orientations (once
+        // the margin in texels changes).
+        let mut own: Option<Grid> = None;
+        let mut own_ors: Option<Vec<Vec<Orient>>> = None;
+        let mut ors_m = m00;
+        let mut work = 0u64;
+        let mut best: Option<(f64, Layout, f64, usize)> = None;
         let mut w = w0;
         let mut ratio = 1.05f64;
         // The first refinement step is the layout already made at w0.
@@ -483,23 +478,27 @@ fn search(
             let (h, ok) = match cached.take() {
                 Some(c) => c,
                 None => {
-                    let f = coarsen(&mut g, w, ratio);
-                    if f < 1.0 {
-                        work += g.work;
+                    let mt = mu * w * ratio;
+                    if mt > MAX_MARGIN_TEXELS {
+                        let f = MAX_MARGIN_TEXELS / mt;
+                        let gk = own.as_ref().map_or(base.k, |x| x.k);
+                        let ng = Grid::new(charts, gk * f, thorough);
+                        work += ng.work;
+                        own = Some(ng);
                         w *= f;
                         ors_m = usize::MAX;
                     }
+                    let gr = own.as_ref().unwrap_or(base);
                     let m = margin_texels(w, ratio);
                     if m != ors_m {
-                        ors = orient_all(&g, m);
+                        own_ors = Some(orient_all(gr, m));
                         ors_m = m;
                     }
-                    let (l, ok) = run(&g, &ors, w, m, oi, sc);
+                    let (l, ok) = run(gr, own_ors.as_deref().unwrap_or(ors0), w, m, oi, sc);
                     work += l.work;
                     let h = l.height as f64;
-                    if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
-                        best = Some((l.side as f64 / g.k, l, g.k, m));
-                        best_st = Some((oi, sc));
+                    if ok && best.as_ref().is_none_or(|b| l.side as f64 / gr.k < b.0) {
+                        best = Some((l.side as f64 / gr.k, l, gr.k, m));
                     }
                     (h, ok)
                 }
@@ -513,8 +512,20 @@ fn search(
             }
             w *= adj;
         }
-        if ci == 0 {
-            k_best = g.k;
+        (best, work, own.map_or(base.k, |x| x.k))
+    };
+    let chains = super::par_map_each(&cand, chain);
+    // The raster scale after the best strategy's own refinement: the
+    // degraded fallback below uses that raster (as before the extra
+    // strategies existed).
+    let k_best = chains.first().map_or(k0, |c| c.2);
+    for (c, (b, wk, _)) in cand.iter().zip(chains) {
+        work += wk;
+        if let Some(b) = b {
+            if best.as_ref().is_none_or(|x| b.0 < x.0) {
+                best = Some(b);
+                best_st = Some(c.0);
+            }
         }
     }
     // Very few charts: also sweep the atlas width around the first width
@@ -522,19 +533,16 @@ fn search(
     // steps), on the first raster.
     if thorough && charts.len() <= FEW_CHARTS {
         if let Some((oi, sc)) = best_st {
-            if g.k != k0 {
-                g = Grid::new(charts, k0, thorough);
-                work += g.work;
-                ors_m = usize::MAX;
-            }
-            for j in 0..=SWEEP_STEPS {
+            // (In parallel; merged in sweep order.)
+            let steps: Vec<usize> = (0..=SWEEP_STEPS).collect();
+            let swept = super::par_map_each(&steps, |&j| {
                 let ws = w0 * (0.8 + 0.4 * j as f64 / SWEEP_STEPS as f64);
                 let m = margin_texels(ws, 1.05);
-                if m != ors_m {
-                    ors = orient_all(&g, m);
-                    ors_m = m;
-                }
-                let (l, ok) = run(&g, &ors, ws, m, oi, sc);
+                let own = (m != ors_m).then(|| orient_all(&g, m));
+                let (l, ok) = run(&g, own.as_deref().unwrap_or(&ors), ws, m, oi, sc);
+                (l, ok, m)
+            });
+            for (l, ok, m) in swept {
                 work += l.work;
                 if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
                     best = Some((l.side as f64 / g.k, l, g.k, m));
