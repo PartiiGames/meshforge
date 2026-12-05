@@ -14,7 +14,7 @@
 
 use crate::{f, timed, u, Input, Runner};
 use meshforge::helix::{helix_tube, HelixOptions};
-use meshforge::io::stl::{export_stl, export_stl_to, import_stl, StlOptions};
+use meshforge::io::stl::{export_stl, export_stl_to, import_stl_owned, StlOptions};
 use meshforge::modifiers::{array, ArrayMode, ArrayOptions};
 use meshforge::ops::{
     loft, revolve, sweep, LoftOptions, LoftSection, RevolveAxis, RevolveOptions, SweepOptions,
@@ -414,11 +414,11 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                 ..StlOptions::default()
             };
             Ok((
-                "std::fs::read + meshforge::io::stl::import_stl (exact weld)".into(),
+                "std::fs::read + meshforge::io::stl::import_stl_owned (exact weld)".into(),
                 Box::new(move |_| {
                     let (t, r) = timed(|| -> Result<_, String> {
                         let b = std::fs::read(&path).map_err(|e| e.to_string())?;
-                        import_stl(&b, &opts).map_err(|e| e.to_string())
+                        import_stl_owned(b, &opts).map_err(|e| e.to_string())
                     });
                     let (m, rep) = r?;
                     let mut extra = shape_extra(&m, &[]);

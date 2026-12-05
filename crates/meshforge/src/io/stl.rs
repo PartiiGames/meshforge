@@ -601,11 +601,30 @@ fn weld_records_serial(
     Ok((out, idx))
 }
 
+/// Coordinate bits of point `i` (corner `i % 3` of record `i / 3`) of
+/// binary STL records `recs`, as [`read_records`] gives it (finiteness is
+/// checked there).
+#[cfg(feature = "rayon")]
+#[inline]
+fn record_point(recs: &[u8], i: usize, z_up: bool) -> [u32; 3] {
+    let o = 50 * (i / 3) + 12 + 12 * (i % 3);
+    let r = &recs[o..o + 12];
+    let w = |k: usize| u32::from_le_bytes([r[k], r[k + 1], r[k + 2], r[k + 3]]);
+    let b = [w(0), w(4), w(8)];
+    if z_up {
+        [b[0], b[2], b[1] ^ 0x8000_0000]
+    } else {
+        b
+    }
+}
+
 /// [`read_binary_welded`] on all threads, same result. Points are split by
 /// the high bits of their key hash into parts that each weld in a small
 /// (cache-sized) table, in increasing point order, so each point learns
 /// its first occurrence; one ordered pass then numbers the first
-/// occurrences as the serial weld does.
+/// occurrences as the serial weld does. The parts take 16 bytes per corner
+/// (exact-size, freed before the result is numbered), and positions are read
+/// back from the records, not copied.
 #[cfg(feature = "rayon")]
 fn weld_records_parallel(
     recs: &[u8],
@@ -617,38 +636,65 @@ fn weld_records_parallel(
     const PART_BITS: u32 = 6;
     const PARTS: usize = 1 << PART_BITS;
     let tris = n.div_ceil(4 * rayon::current_num_threads()).max(1024);
-    let mut raw: Vec<[u32; 3]> = vec![[0; 3]; 3 * n];
-    // Per chunk: its first bad record, and its points by part as
-    // `[key x, key y, key z, point id]`.
-    type Parts = Vec<Vec<[u32; 4]>>;
-    let chunks: Vec<(Option<usize>, Parts)> = recs
+    // Every point as `[key x, key y, key z, point id]`, one exact-size
+    // buffer per chunk: chunk `ci` holds the points of its records grouped
+    // by part (in point order within a part), `starts[p]..starts[p + 1]`
+    // being part `p`.
+    type Starts = [u32; PARTS + 1];
+    type Chunk = (Starts, Vec<[u32; 4]>);
+    type Scratch = (Vec<[u32; 3]>, Vec<u8>);
+    let chunks: Vec<Result<Chunk, usize>> = recs
         .par_chunks(50 * tris)
-        .zip(raw.par_chunks_mut(3 * tris))
         .enumerate()
-        .map(|(ci, (r, d))| {
-            if let Some(t) = read_records(r, d, z_up) {
-                return (Some(ci * tris + t), Vec::new());
-            }
-            let cap = d.len() / PARTS * 5 / 4 + 16;
-            let mut parts: Parts = (0..PARTS).map(|_| Vec::with_capacity(cap)).collect();
-            let base = (3 * ci * tris) as u32;
-            for (j, &b) in d.iter().enumerate() {
-                let k = KeyTable::key(b);
-                let h = KeyTable::hash(k);
-                parts[(h >> (64 - PART_BITS)) as usize].push([k[0], k[1], k[2], base + j as u32]);
-            }
-            (None, parts)
-        })
+        .map_init(
+            || -> Scratch { (Vec::new(), Vec::new()) },
+            |(d, part), (ci, r)| {
+                d.clear();
+                d.resize(r.len() / 50 * 3, [0; 3]);
+                if let Some(t) = read_records(r, d, z_up) {
+                    return Err(ci * tris + t);
+                }
+                part.clear();
+                let mut starts: Starts = [0; PARTS + 1];
+                for b in d.iter_mut() {
+                    *b = KeyTable::key(*b);
+                    let p = (KeyTable::hash(*b) >> (64 - PART_BITS)) as u8;
+                    part.push(p);
+                    starts[p as usize + 1] += 1;
+                }
+                for p in 0..PARTS {
+                    starts[p + 1] += starts[p];
+                }
+                let mut at = starts;
+                let mut dst = vec![[0u32; 4]; d.len()];
+                let base = (3 * ci * tris) as u32;
+                for (j, (k, &p)) in d.iter().zip(part.iter()).enumerate() {
+                    let s = &mut at[p as usize];
+                    dst[*s as usize] = [k[0], k[1], k[2], base + j as u32];
+                    *s += 1;
+                }
+                Ok((starts, dst))
+            },
+        )
         .collect();
-    if let Some(t) = chunks.iter().filter_map(|c| c.0).min() {
+    if let Some(t) = chunks
+        .iter()
+        .filter_map(|c| c.as_ref().err())
+        .copied()
+        .min()
+    {
         return Err(StlError::NonFinite { triangle: t });
     }
+    let chunks: Vec<Chunk> = chunks.into_iter().flatten().collect();
     // first[i]: the first point with point i's key.
     let first: Vec<AtomicU32> = (0..3 * n).map(|_| AtomicU32::new(0)).collect();
     (0..PARTS).into_par_iter().for_each(|p| {
-        let count: usize = chunks.iter().map(|c| c.1[p].len()).sum();
+        fn part(c: &Chunk, p: usize) -> &[[u32; 4]] {
+            &c.1[c.0[p] as usize..c.0[p + 1] as usize]
+        }
+        let count: usize = chunks.iter().map(|c| part(c, p).len()).sum();
         let mut t = KeyTable::new(count / 4, PART_BITS);
-        for &[x, y, z, i] in chunks.iter().flat_map(|c| &c.1[p]) {
+        for &[x, y, z, i] in chunks.iter().flat_map(|c| part(c, p)) {
             let k = [x, y, z];
             let f = t.get_or_insert(k, KeyTable::hash(k), i).unwrap_or(i);
             first[i as usize].store(f, Relaxed);
@@ -662,7 +708,7 @@ fn weld_records_parallel(
     for i in 0..idx.len() {
         let f = idx[i] as usize;
         idx[i] = if f == i {
-            out.push(raw[i].map(f32::from_bits));
+            out.push(record_point(recs, i, z_up).map(f32::from_bits));
             out.len() as u32 - 1
         } else {
             idx[f]
@@ -747,6 +793,30 @@ pub(crate) fn weld(pts: &[Point3], eps: f32) -> (Vec<Point3>, Vec<u32>) {
 /// Imports an STL file (binary or ASCII) as one mesh, welding coincident
 /// corners. See the module docs for detection, welding and repair.
 pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), StlError> {
+    let w = weld_file(bytes, opts)?;
+    build_welded(w)
+}
+
+/// [`import_stl`] taking the file by value: the file's bytes are freed as
+/// soon as the corners are welded, before the half-edge mesh is built, which
+/// lowers peak memory by the file's size. Same result.
+pub fn import_stl_owned(bytes: Vec<u8>, opts: &StlOptions) -> Result<(Mesh, StlReport), StlError> {
+    let w = weld_file(&bytes, opts)?;
+    drop(bytes);
+    build_welded(w)
+}
+
+/// The welded soup of a file: everything [`build_welded`] needs, none of it
+/// borrowing the file.
+struct Welded {
+    format: StlFormat,
+    pos: Vec<Point3>,
+    idx: Vec<u32>,
+    offsets: Vec<u32>,
+    short_loops: usize,
+}
+
+fn weld_file(bytes: &[u8], opts: &StlOptions) -> Result<Welded, StlError> {
     if !(opts.weld_distance.is_finite() && opts.weld_distance >= 0.0) {
         return Err(StlError::BadWeldDistance);
     }
@@ -775,6 +845,23 @@ pub fn import_stl(bytes: &[u8], opts: &StlOptions) -> Result<(Mesh, StlReport), 
         let (pos, idx) = weld(&pts, opts.weld_distance);
         (pos, idx, offsets, short_loops)
     };
+    Ok(Welded {
+        format,
+        pos,
+        idx,
+        offsets,
+        short_loops,
+    })
+}
+
+fn build_welded(w: Welded) -> Result<(Mesh, StlReport), StlError> {
+    let Welded {
+        format,
+        pos,
+        idx,
+        offsets,
+        short_loops,
+    } = w;
     let vertices = pos.len();
     let (mesh, counts) =
         Mesh::from_flat_polygons_counted(pos, &idx, &offsets).map_err(StlError::Build)?;
@@ -1000,6 +1087,25 @@ mod tests {
                 assert!(got == want, "streamed bytes differ");
             }
         }
+    }
+
+    #[test]
+    fn owned_import_matches_borrowed() {
+        let sphere = Mesh::uv_sphere(1.0, 64, 32);
+        let ascii = ascii_tetra();
+        for bytes in [export_stl_ok(&[&sphere], false), ascii.into_bytes()] {
+            for weld_distance in [0.0, DEFAULT_WELD_DISTANCE] {
+                for z_up in [false, true] {
+                    let o = StlOptions { weld_distance, z_up, ..Default::default() };
+                    let (a, ra) = import_stl(&bytes, &o).unwrap();
+                    let (b, rb) = import_stl_owned(bytes.clone(), &o).unwrap();
+                    assert_eq!(ra, rb);
+                    assert_eq!(a.positions(), b.positions());
+                    assert_eq!(a.to_triangles(), b.to_triangles());
+                }
+            }
+        }
+        assert_eq!(import_stl_owned(Vec::new(), &StlOptions::default()).err(), import_stl(&[], &StlOptions::default()).err());
     }
 
     #[test]
