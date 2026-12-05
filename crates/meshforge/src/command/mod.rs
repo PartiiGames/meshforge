@@ -379,7 +379,20 @@ pub(crate) fn in_coord_range(x: f32) -> bool {
     x.abs() <= crate::MAX_COORDINATE
 }
 
+/// Hint for an angle beyond ±1e9 degrees.
+const ANGLE_HINT: &str =
+    "angles are in degrees (360 is a full turn); give a value within ±1e9, e.g. 45";
+
 fn finite3(field: &str, v: [f32; 3]) -> Result<[f32; 3], CommandError> {
+    finite3_hint(field, v, COORD_HINT)
+}
+
+/// [`finite3`] for angles in degrees.
+fn angles3(field: &str, v: [f32; 3]) -> Result<[f32; 3], CommandError> {
+    finite3_hint(field, v, ANGLE_HINT)
+}
+
+fn finite3_hint(field: &str, v: [f32; 3], hint: &str) -> Result<[f32; 3], CommandError> {
     if !v.iter().all(|x| x.is_finite()) {
         return Err(CommandError::invalid(field, "must be finite numbers"));
     }
@@ -389,7 +402,7 @@ fn finite3(field: &str, v: [f32; 3]) -> Result<[f32; 3], CommandError> {
             field,
             format!("{x} is outside ±1e9"),
             "-1e9..=1e9 each",
-            COORD_HINT,
+            hint,
         )),
     }
 }
@@ -415,14 +428,13 @@ fn positive(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandErr
     }
 }
 
-/// The first position of `m` that is not finite or beyond
-/// [`crate::MAX_COORDINATE`].
+/// The first coordinate of a live vertex of `m` that is not finite or
+/// beyond [`crate::MAX_COORDINATE`] (deleted slots keep stale positions and
+/// are skipped).
 fn out_of_range(m: &Mesh) -> Option<f32> {
-    m.positions()
-        .iter()
-        .flatten()
-        .find(|x| !in_coord_range(**x))
-        .copied()
+    m.vertices()
+        .flat_map(|v| m.position(v))
+        .find(|x| !in_coord_range(*x))
 }
 
 fn in_range(
@@ -3375,7 +3387,7 @@ impl Session {
             },
         };
         let t = finite3("translate", translate.unwrap_or([0.0; 3]))?;
-        let r = finite3("rotate_deg", rotate_deg.unwrap_or([0.0; 3]))?;
+        let r = angles3("rotate_deg", rotate_deg.unwrap_or([0.0; 3]))?;
         let s = finite3("scale", scl.map_or([1.0; 3], ScaleArg::factors))?;
         check_scale(s)?;
         let mut warnings = Vec::new();

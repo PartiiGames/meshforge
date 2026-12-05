@@ -146,7 +146,9 @@ For game code written against rc.1, the short upgrade guide is
   `invalid_argument` naming the field, with a hint. A command whose result
   would put any coordinate of an object (mesh or evaluated modifier stack)
   outside ±1e9 or make one NaN now fails with `invalid_argument`, field
-  `result`, and changes nothing. See "Coordinate limit" in
+  `result`, and changes nothing (only live vertices are checked; the redo
+  stack and, in a batch, the commands before it are kept, as for any
+  failed command). See "Coordinate limit" in
   docs/command-api.md. Found by the `command_batch` fuzz target.
 
 ## [0.4.0] - 2026-12-04
