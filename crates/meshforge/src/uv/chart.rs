@@ -31,14 +31,35 @@ pub(crate) struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn new(mesh: &'a Mesh) -> Self {
-        let tris = mesh.triangulate();
-        let mut tri_start = vec![0u32; mesh.face_slots() + 1];
-        for t in &tris {
-            let f = mesh.face(t[0]).expect("triangle corners have faces");
-            tri_start[f.index() + 1] += 1;
-        }
-        for f in 0..mesh.face_slots() {
-            tri_start[f + 1] += tri_start[f];
+        // `Mesh::triangulate` in parallel chunks of faces, concatenated in
+        // face order (the same triangles in the same order).
+        const CHUNK: usize = 2048;
+        let nf = mesh.face_slots();
+        let chunks: Vec<usize> = (0..nf.div_ceil(CHUNK)).collect();
+        let parts: Vec<(Vec<[HalfEdgeId; 3]>, Vec<u32>)> = super::par_map(&chunks, |&c| {
+            let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(nf));
+            let mut out = Vec::with_capacity(2 * (b - a));
+            let mut counts = Vec::with_capacity(b - a);
+            let mut scratch = Vec::new();
+            for f in a..b {
+                let before = out.len();
+                let f = FaceId::new(f as u32);
+                if mesh.is_face_alive(f) {
+                    mesh.triangulate_face_into(f, &mut out, &mut scratch);
+                }
+                counts.push((out.len() - before) as u32);
+            }
+            (out, counts)
+        });
+        let mut tris = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
+        let mut tri_start = Vec::with_capacity(nf + 1);
+        tri_start.push(0u32);
+        for (t, counts) in parts {
+            tris.extend_from_slice(&t);
+            for c in counts {
+                let s = *tri_start.last().expect("non-empty");
+                tri_start.push(s + c);
+            }
         }
         let mut cut = vec![false; mesh.halfedge_slots() / 2];
         for e in mesh.edges() {

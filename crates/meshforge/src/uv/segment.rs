@@ -659,6 +659,8 @@ impl<'c, 'a> Seg<'c, 'a> {
     fn merge(&mut self, pt: Option<&patch::Patches>) {
         let m = self.ctx.mesh;
         let total: f64 = self.stats.iter().map(|s| s.a).sum();
+        // Scratch for `can_merge`: vertex slots seen (all false between calls).
+        let mut seen = vec![false; m.vertex_slots()];
         for _round in 0..16 {
             let mut map: std::collections::HashMap<(u32, u32), f64> =
                 std::collections::HashMap::new();
@@ -689,7 +691,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 let relax = tiny(a) || tiny(b);
                 let enclosed = (tiny(a) && self.enclosed_by(a, b as u32))
                     || (tiny(b) && self.enclosed_by(b, a as u32));
-                let Some((st, k)) = self.can_merge(a, b, relax, enclosed) else {
+                let Some((st, k)) = self.can_merge(a, b, relax, enclosed, &mut seen) else {
                     continue;
                 };
                 let (keep, gone) = if self.charts[a].len() >= self.charts[b].len() {
@@ -731,7 +733,14 @@ impl<'c, 'a> Seg<'c, 'a> {
         })
     }
 
-    fn can_merge(&self, a: usize, b: usize, relax: bool, enclosed: bool) -> Option<(Stats, f64)> {
+    fn can_merge(
+        &self,
+        a: usize,
+        b: usize,
+        relax: bool,
+        enclosed: bool,
+        seen: &mut [bool],
+    ) -> Option<(Stats, f64)> {
         let lim = self.lim;
         let st = self.stats[a].merged(&self.stats[b]);
         if !enclosed {
@@ -754,12 +763,21 @@ impl<'c, 'a> Seg<'c, 'a> {
             b
         };
         let (la, lb) = (a as u32, b as u32);
-        let mut verts: Vec<u32> = self.charts[small]
-            .iter()
-            .flat_map(|&f| self.face_verts(f.index()).iter().copied())
-            .collect();
+        // The chart's vertices, each once, ascending (`seen` marks them and
+        // is cleared again right away).
+        let mut verts: Vec<u32> = Vec::new();
+        for &f in &self.charts[small] {
+            for &v in self.face_verts(f.index()) {
+                if !seen[v as usize] {
+                    seen[v as usize] = true;
+                    verts.push(v);
+                }
+            }
+        }
+        for &v in &verts {
+            seen[v as usize] = false;
+        }
         verts.sort_unstable();
-        verts.dedup();
         let mut k = self.curvs[a] + self.curvs[b];
         for v in verts {
             let vi = v as usize;
