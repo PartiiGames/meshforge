@@ -172,6 +172,12 @@ pub enum StlError {
     BadWeldDistance,
     /// The mesh builder refused the triangles.
     Build(BuildError),
+    /// Export: a mesh cannot be written as triangles (a face with fewer
+    /// than 3 corners, or a triangle count that does not match the header).
+    InvalidMesh {
+        /// What is wrong.
+        message: String,
+    },
 }
 
 impl fmt::Display for StlError {
@@ -195,6 +201,7 @@ impl fmt::Display for StlError {
             }
             StlError::BadWeldDistance => write!(f, "weld_distance must be a finite number >= 0"),
             StlError::Build(e) => write!(f, "STL build: {e}"),
+            StlError::InvalidMesh { message } => write!(f, "cannot write STL: {message}"),
         }
     }
 }
@@ -888,44 +895,30 @@ pub fn stl_size(triangles: usize) -> usize {
 
 /// Triangles [`export_stl`] writes for `meshes`: every face of degree `d`
 /// gives `d - 2` (see [`Mesh::triangulate`]).
+/// (Faces with fewer than 3 corners, which a valid mesh never has, count 0;
+/// [`stl_triangles_checked`] refuses them.)
 pub fn stl_triangles(meshes: &[&Mesh]) -> usize {
     meshes
         .iter()
-        .map(|m| m.faces().map(|f| m.face_degree(f) - 2).sum::<usize>())
+        .map(|m| m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum::<usize>())
         .sum()
 }
 
-/// Writes meshes as one binary STL (every face triangulated, facet normals
-/// from the triangles; zero-area triangles get a zero normal). With `z_up`
-/// the Y-up meshes are turned to Z-up (`(x, y, z) -> (x, -z, y)`).
-///
-/// Same bytes as [`export_stl_to`], collected in memory.
-pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
-    let n = checked_stl_triangles(meshes)?;
-    let mut out = Vec::with_capacity(stl_size(n));
-    write_stl(meshes, z_up, n, &mut out).expect("writing to a Vec cannot fail");
-    Ok(out)
-}
-
-/// [`export_stl`] streamed to `w`: faces are triangulated one at a time and
-/// records are written in 1 MiB chunks, so memory stays small and constant
-/// whatever the mesh size (`w` need not be buffered). Returns the bytes
-/// written. A mesh too large for the format is refused before anything is
-/// written, as an [`std::io::ErrorKind::InvalidInput`] error wrapping
-/// [`StlError::TooLarge`].
-pub fn export_stl_to<W: std::io::Write>(
-    meshes: &[&Mesh],
-    z_up: bool,
-    mut w: W,
-) -> std::io::Result<usize> {
-    let n = checked_stl_triangles(meshes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    write_stl(meshes, z_up, n, &mut w)?;
-    w.flush()?;
-    Ok(stl_size(n))
-}
-
-fn checked_stl_triangles(meshes: &[&Mesh]) -> Result<usize, StlError> {
+/// [`stl_triangles`], refusing what [`export_stl`] would refuse: a face with
+/// fewer than 3 corners ([`StlError::InvalidMesh`]) or more triangles than
+/// a binary STL holds ([`StlError::TooLarge`]). Callers that write to a file
+/// can check this before creating it.
+pub fn stl_triangles_checked(meshes: &[&Mesh]) -> Result<usize, StlError> {
+    for (k, m) in meshes.iter().enumerate() {
+        if let Some((f, d)) = m.faces().map(|f| (f, m.face_degree(f))).find(|&(_, d)| d < 3) {
+            return Err(StlError::InvalidMesh {
+                message: format!(
+                    "mesh {k}, face {} has {d} corners (a face needs at least 3); validate or rebuild the mesh",
+                    f.0
+                ),
+            });
+        }
+    }
     let n = stl_triangles(meshes);
     if n > u32::MAX as usize {
         return Err(StlError::TooLarge {
@@ -934,6 +927,46 @@ fn checked_stl_triangles(meshes: &[&Mesh]) -> Result<usize, StlError> {
         });
     }
     Ok(n)
+}
+
+/// Writes meshes as one binary STL (every face triangulated, facet normals
+/// from the triangles; zero-area triangles get a zero normal). With `z_up`
+/// the Y-up meshes are turned to Z-up (`(x, y, z) -> (x, -z, y)`).
+///
+/// Same bytes as [`export_stl_to`], collected in memory.
+pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
+    let n = stl_triangles_checked(meshes)?;
+    let mut out = Vec::with_capacity(stl_size(n));
+    // Writing to a Vec fails only on a triangle count mismatch.
+    write_stl(meshes, z_up, n, &mut out).map_err(|e| {
+        e.get_ref()
+            .and_then(|x| x.downcast_ref::<StlError>())
+            .cloned()
+            .unwrap_or_else(|| StlError::InvalidMesh {
+                message: e.to_string(),
+            })
+    })?;
+    Ok(out)
+}
+
+/// [`export_stl`] streamed to `w`: faces are triangulated one at a time and
+/// records are written in 1 MiB chunks, so memory stays small and constant
+/// whatever the mesh size (`w` need not be buffered). Returns the bytes
+/// written. What [`stl_triangles_checked`] refuses (too many triangles, a
+/// face with fewer than 3 corners) is refused before anything is written, as
+/// an [`std::io::ErrorKind::InvalidInput`] error wrapping the [`StlError`];
+/// a record count that disagrees with the header is an
+/// [`std::io::ErrorKind::InvalidData`] error.
+pub fn export_stl_to<W: std::io::Write>(
+    meshes: &[&Mesh],
+    z_up: bool,
+    mut w: W,
+) -> std::io::Result<usize> {
+    let n = stl_triangles_checked(meshes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    write_stl(meshes, z_up, n, &mut w)?;
+    w.flush()?;
+    Ok(stl_size(n))
 }
 
 /// Writes the header for `n` triangles and every face's triangles, in face
@@ -986,7 +1019,19 @@ fn write_stl<W: std::io::Write>(
     }
     w.write_all(&buf)?;
     written += buf.len();
-    debug_assert_eq!(written, 50 * n);
+    if written != 50 * n {
+        // Never leave a file whose header disagrees with its records
+        // unreported (cannot happen after `stl_triangles_checked`).
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            StlError::InvalidMesh {
+                message: format!(
+                    "wrote {} triangles but the header says {n}",
+                    written / 50
+                ),
+            },
+        ));
+    }
     Ok(())
 }
 
@@ -1052,6 +1097,18 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn triangle_count_mismatch_is_an_error() {
+        let cube = Mesh::cube(1.0);
+        let mut out = Vec::new();
+        let e = write_stl(&[&cube], false, 13, &mut out).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+        let inner = e.get_ref().and_then(|x| x.downcast_ref::<StlError>()).unwrap();
+        assert!(matches!(inner, StlError::InvalidMesh { .. }), "{inner}");
+        assert!(e.to_string().contains("wrote 12 triangles but the header says 13"), "{e}");
+        assert_eq!(stl_triangles_checked(&[&cube]), Ok(12));
     }
 
     #[test]

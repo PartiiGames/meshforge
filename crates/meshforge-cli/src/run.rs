@@ -819,8 +819,6 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
-/// Exports every session object through the API's `export_stl`. Returns
-/// the bytes and the export's `stats`.
 /// Writes every session object (modifiers applied, bind pose) as one binary
 /// STL at `path`, streamed: the same bytes and stats as the API's
 /// `export_stl`, without holding the file (or its base64) in memory.
@@ -841,18 +839,16 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
         .zip(&evaluated)
         .map(|(o, e)| e.as_deref().unwrap_or(&o.mesh))
         .collect();
-    let n = meshforge::io::stl::stl_triangles(&meshes);
-    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_to(&meshes, false, f))
-        .map_err(|e| {
-            if n > u32::MAX as usize {
-                CliError::command(
-                    "export",
-                    format!("cannot write output: {n} triangles is more than a binary STL holds; export fewer objects or decimate them"),
-                )
-            } else {
-                e
-            }
-        })?;
+    // Refuse before the output file is created (or truncated); same wording
+    // as the API path's error.
+    let n = meshforge::io::stl::stl_triangles_checked(&meshes).map_err(|e| {
+        let fix = match e {
+            meshforge::io::stl::StlError::TooLarge { .. } => "export fewer objects or decimate them",
+            _ => "validate the objects (query with include [\"validate\"]) and rebuild the bad one",
+        };
+        CliError::command("export", format!("cannot write output: export failed: {e}; {fix}")).hint(fix)
+    })?;
+    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_to(&meshes, false, f))?;
     let mut bbox: Option<meshforge::Aabb> = None;
     let mut vertices = 0;
     for m in &meshes {
@@ -877,6 +873,8 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
     ))
 }
 
+/// Exports every session object through the API's `export_stl`. Returns
+/// the bytes and the export's `stats`.
 pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let reply: Value =
         serde_json::from_str(&session.apply_json(r#"{"op":"export_stl","reply":"full"}"#))
