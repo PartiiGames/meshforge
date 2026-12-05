@@ -600,7 +600,14 @@ pub(crate) fn single_face(cm: &ChartMesh, normal: V3) -> Option<Vec<V2>> {
             return Some(uv);
         }
     }
-    param::parameterize(cm, &ParamOpts { arap_iterations: 0 }).ok()
+    param::parameterize(
+        cm,
+        &ParamOpts {
+            arap_iterations: 0,
+            arap_above: None,
+        },
+    )
+    .ok()
 }
 
 #[cfg(test)]

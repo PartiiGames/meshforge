@@ -2954,3 +2954,161 @@ fn validate_finds_surfaces_touching_themselves() {
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert!(!r.stdout.contains("touching_vertices"), "{}", r.stdout);
 }
+
+#[test]
+fn uv_unwrap_quality_round_trip() {
+    let d = tmpdir("uv-quality");
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"create_primitive","kind":"cube","name":"box"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let mut charts = Vec::new();
+    for q in ["standard", "high"] {
+        let cmd = format!(r#"{{"op":"uv_unwrap","object":"box","quality":"{q}"}}"#);
+        let r = run_in(
+            &d,
+            &["apply", "--session", "q.mfs", "--full", "-e", &cmd],
+            None,
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let uv = r.json()["result"]["uv"].clone();
+        assert_eq!(uv["flipped"], 0, "{uv}");
+        charts.push(uv["charts"].as_u64().unwrap());
+    }
+    // Standard cuts the cube's sharp edges into six squares; high keeps folds.
+    assert_eq!(charts[0], 6, "{charts:?}");
+    assert!(charts[1] < 6, "{charts:?}");
+    // The session log pins the quality a uv_unwrap ran with, so the saved
+    // session replays the same after a future default change.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"uv_unwrap","object":"box","layer":"uv1"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("q.mfs")).unwrap()).unwrap();
+    let logged: Vec<&Value> = saved["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["op"] == "uv_unwrap")
+        .collect();
+    assert_eq!(logged.len(), 3, "{saved}");
+    assert_eq!(logged[0]["quality"], "standard");
+    assert_eq!(logged[1]["quality"], "high");
+    assert_eq!(
+        logged[2]["quality"], "standard",
+        "default pinned: {}",
+        logged[2]
+    );
+    // Replaying the session reproduces the layers.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "--full",
+            "-e",
+            r#"{"op":"query","object":"box","include":["counts"]}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A quality the schema does not know is an error with the choices.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "q.mfs",
+            "-e",
+            r#"{"op":"uv_unwrap","object":"box","quality":"best"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 1, "{}", r.stdout);
+}
+
+#[test]
+fn old_session_without_uv_quality_replays_as_high() {
+    let d = tmpdir("uv-legacy");
+    // A session as meshforge 0.4.0 wrote it: uv_unwrap without `quality`.
+    let old = json!({
+        "format": "meshforge-session", "version": 1, "meshforge": "0.4.0",
+        "max_faces": null, "max_total_faces": null,
+        "log": [
+            {"op": "create_primitive", "kind": "cube", "name": "box"},
+            {"op": "uv_unwrap", "object": "box"}
+        ]
+    });
+    std::fs::write(d.join("old.mfs"), old.to_string()).unwrap();
+    // The same commands with quality high in a fresh session.
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "new.mfs",
+            "-e",
+            r#"[{"op":"create_primitive","kind":"cube","name":"box"},{"op":"uv_unwrap","object":"box","quality":"high"}]"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // Replaying both gives the same layout: export each session.
+    for f in ["old", "new"] {
+        let r = run_in(
+            &d,
+            &[
+                "apply",
+                "--session",
+                &format!("{f}.mfs"),
+                "-o",
+                &format!("{f}.glb"),
+                "-e",
+                r#"{"op":"query","object":"box","include":["counts"]}"#,
+            ],
+            None,
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    }
+    let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+    assert_eq!(
+        read("old.glb"),
+        read("new.glb"),
+        "old session must replay as quality high"
+    );
+    // Replay leaves the old file's command with the quality written in once
+    // it is saved again (a logged command makes it save).
+    let r = run_in(
+        &d,
+        &[
+            "apply",
+            "--session",
+            "old.mfs",
+            "-e",
+            r#"{"op":"create_primitive","kind":"cube","name":"box2"}"#,
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("old.mfs")).unwrap()).unwrap();
+    assert_eq!(v["log"][1]["quality"], "high", "{v}");
+}

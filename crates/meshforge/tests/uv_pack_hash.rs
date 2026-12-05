@@ -4,7 +4,7 @@
 #![cfg(feature = "uv")]
 
 use meshforge::attr::AttrDomain;
-use meshforge::uv::{unwrap, ChartMode, UnwrapOptions};
+use meshforge::uv::{unwrap, ChartMode, UnwrapOptions, UvQuality};
 use meshforge::Mesh;
 
 /// `n` separate triangles of mixed size and orientation (one chart each).
@@ -58,6 +58,10 @@ fn ordinary_margin_layouts_are_unchanged() {
     // Recorded on main before the wide-margin fix (a148581), x86_64 Linux.
     // Torus re-pinned on branch perf-uv: ARAP now stops at a 1e-3 relative
     // step (was 1e-5) and its local step uses sqrt instead of hypot.
+    // Cube and torus re-pinned on perf-uv-seg: the standard quality default
+    // (sharp-edge cuts, ARAP only on stretched charts) and the packer's
+    // extra strategies; the soup (one chart per triangle, > 64 charts) and
+    // project mode are unchanged.
     // The layouts use sin/cos/atan2 from the platform libm, so other
     // targets may differ in the last bit: there the hashes are printed only.
     let cases: [(&str, Mesh, ChartMode, f32, u64); 8] = [
@@ -66,28 +70,28 @@ fn ordinary_margin_layouts_are_unchanged() {
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.005,
-            0xbedf51170eded2b2,
+            0x0730e628b5a69d92,
         ),
         (
             "cube",
             Mesh::cube(1.0),
             ChartMode::Auto,
             0.02,
-            0x785c8eb29a326dde,
+            0x8a80d31881fbaabd,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.005,
-            0xb0be18bf15869631,
+            0x6785903222ac05f6,
         ),
         (
             "torus",
             Mesh::torus(0.5, 0.15, 24, 12),
             ChartMode::Auto,
             0.02,
-            0x73c237050b5e814d,
+            0x31b291d122bec078,
         ),
         (
             "soup152",
@@ -137,5 +141,132 @@ fn ordinary_margin_layouts_are_unchanged() {
     }
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         assert!(bad.is_empty(), "packed UVs moved: {bad:?}");
+    }
+}
+
+/// A cube-sphere of `6 n²` quads: integer grid points normalised with `sqrt`
+/// only, so the input is bit-identical on every target (unlike the
+/// `sin`/`cos` primitives).
+fn cube_sphere(n: u32) -> Mesh {
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut faces: Vec<[u32; 4]> = Vec::new();
+    let mut idx = std::collections::HashMap::new();
+    let n = n as i64;
+    for axis in 0..3 {
+        for sign in [-1i64, 1] {
+            for i in 0..n {
+                for j in 0..n {
+                    let q = |a: i64, b: i64| {
+                        let mut p = [0i64; 3];
+                        p[axis] = sign * n;
+                        p[(axis + 1) % 3] = 2 * a - n;
+                        p[(axis + 2) % 3] = 2 * b - n;
+                        p
+                    };
+                    let mut c = [q(i, j), q(i + 1, j), q(i + 1, j + 1), q(i, j + 1)];
+                    if sign < 0 {
+                        c.reverse();
+                    }
+                    faces.push(c.map(|p| {
+                        *idx.entry(p).or_insert_with(|| {
+                            let v = p.map(|x| x as f64);
+                            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                            pos.push(v.map(|x| (x / l) as f32));
+                            (pos.len() - 1) as u32
+                        })
+                    }));
+                }
+            }
+        }
+    }
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// Meshes from 8192 faces segment on patches (`uv/segment_patch.rs`,
+/// standard quality). Pinned like the layouts above; with the `rayon`
+/// feature also checked identical in pools of 1, 2, 4 and 8 threads. The cube-sphere (bit-identical input everywhere) is
+/// pinned on every target, wasm32 included; the `sin`/`cos` primitives
+/// only on x86_64 Linux (their inputs differ in the last bits elsewhere).
+#[test]
+fn patch_path_layouts_are_pinned_and_thread_independent() {
+    type Case = (&'static str, fn() -> Mesh, u64, bool);
+    let cases: [Case; 3] = [
+        (
+            "cube_sphere74",
+            || cube_sphere(74),
+            0xc2c647c799c86819,
+            true,
+        ),
+        (
+            "sphere256x128",
+            || Mesh::uv_sphere(1.0, 256, 128),
+            0xc6f87cb734555548,
+            false,
+        ),
+        (
+            "torus256x128",
+            || Mesh::torus(0.5, 0.15, 256, 128),
+            0x3589ba33ec0c267d,
+            false,
+        ),
+    ];
+    let run = |make: fn() -> Mesh| {
+        let mut m = make();
+        assert!(m.num_faces() >= 8192, "the patch path starts at 8192 faces");
+        unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+        uv_hash(&m)
+    };
+    let x86 = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let mut bad = Vec::new();
+    for (name, make, want, everywhere) in cases {
+        let got = run(make);
+        println!("UVHASH patch (\"{name}\", {got:#018x})");
+        #[cfg(feature = "rayon")]
+        for threads in [1usize, 2, 4, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let h = pool.install(|| run(make));
+            assert_eq!(
+                h, got,
+                "{name}: {threads} threads differ from the default pool"
+            );
+        }
+        if got != want && (everywhere || x86) {
+            bad.push((name, got, want));
+        }
+    }
+    assert!(bad.is_empty(), "patch-path UVs moved: {bad:?}");
+}
+
+/// `quality: high` keeps the layouts from before the quality presets byte
+/// for byte (same charts, flattening and packing): these are main's pins of
+/// `ordinary_margin_layouts_are_unchanged` before the standard default.
+#[test]
+fn high_quality_layouts_equal_the_previous_default() {
+    let cases: [(&str, Mesh, u64); 2] = [
+        ("cube", Mesh::cube(1.0), 0xbedf51170eded2b2),
+        ("torus", Mesh::torus(0.5, 0.15, 24, 12), 0xb0be18bf15869631),
+    ];
+    let mut bad = Vec::new();
+    for (name, mut m, want) in cases {
+        unwrap(
+            &mut m,
+            &UnwrapOptions {
+                margin: 0.005,
+                quality: UvQuality::High,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let got = uv_hash(&m);
+        println!("UVHASH high (\"{name}\", {got:#018x})");
+        if got != want {
+            bad.push((name, got, want));
+        }
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!(bad.is_empty(), "high-quality UVs moved from main: {bad:?}");
     }
 }

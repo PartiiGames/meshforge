@@ -14,7 +14,7 @@
 //! out). Results are numbers only; no image of the body is produced.
 
 use meshforge::attr::{AttrDomain, AttrKind};
-use meshforge::uv::{measure, unwrap, ChartMode, UnwrapOptions, UvMetrics};
+use meshforge::uv::{measure, unwrap, ChartMode, UnwrapOptions, UvMetrics, UvQuality};
 use meshforge::{FaceId, Mesh, Point3};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -286,24 +286,53 @@ fn main() {
         m => panic!("--method {m}: expected auto, project or both"),
     };
     let angle: Option<f32> = get("--angle").and_then(|t| t.parse().ok());
+    // `--quality high`: UvQuality::High (default: standard).
+    let high = get("--quality").as_deref() == Some("high");
     std::fs::create_dir_all(&dir).unwrap();
     let body_path = get("--body").unwrap_or_else(|| BODY.into());
-    let inputs: Vec<(&str, Poly)> = vec![
-        ("uv_sphere_64x32", uv_sphere(64, 32)),
-        (
-            "body_game",
-            parse_obj(&std::fs::read_to_string(&body_path).expect("body obj")),
-        ),
-        ("cylinder_48x12", cylinder(48, 12, 0.5, 2.0)),
-        ("torus_64x24", torus(64, 24, 1.0, 0.35)),
-        ("mechanical", mechanical()),
-        ("uv_sphere_256x128", uv_sphere(256, 128)),
-    ];
+    let obj = |p: &str| parse_obj(&std::fs::read_to_string(p).expect("obj input"));
+    // `--set big`: larger inputs (8k to 131k faces) for the patch-segmentation
+    // threshold; the CC0 meshes are read from testdata by both sides.
+    let big = get("--set").as_deref() == Some("big");
+    let mut paths: Vec<(&str, &str)> = vec![("body_game", body_path.as_str())];
+    let inputs: Vec<(&str, Poly)> = if big {
+        paths = vec![
+            ("cc0_base", "testdata/cc0/makehuman/base.obj"),
+            ("cc0_body_full", "testdata/cc0/makehuman/body_full.obj"),
+        ];
+        vec![
+            ("cc0_base", obj("testdata/cc0/makehuman/base.obj")),
+            ("cc0_body_full", obj("testdata/cc0/makehuman/body_full.obj")),
+            ("uv_sphere_128x64", uv_sphere(128, 64)),
+            ("uv_sphere_181x91", uv_sphere(181, 91)),
+            ("uv_sphere_222x111", uv_sphere(222, 111)),
+            ("uv_sphere_362x181", uv_sphere(362, 181)),
+            ("uv_sphere_512x256", uv_sphere(512, 256)),
+            ("torus_128x64", torus(128, 64, 1.0, 0.35)),
+            ("torus_181x91", torus(181, 91, 1.0, 0.35)),
+            ("torus_222x111", torus(222, 111, 1.0, 0.35)),
+            ("torus_256x128", torus(256, 128, 1.0, 0.35)),
+            ("torus_362x181", torus(362, 181, 1.0, 0.35)),
+            ("cylinder_256x96", cylinder(256, 96, 0.5, 2.0)),
+        ]
+    } else {
+        vec![
+            ("uv_sphere_64x32", uv_sphere(64, 32)),
+            (
+                "body_game",
+                parse_obj(&std::fs::read_to_string(&body_path).expect("body obj")),
+            ),
+            ("cylinder_48x12", cylinder(48, 12, 0.5, 2.0)),
+            ("torus_64x24", torus(64, 24, 1.0, 0.35)),
+            ("mechanical", mechanical()),
+            ("uv_sphere_256x128", uv_sphere(256, 128)),
+        ]
+    };
     if args.iter().any(|a| a == "--write-inputs") {
         let mut list = Vec::new();
         for (name, p) in &inputs {
-            if *name == "body_game" {
-                list.push(json!({"name": name, "path": body_path}));
+            if let Some((_, path)) = paths.iter().find(|(n, _)| n == name) {
+                list.push(json!({"name": name, "path": path}));
                 continue;
             }
             let path = format!("{dir}/{name}.obj");
@@ -342,6 +371,9 @@ fn main() {
             }
             if let Some(d) = dev {
                 opts.max_deviation_deg = d;
+            }
+            if high {
+                opts.quality = UvQuality::High;
             }
             if let Some(a) = angle {
                 opts.angle_limit_deg = a;

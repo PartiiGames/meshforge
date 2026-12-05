@@ -18,6 +18,9 @@
 //! stays within a looser bound.
 
 use super::chart::{Ctx, HeapItem};
+
+#[path = "segment_patch.rs"]
+mod patch;
 use super::geom::*;
 use crate::handles::FaceId;
 use std::collections::BinaryHeap;
@@ -184,7 +187,14 @@ const SHARP_DEFECT: f64 = 0.02;
 
 /// Labels every live face with a chart id (in `ctx.label`); returns the
 /// charts' face lists.
-pub(crate) fn auto_charts(ctx: &mut Ctx, g: &FaceGeom, tol: f64) -> Vec<Vec<FaceId>> {
+/// `patches`: large meshes may segment on patches (see `segment_patch.rs`);
+/// false keeps the face-level growth at any size.
+pub(crate) fn auto_charts(
+    ctx: &mut Ctx,
+    g: &FaceGeom,
+    tol: f64,
+    patches: bool,
+) -> Vec<Vec<FaceId>> {
     let lim = Limits {
         tol,
         face_tol: 2.5 * tol,
@@ -195,13 +205,31 @@ pub(crate) fn auto_charts(ctx: &mut Ctx, g: &FaceGeom, tol: f64) -> Vec<Vec<Face
     let charts = {
         let mut seg = Seg::new(ctx, g, lim);
         let order = seg.seed_order();
-        seg.grow_greedy(&order);
-        for _ in 0..4 {
-            seg.lloyd();
+        let k = if patches {
+            patch::patch_size(ctx.mesh.num_faces())
+        } else {
+            1
+        };
+        if k > 1 {
+            // Large mesh: growth and Lloyd on patches of about k faces.
+            let pt = patch::Patches::build(&seg, &order, k);
+            let mut plab = vec![NOLABEL; pt.len()];
+            seg.grow_greedy_patches(&pt, &mut plab);
+            for round in 0..4 {
+                seg.lloyd_patches(&pt, &mut plab, round == 3);
+                seg.grow_greedy_patches(&pt, &mut plab);
+            }
+            seg.merge(Some(&pt));
+            seg.smooth(true);
+        } else {
             seg.grow_greedy(&order);
+            for _ in 0..4 {
+                seg.lloyd();
+                seg.grow_greedy(&order);
+            }
+            seg.merge(None);
+            seg.smooth(false);
         }
-        seg.merge();
-        seg.smooth();
         seg.charts
     };
     let charts: Vec<Vec<FaceId>> = charts.into_iter().filter(|c| !c.is_empty()).collect();
@@ -219,33 +247,39 @@ impl<'c, 'a> Seg<'c, 'a> {
         let m = ctx.mesh;
         let nf = m.face_slots();
         let pos = |v: crate::VertId| v3(m.position(v));
-        let mut adj_start = vec![0u32; nf + 1];
-        let mut adj = Vec::new();
-        let mut perim = vec![1.0; nf];
-        let mut centroid = vec![[0.0; 3]; nf];
-        for fi in 0..nf {
+        // Per-face tables, built in parallel chunks and concatenated in face
+        // order (the same contents as one sequential pass).
+        let (adj_start, adj) = par_csr(nf, |fi, out: &mut Vec<(u32, f64)>| {
             let f = FaceId::new(fi as u32);
             if m.is_face_alive(f) {
-                let mut p = 0.0;
-                let mut c = [0.0; 3];
-                let mut k = 0.0;
                 for h in m.face_halfedges(f) {
-                    let a = pos(m.from_vertex(h));
-                    let l = len3(sub3(a, pos(m.to_vertex(h))));
-                    p += l;
-                    c = add3(c, a);
-                    k += 1.0;
                     if !ctx.cut[h.edge().index()] {
                         if let Some(o) = m.face(h.twin()) {
-                            adj.push((o.raw(), l));
+                            let l = len3(sub3(pos(m.from_vertex(h)), pos(m.to_vertex(h))));
+                            out.push((o.raw(), l));
                         }
                     }
                 }
-                perim[fi] = p.max(1e-300);
-                centroid[fi] = scale3(c, 1.0 / k);
             }
-            adj_start[fi + 1] = adj.len() as u32;
-        }
+        });
+        let fidx: Vec<u32> = (0..nf as u32).collect();
+        let pc: Vec<(f64, V3)> = super::par_map(&fidx, |&fi| {
+            let f = FaceId::new(fi);
+            if !m.is_face_alive(f) {
+                return (1.0, [0.0; 3]);
+            }
+            let mut p = 0.0;
+            let mut c = [0.0; 3];
+            let mut k = 0.0;
+            for h in m.face_halfedges(f) {
+                let a = pos(m.from_vertex(h));
+                p += len3(sub3(a, pos(m.to_vertex(h))));
+                c = add3(c, a);
+                k += 1.0;
+            }
+            (p.max(1e-300), scale3(c, 1.0 / k))
+        });
+        let (perim, centroid): (Vec<f64>, Vec<V3>) = pc.into_iter().unzip();
         let mut on_cut = vec![false; m.vertex_slots()];
         for e in m.edges() {
             if ctx.cut[e.index()] {
@@ -255,24 +289,18 @@ impl<'c, 'a> Seg<'c, 'a> {
             }
         }
         let nv = m.vertex_slots();
-        let mut fv_start = vec![0u32; nf + 1];
-        let mut fv: Vec<u32> = Vec::with_capacity(4 * nf);
-        for fi in 0..nf {
+        let (fv_start, fv) = par_csr(nf, |fi, out: &mut Vec<u32>| {
             let f = FaceId::new(fi as u32);
             if m.is_face_alive(f) {
-                fv.extend(m.face_vertices(f).map(|v| v.raw()));
+                out.extend(m.face_vertices(f).map(|v| v.raw()));
             }
-            fv_start[fi + 1] = fv.len() as u32;
-        }
-        let mut vf_start = vec![0u32; nv + 1];
-        let mut vf: Vec<u32> = Vec::with_capacity(fv.len());
-        for vi in 0..nv {
+        });
+        let (vf_start, vf) = par_csr(nv, |vi, out: &mut Vec<u32>| {
             let v = crate::VertId::new(vi as u32);
             if m.is_vertex_alive(v) {
-                vf.extend(m.vertex_faces(v).map(|f| f.raw()));
+                out.extend(m.vertex_faces(v).map(|f| f.raw()));
             }
-            vf_start[vi + 1] = vf.len() as u32;
-        }
+        });
         let vlimit = |v: usize| {
             if g.sharp[v] {
                 SHARP_DEFECT
@@ -280,16 +308,15 @@ impl<'c, 'a> Seg<'c, 'a> {
                 lim.vertex_defect
             }
         };
-        let safe: Vec<bool> = (0..nf)
-            .map(|fi| {
-                fv[fv_start[fi] as usize..fv_start[fi + 1] as usize]
-                    .iter()
-                    .all(|&v| {
-                        let v = v as usize;
-                        on_cut[v] || g.defect[v].abs() <= vlimit(v)
-                    })
-            })
-            .collect();
+        let safe: Vec<bool> = super::par_map(&fidx, |&fi| {
+            let fi = fi as usize;
+            fv[fv_start[fi] as usize..fv_start[fi + 1] as usize]
+                .iter()
+                .all(|&v| {
+                    let v = v as usize;
+                    on_cut[v] || g.defect[v].abs() <= vlimit(v)
+                })
+        });
         Seg {
             ctx,
             g,
@@ -623,18 +650,26 @@ impl<'c, 'a> Seg<'c, 'a> {
     /// Merges adjacent charts, longest shared border first, while the merged
     /// chart meets every growth constraint (looser for tiny charts; tiny
     /// charts enclosed by one neighbour always merge).
-    fn merge(&mut self) {
+    ///
+    /// With `pt` (the patch path, every patch inside one chart), the shared
+    /// border lengths come from the patch graph instead of every face.
+    fn merge(&mut self, pt: Option<&patch::Patches>) {
         let m = self.ctx.mesh;
         let total: f64 = self.stats.iter().map(|s| s.a).sum();
         for _round in 0..16 {
             let mut map: std::collections::HashMap<(u32, u32), f64> =
                 std::collections::HashMap::new();
-            for f in m.faces() {
-                let la = self.label[f.index()];
-                for &(o, l) in self.nbrs(f.index()) {
-                    let lb = self.label[o as usize];
-                    if la < lb {
-                        *map.entry((la, lb)).or_default() += l;
+            match pt {
+                Some(pt) => pt.chart_borders(&self.label, &mut map),
+                None => {
+                    for f in m.faces() {
+                        let la = self.label[f.index()];
+                        for &(o, l) in self.nbrs(f.index()) {
+                            let lb = self.label[o as usize];
+                            if la < lb {
+                                *map.entry((la, lb)).or_default() += l;
+                            }
+                        }
                     }
                 }
             }
@@ -757,16 +792,22 @@ impl<'c, 'a> Seg<'c, 'a> {
     /// chart than with their own) to that neighbour when its fit allows,
     /// shortening seams. A face is only moved if it touches its own chart
     /// through at most one edge, so no chart is disconnected.
-    fn smooth(&mut self) {
+    ///
+    /// `fast` (the patch path): chart sizes and statistics are updated
+    /// incrementally and the chart lists rebuilt once at the end (in face
+    /// order), instead of rescanning the source chart for every move.
+    fn smooth(&mut self, fast: bool) {
         let m = self.ctx.mesh;
         let lim = self.lim;
         let mut fits: Vec<(f64, V3, f64)> = self.stats.iter().map(|s| s.fit()).collect();
+        let mut count: Vec<usize> = self.charts.iter().map(|c| c.len()).collect();
+        let mut any_moved = false;
         for _pass in 0..8 {
             let mut moved = 0;
             for f in m.faces() {
                 let fi = f.index();
                 let a = self.label[fi];
-                if self.charts[a as usize].len() <= 1 {
+                if count[a as usize] <= 1 {
                     continue;
                 }
                 let mut own_edges = 0;
@@ -803,23 +844,75 @@ impl<'c, 'a> Seg<'c, 'a> {
                     continue;
                 }
                 self.label[fi] = b;
-                self.charts[a as usize].retain(|&x| x != f);
-                self.charts[b as usize].push(f);
-                let mut sa = Stats::default();
-                for &x in &self.charts[a as usize] {
-                    sa.add(self.g.normal[x.index()], self.area(x.index()));
-                }
+                count[a as usize] -= 1;
+                count[b as usize] += 1;
+                let sa = if fast {
+                    let mut sa = self.stats[a as usize];
+                    sa.add(n, -self.area(fi));
+                    sa
+                } else {
+                    self.charts[a as usize].retain(|&x| x != f);
+                    self.charts[b as usize].push(f);
+                    let mut sa = Stats::default();
+                    for &x in &self.charts[a as usize] {
+                        sa.add(self.g.normal[x.index()], self.area(x.index()));
+                    }
+                    sa
+                };
                 self.stats[a as usize] = sa;
                 fits[a as usize] = sa.fit();
                 self.stats[b as usize] = sb;
                 fits[b as usize] = nfit;
                 moved += 1;
             }
+            any_moved |= moved > 0;
             if moved == 0 {
                 break;
             }
         }
+        if fast && any_moved {
+            for c in &mut self.charts {
+                c.clear();
+            }
+            for f in m.faces() {
+                self.charts[self.label[f.index()] as usize].push(f);
+            }
+        }
     }
+}
+
+/// A CSR table of `n` rows built in parallel chunks: `row(i, out)` appends
+/// row `i`; rows are concatenated in index order, so the result is the same
+/// as one sequential pass (and does not depend on the thread count).
+fn par_csr<T: Send + Sync + Copy>(
+    n: usize,
+    row: impl Fn(usize, &mut Vec<T>) + Sync + Send,
+) -> (Vec<u32>, Vec<T>) {
+    const CHUNK: usize = 4096;
+    let chunks: Vec<usize> = (0..n.div_ceil(CHUNK)).collect();
+    let parts: Vec<(Vec<u32>, Vec<T>)> = super::par_map(&chunks, |&c| {
+        let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(n));
+        let mut lens = Vec::with_capacity(b - a);
+        let mut data = Vec::new();
+        for i in a..b {
+            let before = data.len();
+            row(i, &mut data);
+            lens.push((data.len() - before) as u32);
+        }
+        (lens, data)
+    });
+    let total: usize = parts.iter().map(|p| p.1.len()).sum();
+    let mut start = Vec::with_capacity(n + 1);
+    start.push(0u32);
+    let mut data = Vec::with_capacity(total);
+    for (lens, d) in parts {
+        for l in lens {
+            let s = *start.last().expect("non-empty");
+            start.push(s + l);
+        }
+        data.extend_from_slice(&d);
+    }
+    (start, data)
 }
 
 /// Lloyd growth queue item (smallest key first, then smallest face, then

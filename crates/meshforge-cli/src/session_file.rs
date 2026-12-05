@@ -46,6 +46,42 @@ pub fn is_logged(cmd: &Value) -> bool {
         .is_some_and(|op| READ_ONLY.contains(&op))
 }
 
+/// The command as logged: defaults that a later meshforge version may
+/// change are written in, so a saved session replays to the same result.
+/// `uv_unwrap` without `quality` logs the quality it ran with.
+pub fn pin_defaults(cmd: &Value) -> Value {
+    let mut c = cmd.clone();
+    if c.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
+        if let Some(o) = c.as_object_mut() {
+            o.entry("quality")
+                .or_insert_with(|| Value::from(default_uv_quality()));
+        }
+    }
+    c
+}
+
+/// A logged command read back from a session file. Since `quality`
+/// existed, every logged `uv_unwrap` carries it ([`pin_defaults`]), so one
+/// without it was written by an older meshforge (meshforge 0.4.0 or
+/// earlier, version in the file's `meshforge` field), whose unwrap is
+/// today's `quality: "high"`: replay it that way so old sessions keep their
+/// layouts (and are saved with the quality written in).
+fn pin_legacy(cmd: &mut Value) {
+    if cmd.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
+        if let Some(o) = cmd.as_object_mut() {
+            o.entry("quality").or_insert_with(|| Value::from("high"));
+        }
+    }
+}
+
+/// The `uv_unwrap` quality used when a command names none.
+fn default_uv_quality() -> &'static str {
+    match meshforge::uv::UnwrapOptions::default().quality {
+        meshforge::uv::UvQuality::Standard => "standard",
+        meshforge::uv::UvQuality::High => "high",
+    }
+}
+
 impl SessionFile {
     /// Opens `path` (a missing file is a new, empty session) and replays it.
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
@@ -81,6 +117,9 @@ impl SessionFile {
         // Replay under the limits the session was built with.
         crate::limits::apply(&mut session, sf.max_faces, sf.max_total_faces);
         sf.log = v["log"].as_array().cloned().unwrap_or_default();
+        for cmd in &mut sf.log {
+            pin_legacy(cmd);
+        }
         for (i, cmd) in sf.log.iter().enumerate() {
             let reply: Value =
                 serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
@@ -100,7 +139,7 @@ impl SessionFile {
 
     pub fn push(&mut self, cmd: &Value) {
         if is_logged(cmd) {
-            self.log.push(cmd.clone());
+            self.log.push(pin_defaults(cmd));
         }
     }
 

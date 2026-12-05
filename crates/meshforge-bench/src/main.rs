@@ -574,7 +574,12 @@ fn mem_child(args: &Args, name: &str) -> Value {
         Err(e) => return json!({ "status": "error", "error": format!("current_exe: {e}") }),
     };
     let child = std::process::Command::new(exe)
-        .args(["--cases", &args.cases, "--threads", &args.threads.to_string()])
+        .args([
+            "--cases",
+            &args.cases,
+            "--threads",
+            &args.threads.to_string(),
+        ])
         .args(["--case", name, "--mem-pass"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
@@ -873,12 +878,25 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
             ))
         }
         "uv_unwrap_pack" => {
+            let quality = match p.get("quality").and_then(Value::as_str) {
+                None | Some("standard") => meshforge::uv::UvQuality::Standard,
+                Some("high") => meshforge::uv::UvQuality::High,
+                Some(q) => return Err(format!("uv_unwrap_pack: unknown quality {q:?}")),
+            };
             let opts = meshforge::uv::UnwrapOptions {
                 margin: f(&p, "margin", 0.001) as f32,
+                quality,
                 ..Default::default()
             };
             Ok((
-                "meshforge::uv::unwrap (auto charts, LSCM + ARAP, skyline raster packing)".into(),
+                format!(
+                    "meshforge::uv::unwrap (auto charts, quality {}, skyline raster packing)",
+                    if quality == meshforge::uv::UvQuality::High {
+                        "high: LSCM + ARAP on every chart"
+                    } else {
+                        "standard: sharp-edge cuts, ARAP where LSCM stretches"
+                    }
+                ),
                 Box::new(move |mut m| {
                     let (t, r) = timed(|| meshforge::uv::unwrap(&mut m, &opts));
                     let r = r.map_err(|e| e.to_string())?;

@@ -782,6 +782,15 @@ not change.
   less stretch.
 * `area_weight`: project charts: 0 (default) lets every face count the same
   when choosing projection directions, 1 weights them by area.
+* `quality`: auto and seam charts. `standard` (default) is fast and no worse
+  than Blender's Smart UV Project on stretch (L2 and worst triangle),
+  packing efficiency, flips and overlap on every `uv_quality` input except
+  one (`cylinder_256x96` packs below Smart UV): it also
+  cuts edges sharper than 60 degrees, runs the stretch-minimising (ARAP)
+  refinement only on charts whose conformal map stretches noticeably, and
+  segments meshes of 8192 faces or more on small patches of faces. `high`
+  gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
+  every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
 
 ```json

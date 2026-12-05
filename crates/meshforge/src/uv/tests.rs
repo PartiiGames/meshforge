@@ -316,9 +316,16 @@ fn wide_margins_are_fast_and_kept() {
 
 #[test]
 fn pack_fill_does_not_regress() {
-    // Pack efficiency at ordinary margins, measured before the wide-margin
-    // fix (which must not change these layouts): (mesh, mode, margin, fill).
+    // Pack efficiency at ordinary margins (mesh, mode, margin, fill), the
+    // default (standard) quality. Re-measured on branch perf-uv-seg: the
+    // packer refines the base placement strategies for up to 64 charts and
+    // tries more orders and widths for up to 8 (soup40, torus 0.005/0.02 and
+    // cylinder higher than before; torus 0.05 0.2380 vs 0.2389), and
+    // standard quality cuts edges sharper than 60 degrees, so the cube is 6
+    // squares instead of nets (it was 0.6299 / 0.5569 / 0.3966).
     let soup = triangle_soup(152, 7);
+    let torus = || Mesh::torus(0.5, 0.15, 24, 12);
+    let cylinder = || Mesh::cylinder(0.5, 1.0, 16, true);
     let cases: [(&str, Mesh, ChartMode, f32, f64); 13] = [
         ("soup152", soup.clone(), ChartMode::Auto, 0.005, 0.5176),
         ("soup152", soup.clone(), ChartMode::Auto, 0.02, 0.2343),
@@ -329,48 +336,16 @@ fn pack_fill_does_not_regress() {
             triangle_soup(40, 3),
             ChartMode::Auto,
             0.05,
-            0.1202,
+            0.1236,
         ),
-        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.005, 0.6299),
-        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.02, 0.5569),
-        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.05, 0.3966),
-        (
-            "torus",
-            Mesh::torus(0.5, 0.15, 24, 12),
-            ChartMode::Auto,
-            0.005,
-            // 0.4444 before ARAP stopped at a 1e-3 relative step (perf-uv):
-            // the packer is sensitive to small changes in chart shape.
-            0.4206,
-        ),
-        (
-            "torus",
-            Mesh::torus(0.5, 0.15, 24, 12),
-            ChartMode::Auto,
-            0.02,
-            0.3594,
-        ),
-        (
-            "torus",
-            Mesh::torus(0.5, 0.15, 24, 12),
-            ChartMode::Auto,
-            0.05,
-            0.2366, // 0.2389 before the ARAP stop change (perf-uv)
-        ),
-        (
-            "cylinder",
-            Mesh::cylinder(0.5, 1.0, 16, true),
-            ChartMode::Auto,
-            0.005,
-            0.5991,
-        ),
-        (
-            "cylinder",
-            Mesh::cylinder(0.5, 1.0, 16, true),
-            ChartMode::Auto,
-            0.02,
-            0.6483,
-        ),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.005, 0.6200),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.02, 0.5328),
+        ("cube", Mesh::cube(1.0), ChartMode::Auto, 0.05, 0.3839),
+        ("torus", torus(), ChartMode::Auto, 0.005, 0.4756),
+        ("torus", torus(), ChartMode::Auto, 0.02, 0.3755),
+        ("torus", torus(), ChartMode::Auto, 0.05, 0.2380),
+        ("cylinder", cylinder(), ChartMode::Auto, 0.005, 0.8029),
+        ("cylinder", cylinder(), ChartMode::Auto, 0.02, 0.7014),
     ];
     for (name, mut m, charts, margin, fill) in cases {
         let r = unwrap(
@@ -607,5 +582,42 @@ fn project_rejects_bad_options() {
         },
     ] {
         assert!(matches!(unwrap(&mut m, &o), Err(UvError::InvalidOption(_))));
+    }
+}
+
+/// Few charts and wide margins: the standard packer's extra placement
+/// orders must not change in number when the raster is rebuilt at another
+/// scale (coarsening, refinement, the degraded fallback). Regression: a
+/// 32 x 16 sphere in seam mode at margin 0.2 indexed past the order list.
+#[test]
+fn few_charts_wide_margins_pack_without_panicking() {
+    let meshes = [
+        Mesh::uv_sphere(1.0, 32, 16),
+        Mesh::cube(1.0),
+        Mesh::cylinder(0.5, 1.0, 16, true),
+        Mesh::torus(0.5, 0.15, 24, 12),
+        Mesh::uv_sphere(0.5, 12, 6),
+    ];
+    for m0 in &meshes {
+        for charts in [ChartMode::Auto, ChartMode::Seams] {
+            for margin in [0.05f32, 0.1, 0.15, 0.2] {
+                for quality in [UvQuality::Standard, UvQuality::High] {
+                    let mut m = m0.clone();
+                    let r = unwrap(
+                        &mut m,
+                        &UnwrapOptions {
+                            charts,
+                            margin,
+                            quality,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert!(r.charts >= 1);
+                    let q = measure(&m, &UnwrapOptions::default().layer).unwrap();
+                    assert_eq!(q.out_of_bounds, 0, "{charts:?} {margin} {quality:?}");
+                }
+            }
+        }
     }
 }

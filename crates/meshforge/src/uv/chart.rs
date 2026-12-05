@@ -101,6 +101,15 @@ impl<'a> Ctx<'a> {
         cm
     }
 
+    /// Frees the scratch buffers of [`Ctx::build_scratch`] (call once the
+    /// charts of a round are built, so they are not resident while the
+    /// charts are flattened and packed).
+    pub fn free_scratch(&self) {
+        let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        p.clear();
+        p.shrink_to_fit();
+    }
+
     /// [`Ctx::build`] with caller-owned scratch (one per thread; every
     /// entry `u32::MAX` on entry and on return), so charts can be built in
     /// parallel.
@@ -413,6 +422,13 @@ impl ChartMesh {
             }
         }
         adj
+    }
+
+    /// The chart without what only the topology repairs read
+    /// (`tri_edges`), for charts that are ready to flatten.
+    pub fn without_topology(mut self) -> ChartMesh {
+        self.tri_edges = Vec::new();
+        self
     }
 
     /// Total 3D area.
