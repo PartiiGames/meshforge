@@ -86,6 +86,32 @@ For game code written against rc.1, the short upgrade guide is
   faster, capped about 2.3x; op peak memory about 4.9 to 2.5 MiB (open)
   and 3.7 to 2.5 MiB (capped), which is the finished mesh itself.
 
+### Fixed
+
+- `decimate`: a polygon whose triangulation put a third triangle on an edge
+  (a diagonal that is already an edge of the mesh, e.g. a polygon with two
+  corners at the same position) made the rebuild cut the mesh there, before
+  any collapse: a closed input came back with holes, or a shell split in
+  two. Such polygons are now split another way (a fan from another
+  corner). Valid meshes are unaffected; no output changes otherwise.
+  Found by the `decimate` fuzz target.
+- `decimate` (Hausdorff guard), `weights` BVH closest-point queries: a
+  triangle with a zero-length edge gave 0/0 (a NaN point) in that edge's
+  region, so an eroding shell next to zero-area triangles was charged an
+  infinite error (`DecimateResult::max_error` = inf). Zero-length edges now
+  fall through to the other regions, and the guard measures a zero-area
+  triangle by its edges. Only results that were NaN change.
+- `auto_weights_with`: a mesh or skeleton more than about 1.8e19 from the
+  other overflowed squared distances in `f32`, so no vertex was bound and
+  every row was left empty (a debug assertion; in release the rows were
+  filled from joint 0, deforming or not). Coordinates beyond
+  `weights::MAX_COORDINATE` (1e9) are now an error
+  (`WeightsError::PositionTooLarge` / `JointTooLarge`; command `auto_weights`:
+  `invalid_argument` on `positions`), rows the reach cap cannot fill take
+  their nearest deforming bone, and the nearest-bone fallback starts from
+  the first deforming bone instead of joint 0. Found by the `command_batch`
+  fuzz target.
+
 ## [0.4.0] - 2026-12-04
 
 ### Performance

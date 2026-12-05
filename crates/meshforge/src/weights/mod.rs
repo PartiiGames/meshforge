@@ -142,6 +142,12 @@ impl<'a> From<&'a TriMesh> for TriMeshRef<'a> {
     }
 }
 
+/// Largest coordinate (absolute value) of a mesh vertex or joint that
+/// [`auto_weights_with`] accepts. Weights are computed in `f32`: beyond
+/// about `1.8e19` squared distances overflow and no vertex can be bound,
+/// and long before that positions lose their precision.
+pub const MAX_COORDINATE: f32 = 1e9;
+
 /// Errors from the weights entry points.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -184,6 +190,10 @@ pub enum WeightsError {
         /// Source vertices.
         vertices: usize,
     },
+    /// A mesh vertex has a coordinate beyond ±[`MAX_COORDINATE`].
+    PositionTooLarge(usize),
+    /// A joint has a coordinate beyond ±[`MAX_COORDINATE`].
+    JointTooLarge(usize),
     /// A weight row refers to a joint the skeleton does not have.
     JointOutOfRange {
         /// Vertex whose row is bad.
@@ -213,6 +223,14 @@ impl fmt::Display for WeightsError {
             WeightsError::WeightCount { weights, vertices } => {
                 write!(f, "{weights} weight rows for {vertices} vertices")
             }
+            WeightsError::PositionTooLarge(v) => write!(
+                f,
+                "vertex {v} is more than {MAX_COORDINATE:e} from the origin"
+            ),
+            WeightsError::JointTooLarge(j) => write!(
+                f,
+                "joint {j} is more than {MAX_COORDINATE:e} from the origin"
+            ),
             WeightsError::JointOutOfRange { vertex, joint } => {
                 write!(f, "vertex {vertex} uses missing joint {joint}")
             }
