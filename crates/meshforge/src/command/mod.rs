@@ -2851,7 +2851,8 @@ impl Session {
                     z_up: z_up.unwrap_or(false),
                     ..Default::default()
                 };
-                let (mesh, rep) = crate::io::stl::import_stl(&bytes, &opts).map_err(import_err)?;
+                let (mesh, rep) =
+                    crate::io::stl::import_stl_owned(bytes, &opts).map_err(import_err)?;
                 let name = match name {
                     Some(n) => {
                         self.check_new_name(&n)?;
