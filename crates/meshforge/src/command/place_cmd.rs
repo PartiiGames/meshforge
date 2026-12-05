@@ -362,14 +362,14 @@ fn names_of(field: &str, l: NameList) -> Result<Vec<String>, CommandError> {
 }
 
 fn finite(field: &str, x: f32, example: &str) -> Result<(), CommandError> {
-    if x.is_finite() {
+    if x.is_finite() && super::in_coord_range(x) {
         Ok(())
     } else {
         Err(CommandError::invalid_with(
             field,
-            "must be a finite number",
+            format!("must be a finite number within ±1e9, got {x}"),
             example,
-            "",
+            super::COORD_HINT,
         ))
     }
 }

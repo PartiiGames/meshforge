@@ -206,11 +206,19 @@ fn unit(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> 
     }
 }
 
+/// A finite length within ±[`crate::MAX_COORDINATE`].
 fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
-    if x.is_finite() {
-        Ok(x)
-    } else {
+    if !x.is_finite() {
         Err(CommandError::invalid(field, "must be a finite number"))
+    } else if !super::in_coord_range(x) {
+        Err(CommandError::invalid_with(
+            field,
+            format!("{x} is outside ±1e9"),
+            "-1e9..=1e9",
+            super::COORD_HINT,
+        ))
+    } else {
+        Ok(x)
     }
 }
 
@@ -633,11 +641,11 @@ impl Session {
         let idx = self.require(&object)?;
         let amplitude = finite("noise.amplitude", noise.amplitude.unwrap_or(0.1))?;
         let frequency = noise.frequency.unwrap_or(1.0);
-        if !frequency.is_finite() || frequency <= 0.0 {
+        if !frequency.is_finite() || frequency <= 0.0 || !super::in_coord_range(frequency) {
             return Err(CommandError::invalid_with(
                 "noise.frequency",
-                format!("must be > 0, got {frequency}"),
-                "> 0",
+                format!("must be > 0 and <= 1e9, got {frequency}"),
+                "> 0 and <= 1e9",
                 "about 1 / (feature size); 2 gives bumps about half a unit across",
             ));
         }
@@ -651,20 +659,20 @@ impl Session {
             ));
         }
         let lacunarity = noise.lacunarity.unwrap_or(2.0);
-        if !lacunarity.is_finite() || lacunarity <= 0.0 {
+        if !lacunarity.is_finite() || lacunarity <= 0.0 || !super::in_coord_range(lacunarity) {
             return Err(CommandError::invalid_with(
                 "noise.lacunarity",
-                format!("must be > 0, got {lacunarity}"),
-                "> 0",
+                format!("must be > 0 and <= 1e9, got {lacunarity}"),
+                "> 0 and <= 1e9",
                 "",
             ));
         }
         let gain = noise.gain.unwrap_or(0.5);
-        if !gain.is_finite() || gain < 0.0 {
+        if !gain.is_finite() || gain < 0.0 || !super::in_coord_range(gain) {
             return Err(CommandError::invalid_with(
                 "noise.gain",
-                format!("must be >= 0, got {gain}"),
-                ">= 0",
+                format!("must be >= 0 and <= 1e9, got {gain}"),
+                ">= 0 and <= 1e9",
                 "",
             ));
         }

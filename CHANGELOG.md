@@ -137,6 +137,17 @@ For game code written against rc.1, the short upgrade guide is
   their nearest deforming bone, and the nearest-bone fallback starts from
   the first deforming bone instead of joint 0. Found by the `command_batch`
   fuzz target.
+- Commands: lengths, offsets, scales and positions far out of range made
+  non-finite geometry or a panic (a `create_primitive` grid of `size_y`
+  2.9e38 panicked in `Mesh::grid`; one of 1e22, rotated and displaced,
+  came back all NaN). Sizes, radii, distances, offsets, scales, positions
+  and the noise frequency, lacunarity and gain of `displace` must now be
+  within ±1e9 (`meshforge::MAX_COORDINATE`); larger ones are an
+  `invalid_argument` naming the field, with a hint. A command whose result
+  would put any coordinate of an object (mesh or evaluated modifier stack)
+  outside ±1e9 or make one NaN now fails with `invalid_argument`, field
+  `result`, and changes nothing. See "Coordinate limit" in
+  docs/command-api.md. Found by the `command_batch` fuzz target.
 
 ## [0.4.0] - 2026-12-04
 

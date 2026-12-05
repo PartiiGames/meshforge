@@ -91,6 +91,12 @@ pub use scene::{Object, Scene};
 pub use skin::{Bone, Influence, Skeleton, SkinWeights};
 pub use trimesh::TriMesh;
 
+/// Largest coordinate (absolute value) the command layer accepts as a
+/// length, offset or position, and lets an object reach. Positions are
+/// `f32`: far beyond this they lose all precision, and products of two
+/// such values (areas, squared distances) overflow.
+pub const MAX_COORDINATE: f32 = 1e9;
+
 /// Compiles the README example as a doctest (it uses `weights`).
 #[cfg(all(doctest, feature = "weights"))]
 #[doc = include_str!("../README.md")]

@@ -188,6 +188,101 @@ fn bevel_rejects_overflowing_width() {
     }
 }
 
+/// fuzz target `command_batch` (soak at d07719c, 2 crashes): a grid of
+/// `size_y` 2.9e38 overflowed to infinite positions and panicked in
+/// `Mesh::grid` ("valid grid: NonFinitePosition"); one of `size_y` 1e22,
+/// rotated and displaced, came back with every position NaN. Lengths,
+/// offsets, scales and positions are now limited to ±1e9
+/// (`MAX_COORDINATE`), and a command whose result would put a coordinate
+/// outside that (or make it NaN) fails with field `result` and changes
+/// nothing.
+#[cfg(feature = "command")]
+#[test]
+fn commands_keep_coordinates_finite_and_within_1e9() {
+    use meshforge::command::Session;
+    let err = |s: &mut Session, cmd: &str| -> serde_json::Value {
+        let r: serde_json::Value = serde_json::from_str(&s.apply_json(cmd)).unwrap();
+        assert_eq!(r["ok"], false, "{cmd}: {r}");
+        assert_eq!(r["error"]["code"], "invalid_argument", "{cmd}: {r}");
+        assert!(
+            !r["error"]["hint"].as_str().unwrap_or("").is_empty(),
+            "{cmd}: no hint: {r}"
+        );
+        r["error"].clone()
+    };
+    // The two minimised inputs.
+    let mut s = Session::new();
+    let e = err(
+        &mut s,
+        r#"[{"kind":"grid","ny":8,"op":"create_primitive","size_y":288888888888888888888888888888888888885}]"#,
+    );
+    assert_eq!(e["field"], "size_y", "{e}");
+    assert!(s.objects().is_empty());
+    let e = err(
+        &mut s,
+        r#"[{"kind":"grid","name":"hill","nx":8,"ny":8,"op":"create_primitive","size_x":20,"size_y":10444444444444444444444},{"object":"hill","op":"transform","rotate_deg":[-67,0,5],"target":"object"},{"noise":{"amplitude":4,"frequency":5.2,"seed":2},"object":"hill","op":"displace"}]"#,
+    );
+    assert_eq!(e["field"], "size_y", "{e}");
+    assert!(s.objects().is_empty());
+    // Each kind of argument names itself.
+    for (cmd, field) in [
+        (
+            r#"{"op":"create_primitive","kind":"uv_sphere","name":"a","radius":2e9}"#,
+            "radius",
+        ),
+        (
+            r#"{"op":"create_primitive","kind":"cube","name":"a","center":[0,3e38,0]}"#,
+            "center",
+        ),
+        (
+            r#"{"op":"create_primitive","kind":"cube","name":"a","size":[1,1,1e20]}"#,
+            "size",
+        ),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], field, "{cmd}");
+    }
+    s.apply_json(r#"{"op":"create_primitive","kind":"cube","name":"box","size":1000}"#);
+    for (cmd, field) in [
+        (
+            r#"{"op":"extrude","object":"box","faces":[3],"distance":2e9}"#,
+            "distance",
+        ),
+        (
+            r#"{"op":"transform","object":"box","target":"object","translate":[2e9,0,0]}"#,
+            "translate",
+        ),
+        (
+            r#"{"op":"displace","object":"box","noise":{"amplitude":1e30}}"#,
+            "noise.amplitude",
+        ),
+        (
+            r#"{"op":"displace","object":"box","noise":{"frequency":1e30}}"#,
+            "noise.frequency",
+        ),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], field, "{cmd}");
+    }
+    // Results: a scale of 1e5 twice (1000 x 1e10), an array 1e9 apart.
+    let r = s.apply_json(r#"{"op":"transform","object":"box","target":"object","scale":1e5}"#);
+    assert!(r.contains(r#""ok":true"#), "{r}");
+    let before = s.object("box").unwrap().mesh.clone();
+    let undo = s.history().undo;
+    for cmd in [
+        r#"{"op":"transform","object":"box","target":"object","scale":1e5}"#,
+        r#"{"op":"array","object":"box","count":3,"offset":[1e9,0,0]}"#,
+        r#"{"op":"add_modifier","object":"box","modifier":{"type":"array","count":3,"offset":[1e9,0,0]}}"#,
+    ] {
+        let e = err(&mut s, cmd);
+        assert_eq!(e["field"], "result", "{cmd}: {e}");
+        assert!(
+            s.object("box").unwrap().mesh == before,
+            "{cmd} changed the mesh"
+        );
+        assert!(s.object("box").unwrap().modifiers.is_empty(), "{cmd}");
+        assert_eq!(s.history().undo, undo, "{cmd} was recorded");
+    }
+}
+
 /// fuzz target `text` (minimised input, 18 bytes; the font is its last
 /// 12): a font collection header claiming 0x78fe7278 faces made ttf-parser
 /// 0.25.1 size its offset table first and trip a debug assertion
