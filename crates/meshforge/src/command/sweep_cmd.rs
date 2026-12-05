@@ -59,11 +59,11 @@ impl Session {
                 caps,
                 tight_turns,
             } => {
-                if !(radius.is_finite() && *radius > 0.0) {
+                if !(radius.is_finite() && *radius > 0.0 && super::in_coord_range(*radius)) {
                     return Err(CommandError::invalid_with(
                         "radius",
-                        format!("must be a positive number, got {radius}"),
-                        "> 0",
+                        format!("must be a positive number up to 1e9, got {radius}"),
+                        "> 0 and <= 1e9",
                         "the pipe's outer radius in scene units, e.g. 0.05",
                     ));
                 }
