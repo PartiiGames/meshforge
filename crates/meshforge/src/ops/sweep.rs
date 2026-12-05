@@ -30,7 +30,7 @@
 //! Closed paths have no caps. The mesh carries a corner `uv0` layer:
 //! U around the profile, V along the path; caps are mapped flat.
 
-use crate::attr::{AttrDomain, AttrKind, UV0};
+use crate::attr::{AttrData, AttrDomain, AttrKind, UV0};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::{HalfEdge, Mesh, DEAD, NONE};
 
@@ -868,7 +868,28 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
     let mut corners: Vec<u32> = Vec::with_capacity(4 * side_faces + 8 * n);
     let mut offsets: Vec<u32> = Vec::with_capacity(side_faces + 2 * n + 1);
     offsets.push(0);
-    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(corners.capacity());
+    let caps = o.caps && !closed;
+    let cap_kind = match (caps, &inner) {
+        (false, _) => CapKind::None,
+        (true, None) => CapKind::Solid,
+        (true, Some(_)) => CapKind::Hollow,
+    };
+    let grid = Grid { n, segs, loops: loops.len(), closed, caps: cap_kind };
+    let nc = 4 * side_faces
+        + match cap_kind {
+            CapKind::None => 0,
+            CapKind::Solid => 2 * n,
+            CapKind::Hollow => 8 * n,
+        };
+    let map = (!reference).then(|| CornerMap::new(&grid, nc));
+    let mut uvs = UvSink {
+        map: map.as_ref().map(|m| &m.c2h[..]),
+        data: match &map {
+            Some(m) => vec![[0.0; 2]; m.nh],
+            None => Vec::with_capacity(nc),
+        },
+        next: 0,
+    };
     let mut face = |corners: &mut Vec<u32>, v: &[u32]| {
         corners.extend_from_slice(v);
         offsets.push(corners.len() as u32);
@@ -891,7 +912,6 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
         }
     }
     let side_count = side_faces as u32;
-    let caps = o.caps && !closed;
     let (mut cs, mut ce) = (0u32, 0u32);
     if caps {
         let (mn, mx) = outer.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(a, b), q| {
@@ -935,17 +955,12 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
             "use scene units (metres): lower scale or the profile's coordinates",
         ));
     }
-    debug_assert_eq!(corners.len(), uvs.len());
-    let cap_kind = match (caps, &inner) {
-        (false, _) => CapKind::None,
-        (true, None) => CapKind::Solid,
-        (true, Some(_)) => CapKind::Hollow,
-    };
-    let grid = Grid { n, segs, loops: loops.len(), closed, caps: cap_kind };
-    let mesh = if reference {
-        reference_mesh(&pos, &corners, &offsets, &uvs)?
-    } else {
-        grid_mesh(pos, &corners, &offsets, &uvs, &grid)
+    debug_assert_eq!(corners.len(), nc);
+    debug_assert_eq!(uvs.next, nc);
+    let uvs = uvs.data;
+    let mesh = match map {
+        None => reference_mesh(&pos, &corners, &offsets, &uvs)?,
+        Some(map) => grid_mesh(pos, corners, offsets, map, uvs),
     };
     Ok(SweepResult {
         mesh,
@@ -1071,29 +1086,78 @@ impl Grid {
     }
 }
 
+/// How corners map to half-edges in [`grid_mesh`]: half-edge `c2h[c]` per
+/// corner `c`, the half-edge count, and the corners without a partner (their
+/// twin is a boundary half-edge) as bits.
+struct CornerMap {
+    c2h: Vec<u32>,
+    nh: usize,
+    lone: Vec<u64>,
+}
+
+impl CornerMap {
+    /// The map of `nc` corners laid out as `g`: edges numbered in corner
+    /// order, as the general builder does.
+    fn new(g: &Grid, nc: usize) -> Self {
+        let partner = g.partners(nc);
+        let mut c2h: Vec<u32> = vec![NONE; nc];
+        let mut ne: u32 = 0;
+        for c in 0..nc {
+            if c2h[c] == NONE {
+                c2h[c] = 2 * ne;
+                if partner[c] != NONE {
+                    c2h[partner[c] as usize] = 2 * ne + 1;
+                }
+                ne += 1;
+            }
+        }
+        let mut lone: Vec<u64> = vec![0; nc.div_ceil(64)];
+        for (c, &p) in partner.iter().enumerate() {
+            if p == NONE {
+                lone[c / 64] |= 1 << (c % 64);
+            }
+        }
+        CornerMap { c2h, nh: 2 * ne as usize, lone }
+    }
+}
+
+/// Corner UVs as the faces are listed: in corner order for the reference
+/// build, or straight into the UV layer (half-edge order) for [`grid_mesh`],
+/// so the layer is never copied.
+struct UvSink<'a> {
+    map: Option<&'a [u32]>,
+    data: Vec<[f32; 2]>,
+    next: usize,
+}
+
+impl UvSink<'_> {
+    fn extend(&mut self, uvs: impl IntoIterator<Item = [f32; 2]>) {
+        for uv in uvs {
+            match self.map {
+                Some(m) => self.data[m[self.next] as usize] = uv,
+                None => self.data.push(uv),
+            }
+            self.next += 1;
+        }
+    }
+}
+
 /// The half-edge mesh of the sweep's faces with its UV layer, built straight
 /// from the known layout. It follows the general builder's steps on a clean
 /// soup (edges numbered in corner order, each vertex's fan walked from its
 /// first corner) with the edge pairing taken from [`Grid::partners`] instead
 /// of a sort, so the result is identical to [`reference_mesh`].
-fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]], g: &Grid) -> Mesh {
+///
+/// Peak memory: the corner soup, the corner map and the mesh with its UV
+/// layer (written in place by [`UvSink`]); the soup is freed before the
+/// mesh is assembled.
+fn grid_mesh(pos: Vec<Point3>, corners: Vec<u32>, offsets: Vec<u32>, map: CornerMap, uv_layer: Vec<[f32; 2]>) -> Mesh {
     let nc = corners.len();
     let nv = pos.len();
     let nf = offsets.len() - 1;
-    let partner = g.partners(nc);
-    // Edges in corner order.
-    let mut c2h: Vec<u32> = vec![NONE; nc];
-    let mut ne: u32 = 0;
-    for c in 0..nc {
-        if c2h[c] == NONE {
-            c2h[c] = 2 * ne;
-            if partner[c] != NONE {
-                c2h[partner[c] as usize] = 2 * ne + 1;
-            }
-            ne += 1;
-        }
-    }
-    let nh = 2 * ne as usize;
+    let CornerMap { c2h, nh, lone } = map;
+    debug_assert_eq!(c2h.len(), nc);
+    debug_assert_eq!(uv_layer.len(), nh);
     let blank = HalfEdge { from: NONE, next: NONE, prev: NONE, face: NONE };
     let mut he: Vec<HalfEdge> = vec![blank; nh];
     let mut first: Vec<u32> = vec![NONE; nv];
@@ -1104,7 +1168,7 @@ fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]
             let cp = if c == s { e - 1 } else { c - 1 };
             let v = corners[c];
             he[c2h[c] as usize] = HalfEdge { from: v, next: c2h[cn], prev: c2h[cp], face: f as u32 };
-            if partner[c] == NONE {
+            if lone[c / 64] >> (c % 64) & 1 == 1 {
                 he[(c2h[c] ^ 1) as usize].from = corners[cn];
             }
             if first[v as usize] == NONE {
@@ -1112,7 +1176,7 @@ fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]
             }
         }
     }
-    drop(partner);
+    drop(lone);
     // Vertex fans: one per vertex (the layout is manifold), from the vertex's
     // first corner.
     let mut v_he: Vec<u32> = vec![NONE; nv];
@@ -1152,14 +1216,9 @@ fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]
         }
     }
     let f_he: Vec<u32> = (0..nf).map(|f| c2h[offsets[f] as usize]).collect();
+    drop((corners, offsets, c2h));
     let mut mesh = Mesh { v_he, pos, he, f_he, ..Mesh::default() };
-    let layer = mesh
-        .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
-        .as_vec2_mut()
-        .expect("vec2");
-    for (c, &h) in c2h.iter().enumerate() {
-        layer[h as usize] = uvs[c];
-    }
+    mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv_layer)).expect("one UV per half-edge");
     mesh
 }
 
