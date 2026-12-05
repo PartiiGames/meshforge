@@ -1,7 +1,7 @@
 //! `meshforge run`: load files into a command Session, apply JSON commands,
 //! write outputs.
 
-use crate::error::{read_file, write_file, CliError, CliResult};
+use crate::error::{read_file, write_file, write_file_with, CliError, CliResult};
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
@@ -605,34 +605,37 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             let lower = path.to_ascii_lowercase();
             let is_obj = lower.ends_with(".obj");
             let is_stl = lower.ends_with(".stl");
-            let (bytes, stats) = if is_stl {
-                export_stl(&mut session)?
-            } else if is_obj {
-                if session.objects().len() > 1 {
-                    eprintln!(
+            let (nbytes, stats) = if is_stl {
+                write_stl(&mut session, path)?
+            } else {
+                let (bytes, stats) = if is_obj {
+                    if session.objects().len() > 1 {
+                        eprintln!(
                         "note: {path} holds {} objects; importing an OBJ gives one merged object",
                         session.objects().len()
                     );
-                }
-                if session.objects().iter().any(|o| !o.modifiers.is_empty()) {
-                    eprintln!(
+                    }
+                    if session.objects().iter().any(|o| !o.modifiers.is_empty()) {
+                        eprintln!(
                         "note: {path}: OBJ holds each object's own mesh (the cage); modifier stacks are not written (apply_modifier bakes them, or write .glb)"
                     );
-                }
-                let stats = session_stats(&mut session, true)?;
-                (crate::objwrite::write_obj(&session).into_bytes(), stats)
-            } else {
-                export_glb(&mut session)?
+                    }
+                    let stats = session_stats(&mut session, true)?;
+                    (crate::objwrite::write_obj(&session).into_bytes(), stats)
+                } else {
+                    export_glb(&mut session)?
+                };
+                write_file(path, &bytes)?;
+                (bytes.len(), stats)
             };
-            write_file(path, &bytes)?;
-            eprintln!("wrote {path} ({} bytes)", bytes.len());
+            eprintln!("wrote {path} ({nbytes} bytes)");
             let (pk, bk) = if is_obj || is_stl {
                 ("out_path", "out_bytes")
             } else {
                 ("glb_path", "glb_bytes")
             };
             extra.insert(pk.into(), json!(path));
-            extra.insert(bk.into(), json!(bytes.len()));
+            extra.insert(bk.into(), json!(nbytes));
             extra.insert("triangles".into(), stats["tris"].clone());
             extra.insert("vertices".into(), stats["vertices"].clone());
             extra.insert("bbox".into(), stats["bbox"].clone());
@@ -818,6 +821,62 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
 
 /// Exports every session object through the API's `export_stl`. Returns
 /// the bytes and the export's `stats`.
+/// Writes every session object (modifiers applied, bind pose) as one binary
+/// STL at `path`, streamed: the same bytes and stats as the API's
+/// `export_stl`, without holding the file (or its base64) in memory.
+/// Returns the bytes written and the stats.
+fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
+    if session.objects().is_empty() {
+        // The API's error and hint for an empty session.
+        export_stl(session)?;
+    }
+    let evaluated: Vec<Option<std::sync::Arc<meshforge::Mesh>>> = session
+        .objects()
+        .iter()
+        .map(|o| (!o.modifiers.is_empty()).then(|| o.evaluated()))
+        .collect();
+    let meshes: Vec<&meshforge::Mesh> = session
+        .objects()
+        .iter()
+        .zip(&evaluated)
+        .map(|(o, e)| e.as_deref().unwrap_or(&o.mesh))
+        .collect();
+    let n = meshforge::io::stl::stl_triangles(&meshes);
+    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_to(&meshes, false, f))
+        .map_err(|e| {
+            if n > u32::MAX as usize {
+                CliError::command(
+                    "export",
+                    format!("cannot write output: {n} triangles is more than a binary STL holds; export fewer objects or decimate them"),
+                )
+            } else {
+                e
+            }
+        })?;
+    let mut bbox: Option<meshforge::Aabb> = None;
+    let mut vertices = 0;
+    for m in &meshes {
+        vertices += m.num_vertices();
+        if let Some(b) = m.bounding_box() {
+            bbox = Some(match bbox {
+                None => b,
+                Some(a) => meshforge::Aabb {
+                    min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                    max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                },
+            });
+        }
+    }
+    let bbox = bbox.map_or(
+        Value::Null,
+        |b| json!({"min": b.min, "max": b.max, "center": b.center(), "size": b.size()}),
+    );
+    Ok((
+        nbytes,
+        json!({"tris": n, "vertices": vertices, "bbox": bbox}),
+    ))
+}
+
 pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let reply: Value =
         serde_json::from_str(&session.apply_json(r#"{"op":"export_stl","reply":"full"}"#))

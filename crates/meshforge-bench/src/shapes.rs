@@ -14,7 +14,7 @@
 
 use crate::{f, timed, u, Input, Runner};
 use meshforge::helix::{helix_tube, HelixOptions};
-use meshforge::io::stl::{export_stl, import_stl, StlOptions};
+use meshforge::io::stl::{export_stl, export_stl_to, import_stl, StlOptions};
 use meshforge::modifiers::{array, ArrayMode, ArrayOptions};
 use meshforge::ops::{
     loft, revolve, sweep, LoftOptions, LoftSection, RevolveAxis, RevolveOptions, SweepOptions,
@@ -386,14 +386,13 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
             ))
         }
         "stl_export" => Ok((
-            "meshforge::io::stl::export_stl + write".into(),
+            "meshforge::io::stl::export_stl_to (streamed to the file)".into(),
             Box::new(move |m| {
                 let path = std::env::temp_dir()
                     .join(format!("meshforge-bench-{}.stl", std::process::id()));
                 let (t, r) = timed(|| -> Result<usize, String> {
-                    let bytes = export_stl(&[&m], false).map_err(|e| e.to_string())?;
-                    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-                    Ok(bytes.len())
+                    let f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+                    export_stl_to(&[&m], false, f).map_err(|e| e.to_string())
                 });
                 let len = r?;
                 let _ = std::fs::remove_file(&path);
