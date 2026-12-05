@@ -84,6 +84,8 @@ Use `--clean-gate` for numbers you will publish; leave it out for a quick check.
 
 `--threads T` (farm default `nproc`, Mac default 4), `--repeat R`, `--warmup W`, `--case NAME` (repeatable), `--out-dir DIR`, `--blender PATH`.
 
+Environment `BENCH_ORDER`: `blender-first` (default) or `meshforge-first`, the side that runs first for each case set. Board runs set it per round to alternate it, so neither side always runs first on the machine; the order used is written to `order.txt` in the output directory.
+
 ### Score-card
 
 ```sh
