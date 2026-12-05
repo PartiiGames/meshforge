@@ -13,7 +13,41 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Changed (output)
+
+- UV unwrap: ARAP now stops once the proposed move of every UV point is under
+  0.1% of the chart's size (still at most 12 iterations). Layouts can differ
+  slightly from 0.4.0; two torus pack hashes were re-pinned.
+
+### Added
+
+- `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
+  `Write` (the CLI writes `.stl` this way); `stl_triangles` /
+  `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`
+  frees the file bytes before the mesh is built.
+- `StlError::InvalidMesh` (a face with fewer than 3 corners, or a record count
+  that does not match the header). Code that matches every `StlError` variant
+  needs a new arm.
+- Blender board: peak memory per op on both sides (fresh process per op,
+  allocator and kernel peak reset first) and footprint rows (installed size,
+  download, idle and small-job RSS); helix and text now compare like with like.
+
 ### Performance
+
+- `array`: repeats the finished copy 0 instead of rebuilding a soup of all
+  copies, and merges only vertices that can meet. Byte-identical.
+- `import_stl`: fused parse + weld with an open-addressing table (parallel
+  with rayon, same numbering); the shared half-edge builder has a fast path
+  for clean soups. Byte-identical.
+- `export_stl`: streams, peak memory 18 -> about 1 MiB on the 261k-triangle
+  bench file. Byte-identical.
+- Decimate with the guard: collapse loop on a pool thread, contiguous
+  neighbour lists, parallel BVH build (identical tree), lazy validity, plan
+  reuse. Byte-identical (hashes pinned in tests/decimate_determinism.rs).
+- UV unwrap: lookup tables, packed heap keys, parallel setup and chart
+  building; chart scratch freed after the unwrap.
+- wasm builds drop the name and producers sections (about half the size:
+  3.1 MB raw, 1.0 MB gzip); the CLI binary is stripped.
 
 - `helix_tube` builds every tube (open and capped, either way round)
   straight from its grid: no face soup, no general builder, only O(ring)
