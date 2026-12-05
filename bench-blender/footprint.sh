@@ -38,7 +38,7 @@ if [ -z "$ARCH" ]; then
 fi
 if [ -z "$ARCH" ]; then
   # Same contents as scripts/release-binaries.sh (binary + README + licences + NOTICE).
-  tmp="$(mktemp -d)"; name="meshforge-$VER-local"
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; name="meshforge-$VER-local"
   mkdir "$tmp/$name"; cp "$MF" "$root/README.md" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/NOTICE" "$tmp/$name/"
   tar -C "$tmp" -czf "$tmp/$name.tar.gz" "$name"; ARCH="$tmp/$name.tar.gz"
 fi

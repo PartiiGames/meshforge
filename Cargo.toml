@@ -17,7 +17,9 @@ codegen-units = 1
 # The shipped CLI binary without its symbol table (1.8 of 13.4 MB on x86_64
 # Linux; the release archives were already stripped by zigbuild): smaller for
 # `cargo install` and the board's footprint row. Panic messages keep their
-# file:line; only backtraces lose function names. Tests and benches keep symbols.
+# file:line; only backtraces lose function names. Profiles that inherit from
+# release (loop, release-wasm*, bench, `cargo test --release`) strip this
+# package too; other packages keep their symbols.
 [profile.release.package.meshforge-cli]
 strip = "symbols"
 
