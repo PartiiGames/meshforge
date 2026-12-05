@@ -32,7 +32,8 @@ For game code written against rc.1, the short upgrade guide is
   before. Existing UV layouts made with the default change; pass
   `quality: "high"` for the previous ones. CLI session files log the
   quality each `uv_unwrap` ran with, so they replay the same after a future
-  default change. `UnwrapOptions` has a new public field (struct literals
+  default change; sessions saved by 0.4.0 or earlier (no `quality` field)
+  replay as `high`, so their layouts do not change. `UnwrapOptions` has a new public field (struct literals
   need `..Default::default()`).
 
 ### Added

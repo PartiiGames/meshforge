@@ -23,7 +23,7 @@ use std::collections::BinaryHeap;
 
 /// Faces per patch for a mesh of `faces` live faces: 1 (no patches: the
 /// face-level path) below [`PATCH_MIN_FACES`], then `faces / 2048` clamped
-/// to 16 ..= 32 (16 up to 64k faces).
+/// to 16 ..= 32 (16 below 34,816 faces, then faces / 2048, 32 from 64k).
 pub(super) fn patch_size(faces: usize) -> usize {
     if faces < PATCH_MIN_FACES {
         1
