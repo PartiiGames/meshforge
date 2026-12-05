@@ -1475,8 +1475,8 @@ async function prepareL() {
   const blGlb = new Uint8Array(await (await fetch('/bench/results/blender.glb')).arrayBuffer());
   const mfMs = bench.meshforge_in_process_ms.median;
   const blMs = bench.blender_in_script_ms.median;
-  // Board blender-a82648b (boat run): extrude_faces, MiB.
-  const MEM = { op: 'extrude', ours: 10.2, blender: 78.1 };
+  // Board blender-568f752 (boat run): extrude_faces, MiB.
+  const MEM = { op: 'extrude', ours: 21.6, blender: 77.8 };
   // Geometric mean over every row of the board, rounded DOWN to a whole
   // number: pass it as &speed=N (and the board it came from as &board=...).
   const SPEED = { shown: Math.floor(+(params.get('speed') || 5.98)), geomean: +(params.get('speed') || 5.98), board: params.get('board') || 'bench-results/blender-a82648b/board.md (32 rows)' };
@@ -1695,7 +1695,7 @@ async function prepareL() {
     segments: { six: T.six },
     beats: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, +v.toFixed(2)])),
     times: { courtyard_ms: +buildMs.toFixed(2), courtyard_commands: nCmds, courtyard_steps: steps.length, courtyard_tris: yardTris, steps: steps.map((x) => ({ step: x.caption, ms: +x.ms.toFixed(2) })) },
-    shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: `${SPEED.shown}x`, board: SPEED.board, geomean: SPEED.geomean }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-a82648b/board.md extrude_faces' } },
+    shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: `${SPEED.shown}x`, board: SPEED.board, geomean: SPEED.geomean }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-568f752/board.md extrude_faces' } },
     renderAt(t) {
       for (const k of ['json', 'big', 'sub', 'word', 'slow', 'mem', 'end', 'tagA', 'tagB']) show(el[k], 0);
       yard.visible = false;
