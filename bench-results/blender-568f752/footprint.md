@@ -1,4 +1,4 @@
-### Footprint: meshforge 0.4.0 vs Blender 5.0.1 (x86_64, median of 3 runs)
+### Footprint: meshforge at 568f752 (version 0.4.0 on main) vs Blender 5.0.1 (x86_64, median of 3 runs)
 
 | what | meshforge | Blender | Blender / meshforge |
 |---|---:|---:|---:|
