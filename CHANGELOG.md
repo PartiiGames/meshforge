@@ -22,8 +22,8 @@ For game code written against rc.1, the short upgrade guide is
   75th-percentile angle between neighbouring faces, clamped to 5 to 12
   degrees (was a fixed 5). On coarse meshes the fixed 5 degrees was below
   the angle between neighbours, so patches held about 3 faces. Layouts of
-  meshes below 26,624 faces, and of coarser ones above (neighbouring faces
-  more than about 1.7 degrees apart), change: still no worse than
+  meshes below 32,768 faces (patch size), and of coarser ones at any size (neighbouring faces
+  more than about 1.7 degrees apart: patch angle), change: still no worse than
   Blender's Smart UV Project on every `uv_quality` input (`cylinder_256x96`
   packs 72.8% instead of 71.8%). `quality: "high"` is unchanged. One pinned
   hash (`torus256x128`, patch path) was re-pinned.
