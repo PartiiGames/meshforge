@@ -69,8 +69,9 @@ through JSON commands. The same contract works natively
 * **Coordinate limit.** Sizes, radii, distances, offsets, scales and
   positions must be finite and within ±1e9 (`meshforge::MAX_COORDINATE`);
   beyond that `f32` positions lose all precision and products of two of
-  them overflow. A larger argument is an `invalid_argument` naming it
-  (e.g. `size_y`, `center`, `distance`, `noise.frequency`). A command whose
+  them overflow. Most larger arguments are an `invalid_argument` naming
+  them (e.g. `size_y`, `center`, `distance`, `noise.frequency`); the rest
+  come back as field `result` (below). A command whose
   result would put any coordinate of an object (its mesh or its evaluated
   modifier stack) outside ±1e9, or make one not a number (a scale applied
   twice, many array copies far apart, noise on a huge grid), fails with

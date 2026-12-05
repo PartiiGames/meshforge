@@ -1561,3 +1561,25 @@ fn rename_object_accounts_a_copy_on_write() {
     ok(&mut s, json!({"op":"redo"}));
     assert!(s.object("globe").is_some());
 }
+
+/// The result check reads live vertices only: a deleted slot keeps its old
+/// position, which must not fail a command.
+#[test]
+fn out_of_range_skips_deleted_vertex_slots() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [6.0, 0.0, 0.0],
+        [5.0, 1.0, 0.0],
+    ];
+    let mut m = Mesh::from_polygons(&p, &[[0u32, 1, 2], [3, 4, 5]]).unwrap();
+    m.positions_mut()[4] = [3e30, 0.0, 0.0];
+    assert_eq!(out_of_range(&m), Some(3e30));
+    m.delete_face(FaceId::new(1), true).unwrap();
+    assert_eq!(m.positions()[4][0], 3e30, "the dead slot keeps its value");
+    assert_eq!(out_of_range(&m), None);
+    m.positions_mut()[1] = [0.0, f32::NAN, 0.0];
+    assert!(out_of_range(&m).is_some_and(|x| x.is_nan()));
+}
