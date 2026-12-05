@@ -1460,6 +1460,7 @@ async function prepareL() {
     #L-mem .v { display: inline-block; vertical-align: middle; margin-left: ${1.6 * vmin}px; font: 400 ${3 * vmin}px "DejaVu Sans Mono", monospace; color: #c7ced8; }
     #L-end { top: 38%; font-size: ${12 * vmin}px; font-weight: 700; letter-spacing: -0.03em; }
     #L-end small { display: block; font-size: ${2.6 * vmin}px; font-weight: 300; color: #9aa3b0; letter-spacing: 0.04em; margin-top: ${3 * vmin}px; line-height: 1.7; }
+    #L-end .ai { display: block; margin-top: ${3.2 * vmin}px; font-size: ${2.0 * vmin}px; color: #7d8592; letter-spacing: 0.03em; }
     #L-fade { position: absolute; inset: 0; background: #0b0c0f; opacity: 0; }
   `;
   document.head.append(css);
@@ -1476,7 +1477,9 @@ async function prepareL() {
   const blMs = bench.blender_in_script_ms.median;
   // Board blender-a82648b (boat run): extrude_faces, MiB.
   const MEM = { op: 'extrude', ours: 10.2, blender: 78.1 };
-  const SPEED = { geomean: 5.98, cases: 32 }; // same board; shown as "6x"
+  // Geometric mean over every row of the board, rounded DOWN to a whole
+  // number: pass it as &speed=N (and the board it came from as &board=...).
+  const SPEED = { shown: Math.floor(+(params.get('speed') || 5.98)), geomean: +(params.get('speed') || 5.98), board: params.get('board') || 'bench-results/blender-a82648b/board.md (32 rows)' };
 
   // ---- the courtyard, built step by step ---------------------------------
   const s = meshforge.session({});
@@ -1689,9 +1692,10 @@ async function prepareL() {
 
   return {
     duration: T.done,
+    segments: { six: T.six },
     beats: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, +v.toFixed(2)])),
     times: { courtyard_ms: +buildMs.toFixed(2), courtyard_commands: nCmds, courtyard_steps: steps.length, courtyard_tris: yardTris, steps: steps.map((x) => ({ step: x.caption, ms: +x.ms.toFixed(2) })) },
-    shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: '6x', board: 'bench-results/blender-a82648b/board.md', geomean: SPEED.geomean, cases: SPEED.cases }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-a82648b/board.md extrude_faces' } },
+    shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: `${SPEED.shown}x`, board: SPEED.board, geomean: SPEED.geomean }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-a82648b/board.md extrude_faces' } },
     renderAt(t) {
       for (const k of ['json', 'big', 'sub', 'word', 'slow', 'mem', 'end', 'tagA', 'tagB']) show(el[k], 0);
       yard.visible = false;
@@ -1766,7 +1770,7 @@ async function prepareL() {
         show(el.slow, o * 0.9);
         fade = 1 - smooth((t - T.race) / 0.5);
       } else if (t < T.mem) {
-        el.big.textContent = '6×';
+        el.big.textContent = `${SPEED.shown}\u00d7`;
         el.sub.textContent = 'faster than Blender, on average';
         show(el.big, env(t, T.six + 0.1, T.mem, 0.6, 0.5));
         show(el.sub, env(t, T.six + 0.5, T.mem, 0.6, 0.5));
@@ -1816,7 +1820,7 @@ async function prepareL() {
           fade = smooth((t - (T.end - 0.5)) / 0.5);
         }
       } else {
-        el.end.innerHTML = 'meshforge<small>Rust · WebAssembly · MIT / Apache-2.0<br>github.com/PartiiGames/meshforge</small>';
+        el.end.innerHTML = 'meshforge<small>Rust · WebAssembly · MIT / Apache-2.0<br>github.com/PartiiGames/meshforge<span class="ai">Voice: AI-generated (ElevenLabs)</span></small>';
         show(el.end, env(t, T.end + 0.3, T.done + 1, 0.8, 0.5));
         fade = smooth((t - (T.done - 0.6)) / 0.6) * 0;
       }
