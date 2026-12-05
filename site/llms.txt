@@ -20,7 +20,7 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 - Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
 - Select geometry by meaning, not ids: `{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}`, `{"tag":"top"}`, `in_box`, edge selectors such as `{"sharper_than_deg":30}`. Edit commands without ids act on the selection.
 - Conventions: Y up, front faces +Z, metres, counter-clockwise winding. Ids are stable unless a reply says `"renumbered":true` (boolean, subdivide, decimate).
-- Look before you ship: `meshforge preview NAME.mfs -o view.png` renders four views; back faces show magenta hatching and the reply counts them (`back_faces_visible` should be 0).
+- Look before you ship: `meshforge preview NAME.mfs -o view.png` renders four views; back faces show magenta hatching. With `--json`, the reply counts them in `back_faces_visible` (0 for a closed, correctly wound prop); the default text reply does not.
 - Ship: `export_glb` or `-o file.glb`, then `meshforge validate file.glb` (exit 1 on errors).
 - Budgets: every command predicts its face count first and fails with `budget_exceeded` instead of running away (`set_limits`).
 - There is no MCP server yet; agents call the CLI.
@@ -34,6 +34,9 @@ meshforge validate crate.glb --text
 ```
 
 ## Reference
+
+The reference documents main, which is ahead of the 0.4.0 release; features marked "since 0.5.0" are not in 0.4.0 yet.
+
 
 - [Command reference](commands.html): every JSON command, selectors, result fields, error codes (source: https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md)
 - [CLI guide](cli.html): apply, session files, preview, info, validate, ops, weights, transfer; a worked chair (source: https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md)

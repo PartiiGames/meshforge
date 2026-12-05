@@ -23,6 +23,7 @@ const md = readFileSync(inFile, "utf8").replace(/\r\n/g, "\n");
 
 const esc = (s) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const attr = (s) => esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const slug = (s) =>
   s.toLowerCase().replace(/<[^>]+>/g, "").replace(/&[a-z]+;/g, "")
     .replace(/[^a-z0-9 _-]/g, "").trim().replace(/\s+/g, "-");
@@ -48,7 +49,7 @@ function inline(text) {
 function rich(s) {
   s = esc(s);
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) =>
-    `<a href="${href(u.replace(/&amp;/g, "&"))}">${t}</a>`);
+    `<a href="${attr(href(u.replace(/&amp;/g, "&")))}">${t}</a>`);
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>");
   return s;
@@ -188,7 +189,7 @@ const page = `<!DOCTYPE html>
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen">Generated from <a href="${REPO}${srcPath}">${esc(srcPath)}</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents main, which is ahead of the 0.4.0 release.</strong> Features marked "since 0.5.0" are not in 0.4.0 yet. Generated from <a href="${REPO}${srcPath}">${esc(srcPath)}</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 ${toc.length > 6 ? `<details class="toc"><summary>Contents</summary><ul>\n${nav}\n</ul></details>` : ""}
 ${body}
 </main>

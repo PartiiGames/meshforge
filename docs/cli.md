@@ -593,12 +593,13 @@ default; `cargo install meshforge-cli --no-default-features` leaves them out).
   `cage_tris`, `cage_vertices`, `cage_faces` the post itself (12, 8, 6).
   The result's `counts` and `query` `counts` stay the cage's (their ids
   are what edits take); `query` adds `counts.evaluated` for the stack.
-* **Skinning** (`weights`, `transfer`) is not in the JSON command API yet, so
-  those subcommands call `meshforge::weights` directly.
+* **Skinning** subcommands (`weights`, `transfer`) call `meshforge::weights`
+  directly; the same work is also available as JSON commands
+  (`create_skeleton`, `auto_weights`, `transfer_weights`).
 * **Memory (native Linux builds).** The CLI keeps freed heap pages for reuse
   (glibc `mallopt`, the same policy as Blender's jemalloc), so repeated ops
   do not fault their arrays in again; a long session stays near its peak
-  resident memory. `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults;
+  resident memory. Since 0.5.0: `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults;
   `MESHFORGE_REPORT_RSS=1` prints `rss_end_kib` and `rss_peak_kib` on stderr
   at exit. See bench-blender/README.md "Allocator".
 * Units are metres, Y is up, the front of a model faces +Z.

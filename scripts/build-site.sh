@@ -48,5 +48,9 @@ for (const f of process.argv.slice(1)) {
 echo "build-site: ok ($(du -sh "$site" | cut -f1) in $site/)"
 
 if [ "${1:-}" = "--check" ]; then
-  git diff --exit-code --stat -- "$site" || { echo "build-site: site/ is out of date; run scripts/build-site.sh and commit" >&2; exit 1; }
+  if [ -n "$(git status --porcelain -- "$site")" ]; then
+    git status --short -- "$site" >&2
+    echo "build-site: site/ is out of date or has untracked files; run scripts/build-site.sh and commit" >&2
+    exit 1
+  fi
 fi

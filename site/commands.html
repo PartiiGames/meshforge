@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen">Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents main, which is ahead of the 0.4.0 release.</strong> Features marked "since 0.5.0" are not in 0.4.0 yet. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -186,11 +186,12 @@ per-object limit says <code>"limit_kind":"object"</code>):
 An edit counts only the change to its object (subdividing one object
 counts its growth), <code>join</code> without <code>keep_sources</code> replaces its sources,
 and a command that leaves the total no higher than it was always runs.</li>
-<li><strong>Coordinate limit.</strong> Sizes, radii, distances, offsets, scales and
+<li><strong>Coordinate limit</strong> (since 0.5.0). Sizes, radii, distances, offsets, scales and
 positions must be finite and within ±1e9 (<code>meshforge::MAX_COORDINATE</code>);
 beyond that <code>f32</code> positions lose all precision and products of two of
-them overflow. A larger argument is an <code>invalid_argument</code> naming it
-(e.g. <code>size_y</code>, <code>center</code>, <code>distance</code>, <code>noise.frequency</code>). A command whose
+them overflow. Most larger arguments are an <code>invalid_argument</code> naming
+them (e.g. <code>size_y</code>, <code>center</code>, <code>distance</code>, <code>noise.frequency</code>); the rest
+come back as field <code>result</code> (below). A command whose
 result would put any coordinate of an object (its mesh or its evaluated
 modifier stack) outside ±1e9, or make one not a number (a scale applied
 twice, many array copies far apart, noise on a huge grid), fails with
@@ -711,7 +712,7 @@ is about <code>1 / cos(angle_limit_deg / 2)</code>; smaller gives more charts an
 less stretch.</li>
 <li><code>area_weight</code>: project charts: 0 (default) lets every face count the same
 when choosing projection directions, 1 weights them by area.</li>
-<li><code>quality</code>: auto and seam charts. <code>standard</code> (default) is fast and no worse
+<li><code>quality</code> (since 0.5.0): auto and seam charts. <code>standard</code> (default) is fast and no worse
 than Blender's Smart UV Project on stretch (L2 and worst triangle),
 packing efficiency, flips and overlap on every <code>uv_quality</code> input except
 one (<code>cylinder_256x96</code> packs below Smart UV): it also

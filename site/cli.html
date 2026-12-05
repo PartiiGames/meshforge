@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen">Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents main, which is ahead of the 0.4.0 release.</strong> Features marked "since 0.5.0" are not in 0.4.0 yet. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#quickstart">Quickstart</a></li>
 <li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
@@ -559,12 +559,13 @@ are what export writes (the fence: 96 tris, 64 vertices, 48 faces) and
 <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> the post itself (12, 8, 6).
 The result's <code>counts</code> and <code>query</code> <code>counts</code> stay the cage's (their ids
 are what edits take); <code>query</code> adds <code>counts.evaluated</code> for the stack.</li>
-<li><strong>Skinning</strong> (<code>weights</code>, <code>transfer</code>) is not in the JSON command API yet, so
-those subcommands call <code>meshforge::weights</code> directly.</li>
+<li><strong>Skinning</strong> subcommands (<code>weights</code>, <code>transfer</code>) call <code>meshforge::weights</code>
+directly; the same work is also available as JSON commands
+(<code>create_skeleton</code>, <code>auto_weights</code>, <code>transfer_weights</code>).</li>
 <li><strong>Memory (native Linux builds).</strong> The CLI keeps freed heap pages for reuse
 (glibc <code>mallopt</code>, the same policy as Blender's jemalloc), so repeated ops
 do not fault their arrays in again; a long session stays near its peak
-resident memory. <code>MESHFORGE_MALLOC_RETAIN=0</code> keeps glibc's defaults;
+resident memory. Since 0.5.0: <code>MESHFORGE_MALLOC_RETAIN=0</code> keeps glibc's defaults;
 <code>MESHFORGE_REPORT_RSS=1</code> prints <code>rss_end_kib</code> and <code>rss_peak_kib</code> on stderr
 at exit. See bench-blender/README.md "Allocator".</li>
 <li>Units are metres, Y is up, the front of a model faces +Z.</li>
