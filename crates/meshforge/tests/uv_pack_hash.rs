@@ -140,22 +140,70 @@ fn ordinary_margin_layouts_are_unchanged() {
     }
 }
 
-/// Meshes from 32768 faces segment on patches (`uv/segment_patch.rs`):
-/// pinned like the layouts above (x86_64 Linux; printed elsewhere), and
-/// identical in rayon pools of 1, 2, 4 and 8 threads on every target.
+/// A cube-sphere of `6 n²` quads: integer grid points normalised with `sqrt`
+/// only, so the input is bit-identical on every target (unlike the
+/// `sin`/`cos` primitives).
+fn cube_sphere(n: u32) -> Mesh {
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut faces: Vec<[u32; 4]> = Vec::new();
+    let mut idx = std::collections::HashMap::new();
+    let n = n as i64;
+    for axis in 0..3 {
+        for sign in [-1i64, 1] {
+            for i in 0..n {
+                for j in 0..n {
+                    let q = |a: i64, b: i64| {
+                        let mut p = [0i64; 3];
+                        p[axis] = sign * n;
+                        p[(axis + 1) % 3] = 2 * a - n;
+                        p[(axis + 2) % 3] = 2 * b - n;
+                        p
+                    };
+                    let mut c = [q(i, j), q(i + 1, j), q(i + 1, j + 1), q(i, j + 1)];
+                    if sign < 0 {
+                        c.reverse();
+                    }
+                    faces.push(c.map(|p| {
+                        *idx.entry(p).or_insert_with(|| {
+                            let v = p.map(|x| x as f64);
+                            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                            pos.push(v.map(|x| (x / l) as f32));
+                            (pos.len() - 1) as u32
+                        })
+                    }));
+                }
+            }
+        }
+    }
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// Meshes from 32768 faces segment on patches (`uv/segment_patch.rs`).
+/// Pinned like the layouts above, and identical in rayon pools of 1, 2, 4
+/// and 8 threads. The cube-sphere (bit-identical input everywhere) is
+/// pinned on every target, wasm32 included; the `sin`/`cos` primitives
+/// only on x86_64 Linux (their inputs differ in the last bits elsewhere).
 #[test]
 fn patch_path_layouts_are_pinned_and_thread_independent() {
-    type Case = (&'static str, fn() -> Mesh, u64);
-    let cases: [Case; 2] = [
+    type Case = (&'static str, fn() -> Mesh, u64, bool);
+    let cases: [Case; 3] = [
+        (
+            "cube_sphere74",
+            || cube_sphere(74),
+            0x480e016eca3ff678,
+            true,
+        ),
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
             0x2b8ed13927601ec3,
+            false,
         ),
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
             0xc5999c7e0fb3f6ab,
+            false,
         ),
     ];
     let run = |make: fn() -> Mesh| {
@@ -167,8 +215,9 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         unwrap(&mut m, &UnwrapOptions::default()).unwrap();
         uv_hash(&m)
     };
+    let x86 = cfg!(all(target_os = "linux", target_arch = "x86_64"));
     let mut bad = Vec::new();
-    for (name, make, want) in cases {
+    for (name, make, want, everywhere) in cases {
         let got = run(make);
         println!("UVHASH patch (\"{name}\", {got:#018x})");
         #[cfg(feature = "rayon")]
@@ -183,11 +232,9 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
                 "{name}: {threads} threads differ from the default pool"
             );
         }
-        if got != want {
+        if got != want && (everywhere || x86) {
             bad.push((name, got, want));
         }
     }
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert!(bad.is_empty(), "patch-path UVs moved: {bad:?}");
-    }
+    assert!(bad.is_empty(), "patch-path UVs moved: {bad:?}");
 }

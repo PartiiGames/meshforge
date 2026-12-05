@@ -151,29 +151,28 @@ impl Patches {
         }
         let np = start.len() - 1;
 
-        let mut stats = vec![Stats::default(); np];
-        let mut centroid = vec![[0.0; 3]; np];
-        let mut perim = vec![0.0; np];
-        let mut outside = vec![0u32; np];
-        let mut safe = vec![true; np];
-        let mut adj_start = vec![0u32; np + 1];
-        let mut adj: Vec<(u32, f64, u32)> = Vec::new();
-        let mut inner_defect = vec![0.0; np];
-        let mut bv_start = vec![0u32; np + 1];
-        let mut bv: Vec<u32> = Vec::new();
-        let mut row: Vec<(u32, f64, u32)> = Vec::new();
-        let mut verts: Vec<u32> = Vec::new();
-        // seen[v] == p + 1: vertex v already listed for patch p.
-        let mut seen = vec![0u32; seg.on_cut.len()];
-        for p in 0..np {
-            let pf = &faces[start[p] as usize..start[p + 1] as usize];
+        // Per-patch data, each patch on its own (in parallel), in patch order.
+        struct Info {
+            stats: Stats,
+            centroid: V3,
+            perim: f64,
+            outside: u32,
+            safe: bool,
+            adj: Vec<(u32, f64, u32)>,
+            inner_defect: f64,
+            bv: Vec<u32>,
+        }
+        let pids: Vec<u32> = (0..np as u32).collect();
+        let infos: Vec<Info> = super::super::par_map(&pids, |&p| {
+            let pf = &faces[start[p as usize] as usize..start[p as usize + 1] as usize];
             let mut st = Stats::default();
             let mut c = [0.0; 3];
             let mut a = 0.0;
             let mut per = 0.0;
             let mut sides = 0u32;
-            row.clear();
-            verts.clear();
+            let mut safe = true;
+            let mut row: Vec<(u32, f64, u32)> = Vec::new();
+            let mut verts: Vec<u32> = Vec::new();
             for &f in pf {
                 let fi = f as usize;
                 let af = seg.area(fi);
@@ -181,12 +180,12 @@ impl Patches {
                 c = add3(c, scale3(seg.centroid[fi], af));
                 a += af;
                 per += seg.perim[fi];
-                safe[p] &= seg.safe[fi];
+                safe &= seg.safe[fi];
                 let deg = seg.face_verts(fi).len() as u32;
                 let mut inner_sides = 0u32;
                 for &(o, l) in seg.nbrs(fi) {
                     let q = of[o as usize];
-                    if q == p as u32 {
+                    if q == p {
                         per -= l;
                         inner_sides += 1;
                     } else {
@@ -195,43 +194,70 @@ impl Patches {
                 }
                 sides += deg - inner_sides;
                 for &v in seg.face_verts(fi) {
-                    if seen[v as usize] != p as u32 + 1 {
-                        seen[v as usize] = p as u32 + 1;
+                    if !verts.contains(&v) {
                         verts.push(v);
                     }
                 }
             }
-            stats[p] = st;
-            centroid[p] = scale3(c, 1.0 / a.max(1e-300));
-            perim[p] = per.max(1e-300);
-            outside[p] = sides;
             row.sort_by_key(|x| x.0);
+            let mut adj: Vec<(u32, f64, u32)> = Vec::with_capacity(row.len());
             for &(q, l, s) in row.iter() {
-                let n = adj.len();
-                if n > adj_start[p] as usize && adj[n - 1].0 == q {
-                    adj[n - 1].1 += l;
-                    adj[n - 1].2 += s;
-                } else {
-                    adj.push((q, l, s));
+                match adj.last_mut() {
+                    Some(last) if last.0 == q => {
+                        last.1 += l;
+                        last.2 += s;
+                    }
+                    _ => adj.push((q, l, s)),
                 }
             }
-            adj_start[p + 1] = adj.len() as u32;
+            let mut inner_defect = 0.0;
+            let mut bv = Vec::new();
             for &v in &verts {
                 let vi = v as usize;
                 if seg.on_cut[vi] {
                     continue;
                 }
-                if seg
-                    .vert_faces(vi)
-                    .iter()
-                    .all(|&x| of[x as usize] == p as u32)
-                {
-                    inner_defect[p] += seg.g.defect[vi].abs();
+                if seg.vert_faces(vi).iter().all(|&x| of[x as usize] == p) {
+                    inner_defect += seg.g.defect[vi].abs();
                 } else {
                     bv.push(v);
                 }
             }
-            bv_start[p + 1] = bv.len() as u32;
+            Info {
+                stats: st,
+                centroid: scale3(c, 1.0 / a.max(1e-300)),
+                perim: per.max(1e-300),
+                outside: sides,
+                safe,
+                adj,
+                inner_defect,
+                bv,
+            }
+        });
+        let mut stats = Vec::with_capacity(np);
+        let mut centroid = Vec::with_capacity(np);
+        let mut perim = Vec::with_capacity(np);
+        let mut outside = Vec::with_capacity(np);
+        let mut safe = Vec::with_capacity(np);
+        let mut inner_defect = Vec::with_capacity(np);
+        let mut adj_start = Vec::with_capacity(np + 1);
+        let mut bv_start = Vec::with_capacity(np + 1);
+        adj_start.push(0u32);
+        bv_start.push(0u32);
+        let mut adj: Vec<(u32, f64, u32)> =
+            Vec::with_capacity(infos.iter().map(|x| x.adj.len()).sum());
+        let mut bv: Vec<u32> = Vec::with_capacity(infos.iter().map(|x| x.bv.len()).sum());
+        for x in infos {
+            stats.push(x.stats);
+            centroid.push(x.centroid);
+            perim.push(x.perim);
+            outside.push(x.outside);
+            safe.push(x.safe);
+            inner_defect.push(x.inner_defect);
+            adj.extend_from_slice(&x.adj);
+            adj_start.push(adj.len() as u32);
+            bv.extend_from_slice(&x.bv);
+            bv_start.push(bv.len() as u32);
         }
         Patches {
             of,

@@ -321,6 +321,7 @@ fn project_and_split(
             let uv = project::project(&cm, d);
             (cm, d, uv)
         });
+        ctx.free_scratch();
         for (cm, d, r) in results {
             match r {
                 Some(uv) => done.push((cm, uv)),
@@ -401,17 +402,18 @@ fn flatten_charts(
                 cm = ctx.build(faces);
             }
             if cm.is_disk() || cm.faces.len() == 1 {
-                ready.push(cm);
+                ready.push(cm.without_topology());
             } else {
                 match ctx.bisect(&cm.faces) {
                     Some(pieces) => {
                         report.splits += 1;
                         queue.extend(pieces);
                     }
-                    None => ready.push(cm),
+                    None => ready.push(cm.without_topology()),
                 }
             }
         }
+        ctx.free_scratch();
         // Flatten (parallel with rayon).
         // Largest charts first, one task each, so the biggest chart does not
         // start last on a busy thread; results go back in chart order.

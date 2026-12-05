@@ -78,19 +78,18 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         }
     }
     let chol = Chol::analyse(n - 1, &pairs).ok_or(ParamFail::Solver)?;
+    drop(pairs);
     let slots = tri_slots(cm, &chol, vars);
-    // The ARAP system does not depend on the LSCM result: with rayon, it is
-    // assembled and factored while LSCM runs.
-    let (uv, sys) = join(
-        || lscm(cm, &frames, &chol, &slots, vars, pb),
-        || (o.arap_iterations > 0).then(|| arap_system(cm, &frames, &chol, &slots, vars)),
-    );
-    let mut uv = uv?;
+    // LSCM first; its factor is freed before the ARAP system is factored
+    // (one factor resident per chart), and a chart LSCM rejects never
+    // builds the ARAP system.
+    let mut uv = lscm(cm, &frames, &chol, &slots, vars, pb)?;
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }
-    if let Some(sys) = sys {
-        arap(cm, &frames, &sys?, vars, &mut uv, o.arap_iterations)?;
+    if o.arap_iterations > 0 {
+        let sys = arap_system(cm, &frames, &chol, &slots, vars)?;
+        arap(cm, &frames, &sys, vars, &mut uv, o.arap_iterations)?;
     }
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
@@ -99,15 +98,6 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         return Err(ParamFail::Overlap);
     }
     Ok(uv)
-}
-
-#[cfg(feature = "rayon")]
-fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
-    rayon::join(a, b)
-}
-#[cfg(not(feature = "rayon"))]
-fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
-    (a(), b())
 }
 
 /// No slot: the wedge is pinned.
@@ -429,6 +419,7 @@ fn lscm(
         rhs[b] = c64::new(lambda * dist, 0.0);
     }
     let f = chol.factor(&vals).ok_or(ParamFail::Solver)?;
+    drop(vals);
     f.solve(&mut rhs, 1);
     if !rhs.iter().all(|z| z.re.is_finite() && z.im.is_finite()) {
         return Err(ParamFail::Solver);
@@ -497,6 +488,7 @@ fn arap_system<'c>(
         vals[chol.at(i as u32, i as u32)] += 1e-9 * mean;
     }
     let fac = chol.factor(&vals).ok_or(ParamFail::Solver)?;
+    drop(vals);
     Ok(ArapSystem {
         wts,
         fac: Some(fac),
