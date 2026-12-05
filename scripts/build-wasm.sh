@@ -45,7 +45,11 @@ build() {
   shift 4
   cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
-  "$WASM_BINDGEN" --target web --out-dir "$out" --out-name "$name" \
+  # The name section (function names for stack traces and profilers) is 47%
+  # of the full build's bytes (2.8 of 5.9 MB in 0.4.0) and 20% of its gzip;
+  # error messages do not use it. For profiling, build without these flags.
+  "$WASM_BINDGEN" --target web --remove-name-section --remove-producers-section \
+    --out-dir "$out" --out-name "$name" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/meshforge_wasm.wasm"
   local wasm="$out/${name}_bg.wasm"
   local bindgen
