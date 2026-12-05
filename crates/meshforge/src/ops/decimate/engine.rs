@@ -928,11 +928,13 @@ impl Work {
         l > 0.0 && dot(n1, n2) < c * l
     }
 
-    /// `(kind, on a boundary)` of a live vertex.
-    /// Kind of `v`, whether it is on a border, and whether an edge at it
-    /// has more than two triangles.
+    /// Kind of a live vertex `v`, whether it is on a border, and whether an
+    /// edge at it has more than two triangles.
     fn classify(&self, v: u32, locked: bool) -> (Kind, bool, bool) {
         let Some((ring, n)) = self.ring(v) else {
+            // More than MAX_RING (96) neighbours: no edge counts here. An
+            // overused edge is still flagged from its other end, so it is
+            // missed only when both its ends have over 96 neighbours.
             return (Kind::Fixed, true, false);
         };
         let mut deg = 0usize;
@@ -2804,5 +2806,38 @@ impl Work {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::point_tri_dist2;
+
+    /// Degenerate triangles (fuzz target `decimate`, "max_error inf"): a
+    /// zero-length edge used to give 0/0 in its edge region, and a zero-area
+    /// triangle 1/0 in the face region. They are measured by their edges.
+    #[test]
+    fn point_tri_dist2_degenerate_triangles() {
+        let (a, c) = ([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+        let b = [1.0, 0.0, 0.0];
+        let p = [1.0, 1.0, 0.0];
+        let q = [3.0, 0.0, 0.0];
+        for (t, at_p, at_q) in [
+            ([a, a, c], 1.0, 1.0),
+            ([a, c, a], 1.0, 1.0),
+            ([c, a, a], 1.0, 1.0),
+            ([a, a, a], 2.0, 9.0),
+            ([a, b, c], 1.0, 1.0),
+            ([c, a, b], 1.0, 1.0),
+            ([a, c, b], 1.0, 1.0),
+        ] {
+            assert_eq!(point_tri_dist2(p, &t), at_p, "{t:?} to {p:?}");
+            assert_eq!(point_tri_dist2(q, &t), at_q, "{t:?} to {q:?}");
+        }
+        // A point on the degenerate triangle itself.
+        assert_eq!(point_tri_dist2(b, &[a, a, c]), 0.0);
+        // A proper triangle is unchanged.
+        let t = [a, c, [0.0, 2.0, 0.0]];
+        assert_eq!(point_tri_dist2([0.5, 0.5, 1.0], &t), 1.0);
     }
 }

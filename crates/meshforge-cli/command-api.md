@@ -66,6 +66,16 @@ through JSON commands. The same contract works natively
   An edit counts only the change to its object (subdividing one object
   counts its growth), `join` without `keep_sources` replaces its sources,
   and a command that leaves the total no higher than it was always runs.
+* **Coordinate limit.** Sizes, radii, distances, offsets, scales and
+  positions must be finite and within ±1e9 (`meshforge::MAX_COORDINATE`);
+  beyond that `f32` positions lose all precision and products of two of
+  them overflow. A larger argument is an `invalid_argument` naming it
+  (e.g. `size_y`, `center`, `distance`, `noise.frequency`). A command whose
+  result would put any coordinate of an object (its mesh or its evaluated
+  modifier stack) outside ±1e9, or make one not a number (a scale applied
+  twice, many array copies far apart, noise on a huge grid), fails with
+  `invalid_argument`, field `result`, and changes nothing:
+  `{"code":"invalid_argument","field":"result","valid_range":"every coordinate within -1e9..=1e9","hint":"sizes, offsets, scales and positions are in scene units ...","message":"..."}`.
 * **Warnings.** A command that does nothing, or leaves something you
   probably did not want, still succeeds but says so in `warnings`: a
   selection that matched nothing, extruding a whole closed surface, a zero

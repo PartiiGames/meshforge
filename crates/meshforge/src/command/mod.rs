@@ -371,26 +371,58 @@ fn counts(m: &Mesh) -> Counts {
     }
 }
 
+/// Hint for a number beyond [`crate::MAX_COORDINATE`].
+pub(crate) const COORD_HINT: &str = "sizes, offsets, scales and positions are in scene units (1 = 1 metre) and must stay within ±1e9; use a smaller value, or build at a smaller scale";
+
+/// `x` finite and within ±[`crate::MAX_COORDINATE`].
+pub(crate) fn in_coord_range(x: f32) -> bool {
+    x.abs() <= crate::MAX_COORDINATE
+}
+
 fn finite3(field: &str, v: [f32; 3]) -> Result<[f32; 3], CommandError> {
-    if v.iter().all(|x| x.is_finite()) {
-        Ok(v)
-    } else {
-        Err(CommandError::invalid(field, "must be finite numbers"))
+    if !v.iter().all(|x| x.is_finite()) {
+        return Err(CommandError::invalid(field, "must be finite numbers"));
+    }
+    match v.iter().find(|x| !in_coord_range(**x)) {
+        None => Ok(v),
+        Some(x) => Err(CommandError::invalid_with(
+            field,
+            format!("{x} is outside ±1e9"),
+            "-1e9..=1e9 each",
+            COORD_HINT,
+        )),
     }
 }
 
 fn positive(field: &str, v: Option<f32>, default: f32) -> Result<f32, CommandError> {
     let x = v.unwrap_or(default);
-    if x.is_finite() && x > 0.0 {
-        Ok(x)
-    } else {
+    if !(x.is_finite() && x > 0.0) {
         Err(CommandError::invalid_with(
             field,
             format!("must be > 0, got {x}"),
             "> 0",
             "",
         ))
+    } else if !in_coord_range(x) {
+        Err(CommandError::invalid_with(
+            field,
+            format!("must be at most 1e9, got {x}"),
+            "> 0 and <= 1e9",
+            COORD_HINT,
+        ))
+    } else {
+        Ok(x)
     }
+}
+
+/// The first position of `m` that is not finite or beyond
+/// [`crate::MAX_COORDINATE`].
+fn out_of_range(m: &Mesh) -> Option<f32> {
+    m.positions()
+        .iter()
+        .flatten()
+        .find(|x| !in_coord_range(**x))
+        .copied()
 }
 
 fn in_range(
@@ -883,7 +915,11 @@ impl Session {
                 check_supported(&cmd)?;
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
-                match self.dispatch(cmd, &mut tx) {
+                let op = cmd.op_name();
+                match self
+                    .dispatch(cmd, &mut tx)
+                    .and_then(|r| self.check_coordinates(op, &tx).map(|()| r))
+                {
                     Ok(r) => {
                         if !tx.is_empty() {
                             self.push_undo(label, tx);
@@ -901,6 +937,46 @@ impl Session {
         };
         res.history = self.history();
         Ok(res)
+    }
+
+    /// Every object `tx` changed keeps finite coordinates within
+    /// ±[`crate::MAX_COORDINATE`], on its cage and its evaluated stack.
+    /// Catches what no single argument check can (a scale applied twice,
+    /// an array of many copies far apart, noise on a huge grid).
+    fn check_coordinates(&self, op: &str, tx: &[Saved]) -> Result<(), CommandError> {
+        for item in tx {
+            for name in self.saved_names(item) {
+                let Some(i) = self.find(&name) else { continue };
+                let o = &self.objects[i];
+                let bad = out_of_range(&o.mesh).or_else(|| {
+                    (!o.modifiers.is_empty())
+                        .then(|| out_of_range(&o.evaluated()))
+                        .flatten()
+                });
+                if let Some(x) = bad {
+                    return Err(CommandError::invalid_with(
+                        "result",
+                        format!("{op} would give object {name} a coordinate of {x}, outside ±1e9"),
+                        "every coordinate within -1e9..=1e9",
+                        COORD_HINT,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Objects an undo item covers.
+    fn saved_names(&self, item: &Saved) -> Vec<String> {
+        match item {
+            Saved::Object { name, .. }
+            | Saved::Positions { name, .. }
+            | Saved::Modifiers { name, .. }
+            | Saved::Pose { name, .. } => vec![name.clone()],
+            Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
+            Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
+            Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
+        }
     }
 
     // ----- undo machinery ---------------------------------------------
@@ -1146,15 +1222,7 @@ impl Session {
                 items.reverse();
             }
             for item in items {
-                let names = match &item {
-                    Saved::Object { name, .. }
-                    | Saved::Positions { name, .. }
-                    | Saved::Modifiers { name, .. }
-                    | Saved::Pose { name, .. } => vec![name.clone()],
-                    Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
-                    Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
-                    Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
-                };
+                let names = self.saved_names(&item);
                 back.push(self.swap(item));
                 for n in names {
                     if !res.changed_objects.contains(&n) {
@@ -1942,6 +2010,14 @@ impl Session {
                 let faces = self.resolve_faces(idx, faces)?;
                 if !distance.is_finite() {
                     return Err(CommandError::invalid("distance", "must be a finite number"));
+                }
+                if !in_coord_range(distance) {
+                    return Err(CommandError::invalid_with(
+                        "distance",
+                        format!("{distance} is outside ±1e9"),
+                        "-1e9..=1e9",
+                        COORD_HINT,
+                    ));
                 }
                 if budget::region_border_edges(&self.objects[idx].mesh, &faces) == 0 {
                     let mut res = self.base_result(op, idx);

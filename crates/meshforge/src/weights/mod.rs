@@ -143,10 +143,11 @@ impl<'a> From<&'a TriMesh> for TriMeshRef<'a> {
 }
 
 /// Largest coordinate (absolute value) of a mesh vertex or joint that
-/// [`auto_weights_with`] accepts. Weights are computed in `f32`: beyond
-/// about `1.8e19` squared distances overflow and no vertex can be bound,
-/// and long before that positions lose their precision.
-pub const MAX_COORDINATE: f32 = 1e9;
+/// [`auto_weights_with`] accepts: the crate-wide
+/// [`crate::MAX_COORDINATE`]. Weights are computed in `f32`: beyond about
+/// `1.8e19` squared distances overflow and no vertex can be bound, and
+/// long before that positions lose their precision.
+pub use crate::MAX_COORDINATE;
 
 /// Errors from the weights entry points.
 #[derive(Clone, Debug, PartialEq)]
