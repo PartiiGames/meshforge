@@ -29,6 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// The shipped CLI's allocator policy: the same source file as the CLI.
+#[path = "../../meshforge-cli/src/alloc.rs"]
+mod alloc;
+
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -506,7 +510,7 @@ mod mem {
             "method": if b.reset_ok { "linux-vmhwm-clear_refs" } else { "linux-vmhwm-noreset (lower bound)" },
             "reset_ok": b.reset_ok,
             "malloc_trim": super::trim_supported(),
-            "allocator_reset": "glibc malloc_trim(0) (system allocator)",
+            "allocator_reset": super::ALLOCATOR_RESET,
             "rss_before_kib": b.rss_before,
             "peak_kib": peak,
             "rss_after_kib": rss_after,
@@ -515,9 +519,18 @@ mod mem {
     }
 }
 
-/// Returns freed heap pages to the OS (glibc), so the memory pass cannot
-/// reuse pages left resident by earlier repeats; Blender's side does the same.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+/// Returns the allocator's free memory to the OS before the memory pass
+/// measures, so the op cannot reuse pages left resident by setup; Blender's
+/// side does the same (zero jemalloc decay). glibc: `malloc_trim(0)` (it
+/// ignores the retain thresholds of `alloc::configure`); mimalloc:
+/// `mi_collect(true)` (frees and purges the calling thread's heap and its
+/// abandoned segments; the setup runs on this thread).
+#[cfg(all(feature = "mimalloc", not(target_family = "wasm")))]
+fn trim() {
+    // SAFETY: mi_collect takes no pointers.
+    unsafe { libmimalloc_sys::mi_collect(true) }
+}
+#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc")))]
 fn trim() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> i32;
@@ -527,54 +540,23 @@ fn trim() {
         malloc_trim(0);
     }
 }
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(not(any(
+    all(feature = "mimalloc", not(target_family = "wasm")),
+    all(target_os = "linux", target_env = "gnu")
+)))]
 fn trim() {}
 
-/// The timing process keeps freed heap pages for reuse, as Blender's does.
-///
-/// Blender 5.0.1 links jemalloc, which keeps freed pages resident for 10 s
-/// (dirty decay) in its timing process, so its repeats reuse warm pages.
-/// glibc by default returns the top of the heap (trim threshold) and every
-/// chunk above its dynamic mmap threshold to the kernel at `free`, so a
-/// repeat's allocations fault fresh pages in again; on VMs with free page
-/// reporting a fault costs about 2 us per 4 KiB page (`hostprobe`), and the
-/// glibc pattern made alternate repeats 2-4x slower (see bench-blender/README
-/// "Allocator"). The same policy as jemalloc's: never trim the heap top
-/// (`M_TRIM_THRESHOLD`), serve blocks up to 32 MiB from the heap
-/// (`M_MMAP_THRESHOLD`, glibc's maximum), grow the heap 64 MiB at a time
-/// (`M_TOP_PAD`, address space; pages count only once touched). Only the
-/// timing process: the memory pass child keeps glibc's defaults and its
-/// `malloc_trim(0)`, as Blender's child gets zero jemalloc decay.
-/// `MESHFORGE_BENCH_RETAIN=0` turns it off. Returns what was set.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn retain_freed_pages() -> Value {
-    if std::env::var("MESHFORGE_BENCH_RETAIN").as_deref() == Ok("0") {
-        return json!("glibc defaults (MESHFORGE_BENCH_RETAIN=0)");
-    }
-    unsafe extern "C" {
-        fn mallopt(param: i32, value: i32) -> i32;
-    }
-    const M_TRIM_THRESHOLD: i32 = -1;
-    const M_TOP_PAD: i32 = -2;
-    const M_MMAP_THRESHOLD: i32 = -3;
-    // SAFETY: mallopt takes no pointers; called before any thread starts.
-    let ok = unsafe {
-        mallopt(M_TRIM_THRESHOLD, i32::MAX) == 1
-            && mallopt(M_MMAP_THRESHOLD, 32 << 20) == 1
-            && mallopt(M_TOP_PAD, 64 << 20) == 1
-    };
-    if ok {
-        json!("glibc, freed pages kept (M_TRIM_THRESHOLD 2 GiB, M_MMAP_THRESHOLD 32 MiB, M_TOP_PAD 64 MiB)")
-    } else {
-        json!("glibc defaults (mallopt refused)")
-    }
-}
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn retain_freed_pages() -> Value {
-    json!("system allocator defaults")
-}
+const ALLOCATOR_RESET: &str = if cfg!(feature = "mimalloc") {
+    "mimalloc mi_collect(true)"
+} else {
+    "glibc malloc_trim(0) (system allocator)"
+};
+
 fn trim_supported() -> bool {
-    cfg!(all(target_os = "linux", target_env = "gnu"))
+    cfg!(any(
+        feature = "mimalloc",
+        all(target_os = "linux", target_env = "gnu")
+    ))
 }
 
 /// Memory-pass child (`--mem-pass`, a fresh process per case): setup and the
@@ -1249,12 +1231,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Before the first big allocation; never in the memory-pass child.
-    let allocator = if args.mem_pass {
-        json!("glibc defaults (memory pass)")
-    } else {
-        retain_freed_pages()
-    };
+    // The CLI's allocator policy (crates/meshforge-cli/src/alloc.rs, the
+    // same file), in the timing process and the memory-pass child alike.
+    let allocator = json!(alloc::configure("MESHFORGE_BENCH_RETAIN"));
     let cases_dir = std::path::Path::new(&args.cases)
         .canonicalize()
         .ok()
