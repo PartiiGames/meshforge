@@ -117,30 +117,43 @@ run_suite() {
              --mesh-out "$meshes/blender")
   [[ -n "$REPEAT" ]] && opt+=(--repeat "$REPEAT")
   [[ -n "$WARMUP" ]] && opt+=(--warmup "$WARMUP")
-  for c in "${case_list[@]}"; do
-    log "blender case $c"
-    # One Blender process per case, so one case's memory cannot affect the next.
-    local clog="$OUT_DIR/logs/blender-$c.log" crc=0
-    mkdir -p "$OUT_DIR/logs"
-    "$blender" "${bargs[@]}" "${opt[@]}" --case "$c" >"$clog" 2>&1 || crc=$?
-    grep -E '^(RESULT|SKIP|WARNING|Traceback|  File|[A-Za-z]*Error)' "$clog" >&2 || true
-    ((crc == 0)) || { log "case $c failed (exit $crc, log $clog)"; rc=1; }
-  done
-  log "wrote $out"
-
-  # Ours side. The Rust binary must accept the same flags (see README).
   local mb="${MESHFORGE_BENCH:-$REPO_ROOT/target/release/meshforge-bench}"
-  if [[ -x "$mb" ]]; then
-    local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/meshforge.json"
-                 --mesh-out "$meshes/meshforge")
-    [[ -n "$REPEAT" ]] && margs+=(--repeat "$REPEAT")
-    [[ -n "$WARMUP" ]] && margs+=(--warmup "$WARMUP")
-    for c in "${case_list[@]}"; do margs+=(--case "$c"); done
-    log "running $mb"
-    "$mb" "${margs[@]}" || { log "meshforge-bench failed"; rc=1; }
-  else
-    log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
-  fi
+  # BENCH_ORDER=meshforge-first runs our side before Blender (default: Blender
+  # first). Board scripts alternate it per round so neither side always runs
+  # on a cooler or warmer machine. The order is written to order.txt.
+  _bench_blender_side() {
+    for c in "${case_list[@]}"; do
+      log "blender case $c"
+      # One Blender process per case, so one case's memory cannot affect the next.
+      local clog="$OUT_DIR/logs/blender-$c.log" crc=0
+      mkdir -p "$OUT_DIR/logs"
+      "$blender" "${bargs[@]}" "${opt[@]}" --case "$c" >"$clog" 2>&1 || crc=$?
+      grep -E '^(RESULT|SKIP|WARNING|Traceback|  File|[A-Za-z]*Error)' "$clog" >&2 || true
+      ((crc == 0)) || { log "case $c failed (exit $crc, log $clog)"; rc=1; }
+    done
+    log "wrote $out"
+  }
+  _bench_ours_side() {
+    # Ours side. The Rust binary must accept the same flags (see README).
+    if [[ -x "$mb" ]]; then
+      local margs=(--cases "$cases_json" --threads "$THREADS" --out "$OUT_DIR/meshforge.json"
+                   --mesh-out "$meshes/meshforge")
+      [[ -n "$REPEAT" ]] && margs+=(--repeat "$REPEAT")
+      [[ -n "$WARMUP" ]] && margs+=(--warmup "$WARMUP")
+      for c in "${case_list[@]}"; do margs+=(--case "$c"); done
+      log "running $mb"
+      "$mb" "${margs[@]}" || { log "meshforge-bench failed"; rc=1; }
+    else
+      log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
+    fi
+  }
+  local order="${BENCH_ORDER:-blender-first}"
+  echo "$order" > "$OUT_DIR/order.txt"
+  case "$order" in
+    blender-first) _bench_blender_side; _bench_ours_side ;;
+    meshforge-first) _bench_ours_side; _bench_blender_side ;;
+    *) die "BENCH_ORDER must be blender-first or meshforge-first, not $order" ;;
+  esac
 
   # Quality: both result meshes of every case, compared (untimed, after all timings).
   local bq="${BENCH_QUALITY:-$(dirname "$mb")/bench-quality}"
