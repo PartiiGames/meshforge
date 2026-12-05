@@ -12,6 +12,8 @@ browser (the published browser runtime), previewed with three.js:
 | 5 | `meshforge-5-machine.mp4` | a robot arm and a gear train; three.js turns the parts about their pivots |
 | 5v2 | `meshforge-5-machine-v2.mp4` | the same machine: commands sent one at a time beside a command log, the parts moving, a replay at real speed with a timer, then meshforge vs headless Blender 5.0.1 (`bench/`) |
 
+| L | `meshforge-launch.mp4` | the launch film: a courtyard built from JSON command batches (lawn, hills, paving, a workshop, trees, rocks, crates, a lamp, the machine of video 5 and the dressed mannequin of video 1), the machine race against headless Blender (`bench/results/boat.json`, slowed 20x, real medians), "6x" (board `bench-results/blender-a82648b`, geometric mean 5.98x), memory (same board, extrude 10.2 vs 78.1 MiB), a machine / humanoid / island montage and an end card. Almost no text. `--size 1080x1350` renders the 4:5 cut |
+
 `?video=3cc0` is a variant of 3 on the CC0 MakeHuman body (`testdata/cc0`)
 with its base-layer top and shorts; it is not recorded by default.
 
@@ -23,6 +25,7 @@ page (`performance.now()` around each `apply()` call) and written to the
 npm install                                   # playwright 1.57, three 0.170
 node record.mjs 1 --out out                   # out/meshforge-1-build.mp4, -sheet.png, .json
 node record.mjs 3 --out out --stills 5,20     # PNG stills only
+node record.mjs L --size 1080x1350 --out out   # any size: out/meshforge-launch-1080x1350.mp4
 ```
 
 Chromium runs headless (SwiftShader WebGL); frames go to ffmpeg (H.264,

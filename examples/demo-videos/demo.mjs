@@ -9,11 +9,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import meshforge, { toThree } from 'meshforge';
 import { figureSteps, figureJoints, figureObjects, jacketCmds } from './figure.mjs';
 import { sceneSteps, machineSteps, machinePivots } from './scenes.mjs';
+import { courtyardSteps, launchPivots, machineObjects } from './launch-scene.mjs';
 
 const params = new URLSearchParams(location.search);
 const VIDEO = params.get('video') || '1';
-const W = 1920;
-const H = 1080;
+const W = +(params.get('w') || 1920);
+const H = +(params.get('h') || 1080);
+document.documentElement.style.width = document.body.style.width = `${W}px`;
+document.documentElement.style.height = document.body.style.height = `${H}px`;
 
 // ---------------------------------------------------------------- scene ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -52,7 +55,7 @@ scene.add(ground);
 const $ = (id) => document.getElementById(id);
 const VERSION = meshforge.version;
 const setTitle = (main, sub) => { $('title').innerHTML = `${main}<small>${sub}</small>`; };
-const setCaption = (html) => {
+let setCaption = (html) => {
   $('cap-t').innerHTML = html;
   $('cap').style.display = html ? '' : 'none';
 };
@@ -1422,10 +1425,413 @@ async function prepare6s() {
   };
 }
 
+// ================================================================ launch ===
+// The launch film (?video=L, any size via &w=&h=): a courtyard built from
+// JSON commands, a race against headless Blender (bench/results/boat.json),
+// a memory beat (bench-results board, extrude), a short range montage and
+// an end card. Almost no text; every number is measured.
+async function prepareL() {
+  const PORTRAIT = H > W;
+  const DARK = new THREE.Color(0x0b0c0f);
+  const SKY = new THREE.Color(0xcfdbe6);
+  for (const id of ['title', 'step', 'cap', 'legend', 'panel', 'timer', 'bars', 'lbl-a', 'lbl-b']) $(id).style.display = 'none';
+  setCaption = () => {};
+  scene.remove(ground);
+  const vmin = Math.min(W, H) / 100;
+  const css = document.createElement('style');
+  css.textContent = `
+    .L { position: absolute; left: 0; right: 0; text-align: center; color: #f4f5f7; font-family: "DejaVu Sans", sans-serif; opacity: 0; pointer-events: none; }
+    .L.dark { color: #15181d; }
+    #L-json { top: 44%; font: 400 ${(PORTRAIT ? 3.2 : 3.6) * vmin}px "DejaVu Sans Mono", monospace; color: #e9ecf1; white-space: pre; }
+    #L-json b { color: #ffc46b; font-weight: 400; }
+    #L-big { top: 34%; font-size: ${19 * vmin}px; font-weight: 700; letter-spacing: -0.02em; }
+    #L-sub { top: 59%; font-size: ${3.6 * vmin}px; font-weight: 300; color: #aab2bf; }
+    #L-word { top: 12%; font-size: ${6 * vmin}px; font-weight: 700; letter-spacing: -0.01em; }
+    #L-word small { display: block; font-size: ${2.6 * vmin}px; font-weight: 300; color: #8d96a3; margin-top: ${1 * vmin}px; letter-spacing: 0.02em; }
+    .Ltag { position: absolute; transform: translate(-50%, 0); color: #f4f5f7; font: 600 ${3.0 * vmin}px "DejaVu Sans", sans-serif; text-align: center; opacity: 0; white-space: nowrap; }
+    .Ltag .track { width: ${PORTRAIT ? 60 * vmin : 30 * vmin}px; height: ${0.7 * vmin}px; background: rgba(255,255,255,0.12); border-radius: 99px; margin: ${1.6 * vmin}px auto ${1.2 * vmin}px; overflow: hidden; }
+    .Ltag .fill { height: 100%; width: 0; border-radius: 99px; }
+    .Ltag .v { font: 400 ${3.2 * vmin}px "DejaVu Sans Mono", monospace; color: #c7ced8; height: ${4 * vmin}px; }
+    #L-slow { bottom: ${PORTRAIT ? 3 : 6}%; font-size: ${1.9 * vmin}px; color: #6f7784; letter-spacing: 0.08em; }
+    #L-mem { top: ${PORTRAIT ? 36 : 38}%; left: 12%; right: 12%; text-align: left; }
+    #L-mem .row { margin: ${4 * vmin}px 0; }
+    #L-mem .n { font-size: ${2.8 * vmin}px; font-weight: 600; margin-bottom: ${1.2 * vmin}px; }
+    #L-mem .bar { height: ${3.2 * vmin}px; border-radius: ${0.6 * vmin}px; display: inline-block; vertical-align: middle; }
+    #L-mem .v { display: inline-block; vertical-align: middle; margin-left: ${1.6 * vmin}px; font: 400 ${3 * vmin}px "DejaVu Sans Mono", monospace; color: #c7ced8; }
+    #L-end { top: 38%; font-size: ${12 * vmin}px; font-weight: 700; letter-spacing: -0.03em; }
+    #L-end small { display: block; font-size: ${2.6 * vmin}px; font-weight: 300; color: #9aa3b0; letter-spacing: 0.04em; margin-top: ${3 * vmin}px; line-height: 1.7; }
+    #L-fade { position: absolute; inset: 0; background: #0b0c0f; opacity: 0; }
+  `;
+  document.head.append(css);
+  const mk = (id, cls = 'L') => { const d = document.createElement('div'); d.id = id; d.className = cls; document.body.append(d); return d; };
+  const el = { json: mk('L-json'), big: mk('L-big'), sub: mk('L-sub'), word: mk('L-word'), slow: mk('L-slow'), mem: mk('L-mem'), end: mk('L-end'), tagA: mk('L-tagA', 'Ltag'), tagB: mk('L-tagB', 'Ltag'), fade: mk('L-fade', '') };
+  const show = (e, o) => { e.style.opacity = String(Math.max(0, Math.min(1, o))); };
+  // Opacity of a beat [a, b) with fades in and out.
+  const env = (t, a, b, fi = 0.5, fo = 0.5) => Math.min(smooth((t - a) / fi), 1 - smooth((t - (b - fo)) / fo));
+
+  // ---- measured numbers -------------------------------------------------
+  const bench = await (await fetch('/bench/results/boat.json')).json();
+  const blGlb = new Uint8Array(await (await fetch('/bench/results/blender.glb')).arrayBuffer());
+  const mfMs = bench.meshforge_in_process_ms.median;
+  const blMs = bench.blender_in_script_ms.median;
+  // Board blender-a82648b (boat run): extrude_faces, MiB.
+  const MEM = { op: 'extrude', ours: 10.2, blender: 78.1 };
+  const SPEED = { geomean: 5.98, cases: 32 }; // same board; shown as "6x"
+
+  // ---- the courtyard, built step by step ---------------------------------
+  const s = meshforge.session({});
+  const steps = [];
+  let lastHash = new Map();
+  let buildMs = 0;
+  let nCmds = 0;
+  for (const st of courtyardSteps) {
+    const { dt } = timed(s, st.cmds, st.caption);
+    buildMs += dt;
+    nCmds += st.cmds.length;
+    const objs = new Map();
+    const changed = new Set();
+    const born = new Set();
+    for (const name of s.objects()) {
+      const d = s.meshData(name);
+      const h = hashData(d);
+      if (!lastHash.has(name)) born.add(name);
+      if (lastHash.get(name) !== h) changed.add(name);
+      objs.set(name, { d, h });
+    }
+    lastHash = new Map([...objs].map(([n, o]) => [n, o.h]));
+    steps.push({ caption: st.caption, ms: dt, objs, changed, born });
+  }
+  let yardTris = 0;
+  for (const [, o] of steps[steps.length - 1].objs) yardTris += o.d.indices.length / 3;
+  const yard = new THREE.Group();
+  scene.add(yard);
+  const cache = new Map(); // name|hash -> group
+  const objFor = (name, o) => {
+    const k = `${name}|${o.h}`;
+    if (!cache.has(k)) {
+      const g = makeObject(o.d);
+      const box = new THREE.Box3().setFromObject(g.userData.mesh);
+      g.userData.minY = box.min.y;
+      cache.set(k, g);
+    }
+    return cache.get(k);
+  };
+  // Step k's state; objects born at step k grow up from their base over 0.55 s.
+  const showStep = (k, u) => {
+    for (const c of [...yard.children]) yard.remove(c);
+    if (k < 0) return;
+    const st = steps[k];
+    for (const [name, o] of st.objs) {
+      const g = objFor(name, o);
+      const grow = st.born.has(name) ? smooth(u / 0.55) : 1;
+      const sy = 0.02 + 0.98 * grow;
+      g.scale.set(1, sy, 1);
+      g.position.set(0, g.userData.minY * (1 - sy), 0);
+      const fl = st.changed.has(name) ? Math.max(0, 1 - u / 0.9) * 0.3 : 0;
+      for (const m of g.userData.mesh.material) m.emissiveIntensity = fl;
+      g.visible = true;
+      yard.add(g);
+    }
+  };
+  // Moving copy of the machine for the reveal and the montage.
+  const final = steps[steps.length - 1].objs;
+  const axisVec = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+  const rigOf = (pivotsDef, meshes) => {
+    const root = new THREE.Group();
+    const piv = new Map();
+    for (const [name, p] of Object.entries(pivotsDef)) {
+      const g = new THREE.Group();
+      g.position.fromArray(p.at);
+      piv.set(name, { g, p });
+    }
+    for (const [name, { g, p }] of piv) {
+      const parent = p.parent ? piv.get(p.parent) : null;
+      if (parent) {
+        parent.g.add(g);
+        g.position.sub(new THREE.Vector3().fromArray(parent.p.at));
+      } else root.add(g);
+      const obj = makeObject(meshes.get(name));
+      obj.children[1].visible = false;
+      obj.position.fromArray(p.at).negate();
+      g.add(obj);
+    }
+    for (const [name, d] of meshes) {
+      if (piv.has(name)) continue;
+      const obj = makeObject(d);
+      obj.children[1].visible = false;
+      root.add(obj);
+    }
+    const move = (t) => {
+      const set = (name, rad) => { const { g, p } = piv.get(name); g.quaternion.setFromAxisAngle(axisVec[p.axis], rad); };
+      const w = smooth(Math.min(1, t / 1.2));
+      set('turret', w * Math.sin(t * 0.6) * 0.9);
+      set('upper', w * Math.sin(t * 0.8 + 0.5) * 0.3);
+      set('fore', w * Math.sin(t * 1.0) * 0.55);
+      set('hand', t * 1.5 * w);
+      set('gearA', t * 0.9);
+      set('gearB', -t * 0.9 * (24 / 15) + Math.PI / 15);
+    };
+    return { root, move };
+  };
+  const yardMachine = new Map(machineObjects.map((n) => [n, final.get(n).d]));
+  const yardRig = rigOf(launchPivots, yardMachine);
+  yardRig.root.visible = false;
+  scene.add(yardRig.root);
+
+  // ---- the race: the machine of video 5 / bench, ours vs Blender's ------
+  const sm = meshforge.session({});
+  for (const st of machineSteps) check(sm.apply(st.cmds), st.caption);
+  const race = new THREE.Group();
+  const mfM = new THREE.Group();
+  const objStep = { base: 1, turret: 2, upper: 3, fore: 5, hand: 6, gearA: 7, gearB: 8, frame: 9 };
+  const mfParts = new Map();
+  for (const n of sm.objects()) {
+    const o = makeObject(sm.meshData(n));
+    o.children[1].visible = false;
+    mfM.add(o);
+    mfParts.set(n, o);
+  }
+  const bl = await loadGlb(blGlb);
+  const blParts = new Map();
+  bl.root.traverse((o) => { if (objStep[o.name] !== undefined && !blParts.has(o.name)) blParts.set(o.name, o); });
+  const cumEnd = (stepsMs) => { let c = 0; return stepsMs.map((x) => (c += x.median_ms)); };
+  const mfEnd = cumEnd(bench.meshforge_in_process_ms.steps).map((x) => (x * mfMs) / cumEnd(bench.meshforge_in_process_ms.steps).at(-1));
+  const blEnd = cumEnd(bench.blender_in_script_ms.steps).map((x) => (x * blMs) / cumEnd(bench.blender_in_script_ms.steps).at(-1));
+  const machineCenter = new THREE.Vector3(1.0, 0, -0.04);
+  const SEP = PORTRAIT ? 2.35 : 2.25;
+  if (PORTRAIT) {
+    mfM.position.set(-machineCenter.x, SEP, 0);
+    bl.root.position.set(-machineCenter.x, -SEP + 0.3, 0);
+  } else {
+    mfM.position.set(-SEP - machineCenter.x, 0, 0);
+    bl.root.position.set(SEP - machineCenter.x, 0, 0);
+  }
+  race.add(mfM, bl.root);
+  race.visible = false;
+  scene.add(race);
+  const SLOW = 20;
+  const raceAt = (x) => {
+    for (const [n, o] of mfParts) o.visible = objStep[n] !== undefined && mfEnd[objStep[n]] <= x;
+    for (const [n, o] of blParts) o.visible = blEnd[objStep[n]] <= x;
+  };
+  const tagHTML = (name, color) => `${name}<div class="track"><div class="fill" style="background:${color}"></div></div><div class="v"></div>`;
+  el.tagA.innerHTML = tagHTML('meshforge', '#ffb347');
+  el.tagB.innerHTML = tagHTML('Blender', '#6f9cf5');
+  const fmtMs = (x) => `${Math.round(x)} ms`;
+
+  // ---- humanoid for the montage: skinned mannequin, posed ---------------
+  const sh = meshforge.session({});
+  for (const st of figureSteps) check(sh.apply(st.cmds), st.caption);
+  check(sh.apply({ op: 'create_skeleton', name: 'rig', joints: figureJoints }), 'skeleton');
+  const solids = figureObjects.filter((o) => o !== 'collar' && o !== 'buttons');
+  check(sh.apply([
+    ...solids.map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })),
+    { op: 'transfer_weights', object: 'collar', from: 'shirt' },
+    { op: 'transfer_weights', object: 'buttons', from: 'shirt' },
+  ]), 'weights');
+  const fig = await loadGlb(sh.exportGlb(figureObjects));
+  const figBones = bonesByName(fig.root);
+  const figGroup = new THREE.Group();
+  figGroup.add(fig.root);
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.04, 64), new THREE.MeshStandardMaterial({ color: 0x23272f, roughness: 0.9 }));
+  pedestal.position.y = -0.02;
+  pedestal.receiveShadow = true;
+  figGroup.add(pedestal);
+  figGroup.visible = false;
+  scene.add(figGroup);
+  const figBeats = [
+    { dur: 0.5, pose: {} },
+    { dur: 1.3, pose: { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80], L_shoulder: [0, 0, 10], R_shoulder: [0, 0, -10] } },
+    { dur: 1.4, pose: { spine: [0, 0, 12], chest: [0, 0, 10], R_upperarm: [0, 0, -150], R_forearm: [0, 0, -30], L_upperarm: [0, 0, 20], head: [0, 0, -8] } },
+    { dur: 1.0, pose: { L_thigh: [-60, 0, 0], L_shin: [75, 0, 0], L_foot: [-10, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] } },
+  ];
+
+  // ---- island for the montage -------------------------------------------
+  const si = meshforge.session({});
+  for (const st of sceneSteps) check(si.apply(st.cmds), st.caption);
+  const island = new THREE.Group();
+  for (const n of si.objects()) {
+    const o = makeObject(si.meshData(n));
+    o.children[1].visible = false;
+    island.add(o);
+  }
+  island.visible = false;
+  scene.add(island);
+
+  // ---- timeline ----------------------------------------------------------
+  const STEP = 1.15;
+  const T = { open: 0, build: 4.0 };
+  T.reveal = T.build + STEP * steps.length;
+  T.race = T.reveal + 6.5;
+  T.run = T.race + 1.2;
+  T.six = T.race + 8.6;
+  T.mem = T.six + 4.2;
+  T.mont = T.mem + 5.2;
+  T.mA = T.mont;
+  T.mB = T.mont + 2.6;
+  T.mC = T.mont + 5.2;
+  T.end = T.mont + 7.8;
+  T.done = T.end + 4.6;
+  const jsonText = '{ "op": "revolve", "name": "hills", "segments": 64 }';
+  const jsonHTML = (n) => {
+    const s1 = jsonText.slice(0, n).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    return s1.replace(/("op": )("[a-z]*"?)/, '$1<b>$2</b>') + (n < jsonText.length ? '<span style="opacity:.6">|</span>' : '');
+  };
+  const zoom = PORTRAIT ? 0.6 : 1;
+  const setSun = (box, pos) => {
+    Object.assign(sun.shadow.camera, box);
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.position.set(...pos);
+  };
+  const project = (v) => { const p = v.clone().project(camera); return [(p.x * 0.5 + 0.5) * W, (-p.y * 0.5 + 0.5) * H]; };
+  const lookFrom = (pos, tgt) => { camera.position.copy(pos); camera.lookAt(tgt); camera.updateMatrixWorld(); };
+  const sph = (a, r, h, tgt) => new THREE.Vector3(tgt.x + Math.sin(a) * r, h, tgt.z + Math.cos(a) * r);
+
+  return {
+    duration: T.done,
+    beats: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, +v.toFixed(2)])),
+    times: { courtyard_ms: +buildMs.toFixed(2), courtyard_commands: nCmds, courtyard_steps: steps.length, courtyard_tris: yardTris, steps: steps.map((x) => ({ step: x.caption, ms: +x.ms.toFixed(2) })) },
+    shown_numbers: { race: { meshforge_ms: mfMs, blender_ms: blMs, source: 'bench/results/boat.json (boat xlarge, medians of 15)', slowed: SLOW }, speed: { text: '6x', board: 'bench-results/blender-a82648b/board.md', geomean: SPEED.geomean, cases: SPEED.cases }, memory: { ...MEM, unit: 'MiB', board: 'bench-results/blender-a82648b/board.md extrude_faces' } },
+    renderAt(t) {
+      for (const k of ['json', 'big', 'sub', 'word', 'slow', 'mem', 'end', 'tagA', 'tagB']) show(el[k], 0);
+      yard.visible = false;
+      yardRig.root.visible = false;
+      race.visible = false;
+      figGroup.visible = false;
+      island.visible = false;
+      scene.fog = null;
+      scene.background = DARK;
+      camera.zoom = zoom;
+      wireMat.opacity = 0;
+      let fade = 0;
+      if (t < T.build) {
+        // Words.
+        const n = Math.round(Math.min(1, Math.max(0, (t - 0.5) / 1.9)) * jsonText.length);
+        el.json.innerHTML = jsonHTML(n);
+        show(el.json, env(t, 0.2, T.build - 0.1, 0.3, 0.7));
+        camera.position.set(0, 0, 10);
+        camera.lookAt(0, 0, 0);
+      } else if (t < T.race) {
+        // Build, then reveal.
+        yard.visible = true;
+        scene.background = SKY;
+        scene.fog = new THREE.Fog(SKY, 22, 48);
+        setSun({ left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 40 }, [7, 13, 8]);
+        fade = 1 - smooth((t - T.build) / 0.8);
+        const tgtB = new THREE.Vector3(0, 0.8, -1.2);
+        if (t < T.reveal) {
+          const k = Math.floor((t - T.build) / STEP);
+          showStep(k, t - T.build - k * STEP);
+          wireMat.opacity = 0.14;
+          const u = (t - T.build) / (T.reveal - T.build);
+          lookFrom(sph(0.55 - u * 0.75, 17 - u * 3.5, 8.2 - u * 2.2, tgtB), tgtB);
+        } else {
+          const u = (t - T.reveal) / (T.race - T.reveal);
+          showStep(steps.length - 1, 99);
+          for (const n of machineObjects) for (const [k2, g] of cache) if (k2.startsWith(n + '|')) g.visible = false;
+          yardRig.root.visible = true;
+          yardRig.move(t - T.reveal);
+          wireMat.opacity = 0.14 * (1 - smooth(u / 0.25));
+          const e = smooth(u);
+          const tg = new THREE.Vector3(-0.2 * e, 0.8 + 0.1 * e, -1.2 + 0.6 * e);
+          lookFrom(sph(-0.2 - e * 0.4, 13.5 - e * 5.0, 6.0 - e * 4.0, tg), tg);
+          fade = smooth((t - (T.race - 0.5)) / 0.5);
+        }
+      } else if (t < T.six) {
+        // The race.
+        race.visible = true;
+        setSun({ left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 30 }, [3, 8, 6]);
+        const x = Math.max(0, ((t - T.run) * 1000) / SLOW);
+        raceAt(t < T.run ? -1 : x);
+        const tg = new THREE.Vector3(0, PORTRAIT ? 0.45 : 0.5, 0);
+        const a = 0.07 * Math.sin((t - T.race) * 0.3);
+        lookFrom(sph(a, PORTRAIT ? 9.6 : 7.6, PORTRAIT ? 2.4 : 2.0, tg), tg);
+        camera.zoom = PORTRAIT ? 0.7 : 1;
+        camera.updateProjectionMatrix();
+        const o = env(t, T.race + 0.3, T.six, 0.6, 0.5);
+        const place = (tag, grp, end, total) => {
+          const anchor = new THREE.Vector3(grp.position.x + machineCenter.x, grp.position.y - 0.1, 0);
+          const [px, py] = project(anchor);
+          tag.style.left = `${px}px`;
+          tag.style.top = `${py + vmin * 1.5}px`;
+          const f = Math.min(1, x / total);
+          tag.querySelector('.fill').style.width = `${f * 100}%`;
+          tag.querySelector('.v').textContent = t >= T.run && x >= total ? fmtMs(total) : '';
+          show(tag, o);
+          return end;
+        };
+        place(el.tagA, mfM, mfEnd, mfMs);
+        place(el.tagB, bl.root, blEnd, blMs);
+        el.slow.textContent = `SLOWED ${SLOW}×`;
+        show(el.slow, o * 0.9);
+        fade = 1 - smooth((t - T.race) / 0.5);
+      } else if (t < T.mem) {
+        el.big.textContent = '6×';
+        el.sub.textContent = 'faster than Blender, on average';
+        show(el.big, env(t, T.six + 0.1, T.mem, 0.6, 0.5));
+        show(el.sub, env(t, T.six + 0.5, T.mem, 0.6, 0.5));
+      } else if (t < T.mont) {
+        const u = smooth((t - T.mem - 0.4) / 1.3);
+        const maxW = (PORTRAIT ? 0.6 : 0.62) * W;
+        const bar = (v, c) => `<span class="bar" style="width:${Math.max(4, (v / MEM.blender) * maxW * u)}px;background:${c}"></span>`;
+        el.word.innerHTML = `Memory<small>${MEM.op}</small>`;
+        el.mem.innerHTML = `<div class="row"><div class="n">meshforge</div>${bar(MEM.ours, '#ffb347')}<span class="v" style="opacity:${u}">${Math.round(MEM.ours)} MiB</span></div>`
+          + `<div class="row"><div class="n">Blender</div>${bar(MEM.blender, '#6f9cf5')}<span class="v" style="opacity:${u}">${Math.round(MEM.blender)} MiB</span></div>`;
+        const o = env(t, T.mem + 0.1, T.mont, 0.5, 0.5);
+        show(el.word, o);
+        show(el.mem, o);
+      } else if (t < T.end) {
+        if (t < T.mB) {
+          // The robot arm in the courtyard, close.
+          yard.visible = true;
+          showStep(steps.length - 1, 99);
+          for (const n of machineObjects) for (const [k2, g] of cache) if (k2.startsWith(n + '|')) g.visible = false;
+          yardRig.root.visible = true;
+          yardRig.move(t - T.mA + 3);
+          scene.background = SKY;
+          scene.fog = new THREE.Fog(SKY, 22, 48);
+          setSun({ left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 40 }, [7, 13, 8]);
+          const u = (t - T.mA) / (T.mB - T.mA);
+          const tg = new THREE.Vector3(MACHINE_AT_X + 0.8, 0.85, -0.6);
+          lookFrom(sph(-0.15 - u * 0.25, (PORTRAIT ? 4.8 : 4.2) - u * 0.4, 1.5, tg), tg);
+          camera.zoom = 1;
+          fade = 1 - smooth((t - T.mA) / 0.4);
+        } else if (t < T.mC) {
+          figGroup.visible = true;
+          scene.background = new THREE.Color(0x15181e);
+          setSun({ left: -1.5, right: 1.5, top: 2.2, bottom: -0.5, near: 0.5, far: 12 }, [2.2, 4.5, 3.2]);
+          applyPose(figBones, poseAt(figBeats, t - T.mB).pose);
+          const tg = new THREE.Vector3(0, 0.95, 0);
+          lookFrom(sph(-0.35 + (t - T.mB) * 0.08, PORTRAIT ? 4.4 : 4.6, 1.3, tg), tg);
+          camera.zoom = 1;
+        } else {
+          island.visible = true;
+          scene.background = new THREE.Color(0x9cc3e0);
+          scene.fog = new THREE.Fog(0x9cc3e0, 12, 30);
+          setSun({ left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 20 }, [4, 7, 3]);
+          const u = (t - T.mC) / (T.end - T.mC);
+          const tg = new THREE.Vector3(-0.4, 0.4, 0.4);
+          lookFrom(sph(1.4 + u * 0.35, PORTRAIT ? 9.5 : 8.0, 3.6 - u * 0.6, tg), tg);
+          camera.zoom = PORTRAIT ? 0.8 : 1;
+          fade = smooth((t - (T.end - 0.5)) / 0.5);
+        }
+      } else {
+        el.end.innerHTML = 'meshforge<small>Rust · WebAssembly · MIT / Apache-2.0<br>github.com/PartiiGames/meshforge</small>';
+        show(el.end, env(t, T.end + 0.3, T.done + 1, 0.8, 0.5));
+        fade = smooth((t - (T.done - 0.6)) / 0.6) * 0;
+      }
+      camera.updateProjectionMatrix();
+      show(el.fade, fade);
+      renderer.render(scene, camera);
+    },
+  };
+}
+const MACHINE_AT_X = 0.9;
+
 // ---------------------------------------------------------------- entry ---
 window.prepare = async () => {
   const info = await meshforge.init();
-  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2, 6: prepare6, '6s': prepare6s };
+  const demos = { 1: prepare1, 2: prepare2, 3: prepare3, '3cc0': prepare3cc0, 4: prepare4, 5: prepare5, '5v2': prepare5v2, 6: prepare6, '6s': prepare6s, L: prepareL };
   const demo = await demos[VIDEO]();
   window.renderAt = demo.renderAt;
   demo.renderAt(0);

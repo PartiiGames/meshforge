@@ -26,7 +26,9 @@ const fps = +opt('--fps', '30');
 // --segment NAME: record only from the page's segments[NAME] (seconds) to the end, to <base>-seg-NAME.mp4.
 const segment = opt('--segment', null);
 const mfDir = process.env.MESHFORGE_DIR || '/home/k2/k2-agents/shared/modelii/meshforge-partii-0.3.1';
-const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2', 6: '6-weights', '6s': '6s-shoulder' };
+const names = { 1: '1-build', 2: '2-skin', 3: '3-cloth', '3cc0': '3-cloth-cc0', 4: '4-scenery', 5: '5-machine', '5v2': '5-machine-v2', 6: '6-weights', '6s': '6s-shoulder', L: 'launch' };
+const [VW, VH] = opt('--size', '1920x1080').split('x').map(Number);
+const tag = VW === 1920 && VH === 1080 ? '' : `-${VW}x${VH}`;
 
 const roots = {
   '/mf/': mfDir,
@@ -55,11 +57,11 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
 });
-const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+const page = await browser.newPage({ viewport: { width: VW, height: VH }, deviceScaleFactor: 1 });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto(`http://127.0.0.1:${port}/index.html?video=${video}${process.env.QS || ''}`);
+await page.goto(`http://127.0.0.1:${port}/index.html?video=${video}&w=${VW}&h=${VH}${process.env.QS || ''}`);
 await page.waitForFunction(() => window.demoReady === true);
 const report = await page.evaluate(() => window.prepare());
 report.video = video;
@@ -70,7 +72,7 @@ report.renderer = await page.evaluate(() => {
   return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
 });
 await mkdir(outDir, { recursive: true });
-const base = join(outDir, `meshforge-${names[video]}`);
+const base = join(outDir, `meshforge-${names[video]}${tag}`);
 console.log(JSON.stringify(report, null, 1));
 
 const frame = async (t, type = 'jpeg') => {
@@ -106,7 +108,7 @@ if (stills) {
   // 6 frames, 3 x 2, each 640 x 360.
   if (!segment) await new Promise((r, j) => {
     const p = spawn('ffmpeg', ['-y', '-loglevel', 'error', ...sheet.flatMap((f) => ['-i', f]), '-filter_complex',
-      `${sheet.map((_, i) => `[${i}:v]scale=640:360[v${i}]`).join(';')};${sheet.map((_, i) => `[v${i}]`).join('')}xstack=inputs=6:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0`, `${base}-sheet.png`], { stdio: 'inherit' });
+      `${sheet.map((_, i) => `[${i}:v]scale=640:${Math.round(640 * VH / VW)}[v${i}]`).join(';')};${sheet.map((_, i) => `[v${i}]`).join('')}xstack=inputs=6:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0`, `${base}-sheet.png`], { stdio: 'inherit' });
     p.on('close', (c) => (c === 0 ? r() : j(new Error(`sheet exit ${c}`))));
   });
   const { unlink } = await import('node:fs/promises');
