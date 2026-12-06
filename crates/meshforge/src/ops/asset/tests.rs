@@ -575,6 +575,7 @@ fn large_and_thin_assets_stay_outward_with_real_faces() {
     assert_eq!(e.field, "size");
 }
 
+#[cfg(feature = "command")]
 #[test]
 fn part_tags_survive_mirror_and_edits() {
     // Part tags are user tags, not built-in position bits: mirror (which
