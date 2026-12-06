@@ -270,17 +270,6 @@ fn log_i0(x: f32) -> f32 {
     }
 }
 
-/// d'Eon et al. 2011 longitudinal scattering.
-fn mp(cos_ti: f32, cos_to: f32, sin_ti: f32, sin_to: f32, v: f32) -> f32 {
-    let a = cos_ti * cos_to / v;
-    let b = sin_ti * sin_to / v;
-    if v <= 0.1 {
-        (log_i0(a) - b - 1.0 / v + std::f32::consts::LN_2 + (1.0 / (2.0 * v)).ln()).exp()
-    } else {
-        (-b).exp() * i0(a) / ((1.0 / v).sinh() * 2.0 * v)
-    }
-}
-
 fn fr_dielectric(cos_i: f32, eta: f32) -> f32 {
     let cos_i = cos_i.clamp(-1.0, 1.0);
     let (ei, et, ci) = if cos_i > 0.0 { (1.0, eta, cos_i) } else { (eta, 1.0, -cos_i) };
@@ -1642,22 +1631,31 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
-    // One row of tiles at a time (in parallel across the row), copied into
-    // the sub-sample buffer as it finishes: peak memory is the buffer plus
-    // one tile row, not every tile at once.
+    // Every row of tiles writes into its own band of the sub-sample buffer
+    // as its tiles finish; rows and the tiles within them run in parallel
+    // (work stealing keeps the threads busy where the hair is dense, which
+    // one barrier per row did not). Peak memory: the buffer plus the tiles
+    // in flight.
     let mut col = vec![[0.0f32; 4]; w * h];
-    for ty in 0..nb.div_ceil(ntx) {
+    let band = |(ty, chunk): (usize, &mut [[f32; 4]])| {
         let ids: Vec<usize> = (ty * ntx..((ty + 1) * ntx).min(nb)).collect();
         let row_tiles = par_map(&ids, |&bi| run(bi));
         for (&bi, t) in ids.iter().zip(row_tiles) {
-            let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
+            let x0 = (bi % ntx) * tw;
             let x1 = (x0 + tw).min(w);
             let rw = x1 - x0;
             for (r, row) in t.chunks_exact(rw).enumerate() {
-                col[(y0 + r) * w + x0..(y0 + r) * w + x1].copy_from_slice(row);
+                chunk[r * w + x0..r * w + x1].copy_from_slice(row);
             }
         }
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        col.par_chunks_mut(th * w).enumerate().for_each(band);
     }
+    #[cfg(not(feature = "parallel"))]
+    col.chunks_mut(th * w).enumerate().for_each(band);
     // Downsample with a tent filter of radius one pixel, then encode.
     let mut out = vec![0u8; cam.width * cam.height * 3];
     let mut alpha = vec![0u8; cam.width * cam.height];
@@ -1878,7 +1876,6 @@ impl BandCtx<'_> {
         // Fibre-averaged attenuation at the view angle, for the scattered
         // part of dual scattering (azimuth fully diffused).
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
-        let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
         let mut views = [FibreView::default(); NH];
         let nv = hs.len().min(NH);
         for (v, &h) in views.iter_mut().zip(hs) {
@@ -1927,10 +1924,14 @@ impl BandCtx<'_> {
                 // (lit by its neighbours as much as by the light).
                 let sf2 = n * fib.beta_f2;
                 let w = af.map(|a| DS_DF * (-n * (1.0 - a)).exp() / (1.0 - DS_GEO * a).max(0.05));
-                if w.iter().any(|&x| x > 1e-5) {
+                if w.iter().any(|&x| x > 2e-3) {
+                    // Wide lobes: Marschner's Gaussian in theta_i + theta_o
+                    // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
+                    // of the cost, within ~15 % at these widths).
+                    let g0 = cos_ti / (cos_td * cos_td);
                     let mut fss = [0.0f32; 3];
                     for (v, a) in fib.v.iter().zip(&ap_avg) {
-                        let m = mp(cos_ti, cos_to, sin_ti, sin_to, v + sf2);
+                        let m = gauss1(th_i + th_o, v + sf2) * g0;
                         for c in 0..3 {
                             fss[c] += m * a[c] / (2.0 * PI);
                         }
