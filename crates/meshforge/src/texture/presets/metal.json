@@ -1,0 +1,21 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "brush", "layers": [{"pattern": {"type": "noise", "scale": [2, 256], "detail": 3, "roughness": 0.6}}]},
+    {"name": "smudge", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 5, "roughness": 0.55}}]},
+    {"name": "panels", "layers": [{"pattern": {"type": "brick", "columns": 2, "rows": 2, "offset": 0.0, "mortar": 0.02, "mortar_smooth": 0.8}}]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "panels"}},
+      {"pattern": {"type": "field", "name": "brush"}, "blend": "overlay", "opacity": 0.1}
+    ]}
+  ],
+  "base_color": [
+    {"field": "brush", "ramp": [{"pos": 0.3, "color": "#8c8f93"}, {"pos": 0.7, "color": "#b6b9bd"}]},
+    {"field": "smudge", "ramp": [{"pos": 0.4, "color": "#ffffff"}, {"pos": 0.7, "color": "#d2d2d0"}], "blend": "multiply", "opacity": 0.6}
+  ],
+  "roughness": {"field": "smudge", "ramp": [[0.3, 0.22], [0.7, 0.45]]},
+  "metallic": {"value": 1.0},
+  "height": {"field": "h", "depth": 0.004},
+  "normal": {}, "ao": {"radius": 0.01},
+  "wear": {"amount": 0.35, "radius": 0.004, "roughness": 0.15}
+}

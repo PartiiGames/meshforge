@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
 categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
 documentation = "https://docs.rs/meshforge"
-include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*.rs", "src/texture/presets/*.json", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "texgen"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -55,6 +55,11 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
+## Procedural textures (`texture`: Perlin/simplex/Worley/Musgrave noise,
+## wave, gradient, brick and checker patterns, JSON recipes and presets,
+## height -> normal/AO/edge wear, PNG encoding). Pulls in miniz_oxide
+## (MIT OR Zlib OR Apache-2.0) for PNG deflate.
+texgen = ["dep:serde", "dep:serde_json", "dep:miniz_oxide"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -70,6 +75,8 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"], o
 # platform libm, whose last bits differ between native and wasm32
 # (determinism, §13).
 libm = "0.2"
+# Deflate for the procedural textures' PNG encoder (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.8", optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]

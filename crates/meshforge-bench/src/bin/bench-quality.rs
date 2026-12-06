@@ -1054,6 +1054,14 @@ fn checked_for(op: &str) -> &'static str {
 fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, String> {
     let name = case["name"].as_str().unwrap_or("?");
     let op = case["op"].as_str().unwrap_or("?");
+    if op == "texture" {
+        // Images, not meshes: bench-blender/tex_quality.py compares them
+        // (bench_lib.sh runs it after this).
+        return Ok(
+            json!({ "name": name, "op": op, "status": "ok", "verdict": "tex_quality",
+                          "summary": "image metrics in tex_quality.json (bench-blender/tex_quality.py)" }),
+        );
+    }
     let bdir = dir.join("meshes/blender");
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);

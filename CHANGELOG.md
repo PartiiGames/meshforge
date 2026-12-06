@@ -50,6 +50,30 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Procedural textures (library, feature `texgen`, on by default).**
+  `texture::generate(&Recipe)` makes seeded, deterministic, seamless PBR
+  maps: base colour, roughness, metallic, height, normal (glTF
+  convention), ambient occlusion (horizon search on the height) and an
+  edge-wear mask (height convexity), multithreaded with `rayon` (texels do
+  not depend on the thread count). A recipe is JSON: named scalar fields
+  made of pattern layers (`noise`: Perlin or simplex with fBm /
+  multifractal / hybrid / ridged / hetero-terrain sums and domain warp;
+  `voronoi`: F1, F2, F2-F1, edge distance, cell value with Euclidean,
+  Manhattan, Chebyshev or Minkowski distance; `wave` bands/rings with
+  sine/saw/triangle profiles and noise distortion; `gradient`; `brick`;
+  `checker`; earlier fields; constants), each with levels, power, ramp and
+  invert, blended with mix/add/subtract/multiply/screen/overlay/soft
+  light/difference/darken/lighten, opacity and a field mask; colour ramps
+  in linear light from sRGB stops. `tileable` (default) rounds cell counts
+  so every lattice wraps. Ten presets (`texture::presets`: wood, stone,
+  brick, metal, fabric, grass, dirt, rust, tiles, marble);
+  `texture::png` encodes the maps (8-bit sRGB / linear, 16-bit height,
+  glTF occlusion-roughness-metallic pack); `texture::maps` has the
+  height-derived maps and a seam metric. New dependency: miniz_oxide
+  (MIT OR Zlib OR Apache-2.0), only with `texgen`. Bench rows
+  `tex_*` (bench-blender `TexBake`: the same recipe as a Cycles node tree,
+  baked; `tex_quality.py` compares the images).
+
 - **PBR texture maps and vertex colours.** `set_material` takes
   `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
   `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,

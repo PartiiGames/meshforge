@@ -174,6 +174,16 @@ run_suite() {
   else
     log "skip quality: $bq not found (cargo build --release -p meshforge-bench)"
   fi
+  # Procedural texture rows: image metrics (numpy, run with Blender's Python).
+  local tc=() c2
+  for c2 in "${case_list[@]}"; do [[ "$c2" == tex_* ]] && tc+=(--case "$c2"); done
+  if ((${#tc[@]})) && [[ -d "$meshes" ]]; then
+    log "running tex_quality.py"
+    "$blender" -b --factory-startup --python "$BENCH_DIR/tex_quality.py" -- --cases "$cases_json" \
+      --ours "$meshes/meshforge" --blender "$meshes/blender" --out "$OUT_DIR/tex_quality.json" "${tc[@]}" \
+      2>&1 | grep -E '^(QUALITY|tex_quality|Traceback|  File|[A-Za-z]*Error)' | tee "$OUT_DIR/logs/tex_quality.log" >&2
+    grep -q "tex_quality: FAILED\|Traceback" "$OUT_DIR/logs/tex_quality.log" && { log "tex_quality reported errors"; rc=1; }
+  fi
   local bc
   for bc in bevel bevel_s1 bevel_s2 bevel_s5; do
     if [[ -f "$meshes/blender/$bc.mfbq" && -f "$meshes/meshforge/$bc.mfbq" ]]; then

@@ -56,6 +56,8 @@ mod primitives;
 pub mod scene;
 pub mod skin;
 pub mod text;
+#[cfg(feature = "texgen")]
+pub mod texture;
 pub mod trimesh;
 #[cfg(feature = "uv")]
 pub mod uv;
