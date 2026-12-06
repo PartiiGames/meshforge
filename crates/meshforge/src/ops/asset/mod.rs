@@ -300,7 +300,7 @@ fn check_common(kind: AssetKind, p: &AssetParams) -> Result<(), ShapeError> {
                 "segments",
                 format!("must be 6..=128, got {s}"),
                 "int, 6 <= segments <= 128",
-                "24 is smooth enough for a prop",
+                "32 (the default) is smooth enough for a prop",
             ));
         }
     }

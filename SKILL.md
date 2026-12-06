@@ -11,10 +11,12 @@ any op's fields: `meshforge ops OP` (unknown fields are errors).
 ## Loop
 
 `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
-nothing: fix it from `error.hint`. Replies: lines with news, `applied`, and
-`objects` (`tris`, `shells`, `bbox`; `boundary_loops` only if open).
-Look: `meshforge preview S.mfs -o v.png`. Y up, front +Z, metres, props on
-y = 0. After `boolean`, `subdivide`, `decimate` ids change: select again.
+nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
+with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
+`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
+`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
+hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
+`boolean`, `subdivide`, `decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
 
@@ -25,20 +27,22 @@ y = 0. After `boolean`, `subdivide`, `decimate` ids change: select again.
   (`{"tag":"legs"}`): `meshforge ops asset`.
   `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
-  name?, center? (bbox centre); cube size? n or [x,y,z]; round ones
-  radius?=0.5 height?=1 segments?=16, along Y.
+  name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
+  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
-- `transform` object, translate?, rotate_deg? [x,y,z], scale?,
-  pivot?=centroid|origin|[x,y,z]: the selection, else the whole object.
+- `transform` object, target?=selection|object, translate?, rotate_deg?
+  [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].
 - `boolean` object, with, mode union|difference|intersection (closed
   operands; delete `with` after). `delete_object` object; `duplicate`
-  object, name?, translate?; `set_material` object, name?, color? [r,g,b].
+  object, name?, translate?; `set_material` object, name?, color? linear [r,g,b].
 - `array` object, count, offset?; radial: axis "y". `revolve` profile
   [[r,y],...] (closed axis to axis). `pipe` path [[x,y,z],...], radius.
 - `select` object, select {faces_facing [x,y,z] | in_box {min,max} | tag |
-  all}; then `extrude` distance, `inset` thickness, `bevel` width.
+  all true}, mode?=replace|add|subtract|intersect; then `extrude`
+  distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
-- `query` object or objects "*", include [counts,bbox,volume,closed,tags].
+- `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
+  a table: include [counts,bbox,volume,closed].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
-  cutters.
+  cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.
