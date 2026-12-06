@@ -35,6 +35,7 @@ function tsType(f, indent) {
     case 'number[2]': return '[number, number]';
     case 'number[3]': return 'Vec3';
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
+    case 'number[3|4][]': return 'Array<Vec3 | [number, number, number, number]>';
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';

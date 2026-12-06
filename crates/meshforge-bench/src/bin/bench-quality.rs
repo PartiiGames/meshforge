@@ -846,6 +846,184 @@ fn gltf_case(
 }
 
 // ---------------------------------------------------------------------------
+// gltf_roundtrip: materials, texture maps and image bytes kept
+// ---------------------------------------------------------------------------
+
+/// What one round-tripped file kept of the input's materials and images.
+struct RtCheck {
+    json: Value,
+    /// Material factors and flags equal to the input's (within 1e-4).
+    params_equal: usize,
+    /// Texture maps present with the same UV set, transform and wrap.
+    maps_kept: usize,
+    /// Maps whose image bytes are identical to the input's.
+    bytes_identical: usize,
+    hausdorff_pct: f64,
+    tris: usize,
+}
+
+fn rt_check(inp: &[u8], out: &[u8], opts: &QualityOptions) -> Result<RtCheck, String> {
+    use meshforge::io::gltf::{self, Material, TextureRef};
+    let si = gltf::read_material_set(inp, None).map_err(|e| e.to_string())?;
+    let so = gltf::read_material_set(out, None).map_err(|e| e.to_string())?;
+    let close = |a: f32, b: f32| (a - b).abs() <= 1e-4;
+    let (mut params_equal, mut maps_kept, mut bytes_identical, mut maps_total) = (0, 0, 0, 0);
+    let mut missing_materials = Vec::new();
+    let mut lost = Vec::new();
+    for mi in &si.materials {
+        let Some(mo) = so.materials.iter().find(|m| m.name == mi.name) else {
+            missing_materials.push(mi.name.clone());
+            continue;
+        };
+        let eff = |m: &Material| m.emissive.map(|x| x * m.emissive_strength);
+        let alpha = |m: &Material| {
+            m.alpha_mode.unwrap_or(if m.base_color[3] < 1.0 {
+                gltf::AlphaMode::Blend
+            } else {
+                gltf::AlphaMode::Opaque
+            })
+        };
+        let p_ok = (0..4).all(|k| close(mi.base_color[k], mo.base_color[k]))
+            && close(mi.metallic, mo.metallic)
+            && close(mi.roughness, mo.roughness)
+            && (0..3).all(|k| close(eff(mi)[k], eff(mo)[k]))
+            && alpha(mi) == alpha(mo)
+            && (alpha(mi) != gltf::AlphaMode::Mask || close(mi.alpha_cutoff, mo.alpha_cutoff))
+            && mi.double_sided == mo.double_sided;
+        if p_ok {
+            params_equal += 1;
+        } else {
+            lost.push(format!("{}: factors/flags", mi.name));
+        }
+        let names = [
+            "base_color",
+            "metallic_roughness",
+            "normal",
+            "occlusion",
+            "emissive",
+        ];
+        for (k, (ti, to)) in mi.textures().iter().zip(mo.textures()).enumerate() {
+            let Some(ti) = ti else { continue };
+            maps_total += 1;
+            let Some(to) = to else {
+                lost.push(format!("{}: {} map", mi.name, names[k]));
+                continue;
+            };
+            let tr = |t: &TextureRef| t.transform.unwrap_or_default();
+            let (a, b) = (tr(ti), tr(to));
+            let same = ti.tex_coord == to.tex_coord
+                && close(ti.scale, to.scale)
+                && (0..2).all(|j| close(a.offset[j], b.offset[j]) && close(a.scale[j], b.scale[j]))
+                && close(a.rotation, b.rotation)
+                && ti.sampler.wrap_s == to.sampler.wrap_s
+                && ti.sampler.wrap_t == to.sampler.wrap_t;
+            if same {
+                maps_kept += 1;
+            } else {
+                lost.push(format!("{}: {} map settings", mi.name, names[k]));
+            }
+            let bytes = |set: &gltf::MaterialSet, t: &TextureRef| {
+                set.images.get(t.image).and_then(|i| i.data.clone())
+            };
+            if bytes(&si, ti).is_some() && bytes(&si, ti) == bytes(&so, to) {
+                bytes_identical += 1;
+            }
+        }
+    }
+    let gi = gltf::import(inp).map_err(|e| e.to_string())?;
+    let go = gltf::import(out).map_err(|e| e.to_string())?;
+    let (Some(a), Some(b)) = (gi.objects.first(), go.objects.first()) else {
+        return Err("a file has no mesh".into());
+    };
+    let q = compare(&a.mesh, &b.mesh, opts);
+    let tris: usize = go.objects.iter().map(|o| o.mesh.to_triangles().len()).sum();
+    let has_color = b
+        .mesh
+        .attr(meshforge::AttrDomain::Corner, meshforge::attr::COLOR0)
+        .is_some()
+        || b.mesh
+            .attr(meshforge::AttrDomain::Vertex, meshforge::attr::COLOR0)
+            .is_some();
+    Ok(RtCheck {
+        json: json!({
+            "materials": so.materials.len(), "images": so.images.len(),
+            "missing_materials": missing_materials,
+            "params_equal": params_equal, "maps_total": maps_total, "maps_kept": maps_kept,
+            "image_bytes_identical": bytes_identical, "lost": lost,
+            "vertex_colors": has_color, "hausdorff_pct": r(q.hausdorff as f64 * 100.0),
+            "triangles": tris, "bytes": out.len(),
+        }),
+        params_equal,
+        maps_kept,
+        bytes_identical,
+        hausdorff_pct: q.hausdorff as f64 * 100.0,
+        tris,
+    })
+}
+
+fn roundtrip_case(
+    dir: &Path,
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+    samples: usize,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let rd = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let inp = rd(mdir.join(format!("{name}.input.glb")))?;
+    let (bb, mb) = (
+        rd(bdir.join(format!("{name}.glb")))?,
+        rd(mdir.join(format!("{name}.glb")))?,
+    );
+    let opts = QualityOptions {
+        samples,
+        ..Default::default()
+    };
+    let cb = rt_check(&inp, &bb, &opts)?;
+    let cm = rt_check(&inp, &mb, &opts)?;
+    let gi = meshforge::io::gltf::read_material_set(&inp, None).map_err(|e| e.to_string())?;
+    let n_mat = gi.materials.len();
+    let n_maps: usize = gi
+        .materials
+        .iter()
+        .map(|m| m.textures().iter().filter(|t| t.is_some()).count())
+        .sum();
+    let metrics = json!({ "input": { "materials": n_mat, "maps": n_maps, "bytes": inp.len() },
+                          "blender": cb.json, "meshforge": cm.json });
+    let (same, note) = same_input_note(dir, name);
+    let mut notes = vec![note];
+    let full = |c: &RtCheck| c.params_equal == n_mat && c.maps_kept == n_maps;
+    let no_worse = cm.params_equal >= cb.params_equal
+        && cm.maps_kept >= cb.maps_kept
+        && cm.bytes_identical >= cb.bytes_identical
+        && cm.hausdorff_pct <= cb.hausdorff_pct.max(1e-4);
+    let v = if !same {
+        "differs"
+    } else if full(&cm) && full(&cb) && cm.bytes_identical == cb.bytes_identical && no_worse {
+        "match"
+    } else if no_worse && full(&cm) {
+        if cb.bytes_identical < n_maps {
+            notes.push(format!(
+                "Blender re-encodes texture images: {} of {} maps keep their bytes (ours {})",
+                cb.bytes_identical, n_maps, cm.bytes_identical
+            ));
+        }
+        "within tolerance"
+    } else {
+        notes.push("meshforge keeps less of the materials than Blender".into());
+        "differs"
+    };
+    let summary = format!(
+        "vs input: materials equal {}/{} / {}/{}, maps kept {}/{} / {}/{}, image bytes identical {}/{} / {}/{} (ours / Blender) · H {}% / {}% · tris {} / {} · size {:.1} / {:.1} MB",
+        cm.params_equal, n_mat, cb.params_equal, n_mat,
+        cm.maps_kept, n_maps, cb.maps_kept, n_maps,
+        cm.bytes_identical, n_maps, cb.bytes_identical, n_maps,
+        fmt_pct(cm.hausdorff_pct), fmt_pct(cb.hausdorff_pct), cm.tris, cb.tris,
+        mb.len() as f64 / 1e6, bb.len() as f64 / 1e6,
+    );
+    Ok((metrics, summary, v.into(), notes))
+}
+
+// ---------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------
 
@@ -877,6 +1055,9 @@ fn checked_for(op: &str) -> &'static str {
         }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
+        }
+        "gltf_roundtrip" => {
+            "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
         }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
     }
@@ -972,6 +1153,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             };
             (metrics, summary, v.to_string(), notes)
         }
+        "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
         "stl_export" => stl_case(
             name,
             &bdir,

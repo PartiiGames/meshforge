@@ -149,6 +149,25 @@ For game code written against rc.1, the short upgrade guide is
   also has normals and UVs (`attr::TANGENT`).
 - Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
   strand; input `strands_ball`, bench-blender/README.md "Hair").
+- **PBR texture maps and vertex colours.** `set_material` takes
+  `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
+  `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,
+  rotation_deg | rotation (radians, exact), wrap_u, wrap_v, filter, min_filter,
+  strength}`, written with
+  samplers and `KHR_texture_transform`), `clear_textures`, `emissive`,
+  `emissive_strength` (`KHR_materials_emissive_strength`), `alpha_mode`,
+  `alpha_cutoff` and `double_sided`. New `load_image` loads PNG, JPEG, WebP
+  or KTX2 bytes (kept as they are, never re-encoded) or names an external
+  URI; `export_glb` embeds the images its materials use. `import_gltf`
+  brings materials in with their texture maps and images, so a round trip
+  keeps texture bytes identical; an unreadable image only drops the maps
+  that use it (with a warning). New `paint_vertex_colors` paints the
+  `color0` corner layer (exported as `COLOR_0`) with a colour or a
+  linear / radial gradient, on faces, vertices or the selection. Library:
+  `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
+  MaterialSet, read_material_set}`, `ExportOptions::images`, new
+  `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

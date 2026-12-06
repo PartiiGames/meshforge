@@ -15,6 +15,7 @@
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
 //! | [`inset_faces`] | in place; existing handles stay valid |
 //! | [`displace`] | moves vertices only |
+//! | [`paint_vertex_colors`] | writes the corner `color0` layer only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
@@ -58,6 +59,7 @@ pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
 pub(crate) mod util;
+mod vertex_color;
 
 #[cfg(feature = "bevel")]
 pub use bevel::{
@@ -94,3 +96,4 @@ pub use self_intersect::{self_intersections, SelfIntersections};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};
+pub use vertex_color::{clear_vertex_colors, paint_vertex_colors, ColorFill, PaintRegion};

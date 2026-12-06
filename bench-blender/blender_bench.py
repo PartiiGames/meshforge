@@ -216,6 +216,7 @@ GENERATORS = {
     "strands_ball": lambda **k: gen_none(),
     "cylinder": lambda **k: gen_cylinder_input(**k),
     "stl_file": lambda **k: gen_stl_file(**k),
+    "pbr_glb": lambda **k: gen_pbr_glb(**k),
 }
 
 
@@ -1407,6 +1408,85 @@ class StlImport:
         os.rmdir(self.tmpdir)
 
 
+
+def gen_pbr_glb(segments, rings, texture_size=None, seed=None):
+    """gltf_roundtrip: the file comes from `meshforge-bench --write-inputs`
+    (MESHFORGE_BENCH_INPUTS); its mesh is this UV sphere (input counts only)."""
+    return gen_uv_sphere(segments, rings, 1.0)
+
+
+class GltfRoundtrip:
+    """bpy.ops.import_scene.gltf then bpy.ops.export_scene.gltf (GLB) of the
+    case's textured file (both timed, like meshforge's import + export).
+    The file is written once per run by `meshforge-bench --write-inputs` into
+    $MESHFORGE_BENCH_INPUTS; both sides record its sha256. Everything the
+    import made (objects, meshes, materials, images) is removed after each
+    repeat, untimed."""
+    impl = "bpy.ops.import_scene.gltf + bpy.ops.export_scene.gltf (GLB)"
+
+    def __init__(self, base, case):
+        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+        if not d:
+            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
+        self.path = os.path.join(d, case["name"] + ".glb")
+        if not os.path.exists(self.path):
+            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % self.path)
+        self.sha = sha256_file(self.path)
+        self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
+        self.out = os.path.join(self.tmpdir, "out.glb")
+        iprops = bpy.ops.import_scene.gltf.get_rna_type().properties.keys()
+        self.ikw = {k: v for k, v in {"filepath": self.path}.items() if k in iprops}
+        eprops = bpy.ops.export_scene.gltf.get_rna_type().properties.keys()
+        wanted = {"filepath": self.out, "export_format": "GLB", "use_selection": False,
+                  "export_apply": False, "export_image_format": "AUTO",
+                  "export_vertex_color": "ACTIVE", "export_yup": True}
+        self.ekw = {k: v for k, v in wanted.items() if k in eprops}
+
+    def _snapshot(self):
+        return {k: set(getattr(bpy.data, k)) for k in ("objects", "meshes", "materials", "images", "textures", "node_groups", "collections")}
+
+    def prepare(self, i):
+        self.before = self._snapshot()
+        if os.path.exists(self.out):
+            os.remove(self.out)
+
+    def run(self):
+        bpy.ops.import_scene.gltf(**self.ikw)
+        bpy.ops.export_scene.gltf(**self.ekw)
+
+    def _new_meshes(self):
+        return [o for o in bpy.data.objects if o not in self.before["objects"] and o.type == "MESH"]
+
+    def dump(self, path):
+        import shutil
+        objs = self._new_meshes()
+        if len(objs) != 1:
+            raise RuntimeError("gltf import made %d mesh objects" % len(objs))
+        write_meshfile(path, objs[0].data)
+        shutil.copyfile(self.out, path[:-len(".mfbq")] + ".glb")
+
+    def finish(self):
+        objs = self._new_meshes()
+        if len(objs) != 1:
+            raise RuntimeError("gltf import made %d mesh objects" % len(objs))
+        c = mesh_counts(objs[0].data)
+        extra = {"input_sha256": self.sha, "glb_bytes": os.path.getsize(self.out),
+                 "images": sum(1 for x in bpy.data.images if x not in self.before["images"]),
+                 "materials": sum(1 for x in bpy.data.materials if x not in self.before["materials"])}
+        for o in [o for o in bpy.data.objects if o not in self.before["objects"]]:
+            bpy.data.objects.remove(o, do_unlink=True)
+        for k in ("meshes", "materials", "images", "textures", "node_groups", "collections"):
+            coll = getattr(bpy.data, k)
+            for x in [x for x in coll if x not in self.before[k]]:
+                coll.remove(x)
+        return c, extra
+
+    def close(self):
+        if os.path.exists(self.out):
+            os.remove(self.out)
+        os.rmdir(self.tmpdir)
+
+
 def glb_summary(path):
     """Read the GLB JSON chunk and report vertex/index counts actually written."""
     with open(path, "rb") as f:
@@ -1816,6 +1896,7 @@ OPS = {
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
     "hair_cards": {"default": HairRibbons},
+    "gltf_roundtrip": {"default": GltfRoundtrip},
 }
 
 
