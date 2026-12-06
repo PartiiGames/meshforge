@@ -113,6 +113,18 @@ For game code written against rc.1, the short upgrade guide is
   hair shading). Default: three levels (`strands / 25` cards capped at 2000,
   then a third and a ninth). `hair_cards::silhouette::compare` reports the
   silhouette IoU and coverage of cards against the strands.
+- `hair_cards::bake`: card textures baked from the strands into the
+  atlas (each cell from up to 6 of its cards, through each card's own
+  frame): alpha coverage, depth above the card, root-tip gradient, per-strand
+  id, flow (strand direction in UV space) and base colour with per-strand
+  variation (sRGB, colour bled into empty texels); packed as base colour +
+  alpha, data (depth, root-tip, id, alpha) and flow maps.
+  `silhouette::compare_textured` applies the alpha at a cutoff. Cards now
+  keep their width towards the tip (taper limit, and strand tips that end
+  near a row count towards its width).
+- `io::png::encode`: 8-bit grey / RGB / RGBA PNG; deflate-compressed with
+  the new `png` feature (miniz_oxide, off by default), stored blocks
+  without it.
 - glTF export writes `TANGENT` from a `tangent` (`Vec4`) layer when the mesh
   also has normals and UVs (`attr::TANGENT`).
 - Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per

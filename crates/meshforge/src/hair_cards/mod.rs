@@ -36,6 +36,7 @@
 //! Output depends only on the input and options, never on the thread
 //! count. Units are scene units (metres for glTF), Y up.
 
+pub mod bake;
 mod build;
 mod cluster;
 pub mod silhouette;

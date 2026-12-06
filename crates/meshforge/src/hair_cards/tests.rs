@@ -332,3 +332,108 @@ fn random_inputs_stay_finite() {
         }
     }
 }
+
+#[test]
+fn bake_maps() {
+    let (c, n) = groom(3000);
+    let s = sref(&c, &n);
+    let o = CardOptions::default();
+    let h = cards_from_strands(s, &o).unwrap();
+    let colors: Vec<[f32; 3]> = (0..c.len()).map(|i| c.color_of(i)).collect();
+    let bo = bake::BakeOptions {
+        size: [512, 256],
+        ..Default::default()
+    };
+    let t = bake::bake(s, &colors, &h, o.atlas_grid, &bo);
+    assert_eq!(t.alpha.len(), 512 * 256);
+    if let Ok(dir) = std::env::var("HAIR_CARDS_DUMP") {
+        let png = crate::io::png::encode(
+            t.width,
+            t.height,
+            crate::io::png::PngColor::Rgba,
+            &t.base_color_rgba().concat(),
+        )
+        .unwrap();
+        std::fs::write(format!("{dir}/bake_color.png"), png).unwrap();
+        let png =
+            crate::io::png::encode(t.width, t.height, crate::io::png::PngColor::Gray, &t.alpha)
+                .unwrap();
+        std::fs::write(format!("{dir}/bake_alpha.png"), png).unwrap();
+        let png = crate::io::png::encode(
+            t.width,
+            t.height,
+            crate::io::png::PngColor::Rgba,
+            &t.data_rgba().concat(),
+        )
+        .unwrap();
+        std::fs::write(format!("{dir}/bake_data.png"), png).unwrap();
+    }
+    // Every cell has a card at this count and some coverage.
+    let [gc, gr] = o.atlas_grid;
+    for cell in 0..(gc * gr) as usize {
+        assert!(!t.cell_cards[cell].is_empty());
+        let (col, row) = (cell as u32 % gc, cell as u32 / gc);
+        let (x0, x1, y0, y1) = (
+            col * 512 / gc,
+            (col + 1) * 512 / gc,
+            row * 256 / gr,
+            (row + 1) * 256 / gr,
+        );
+        let mut cov = 0u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                cov += (t.alpha[(y * 512 + x) as usize] > 0) as u32;
+            }
+        }
+        assert!(
+            cov > (x1 - x0) * (y1 - y0) / 20,
+            "cell {cell}: {cov} covered px"
+        );
+    }
+    // Root-tip runs down the cells; flow points mostly root to tip (G > 0.5).
+    let covered: Vec<usize> = (0..t.alpha.len()).filter(|&i| t.alpha[i] > 32).collect();
+    let down = covered.iter().filter(|&&i| t.flow[i][1] > 128).count();
+    assert!(
+        down as f32 > 0.7 * covered.len() as f32,
+        "{down} of {}",
+        covered.len()
+    );
+    let top: f32 = covered
+        .iter()
+        .filter(|&&i| (i / 512) % 128 < 32)
+        .map(|&i| t.root_tip[i] as f32)
+        .sum::<f32>()
+        / covered
+            .iter()
+            .filter(|&&i| (i / 512) % 128 < 32)
+            .count()
+            .max(1) as f32;
+    let bottom: f32 = covered
+        .iter()
+        .filter(|&&i| (i / 512) % 128 >= 96)
+        .map(|&i| t.root_tip[i] as f32)
+        .sum::<f32>()
+        / covered
+            .iter()
+            .filter(|&&i| (i / 512) % 128 >= 96)
+            .count()
+            .max(1) as f32;
+    assert!(
+        top < bottom,
+        "root-tip {top} at the top vs {bottom} at the bottom"
+    );
+    // Deterministic, and the textured silhouette still covers most strands.
+    assert_eq!(t, bake::bake(s, &colors, &h, o.atlas_grid, &bo));
+    let sil = silhouette::compare_textured(&s, &h.lods[0], &t, 1.0 / 255.0, 256);
+    eprintln!("textured silhouette {sil:?}");
+    assert!(sil.mean_coverage > 0.5, "{sil:?}");
+    // PNGs.
+    for (img, ch) in [
+        (t.base_color_rgba().concat(), crate::io::png::PngColor::Rgba),
+        (t.data_rgba().concat(), crate::io::png::PngColor::Rgba),
+        (t.alpha.clone(), crate::io::png::PngColor::Gray),
+    ] {
+        let png = crate::io::png::encode(t.width, t.height, ch, &img).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+}

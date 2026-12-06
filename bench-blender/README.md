@@ -276,6 +276,9 @@ few thousand. Quality is reported, not gated, for this row: triangles per
 level and the silhouette IoU and coverage of each level against the strands
 (4 orthographic views at 512 px, cards opaque: alpha textures come with the
 bake slice). Blender's ribbons match the strand silhouette by construction.
+The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
+and the silhouette of the finest level with the baked alpha applied
+(`textured_lod0`, at cutoff 1/255 and 0.5).
 
 ### Painted density map (`fur_generate_painted_100k`)
 

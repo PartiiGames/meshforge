@@ -55,6 +55,10 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
+## Deflate-compressed PNG output (`io::png`, baked hair-card textures).
+## Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0). Off by default: without
+## it PNGs are written with stored (uncompressed) deflate blocks.
+png = ["dep:miniz_oxide"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -62,6 +66,8 @@ rayon = ["dep:rayon", "faer?/rayon"]
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
+# zlib compression for io::png (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.8", optional = true }
 # TrueType / OpenType outlines for 3D text (MIT OR Apache-2.0); no default
 # features: std only, no layout or variation tables.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"], optional = true }

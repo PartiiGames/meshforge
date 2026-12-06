@@ -272,15 +272,24 @@ fn build_strip(
     let lcard = quantile(&lens, o.length_percentile).max(lens[0]);
     // Member points at matching arc lengths (None past a strand's tip).
     let mut at: Vec<Vec<(Point3, f32)>> = vec![Vec::with_capacity(members.len()); ns];
+    let mut tips: Vec<Vec<(Point3, f32)>> = vec![Vec::new(); ns];
     let mut nsum = [0.0f32; 3];
     for &m in members {
         let p = &prep[m as usize];
         nsum = add(nsum, p.normal);
         let pts = p.points(s);
         let mut seg = 0usize;
+        let step = lcard / (ns - 1) as f32;
         for (k, slot) in at.iter_mut().enumerate() {
-            let t = lcard * k as f32 / (ns - 1) as f32;
+            let t = step * k as f32;
             if t > p.length * (1.0 + 1e-5) && k > 0 {
+                // Tips that ended within the last two samples still count
+                // towards the width there (so the card covers them).
+                if t - 2.0 * step < p.length {
+                    let r = p.radius[1];
+                    tips[k].push((*pts.last().unwrap_or(&pts[0]), r));
+                    continue;
+                }
                 break;
             }
             let f = (t / p.length).min(1.0);
@@ -371,6 +380,7 @@ fn build_strip(
     for k in 0..ns {
         let mut pr: Vec<f32> = at[k]
             .iter()
+            .chain(&tips[k])
             .map(|(p, _)| dot(sub(*p, cl[k]), wax[k]))
             .collect();
         let rmean = at[k].iter().map(|p| p.1).sum::<f32>() / at[k].len().max(1) as f32;
@@ -386,6 +396,11 @@ fn build_strip(
         for k in 1..ns - 1 {
             arr[k] = 0.25 * src[k - 1] + 0.5 * src[k] + 0.25 * src[k + 1];
         }
+    }
+    // Taper limit: towards the tip only a few strands are left to measure,
+    // so the width may not drop below 80 % of the previous sample's.
+    for k in 1..ns {
+        width[k] = width[k].max(width[k - 1] * 0.8).min(maxw.max(o.min_width));
     }
     let centre: Vec<Point3> = (0..ns).map(|k| add(cl[k], scale(wax[k], off[k]))).collect();
     let rows = pick_rows(&centre, tol_frac * lcard, max_seg);

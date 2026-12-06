@@ -5,7 +5,7 @@
 //! strands); they are built before the clock starts.
 
 use crate::{timed, u, Runner};
-use meshforge::hair_cards::{cards_from_strands, silhouette, synth, CardOptions, StrandsRef};
+use meshforge::hair_cards::{bake, cards_from_strands, silhouette, synth, CardOptions, StrandsRef};
 use serde_json::{json, Value};
 
 /// Ops this module implements.
@@ -61,7 +61,22 @@ fn prepare_inner(p: &Value, input: &Value) -> Result<(String, Runner), String> {
                     json!({"iou": q.mean_iou, "coverage": q.mean_coverage, "iou_views": q.iou})
                 })
                 .collect();
+            // Untimed here (the op row times the cards): the bake, its own
+            // wall time, and the textured silhouette of the finest level.
+            let colors: Vec<[f32; 3]> = (0..curves.len()).map(|i| curves.color_of(i)).collect();
+            let bo = bake::BakeOptions::default();
+            let t0 = std::time::Instant::now();
+            let tex = bake::bake(s, &colors, &h, o.atlas_grid, &bo);
+            let bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let textured: Vec<Value> = [1.0 / 255.0, 0.5]
+                .iter()
+                .map(|&cut| {
+                    let q = silhouette::compare_textured(&s, &h.lods[0], &tex, cut, sil_res);
+                    json!({"cutoff": cut, "iou": q.mean_iou, "coverage": q.mean_coverage})
+                })
+                .collect();
             let extra = json!({
+                "bake_ms": bake_ms, "bake_size": [tex.width, tex.height], "textured_lod0": textured,
                 "strands": n, "points_per_strand": pts,
                 "cards": h.report.cards, "triangles": h.report.triangles,
                 "silhouette_res": sil_res, "silhouette": sil,

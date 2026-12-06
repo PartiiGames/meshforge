@@ -805,6 +805,7 @@ dependencies = [
  "criterion",
  "faer",
  "libm",
+ "miniz_oxide",
  "proptest",
  "rayon",
  "serde",

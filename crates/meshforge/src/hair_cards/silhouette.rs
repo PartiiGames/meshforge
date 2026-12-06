@@ -7,6 +7,7 @@
 //! intersection over union per view and the share of strand pixels the
 //! cards cover.
 
+use super::bake::CardTextures;
 use super::{CardLod, StrandsRef};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
 
@@ -175,6 +176,99 @@ pub fn compare(strands: &StrandsRef, cards: &CardLod, res: u32) -> Silhouette {
         let fr = frame(dir, &all, res);
         let a = strand_mask(strands, &fr);
         let b = card_mask(cards, &fr);
+        let (mut inter, mut uni, mut na) = (0usize, 0usize, 0usize);
+        for (x, y) in a.iter().zip(&b) {
+            inter += (*x && *y) as usize;
+            uni += (*x || *y) as usize;
+            na += *x as usize;
+        }
+        out.iou.push(if uni > 0 {
+            inter as f32 / uni as f32
+        } else {
+            1.0
+        });
+        out.coverage.push(if na > 0 {
+            inter as f32 / na as f32
+        } else {
+            1.0
+        });
+    }
+    let nv = out.iou.len() as f32;
+    out.mean_iou = out.iou.iter().sum::<f32>() / nv;
+    out.mean_coverage = out.coverage.iter().sum::<f32>() / nv;
+    out
+}
+
+/// Card mask with the alpha texture applied: a pixel is covered where the
+/// interpolated UV's alpha is at least `cutoff` (glTF alpha mask).
+fn card_mask_textured(c: &CardLod, tex: &CardTextures, cutoff: f32, fr: &Frame) -> Vec<bool> {
+    let res = fr.res;
+    let mut m = vec![false; res * res];
+    for t in &c.triangles {
+        let [a, b, d] = t.map(|v| fr.to_px(c.positions[v as usize]));
+        let [ua, ub, ud] = t.map(|v| c.uvs[v as usize]);
+        let area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let lo_x = a[0].min(b[0]).min(d[0]).floor().max(0.0) as usize;
+        let hi_x = (a[0].max(b[0]).max(d[0]).ceil() as isize).min(res as isize - 1);
+        let lo_y = a[1].min(b[1]).min(d[1]).floor().max(0.0) as usize;
+        let hi_y = (a[1].max(b[1]).max(d[1]).ceil() as isize).min(res as isize - 1);
+        let edge = |p: [f32; 2], q: [f32; 2], x: f32, y: f32| {
+            (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+        };
+        for y in lo_y as isize..=hi_y {
+            for x in lo_x as isize..=hi_x {
+                let k = y as usize * res + x as usize;
+                if m[k] {
+                    continue;
+                }
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (w0, w1, w2) = (
+                    edge(b, d, fx, fy) / area,
+                    edge(d, a, fx, fy) / area,
+                    edge(a, b, fx, fy) / area,
+                );
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let uv = [
+                    w0 * ua[0] + w1 * ub[0] + w2 * ud[0],
+                    w0 * ua[1] + w1 * ub[1] + w2 * ud[1],
+                ];
+                if tex.alpha_at(uv) >= cutoff {
+                    m[k] = true;
+                }
+            }
+        }
+    }
+    m
+}
+
+/// Like [`compare`], with the cards' alpha texture applied at `cutoff`.
+pub fn compare_textured(
+    strands: &StrandsRef,
+    cards: &CardLod,
+    tex: &CardTextures,
+    cutoff: f32,
+    res: u32,
+) -> Silhouette {
+    let res = res.clamp(16, 4096) as usize;
+    let all: Vec<Point3> = strands
+        .positions
+        .iter()
+        .chain(cards.positions.iter())
+        .copied()
+        .collect();
+    let mut out = Silhouette::default();
+    if all.is_empty() {
+        return out;
+    }
+    for dir in VIEWS {
+        let fr = frame(dir, &all, res);
+        let a = strand_mask(strands, &fr);
+        let b = card_mask_textured(cards, tex, cutoff, &fr);
         let (mut inter, mut uni, mut na) = (0usize, 0usize, 0usize);
         for (x, y) in a.iter().zip(&b) {
             inter += (*x && *y) as usize;
