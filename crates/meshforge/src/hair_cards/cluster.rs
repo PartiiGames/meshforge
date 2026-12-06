@@ -69,7 +69,7 @@ impl Ord for Pending {
 
 /// Members per chunk of a reduction. Fixed (not tied to the thread count),
 /// so sums add up in the same order with or without threads.
-const CHUNK: usize = 4096;
+const CHUNK: usize = 1024;
 
 /// Below this many members a node is split on one thread.
 const PAR_MIN: usize = 4 * CHUNK;
@@ -444,45 +444,44 @@ pub(crate) fn leaves_of(tree: &Tree, feats: &[Row]) -> Vec<u32> {
     leaf
 }
 impl Tree {
-    /// Parent of every node (`u32::MAX` for the root).
-    fn parents(&self) -> Vec<u32> {
-        let mut parent = vec![u32::MAX; self.nodes.len()];
-        for (id, n) in self.nodes.iter().enumerate() {
-            if let Some((_, _, [a, b])) = &n.plane {
-                parent[*a as usize] = id as u32;
-                parent[*b as usize] = id as u32;
+    /// Strands ordered by leaf, leaves in depth-first order (first child
+    /// first), strands of one leaf ascending; and every node's range in
+    /// that order. Every node, so every card of every cut, is one
+    /// contiguous range.
+    pub fn order_by_leaves(&self, leaf: &[u32]) -> (Vec<u32>, Vec<[u32; 2]>) {
+        let nn = self.nodes.len();
+        let mut count = vec![0u32; nn];
+        for &l in leaf {
+            count[l as usize] += 1;
+        }
+        // Depth-first: leaf starts and node ranges.
+        let mut range = vec![[0u32; 2]; nn];
+        let mut start = vec![0u32; nn];
+        let mut next = 0u32;
+        let mut stack = vec![(0u32, false)];
+        while let Some((id, done)) = stack.pop() {
+            match (&self.nodes[id as usize].plane, done) {
+                (None, _) => {
+                    start[id as usize] = next;
+                    range[id as usize] = [next, next + count[id as usize]];
+                    next += count[id as usize];
+                }
+                (Some((_, _, [a, b])), false) => {
+                    stack.push((id, true));
+                    stack.push((*b, false));
+                    stack.push((*a, false));
+                }
+                (Some((_, _, [a, b])), true) => {
+                    range[id as usize] = [range[*a as usize][0], range[*b as usize][1]];
+                }
             }
         }
-        parent
-    }
-
-    /// Members (ascending) of each node of `cut` (from [`Tree::cut`]),
-    /// given every row's leaf.
-    pub fn cut_members(&self, cut: &[u32], leaf: &[u32]) -> Vec<Vec<u32>> {
-        let parent = self.parents();
-        let mut slot = vec![u32::MAX; self.nodes.len()];
-        for (k, &c) in cut.iter().enumerate() {
-            slot[c as usize] = k as u32;
-        }
-        // Leaf -> its ancestor in the cut.
-        let mut up = vec![u32::MAX; self.nodes.len()];
-        for (id, n) in self.nodes.iter().enumerate() {
-            if n.plane.is_some() {
-                continue;
-            }
-            let mut at = id as u32;
-            while slot[at as usize] == u32::MAX && parent[at as usize] != u32::MAX {
-                at = parent[at as usize];
-            }
-            up[id] = slot[at as usize];
-        }
-        let mut out: Vec<Vec<u32>> = vec![Vec::new(); cut.len()];
+        let mut order = vec![0u32; leaf.len()];
         for (m, &l) in leaf.iter().enumerate() {
-            let k = up[l as usize];
-            if k != u32::MAX {
-                out[k as usize].push(m as u32);
-            }
+            let p = &mut start[l as usize];
+            order[*p as usize] = m as u32;
+            *p += 1;
         }
-        out
+        (order, range)
     }
 }

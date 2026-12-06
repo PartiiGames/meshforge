@@ -34,7 +34,11 @@ impl Clock {
 /// Most strands one card's shape statistics are taken from.
 const STAT_MEMBERS: usize = 32;
 
+/// The same on coarser levels (bigger clumps).
+const STAT_MEMBERS_COARSE: usize = 48;
+
 /// A strand ready for the builder.
+#[derive(Clone, Copy)]
 struct Prepared {
     /// Index of the strand in the input.
     index: u32,
@@ -395,38 +399,31 @@ fn prefetch_points(pts: &[Point3]) {
 
 /// A card's shape statistics from its strands (at most STAT_MEMBERS of
 /// them, an even stride of big clumps).
-fn gather_strands(
-    s: &StrandsRef,
-    prep: &[Prepared],
-    members: &[u32],
-    o: &CardOptions,
-    lod: usize,
-) -> Gathered {
+fn gather_strands(s: &StrandsRef, members: &[Prepared], o: &CardOptions, lod: usize) -> Gathered {
     let max_seg = pick(&o.max_segments, lod) as usize;
     // Dense samples along the clump: enough for the row cap to pick from.
     let ns = (max_seg + 2).max(6);
-    let mut lens: Vec<f32> = members.iter().map(|&m| prep[m as usize].length).collect();
+    let mut lens: Vec<f32> = members.iter().map(|p| p.length).collect();
     let lmin = lens.iter().copied().fold(f32::INFINITY, f32::min);
     let lcard = select_quantile(&mut lens, o.length_percentile).max(lmin);
-    let nsum = members
-        .iter()
-        .fold([0.0f32; 3], |a, &m| add(a, prep[m as usize].normal));
-    let cap = members.len().min(STAT_MEMBERS);
+    let nsum = members.iter().fold([0.0f32; 3], |a, p| add(a, p.normal));
+    let stat = if lod == 0 { STAT_MEMBERS } else { STAT_MEMBERS_COARSE };
+    let cap = members.len().min(stat);
     let mut g = Gathered::new(ns, cap, lcard, nsum, members.len() as u32, 0.05);
     let member = |i: usize| {
-        if members.len() <= STAT_MEMBERS {
-            members[i]
+        if members.len() <= stat {
+            &members[i]
         } else {
-            members[i * members.len() / STAT_MEMBERS]
+            &members[i * members.len() / stat]
         }
     };
     for i in 0..cap {
         // The strands are scattered in memory: ask for the next ones'
         // points ahead of the walk.
         if i + PREFETCH < cap {
-            prefetch_points(prep[member(i + PREFETCH) as usize].points(s));
+            prefetch_points(member(i + PREFETCH).points(s));
         }
-        let p = &prep[member(i) as usize];
+        let p = member(i);
         g.add_line(p.points(s), p.length, p.radius, 1.0);
     }
     g
@@ -822,14 +819,22 @@ pub fn cards_from_strands(
     let [ru0, rv0, ru1, rv1] = opts.atlas_rect;
     let mut lods = Vec::with_capacity(counts.len());
     let cuts: Vec<Vec<u32>> = counts.iter().map(|&k| tree.cut(k)).collect();
-    let cut_members: Vec<Vec<Vec<u32>>> = cuts.iter().map(|c| tree.cut_members(c, &leaf)).collect();
+    // Strands in leaf order: every card is one contiguous range of them.
+    let (order, range) = tree.order_by_leaves(&leaf);
+    drop(leaf);
+    let prep: Vec<Prepared> = order.iter().map(|&i| prep[i as usize]).collect();
+    drop(order);
+    let card_range = |lod: usize, k: usize| {
+        let [a, b] = range[cuts[lod][k] as usize];
+        &prep[a as usize..b as usize]
+    };
     let jobs: Vec<(usize, u32)> = cuts
         .iter()
         .enumerate()
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
     let build = |&(lod, k): &(usize, u32)| {
-        let g = gather_strands(&strands, &prep, &cut_members[lod][k as usize], opts, lod);
+        let g = gather_strands(&strands, card_range(lod, k as usize), opts, lod);
         build_strip(&g, opts, lod)
     };
     // Every level's strips in one parallel pass (levels are independent).
@@ -890,8 +895,8 @@ pub fn cards_from_strands(
                 out.triangles.push([l0, l1, r0]);
                 out.triangles.push([r0, l1, r1]);
             }
-            for &m in &cut_members[lod][ci] {
-                out.strand_card[prep[m as usize].index as usize] = ci as u32;
+            for p in card_range(lod, ci) {
+                out.strand_card[p.index as usize] = ci as u32;
             }
             out.cards.push(CardInfo {
                 strands: st.strands,
@@ -917,7 +922,7 @@ pub fn cards_from_strands(
         lods.push(out);
     }
     clock.lap("assemble", &mut timings);
-    drop((tree, cut_members, per_lod, prep, leaf));
+    drop((tree, range, cuts, per_lod, prep));
     clock.lap("free", &mut timings);
     report.timings_ms = timings;
     Ok(HairCards { lods, report })
