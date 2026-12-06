@@ -25,6 +25,8 @@ mod hair_cov_cli;
 #[cfg(feature = "experimental")]
 mod hair_look;
 #[cfg(feature = "experimental")]
+mod hair_ops;
+#[cfg(feature = "experimental")]
 mod hair_render;
 mod hints;
 mod inspect;
@@ -284,6 +286,19 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Head sphere segments.
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
+    },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
+    /// Run grooming steps on a curve file (hair score geometry comparison vs Blender).
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-ops long/groom.bin steps.json -o long.mf.mfhc\n\nInput MFH1 (hair-look) or MFHC; output MFHC. Steps: trim, smooth, straighten, frizz, curl, clump\n(see bench-hair-look/geom_cases.json).")]
+    HairOps {
+        /// Input curves (MFH1 or MFHC).
+        input: String,
+        /// Steps JSON (a list, or an object with \"steps\").
+        steps: String,
+        /// Output MFHC file.
+        #[arg(short, long)]
+        out: String,
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
@@ -839,6 +854,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
         Cmd::HairSynth { style, out_dir, strands, per_clump, head_segments } => {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
+        #[cfg(feature = "experimental")]
+        Cmd::HairOps { input, steps, out } => hair_ops::run(&input, &steps, &out),
         #[cfg(feature = "experimental")]
         Cmd::HairLook { out_dir, grooms, size, azimuths, strands_scale, model, ss, no_export, ms } => {
             let azimuths = azimuths
