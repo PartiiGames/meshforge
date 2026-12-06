@@ -3376,7 +3376,9 @@ vertex float layer, or a bone of the surface's skeleton: its skin
 weights scale the density, like a Blender vertex group); `min_distance`
 drops roots closer than that to an earlier one (Poisson-disk style).
 `radius` / `tip_radius` set each strand's width (default 0.0005 tapering
-to 0).
+to 0). Painted image maps: `density_texture` keeps each root with the
+probability the map gives at its UV and `length_texture` scales lengths
+(see "Texture groom maps" below).
 
 ```json
 {"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
@@ -3395,7 +3397,7 @@ plus `stats.bbox` of the strands.
 
 `hair_interpolate` adds a hair object of **child** strands from a guide
 hair object (Blender's Interpolate Hair Curves), rooted on the guides'
-surface with the same mask fields. Each child blends the shapes of its
+surface with the same mask fields (and `density_texture`). Each child blends the shapes of its
 `guides` nearest guides (default 4; 1 copies the nearest guide) with
 weights that fall to zero smoothly as a guide leaves the neighbour set,
 so child shapes change continuously across the surface; a child on a
@@ -3441,10 +3443,11 @@ counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
 Clump, Frizz, Curl) and its comb brush. Roots never move, and point
 counts never change except in `hair_curl`, which subdivides first
 (`subdivision`, default 1: each strand of m points gets (m - 1) x
-(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
-and `vertex_group` on the hair's surface: each strand gets the strength
-of its root (a vertex group's weight blends, e.g. "longer fur on the
-back only"). Ops with `preserve_length` restore every segment's length
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`,
+`vertex_group` and `texture` (an image map, see "Texture groom maps")
+on the hair's surface: each strand gets the strength
+of its root (a vertex group's or map's weight blends, e.g. "longer fur
+on the back only"). Ops with `preserve_length` restore every segment's length
 afterwards, so they change shape, not length. Random parts are seeded:
 the same command gives the same strands. Results carry the `hair`
 summary.
@@ -3513,7 +3516,9 @@ or along a direction field: `field` names a vertex vector layer of the
 surface, sampled at each root (a flow map). The direction is laid onto
 the surface plane at the root, plus `lift` (default 0.2) times the
 normal so hair does not lie inside the surface; `amount` and `shape`
-set how far segments turn. Lengths never change.
+set how far segments turn. Lengths never change. `direction_texture`
+combs along a flow map painted in the surface's UV layout instead (see
+"Texture groom maps").
 
 ```json
 {"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
@@ -3548,7 +3553,7 @@ points on (or near) the surface, given as `points` (positions) or
 corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
 a `strength`. Each strand's strength is the falloff of its root's
 distance to the line; the comb direction is the line's direction. The
-mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
+mask fields `faces`, `tag`, `selected`, `vertex_group` and `texture` limit any brush
 but `select` to the strands rooted there (a vertex group scales the
 strength), like Blender's curve selection; `add` and `density` also grow
 new strands only there. One stroke is one undo step
@@ -3595,6 +3600,8 @@ per-strand strength at the roots, and `hair_generate` takes
 "long fur on the back, short on the face" is a vertex group: grow with
 `length_group`, trim with `vertex_group`, set width or melanin with
 `hair_set_attributes` and a `vertex_group`, comb along a `field`.
+Image maps painted in the surface's UV layout do the same through
+`texture`, `density_texture` and `length_texture` (below).
 
 Errors: `invalid_argument` for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
@@ -3604,6 +3611,60 @@ float layer, or naming a bone of the surface's skeleton, whose skin
 weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
 of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
+
+### Texture groom maps
+
+A groom map is an image painted in the hair surface's UV layout, like a
+texture on the density, length or selection input of Blender's hair node
+groups. Load it with `load_image` (PNG: grey, RGB, palette, with or
+without alpha, 1 to 16 bits; not interlaced; at most 4096 x 4096
+texels), then pass `{"image": name, "channel": "r"|"g"|"b"|"a"|"luma",
+"uv": 0..7, "invert": bool}` (defaults: luma, uv 0, false; a grey
+image answers r, g and b with its grey value, an image without alpha
+answers a with 1). Each
+strand root reads the map at its UV (the face corners' UVs of its
+triangle blended by the root's barycentric weights), bilinear and
+repeating outside 0..1, as stored (no sRGB conversion: a painted 0.5
+is 0.5).
+
+| field | on | effect |
+|---|---|---|
+| `density_texture` | `hair_generate`, `hair_interpolate` | each sampled root is kept with probability = value (seeded per root, before `min_distance`), so `count` / `density` give the number before the map (a half-white map keeps about half) |
+| `length_texture` | `hair_generate` | scales each strand's length by the value (0 gives a short stub); with `length_group`, both apply |
+| `texture` | every grooming op and `hair_stroke` (not `select`) | strength per strand, multiplying the other masks; `add` and `density` grow new strands with probability = value |
+| `direction_texture` | `hair_comb` (instead of `direction` / `field`; takes `image` and `uv` only) | a flow map: red is the flow along +u (right in the image), green up the image (-v), each stored as 0.5 + 0.5 x component (the usual flow-map encoding); the direction is turned onto the surface with the root triangle's UV axes (each normalised, so stretched UVs do not bend it). (0.5, 0.5), 8-bit 127 or 128, leaves a strand alone |
+
+Load a map from a file (`"path"`, read by the CLI) or inline as base64
+PNG `data`; here a 2 x 1 grey map (dark left, white right) and a 1 x 1
+flow map pointing right:
+
+```json
+{"op":"load_image","name":"fur_density","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII="}
+```
+
+```json
+{"op":"load_image","name":"fur_flow","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC"}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fur","count":3000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_density","channel":"r"}}
+```
+
+```json
+{"op":"hair_clump","object":"fur","guide_distance":0.02,"factor":0.7,"texture":{"image":"fur_density","invert":true}}
+```
+
+```json
+{"op":"hair_comb","object":"fur","direction_texture":{"image":"fur_flow"},"amount":0.8}
+```
+
+Errors: `invalid_argument` with field `<field>.image` for a missing or
+unknown image, an external URI, a non-PNG image, a map over 4096 x 4096
+texels or a corrupt PNG, and `<field>.uv` for a UV set out of range or
+missing on the surface (unwrap it first). The size limit is read from
+the PNG's own header (IHDR, which must be its first chunk; `load_image`
+refuses a PNG where it is not) before any image data is inflated.
+Without the `png` feature the maps answer `unsupported_op`.
 
 ## Batches
 

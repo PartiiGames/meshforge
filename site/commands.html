@@ -124,6 +124,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#hair_generate-hair_interpolate">hair_generate / hair_interpolate</a></li>
 <li class="l3"><a href="#grooming-hair_trim-hair_smooth-hair_straighten-hair_clump-hair_frizz-hair_curl-hair_comb-hair_set_attributes">Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes</a></li>
 <li class="l3"><a href="#hair_stroke-brushes-and-painted-maps">hair_stroke: brushes and painted maps</a></li>
+<li class="l3"><a href="#texture-groom-maps">Texture groom maps</a></li>
 <li class="l2"><a href="#batches">Batches</a></li>
 <li class="l2"><a href="#error-codes">Error codes</a></li>
 </ul></details>
@@ -1958,7 +1959,9 @@ vertex float layer, or a bone of the surface's skeleton: its skin
 weights scale the density, like a Blender vertex group); <code>min_distance</code>
 drops roots closer than that to an earlier one (Poisson-disk style).
 <code>radius</code> / <code>tip_radius</code> set each strand's width (default 0.0005 tapering
-to 0).</p>
+to 0). Painted image maps: <code>density_texture</code> keeps each root with the
+probability the map gives at its UV and <code>length_texture</code> scales lengths
+(see "Texture groom maps" below).</p>
 <pre><code>{"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}</code></pre>
 <pre><code>{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}</code></pre>
 <pre><code>{"op":"hair_generate","object":"head","name":"fuzz","density":40000,"length":0.02,"length_random":0.4,"points":4,"seed":7}</code></pre>
@@ -1966,7 +1969,7 @@ to 0).</p>
 plus <code>stats.bbox</code> of the strands.</p>
 <p><code>hair_interpolate</code> adds a hair object of <strong>child</strong> strands from a guide
 hair object (Blender's Interpolate Hair Curves), rooted on the guides'
-surface with the same mask fields. Each child blends the shapes of its
+surface with the same mask fields (and <code>density_texture</code>). Each child blends the shapes of its
 <code>guides</code> nearest guides (default 4; 1 copies the nearest guide) with
 weights that fall to zero smoothly as a guide leaves the neighbour set,
 so child shapes change continuously across the surface; a child on a
@@ -2003,10 +2006,11 @@ counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
 Clump, Frizz, Curl) and its comb brush. Roots never move, and point
 counts never change except in <code>hair_curl</code>, which subdivides first
 (<code>subdivision</code>, default 1: each strand of m points gets (m - 1) x
-(subdivision + 1) + 1, at most 1024). Every op takes the mask fields <code>faces</code>, <code>tag</code>, <code>selected</code>
-and <code>vertex_group</code> on the hair's surface: each strand gets the strength
-of its root (a vertex group's weight blends, e.g. "longer fur on the
-back only"). Ops with <code>preserve_length</code> restore every segment's length
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields <code>faces</code>, <code>tag</code>, <code>selected</code>,
+<code>vertex_group</code> and <code>texture</code> (an image map, see "Texture groom maps")
+on the hair's surface: each strand gets the strength
+of its root (a vertex group's or map's weight blends, e.g. "longer fur
+on the back only"). Ops with <code>preserve_length</code> restore every segment's length
 afterwards, so they change shape, not length. Random parts are seeded:
 the same command gives the same strands. Results carry the <code>hair</code>
 summary.</p>
@@ -2051,7 +2055,9 @@ or along a direction field: <code>field</code> names a vertex vector layer of th
 surface, sampled at each root (a flow map). The direction is laid onto
 the surface plane at the root, plus <code>lift</code> (default 0.2) times the
 normal so hair does not lie inside the surface; <code>amount</code> and <code>shape</code>
-set how far segments turn. Lengths never change.</p>
+set how far segments turn. Lengths never change. <code>direction_texture</code>
+combs along a flow map painted in the surface's UV layout instead (see
+"Texture groom maps").</p>
 <pre><code>{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}</code></pre>
 <p><code>hair_set_attributes</code> sets per-strand attributes (with a mask, a strand
 of strength w moves w of the way to the new value, so a <code>vertex_group</code>
@@ -2076,7 +2082,7 @@ points on (or near) the surface, given as <code>points</code> (positions) or
 corner), a <code>radius</code> and a <code>falloff</code> (<code>smooth</code>, <code>linear</code>, <code>constant</code>), and
 a <code>strength</code>. Each strand's strength is the falloff of its root's
 distance to the line; the comb direction is the line's direction. The
-mask fields <code>faces</code>, <code>tag</code>, <code>selected</code> and <code>vertex_group</code> limit any brush
+mask fields <code>faces</code>, <code>tag</code>, <code>selected</code>, <code>vertex_group</code> and <code>texture</code> limit any brush
 but <code>select</code> to the strands rooted there (a vertex group scales the
 strength), like Blender's curve selection; <code>add</code> and <code>density</code> also grow
 new strands only there. One stroke is one undo step
@@ -2109,7 +2115,9 @@ per-strand strength at the roots, and <code>hair_generate</code> takes
 <code>vertex_group</code> as a density map and <code>length_group</code> as a length map, so
 "long fur on the back, short on the face" is a vertex group: grow with
 <code>length_group</code>, trim with <code>vertex_group</code>, set width or melanin with
-<code>hair_set_attributes</code> and a <code>vertex_group</code>, comb along a <code>field</code>.</p>
+<code>hair_set_attributes</code> and a <code>vertex_group</code>, comb along a <code>field</code>.
+Image maps painted in the surface's UV layout do the same through
+<code>texture</code>, <code>density_texture</code> and <code>length_texture</code> (below).</p>
 <p>Errors: <code>invalid_argument</code> for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
 <code>cut</code> without <code>length</code>, <code>density</code> without <code>density</code>, <code>select</code> without
@@ -2118,6 +2126,42 @@ float layer, or naming a bone of the surface's skeleton, whose skin
 weights the layer would hide), <code>snake_hook</code> or <code>slide</code> with a one-point stroke, a value out
 of range; <code>budget_exceeded</code> (<code>hair_points</code>) when <code>add</code> or <code>density</code> would
 pass the hair point cap.</p>
+<h3 id="texture-groom-maps">Texture groom maps</h3>
+<p>A groom map is an image painted in the hair surface's UV layout, like a
+texture on the density, length or selection input of Blender's hair node
+groups. Load it with <code>load_image</code> (PNG: grey, RGB, palette, with or
+without alpha, 1 to 16 bits; not interlaced; at most 4096 x 4096
+texels), then pass <code>{"image": name, "channel": "r"|"g"|"b"|"a"|"luma",
+"uv": 0..7, "invert": bool}</code> (defaults: luma, uv 0, false; a grey
+image answers r, g and b with its grey value, an image without alpha
+answers a with 1). Each
+strand root reads the map at its UV (the face corners' UVs of its
+triangle blended by the root's barycentric weights), bilinear and
+repeating outside 0..1, as stored (no sRGB conversion: a painted 0.5
+is 0.5).</p>
+<div class="table"><table>
+<thead><tr><th>field</th><th>on</th><th>effect</th></tr></thead>
+<tbody>
+<tr><td><code>density_texture</code></td><td><code>hair_generate</code>, <code>hair_interpolate</code></td><td>each sampled root is kept with probability = value (seeded per root, before <code>min_distance</code>), so <code>count</code> / <code>density</code> give the number before the map (a half-white map keeps about half)</td></tr>
+<tr><td><code>length_texture</code></td><td><code>hair_generate</code></td><td>scales each strand's length by the value (0 gives a short stub); with <code>length_group</code>, both apply</td></tr>
+<tr><td><code>texture</code></td><td>every grooming op and <code>hair_stroke</code> (not <code>select</code>)</td><td>strength per strand, multiplying the other masks; <code>add</code> and <code>density</code> grow new strands with probability = value</td></tr>
+<tr><td><code>direction_texture</code></td><td><code>hair_comb</code> (instead of <code>direction</code> / <code>field</code>; takes <code>image</code> and <code>uv</code> only)</td><td>a flow map: red is the flow along +u (right in the image), green up the image (-v), each stored as 0.5 + 0.5 x component (the usual flow-map encoding); the direction is turned onto the surface with the root triangle's UV axes (each normalised, so stretched UVs do not bend it). (0.5, 0.5), 8-bit 127 or 128, leaves a strand alone</td></tr>
+</tbody></table></div>
+<p>Load a map from a file (<code>"path"</code>, read by the CLI) or inline as base64
+PNG <code>data</code>; here a 2 x 1 grey map (dark left, white right) and a 1 x 1
+flow map pointing right:</p>
+<pre><code>{"op":"load_image","name":"fur_density","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII="}</code></pre>
+<pre><code>{"op":"load_image","name":"fur_flow","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC"}</code></pre>
+<pre><code>{"op":"hair_generate","object":"head","name":"fur","count":3000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_density","channel":"r"}}</code></pre>
+<pre><code>{"op":"hair_clump","object":"fur","guide_distance":0.02,"factor":0.7,"texture":{"image":"fur_density","invert":true}}</code></pre>
+<pre><code>{"op":"hair_comb","object":"fur","direction_texture":{"image":"fur_flow"},"amount":0.8}</code></pre>
+<p>Errors: <code>invalid_argument</code> with field <code>&lt;field&gt;.image</code> for a missing or
+unknown image, an external URI, a non-PNG image, a map over 4096 x 4096
+texels or a corrupt PNG, and <code>&lt;field&gt;.uv</code> for a UV set out of range or
+missing on the surface (unwrap it first). The size limit is read from
+the PNG's own header (IHDR, which must be its first chunk; <code>load_image</code>
+refuses a PNG where it is not) before any image data is inflated.
+Without the <code>png</code> feature the maps answer <code>unsupported_op</code>.</p>
 <h2 id="batches">Batches</h2>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"a"},
