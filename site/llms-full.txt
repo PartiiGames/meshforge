@@ -258,12 +258,10 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
 
 ## Common ops (`?` optional, `=` default)
 
-- `asset` kind chair|table|barrel|crate|house: a whole prop, closed parts
-  on y = 0. size? [x,y,z] = its bbox, center? (base), rotate_deg?; chair
-  seat_height? back? arms?; table shape? rect|round; barrel hoops?=4;
-  house floors? roof? gable|hip|flat windows?=2. Parts are tags
-  (`{"tag":"legs"}`): `meshforge ops asset`.
-  `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
+  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
   name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
   height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
@@ -280,7 +278,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
 - `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
-  a table: include [counts,bbox,volume,closed].
+  a table: include [counts,bbox,volume,closed,tags].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
   cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.
@@ -1808,9 +1806,11 @@ the selection, else everything, up to `limit` (256).
 names), `query` returns one row per object in `query.scene`: `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
-`validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
-`faces`, `vertices`, `modifiers` and `tags` need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+`validate` as `valid`, `tags` as each face tag on the object and its face
+count (`{}` when it has none). The default is `["bbox","closed"]`;
+`selection`, `faces`, `vertices` and `modifiers` need one object. One call
+checks a whole build: `["counts","tags"]` lists every asset's parts
+(`shells`) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
 session holding only skeletons gets an empty `scene`): `["objects"]`
 without an object lists the objects and skeletons (counts, selection
@@ -1826,6 +1826,12 @@ size).
 
 Result for a 2 m cube and an open grid:
 `"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}`.
+
+```json
+{"op":"query","objects":"*","include":["counts","tags"]}
+```
+
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
@@ -2555,31 +2561,59 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 ### asset
 
 Builds a whole game prop in one call from a few parameters: `chair`,
-`table`, `barrel`, `crate` or `house`. The asset fills `size` (`[x, y,
-z]` in metres; round parts fit inside it), stands on y = 0 with its base
-centre at `center` (default origin), and is turned by `rotate_deg` about
-+Y. It is one object made of separate closed parts (never welded; parts
-touch or overlap), with UVs in metres (box projection on flat parts,
-cylindrical on round ones: one UV unit is one metre, for tiling textures)
-and materials. Each part's faces carry a tag, listed in `new_tags`, so a
-follow-up edit selects a part with `{"tag":"legs"}`. An existing session
-material of the same name is reused as it is: `set_material` `wood` once
-and every later asset uses it. Kind-specific fields on another kind are
-errors (`field` names the field; the message lists what the kind takes).
-Deterministic; the face count is checked against the budget first.
+`table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
+or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+stands on y = 0 with its base centre at `center` (default origin), and is
+turned by `rotate_deg` about +Y. It is one object made of separate closed
+parts (never welded; parts touch or overlap, and no two share a vertex),
+with UVs in metres (box projection on flat parts, cylindrical on round
+ones: one UV unit is one metre, for tiling textures) and materials. Each
+part's faces carry a tag, listed in `new_tags`, so a follow-up edit
+selects a part with `{"tag":"legs"}`. An existing session material of the
+same name is reused as it is: `set_material` `wood` once and every later
+asset uses it. Kind-specific fields on another kind are errors (`field`
+names the field; the message lists what the kind takes). Deterministic;
+the face count is checked against the budget first. To check every part
+of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]}`.
 
 | kind | default size | fields | tags (materials) |
 |---|---|---|---|
 | `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
 | `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `stool` | [0.36, 0.45, 0.36] | `shape` round / rect (round), `legs` 3..=6 (3), `rungs` (true), `segments` (32) | `seat`, `legs`, `rungs` (wood) |
 | `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
 | `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
 | `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood) |
+| `lamp_post` | [0.5, 3, 0.5] | `segments` (32) | `base`, `pole`, `lamp`, `lamp_cap` (metal, lamp_light: emissive) |
+| `staircase` | [1, 3, 3.6], rising towards -Z | `steps` 2..=64 (about 18 cm each), `rails` (true) | `treads`, `stringers`, `posts`, `handrails` (wood, wood_dark) |
+| `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams`, `posts` (corner legs, and rail posts), `handrails` (wood, wood_dark) |
+| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle`, `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork) |
+| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
+| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
+| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
 
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
 top and the floors share the walls. Windows too wide for their wall are
 narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+Sword and axe stand on their pommel / handle end with the head up; lay
+one down with `transform` (`"rotate_deg":[0,0,90]`). With `rails` the
+staircase's and the bridge's heights include the handrails (staircase 0.9
+m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
+on its four corner legs; its deck rises by `arch` of its height to the
+middle.
+
+Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with `seed`: the same seed always builds the same mesh on a given
+platform (like every round part, they use `f32` sine and cosine, which
+may differ in the last bit between platforms), a different one another
+shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own `seed` and `center`.
 
 ```json
 {"op":"asset","kind":"chair","seat_height":0.45}
@@ -2589,11 +2623,22 @@ narrowed (a warning says so); if they cannot fit, `windows` is the error.
 {"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
 ```
 
+```json
+{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}
+```
+
+```json
+{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}
+```
+
+```json
+{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
+```
+
 Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
 none is a built-in tag name, so `mirror` and edits leave them alone). A
-brief reply drops the line like any other echo (the tags are fixed per
-kind, as above) and keeps the object summary, whose `shells` counts the
-parts.
+brief reply keeps the line (with `new_tags`, which the next edit selects
+by) and the object summary, whose `shells` counts the parts.
 
 Errors (`invalid_argument`, `field` names it): a field the kind does not
 take; a size component outside 0.01..10000 (`size[1]`); a largest size
@@ -2602,8 +2647,11 @@ not finite or beyond half the coordinate limit (`center[0]`); a
 `rotate_deg` that is not finite or beyond ±36000; a seat height outside
 0.15..0.85 of the height, or any `seat_height` with `back` false (the
 seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
-round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
-range; windows that do not fit the wall.
+round table; a `shape` the kind does not have (heater on a table, cone
+on a shield, ...); `hoops`, `bulge`,
+`floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
+`steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
+fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### create_text
 

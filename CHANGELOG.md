@@ -171,6 +171,29 @@ For game code written against rc.1, the short upgrade guide is
   `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
   MaterialSet, read_material_set}`, `ExportOptions::images`, new
   `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **`asset` kinds `tree` and `rock`, seeded:** a low-poly tree (`shape`
+  round: a trunk, branches and `crowns` leaf clusters; `cone`: a pine of
+  `crowns` stacked cones) and a rock or rock pile (`pieces`), varied by
+  `seed` (the same seed always builds the same mesh on a given platform,
+  filling the same size with the same parts). Materials `bark`, `leaves`, `stone`.
+- **`asset` kinds: `stool`, `fence`, `lamp_post`, `staircase`, `bridge`,
+  `potion_bottle`, `sword`, `axe`, `shield`** (14 kinds in all), with the
+  same rules as the first five (fills `size`, stands on y = 0, separate
+  closed parts with no shared vertices, metre UVs, materials reused by
+  name, a tag per part, deterministic, budget-checked). New fields:
+  `panels`, `pickets` (fence), `fill` (potion bottle), `double` (axe),
+  `legs`, `rungs` (stool), `steps` (staircase), `rails` (staircase,
+  bridge), `arch` (bridge); `shape` takes `heater` (shield) besides `rect`
+  and `round` (table, stool, shield). New materials: `lamp_light` and
+  `potion` (emissive), `bottle_glass` (alpha 0.35), `cork`, `leather`.
+  A brief reply keeps each `asset` line with its `new_tags` (the part
+  tags the next edit selects by).
+  Kernel: `AssetKind`'s new variants, `AssetShape` (replaces the
+  unreleased `TableShape`), `AssetMaterial::emissive`.
+- **Scene `query` reports `tags`:** `{"op":"query","objects":"*","include":["counts","tags"]}`
+  gives every object's face tags and their face counts in its row (the
+  same map as the one-object `tags`), so one call checks the parts of
+  every asset in a scene.
 - **`asset` command:** a whole game prop in one call, from a few validated
   parameters with defaults: `chair` (seat height, backrest, arms),
   `table` (rect / round, apron), `barrel` (hoops, bulge), `crate`

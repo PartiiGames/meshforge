@@ -524,7 +524,7 @@ const ECHO_KEYS: &[&str] = &[
 
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
-/// the news), an open shape (`closed` false) or a material that reached no
+/// the news) or an `asset` (its part tags are), an open shape (`closed` false) or a material that reached no
 /// face. `cut` names the changed objects the summary had no room for (it
 /// keeps the last [`BRIEF_MAX_OBJECTS`]): a line that made or removed one
 /// of them is news.
@@ -542,6 +542,8 @@ pub(super) fn is_echo(line: &Value, cut: &[String]) -> bool {
         && listed("new")
         && listed("deleted")
         && m.get("op") != Some(&json!("select"))
+        // An asset's part tags are what the next edit selects by.
+        && m.get("op") != Some(&json!("asset"))
         && m.get("closed") != Some(&json!(false))
         && m.get("assigned_faces") != Some(&json!(0))
 }

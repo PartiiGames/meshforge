@@ -63,8 +63,8 @@ pub(crate) mod util;
 mod vertex_color;
 
 pub use asset::{
-    asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, RoofStyle,
-    TableShape,
+    asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
+    RoofStyle,
 };
 #[cfg(feature = "bevel")]
 pub use bevel::{

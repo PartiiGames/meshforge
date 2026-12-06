@@ -3572,13 +3572,14 @@ impl Session {
                     | QueryItem::Area
                     | QueryItem::Closed
                     | QueryItem::Validate
+                    | QueryItem::Tags
             )
         }) {
             let name = serde_json::to_value(bad).unwrap_or(Value::Null);
             return Err(CommandError::invalid(
                 "include",
                 format!(
-                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed and validate per object; {name} needs one object"
+                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed, validate and tags per object; {name} needs one object"
                 ),
             ));
         }
@@ -3629,6 +3630,11 @@ impl Session {
             }
             if has(QueryItem::Validate) {
                 row.valid = Some(ops_ext::validate_info(&ev).valid);
+            }
+            if has(QueryItem::Tags) {
+                // The cage's tags, like the one-object query (selectors
+                // act on the cage).
+                row.tags = Some(tags::counts(&o.mesh));
             }
             rows.push(row);
         }

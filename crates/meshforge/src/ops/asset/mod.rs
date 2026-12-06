@@ -1,5 +1,7 @@
 //! Parametric game-asset generators: one call builds a whole prop (chair,
-//! table, barrel, crate, house) from a few validated parameters.
+//! table, stool, barrel, crate, house, fence, lamp post, staircase, bridge,
+//! potion bottle, sword, axe, shield, tree, rock) from a few validated
+//! parameters.
 //!
 //! Every asset:
 //!
@@ -20,6 +22,9 @@ mod build;
 mod buildings;
 mod containers;
 mod furniture;
+mod items;
+mod nature;
+mod outdoor;
 
 use crate::mesh::Mesh;
 use crate::ops::ShapeError;
@@ -38,16 +43,49 @@ pub enum AssetKind {
     Crate,
     /// House: walls, roof, door, windows, chimney.
     House,
+    /// Fence: posts, two rails and pickets per panel.
+    Fence,
+    /// Street lamp: base, pole, glowing lamp, cap.
+    LampPost,
+    /// Potion bottle: glass bottle, liquid, cork.
+    PotionBottle,
+    /// Sword: blade, guard, grip, pommel.
+    Sword,
+    /// Axe: handle and a single or double head.
+    Axe,
+    /// Shield: board, boss, rim (round).
+    Shield,
+    /// Stool: seat, legs, rungs.
+    Stool,
+    /// Staircase: treads, stringers, posts and handrails.
+    Staircase,
+    /// Footbridge: planks, beams, posts, handrails, optional arch.
+    Bridge,
+    /// Seeded low-poly tree: trunk, branches, leafy crowns or pine cones.
+    Tree,
+    /// Seeded low-poly rock or rock pile.
+    Rock,
 }
 
 impl AssetKind {
     /// Every kind, in documentation order.
-    pub const ALL: [AssetKind; 5] = [
+    pub const ALL: [AssetKind; 16] = [
         AssetKind::Chair,
         AssetKind::Table,
         AssetKind::Barrel,
         AssetKind::Crate,
         AssetKind::House,
+        AssetKind::Fence,
+        AssetKind::LampPost,
+        AssetKind::PotionBottle,
+        AssetKind::Sword,
+        AssetKind::Axe,
+        AssetKind::Shield,
+        AssetKind::Stool,
+        AssetKind::Staircase,
+        AssetKind::Bridge,
+        AssetKind::Tree,
+        AssetKind::Rock,
     ];
 
     /// The wire name.
@@ -58,6 +96,17 @@ impl AssetKind {
             AssetKind::Barrel => "barrel",
             AssetKind::Crate => "crate",
             AssetKind::House => "house",
+            AssetKind::Fence => "fence",
+            AssetKind::LampPost => "lamp_post",
+            AssetKind::PotionBottle => "potion_bottle",
+            AssetKind::Sword => "sword",
+            AssetKind::Axe => "axe",
+            AssetKind::Shield => "shield",
+            AssetKind::Stool => "stool",
+            AssetKind::Staircase => "staircase",
+            AssetKind::Bridge => "bridge",
+            AssetKind::Tree => "tree",
+            AssetKind::Rock => "rock",
         }
     }
 
@@ -70,6 +119,16 @@ impl AssetKind {
             AssetKind::Barrel => &["hoops", "bulge", "segments"],
             AssetKind::Crate => &["braces"],
             AssetKind::House => &["floors", "roof", "door", "windows", "chimney"],
+            AssetKind::Fence => &["panels", "pickets"],
+            AssetKind::LampPost | AssetKind::Sword => &["segments"],
+            AssetKind::PotionBottle => &["fill", "segments"],
+            AssetKind::Axe => &["double"],
+            AssetKind::Shield => &["shape", "segments"],
+            AssetKind::Stool => &["shape", "legs", "rungs", "segments"],
+            AssetKind::Staircase => &["steps", "rails"],
+            AssetKind::Bridge => &["rails", "arch"],
+            AssetKind::Tree => &["shape", "crowns", "seed"],
+            AssetKind::Rock => &["pieces", "seed"],
         }
     }
 
@@ -82,18 +141,32 @@ impl AssetKind {
             AssetKind::Barrel => [0.6, 0.9, 0.6],
             AssetKind::Crate => [0.6, 0.6, 0.6],
             AssetKind::House => [6.0, f32::NAN, 5.0],
+            AssetKind::Fence => [3.0, 1.0, 0.08],
+            AssetKind::LampPost => [0.5, 3.0, 0.5],
+            AssetKind::PotionBottle => [0.1, 0.18, 0.1],
+            AssetKind::Sword => [0.24, 1.0, 0.05],
+            AssetKind::Axe => [0.3, 0.75, 0.05],
+            AssetKind::Shield => [0.6, 0.6, 0.08],
+            AssetKind::Stool => [0.36, 0.45, 0.36],
+            AssetKind::Staircase => [1.0, 3.0, 3.6],
+            AssetKind::Bridge => [4.0, 1.6, 1.4],
+            AssetKind::Tree => [2.0, 4.0, 2.0],
+            AssetKind::Rock => [1.0, 0.6, 0.8],
         }
     }
 }
 
-/// Table top outline.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TableShape {
-    /// Rectangular (default).
-    #[default]
+/// Outline of a table top, a stool seat or a shield.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetShape {
+    /// Rectangular (table default).
     Rect,
-    /// Round, or oval when width and depth differ.
+    /// Round, or oval when the two sizes differ (stool and shield default).
     Round,
+    /// Shield only: flat top, sides curving to a point at the bottom.
+    Heater,
+    /// Tree only: a pine of stacked cones.
+    Cone,
 }
 
 /// House roof style.
@@ -118,7 +191,8 @@ pub struct AssetParams {
     pub center: [f32; 3],
     /// Turn about +Y in degrees (default 0).
     pub rotate_deg: f32,
-    /// Steps around round parts (barrel, round table; default 32).
+    /// Steps around round parts (barrel, round table, stool, lamp post,
+    /// potion bottle, sword, shield; default 32).
     pub segments: Option<u32>,
     /// Chair: top of the seat above the ground (default 0.5 x height).
     pub seat_height: Option<f32>,
@@ -126,8 +200,10 @@ pub struct AssetParams {
     pub back: Option<bool>,
     /// Chair: armrests (default false; needs the backrest).
     pub arms: Option<bool>,
-    /// Table: top outline (default rect).
-    pub shape: Option<TableShape>,
+    /// Table (rect, round; default rect), stool (rect, round; default
+    /// round), shield (round, heater, rect; default round): outline; tree
+    /// (round, cone; default round): leafy or pine.
+    pub shape: Option<AssetShape>,
     /// Table: rails under a rectangular top (default true).
     pub apron: Option<bool>,
     /// Barrel: metal hoops, 0..=8 (default 4).
@@ -147,6 +223,34 @@ pub struct AssetParams {
     pub windows: Option<u32>,
     /// House: chimney (default true).
     pub chimney: Option<bool>,
+    /// Fence: panels between posts, 1..=32 (default 3).
+    pub panels: Option<u32>,
+    /// Fence: pickets per panel, 0..=16 (default 4; 0: rails only).
+    pub pickets: Option<u32>,
+    /// Potion bottle: liquid level, 0 (empty) or 0.05..=1 of the body
+    /// (default 0.7).
+    pub fill: Option<f32>,
+    /// Axe: a blade on both sides (default false).
+    pub double: Option<bool>,
+    /// Stool: legs, 3..=6 (default 3).
+    pub legs: Option<u32>,
+    /// Stool: rungs between the legs (default true).
+    pub rungs: Option<bool>,
+    /// Staircase: steps, 2..=64 (default: about 18 cm each).
+    pub steps: Option<u32>,
+    /// Staircase, bridge: handrails on both sides (default true).
+    pub rails: Option<bool>,
+    /// Bridge: how much the deck rises to the middle, 0..=0.8 of the deck
+    /// height (default 0.4; 0 is flat).
+    pub arch: Option<f32>,
+    /// Tree: leaf clusters (round) or stacked cones (cone), 1..=8
+    /// (default 4).
+    pub crowns: Option<u32>,
+    /// Rock: stones, 1..=6 (default 1).
+    pub pieces: Option<u32>,
+    /// Tree, rock: picks the variation (default 0); the same seed always
+    /// builds the same mesh.
+    pub seed: Option<u32>,
 }
 
 impl AssetParams {
@@ -172,6 +276,18 @@ impl AssetParams {
         put(self.door.is_some(), "door");
         put(self.windows.is_some(), "windows");
         put(self.chimney.is_some(), "chimney");
+        put(self.panels.is_some(), "panels");
+        put(self.pickets.is_some(), "pickets");
+        put(self.fill.is_some(), "fill");
+        put(self.double.is_some(), "double");
+        put(self.legs.is_some(), "legs");
+        put(self.rungs.is_some(), "rungs");
+        put(self.steps.is_some(), "steps");
+        put(self.rails.is_some(), "rails");
+        put(self.arch.is_some(), "arch");
+        put(self.crowns.is_some(), "crowns");
+        put(self.pieces.is_some(), "pieces");
+        put(self.seed.is_some(), "seed");
         v
     }
 }
@@ -188,6 +304,8 @@ pub struct AssetMaterial {
     pub metallic: f32,
     /// 0..=1.
     pub roughness: f32,
+    /// Linear emissive colour (a lamp's glow), if any.
+    pub emissive: Option<[f32; 3]>,
 }
 
 /// A built asset.
@@ -326,6 +444,17 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::Barrel => containers::barrel(&mut b, p)?,
         AssetKind::Crate => containers::crate_box(&mut b, p)?,
         AssetKind::House => buildings::house(&mut b, p)?,
+        AssetKind::Fence => outdoor::fence(&mut b, p)?,
+        AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
+        AssetKind::Staircase => outdoor::staircase(&mut b, p)?,
+        AssetKind::Bridge => outdoor::bridge(&mut b, p)?,
+        AssetKind::PotionBottle => items::potion_bottle(&mut b, p)?,
+        AssetKind::Sword => items::sword(&mut b, p)?,
+        AssetKind::Axe => items::axe(&mut b, p)?,
+        AssetKind::Shield => items::shield(&mut b, p)?,
+        AssetKind::Stool => furniture::stool(&mut b, p)?,
+        AssetKind::Tree => nature::tree(&mut b, p)?,
+        AssetKind::Rock => nature::rock(&mut b, p)?,
     }
     Ok(b.finish(p.rotate_deg, p.center))
 }
@@ -339,3 +468,5 @@ pub fn predict_asset_faces(kind: AssetKind, p: &AssetParams) -> Option<u64> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_kinds;

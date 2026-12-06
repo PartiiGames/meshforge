@@ -1,0 +1,351 @@
+//! Fence, lamp post, staircase and bridge.
+
+use super::containers::{METAL, WOOD_DARK};
+use super::furniture::WOOD;
+use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
+use crate::ops::ShapeError;
+
+pub(crate) const LAMP_LIGHT: AssetMaterial = AssetMaterial {
+    name: "lamp_light",
+    color: [1.0, 0.85, 0.55, 1.0],
+    metallic: 0.0,
+    roughness: 0.3,
+    emissive: Some([1.0, 0.75, 0.4]),
+};
+
+/// `k` centres evenly spread over `[a, b]`.
+fn spread(a: f32, b: f32, k: u32) -> impl Iterator<Item = f32> {
+    (0..k).map(move |i| a + (b - a) * (i as f32 + 0.5) / k as f32)
+}
+
+/// Fence along x: `panels + 1` posts, two rails per panel (each runs into
+/// both posts, no two touch) and `pickets` boards per panel. Tags:
+/// `posts`, `rails`, `pickets`.
+pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::Fence, p);
+    let n = p.panels.unwrap_or(3);
+    if !(1..=32).contains(&n) {
+        return Err(err(
+            "panels",
+            format!("must be 1..=32, got {n}"),
+            "int, 1 <= panels <= 32",
+            "about one panel per 1-2 m of fence; place several fences for a long run",
+        ));
+    }
+    let k = p.pickets.unwrap_or(4);
+    if k > 16 {
+        return Err(err(
+            "pickets",
+            format!("must be 0..=16, got {k}"),
+            "int, 0 <= pickets <= 16 (per panel; 0: rails only)",
+            "4 is typical",
+        ));
+    }
+    let (hx, hz) = (0.5 * w, 0.5 * d);
+    // Post width along x: the depth, or less so posts never overlap.
+    let pw = d.min(0.4 * w / (n + 1) as f32).min(0.15 * h);
+    let pitch = (w - pw) / n as f32;
+    // Offsets below this would round together (the parts would share
+    // vertices once welded by position).
+    let feature = 1e-5 * w.max(h).max(d);
+    if 0.2 * pw < feature {
+        return Err(err(
+            "panels",
+            format!("{n} panels are too many for a {w} m fence {h} m high"),
+            "fewer panels, or a longer or taller fence",
+            "lower \"panels\" (about one per 1-2 m)",
+        ));
+    }
+    let xs: Vec<f32> = (0..=n).map(|i| -hx + 0.5 * pw + i as f32 * pitch).collect();
+    b.part(&["posts"], WOOD);
+    for &x in &xs {
+        b.cuboid([x - 0.5 * pw, 0.0, -hz], [x + 0.5 * pw, h, hz]);
+    }
+    let rh = (0.08 * h).min(0.5 * pitch).max(1e-3);
+    let rz = 0.25 * d;
+    b.part(&["rails"], WOOD);
+    for i in 0..n as usize {
+        let (x0, x1) = (xs[i] + 0.2 * pw, xs[i + 1] - 0.2 * pw);
+        for yc in [0.3 * h, 0.75 * h] {
+            b.cuboid([x0, yc - 0.5 * rh, -rz], [x1, yc + 0.5 * rh, rz]);
+        }
+    }
+    if k > 0 {
+        b.part(&["pickets"], WOOD);
+        let gap = pitch - pw;
+        let half = 0.3 * gap / k as f32;
+        if half < feature {
+            return Err(err(
+                "pickets",
+                format!("{k} pickets per panel do not fit {n} panels in {w} m"),
+                "fewer pickets or panels, or a longer fence",
+                "lower \"pickets\" or \"panels\"",
+            ));
+        }
+        let pz = 0.15 * d;
+        for i in 0..n as usize {
+            for x in spread(xs[i] + 0.5 * pw, xs[i + 1] - 0.5 * pw, k) {
+                b.cuboid([x - half, 0.08 * h, -pz], [x + half, 0.92 * h, pz]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Street lamp: a stepped base, a pole, a glowing lantern (emissive
+/// `lamp_light` material) and a conical cap reaching the top. Tags:
+/// `base`, `pole`, `lamp`, `lamp_cap`.
+pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::LampPost, p);
+    let seg = p.segments.unwrap_or(DEF_SEGMENTS);
+    // Unit radius: the base fills the size across.
+    let (sx, sz) = (0.5 * w, 0.5 * d);
+    b.part(&["base"], METAL);
+    b.lathe(
+        &[[1.0, 0.0], [1.0, 0.04 * h], [0.6, 0.09 * h]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
+    b.part(&["pole"], METAL);
+    b.lathe(
+        &[[0.16, 0.08 * h], [0.16, 0.83 * h]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
+    b.part(&["lamp"], LAMP_LIGHT);
+    b.lathe(
+        &[[0.32, 0.8 * h], [0.42, 0.93 * h]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
+    b.part(&["lamp_cap"], METAL);
+    b.lathe(
+        &[[0.52, 0.92 * h], [0.08, 0.995 * h], [0.04, h]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
+    Ok(())
+}
+
+/// Staircase rising towards -Z (its first step at the front, +Z):
+/// `steps` treads between two closed side stringers, and with `rails` a
+/// post at each end of both stringers and a sloped handrail between their
+/// tops. With rails the size's height includes them (0.9 m, at most 30%
+/// of the height). Tags: `treads`, `stringers`, `posts`, `handrails`.
+pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::Staircase, p);
+    let rails = p.rails.unwrap_or(true);
+    let rail_h = if rails { (0.3 * h).min(0.9) } else { 0.0 };
+    let top = h - rail_h;
+    let n = match p.steps {
+        Some(n) if !(2..=64).contains(&n) => {
+            return Err(err(
+                "steps",
+                format!("must be 2..=64, got {n}"),
+                "int, 2 <= steps <= 64",
+                "drop \"steps\": the default makes each step about 18 cm high",
+            ))
+        }
+        Some(n) => n,
+        None => ((top / 0.18).round() as u32).clamp(2, 64),
+    };
+    let (hx, hz) = (0.5 * w, 0.5 * d);
+    let (rise, run) = (top / n as f32, d / n as f32);
+    let tt = 0.3 * rise;
+    let st = (0.08 * w).min(0.6 * run).max(1e-3);
+    b.part(&["treads"], WOOD);
+    for i in 0..n {
+        let y1 = (i + 1) as f32 * rise;
+        // The first tread's front and the last one's back stay a hair
+        // inside the stringers' end faces (no coplanar faces).
+        let z0 = if i + 1 == n {
+            -hz + 0.02 * run
+        } else {
+            hz - (i + 1) as f32 * run
+        };
+        let z1 = if i == 0 {
+            hz - 0.02 * run
+        } else {
+            hz - i as f32 * run
+        };
+        b.cuboid([-hx + 0.5 * st, y1 - tt, z0], [hx - 0.5 * st, y1, z1]);
+    }
+    // Side stringers: a band along the slope above the tread noses,
+    // clipped by the ground, the front, the back and just under the top.
+    let k = rise / run;
+    let m = 0.3 * rise;
+    let depth = 2.8 * rise;
+    let yc = top - 0.5 * tt;
+    let prof = [
+        [hz, 0.0],
+        [hz, rise + m],
+        [hz - (yc - rise - m) / k, yc],
+        [-hz, yc],
+        [-hz, top + rise + m - depth],
+        [hz - (depth - rise - m) / k, 0.0],
+    ];
+    b.part(&["stringers"], WOOD_DARK);
+    for (x0, x1) in [(-hx, -hx + st), (hx - st, hx)] {
+        b.prism_x(&prof, None, x0, x1);
+    }
+    if rails {
+        let pw = 0.8 * st;
+        let (zb, zt) = (hz - 0.55 * pw - 0.05 * pw, -hz + 0.55 * pw + 0.05 * pw);
+        let (tb, tp) = (rise + rail_h, h);
+        // The rail stays well under the post tops and inside the posts.
+        let rt = (0.3 * pw).min(0.15 * rail_h).min(0.3 * rise);
+        for xc in [-hx + 0.5 * st, hx - 0.5 * st] {
+            b.part(&["posts"], WOOD_DARK);
+            // Just above the ground: the stringer stands on it.
+            b.cuboid(
+                [xc - 0.5 * pw, 0.05 * rise, zb - 0.5 * pw],
+                [xc + 0.5 * pw, tb, zb + 0.5 * pw],
+            );
+            b.cuboid(
+                [xc - 0.5 * pw, top - rise, zt - 0.5 * pw],
+                [xc + 0.5 * pw, tp, zt + 0.5 * pw],
+            );
+            b.part(&["handrails"], WOOD_DARK);
+            b.beam(
+                [xc, tb - rt, zb],
+                [xc, tp - rt, zt],
+                [0.0, 1.0, 0.0],
+                rt,
+                0.35 * pw,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Footbridge along x: planks across the deck following a parabolic arch,
+/// two beams under it (segments between posts), legs at the four corners
+/// and, with `rails`, posts on both sides with handrails between their
+/// tops. Tags: `planks`, `beams`, `posts`, `handrails`.
+pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::Bridge, p);
+    let rails = p.rails.unwrap_or(true);
+    let arch = p.arch.unwrap_or(0.4);
+    if !(arch.is_finite() && (0.0..=0.8).contains(&arch)) {
+        return Err(err(
+            "arch",
+            format!("must be 0..=0.8, got {arch}"),
+            "number, 0 <= arch <= 0.8 (the deck's rise to the middle, as a share of its height)",
+            "0 for a flat bridge, 0.4 (the default) for a gentle arch",
+        ));
+    }
+    let (hx, hz) = (0.5 * w, 0.5 * d);
+    let rail_h = if rails { (0.45 * h).min(0.9) } else { 0.0 };
+    let deck = h - rail_h; // deck top in the middle
+    let y_end = (1.0 - arch) * deck; // deck top at the ends
+    let curve = |x: f32| {
+        let u = x / hx;
+        y_end + (deck - y_end) * (1.0 - u * u)
+    };
+    let slope = |x: f32| -2.0 * (deck - y_end) * x / (hx * hx);
+    // Post intervals: even, so a post stands in the middle.
+    let ni = (2 * ((w / 3.0).round() as u32).max(1)).min(16);
+    let pw = (0.1 * d).min(0.12 * deck).min(0.2 * w / ni as f32);
+    // Planks and beams no thicker than a post, so tilted ones stay
+    // inside the size (and the end posts).
+    let tt = (0.04 * deck).min(0.06).min(pw);
+    let bh = (0.08 * deck).min(0.15).min(pw);
+    let x_post = |j: u32| -(hx - 0.5 * pw) + j as f32 * (w - pw) / ni as f32;
+    let z_post = hz - 0.5 * pw;
+    // Planks: an odd count, so one is centred (its top is the deck's).
+    let np = (2 * ((w / 0.5).round() as u32) + 1).clamp(3, 63);
+    let inner = w - 2.0 * pw;
+    let s = inner / np as f32;
+    b.part(&["planks"], WOOD);
+    for i in 0..np {
+        let x = -hx + pw + (i as f32 + 0.5) * s;
+        let g = slope(x);
+        let l = (1.0 + g * g).sqrt();
+        let (t, nrm) = ([1.0 / l, g / l, 0.0], [-g / l, 1.0 / l, 0.0]);
+        let y = curve(x);
+        let c = [x - 0.5 * tt * nrm[0], y - 0.5 * tt * nrm[1], 0.0];
+        b.obox(c, [t, nrm, [0.0, 0.0, 1.0]], [0.425 * s, 0.5 * tt, z_post]);
+    }
+    // Beams under the posts' line, one segment per interval: alternate
+    // segments are a little narrower, so joints never share a vertex.
+    b.part(&["beams"], WOOD_DARK);
+    let under = |x: f32| curve(x) - tt - 0.5 * bh;
+    for z in [-z_post, z_post] {
+        for j in 0..ni {
+            let (xa, xb) = (x_post(j), x_post(j + 1));
+            let hw = if j % 2 == 0 { 0.3 * pw } else { 0.26 * pw };
+            b.beam(
+                [xa, under(xa), z],
+                [xb, under(xb), z],
+                [0.0, 1.0, 0.0],
+                0.5 * bh,
+                hw,
+            );
+        }
+    }
+    b.part(&["posts"], WOOD_DARK);
+    for z in [-z_post, z_post] {
+        for j in 0..=ni {
+            let x = x_post(j);
+            let end = j == 0 || j == ni;
+            if !end && !rails {
+                continue;
+            }
+            let y0 = if end { 0.0 } else { curve(x) - tt - bh };
+            let y1 = if end {
+                y_end + rail_h
+            } else {
+                curve(x) + rail_h
+            };
+            b.cuboid(
+                [x - 0.5 * pw, y0, z - 0.5 * pw],
+                [x + 0.5 * pw, y1, z + 0.5 * pw],
+            );
+        }
+    }
+    if rails {
+        b.part(&["handrails"], WOOD_DARK);
+        // Each segment ends a quarter post from the post's centre and its
+        // corners lean at most 0.2 post widths further: two segments
+        // meeting at a post keep apart, and inside it.
+        let rt = 0.2 * pw;
+        // Post tops: the ends' are at y_end + rail_h (curve(x) there is a
+        // little higher than y_end).
+        let top = |j: u32| {
+            if j == 0 || j == ni {
+                y_end + rail_h
+            } else {
+                curve(x_post(j)) + rail_h
+            }
+        };
+        for z in [-z_post, z_post] {
+            for j in 0..ni {
+                let (xa, xb) = (x_post(j) + 0.25 * pw, x_post(j + 1) - 0.25 * pw);
+                // Heights on the line between the two post tops.
+                let (ya, yb) = (top(j) - rt, top(j + 1) - rt);
+                let f = |x: f32| {
+                    let t = (x - x_post(j)) / (x_post(j + 1) - x_post(j));
+                    ya + (yb - ya) * t
+                };
+                b.beam([xa, f(xa), z], [xb, f(xb), z], [0.0, 1.0, 0.0], rt, rt);
+            }
+        }
+    }
+    Ok(())
+}
