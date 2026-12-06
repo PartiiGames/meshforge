@@ -2155,7 +2155,7 @@ without a material); emissive materials (`emissive` × `emissive_strength`)
 are lights too. Lights use Blender's units: `{"type":"sun","direction":
 [x,y,z],"strength":3}` (irradiance in W/m² facing it, `direction` is where
 the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
-(watts). `samples` (default 64) paths per texel, `size` (default 512)
+(watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
 the brightest texel. The same `seed` gives the same images on every machine.

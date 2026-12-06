@@ -180,7 +180,7 @@ pub struct LightmapInfo {
     pub objects: Vec<String>,
     /// Image size in texels (square).
     pub size: u32,
-    /// Indirect paths per texel.
+    /// Samples per texel.
     pub samples: u32,
     /// Diffuse bounces.
     pub bounces: u32,

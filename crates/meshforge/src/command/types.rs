@@ -907,7 +907,8 @@ pub enum Command {
         /// Lightmap size in texels, square, per object (default 512).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<u32>,
-        /// Indirect paths per texel (default 64).
+        /// Samples per texel (default 64): points over the texel, each with
+        /// direct light and one indirect path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         samples: Option<u32>,
         /// Diffuse bounces (default 3; 0 = direct only).

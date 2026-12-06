@@ -4,9 +4,11 @@
 //! The stored value is the lighting a white diffuse surface would reflect:
 //! irradiance / π, linear RGB, without the surface's own albedo (Blender's
 //! Diffuse bake with Direct + Indirect and Color off; multiply by the base
-//! colour at render time). Per texel: direct light from every light with a
-//! shadow ray (next-event estimation), plus `samples` cosine-weighted paths
-//! of up to `bounces` diffuse bounces; at each path vertex the hit surface
+//! colour at render time). Per texel, `samples` points spread over the
+//! texel's footprint (the first at its centre, as Cycles' bake jitters),
+//! each with direct light from every light by a shadow ray (next-event
+//! estimation) and a cosine-weighted path of up to `bounces` diffuse
+//! bounces; at each path vertex the hit surface
 //! adds its emission and its albedo times the direct light there, and the
 //! path continues with throughput times albedo (Kajiya 1986; Pharr, Jakob
 //! and Humphreys, "Physically Based Rendering", ch. 13–14). Light units
@@ -17,7 +19,8 @@
 //! scrambled Sobol sequence, one scramble key per bounce, so the result
 //! does not depend on the thread count.
 
-use super::sample::{cosine_dir, mix64, onb, sobol2, texel_key};
+use super::raster::bary_grad;
+use super::sample::{cosine_dir, footprint_bary, mix64, onb, sobol2, texel_key};
 use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_LIGHTMAP, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
 use crate::weights::bvh::Bvh;
@@ -62,7 +65,7 @@ pub struct LightmapObject<'a> {
 /// Lightmap bake settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightmapBakeOptions {
-    /// Indirect paths per texel.
+    /// Samples per texel: footprint points, each with direct light and one path.
     pub samples: u32,
     /// Diffuse bounces per path (0 = direct light only).
     pub bounces: u32,
@@ -227,51 +230,62 @@ pub fn bake_lightmaps(
             out.push(None);
             continue;
         }
-        let (mut data, mut mask) = bake_bands(o.surface, o.width, o.height, 3, |texel, t, [w1, w2], px| {
-            let Some((p, n, g)) = scene.shade(oi, t as usize, [1.0 - w1 - w2, w1, w2], None) else {
-                return false;
-            };
-            let mut acc = scene.direct(p, n, g).map(|x| x * inv_pi);
-            if opts.bounces > 0 {
-                let key = texel_key(opts.seed ^ ((oi as u64) << 40), texel);
-                let mut ind = [0.0f64; 3];
-                for s in 0..opts.samples {
-                    let (mut pp, mut nn, mut gg) = (p, n, g);
-                    let mut thr = [1.0f32; 3];
-                    for b in 0..opts.bounces {
-                        let (tb, bb) = onb(nn);
-                        let kb = if b == 0 { key } else { mix64(key ^ (b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) };
-                        let mut d = cosine_dir(sobol2(s, kb), nn, tb, bb);
-                        let dg = dot(d, gg);
-                        if dg < 0.0 {
-                            d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * gg[c]);
-                        }
-                        let org = [0, 1, 2].map(|c| pp[c] + gg[c] * scene.eps);
-                        let Some(hit) = scene.bvh.intersect_closest(org, d, 0.0, f32::INFINITY) else {
-                            break;
-                        };
-                        let (ho, ht) = scene.owner[hit.tri as usize];
-                        let Some((hp, hn, hg)) = scene.shade(ho as usize, ht as usize, hit.bary, Some(d.map(|x| -x))) else {
-                            break;
-                        };
-                        let obj = &objects[ho as usize];
-                        let (alb, em) = (obj.albedo[ht as usize], obj.emission[ht as usize]);
-                        let dir = scene.direct(hp, hn, hg);
-                        for k in 0..3 {
-                            ind[k] += (thr[k] * (em[k] + alb[k] * dir[k] * inv_pi)) as f64;
-                            thr[k] *= alb[k];
-                        }
-                        if thr.iter().all(|&x| x == 0.0) {
-                            break;
-                        }
-                        (pp, nn, gg) = (hp, hn, hg);
-                    }
-                }
+        let (mut data, mut mask) = bake_bands(o.surface, o.width, o.height, 3, |texel, t, [c1, c2], px| {
+            let tv = o.surface.tris[t as usize];
+            let grad = bary_grad(&o.surface.uvs, tv, o.width, o.height);
+            let key = texel_key(opts.seed ^ ((oi as u64) << 40), texel);
+            let jkey = mix64(key ^ 0xA076_1D64_78BD_642F);
+            let mut acc = [0.0f64; 3];
+            let mut n_ok = 0u32;
+            for s in 0..opts.samples {
+                // Sample 0 at the texel centre, the others spread over its
+                // footprint (kept inside the triangle), like Cycles' bake.
+                let [w1, w2] = footprint_bary([c1, c2], grad, s, jkey);
+                let Some((p, n, g)) = scene.shade(oi, t as usize, [1.0 - w1 - w2, w1, w2], None) else {
+                    continue;
+                };
+                n_ok += 1;
+                let dir0 = scene.direct(p, n, g);
                 for k in 0..3 {
-                    acc[k] += (ind[k] / opts.samples as f64) as f32;
+                    acc[k] += (dir0[k] * inv_pi) as f64;
+                }
+                let (mut pp, mut nn, mut gg) = (p, n, g);
+                let mut thr = [1.0f32; 3];
+                for b in 0..opts.bounces {
+                    let (tb, bb) = onb(nn);
+                    let kb = if b == 0 { key } else { mix64(key ^ (b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) };
+                    let mut d = cosine_dir(sobol2(s, kb), nn, tb, bb);
+                    let dg = dot(d, gg);
+                    if dg < 0.0 {
+                        d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * gg[c]);
+                    }
+                    let org = [0, 1, 2].map(|c| pp[c] + gg[c] * scene.eps);
+                    let Some(hit) = scene.bvh.intersect_closest(org, d, 0.0, f32::INFINITY) else {
+                        break;
+                    };
+                    let (ho, ht) = scene.owner[hit.tri as usize];
+                    let Some((hp, hn, hg)) = scene.shade(ho as usize, ht as usize, hit.bary, Some(d.map(|x| -x))) else {
+                        break;
+                    };
+                    let obj = &objects[ho as usize];
+                    let (alb, em) = (obj.albedo[ht as usize], obj.emission[ht as usize]);
+                    let dir = scene.direct(hp, hn, hg);
+                    for k in 0..3 {
+                        acc[k] += (thr[k] * (em[k] + alb[k] * dir[k] * inv_pi)) as f64;
+                        thr[k] *= alb[k];
+                    }
+                    if thr.iter().all(|&x| x == 0.0) {
+                        break;
+                    }
+                    (pp, nn, gg) = (hp, hn, hg);
                 }
             }
-            px.copy_from_slice(&acc);
+            if n_ok == 0 {
+                return false;
+            }
+            for k in 0..3 {
+                px[k] = (acc[k] / n_ok as f64) as f32;
+            }
             true
         });
         dilate(&mut data, &mut mask, o.width, o.height, 3, opts.margin);

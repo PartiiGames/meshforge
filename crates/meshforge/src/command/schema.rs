@@ -1234,7 +1234,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("objects", "string[]", "Objects to bake. Default: all (each needs the UV set)."),
             Field::opt("lights", "light[]", "Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units."),
             Field::opt("size", "int", "Lightmap size per object, texels (square).").def("512").range(1.0, 16384.0),
-            Field::opt("samples", "int", "Indirect paths per texel.").def("64").range(1.0, 65536.0),
+            Field::opt("samples", "int", "Samples per texel: points over the texel, each with direct light and one indirect path.").def("64").range(1.0, 65536.0),
             Field::opt("bounces", "int", "Diffuse bounces; 0 = direct light only.").def("3").range(0.0, 16.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same images.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("4").range(0.0, 1024.0),
