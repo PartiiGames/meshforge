@@ -122,6 +122,8 @@ declare module "meshforge" {
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
+    /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[] };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -1220,6 +1222,43 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}. Self-collision is not handled yet.
+   *  @example {"colliders":["table"],"frames":96,"material":"cotton","object":"cloth","op":"cloth_simulate"} */
+  export interface ClothSimulateCommand {
+    op: "cloth_simulate";
+    /** The cloth: a sheet (create_primitive grid) or a garment; quads or triangles. */
+    object: string;
+    /** Objects the cloth collides with (static; closed meshes or surfaces facing the cloth); their evaluated meshes are used. */
+    colliders?: string[];
+    /** Vertices held in place (faces pick their vertices), e.g. {"tag":"top"} or {"vertices":[0,40]}; default none. */
+    pin?: Selector;
+    /** Frames to simulate; with until_rest the most. Default 120. Range >= 1, <= 100000. */
+    frames?: number;
+    /** Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames). Default true. */
+    until_rest?: boolean;
+    /** Fabric preset for density and stiffness; the fields below override it. Default "cotton". */
+    material?: "cotton" | "silk" | "denim" | "leather" | "jersey";
+    /** Mass per area (kg/m²); cotton 0.15. Range >= 0. */
+    density?: number;
+    /** Stretch stiffness (N/m); cotton 5000. Range >= 0. */
+    stretch?: number;
+    /** Shear stiffness of quad diagonals (N/m); cotton 500. Range >= 0. */
+    shear?: number;
+    /** Bending stiffness (N·m); cotton 1e-5, denim 1e-4. Range >= 0. */
+    bend?: number;
+    /** Velocity damping (1/s). Default 1. Range >= 0. */
+    damping?: number;
+    /** Distance kept from colliders. Default 0.005. Range >= 0. */
+    thickness?: number;
+    /** Friction coefficient against colliders. Default 0.5. Range >= 0. */
+    friction?: number;
+    /** Gravity (m/s²). Default [0,-9.81,0]. */
+    gravity?: Vec3;
+    /** Frames per second. Default 24. */
+    fps?: number;
+    /** Solver substeps per frame (more: stiffer and slower). Default 32. Range >= 1, <= 256. */
+    substeps?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1282,7 +1321,8 @@ declare module "meshforge" {
     | PlaceCommand
     | AlignCommand
     | CheckContactsCommand
-    | PoseCommand;
+    | PoseCommand
+    | ClothSimulateCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
