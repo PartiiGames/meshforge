@@ -1158,7 +1158,7 @@ fn sweep_stretch(
     }
 }
 
-#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
+#[cfg_attr(not(feature = "rayon"), allow(unused_variables, clippy::ptr_arg))]
 fn solve_bend(
     x: &mut [Point3],
     w: &[f32],
@@ -1211,7 +1211,7 @@ fn iso_apply(x: &mut [Point3], w: &[f32], k: &Iso, dl: Vec3) {
     }
 }
 
-#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
+#[cfg_attr(not(feature = "rayon"), allow(unused_variables, clippy::ptr_arg))]
 fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Vec3>) {
     for &(s, e) in &c.ranges {
         let items = &c.items[s..e];
