@@ -135,6 +135,11 @@ bench = false
 [[bin]]
 name = "hair_cards"
 path = "fuzz_targets/hair_cards.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "png"
 path = "fuzz_targets/png.rs"
 test = false
