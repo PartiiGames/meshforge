@@ -25,7 +25,7 @@ use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
 use crate::math::{cross, dot, normalize, Vec3};
-use crate::weights::bvh::Bvh;
+use super::bvh4::Bvh4 as Bvh;
 
 /// Space a normal map is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

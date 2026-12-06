@@ -27,6 +27,7 @@
 //! convention `uv0` uses, so the PNG lines up with the exported model.
 
 mod ao;
+pub mod bvh4;
 mod curvature;
 mod lightmap;
 mod normal;

@@ -15,7 +15,7 @@ use super::sample::{cosine_dir, onb, sobol2, texel_key};
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3};
-use crate::weights::bvh::Bvh;
+use super::bvh4::Bvh4 as Bvh;
 
 /// Ambient occlusion bake settings.
 #[derive(Clone, Debug, PartialEq)]
