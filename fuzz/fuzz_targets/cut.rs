@@ -18,6 +18,23 @@ use meshforge::FaceId;
 
 const MAX_FACES: usize = 20_000;
 
+/// True if every face lies in its own plane (within 1e-6 of the mesh size).
+fn planar(m: &meshforge::Mesh) -> bool {
+    let s = m
+        .bounding_box()
+        .map(|b| b.size().iter().fold(0f32, |a, &x| a.max(x)))
+        .unwrap_or(1.0)
+        .max(1e-12);
+    m.faces().all(|f| {
+        let n = m.face_normal(f);
+        let c = m.face_centroid(f);
+        m.face_vertices(f).all(|v| {
+            let p = m.position(v);
+            ((p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2]).abs() <= 1e-6 * s
+        })
+    })
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
     let mut m = any_primitive(&mut b);
@@ -31,6 +48,7 @@ fuzz_target!(|data: &[u8]| {
         }
         let closed = is_closed(&m);
         let vol = volume(&m);
+        let flat = planar(&m);
         let bb = m.bounding_box().expect("faces");
         let c = bb.center();
         let s = bb.size().iter().fold(0f32, |a, &x| a.max(x)).max(1e-6);
@@ -116,6 +134,10 @@ fuzz_target!(|data: &[u8]| {
                     );
                     if closed && side == 0 {
                         assert!(is_closed(&m), "{what}: cut opened the mesh");
+                    }
+                    // Splitting a bent face changes its surface (in Blender
+                    // too): the volume holds only when every face is flat.
+                    if closed && side == 0 && flat {
                         let v = volume(&m);
                         assert!(
                             (v - vol).abs() <= 1e-3 * vol.abs().max(1e-9) + 1e-9,
