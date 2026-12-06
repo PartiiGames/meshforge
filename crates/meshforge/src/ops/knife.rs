@@ -249,7 +249,7 @@ impl Line {
             let t = cross2(w, sd) / den;
             let sp = cross2(w, r) / den;
             let last = !self.closed && k + 1 == self.segs;
-            if !(0.0..=1.0).contains(&t) || sp < 0.0 || sp > 1.0 || (sp == 1.0 && !last) {
+            if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&sp) || (sp == 1.0 && !last) {
                 continue;
             }
             // Ends within the threshold of the line are the cut point.
