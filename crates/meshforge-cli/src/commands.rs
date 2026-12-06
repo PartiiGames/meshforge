@@ -209,6 +209,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "decimate",
             "uv_unwrap",
             "set_material",
+            "load_image",
+            "paint_vertex_colors",
             "tag",
             "untag",
         ],
@@ -497,7 +499,7 @@ fn full_listing() -> Out {
         "error_codes": codes,
         "reply_shape": {
             "single": {"ok": true, "result": {}},
-            "batch": {"ok": true, "results": []},
+            "batch": {"ok": true},
             "failure": {"ok": false, "error": {"code": "...", "message": "...", "hint": "..."}, "results": [], "failed_index": 0}
         }
     });

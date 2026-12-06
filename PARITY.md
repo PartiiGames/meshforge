@@ -19,16 +19,16 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Planar / project unwrap | works |
 | UVs | Hand-marked seams, pins, stitch, align, relax | planned |
 | UVs | Lightmap pack, texel density, UDIM tiles | planned |
-| Textures | Basic materials (colour, metallic, roughness) in glTF | partial |
-| Textures | PBR texture maps (base colour, normal, roughness, metallic, AO) in glTF | planned |
-| Textures | Vertex colours | planned |
+| Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
+| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
+| Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
 | Hair | Hair cards | experimental |
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
 | Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, grow/shrink, cut, pinch, puff, smooth) | works |
-| Hair | Cards from strands; fur on any mesh | planned |
+| Hair | Cards from strands | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 
@@ -49,6 +49,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
+| Procedural | parametric props in one call: chair, table, barrel, crate, house (no Blender built-in) | works |
 | Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | constraints (IK, copy/track/limit), weight editing tools, shape keys | missing |

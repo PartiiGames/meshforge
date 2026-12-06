@@ -101,9 +101,11 @@ through JSON commands. The same contract works natively
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
-| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
+| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
@@ -157,7 +159,8 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
@@ -205,7 +208,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -217,12 +220,19 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -917,6 +927,23 @@ skin a skeleton. `name` names a single object, or prefixes several
 Result: `created_objects`, and `counts` for a single object; `warnings` list
 repairs (non-manifold edges cut, vertices split).
 
+Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+`KHR_texture_transform` and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (`COLOR_0`) come in as the `color0` layer.
+
+An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (`EXT_texture_webp`, `KHR_texture_basisu`) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(`EXT_texture_avif`) are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -943,7 +970,11 @@ hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per
 material, with PBR `baseColorFactor`, `metallicFactor` and
-`roughnessFactor`.
+`roughnessFactor`, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external `uri` images
+stay references), with samplers and `KHR_texture_transform`; WebP and KTX2
+images are written through `EXT_texture_webp` / `KHR_texture_basisu`
+(listed as required). Vertex colours export as `COLOR_0`.
 
 ```json
 {"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}
@@ -1136,6 +1167,81 @@ every edit, `duplicate` and `join`.
 ```json
 {"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}
 ```
+
+**Texture maps.** `base_color_texture`, `metallic_roughness_texture`
+(roughness in G, metallic in B), `normal_texture` (tangent space, the
+glTF / MikkTSpace convention), `occlusion_texture` (R) and
+`emissive_texture` each take `{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
+`image` names a `load_image` (or imported) image; `uv` picks the UV set
+(0 = `uv0`); `scale` then `rotation_deg` then `offset` transform the UVs
+(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times; `rotation` is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); `wrap_u` /
+`wrap_v` are `repeat` (default), `clamp` or `mirror`; `filter` `nearest`
+suits pixel art; `strength` is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps `color` white.
+`clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
+`emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
+cuts out leaves and fences, `blend` blends; `double_sided` draws both
+sides. Values you leave out keep their current value.
+
+Images come from `load_image` (bytes, or an external `uri` as here):
+
+```json
+[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]
+```
+
+```json
+{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}
+```
+
+Errors: `invalid_argument` (field e.g. `normal_texture.image`) for an image
+that is not loaded (the expected value lists the loaded names), a `uv`
+above 7, a `strength` on a map that has none, or a map both set and
+cleared.
+
+### paint_vertex_colors
+
+Paints vertex colours: linear RGBA per face corner, kept in the `color0`
+layer and exported as glTF `COLOR_0` (engines multiply it with the base
+colour, or use it for masks and tinting). `color` paints one colour;
+`gradient` spreads 2 to 16 `colors` evenly along a line (`from` -> `to`,
+`kind` `linear`, the default) or out from a `center` to a `radius`
+(`kind` `radial`), clamped past the ends. By default every face is
+painted; `faces` paints those faces' corners (sharp borders: neighbours
+keep their colours), `vertices` the corners around those vertices, and
+`"target":"selection"` the selected faces or vertices. Unpainted corners
+are white. `"remove":true` deletes the colours. Colours stay on their
+corners through every edit, modifiers, `duplicate` and `join`.
+
+```json
+{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}
+```
+
+Result: `painted_corners`, plus the usual `counts` / `stats`.
+
+Errors: `invalid_argument` for a missing colour (field `color`), both
+`color` and `gradient`, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without `from`/`to` (or with `from` equal to
+`to`), or a radial one without `center`/`radius`.
 
 ### duplicate
 
@@ -1520,6 +1626,59 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `barrel`, `crate` or `house`. The asset fills `size` (`[x, y,
+z]` in metres; round parts fit inside it), stands on y = 0 with its base
+centre at `center` (default origin), and is turned by `rotate_deg` about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in `new_tags`, so a
+follow-up edit selects a part with `{"tag":"legs"}`. An existing session
+material of the same name is reused as it is: `set_material` `wood` once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (`field` names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose `shells` counts the
+parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
+range; windows that do not fit the wall.
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -1661,6 +1820,39 @@ convert it);
 `name`) for an empty name or `builtin`, or a ninth font; (field `data`)
 for data over 32 MB. Builds without the `ttf` cargo
 feature answer `unsupported_op`.
+
+### load_image
+
+Loads a texture image for `set_material`'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 `data`; the meshforge CLI also takes `"path"`). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+`export_glb` embeds them in the GLB. `uri` instead names an external image
+(`.png`, `.jpg`, `.webp`, `.ktx2`) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported `.glb`. `name`
+defaults to `image` (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.
+
+```json
+{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}
+```
+
+```json
+{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}
+```
+
+```json
+{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}
+```
+
+Result: `{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
+reaches the library instead of the CLI; (field `uri`) for an empty or
+`data:` URI or one without an image extension; (field `name`) for a 257th
+image.
 
 ### create_skeleton / auto_weights / transfer_weights
 

@@ -452,6 +452,17 @@ impl Session {
                         .hint("use fewer sections or fewer points per section"),
                 )
             }
+            c @ Command::Asset { .. } => {
+                let (kind, p) = super::asset_cmd::params_of(c)?;
+                let f = crate::ops::predict_asset_faces(kind, &p)?;
+                let (field, hint) = match kind {
+                    crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
+                    crate::ops::AssetKind::Table => ("segments", "lower segments"),
+                    crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
+                    _ => ("kind", "raise max_faces with set_limits"),
+                };
+                Some(Prediction::new_object(f).field(field).hint(hint))
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -656,6 +667,8 @@ impl Session {
             // counts against max_faces too.
             Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
             Command::LoadFont { .. } => None,
+            // Images and vertex colours never add faces.
+            Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }
@@ -782,6 +795,7 @@ impl Session {
             | Command::Pipe { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
+            | Command::Asset { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }

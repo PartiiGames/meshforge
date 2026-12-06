@@ -5,7 +5,8 @@ use super::budget::region_border_edges;
 use super::edit_ops::{failed, OpOutcome};
 use super::types::*;
 use super::{
-    bbox_info, has_normals, select, strip_normals, Saved, Selection, Session, SessionObject,
+    bbox_info, has_normals, select, strip_normals, texture_cmd, Saved, Selection, Session,
+    SessionObject,
 };
 use crate::attr::{AttrData, AttrDomain, MATERIAL};
 use crate::io::{base64, gltf};
@@ -223,15 +224,19 @@ fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
 }
 
 impl Session {
-    fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
+    pub(super) fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
         tx.push(Saved::Materials(self.materials.clone()));
     }
 
     /// Index of a material equal to `m` (by name and values), or a new one
     /// (renamed `name.1`, ... if the name is taken by a different material).
-    fn intern_material(&mut self, m: &gltf::Material) -> usize {
+    fn intern_material(&mut self, m: MaterialInfo) -> usize {
         let same = |x: &MaterialInfo| {
-            x.color == m.base_color && x.metallic == m.metallic && x.roughness == m.roughness
+            MaterialInfo {
+                name: m.name.clone(),
+                index: x.index,
+                ..m.clone()
+            } == *x
         };
         if let Some(i) = self
             .materials
@@ -246,23 +251,22 @@ impl Session {
             name = format!("{}.{k}", m.name);
             k += 1;
         }
-        self.materials.push(MaterialInfo {
-            name,
-            index: self.materials.len(),
-            color: m.base_color,
-            metallic: m.metallic,
-            roughness: m.roughness,
-        });
-        self.materials.len() - 1
+        let index = self.materials.len();
+        self.materials.push(MaterialInfo { name, index, ..m });
+        index
     }
 
     /// Re-points an imported mesh's face `material` layer (file material
-    /// indices) at session materials made from the file's materials.
+    /// indices) at session materials made from the file's materials, and
+    /// keeps the images their texture maps use (`file_images` caches the
+    /// file image -> session image name mapping across objects).
     pub(super) fn adopt_file_materials(
         &mut self,
         tx: &mut Vec<Saved>,
         mesh: &mut Mesh,
-        file: &[gltf::Material],
+        file: &gltf::MaterialSet,
+        file_images: &mut [Option<Option<String>>],
+        warnings: &mut Vec<String>,
     ) {
         let Some(layer) = mesh
             .attr(AttrDomain::Face, MATERIAL)
@@ -280,11 +284,29 @@ impl Session {
         let map: Vec<(i32, i32)> = keys
             .into_iter()
             .map(|k| {
-                let m = file.get(k as usize).cloned().unwrap_or(gltf::Material {
-                    name: format!("material{k}"),
-                    ..Default::default()
+                let m = file
+                    .materials
+                    .get(k as usize)
+                    .cloned()
+                    .unwrap_or(gltf::Material {
+                        name: format!("material{k}"),
+                        ..Default::default()
+                    });
+                // Images this material uses, interned first.
+                for t in m.textures().into_iter().flatten() {
+                    if let (Some(slot), Some(img)) =
+                        (file_images.get_mut(t.image), file.images.get(t.image))
+                    {
+                        if slot.is_none() {
+                            *slot = Some(self.intern_file_image(img, warnings));
+                        }
+                    }
+                }
+                let names: &[Option<Option<String>>] = file_images;
+                let info = texture_cmd::material_from_gltf(&m, &|i| {
+                    names.get(i).cloned().flatten().flatten()
                 });
-                (k, self.intern_material(&m) as i32)
+                (k, self.intern_material(info) as i32)
             })
             .collect();
         if let Some(l) = mesh
@@ -358,7 +380,7 @@ impl Session {
         }
         // Materials used by the exported objects, renumbered from 0.
         let mut remap: Vec<i32> = vec![-1; self.materials.len()];
-        let mut used: Vec<gltf::Material> = Vec::new();
+        let mut used: Vec<usize> = Vec::new();
         let mut scene = Scene::new();
         let mut skel_map: Vec<(String, usize)> = Vec::new();
         let mut bbox: Option<crate::Aabb> = None;
@@ -409,13 +431,7 @@ impl Session {
                         *v = r;
                         continue;
                     }
-                    let m = &self.materials[*v as usize];
-                    used.push(gltf::Material {
-                        name: m.name.clone(),
-                        base_color: m.color,
-                        metallic: m.metallic,
-                        roughness: m.roughness,
-                    });
+                    used.push(*v as usize);
                     remap[*v as usize] = used.len() as i32 - 1;
                     *v = used.len() as i32 - 1;
                 }
@@ -437,6 +453,7 @@ impl Session {
         } else {
             None
         };
+        let (materials, images) = self.export_materials(&used);
         let opts = gltf::ExportOptions {
             normals: match normals {
                 NormalsArg::Auto => gltf::ExportNormals::Auto(angle),
@@ -444,7 +461,8 @@ impl Session {
                 NormalsArg::Smooth => gltf::ExportNormals::Smooth,
                 NormalsArg::Keep => gltf::ExportNormals::Keep,
             },
-            materials: used,
+            materials,
+            images,
             pose_clip: clip,
             lines,
             ..Default::default()
@@ -751,37 +769,16 @@ impl Session {
         roughness: Option<f32>,
         target: Option<Target>,
         faces: Option<Vec<u32>>,
+        extras: texture_cmd::MaterialExtras,
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let name = name.unwrap_or_else(|| object.clone());
         if name.trim().is_empty() {
             return Err(CommandError::invalid("name", "must not be empty"));
         }
-        let color: Option<[f32; 4]> = match color {
-            None => None,
-            Some(c) => {
-                if !(c.len() == 3 || c.len() == 4) {
-                    return Err(CommandError::invalid_with(
-                        "color",
-                        format!("needs 3 or 4 numbers, got {}", c.len()),
-                        "[r,g,b] or [r,g,b,a], each 0..=1",
-                        "e.g. [0.2,0.55,0.2] for leaf green",
-                    ));
-                }
-                if let Some(x) = c
-                    .iter()
-                    .find(|x| !x.is_finite() || !(0.0..=1.0).contains(*x))
-                {
-                    return Err(CommandError::invalid_with(
-                        "color",
-                        format!("components must be in 0..=1, got {x}"),
-                        "0..=1 (linear, not 0..255)",
-                        "divide 0..255 values by 255",
-                    ));
-                }
-                Some([c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)])
-            }
-        };
+        let color: Option<[f32; 4]> = color
+            .map(|c| texture_cmd::parse_color("color", &c))
+            .transpose()?;
         let metallic = metallic
             .map(|m| unit("metallic", Some(m), 0.0))
             .transpose()?;
@@ -799,9 +796,24 @@ impl Session {
             (None, Some(Target::Selection)) => self.resolve_faces(idx, None)?,
             (None, _) => self.objects[idx].mesh.faces().map(|f| f.raw()).collect(),
         };
+        // The material as it will be (validated before anything changes).
+        let existing = self.materials.iter().position(|m| m.name == name);
+        let mut updated = match existing {
+            Some(i) => self.materials[i].clone(),
+            None => MaterialInfo {
+                name: name.clone(),
+                index: self.materials.len(),
+                color: [0.8, 0.8, 0.8, 1.0],
+                metallic: 0.0,
+                roughness: 0.8,
+                ..Default::default()
+            },
+        };
+        self.apply_material_extras(&mut updated, extras)?;
         self.materials_snapshot(tx);
-        let mi = match self.materials.iter().position(|m| m.name == name) {
+        let mi = match existing {
             Some(i) => {
+                self.materials[i] = updated;
                 let m = &mut self.materials[i];
                 if let Some(c) = color {
                     m.color = c;
@@ -816,11 +828,10 @@ impl Session {
             }
             None => {
                 self.materials.push(MaterialInfo {
-                    name: name.clone(),
-                    index: self.materials.len(),
-                    color: color.unwrap_or([0.8, 0.8, 0.8, 1.0]),
-                    metallic: metallic.unwrap_or(0.0),
-                    roughness: roughness.unwrap_or(0.8),
+                    color: color.unwrap_or(updated.color),
+                    metallic: metallic.unwrap_or(updated.metallic),
+                    roughness: roughness.unwrap_or(updated.roughness),
+                    ..updated
                 });
                 self.materials.len() - 1
             }

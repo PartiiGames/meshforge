@@ -18,6 +18,7 @@
 //! merge_by_distance, loop_cut) are dispatched through `command/edit_ops.rs`,
 //! the single integration point for them.
 
+mod asset_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
@@ -40,6 +41,8 @@ mod sweep_cmd;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_asset;
 #[cfg(test)]
 mod tests_checkpoints;
 #[cfg(test)]
@@ -68,7 +71,10 @@ mod tests_sweep;
 mod tests_tags;
 #[cfg(test)]
 mod tests_text;
+#[cfg(test)]
+mod tests_texture;
 mod text_cmd;
+mod texture_cmd;
 mod types;
 
 pub use budget::{
@@ -281,6 +287,9 @@ pub struct Session {
     batch_step: Option<bool>,
     /// Fonts from `load_font`, by name (not part of the undo history).
     fonts: Vec<(String, crate::text::Font)>,
+    /// Texture images from `load_image` and imports, by name (not part of
+    /// the undo history).
+    images: Vec<texture_cmd::SessionImage>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
 }
@@ -2203,6 +2212,7 @@ impl Session {
                 name,
                 caps,
             } => self.loft_cmd(tx, op, &sections, name, caps),
+            c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -2851,7 +2861,15 @@ impl Session {
                 if let (Some(n), true) = (&name, single) {
                     self.check_new_name(n)?;
                 }
-                let file_materials = gltf::read_materials(&bytes).unwrap_or_default();
+                // Materials never fail an import that read its geometry: a
+                // problem reading them is a warning (faces keep placeholders).
+                let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
+                    Ok(s) => (s, None),
+                    Err(e) => (
+                        gltf::MaterialSet::default(),
+                        Some(format!("materials not read ({e}); faces keep placeholder materials")),
+                    ),
+                };
                 let mut skel_names = Vec::new();
                 for s in scene.skeletons {
                     let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
@@ -2870,6 +2888,11 @@ impl Session {
                     op: op.into(),
                     ..Default::default()
                 };
+                res.warnings.extend(file_set.warnings.iter().cloned());
+                res.warnings.extend(set_error);
+                // File image index -> session image name (interned on first use).
+                let mut file_images: Vec<Option<Option<String>>> =
+                    vec![None; file_set.images.len()];
                 for (o, st) in scene
                     .objects
                     .into_iter()
@@ -2892,7 +2915,13 @@ impl Session {
                     }
                     let sk = o.skeleton.and_then(|i| skel_names.get(i).cloned());
                     let mut mesh = o.mesh;
-                    self.adopt_file_materials(tx, &mut mesh, &file_materials);
+                    self.adopt_file_materials(
+                        tx,
+                        &mut mesh,
+                        &file_set,
+                        &mut file_images,
+                        &mut res.warnings,
+                    );
                     self.insert_object(tx, n.clone(), mesh, sk);
                     res.created_objects.push(n);
                 }
@@ -3212,8 +3241,60 @@ impl Session {
                 roughness,
                 target,
                 faces,
+                base_color_texture,
+                metallic_roughness_texture,
+                normal_texture,
+                occlusion_texture,
+                emissive_texture,
+                clear_textures,
+                emissive,
+                emissive_strength,
+                alpha_mode,
+                alpha_cutoff,
+                double_sided,
             } => self.set_material(
-                tx, op, object, name, color, metallic, roughness, target, faces,
+                tx,
+                op,
+                object,
+                name,
+                color,
+                metallic,
+                roughness,
+                target,
+                faces,
+                texture_cmd::MaterialExtras {
+                    textures: [
+                        base_color_texture,
+                        metallic_roughness_texture,
+                        normal_texture,
+                        occlusion_texture,
+                        emissive_texture,
+                    ]
+                    .map(|t| t.map(|b| *b)),
+                    clear: clear_textures.unwrap_or_default(),
+                    emissive,
+                    emissive_strength,
+                    alpha_mode,
+                    alpha_cutoff,
+                    double_sided,
+                },
+            ),
+            Command::LoadImage {
+                name,
+                data,
+                path,
+                uri,
+            } => self.load_image(name, data, path, uri),
+            Command::PaintVertexColors {
+                object,
+                color,
+                gradient,
+                target,
+                faces,
+                vertices,
+                remove,
+            } => self.paint_vertex_colors(
+                tx, op, object, color, gradient, target, faces, vertices, remove,
             ),
             Command::Duplicate {
                 object,
@@ -3756,7 +3837,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
     match cmd {
         Command::CreatePrimitive { name, .. }
         | Command::Revolve { name, .. }
-        | Command::Loft { name, .. } => name.as_deref(),
+        | Command::Loft { name, .. }
+        | Command::Asset { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }
         | Command::Extrude { object, .. }
@@ -3781,6 +3863,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
+        | Command::PaintVertexColors { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }
@@ -3822,6 +3905,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Query { .. }
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }
+        | Command::LoadImage { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }
         | Command::SetLimits { .. }

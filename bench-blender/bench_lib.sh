@@ -149,6 +149,14 @@ run_suite() {
       log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
     fi
   }
+  # Input files some cases read (gltf_roundtrip): written once, untimed, by
+  # meshforge-bench, then read by both sides (each records the sha256).
+  export MESHFORGE_BENCH_INPUTS="$OUT_DIR/inputs"
+  if [[ -x "$mb" ]]; then
+    local wargs=(--cases "$cases_json" --write-inputs "$MESHFORGE_BENCH_INPUTS")
+    for c in "${case_list[@]}"; do wargs+=(--case "$c"); done
+    "$mb" "${wargs[@]}" >&2 || { log "meshforge-bench --write-inputs failed"; rc=1; }
+  fi
   echo "$order" > "$OUT_DIR/order.txt"
   case "$order" in
     blender-first) _bench_blender_side; _bench_ours_side ;;
@@ -180,6 +188,6 @@ run_suite() {
     python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" \
       || log "score-card: some speed rows withheld (no quality result)"
   fi
-  [[ "${KEEP_MESHES:-0}" == 1 ]] || rm -rf "$meshes"
+  [[ "${KEEP_MESHES:-0}" == 1 ]] || rm -rf "$meshes" "$MESHFORGE_BENCH_INPUTS"
   return "$rc"
 }

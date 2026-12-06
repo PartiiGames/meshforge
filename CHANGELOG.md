@@ -15,6 +15,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- **CLI brief replies are leaner** (stdout of `meshforge apply` without
+  `--full`): an empty `results` list is left out, and an object summary
+  lists `boundary_loops` only when the object is open (absent = closed).
+  Fewer tokens per agent call; `--full`, the library and the wasm runtime
+  replies are unchanged.
 - **OUTPUT CHANGE (`uv_unwrap` / `uv::unwrap`, default `standard` quality,
   auto charts, meshes from 2048 faces):** patch segmentation now
   starts at 2048 faces (was 4096), patches hold 12 to 32 faces (was 16 to
@@ -118,6 +123,39 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **PBR texture maps and vertex colours.** `set_material` takes
+  `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
+  `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,
+  rotation_deg | rotation (radians, exact), wrap_u, wrap_v, filter, min_filter,
+  strength}`, written with
+  samplers and `KHR_texture_transform`), `clear_textures`, `emissive`,
+  `emissive_strength` (`KHR_materials_emissive_strength`), `alpha_mode`,
+  `alpha_cutoff` and `double_sided`. New `load_image` loads PNG, JPEG, WebP
+  or KTX2 bytes (kept as they are, never re-encoded) or names an external
+  URI; `export_glb` embeds the images its materials use. `import_gltf`
+  brings materials in with their texture maps and images, so a round trip
+  keeps texture bytes identical (the CLI reads `load_image` / `load_font`
+  paths with a bounded read, so devices and pipes cannot exceed the size
+  limit); an unreadable image only drops the maps
+  that use it (with a warning). New `paint_vertex_colors` paints the
+  `color0` corner layer (exported as `COLOR_0`) with a colour or a
+  linear / radial gradient, on faces, vertices or the selection. Library:
+  `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
+  MaterialSet, read_material_set}`, `ExportOptions::images`, new
+  `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **`asset` command:** a whole game prop in one call, from a few validated
+  parameters with defaults: `chair` (seat height, backrest, arms),
+  `table` (rect / round, apron), `barrel` (hoops, bulge), `crate`
+  (braces) and `house` (floors, gable / hip / flat roof, door, windows,
+  chimney). It fills `size`, stands on y = 0 at `center`, turns by
+  `rotate_deg`; it is made of separate closed parts (no shared vertices,
+  so they stay separate when welded by position), with UVs in metres and
+  materials (an existing session material of the same name is reused),
+  and every part's faces carry a tag (`seat`, `legs`, `roof`, ...; never a
+  built-in tag name, so `mirror` and edits keep them) for
+  follow-up edits. Round parts default to 32 segments (smooth enough for a
+  prop, and what most "round" rules ask for). Deterministic; budget-checked; fuzz target `asset`.
+  Kernel: `ops::asset`.
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
