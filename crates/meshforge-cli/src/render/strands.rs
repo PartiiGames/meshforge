@@ -34,7 +34,9 @@
 //! 2008, "Dual scattering approximation for fast multiple scattering in
 //! hair"). The deep opacity map gives the expected number of fibres n
 //! between a point and the light; light scattered forward through them
-//! arrives attenuated by d_f a_f^n and spread longitudinally by n beta_f^2,
+//! arrives attenuated by d_f exp(-n (1 - a_f)) (the fibres crossed follow a
+//! Poisson law; boosted by 1 / (1 - g a_f) for the repeated scattering
+//! around the point) and spread longitudinally by n beta_f^2,
 //! and the fibres around add a local backscattering lobe f_back. The
 //! fibre's average forward and backward attenuations a_f, a_b are
 //! precomputed per material by integrating the fibre model above.
@@ -364,9 +366,15 @@ impl std::hash::Hasher for IdHash {
 /// Table size of the dual-scattering attenuations (normal incidence: the
 /// grazing entries over-brighten hanging hair against Cycles).
 const DS_N: usize = 1;
-/// Dual scattering density factors (Zinke et al. use 0.7).
-const DS_DF: f32 = 0.55;
+/// Dual scattering density factors (Zinke et al. use 0.7; fitted to
+/// Cycles on the hair-score grooms).
+const DS_DF: f32 = 0.2;
 const DS_DB: f32 = 0.45;
+/// Gain of the repeated forward scattering in the multiple-scattering
+/// colour: the scattered light is boosted by 1 / (1 - DS_GEO a_f) per
+/// channel (a geometric series of further fibre crossings), so dark hair
+/// keeps the saturated brown Cycles' path tracing gives it.
+const DS_GEO: f32 = 0.6;
 
 fn gauss1(x: f32, var: f32) -> f32 {
     let v = var.max(1e-4);
@@ -1630,7 +1638,8 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
-        hair_bias: 0.002,
+        hair_bias: 0.0005,
+        amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
     // One row of tiles at a time (in parallel across the row), copied into
@@ -1718,9 +1727,12 @@ struct BandCtx<'a> {
     tile: (usize, usize, usize),
     ms: f32,
     texel_world: f32,
-    /// Hair shadow lookups start this far towards the light, so the outer
-    /// layer of a groom is not shadowed by its own neighbours.
+    /// Hair shadow lookups start this far towards the light, so a fibre is
+    /// not shadowed by itself (0.5 mm: more lets light through the outer
+    /// layers that Cycles' direct-light-only renders show shadowed).
     hair_bias: f32,
+    /// The same for the ambient dome lookups (the dome maps are coarser).
+    amb_bias: f32,
 }
 
 impl BandCtx<'_> {
@@ -1908,10 +1920,13 @@ impl BandCtx<'_> {
                 let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
-            if self.ms > 0.0 && n > 1e-3 {
+            if self.ms > 0.0 {
+                // Light scattered on its way in: a fibre crossed keeps a_f
+                // of it, so after n expected crossings (Poisson) about
+                // exp(-n (1 - a_f)) arrives, the surface layer included
+                // (lit by its neighbours as much as by the light).
                 let sf2 = n * fib.beta_f2;
-                let tf = af.map(|a| DS_DF * a.powf(n));
-                let w = tf.map(|x| (x - t).max(0.0));
+                let w = af.map(|a| DS_DF * (-n * (1.0 - a)).exp() / (1.0 - DS_GEO * a).max(0.05));
                 if w.iter().any(|&x| x > 1e-5) {
                     let mut fss = [0.0f32; 3];
                     for (v, a) in fib.v.iter().zip(&ap_avg) {
@@ -1929,7 +1944,7 @@ impl BandCtx<'_> {
         if !self.dome_maps.is_empty() {
             let inv_d = 1.0 / self.dome_maps.len() as f32;
             let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
-                add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.hair_bias)), bias, self.scene.ambient))
+                add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.amb_bias)), bias, self.scene.ambient))
             });
             let env = scale(env, inv_d);
             // Environment light: the white surface reflection (A_0) plus

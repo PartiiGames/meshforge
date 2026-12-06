@@ -505,6 +505,8 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
     if let Some(j) = &opts.weights {
         rig::check_weights_joint(session, &drawn, j)?;
     }
+    // Very large grooms preview as an even subset of their strands.
+    let hair_stride = hair_preview::preview_stride(drawn.iter().filter_map(|o| o.hair.as_ref()).map(|h| &h.curves));
     let mut out = Vec::new();
     for n in names {
         let Some(o) = session.object(n) else {
@@ -524,7 +526,7 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 edges: Vec::new(),
                 sel_verts: Vec::new(),
                 rig: rig::Overlay::default(),
-                hair: Some(hair_preview::HairItem::from_curves(&h.curves)),
+                hair: Some(hair_preview::HairItem::from_curves(&h.curves, hair_stride)),
             });
             continue;
         }
