@@ -61,7 +61,9 @@ For game code written against rc.1, the short upgrade guide is
   or KTX2 bytes (kept as they are, never re-encoded) or names an external
   URI; `export_glb` embeds the images its materials use. `import_gltf`
   brings materials in with their texture maps and images, so a round trip
-  keeps texture bytes identical; an unreadable image only drops the maps
+  keeps texture bytes identical (the CLI reads `load_image` / `load_font`
+  paths with a bounded read, so devices and pipes cannot exceed the size
+  limit); an unreadable image only drops the maps
   that use it (with a warning). New `paint_vertex_colors` paints the
   `color0` corner layer (exported as `COLOR_0`) with a colour or a
   linear / radial gradient, on faces, vertices or the selection. Library:
