@@ -276,10 +276,30 @@ impl Builder {
         x0: f32,
         x1: f32,
     ) {
-        let n = profile.len();
         let mut pts: Vec<P3> = profile.iter().map(|p| [x0, p[1], p[0]]).collect();
         pts.extend(profile.iter().map(|p| [x1, p[1], p[0]]));
-        let base = self.verts(&pts);
+        self.prism(&pts, caps);
+    }
+
+    /// Prism along Z from `z0` to `z1` over a polygon of `[x, y]` points
+    /// (`caps` as for [`Builder::prism_x`]).
+    pub(crate) fn prism_z(
+        &mut self,
+        profile: &[[f32; 2]],
+        caps: Option<&[&[usize]]>,
+        z0: f32,
+        z1: f32,
+    ) {
+        let mut pts: Vec<P3> = profile.iter().map(|p| [p[0], p[1], z0]).collect();
+        pts.extend(profile.iter().map(|p| [p[0], p[1], z1]));
+        self.prism(&pts, caps);
+    }
+
+    /// A prism from its two end polygons (`pts`: the first end's `n`
+    /// points, then the second end's).
+    fn prism(&mut self, pts: &[P3], caps: Option<&[&[usize]]>) {
+        let n = pts.len() / 2;
+        let base = self.verts(pts);
         let all: Vec<usize> = (0..n).collect();
         let pieces: Vec<&[usize]> = match caps {
             Some(c) => c.to_vec(),
@@ -309,6 +329,36 @@ impl Builder {
             self.face(f.iter().map(|&i| base + i).collect());
         }
         self.end_shell();
+    }
+
+    /// A beam from `a` to `c` (its end faces centred on them): half
+    /// height `hh` towards `up` (made square to the beam), half width `hw`
+    /// across. `up` must not be parallel to the beam.
+    pub(crate) fn beam(&mut self, a: P3, c: P3, up: P3, hh: f32, hw: f32) {
+        let ax = dir(a, c);
+        let side = norm(cross(ax, up));
+        let up = cross(side, ax);
+        let len = len3(sub(c, a));
+        let mid = [
+            0.5 * (a[0] + c[0]),
+            0.5 * (a[1] + c[1]),
+            0.5 * (a[2] + c[2]),
+        ];
+        self.obox(mid, [ax, up, side], [0.5 * len, hh, hw]);
+    }
+
+    /// Vertices added so far: a mark for [`Builder::map_from`].
+    pub(crate) fn mark(&self) -> usize {
+        self.pos.len()
+    }
+
+    /// Moves every vertex added since `mark` by `f`, which must be a
+    /// rotation plus a translation (it keeps the winding `end_shell`
+    /// chose; UVs stay as built).
+    pub(crate) fn map_from(&mut self, mark: usize, f: impl Fn(P3) -> P3) {
+        for p in &mut self.pos[mark..] {
+            *p = f(*p);
+        }
     }
 
     /// Tags the top cap a [`Builder::lathe`] reported.
@@ -346,9 +396,24 @@ impl Builder {
 
 /// `b - a` normalised (for an oriented box's long axis).
 pub(crate) fn dir(a: P3, b: P3) -> P3 {
-    let d = sub(b, a);
-    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    norm(sub(b, a))
+}
+
+fn len3(d: P3) -> f32 {
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn norm(d: P3) -> P3 {
+    let l = len3(d);
     [d[0] / l, d[1] / l, d[2] / l]
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// Twice the area of a polygon, in f64 (tests: no zero-area faces).

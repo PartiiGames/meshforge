@@ -226,3 +226,101 @@ fn scene_query_lists_every_assets_parts_and_tags() {
         "{out}"
     );
 }
+
+#[test]
+fn every_new_kind_builds_closed_tagged_and_grounded() {
+    let kinds = [
+        ("fence", vec!["posts", "rails", "pickets"]),
+        ("lamp_post", vec!["base", "pole", "lamp", "cap"]),
+        ("potion_bottle", vec!["bottle", "liquid", "cork"]),
+        ("sword", vec!["pommel", "grip", "guard", "blade"]),
+        ("axe", vec!["handle", "head"]),
+        ("shield", vec!["board", "rim", "boss"]),
+        ("stool", vec!["seat", "legs", "rungs"]),
+        (
+            "staircase",
+            vec!["treads", "stringers", "posts", "handrails"],
+        ),
+        ("bridge", vec!["planks", "beams", "posts", "handrails"]),
+    ];
+    let mut s = Session::new();
+    for (i, (k, tags)) in kinds.iter().enumerate() {
+        let r = ok(
+            &mut s,
+            json!({"op":"asset","kind":k,"center":[i as f32 * 5.0, 0, 0]}),
+        );
+        assert_eq!(r["object"], *k, "{r}");
+        assert_eq!(r["new_tags"], json!(tags), "{r}");
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["counts","bbox","closed","tags"]}),
+    );
+    for row in r["query"]["scene"].as_array().unwrap() {
+        assert_eq!(row["closed"], true, "{row}");
+        assert!(row["bbox"][0][1].as_f64().unwrap().abs() < 1e-5, "{row}");
+        let (k, tags) = kinds.iter().find(|(k, _)| row["name"] == *k).unwrap();
+        for t in tags {
+            assert!(row["tags"][t].as_u64().unwrap() > 0, "{k} {t}: {row}");
+        }
+    }
+    // Materials: the lamp glows, the potion glass is see-through.
+    let m = s.materials();
+    let lamp = m.iter().find(|m| m.name == "lamp_light").unwrap();
+    assert!(lamp.emissive.is_some());
+    let glass = m.iter().find(|m| m.name == "bottle_glass").unwrap();
+    assert!(glass.color[3] < 1.0);
+    // An agent restyles every asset's wood at once: one wood material.
+    assert_eq!(m.iter().filter(|m| m.name == "wood").count(), 1);
+}
+
+#[test]
+fn new_kind_fields_are_checked() {
+    let mut s = Session::new();
+    let e = err(
+        &mut s,
+        json!({"op":"asset","kind":"table","shape":"heater"}),
+    );
+    assert_eq!(e["field"], "shape", "{e}");
+    let e = err(&mut s, json!({"op":"asset","kind":"sword","panels":3}));
+    assert_eq!(e["field"], "panels", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("segments"), "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"asset","kind":"potion_bottle","fill":0.01}),
+    );
+    assert_eq!(e["field"], "fill", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"asset","kind":"fence","size":[0.05,5,0.05],"panels":32,"pickets":16}),
+    );
+    assert!(e["field"] == "panels" || e["field"] == "pickets", "{e}");
+    let e = err(&mut s, json!({"op":"asset","kind":"bridge","arch":2}));
+    assert_eq!(e["field"], "arch", "{e}");
+    assert!(s.objects().is_empty());
+    let r = ok(
+        &mut s,
+        json!({"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}),
+    );
+    assert_eq!(r["new_tags"], json!(["board", "boss"]), "{r}");
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"axe","double":true,"center":[2,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"staircase","steps":10,"rails":false,"center":[5,0,0]}),
+    );
+}
+
+#[test]
+fn fence_budget_names_pickets() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_faces":300}));
+    let e = err(
+        &mut s,
+        json!({"op":"asset","kind":"fence","panels":10,"pickets":10,"size":[20,1,0.1]}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["field"], "pickets", "{e}");
+}

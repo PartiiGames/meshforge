@@ -14,16 +14,72 @@ use libfuzzer_sys::fuzz_target;
 use meshforge::command::{Command, Session, SessionOptions};
 use serde_json::{json, Value};
 
-const KINDS: [&str; 5] = ["chair", "table", "barrel", "crate", "house"];
-const TAGS: [&str; 18] = [
-    "seat", "legs", "backrest", "arms", "tabletop", "apron", "body", "lid", "hoops", "frame", "braces",
-    "walls", "roof", "door", "windows", "chimney", "side", "nope",
+const KINDS: [&str; 14] = [
+    "chair",
+    "table",
+    "barrel",
+    "crate",
+    "house",
+    "fence",
+    "lamp_post",
+    "potion_bottle",
+    "sword",
+    "axe",
+    "shield",
+    "stool",
+    "staircase",
+    "bridge",
 ];
+const TAGS: [&str; 41] = [
+    "seat",
+    "legs",
+    "backrest",
+    "arms",
+    "tabletop",
+    "apron",
+    "body",
+    "lid",
+    "hoops",
+    "frame",
+    "braces",
+    "walls",
+    "roof",
+    "door",
+    "windows",
+    "chimney",
+    "posts",
+    "rails",
+    "pickets",
+    "base",
+    "pole",
+    "lamp",
+    "cap",
+    "bottle",
+    "liquid",
+    "cork",
+    "blade",
+    "guard",
+    "grip",
+    "pommel",
+    "handle",
+    "head",
+    "board",
+    "boss",
+    "rim",
+    "rungs",
+    "treads",
+    "stringers",
+    "handrails",
+    "planks",
+    "beams",
+];
+// (plus two that no asset makes, below)
+const OTHER_TAGS: [&str; 2] = ["side", "nope"];
 
 fn asset(b: &mut Bytes) -> Value {
     let kind = KINDS[b.below(KINDS.len())];
     let mut c = json!({"op": "asset", "kind": kind});
-    let flags = b.u16();
+    let flags = b.u16() as u32 | (b.u16() as u32) << 16;
     let f = |i: u32| flags & (1 << i) != 0;
     if f(0) {
         c["size"] = json!([
@@ -55,7 +111,7 @@ fn asset(b: &mut Bytes) -> Value {
         c["arms"] = json!(b.bool());
     }
     if f(7) {
-        c["shape"] = json!(["rect", "round"][b.below(2)]);
+        c["shape"] = json!(["rect", "round", "heater"][b.below(3)]);
     }
     if f(8) {
         c["apron"] = json!(b.bool());
@@ -81,6 +137,33 @@ fn asset(b: &mut Bytes) -> Value {
     if f(15) {
         c["door"] = json!(b.bool());
         c["chimney"] = json!(b.bool());
+    }
+    if f(16) {
+        c["panels"] = json!(b.below(36));
+    }
+    if f(17) {
+        c["pickets"] = json!(b.below(19));
+    }
+    if f(18) {
+        c["fill"] = json!(b.f32_in(-0.1, 1.2));
+    }
+    if f(19) {
+        c["double"] = json!(b.bool());
+    }
+    if f(20) {
+        c["legs"] = json!(b.below(9));
+    }
+    if f(21) {
+        c["rungs"] = json!(b.bool());
+    }
+    if f(22) {
+        c["steps"] = json!(b.below(70));
+    }
+    if f(23) {
+        c["rails"] = json!(b.bool());
+    }
+    if f(24) {
+        c["arch"] = json!(b.f32_in(-0.1, 1.0));
     }
     c
 }
@@ -147,7 +230,12 @@ fuzz_target!(|data: &[u8]| {
                 let pb: Vec<_> = m2.vertices().map(|x| m2.position(x)).collect();
                 assert_eq!(pa, pb, "{v}: not deterministic");
                 check_session(&s, &v.to_string());
-                let tag = TAGS[b.below(TAGS.len())];
+                let i = b.below(TAGS.len() + OTHER_TAGS.len());
+                let tag = if i < TAGS.len() {
+                    TAGS[i]
+                } else {
+                    OTHER_TAGS[i - TAGS.len()]
+                };
                 let edits = [
                     json!({"op":"select","object":name,"select":{"tag":tag}}),
                     json!({"op":"transform","object":name,"translate":[0.0, b.f32_in(-0.5, 0.5), 0.0],"scale":b.f32_in(0.2, 2.0)}),

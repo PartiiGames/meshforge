@@ -48,7 +48,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
-| Procedural | parametric props in one call: chair, table, barrel, crate, house (no Blender built-in) | works |
+| Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield (no Blender built-in) | works |
 | Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | constraints (IK, copy/track/limit), weight editing tools, shape keys | missing |

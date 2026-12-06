@@ -974,9 +974,11 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
-    /// Builds a whole game prop from a few parameters: chair, table,
-    /// barrel, crate, house. Closed parts on y = 0, UVs, materials, and a
-    /// face tag per part (`seat`, `legs`, `roof`, ...) for follow-up edits.
+    /// Builds a whole game prop from a few parameters (chair, table,
+    /// stool, barrel, crate, house, fence, lamp post, staircase, bridge,
+    /// potion bottle, sword, axe, shield). Closed parts on y = 0, UVs,
+    /// materials, and a face tag per part (`seat`, `legs`, `roof`, ...)
+    /// for follow-up edits.
     Asset {
         /// What to build.
         kind: AssetKindArg,
@@ -992,7 +994,7 @@ pub enum Command {
         /// Turn about +Y in degrees (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotate_deg: Option<f32>,
-        /// Steps around round parts (barrel, round table; default 32).
+        /// Steps around round parts (default 32).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segments: Option<u32>,
         /// Chair: seat top above the ground (default half the height).
@@ -1004,9 +1006,9 @@ pub enum Command {
         /// Chair: armrests (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arms: Option<bool>,
-        /// Table: top outline (default rect).
+        /// Table, stool, shield: outline.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        shape: Option<TableShapeArg>,
+        shape: Option<ShapeArg>,
         /// Table: rails under a rect top (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         apron: Option<bool>,
@@ -1034,6 +1036,34 @@ pub enum Command {
         /// House: chimney (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chimney: Option<bool>,
+        /// Fence: panels, 1..=32 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        panels: Option<u32>,
+        /// Fence: pickets per panel, 0..=16 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pickets: Option<u32>,
+        /// Potion bottle: liquid level, 0 or 0.05..=1 (default 0.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<f32>,
+        /// Axe: two blades (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        double: Option<bool>,
+        /// Stool: legs, 3..=6 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legs: Option<u32>,
+        /// Stool: rungs (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rungs: Option<bool>,
+        /// Staircase: steps, 2..=64 (default about 18 cm each).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Staircase, bridge: handrails (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rails: Option<bool>,
+        /// Bridge: deck rise to the middle, 0..=0.8 of its height
+        /// (default 0.4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arch: Option<f32>,
     },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
@@ -2158,16 +2188,36 @@ pub enum AssetKindArg {
     Crate,
     /// House.
     House,
+    /// Fence.
+    Fence,
+    /// Street lamp.
+    LampPost,
+    /// Potion bottle.
+    PotionBottle,
+    /// Sword.
+    Sword,
+    /// Axe.
+    Axe,
+    /// Shield.
+    Shield,
+    /// Stool.
+    Stool,
+    /// Staircase.
+    Staircase,
+    /// Footbridge.
+    Bridge,
 }
 
-/// `asset` table top outline.
+/// `asset` outline of a table top, stool seat or shield.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TableShapeArg {
+pub enum ShapeArg {
     /// Rectangular.
     Rect,
-    /// Round (oval when width and depth differ).
+    /// Round (oval when the two sizes differ).
     Round,
+    /// Shield: flat top, pointed bottom.
+    Heater,
 }
 
 /// `asset` house roof style.

@@ -457,8 +457,15 @@ impl Session {
                 let f = crate::ops::predict_asset_faces(kind, &p)?;
                 let (field, hint) = match kind {
                     crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
-                    crate::ops::AssetKind::Table => ("segments", "lower segments"),
+                    crate::ops::AssetKind::Table
+                    | crate::ops::AssetKind::Stool
+                    | crate::ops::AssetKind::LampPost
+                    | crate::ops::AssetKind::PotionBottle
+                    | crate::ops::AssetKind::Sword
+                    | crate::ops::AssetKind::Shield => ("segments", "lower segments"),
                     crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
+                    crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
+                    crate::ops::AssetKind::Staircase => ("steps", "lower steps"),
                     _ => ("kind", "raise max_faces with set_limits"),
                 };
                 Some(Prediction::new_object(f).field(field).hint(hint))

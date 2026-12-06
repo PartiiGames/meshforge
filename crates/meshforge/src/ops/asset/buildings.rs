@@ -9,24 +9,28 @@ const WALL: AssetMaterial = AssetMaterial {
     color: [0.80, 0.74, 0.60, 1.0],
     metallic: 0.0,
     roughness: 0.9,
+    emissive: None,
 };
 const ROOF: AssetMaterial = AssetMaterial {
     name: "roof",
     color: [0.45, 0.12, 0.08, 1.0],
     metallic: 0.0,
     roughness: 0.8,
+    emissive: None,
 };
 const GLASS: AssetMaterial = AssetMaterial {
     name: "glass",
     color: [0.45, 0.62, 0.78, 1.0],
     metallic: 0.0,
     roughness: 0.1,
+    emissive: None,
 };
 const STONE: AssetMaterial = AssetMaterial {
     name: "stone",
     color: [0.36, 0.34, 0.33, 1.0],
     metallic: 0.0,
     roughness: 0.95,
+    emissive: None,
 };
 
 /// Storey height when the size leaves the height open.
