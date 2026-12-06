@@ -41,6 +41,7 @@ mod pinned;
 mod project;
 mod relax;
 mod segment;
+mod slim;
 mod solve;
 #[cfg(test)]
 mod tests;
@@ -653,6 +654,10 @@ fn flatten_charts(
         },
         // Standard quality: ARAP only where the conformal map stretches.
         arap_above: (opts.quality == UvQuality::Standard).then_some(ARAP_ABOVE),
+        // Seam charts (an artist's seams, often long and spiky): ARAP leaves
+        // the tips strongly compressed; SLIM spreads it out (the
+        // `uv_seams_min_stretch` row's worst triangle).
+        slim_above: (opts.charts == ChartMode::Seams).then_some(SLIM_ABOVE),
     };
 
     let mut pending: Vec<Vec<FaceId>> = charts;
@@ -730,6 +735,7 @@ fn flatten_charts(
                             &ParamOpts {
                                 arap_iterations: 0,
                                 arap_above: None,
+                                slim_above: None,
                             },
                         )
                         .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
@@ -753,6 +759,10 @@ fn flatten_charts(
 /// (1.1 and 1.2 also pass but run ARAP on more charts; LSCM alone does not:
 /// body_game max stretch 1.88 vs 1.69).
 const ARAP_ABOVE: f64 = 1.3;
+
+/// Seam charts: SLIM refines a chart whose ARAP layout still has a
+/// normalised worst-triangle stretch above this.
+const SLIM_ABOVE: f64 = 2.0;
 
 /// Cuts every interior edge whose two faces' normals differ by more than
 /// 60 degrees ([`UvQuality::Standard`] auto charts). Developable segmentation

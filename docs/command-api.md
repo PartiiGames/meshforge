@@ -785,6 +785,9 @@ not change.
   charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
   warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+  With `method: "seams"`, isometric charts that still stretch strongly after
+  ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+  worst triangles (since 0.5.0).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
 * `angle_limit_deg`: project charts: the largest angle between the normals

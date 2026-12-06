@@ -73,6 +73,12 @@ For game code written against rc.1, the short upgrade guide is
   packs with the fast raster search (no bounding-rectangle fallback): about
   as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
   several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
+- `uv_unwrap` `method: "seams"` with `flatten: "isometric"` (OUTPUT CHANGE):
+  charts whose ARAP layout still has a worst-triangle stretch above 2 are
+  refined with SLIM (symmetric Dirichlet, Rabinovich et al. 2017;
+  `uv/slim.rs`), inversion-free and only while the energy drops. On the
+  `uv_seams_min_stretch` row the worst stretch fell from 13.9 to 2.3
+  (Blender's Minimum Stretch: 11.2), flips stay 0.
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
   into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
   never overlap with a padding in texels at a lightmap resolution; islands
