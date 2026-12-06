@@ -296,7 +296,7 @@ fn logistic_cdf(x: f32, s: f32) -> f32 {
 }
 
 /// What one fibre offset looks like from the camera (see [`Fibre::view`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct FibreView {
     sin_to: f32,
     cos_to: f32,
@@ -358,7 +358,7 @@ impl std::hash::Hasher for IdHash {
 /// grazing entries over-brighten hanging hair against Cycles).
 const DS_N: usize = 1;
 /// Dual scattering density factors (Zinke et al. use 0.7).
-const DS_DF: f32 = 0.7;
+const DS_DF: f32 = 0.55;
 const DS_DB: f32 = 0.45;
 
 fn gauss1(x: f32, var: f32) -> f32 {
@@ -454,7 +454,7 @@ impl Fibre {
                     }
                     let tgt = if ph.cos() < 0.0 { &mut af[j] } else { &mut ab[j] };
                     for c in 0..3 {
-                        tgt[c] += v[c] * 0.25 * dw;
+                        tgt[c] += v[c] * dw / FIBRE_HS.len() as f32;
                     }
                 }
             }
@@ -570,6 +570,47 @@ impl Fibre {
         let m3 = self.mp_lobe(cos_ti, v.cos_to, sin_ti, v.sin_to, 3);
         for c in 0..3 {
             out[c] += m3 * v.ap[3][c] / (2.0 * PI);
+        }
+        out
+    }
+
+    /// Sum of [`Fibre::eval_view`] over several offsets of one fibre (same
+    /// view): M_p and the azimuth do not depend on the offset, so they are
+    /// computed once per light and only A_p N_p runs per offset.
+    #[allow(clippy::needless_range_loop)]
+    fn eval_views(&self, vs: &[FibreView], sigma_a: [f32; 3], u: Vec3, wi: Vec3) -> [f32; 3] {
+        let Some(v0) = vs.first() else { return [0.0; 3] };
+        if self.model == HairModel::KajiyaKay {
+            return vs.iter().fold([0.0; 3], |acc, v| add(acc, self.eval_view(v, sigma_a, u, wi)));
+        }
+        let sin_ti = dot(wi, u).clamp(-1.0, 1.0);
+        let cos_ti = safe_sqrt(1.0 - sin_ti * sin_ti);
+        let phi = dot(wi, v0.z).atan2(dot(wi, v0.y));
+        let mut m = [0.0f32; 4];
+        for p in 0..3 {
+            let (sp, cp) = v0.tilt[p];
+            m[p] = self.mp_lobe(cos_ti, cp, sin_ti, sp, p);
+        }
+        m[3] = self.mp_lobe(cos_ti, v0.cos_to, sin_ti, v0.sin_to, 3) / (2.0 * PI);
+        let mut out = [0.0f32; 3];
+        for v in vs {
+            for p in 0..3 {
+                let big_phi = 2.0 * p as f32 * v.gamma_t - 2.0 * v.gamma_o + p as f32 * PI;
+                let mut d = phi - big_phi;
+                while d > PI {
+                    d -= 2.0 * PI;
+                }
+                while d < -PI {
+                    d += 2.0 * PI;
+                }
+                let w = m[p] * logistic(d, self.s) * self.trim_norm;
+                for c in 0..3 {
+                    out[c] += w * v.ap[p][c];
+                }
+            }
+            for c in 0..3 {
+                out[c] += m[3] * v.ap[3][c];
+            }
         }
         out
     }
@@ -1027,8 +1068,15 @@ struct Frag {
 const EMPTY: Frag = Frag { z: f32::INFINITY, prim: 0, a: 0.0, b: 0.0, alpha: 0.0, item: 0, kind: 0 };
 
 /// Fibre offsets averaged when one sample covers a whole strand (or a
-/// card texel stands for many): four stratified values of h.
-const FIBRE_HS: [f32; 4] = [-0.75, -0.25, 0.25, 0.75];
+/// card texel stands for many): 12 midpoints of h over [-1, 1].
+/// Fewer offsets alias the azimuthal lobes (each offset sends R, TT and TRT
+/// to its own narrow azimuth), which shows as broad shading bands against
+/// Cycles, which integrates over h.
+const FIBRE_HS: [f32; NH] = [
+    -11.0 / 12.0, -9.0 / 12.0, -7.0 / 12.0, -5.0 / 12.0, -3.0 / 12.0, -1.0 / 12.0,
+    1.0 / 12.0, 3.0 / 12.0, 5.0 / 12.0, 7.0 / 12.0, 9.0 / 12.0, 11.0 / 12.0,
+];
+const NH: usize = 12;
 
 /// Hair fragments kept per sub-sample (nearest first), composited front
 /// to back with their coverage.
@@ -1186,12 +1234,18 @@ fn bounds(scene: &Scene, flat: &Flat) -> (Point3, f32) {
     (c, (0.5 * length(sub(hi, lo))).max(1e-3) * 1.02)
 }
 
-/// Fixed ambient dome: directions towards the sky and the horizon.
+/// Fixed ambient dome: 12 directions over the whole sphere (the
+/// environment is uniform, so hair and meshes are lit from below too).
 fn dome() -> Vec<Vec3> {
     let mut d = vec![[0.0, 1.0, 0.0]];
     for k in 0..5 {
         let a = k as f32 * 2.0 * PI / 5.0 + 0.3;
         d.push(normalize([a.cos() * 0.9, 0.45, a.sin() * 0.9]));
+    }
+    d.push([0.0, -1.0, 0.0]);
+    for k in 0..5 {
+        let a = (k as f32 + 0.5) * 2.0 * PI / 5.0 + 0.3;
+        d.push(normalize([a.cos() * 0.9, -0.45, a.sin() * 0.9]));
     }
     d
 }
@@ -1628,12 +1682,14 @@ impl BandCtx<'_> {
         // part of dual scattering (azimuth fully diffused).
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
         let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
-        let mut views = [None; 4];
-        for (k, &h) in hs.iter().take(4).enumerate() {
-            views[k] = Some(fib.view(sigma, u, wo, h));
+        let mut views = [FibreView::default(); NH];
+        let nv = hs.len().min(NH);
+        for (v, &h) in views.iter_mut().zip(hs) {
+            *v = fib.view(sigma, u, wo, h);
         }
+        let views = &views[..nv];
         let mut ap_avg = [[0.0f32; 3]; 4];
-        for v in views.iter().flatten() {
+        for v in views {
             for (q, a) in ap_avg.iter_mut().zip(v.ap) {
                 for c in 0..3 {
                     q[c] += a[c] * inv_n;
@@ -1662,10 +1718,7 @@ impl BandCtx<'_> {
             let sb2 = fib.beta_b2 + 2.0 * fib.beta_f2;
             let f_back = |extra: f32| a_back.map(|a| 2.0 * a * gauss1(th_h, sb2 + extra) / (PI * cos_td * cos_td) * cos_ti);
             if t > 1e-4 {
-                let mut fs = [0.0f32; 3];
-                for v in views.iter().flatten() {
-                    fs = add(fs, fib.eval_view(v, sigma, u, *d));
-                }
+                let fs = fib.eval_views(views, sigma, u, *d);
                 let fb = f_back(0.0);
                 let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
                 c = add(c, scale(mul3(dir, l.rgb), t));
@@ -1694,7 +1747,7 @@ impl BandCtx<'_> {
             // a multiply-scattered colour term (light that went through
             // several fibres before leaving towards the camera).
             // Gains fitted to Cycles world-only renders (hair score).
-            let (ka, pa, kr) = (0.9f32, 2.2f32, 0.8f32);
+            let (ka, pa, kr) = (0.9f32, 2.2f32, 0.9f32);
             let mut a0 = 0.0f32;
             for &h in hs {
                 a0 += fib.albedo_r(u, wo, h);
@@ -1762,7 +1815,7 @@ impl BandCtx<'_> {
                 if wgt > 0.0 {
                     acc += wgt * dm.transmit(po, bias);
                 }
-                wsum += 0.5;
+                wsum += wgt;
             }
             let vis = if wsum > 0.0 { (acc / wsum).min(1.0) } else { 1.0 };
             c = add(c, scale(mul3(m.albedo, self.scene.ambient), vis));
@@ -1800,6 +1853,25 @@ mod tests {
             }
         }
         acc
+    }
+
+    #[test]
+    fn eval_views_matches_per_offset_eval() {
+        let m = HairMaterial { tilt_deg: 3.0, ..Default::default() };
+        let f = Fibre::new(&m);
+        let u = normalize([0.2, 1.0, 0.1]);
+        let wo = normalize([0.3, 0.2, 1.0]);
+        for wi in [normalize([1.0, 0.5, 0.2]), normalize([-0.4, 0.3, -1.0]), normalize([0.0, -1.0, 0.3])] {
+            let views: Vec<FibreView> = FIBRE_HS.iter().map(|&h| f.view(m.sigma_a, u, wo, h)).collect();
+            let fused = f.eval_views(&views, m.sigma_a, u, wi);
+            let mut sum = [0.0f32; 3];
+            for &h in &FIBRE_HS {
+                sum = add(sum, f.eval(m.sigma_a, u, wo, wi, h));
+            }
+            for c in 0..3 {
+                assert!((fused[c] - sum[c]).abs() <= 1e-4 * (1.0 + sum[c].abs()), "{fused:?} {sum:?}");
+            }
+        }
     }
 
     #[test]
