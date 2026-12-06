@@ -1,20 +1,16 @@
-//! A small PNG encoder for baked maps: greyscale, RGB or RGBA, 8 or 16 bits
-//! per channel, Paeth-filtered rows, zlib with a fixed-Huffman LZ77 deflate
-//! (RFC 1950/1951, PNG spec 1.2), IDAT split below the 2^31-byte chunk
-//! limit. No dependencies; written for bake output,
-//! where smooth maps compress well with Paeth + short matches.
+//! PNG output for baked maps: greyscale, RGB or RGBA, 8 or 16 bits per
+//! channel. Quantises the float map and hands it to the crate's one PNG
+//! encoder, [`crate::io::png_encode`] (deflate with the `png` feature,
+//! stored blocks without).
 
 use super::BakeError;
+use crate::io::png_encode::{self, PngColor};
 
-/// Upper bound on [`encode_png`]'s output size in bytes: filtered rows
-/// (one filter byte per row), every byte as a 9-bit literal, plus headers.
+/// Upper bound on [`encode_png`]'s output size in bytes (checked before a
+/// bake starts, so a too-large image is refused up front).
 pub fn png_worst_case_bytes(w: u32, h: u32, channels: usize, depth: u8) -> u64 {
-    let raw = (w as u64 * channels as u64 * (depth as u64 / 8) + 1) * h as u64;
-    raw + raw / 8 + 1024 + 12 * (raw / IDAT_MAX as u64 + 1)
+    png_encode::worst_case_bytes(w, h, channels, depth)
 }
-
-/// Largest IDAT chunk written (the PNG limit is 2^31 − 1 bytes).
-const IDAT_MAX: usize = 1 << 30;
 
 /// Encodes `data` (`channels` floats per texel in `[0, 1]`, row-major,
 /// row 0 at the top) as PNG. `channels` is 1 (grey), 3 (RGB) or 4 (RGBA);
@@ -25,263 +21,36 @@ pub fn encode_png(data: &[f32], w: u32, h: u32, channels: usize, depth: u8) -> R
     if w == 0 || h == 0 {
         return Err(BakeError::Invalid("size", format!("a PNG needs a non-zero size, got {w} x {h}")));
     }
-    if !matches!(channels, 1 | 3 | 4) || !matches!(depth, 8 | 16) {
-        return Err(BakeError::Invalid("bit_depth", format!("PNG of {channels} channels at {depth} bits is not supported")));
+    let color = match channels {
+        1 => PngColor::Gray,
+        3 => PngColor::Rgb,
+        4 => PngColor::Rgba,
+        _ => return Err(unsupported(channels, depth)),
+    };
+    if !matches!(depth, 8 | 16) {
+        return Err(unsupported(channels, depth));
     }
     if data.len() as u64 != w as u64 * h as u64 * channels as u64 {
         return Err(BakeError::Invalid("data", "data length does not match the size".into()));
     }
-    let bpp = channels * depth as usize / 8;
-    let stride = w as usize * bpp;
-    // Raw scanlines.
-    let mut raw = vec![0u8; stride * h as usize];
     let maxv = if depth == 8 { 255.0 } else { 65535.0 };
-    for (i, &x) in data.iter().enumerate() {
-        let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
-        let q = (x * maxv + 0.5) as u32;
-        if depth == 8 {
-            raw[i] = q as u8;
-        } else {
-            raw[2 * i] = (q >> 8) as u8;
-            raw[2 * i + 1] = q as u8;
-        }
-    }
-    // Paeth filter on every row.
-    let mut filt = Vec::with_capacity((stride + 1) * h as usize);
-    for y in 0..h as usize {
-        filt.push(4u8);
-        let row = &raw[y * stride..(y + 1) * stride];
-        for x in 0..stride {
-            let a = if x >= bpp { row[x - bpp] } else { 0 };
-            let b = if y > 0 { raw[(y - 1) * stride + x] } else { 0 };
-            let c = if y > 0 && x >= bpp { raw[(y - 1) * stride + x - bpp] } else { 0 };
-            filt.push(row[x].wrapping_sub(paeth(a, b, c)));
-        }
-    }
-    drop(raw);
-    let z = zlib(&filt);
-    let mut out = Vec::with_capacity(z.len() + 64);
-    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    let color_type = match channels {
-        1 => 0u8,
-        3 => 2,
-        _ => 6,
-    };
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[depth, color_type, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &ihdr);
-    for part in z.chunks(IDAT_MAX) {
-        chunk(&mut out, b"IDAT", part);
-    }
-    chunk(&mut out, b"IEND", &[]);
-    Ok(out)
-}
-
-#[inline]
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let p = a as i16 + b as i16 - c as i16;
-    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
+    let q = |x: f32| (if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) } * maxv + 0.5) as u32;
+    let bytes: Vec<u8> = if depth == 8 {
+        data.iter().map(|&x| q(x) as u8).collect()
     } else {
-        c
-    }
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(body);
-    let c = crc32(&out[start..]);
-    out.extend_from_slice(&c.to_be_bytes());
-}
-
-fn crc32(b: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (n, e) in t.iter_mut().enumerate() {
-            let mut c = n as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            }
-            *e = c;
-        }
-        t
-    });
-    let mut c = !0u32;
-    for &x in b {
-        c = t[((c ^ x as u32) & 0xFF) as usize] ^ (c >> 8);
-    }
-    !c
-}
-
-fn adler32(b: &[u8]) -> u32 {
-    let (mut a, mut s) = (1u32, 0u32);
-    for c in b.chunks(5552) {
-        for &x in c {
-            a += x as u32;
-            s += a;
-        }
-        a %= 65521;
-        s %= 65521;
-    }
-    (s << 16) | a
-}
-
-struct Bits {
-    out: Vec<u8>,
-    acc: u64,
-    n: u32,
-}
-
-impl Bits {
-    #[inline]
-    fn put(&mut self, v: u32, len: u32) {
-        self.acc |= (v as u64) << self.n;
-        self.n += len;
-        while self.n >= 8 {
-            self.out.push(self.acc as u8);
-            self.acc >>= 8;
-            self.n -= 8;
-        }
-    }
-    /// A Huffman code, given MSB-first.
-    #[inline]
-    fn code(&mut self, code: u32, len: u32) {
-        self.put(code.reverse_bits() >> (32 - len), len);
-    }
-    fn finish(mut self) -> Vec<u8> {
-        if self.n > 0 {
-            self.out.push(self.acc as u8);
-        }
-        self.out
-    }
-}
-
-const LEN_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LEN_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-
-#[inline]
-fn lit(b: &mut Bits, v: u32) {
-    match v {
-        0..=143 => b.code(0x30 + v, 8),
-        144..=255 => b.code(0x190 + v - 144, 9),
-        256..=279 => b.code(v - 256, 7),
-        _ => b.code(0xC0 + v - 280, 8),
-    }
-}
-
-fn zlib(data: &[u8]) -> Vec<u8> {
-    const WIN: usize = 1 << 15;
-    const HBITS: u32 = 15;
-    const CHAIN: u32 = 24;
-    let mut b = Bits {
-        out: Vec::with_capacity(data.len() / 3 + 16),
-        acc: 0,
-        n: 0,
+        data.iter().flat_map(|&x| (q(x) as u16).to_be_bytes()).collect()
     };
-    b.out.extend_from_slice(&[0x78, 0x01]);
-    // One final fixed-Huffman block.
-    b.put(1, 1);
-    b.put(1, 2);
-    let mut head = vec![u32::MAX; 1 << HBITS];
-    let mut prev = vec![u32::MAX; WIN];
-    let hash = |i: usize| {
-        let v = data[i] as u32 | (data[i + 1] as u32) << 8 | (data[i + 2] as u32) << 16;
-        (v.wrapping_mul(0x9E37_79B1) >> (32 - HBITS)) as usize
-    };
-    let n = data.len();
-    let mut i = 0usize;
-    let insert = |i: usize, head: &mut [u32], prev: &mut [u32]| {
-        if i + 2 < n {
-            let h = hash(i);
-            prev[i % WIN] = head[h];
-            head[h] = i as u32;
-        }
-    };
-    while i < n {
-        let mut best_len = 0usize;
-        let mut best_dist = 0usize;
-        if i + 2 < n {
-            let h = hash(i);
-            let mut cand = head[h];
-            let mut chain = CHAIN;
-            let max = (n - i).min(258);
-            while cand != u32::MAX && chain > 0 {
-                let c = cand as usize;
-                if i - c > WIN - 1 {
-                    break;
-                }
-                if data[c + best_len.min(max - 1)] == data[i + best_len.min(max - 1)] {
-                    let mut l = 0;
-                    while l < max && data[c + l] == data[i + l] {
-                        l += 1;
-                    }
-                    if l > best_len {
-                        best_len = l;
-                        best_dist = i - c;
-                        if l == max {
-                            break;
-                        }
-                    }
-                }
-                let p = prev[c % WIN];
-                if p == u32::MAX || p as usize >= c {
-                    break;
-                }
-                cand = p;
-                chain -= 1;
-            }
-        }
-        if best_len >= 3 {
-            let li = LEN_BASE.partition_point(|&x| x as usize <= best_len) - 1;
-            lit(&mut b, 257 + li as u32);
-            if LEN_EXTRA[li] > 0 {
-                b.put((best_len - LEN_BASE[li] as usize) as u32, LEN_EXTRA[li] as u32);
-            }
-            let di = DIST_BASE.partition_point(|&x| x as usize <= best_dist) - 1;
-            b.code(di as u32, 5);
-            if DIST_EXTRA[di] > 0 {
-                b.put((best_dist - DIST_BASE[di] as usize) as u32, DIST_EXTRA[di] as u32);
-            }
-            for k in 0..best_len {
-                insert(i + k, &mut head, &mut prev);
-            }
-            i += best_len;
-        } else {
-            lit(&mut b, data[i] as u32);
-            insert(i, &mut head, &mut prev);
-            i += 1;
-        }
-    }
-    lit(&mut b, 256);
-    let mut out = b.finish();
-    out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
+    png_encode::encode_depth(w, h, color, depth, &bytes).map_err(|e| BakeError::Invalid("size", e.0))
 }
 
-/// Decodes a PNG written by [`encode_png`]-compatible encoders far enough
-/// for tests: returns `(w, h, channels, depth, raw unfiltered samples as
-/// f32 in [0,1])`. Only zlib streams with stored or fixed-Huffman blocks.
+fn unsupported(channels: usize, depth: u8) -> BakeError {
+    BakeError::Invalid("bit_depth", format!("PNG of {channels} channels at {depth} bits is not supported"))
+}
+
+/// Decodes a PNG written by [`encode_png`] far enough for tests: returns
+/// `(w, h, channels, depth, samples as f32 in [0,1])`. Row filters None
+/// and Sub (the encoder's); zlib via miniz_oxide with `png`, stored blocks
+/// without.
 #[cfg(test)]
 pub(crate) fn decode_png_for_tests(png: &[u8]) -> (u32, u32, usize, u8, Vec<f32>) {
     let mut i = 8;
@@ -291,8 +60,6 @@ pub(crate) fn decode_png_for_tests(png: &[u8]) -> (u32, u32, usize, u8, Vec<f32>
         let len = u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as usize;
         let kind = &png[i + 4..i + 8];
         let body = &png[i + 8..i + 8 + len];
-        let crc = u32::from_be_bytes(png[i + 8 + len..i + 12 + len].try_into().unwrap());
-        assert_eq!(crc, crc32(&png[i + 4..i + 8 + len]));
         match kind {
             b"IHDR" => {
                 w = u32::from_be_bytes(body[0..4].try_into().unwrap());
@@ -309,19 +76,31 @@ pub(crate) fn decode_png_for_tests(png: &[u8]) -> (u32, u32, usize, u8, Vec<f32>
         }
         i += 12 + len;
     }
-    let raw = inflate_fixed(&z[2..z.len() - 4]);
-    assert_eq!(adler32(&raw).to_be_bytes(), z[z.len() - 4..]);
+    #[cfg(feature = "png")]
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&z).unwrap();
+    #[cfg(not(feature = "png"))]
+    let raw = {
+        let mut raw = Vec::new();
+        let mut k = 2;
+        loop {
+            let last = z[k] & 1;
+            let n = u16::from_le_bytes([z[k + 1], z[k + 2]]) as usize;
+            raw.extend_from_slice(&z[k + 5..k + 5 + n]);
+            k += 5 + n;
+            if last == 1 {
+                break raw;
+            }
+        }
+    };
     let bpp = ch * depth as usize / 8;
     let stride = w as usize * bpp;
     let mut img = vec![0u8; stride * h as usize];
     for y in 0..h as usize {
         let f = raw[y * (stride + 1)];
-        assert_eq!(f, 4);
+        assert!(f <= 1, "filter {f}");
         for x in 0..stride {
-            let a = if x >= bpp { img[y * stride + x - bpp] } else { 0 };
-            let b = if y > 0 { img[(y - 1) * stride + x] } else { 0 };
-            let c = if y > 0 && x >= bpp { img[(y - 1) * stride + x - bpp] } else { 0 };
-            img[y * stride + x] = raw[y * (stride + 1) + 1 + x].wrapping_add(paeth(a, b, c));
+            let a = if f == 1 && x >= bpp { img[y * stride + x - bpp] } else { 0 };
+            img[y * stride + x] = raw[y * (stride + 1) + 1 + x].wrapping_add(a);
         }
     }
     let vals = if depth == 8 {
@@ -332,67 +111,6 @@ pub(crate) fn decode_png_for_tests(png: &[u8]) -> (u32, u32, usize, u8, Vec<f32>
             .collect()
     };
     (w, h, ch, depth, vals)
-}
-
-#[cfg(test)]
-fn inflate_fixed(src: &[u8]) -> Vec<u8> {
-    let mut pos = 0usize; // bit position
-    let bit = |pos: &mut usize| -> u32 {
-        let b = (src[*pos / 8] >> (*pos % 8)) & 1;
-        *pos += 1;
-        b as u32
-    };
-    let bits = |pos: &mut usize, n: u32| -> u32 {
-        let mut v = 0;
-        for k in 0..n {
-            v |= bit(pos) << k;
-        }
-        v
-    };
-    let mut out = Vec::new();
-    loop {
-        let last = bits(&mut pos, 1);
-        let ty = bits(&mut pos, 2);
-        assert_eq!(ty, 1, "only fixed-Huffman blocks");
-        loop {
-            // Read a fixed lit/len code MSB-first.
-            let mut code = 0u32;
-            let mut len = 0;
-            let sym = loop {
-                code = (code << 1) | bit(&mut pos);
-                len += 1;
-                match len {
-                    7 if code <= 0x17 => break 256 + code,
-                    8 if (0x30..=0xBF).contains(&code) => break code - 0x30,
-                    8 if (0xC0..=0xC7).contains(&code) => break 280 + code - 0xC0,
-                    9 if (0x190..=0x1FF).contains(&code) => break 144 + code - 0x190,
-                    _ => {}
-                }
-            };
-            if sym < 256 {
-                out.push(sym as u8);
-            } else if sym == 256 {
-                break;
-            } else {
-                let li = (sym - 257) as usize;
-                let l = LEN_BASE[li] as usize + bits(&mut pos, LEN_EXTRA[li] as u32) as usize;
-                let mut d = 0u32;
-                for _ in 0..5 {
-                    d = (d << 1) | bit(&mut pos);
-                }
-                let di = d as usize;
-                let dist = DIST_BASE[di] as usize + bits(&mut pos, DIST_EXTRA[di] as u32) as usize;
-                for _ in 0..l {
-                    let v = out[out.len() - dist];
-                    out.push(v);
-                }
-            }
-        }
-        if last == 1 {
-            break;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -427,7 +145,7 @@ mod tests {
     #[test]
     fn round_trips_grey16_and_rgb8() {
         let (w, h) = (37u32, 23u32);
-        for (ch, depth) in [(1usize, 16u8), (3, 8), (4, 8), (1, 8)] {
+        for (ch, depth) in [(1usize, 16u8), (3, 8), (4, 8), (1, 8), (4, 16)] {
             let data: Vec<f32> = (0..(w * h) as usize * ch)
                 .map(|i| ((i * 7919) % 1000) as f32 / 999.0 * if i % 5 == 0 { 0.0 } else { 1.0 })
                 .collect();
@@ -442,6 +160,21 @@ mod tests {
         }
     }
 
+    /// The crate's PNG decoder reads bake output too.
+    #[cfg(feature = "png")]
+    #[test]
+    fn io_png_reads_bake_output() {
+        let data: Vec<f32> = (0..16 * 8 * 3).map(|i| (i % 17) as f32 / 16.0).collect();
+        for depth in [8u8, 16] {
+            let r = crate::io::png::decode(&encode_png(&data, 16, 8, 3, depth).unwrap()).unwrap();
+            assert_eq!((r.width, r.height, r.channels), (16, 8, 3));
+            for (a, b) in data.iter().zip(&r.data) {
+                assert!((a - b).abs() < 0.5 / 255.0 + 1e-6);
+            }
+        }
+    }
+
+    #[cfg(feature = "png")]
     #[test]
     fn smooth_maps_compress() {
         let (w, h) = (256u32, 256u32);

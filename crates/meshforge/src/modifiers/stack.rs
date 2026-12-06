@@ -752,6 +752,12 @@ impl Modifier for ModifierKind {
             ModifierKind::Merge { distance } => {
                 let r = ops::merge_by_distance(mesh, *distance);
                 out.renumbered = r.merged_vertices > 0;
+                if r.merged_vertices > 0 {
+                    // Welded vertices no longer match the per-corner
+                    // tangent frames baked for the old topology.
+                    mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+                    mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+                }
             }
             ModifierKind::Transform {
                 translate,

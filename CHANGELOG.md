@@ -231,6 +231,14 @@ For game code written against rc.1, the short upgrade guide is
   The baked flow map measures directions in the card's own width and length
   and is encoded along tangent / bitangent; bakes run only the cells cards
   use, and a grid finer than 16 pixels per cell is refused.
+- Tangents: the merge modifier drops them when it welds vertices, and glTF
+  export makes each tangent orthogonal to the normal it writes
+  (Gram-Schmidt), so recomputed, flat or auto normals can't leave a skewed
+  `TANGENT`; a layer with a tangent parallel to its normal is left out.
+- One PNG encoder: `bake` maps (`BakeImage::to_png`, `bake::encode_png`)
+  now go through `io::png_encode` (new `encode_depth` for 16-bit, IDAT
+  split below the chunk limit, `worst_case_bytes`), deflate with the `png`
+  feature, stored blocks without; bake's own fixed-Huffman encoder is gone.
 - `KHR_materials_anisotropy` in glTF export and import
   (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
   anisotropy_rotation}`), and `set_material` `anisotropy_texture`,

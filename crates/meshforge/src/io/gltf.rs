@@ -796,24 +796,29 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
-        if let Some(s) = &tangent {
+        // Tangents are made orthogonal to the normals actually written
+        // (Gram-Schmidt: t - n (n.t), normalised), so a merge, recomputed or
+        // flat/auto normals can't leave a skewed TANGENT. A tangent (nearly)
+        // parallel to its normal has no usable direction: the whole layer
+        // is then left out rather than written wrong.
+        let tangent_vals: Option<Vec<[f32; 4]>> = tangent.as_ref().and_then(|s| {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec4().expect("filtered");
-            let vals: Vec<[f32; 4]> = (0..nout)
+            (0..nout)
                 .map(|o| {
                     let c = pick(s, o);
-                    let t = if c == u32::MAX as usize { [1.0, 0.0, 0.0, 1.0] } else { v[c] };
-                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-                    if l.is_finite() && l > 1e-12 {
-                        [t[0] / l, t[1] / l, t[2] / l, if t[3] < 0.0 { -1.0 } else { 1.0 }]
-                    } else {
-                        [1.0, 0.0, 0.0, 1.0]
+                    let n = normals[o];
+                    if c == u32::MAX as usize {
+                        return Some(any_perpendicular(n));
                     }
+                    orthogonal_tangent(v[c], n)
                 })
-                .collect();
+                .collect()
+        });
+        if let Some(vals) = &tangent_vals {
             attrs.insert(
                 "TANGENT".into(),
-                json!(bin.floats(&vals, "VEC4", Some(ARRAY_BUFFER), false)),
+                json!(bin.floats(vals, "VEC4", Some(ARRAY_BUFFER), false)),
             );
         }
         for (n, s) in uvs.iter().enumerate() {
@@ -1085,6 +1090,28 @@ fn build_document(
         doc["bufferViews"] = json!(bin.views);
     }
     Ok((doc, bin.data, stats))
+}
+
+/// `t` made orthogonal to the unit normal `n` (Gram-Schmidt) and
+/// normalised, `w` snapped to ±1; `None` when `t` is (nearly) parallel to
+/// `n` or not finite.
+fn orthogonal_tangent(t: [f32; 4], n: [f32; 3]) -> Option<[f32; 4]> {
+    let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+    let r = [t[0] - n[0] * d, t[1] - n[1] * d, t[2] - n[2] * d];
+    let l = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+    if !(l.is_finite() && l > 1e-2) {
+        return None;
+    }
+    let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
+    Some([r[0] / l, r[1] / l, r[2] / l, w])
+}
+
+/// A unit tangent perpendicular to the unit normal `n`, `w` = 1 (for
+/// corners the flattening had no tangent for).
+fn any_perpendicular(n: [f32; 3]) -> [f32; 4] {
+    let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = orthogonal_tangent([a[0], a[1], a[2], 1.0], n);
+    t.unwrap_or([1.0, 0.0, 0.0, 1.0])
 }
 
 fn fix_normal(n: [f32; 3]) -> [f32; 3] {
@@ -2516,6 +2543,20 @@ mod tests {
     use super::*;
     use crate::math::mat4_from_trs;
     use crate::{AttrKind, Mesh};
+
+    #[test]
+    fn tangent_gram_schmidt() {
+        let t = orthogonal_tangent([1.0, 0.0, 0.5, -0.3], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(t, [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(orthogonal_tangent([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0]), None);
+        assert_eq!(orthogonal_tangent([f32::NAN, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), None);
+        for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.6, 0.8, 0.0]] {
+            let t = any_perpendicular(n);
+            let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            assert!(d.abs() < 1e-6 && (l - 1.0).abs() < 1e-5, "{n:?} {t:?}");
+        }
+    }
 
     fn skinned_scene() -> Scene {
         let mut mesh = Mesh::cylinder(0.2, 2.0, 8, true);
