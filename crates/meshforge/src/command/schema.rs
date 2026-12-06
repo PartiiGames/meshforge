@@ -349,6 +349,13 @@ const STEPS: Field = Field::opt("steps", "int", "How many steps.")
     .def("1")
     .at_least(1.0);
 
+const HAIR_BAKE_FIELDS: &[Field] = &[
+    Field::opt("size", "int[2]", "Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels.").def("[1024, 512]"),
+    Field::opt("color_variation", "number", "Per-strand brightness variation (0.15: +-15 %).").def("0.15").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
+    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff).").def("0.3").range(0.0, 1.0),
+];
+
 const TEXTURE_SLOT_FIELDS: &[Field] = &[
     Field::opt("image", "string", "Image name from load_image or an import (required)."),
     Field::opt("uv", "int", "UV set: 0 = uv0.").def("0").range(0.0, 7.0),
@@ -768,8 +775,11 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("normal_texture", "object", "Tangent-space normal map (glTF/MikkTSpace convention); strength is the bump scale. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
             Field::opt("occlusion_texture", "object", "Ambient occlusion map (R channel); strength 0..=1. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
             Field::opt("emissive_texture", "object", "Emissive map (sRGB; multiplied by emissive). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_texture", "object", "Anisotropy direction map (KHR_materials_anisotropy: R, G the direction in the tangent frame from -1..1 as 0..1, B strength; hair flow). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_strength", "number", "Anisotropy strength (KHR_materials_anisotropy). Default 1 with an anisotropy_texture, else 0.").range(0.0, 1.0),
+            Field::opt("anisotropy_rotation", "number", "Rotation of the anisotropy direction from the tangent, radians.").def("0").range(-1e3, 1e3),
             Field::opt("clear_textures", "string[]", "Texture maps to remove from the material.")
-                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive"]),
+                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive", "anisotropy"]),
             Field::opt("emissive", "number[3]", "Linear emissive colour [r,g,b], each 0..=1 (new materials: black).").range(0.0, 1.0),
             Field::opt("emissive_strength", "number", "Multiplies emissive (KHR_materials_emissive_strength).").def("1").range(0.0, 1e6),
             Field::opt("alpha_mode", "string", "opaque, mask (cut out where alpha < alpha_cutoff: leaves, fences) or blend. Default: blend when the colour's alpha is below 1, else opaque.")
@@ -1451,8 +1461,9 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("atlas_grid", "int[2]", "Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class.").def("[8, 2]"),
             Field::opt("min_width", "number", "Narrowest card.").def("0.002").range(0.0, 1e9),
             Field::opt("max_width", "number", "Widest card; 0: no limit.").def("0").range(0.0, 1e9),
+            Field::opt("bake", "object", "Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults.").children(HAIR_BAKE_FIELDS),
         ],
-        example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60]}"#,
+        example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}"#,
     },
 ];
 

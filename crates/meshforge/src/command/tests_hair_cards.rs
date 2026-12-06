@@ -174,3 +174,75 @@ fn errors_and_budget() {
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert!(s.object("hair_cards_lod0").is_none());
 }
+
+#[test]
+fn baked_textures_go_into_gltf() {
+    let mut s = furry();
+    let e = err(
+        &mut s,
+        json!({"op":"hair_cards","object":"hair","bake":{"size":[8,8]}}),
+    );
+    assert_eq!(e["field"], "bake.size", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"hair_cards","object":"hair","bake":{"alpha_cutoff":2}}),
+    );
+    assert_eq!(e["field"], "bake.alpha_cutoff", "{e}");
+    assert!(s.materials().is_empty(), "a failed bake changes nothing");
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_cards","object":"hair","bake":{"size":[256,128],"alpha_cutoff":0.25}}),
+    );
+    let hc = &r["hair_cards"];
+    assert_eq!(hc["material"], "hair_cards", "{r}");
+    assert_eq!(
+        hc["images"],
+        json!(["hair_cards_color", "hair_cards_flow", "hair_cards_data"])
+    );
+    let m = &s.materials()[0];
+    assert_eq!(m.base_color_texture.as_ref().unwrap().image, "hair_cards_color");
+    assert_eq!(m.anisotropy_texture.as_ref().unwrap().image, "hair_cards_flow");
+    assert_eq!(m.alpha_cutoff, Some(0.25));
+    assert!(m.double_sided);
+    // Every level uses the material.
+    for n in ["hair_cards_lod0", "hair_cards_lod1", "hair_cards_lod2"] {
+        let mesh = &s.object(n).unwrap().mesh;
+        let layer = mesh
+            .attr(crate::attr::AttrDomain::Face, crate::attr::MATERIAL)
+            .and_then(|a| a.as_i32())
+            .unwrap();
+        assert!(layer.iter().all(|&x| x == 0), "{n}");
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"export_glb","objects":["hair_cards_lod0"]}),
+    );
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    assert!(
+        doc["extensionsUsed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("KHR_materials_anisotropy")),
+        "{}",
+        doc["extensionsUsed"]
+    );
+    let mj = &doc["materials"][0];
+    assert_eq!(mj["alphaMode"], "MASK");
+    assert_eq!(mj["doubleSided"], true);
+    let an = &mj["extensions"]["KHR_materials_anisotropy"];
+    assert_eq!(an["anisotropyStrength"], 1.0, "{an}");
+    assert!(an["anisotropyTexture"]["index"].is_u64(), "{an}");
+    // Colour and flow are exported (the data map stays in the session).
+    assert_eq!(doc["images"].as_array().unwrap().len(), 2);
+    let set = crate::io::gltf::read_material_set(&glb, None).unwrap();
+    let gm = &set.materials[0];
+    let bc = &set.images[gm.base_color_texture.unwrap().image];
+    let h = crate::io::image::sniff(bc.data.as_ref().unwrap()).unwrap();
+    assert_eq!((h.width, h.height), (256, 128));
+    // Import keeps the anisotropy map.
+    let an = gm.anisotropy_texture.expect("anisotropy map read back");
+    assert_eq!(set.images[an.image].name, "hair_cards_flow");
+    assert_eq!(gm.anisotropy_strength, 1.0);
+}

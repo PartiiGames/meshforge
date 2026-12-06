@@ -588,6 +588,15 @@ pub enum Command {
         /// Emissive map (sRGB; multiplied by `emissive`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy direction map (`KHR_materials_anisotropy`; hair flow).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy strength 0..=1 (default 1 with a map, else 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_strength: Option<f32>,
+        /// Rotation of the anisotropy direction, radians (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_rotation: Option<f32>,
         /// Texture maps to remove from the material.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_textures: Option<Vec<TextureMap>>,
@@ -1854,7 +1863,29 @@ pub enum Command {
         /// Widest card (default 0: no limit).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_width: Option<f32>,
+        /// Bake card textures from the strands and give the levels one
+        /// textured material (absent: no textures).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bake: Option<HairCardsBake>,
     },
+}
+
+/// `hair_cards` `bake` options.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairCardsBake {
+    /// Atlas size in pixels `[width, height]` (default `[1024, 512]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// Per-strand brightness variation 0..=1 (default 0.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_variation: Option<f32>,
+    /// Seed of the per-strand variation and ids (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// The material's alpha cutoff (default 0.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
 }
 
 /// `place` contact rule.
@@ -3685,6 +3716,12 @@ pub struct HairCardsInfo {
     pub triangles: Vec<u32>,
     /// Atlas grid `[columns, rows]` the UVs use.
     pub atlas_grid: [u32; 2],
+    /// With `bake`: the material every level uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// With `bake`: the baked images (colour + alpha, flow, data).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// Session limits.
@@ -3729,6 +3766,15 @@ pub struct MaterialInfo {
     /// Emissive map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<TextureSlot>,
+    /// Anisotropy direction map (`KHR_materials_anisotropy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_texture: Option<TextureSlot>,
+    /// Anisotropy strength (absent: 1 with a map, else 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_strength: Option<f32>,
+    /// Anisotropy rotation, radians (absent: 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_rotation: Option<f32>,
     /// Linear emissive colour (absent = black).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<[f32; 3]>,

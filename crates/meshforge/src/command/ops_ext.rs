@@ -230,7 +230,7 @@ impl Session {
 
     /// Index of a material equal to `m` (by name and values), or a new one
     /// (renamed `name.1`, ... if the name is taken by a different material).
-    fn intern_material(&mut self, m: MaterialInfo) -> usize {
+    pub(super) fn intern_material(&mut self, m: MaterialInfo) -> usize {
         let same = |x: &MaterialInfo| {
             MaterialInfo {
                 name: m.name.clone(),

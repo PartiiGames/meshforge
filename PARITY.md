@@ -20,7 +20,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Hand-marked seams, pins, stitch, align, relax | planned |
 | UVs | Lightmap pack, texel density, UDIM tiles | planned |
 | Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
-| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
+| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive, anisotropy via KHR_materials_anisotropy), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
 | Hair | Hair cards | experimental |
@@ -29,7 +29,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Strands drawn in `meshforge preview` (CPU strand renderer: Chiang fibre model, deep opacity shadows, scored against Cycles in bench-hair-look) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, snake hook, grow/shrink, cut, pinch, puff, smooth, slide, selection paint; masks on every brush) | works |
-| Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF) baked card textures and fur shells/fins in the library (textures in glTF next) |
+| Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF; `bake`: colour + alpha and flow textures and a material in the glTF); fur shells/fins in the library (command next) |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 

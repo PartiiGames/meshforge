@@ -280,6 +280,16 @@ pub struct Material {
     pub occlusion_texture: Option<TextureRef>,
     /// `emissiveTexture` (sRGB; multiplied by `emissive`).
     pub emissive_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` direction map (red, green: direction in
+    /// the tangent frame, mapped from -1..1 to 0..1; blue: strength). Hair
+    /// cards use it for the strand flow.
+    pub anisotropy_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` strength, 0..=1 (written when above 0 or
+    /// with a map).
+    pub anisotropy_strength: f32,
+    /// `KHR_materials_anisotropy` rotation of the direction, radians
+    /// (counter-clockwise from the tangent).
+    pub anisotropy_rotation: f32,
     /// Linear `emissiveFactor`.
     pub emissive: [f32; 3],
     /// `KHR_materials_emissive_strength` (1 = not written).
@@ -307,6 +317,9 @@ impl Default for Material {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            anisotropy_texture: None,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
             emissive: [0.0; 3],
             emissive_strength: 1.0,
             alpha_mode: None,
@@ -319,14 +332,15 @@ impl Default for Material {
 
 impl Material {
     /// The texture slots, in a fixed order: base colour, metallic-roughness,
-    /// normal, occlusion, emissive.
-    pub fn textures(&self) -> [Option<&TextureRef>; 5] {
+    /// normal, occlusion, emissive, anisotropy.
+    pub fn textures(&self) -> [Option<&TextureRef>; 6] {
         [
             self.base_color_texture.as_ref(),
             self.metallic_roughness_texture.as_ref(),
             self.normal_texture.as_ref(),
             self.occlusion_texture.as_ref(),
             self.emissive_texture.as_ref(),
+            self.anisotropy_texture.as_ref(),
         ]
     }
 }
@@ -375,6 +389,16 @@ fn material_json(
         v["doubleSided"] = json!(true);
     }
     let mut ext = m.extensions.clone();
+    if m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some() {
+        let mut a = json!({ "anisotropyStrength": m.anisotropy_strength });
+        if m.anisotropy_rotation != 0.0 {
+            a["anisotropyRotation"] = json!(m.anisotropy_rotation);
+        }
+        if let Some(t) = &m.anisotropy_texture {
+            a["anisotropyTexture"] = tw.info(t, None, images, bin)?;
+        }
+        ext.insert(ANISOTROPY.into(), a);
+    }
     if m.emissive_strength != 1.0 {
         ext.insert(
             EMISSIVE_STRENGTH.into(),
@@ -388,6 +412,7 @@ fn material_json(
 }
 
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+const ANISOTROPY: &str = "KHR_materials_anisotropy";
 
 /// Size of what was exported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1025,6 +1050,11 @@ fn build_document(
             if m.emissive_strength != 1.0 && !used.contains(&EMISSIVE_STRENGTH) {
                 used.push(EMISSIVE_STRENGTH);
             }
+            if (m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some())
+                && !used.contains(&ANISOTROPY)
+            {
+                used.push(ANISOTROPY);
+            }
             for k in m.extensions.keys() {
                 if !used.contains(&k.as_str()) {
                     used.push(k);
@@ -1256,6 +1286,7 @@ pub fn read_material_set(
             &mut m.normal_texture,
             &mut m.occlusion_texture,
             &mut m.emissive_texture,
+            &mut m.anisotropy_texture,
         ] {
             if slot.is_some_and(|t| !usable.get(t.image).copied().unwrap_or(false)) {
                 warnings.push(format!(
@@ -1317,16 +1348,23 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
             let normal_texture = tex(m.get("normalTexture"), Some("scale"));
             let occlusion_texture = tex(m.get("occlusionTexture"), Some("strength"));
             let emissive_texture = tex(m.get("emissiveTexture"), None);
-            if dropped > 0 {
-                warnings.push(format!(
-                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
-                ));
-            }
             let mut extensions = Map::new();
             let mut emissive_strength = 1.0;
+            let (mut anisotropy_texture, mut anisotropy_strength, mut anisotropy_rotation) =
+                (None, 0.0f32, 0.0f32);
             if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
                 for (k, v) in ext {
-                    if k == EMISSIVE_STRENGTH {
+                    if k == ANISOTROPY {
+                        let num = |key: &str| {
+                            v.get(key)
+                                .and_then(Value::as_f64)
+                                .map(|x| x as f32)
+                                .filter(|x| x.is_finite())
+                        };
+                        anisotropy_strength = num("anisotropyStrength").unwrap_or(0.0).clamp(0.0, 1.0);
+                        anisotropy_rotation = num("anisotropyRotation").unwrap_or(0.0);
+                        anisotropy_texture = tex(v.get("anisotropyTexture"), None);
+                    } else if k == EMISSIVE_STRENGTH {
                         emissive_strength = v
                             .get("emissiveStrength")
                             .and_then(Value::as_f64)
@@ -1340,6 +1378,11 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                     }
                 }
             }
+            if dropped > 0 {
+                warnings.push(format!(
+                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
+                ));
+            }
             Material {
                 base_color,
                 metallic: f("metallicFactor", 1.0),
@@ -1349,6 +1392,9 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 emissive,
                 emissive_strength,
                 alpha_mode: m

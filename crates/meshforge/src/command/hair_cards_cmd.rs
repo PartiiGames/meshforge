@@ -1,10 +1,58 @@
 //! `hair_cards`: game hair cards from a hair object
 //! ([`crate::hair_cards`]), one mesh object per level of detail.
 
+use super::texture_cmd::{
+    AlphaModeArg, SessionImage, TextureSlot, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES,
+};
 use super::types::*;
 use super::{Saved, Session};
-use crate::hair_cards::{self, CardOptions, CardsError, MAX_CARDS, MAX_LODS, MAX_SEGMENTS};
+use crate::attr::{AttrData, AttrDomain, MATERIAL};
+use crate::hair_cards::{self, bake, CardOptions, CardsError, StrandsRef, MAX_CARDS, MAX_LODS, MAX_SEGMENTS};
+use crate::io::{gltf, png_encode};
 use crate::strands::Surface;
+
+/// Checked `bake` options.
+struct BakePlan {
+    opts: bake::BakeOptions,
+    cutoff: f32,
+}
+
+fn bake_plan(b: &HairCardsBake) -> Result<BakePlan, CommandError> {
+    let mut opts = bake::BakeOptions::default();
+    if let Some(sz) = b.size {
+        if sz.iter().any(|&v| !(16..=4096).contains(&v)) || sz[0] as u64 * sz[1] as u64 > 1 << 23 {
+            return Err(CommandError::invalid_with(
+                "bake.size",
+                format!("each side must be 16..=4096, at most 8 Mi pixels, got {sz:?}"),
+                "[1024, 512]",
+                "",
+            ));
+        }
+        opts.size = sz;
+    }
+    if let Some(v) = b.color_variation {
+        if !(v.is_finite() && (0.0..=1.0).contains(&v)) {
+            return Err(CommandError::invalid("bake.color_variation", format!("must be 0..=1, got {v}")));
+        }
+        opts.color_variation = v;
+    }
+    if let Some(v) = b.seed {
+        opts.seed = v;
+    }
+    let cutoff = b.alpha_cutoff.unwrap_or(0.3);
+    if !(cutoff.is_finite() && (0.0..=1.0).contains(&cutoff)) {
+        return Err(CommandError::invalid("bake.alpha_cutoff", format!("must be 0..=1, got {cutoff}")));
+    }
+    Ok(BakePlan { opts, cutoff })
+}
+
+/// Encodes 8-bit RGBA / RGB pixels as PNG.
+fn png(w: u32, h: u32, color: png_encode::PngColor, data: &[u8]) -> Result<Vec<u8>, CommandError> {
+    png_encode::encode(w, h, color, data).map_err(|e| CommandError::OpFailed {
+        op: "hair_cards".into(),
+        reason: format!("PNG encoding failed: {}", e.0),
+    })
+}
 
 /// Default cards for `n` strands at the finest level (the library's
 /// automatic count).
@@ -53,6 +101,7 @@ impl Session {
             atlas_grid,
             min_width,
             max_width,
+            bake,
         } = cmd
         else {
             unreachable!("hair_cards_cmd takes hair_cards");
@@ -106,6 +155,7 @@ impl Session {
                 *slot = v;
             }
         }
+        let plan = bake.as_ref().map(bake_plan).transpose()?;
         let base = match name {
             Some(n) => {
                 if n.trim().is_empty() {
@@ -151,8 +201,76 @@ impl Session {
                 k += 1;
             }
         };
+        // Baked textures: three images and one material for every level.
+        let mut material: Option<(usize, Vec<String>)> = None;
+        if let Some(plan) = &plan {
+            let curves = &hair.curves;
+            let s = StrandsRef {
+                offsets: &curves.offsets,
+                positions: &curves.positions,
+                radius: &curves.width,
+                root_normals: &[],
+            };
+            let colors: Vec<[f32; 3]> = (0..curves.len()).map(|i| curves.color_of(i)).collect();
+            let tex = bake::bake(s, &colors, &h, o.atlas_grid, &plan.opts);
+            let (w, hh) = (tex.width, tex.height);
+            let flow_rgb: Vec<u8> = tex.flow.iter().flat_map(|f| [f[0], f[1], 255]).collect();
+            let files = [
+                ("color", png(w, hh, png_encode::PngColor::Rgba, tex.base_color_rgba().as_flattened())?),
+                ("flow", png(w, hh, png_encode::PngColor::Rgb, &flow_rgb)?),
+                ("data", png(w, hh, png_encode::PngColor::Rgba, tex.data_rgba().as_flattened())?),
+            ];
+            let bytes: usize = files.iter().map(|f| f.1.len()).sum();
+            if self.images.len() + files.len() > MAX_IMAGES
+                || files.iter().any(|f| f.1.len() > MAX_IMAGE_BYTES)
+                || self.total_image_bytes() + bytes > MAX_TOTAL_IMAGE_BYTES
+            {
+                return Err(CommandError::OpFailed {
+                    op: op.into(),
+                    reason: format!(
+                        "the baked images would exceed the session's image limits ({MAX_IMAGES} images, {} MB in all); use a smaller bake.size",
+                        MAX_TOTAL_IMAGE_BYTES >> 20
+                    ),
+                });
+            }
+            let mut image_names = Vec::new();
+            for (suffix, bytes) in files {
+                let n = self.unique_image_name(&format!("{base}_{suffix}"));
+                self.images.push(SessionImage {
+                    name: n.clone(),
+                    image: gltf::Image::embedded(&n, bytes),
+                    width: w,
+                    height: hh,
+                });
+                image_names.push(n);
+            }
+            let slot = |image: &String| TextureSlot {
+                image: image.clone(),
+                ..Default::default()
+            };
+            self.materials_snapshot(tx);
+            let mi = self.intern_material(MaterialInfo {
+                name: base.clone(),
+                index: self.materials.len(),
+                color: [1.0; 4],
+                metallic: 0.0,
+                roughness: 0.6,
+                base_color_texture: Some(slot(&image_names[0])),
+                anisotropy_texture: Some(slot(&image_names[1])),
+                alpha_mode: Some(AlphaModeArg::Mask),
+                alpha_cutoff: Some(plan.cutoff),
+                double_sided: true,
+                ..Default::default()
+            });
+            material = Some((mi, image_names));
+        }
         for (lod, n) in h.lods.iter().zip(&names) {
-            self.insert_object(tx, n.clone(), lod.to_mesh(), None);
+            let mut mesh = lod.to_mesh();
+            if let Some((mi, _)) = &material {
+                let nf = mesh.face_slots();
+                let _ = mesh.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![*mi as i32; nf]));
+            }
+            self.insert_object(tx, n.clone(), mesh, None);
         }
         let first = self.objects.len() - h.lods.len();
         let mut res = self.base_result(op, first);
@@ -165,6 +283,8 @@ impl Session {
             cards: h.report.cards.clone(),
             triangles: h.report.triangles.clone(),
             atlas_grid: o.atlas_grid,
+            material: material.as_ref().map(|(mi, _)| self.materials[*mi].name.clone()),
+            images: material.map(|m| m.1).unwrap_or_default(),
         });
         if h.report.skipped > 0 {
             res.warnings.push(format!(

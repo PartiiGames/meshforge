@@ -214,6 +214,17 @@ For game code written against rc.1, the short upgrade guide is
   `silhouette::compare_textured` applies the alpha at a cutoff. Cards now
   keep their width towards the tip (taper limit, and strand tips that end
   near a row count towards its width).
+- `hair_cards` `bake`: card textures baked from the strands into three
+  session images (`<name>_color` base colour + alpha, `<name>_flow` strand
+  flow, `<name>_data` depth / root-tip / id / alpha) and one material on
+  every level (colour map, `alpha_mode` mask at `alpha_cutoff` 0.3, double
+  sided, the flow as its anisotropy map), so exported cards carry their
+  textures. Keys `size`, `color_variation`, `seed`, `alpha_cutoff`.
+- `KHR_materials_anisotropy` in glTF export and import
+  (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
+  anisotropy_rotation}`), and `set_material` `anisotropy_texture`,
+  `anisotropy_strength`, `anisotropy_rotation` (`clear_textures`
+  `anisotropy`).
 - `io::png_encode::encode`: 8-bit grey / RGB / RGBA PNG; deflate-compressed
   with the `png` feature (miniz_oxide, now on by default; one feature shared
   with the PNG decoder `io::png`), stored blocks without it.
