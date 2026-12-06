@@ -166,6 +166,17 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Normal and height bake, high to low** (`bake_normal` command,
+  `bake::bake_normal`): normals of detailed source objects onto an object's
+  UV set, tangent space (MikkTSpace as glTF and Blender read it, green up;
+  the per-texel frame is inverted exactly) or object space, cage
+  `extrusion` and `max_distance` like Blender's selected-to-active bake,
+  optional footprint samples, misses counted (they keep the object's own
+  normal), optional 16-bit height map. New dependency `bevy_mikktspace`
+  (Zlib AND (MIT OR Apache-2.0), no dependencies) behind `bake`. Bench rows
+  `bake_normal_terrain_1k` (tangent) and `_object` against Cycles' NORMAL
+  bake (selected to active), judged by the angle to Blender's normals and,
+  in object space, to the analytic surface normal.
 - **Ambient-occlusion bake** (`bake_ao` command, `meshforge::bake`, cargo
   feature `bake`, in the defaults and the full wasm): ray-traced AO into an
   object's UV set (cosine-weighted rays on the crate BVH, a scrambled Sobol

@@ -22,6 +22,8 @@
 //! convention `uv0` uses, so the PNG lines up with the exported model.
 
 mod ao;
+mod normal;
+pub(crate) mod tangent;
 pub mod dilate;
 pub mod metrics;
 pub mod png;
@@ -29,6 +31,7 @@ pub(crate) mod raster;
 pub(crate) mod sample;
 
 pub use ao::{bake_ao, AoOptions};
+pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};
 pub use metrics::{psnr_masked, ssim_masked};
 pub use png::encode_png;
@@ -132,6 +135,37 @@ impl BakeSurface {
     }
 }
 
+impl BakeSurface {
+    /// Checks lengths, indices and the coordinate limit. `uvs` may be empty
+    /// when `need_uv` is false (a surface that is only sampled, never baked into).
+    pub fn validate(&self, need_uv: bool) -> Result<(), BakeError> {
+        if self.tris.is_empty() {
+            return Err(BakeError::Empty);
+        }
+        let n = self.positions.len();
+        if self.normals.len() != n || (self.uvs.len() != n && (need_uv || !self.uvs.is_empty())) {
+            return Err(BakeError::Invalid(
+                "surface",
+                "normals and uvs must have one entry per position".into(),
+            ));
+        }
+        if let Some(t) = self.tris.iter().find(|t| t.iter().any(|&i| i as usize >= n)) {
+            return Err(BakeError::Invalid("surface", format!("triangle {t:?} indexes past {n} positions")));
+        }
+        if !self
+            .positions
+            .iter()
+            .all(|p| p.iter().all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE))
+        {
+            return Err(BakeError::Invalid(
+                "positions",
+                format!("every coordinate must be finite and within ±{:e}", crate::MAX_COORDINATE),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A baked map: `channels` floats per texel, row-major, row 0 at the top,
 /// plus a coverage mask ([`MASK_EMPTY`], [`MASK_BAKED`], [`MASK_MARGIN`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +197,64 @@ impl BakeImage {
     pub fn to_png(&self, depth: u8) -> Vec<u8> {
         encode_png(&self.data, self.width, self.height, self.channels, depth)
     }
+}
+
+/// True for a (nearly) unit vector; false for zero or NaN.
+#[inline]
+pub(crate) fn is_unit(v: Vec3) -> bool {
+    crate::math::dot(v, v) > 0.5
+}
+
+/// Rows per band (the unit of parallel work and of raster scratch memory).
+const BAND: u32 = 8;
+
+/// Rasterises `surface`'s UV layout into a `w × h` image of `channels`
+/// floats per texel and calls `f(texel, triangle, (w1, w2), out)` for every
+/// covered texel (`texel` = `y · w + x`; `out` = its `channels` floats).
+/// `f` returns false to leave the texel unbaked. Bands of rows run in
+/// parallel with `rayon`; the result does not depend on it. Returns the
+/// data and the coverage mask ([`MASK_BAKED`] where `f` returned true).
+pub(crate) fn bake_bands<F>(surface: &BakeSurface, w: u32, h: u32, channels: usize, f: F) -> (Vec<f32>, Vec<u8>)
+where
+    F: Fn(u64, u32, [f32; 2], &mut [f32]) -> bool + Sync,
+{
+    let bins = raster::Bins::new(&surface.uvs, &surface.tris, w, h, BAND);
+    let band = |b: usize| -> (Vec<f32>, Vec<u8>) {
+        let (y0, rows) = bins.band_rows(b);
+        let len = (rows * w) as usize;
+        let mut tri = vec![raster::EMPTY; len];
+        let mut bary = vec![[0.0f32; 2]; len];
+        bins.raster_band(b, &surface.uvs, &surface.tris, &mut tri, &mut bary);
+        let mut val = vec![0.0f32; len * channels];
+        let mut mask = vec![MASK_EMPTY; len];
+        for i in 0..len {
+            if tri[i] == raster::EMPTY {
+                continue;
+            }
+            let texel = y0 as u64 * w as u64 + i as u64;
+            if f(texel, tri[i], bary[i], &mut val[i * channels..(i + 1) * channels]) {
+                mask[i] = MASK_BAKED;
+            } else {
+                val[i * channels..(i + 1) * channels].fill(0.0);
+            }
+        }
+        (val, mask)
+    };
+    let nb = bins.num_bands();
+    #[cfg(feature = "rayon")]
+    let parts: Vec<(Vec<f32>, Vec<u8>)> = {
+        use rayon::prelude::*;
+        (0..nb).into_par_iter().map(band).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let parts: Vec<(Vec<f32>, Vec<u8>)> = (0..nb).map(band).collect();
+    let mut data = Vec::with_capacity((w * h) as usize * channels);
+    let mut mask = Vec::with_capacity((w * h) as usize);
+    for (v, m) in parts {
+        data.extend_from_slice(&v);
+        mask.extend_from_slice(&m);
+    }
+    (data, mask)
 }
 
 /// Checks a bake image size.

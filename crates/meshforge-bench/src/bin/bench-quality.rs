@@ -1037,6 +1037,7 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
+        "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
@@ -1084,6 +1085,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     }
     if op == "bake_ao" {
         return bake_case(case, &bdir, &mdir);
+    }
+    if op == "bake_normal" {
+        return normal_case(case, &bdir, &mdir);
     }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
@@ -1954,6 +1958,7 @@ fn meshforge_bench_sha(b: &[u8]) -> String {
 struct Raw {
     w: usize,
     h: usize,
+    c: usize,
     data: Vec<f32>,
     mask: Vec<u8>,
 }
@@ -1966,14 +1971,14 @@ fn load_raw(p: &Path) -> Result<Raw, String> {
     }
     let (w, h, c) = (u(0), u(1), u(2));
     let n = w * h;
-    if c != 1 || b.len() != 12 + n * 4 + n {
+    if !(c == 1 || c == 3) || b.len() != 12 + n * c * 4 + n {
         return Err(format!("{}: bad size or channels", p.display()));
     }
-    let data = b[12..12 + n * 4]
+    let data = b[12..12 + n * c * 4]
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
         .collect();
-    Ok(Raw { w, h, data, mask: b[12 + n * 4..].to_vec() })
+    Ok(Raw { w, h, c, data, mask: b[12 + n * c * 4..].to_vec() })
 }
 
 fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
@@ -2064,4 +2069,108 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
 
 fn r6(x: f64) -> f64 {
     if x.is_finite() { (x * 1e6).round() / 1e6 } else { x }
+}
+
+/// Coverage mask of our bake shrunk by one texel (UV borders excluded).
+fn inner_mask(m: &Raw) -> Vec<bool> {
+    use meshforge::bake::MASK_BAKED;
+    let (w, h) = (m.w, m.h);
+    let mut mask = vec![false; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            mask[i] = [i, i - 1, i + 1, i - w, i + w].iter().all(|&j| m.mask[j] == MASK_BAKED);
+        }
+    }
+    mask
+}
+
+fn decode_n(d: &[f32], i: usize) -> [f64; 3] {
+    let v = [0, 1, 2].map(|k| d[i * 3 + k] as f64 * 2.0 - 1.0);
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+    v.map(|x| x / l)
+}
+
+fn angle_stats(mut a: Vec<f64>) -> Value {
+    if a.is_empty() {
+        return json!(null);
+    }
+    a.sort_by(|x, y| x.total_cmp(y));
+    let mean = a.iter().sum::<f64>() / a.len() as f64;
+    let p95 = a[((a.len() as f64 * 0.95) as usize).min(a.len() - 1)];
+    json!({ "mean_deg": r6(mean), "p95_deg": r6(p95), "max_deg": r6(*a.last().unwrap()), "texels": a.len() })
+}
+
+fn normal_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h, b.c) != (m.w, m.h, m.c) || m.c != 3 {
+        return Err(format!("{name}: image sizes or channels differ"));
+    }
+    let mask = inner_mask(&m);
+    let ang = |a: [f64; 3], c: [f64; 3]| (a[0] * c[0] + a[1] * c[1] + a[2] * c[2]).clamp(-1.0, 1.0).acos().to_degrees();
+    let diffs: Vec<f64> = (0..m.w * m.h).filter(|&i| mask[i]).map(|i| ang(decode_n(&m.data, i), decode_n(&b.data, i))).collect();
+    let vs = angle_stats(diffs);
+    let q = &case["quality"];
+    let (tm, tp) = (q["tol_mean_deg"].as_f64().unwrap_or(1.0), q["tol_p95_deg"].as_f64().unwrap_or(3.0));
+    let (mean, p95) = (vs["mean_deg"].as_f64().unwrap_or(f64::NAN), vs["p95_deg"].as_f64().unwrap_or(f64::NAN));
+    let mut metrics = json!({ "meshforge_vs_blender": vs });
+    let mut summary = format!("ours vs Blender: mean {mean:.3}°, p95 {p95:.3}°");
+    let mut notes = vec![
+        "mask: texels whose centre and 4 neighbours lie in a UV triangle (margin and UV borders excluded)".to_string(),
+    ];
+    let mut verdict = if mean <= tm && p95 <= tp { "within tolerance" } else { "differs" }.to_string();
+    if q["analytic_terrain"].as_bool() == Some(true) {
+        // Object space: the analytic normal of the high terrain under the
+        // texel (vertical projection from the texel's UV, which is planar:
+        // x = u·s − s/2, y = s/2 − v·s), for both sides.
+        let h = &case["op_params"]["high"];
+        let (amp, detail) = (h["amp"].as_f64().unwrap_or(0.3), h["detail"].as_f64().unwrap_or(0.0));
+        let s = case["input"]["params"]["size"].as_f64().unwrap_or(2.0);
+        let z = |x: f64, y: f64| {
+            let mut z = amp * ((3.0 * x + 0.5).sin() * (2.5 * y).cos() + 0.5 * (7.0 * x).sin() * (6.0 * y + 1.0).sin()
+                + 0.25 * (11.0 * x - 9.0 * y).cos());
+            if detail != 0.0 {
+                z += detail * ((40.0 * x).sin() * (37.0 * y).sin() + 0.5 * (90.0 * x + 60.0 * y).sin());
+            }
+            z
+        };
+        let refn = |i: usize| {
+            let (u, v) = (((i % m.w) as f64 + 0.5) / m.w as f64, ((i / m.w) as f64 + 0.5) / m.h as f64);
+            let (x, y) = (u * s - s / 2.0, s / 2.0 - v * s);
+            let e = 1e-5;
+            let (dx, dy) = ((z(x + e, y) - z(x - e, y)) / (2.0 * e), (z(x, y + e) - z(x, y - e)) / (2.0 * e));
+            let l = (dx * dx + dy * dy + 1.0).sqrt();
+            [-dx / l, -dy / l, 1.0 / l]
+        };
+        let idx: Vec<usize> = (0..m.w * m.h).filter(|&i| mask[i]).collect();
+        let am = angle_stats(idx.iter().map(|&i| ang(decode_n(&m.data, i), refn(i))).collect());
+        let ab = angle_stats(idx.iter().map(|&i| ang(decode_n(&b.data, i), refn(i))).collect());
+        summary += &format!(
+            " · vs analytic normal: mean {:.3}° / {:.3}°, p95 {:.3}° / {:.3}° (ours / Blender)",
+            am["mean_deg"].as_f64().unwrap_or(f64::NAN), ab["mean_deg"].as_f64().unwrap_or(f64::NAN),
+            am["p95_deg"].as_f64().unwrap_or(f64::NAN), ab["p95_deg"].as_f64().unwrap_or(f64::NAN)
+        );
+        let better = am["mean_deg"].as_f64() <= ab["mean_deg"].as_f64().map(|x| x * 1.0001)
+            && am["p95_deg"].as_f64() <= ab["p95_deg"].as_f64().map(|x| x * 1.0001);
+        metrics["vs_analytic"] = json!({ "meshforge": am, "blender": ab });
+        notes.push("analytic reference: the continuous terrain's normal under the texel (vertical projection; both bakers cast along the low normal, so neither is exact)".into());
+        if verdict == "differs" && better {
+            verdict = "within tolerance".into();
+            notes.push("ours differs from Blender but is no farther from the analytic normal".into());
+        }
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
 }

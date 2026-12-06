@@ -104,8 +104,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
-| `image` | `load_image`, `bake_ao`: `{name, mime, width, height, bytes, uri?, loaded}` |
-| `bake` | `bake_ao`: `{map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}` |
+| `image` | `load_image`, `bake_ao`, `bake_normal`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_ao` / `bake_normal`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO) or `misses`, `height_image`, `height_range` (normal) |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1954,6 +1954,38 @@ Warns when no texel centre falls in a UV triangle (empty image). Errors:
 width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
 not 8 or 16; (`image`) empty, or over the session's image limits. Builds
 without the `bake` cargo feature answer `unsupported_op`.
+
+### bake_normal
+
+The high-to-low bake: a normal map of detailed `source` objects (a
+sculpt, a dense scan, a boolean-heavy model) on `object`'s UV set `uv`, so
+a light model looks detailed. From every texel a ray starts `extrusion`
+outside the object (default 1% of its bounding-box diagonal: raise it until
+the source fits inside that cage) and runs inward along the object's
+normal; the first source surface it hits within `max_distance` (0 =
+unlimited) gives the normal stored. `space`: `tangent` (default:
+MikkTSpace as glTF, Blender and game engines read it, green up) or
+`object`. `samples` (default 1) spreads that many rays over each texel to
+smooth edges. A texel whose rays miss keeps the object's own normal and is
+counted in `misses` (a warning when over 10%). `height_image` also stores a
+16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
+height_range)` for source surfaces `h` outside / inside it (`height_range`
+default: the largest height found, reported). Use the normal map as
+`set_material`'s `normal_texture`. Like `bake_ao`: `image` default
+`<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
+`bit_depth`, `apply_modifiers`; not an undo step.
+
+```json
+{"op":"bake_normal","object":"box","source":["plank"],"size":256,"extrusion":0.1,"height_image":"box_height"}
+```
+
+Result: `{"op":"bake_normal","image":{"name":"box_normal","mime":"image/png","width":256,"height":256,...},"bake":{"map":"normal","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"misses":30000,"height_image":"box_height","height_range":0.4},...}`
+
+Errors: `unknown_object` (the object or a source); `invalid_argument`
+(field `source`) empty or naming the object itself; (`extrusion`,
+`max_distance`) negative; (`samples`) outside 1..=256; (`height_image`)
+empty or the normal map's own name; (`height_range`) not > 0; and the
+`bake_ao` errors for `uv`, `size`, `margin`, `bit_depth`, `image`.
 
 ### create_skeleton / auto_weights / transfer_weights
 

@@ -453,6 +453,30 @@
       "expect": { "verts": 263169, "edges": 526336, "faces": 262144 }
     },
     {
+      "name": "bake_normal_terrain_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 64, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_normal",
+      "op_params": { "size": 1024, "space": "tangent", "extrusion": 0.05, "max_distance": 0.1, "samples": 1, "margin": 16,
+                     "high": { "n": 1024, "amp": 0.3, "detail": 0.02 } },
+      "max_repeat": 3,
+      "quality": { "tol_mean_deg": 1.0, "tol_p95_deg": 3.0 },
+      "expect": { "verts": 4225, "edges": 8320, "faces": 4096 }
+    },
+    {
+      "name": "bake_normal_terrain_1k_object",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 64, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_normal",
+      "op_params": { "size": 1024, "space": "object", "extrusion": 0.05, "max_distance": 0.1, "samples": 1, "margin": 16,
+                     "high": { "n": 1024, "amp": 0.3, "detail": 0.02 } },
+      "max_repeat": 3,
+      "quality": { "tol_mean_deg": 1.0, "tol_p95_deg": 3.0, "analytic_terrain": true },
+      "expect": { "verts": 4225, "edges": 8320, "faces": 4096 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

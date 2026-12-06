@@ -422,14 +422,14 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "terrain" => {
             let mut g = gen_grid(u(&p, "n")?, f(&p, "size", 2.0), [0.0; 3]);
-            let amp = f(&p, "amp", 0.3);
+            let (amp, detail) = (f(&p, "amp", 0.3), f(&p, "detail", 0.0));
             // Recompute from the f64 grid coordinates, as blender_bench.py does.
             let (n, size) = (u(&p, "n")? as f64, f(&p, "size", 2.0));
             let w = n as usize + 1;
             for (k, q) in g.pos.iter_mut().enumerate() {
                 let (i, j) = ((k % w) as f64, (k / w) as f64);
                 let (x, y) = (-size / 2.0 + size * i / n, -size / 2.0 + size * j / n);
-                q[2] = bake::terrain_z(x, y, amp) as f32;
+                q[2] = bake::terrain_z(x, y, amp, detail) as f32;
             }
             Ok(g)
         }
@@ -679,6 +679,19 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     let img = r?;
                     let extra = bake::image_extra(&img, &p2);
                     Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_normal" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            // The high surface is built once, untimed (Blender's is a separate object too).
+            let high = bake::normal_high(&p, input)?;
+            Ok((
+                "meshforge::bake::bake_normal (cage rays along -n, closest hit on the high BVH, high's interpolated normal, MikkTSpace frame inverted per texel, extend margin; includes low surface, tangents and BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_normal(&mut m, &p2, &inp, &high));
+                    let r = r?;
+                    Ok((t, m, bake::normal_extra(&r, &p2)))
                 }),
             ))
         }
@@ -1136,6 +1149,17 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_normal" {
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let high = bake::normal_high(&p, &case["input"])?;
+        let r = bake::run_normal(&mut m, &p, &case["input"], &high)?;
+        if r.misses as u64 != extra["misses"].as_u64().unwrap_or(u64::MAX) {
+            return Err("bake_normal: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), r.normal.to_png(16)).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &r.normal).map_err(io)?;
     }
     // Reference surface (0.3.0 cases with quality.reference), untimed.
     if let Some(r) = shapes::reference(case, base)? {

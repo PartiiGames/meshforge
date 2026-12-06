@@ -11,9 +11,8 @@
 //! cosine-weighted, distance-limited ambient occlusion (Zhukov, Iones and
 //! Kronin 1998; Landis 2002).
 
-use super::raster::{Bins, EMPTY};
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
-use super::{check_size, dilate, BakeError, BakeImage, BakeSurface, MASK_BAKED, MASK_EMPTY};
+use super::{bake_bands, is_unit, check_size, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3};
 use crate::weights::bvh::Bvh;
@@ -49,15 +48,6 @@ impl Default for AoOptions {
     }
 }
 
-/// True for a (nearly) unit vector; false for zero or NaN.
-#[inline]
-fn is_unit(v: crate::math::Vec3) -> bool {
-    dot(v, v) > 0.5
-}
-
-/// Rows per band (the unit of parallel work and of raster scratch memory).
-const BAND: u32 = 8;
-
 /// Bakes ambient occlusion of `surface` into its UV layout. `occluders`
 /// are extra triangle lists `(positions, triangles)` that cast occlusion
 /// but are not baked (other objects of the scene). Returns a one-channel
@@ -86,21 +76,9 @@ pub fn bake_ao(
             format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin),
         ));
     }
-    if surface.tris.is_empty() {
-        return Err(BakeError::Empty);
-    }
-    let n = surface.positions.len();
-    if surface.normals.len() != n || surface.uvs.len() != n {
-        return Err(BakeError::Invalid(
-            "surface",
-            "normals and uvs must have one entry per position".into(),
-        ));
-    }
-    if let Some(t) = surface.tris.iter().find(|t| t.iter().any(|&i| i as usize >= n)) {
-        return Err(BakeError::Invalid("surface", format!("triangle {t:?} indexes past {n} positions")));
-    }
+    surface.validate(true)?;
     let in_range = |p: &Point3| p.iter().all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE);
-    if !surface.positions.iter().all(in_range) || !occluders.iter().all(|(p, _)| p.iter().all(in_range)) {
+    if !occluders.iter().all(|(p, _)| p.iter().all(in_range)) {
         return Err(BakeError::Invalid(
             "positions",
             format!("every coordinate must be finite and within ±{:e}", crate::MAX_COORDINATE),
@@ -125,75 +103,44 @@ pub fn bake_ao(
     let eps = (diag * 2e-5).max(1e-6);
 
     let (w, h) = (opts.width, opts.height);
-    let bins = Bins::new(&surface.uvs, &surface.tris, w, h, BAND);
-    let band = |b: usize| -> (Vec<f32>, Vec<u8>) {
-        let (y0, rows) = bins.band_rows(b);
-        let len = (rows * w) as usize;
-        let mut tri = vec![EMPTY; len];
-        let mut bary = vec![[0.0f32; 2]; len];
-        bins.raster_band(b, &surface.uvs, &surface.tris, &mut tri, &mut bary);
-        let mut val = vec![0.0f32; len];
-        let mut mask = vec![MASK_EMPTY; len];
-        for i in 0..len {
-            let t = tri[i];
-            if t == EMPTY {
-                continue;
-            }
-            let tv = surface.tris[t as usize];
-            let [w1, w2] = bary[i];
-            let w0 = 1.0 - w1 - w2;
-            let v = tv.map(|k| surface.positions[k as usize]);
-            let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
-            let nv = tv.map(|k| surface.normals[k as usize]);
-            let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
-            let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
-            if !is_unit(n) {
-                n = g;
-            }
-            if !is_unit(g) {
-                g = n;
-            }
-            if !is_unit(n) {
-                // Degenerate triangle without normals: nothing to bake.
-                continue;
-            }
-            if dot(g, n) < 0.0 {
-                g = g.map(|x| -x);
-            }
-            let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
-            let (tb, bb) = onb(n);
-            let texel = (y0 as u64 + (i as u64 / w as u64)) * w as u64 + (i as u64 % w as u64);
-            let key = texel_key(opts.seed, texel);
-            let mut open = 0u32;
-            for s in 0..opts.samples {
-                let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
-                let dg = dot(d, g);
-                if dg < 0.0 {
-                    d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
-                }
-                if !bvh.intersect_any(o, d, 0.0, opts.distance) {
-                    open += 1;
-                }
-            }
-            val[i] = open as f32 / opts.samples as f32;
-            mask[i] = MASK_BAKED;
+    let (mut data, mut mask) = bake_bands(surface, w, h, 1, |texel, t, [w1, w2], out| {
+        let tv = surface.tris[t as usize];
+        let w0 = 1.0 - w1 - w2;
+        let v = tv.map(|k| surface.positions[k as usize]);
+        let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
+        let nv = tv.map(|k| surface.normals[k as usize]);
+        let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+        let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
+        if !is_unit(n) {
+            n = g;
         }
-        (val, mask)
-    };
-    let nb = bins.num_bands();
-    #[cfg(feature = "rayon")]
-    let parts: Vec<(Vec<f32>, Vec<u8>)> = {
-        use rayon::prelude::*;
-        (0..nb).into_par_iter().map(band).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let parts: Vec<(Vec<f32>, Vec<u8>)> = (0..nb).map(band).collect();
-    let mut data = Vec::with_capacity((w * h) as usize);
-    let mut mask = Vec::with_capacity((w * h) as usize);
-    for (v, m) in parts {
-        data.extend_from_slice(&v);
-        mask.extend_from_slice(&m);
-    }
+        if !is_unit(g) {
+            g = n;
+        }
+        if !is_unit(n) {
+            // Degenerate triangle without normals: nothing to bake.
+            return false;
+        }
+        if dot(g, n) < 0.0 {
+            g = g.map(|x| -x);
+        }
+        let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
+        let (tb, bb) = onb(n);
+        let key = texel_key(opts.seed, texel);
+        let mut open = 0u32;
+        for s in 0..opts.samples {
+            let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
+            let dg = dot(d, g);
+            if dg < 0.0 {
+                d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
+            }
+            if !bvh.intersect_any(o, d, 0.0, opts.distance) {
+                open += 1;
+            }
+        }
+        out[0] = open as f32 / opts.samples as f32;
+        true
+    });
     dilate(&mut data, &mut mask, w, h, 1, opts.margin);
     Ok(BakeImage {
         width: w,

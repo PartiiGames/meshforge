@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub use super::bake_cmd::{BakeInfo, BakeNormalsArg};
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, NormalSpaceArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -668,6 +668,64 @@ pub enum Command {
         /// every other object; `[]` for the object alone).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occluders: Option<Vec<String>>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a normal map (and optionally a height map) from detailed
+    /// source objects onto an object's UV set: the high-to-low bake. Not an
+    /// undo step; the objects do not change.
+    BakeNormal {
+        /// Object to bake into (the low-detail one, with UVs).
+        object: String,
+        /// Detailed objects to take the normals from.
+        source: Vec<String>,
+        /// Image name to store (default `<object>_normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `tangent` (default, glTF's normal map) or `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<NormalSpaceArg>,
+        /// Cage extrusion: rays start this far outside the object (default
+        /// 1% of its bounding-box diagonal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrusion: Option<f32>,
+        /// Longest ray from the cage; 0 = unlimited (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f32>,
+        /// Samples per texel over its footprint (default 1, the centre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Jitter seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// The object's shading normals: `mesh` (default), `smooth`, `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Also store a height map (16-bit) under this name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_image: Option<String>,
+        /// Height mapped to 0 and 1 in the height map (default: the largest found).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_range: Option<f32>,
         /// PNG bits per channel, 8 (default) or 16.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bit_depth: Option<u8>,
@@ -2472,6 +2530,7 @@ pub const ALL_OPS: &[&str] = &[
     "load_font",
     "load_image",
     "bake_ao",
+    "bake_normal",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -2554,6 +2613,7 @@ impl Command {
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
             Command::BakeAo { .. } => "bake_ao",
+            Command::BakeNormal { .. } => "bake_normal",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
@@ -4276,6 +4336,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("bake_ao", "bake"),
+    ("bake_normal", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
 ];
@@ -4286,6 +4347,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
     cfg!(feature = "bake"),
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),

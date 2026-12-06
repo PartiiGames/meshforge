@@ -22,7 +22,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
 | Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
-| Textures | Baking: ambient occlusion (`bake_ao`) | partial: AO works; normal (high to low), height, curvature, thickness, lightmaps planned |
+| Textures | Baking: ambient occlusion (`bake_ao`), normal + height high to low (`bake_normal`) | partial: AO, normal (tangent/object) and height work; curvature, thickness, lightmaps planned |
 | Hair | Hair cards | experimental |
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
 | Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |

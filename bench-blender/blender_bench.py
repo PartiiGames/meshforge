@@ -203,13 +203,16 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
-def gen_terrain(n, size=2.0, amp=0.3):
-    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height."""
+def gen_terrain(n, size=2.0, amp=0.3, detail=0.0):
+    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height:
+    smooth hills of amplitude `amp` plus fine ripples of amplitude `detail`."""
     pos, sizes, corners = gen_grid(n, size)
     x, y = pos[:, 0], pos[:, 1]
     pos[:, 2] = amp * (np.sin(3.0 * x + 0.5) * np.cos(2.5 * y)
                        + 0.5 * np.sin(7.0 * x) * np.sin(6.0 * y + 1.0)
                        + 0.25 * np.cos(11.0 * x - 9.0 * y))
+    if detail:
+        pos[:, 2] += detail * (np.sin(40.0 * x) * np.sin(37.0 * y) + 0.5 * np.sin(90.0 * x + 60.0 * y))
     return pos, sizes, corners
 
 
@@ -1788,9 +1791,11 @@ class BakeAO:
     bpy.ops.object.bake(type='AO'); the first call (Cycles kernel load,
     scene sync) is also reported as extra.cold_ms."""
     impl = "bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES', margin_type='EXTEND'), Cycles CPU"
+    channels = 1
 
     def __init__(self, base, case):
         p = case["op_params"]
+        self.case = case
         self.size = int(p.get("size", 1024))
         self.samples = int(p.get("samples", 64))
         self.margin = int(p.get("margin", 16))
@@ -1823,7 +1828,7 @@ class BakeAO:
         uv.data.foreach_set("uv", uvs.astype(np.float32).ravel())
         me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
         me.update()
-        self.img = bpy.data.images.new("ao", self.size, self.size, alpha=False, float_buffer=True, is_data=True)
+        self.img = bpy.data.images.new("bake", self.size, self.size, alpha=False, float_buffer=True, is_data=True)
         self.img.colorspace_settings.name = "Non-Color"
         mat = bpy.data.materials.new("bake")
         mat.use_nodes = True
@@ -1832,18 +1837,25 @@ class BakeAO:
         node.select = True
         mat.node_tree.nodes.active = node
         me.materials.append(mat)
+        self.extra_objects = self.make_extra_objects(case)
         self.obj = new_object("bake", me)
         self.cold_ms = None
 
+    def make_extra_objects(self, case):
+        return []
+
     def prepare(self, i):
         for o in bpy.context.scene.objects:
-            o.select_set(o is self.obj)
+            o.select_set(o is self.obj or o in self.extra_objects)
         bpy.context.view_layer.objects.active = self.obj
+
+    def bake(self):
+        bpy.ops.object.bake(type="AO", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
 
     def run(self):
         t = time.perf_counter()
-        bpy.ops.object.bake(type="AO", target="IMAGE_TEXTURES", margin=self.margin,
-                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
+        self.bake()
         if self.cold_ms is None:
             self.cold_ms = (time.perf_counter() - t) * 1000.0
 
@@ -1851,12 +1863,13 @@ class BakeAO:
         px = np.zeros(self.size * self.size * 4, dtype=np.float32)
         self.img.pixels.foreach_get(px)
         # Blender's row 0 is the bottom; flip to meshforge's top-down rows.
-        return px.reshape(self.size, self.size, 4)[::-1, :, 0].copy()
+        px = px.reshape(self.size, self.size, 4)[::-1, :, :self.channels]
+        return px.copy()
 
     def dump(self, path):
         a = self.pixels()
         with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
-            f.write(np.array([self.size, self.size, 1], dtype="<u4").tobytes())
+            f.write(np.array([self.size, self.size, self.channels], dtype="<u4").tobytes())
             f.write(a.astype("<f4").tobytes())
             f.write(np.zeros(self.size * self.size, dtype=np.uint8).tobytes())
 
@@ -1866,6 +1879,37 @@ class BakeAO:
             "cold_ms": self.cold_ms, "width": self.size, "height": self.size,
             "samples": self.samples, "margin": self.margin, "mean_all": float(a.mean()),
         }
+
+
+class BakeNormal(BakeAO):
+    """bake_normal: Cycles NORMAL bake, selected to active: the high terrain
+    (op_params.high, smooth shaded, built untimed) selected, the low input
+    active, cage_extrusion = extrusion, max_ray_distance = max_distance,
+    normal_space TANGENT or OBJECT (+X +Y +Z swizzle)."""
+    impl = ("bpy.ops.object.bake(type='NORMAL', use_selected_to_active=True, cage_extrusion, "
+            "max_ray_distance, margin_type='EXTEND'), Cycles CPU")
+    channels = 3
+
+    def make_extra_objects(self, case):
+        p = case["op_params"]
+        h = p["high"]
+        size_m = float(case["input"]["params"].get("size", 2.0))
+        pos, sizes, corners = gen_terrain(int(h["n"]), size_m, float(h.get("amp", 0.3)), float(h.get("detail", 0.0)))
+        me = build_mesh("high", pos, sizes, corners)
+        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+        me.update()
+        hi = bpy.data.objects.new("high", me)
+        bpy.context.scene.collection.objects.link(hi)
+        self.space = "OBJECT" if p.get("space") == "object" else "TANGENT"
+        self.extrusion = float(p.get("extrusion", 0.05))
+        self.max_distance = float(p.get("max_distance", 0.0))
+        return [hi]
+
+    def bake(self):
+        bpy.ops.object.bake(type="NORMAL", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=True,
+                            cage_extrusion=self.extrusion, max_ray_distance=self.max_distance,
+                            normal_space=self.space, normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
 
 
 OPS = {
@@ -1894,6 +1938,7 @@ OPS = {
     "hair_groom": {"default": HairGroom},
     "gltf_roundtrip": {"default": GltfRoundtrip},
     "bake_ao": {"default": BakeAO},
+    "bake_normal": {"default": BakeNormal},
 }
 
 

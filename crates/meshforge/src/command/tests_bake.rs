@@ -108,3 +108,62 @@ fn bake_rejects_bad_arguments() {
     assert_eq!(e["code"], "unknown_object", "{e}");
     assert!(s.images.is_empty());
 }
+
+fn decode_png(s: &Session, name: &str) -> (u32, u32, usize, Vec<f32>) {
+    let (w, h, c, _, v) = crate::bake::png::decode_png_for_tests(&image_bytes(s, name));
+    (w, h, c, v)
+}
+
+#[test]
+fn bake_normal_tilted_source_reads_the_same_in_tangent_and_object_space() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"low","nx":4,"ny":4,"size_x":2,"size_y":2}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"high","nx":16,"ny":16,"size_x":4,"size_y":4}));
+    ok(&mut s, json!({"op":"transform","object":"high","rotate_deg":[10,0,0]}));
+    let r = ok(&mut s, json!({"op":"bake_normal","object":"low","source":["high"],"size":32,"extrusion":1,
+        "height_image":"low_h","bit_depth":16,"margin":0}));
+    assert_eq!(r["bake"]["map"], "normal");
+    assert_eq!(r["bake"]["misses"], 0, "{r}");
+    assert_eq!(r["bake"]["baked_texels"], 32 * 32);
+    assert_eq!(r["bake"]["height_image"], "low_h");
+    ok(&mut s, json!({"op":"bake_normal","object":"low","source":["high"],"size":32,"extrusion":1,
+        "space":"object","image":"low_obj","bit_depth":16,"margin":0}));
+    let (w, h, c, t) = decode_png(&s, "low_normal");
+    assert_eq!((w, h, c), (32, 32, 3));
+    let (_, _, _, o) = decode_png(&s, "low_obj");
+    let (sn, cs) = (10f32.to_radians().sin(), 10f32.to_radians().cos());
+    for i in 0..(32 * 32) {
+        let tn = [0, 1, 2].map(|k| t[i * 3 + k] * 2.0 - 1.0);
+        let on = [0, 1, 2].map(|k| o[i * 3 + k] * 2.0 - 1.0);
+        for k in 0..3 {
+            assert!((tn[k] - on[k]).abs() < 2e-3, "texel {i}: tangent {tn:?} vs object {on:?}");
+        }
+        assert!(tn[0].abs() < 2e-3 && (tn[1].abs() - sn).abs() < 2e-3 && (tn[2] - cs).abs() < 2e-3, "{tn:?}");
+    }
+    // Heights: the tilted plane is above the low one on one side, below on the other.
+    let (_, _, hc, hv) = decode_png(&s, "low_h");
+    assert_eq!(hc, 1);
+    let (lo, hi) = hv.iter().fold((1.0f32, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(lo < 0.1 && hi > 0.9, "{lo} {hi}");
+}
+
+#[test]
+fn bake_normal_rejects_bad_arguments() {
+    let mut s = scene();
+    for (cmd, field) in [
+        (json!({"op":"bake_normal","object":"floor","source":[]}), "source"),
+        (json!({"op":"bake_normal","object":"floor","source":["floor"],"size":8}), "source"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"extrusion":-1}), "extrusion"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"max_distance":-1}), "max_distance"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"samples":0}), "samples"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"samples":300}), "samples"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"height_image":"floor_normal"}), "height_image"),
+        (json!({"op":"bake_normal","object":"floor","source":["box"],"size":8,"height_image":"h","height_range":0}), "height_range"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd}: {e}");
+    }
+    let e = err(&mut s, json!({"op":"bake_normal","object":"floor","source":["nope"],"size":8}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    assert!(s.images.is_empty());
+}

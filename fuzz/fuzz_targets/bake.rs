@@ -1,4 +1,4 @@
-//! AO bake of small triangle soups with arbitrary (also NaN, degenerate,
+//! AO and normal bakes of small triangle soups with arbitrary (also NaN, degenerate,
 //! out-of-range) UVs, normals and positions, and arbitrary options.
 //! Checks on success: every texel value is in [0, 1], baked texels are
 //! exactly those with mask MASK_BAKED, margin texels are within `margin`
@@ -9,7 +9,7 @@ mod common;
 
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
-use meshforge::bake::{bake_ao, AoOptions, BakeSurface, MASK_EMPTY};
+use meshforge::bake::{bake_ao, bake_normal, AoOptions, BakeSurface, NormalOptions, NormalSpace, MASK_EMPTY};
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
@@ -33,6 +33,29 @@ fuzz_target!(|data: &[u8]| {
         seed: b.u16() as u64,
         margin: b.below(6) as u32,
     };
+    // The same soup as its own "high" surface, shifted along z.
+    let dz = b.finite_in(-0.5, 0.5);
+    let mut high = s.clone();
+    for p in &mut high.positions {
+        p[2] += dz;
+    }
+    let nopts = NormalOptions {
+        width: opts.width,
+        height: opts.height,
+        space: if b.bool() { NormalSpace::Object } else { NormalSpace::Tangent },
+        extrusion: b.f32_in(-0.5, 1.0),
+        max_distance: b.f32_in(-0.5, 2.0),
+        samples: 1 + b.below(4) as u32,
+        seed: b.u16() as u64,
+        margin: b.below(4) as u32,
+    };
+    if let Ok(r) = bake_normal(&s, &[&high], &nopts) {
+        assert_eq!(r.normal.data.len(), (opts.width * opts.height * 3) as usize);
+        assert!(r.normal.data.iter().all(|v| (0.0..=1.0).contains(v)), "normal out of range");
+        assert!(r.height.data.iter().all(|v| v.is_finite()), "height not finite");
+        assert!(r.misses <= r.normal.baked_texels());
+        assert_eq!(bake_normal(&s, &[&high], &nopts).unwrap(), r, "normal bake is deterministic");
+    }
     let Ok(img) = bake_ao(&s, &[], &opts) else {
         return;
     };

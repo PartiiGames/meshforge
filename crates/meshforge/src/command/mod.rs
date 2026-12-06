@@ -3290,6 +3290,8 @@ impl Session {
             } => self.load_image(name, data, path, uri),
             #[cfg(not(feature = "bake"))]
             Command::BakeAo { .. } => Err(CommandError::unsupported("bake_ao", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeNormal { .. } => Err(CommandError::unsupported("bake_normal", "bake")),
             #[cfg(feature = "bake")]
             Command::BakeAo {
                 object,
@@ -3306,22 +3308,67 @@ impl Session {
                 occluders,
                 bit_depth,
                 apply_modifiers,
-            } => self.bake_ao(bake_cmd::BakeAoArgs {
+            } => self.bake_ao(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeAoArgs { distance, occluders },
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeNormal {
                 object,
+                source,
                 image,
                 size,
                 width,
                 height,
+                space,
+                extrusion,
+                max_distance,
                 samples,
-                distance,
                 seed,
                 margin,
                 uv,
                 normals,
-                occluders,
+                height_image,
+                height_range,
                 bit_depth,
                 apply_modifiers,
-            }),
+            } => self.bake_normal(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeNormalArgs {
+                    source,
+                    space,
+                    extrusion,
+                    max_distance,
+                    height_image,
+                    height_range,
+                },
+            ),
             Command::PaintVertexColors {
                 object,
                 color,
@@ -3908,6 +3955,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::SetMaterial { object, .. }
         | Command::PaintVertexColors { object, .. }
         | Command::BakeAo { object, .. }
+        | Command::BakeNormal { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }

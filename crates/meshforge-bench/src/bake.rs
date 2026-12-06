@@ -2,16 +2,47 @@
 //! input generator and the `bake_ao` op.
 
 use meshforge::attr::{AttrData, AttrDomain, UV0};
-use meshforge::bake::{bake_ao, AoOptions, BakeImage, BakeSurface};
+use meshforge::bake::{
+    bake_ao, bake_normal, AoOptions, BakeImage, BakeSurface, NormalBake, NormalOptions, NormalSpace,
+};
 use meshforge::ops::NormalMode;
 use meshforge::Mesh;
 use serde_json::{json, Value};
 
-/// Height of the `terrain` generator at `(x, y)` (f64, as in blender_bench.py).
-pub fn terrain_z(x: f64, y: f64, amp: f64) -> f64 {
-    amp * ((3.0 * x + 0.5).sin() * (2.5 * y).cos()
-        + 0.5 * (7.0 * x).sin() * (6.0 * y + 1.0).sin()
-        + 0.25 * (11.0 * x - 9.0 * y).cos())
+/// Height of the `terrain` generator at `(x, y)` (f64, as in blender_bench.py):
+/// smooth hills of amplitude `amp` plus fine ripples of amplitude `detail`.
+pub fn terrain_z(x: f64, y: f64, amp: f64, detail: f64) -> f64 {
+    let mut z = amp
+        * ((3.0 * x + 0.5).sin() * (2.5 * y).cos()
+            + 0.5 * (7.0 * x).sin() * (6.0 * y + 1.0).sin()
+            + 0.25 * (11.0 * x - 9.0 * y).cos());
+    if detail != 0.0 {
+        z += detail * ((40.0 * x).sin() * (37.0 * y).sin() + 0.5 * (90.0 * x + 60.0 * y).sin());
+    }
+    z
+}
+
+/// The `terrain` generator's mesh: an n x n grid of side `size` centred at
+/// the origin (vertex `j·(n+1) + i`, quads `[v, v+1, v+1+w, v+w]`).
+pub fn terrain_mesh(n: u32, size: f64, amp: f64, detail: f64) -> Result<Mesh, String> {
+    let w = n as usize + 1;
+    let mut pos = Vec::with_capacity(w * w);
+    for j in 0..w {
+        for i in 0..w {
+            let (x, y) = (-size / 2.0 + size * i as f64 / n as f64, -size / 2.0 + size * j as f64 / n as f64);
+            pos.push([x as f32, y as f32, terrain_z(x, y, amp, detail) as f32]);
+        }
+    }
+    let mut corners = Vec::with_capacity(4 * (n * n) as usize);
+    let mut offsets = vec![0u32];
+    for j in 0..n {
+        for i in 0..n {
+            let v = j * (n + 1) + i;
+            corners.extend_from_slice(&[v, v + 1, v + 1 + n + 1, v + n + 1]);
+            offsets.push(corners.len() as u32);
+        }
+    }
+    Mesh::from_flat_polygons(&pos, &corners, &offsets).map(|(m, _)| m).map_err(|e| e.to_string())
 }
 
 /// `uv0` for a `terrain` mesh: planar, `u = (x + s/2) / s`,
@@ -44,6 +75,68 @@ pub fn ao_options(p: &Value) -> AoOptions {
         seed: g("seed", 0),
         margin: g("margin", 16) as u32,
     }
+}
+
+/// `bake_normal` options from `op_params`.
+pub fn normal_options(p: &Value) -> NormalOptions {
+    let g = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d);
+    let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d) as f32;
+    let size = g("size", 1024) as u32;
+    NormalOptions {
+        width: size,
+        height: size,
+        space: if p.get("space").and_then(Value::as_str) == Some("object") {
+            NormalSpace::Object
+        } else {
+            NormalSpace::Tangent
+        },
+        extrusion: f("extrusion", 0.05),
+        max_distance: f("max_distance", 0.0),
+        samples: g("samples", 1) as u32,
+        seed: g("seed", 0),
+        margin: g("margin", 16) as u32,
+    }
+}
+
+/// The high surface of a `bake_normal` case (`op_params.high`: a terrain).
+pub fn normal_high(p: &Value, input: &Value) -> Result<BakeSurface, String> {
+    let h = &p["high"];
+    let size = input["params"]["size"].as_f64().unwrap_or(2.0);
+    let m = terrain_mesh(
+        h["n"].as_u64().ok_or("op_params.high.n missing")? as u32,
+        size,
+        h["amp"].as_f64().unwrap_or(0.3),
+        h["detail"].as_f64().unwrap_or(0.0),
+    )?;
+    let t = m.to_tri_mesh();
+    Ok(BakeSurface {
+        normals: t.normals.clone().unwrap_or_default(),
+        tris: t.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+        positions: t.positions,
+        uvs: Vec::new(),
+    })
+}
+
+/// The timed normal bake: UVs, low surface (smooth normals), high-to-low.
+pub fn run_normal(m: &mut Mesh, p: &Value, input: &Value, high: &BakeSurface) -> Result<NormalBake, String> {
+    let size = input["params"]["size"].as_f64().unwrap_or(2.0) as f32;
+    if m.attr(AttrDomain::Corner, UV0).is_none() {
+        add_planar_uv(m, size);
+    }
+    let s = BakeSurface::from_mesh(m, UV0, Some(NormalMode::Smooth)).map_err(|e| e.to_string())?;
+    bake_normal(&s, &[high], &normal_options(p)).map_err(|e| e.to_string())
+}
+
+/// Normal bake summary for the result JSON.
+pub fn normal_extra(r: &NormalBake, p: &Value) -> Value {
+    let o = normal_options(p);
+    json!({
+        "width": r.normal.width, "height": r.normal.height, "samples": o.samples,
+        "space": if o.space == NormalSpace::Object { "object" } else { "tangent" },
+        "extrusion": o.extrusion, "max_distance": o.max_distance,
+        "baked_texels": r.normal.baked_texels(), "margin_texels": r.normal.margin_texels(),
+        "misses": r.misses,
+    })
 }
 
 /// The untimed-or-timed bake: UVs, surface (smooth normals), AO.

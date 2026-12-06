@@ -39,6 +39,19 @@ fn texel_tri(uvs: &[[f32; 2]], t: [u32; 3], w: u32, h: u32) -> Option<[[f64; 2];
     Some(p)
 }
 
+/// Change of the barycentrics `(w1, w2)` of triangle `t` per texel step in
+/// x and y: `[[dw1/dx, dw1/dy], [dw2/dx, dw2/dy]]` (for jittering samples
+/// inside a texel). `None` for a degenerate triangle.
+pub(crate) fn bary_grad(uvs: &[[f32; 2]], t: [u32; 3], w: u32, h: u32) -> Option<[[f32; 2]; 2]> {
+    let p = texel_tri(uvs, t, w, h)?;
+    let d = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+    let inv = 1.0 / d;
+    Some([
+        [((p[2][1] - p[0][1]) * inv) as f32, (-(p[2][0] - p[0][0]) * inv) as f32],
+        [(-(p[1][1] - p[0][1]) * inv) as f32, ((p[1][0] - p[0][0]) * inv) as f32],
+    ])
+}
+
 /// Inclusive texel range `[lo, hi]` whose centres can fall in `[a, b]`, clamped to `0..n`.
 #[inline]
 fn centre_range(a: f64, b: f64, n: u32) -> Option<(u32, u32)> {

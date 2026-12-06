@@ -1,9 +1,9 @@
-//! `bake_ao`: bakes ambient occlusion of an object into a session image
-//! (PNG) over one of its UV layouts, for a material's occlusion map.
+//! `bake_ao` and `bake_normal`: bake maps of an object into session images
+//! (PNG) over one of its UV sets, for a material's occlusion or normal map.
 //!
-//! Like `load_image`, the image is session state outside undo: baking is
-//! not an undo step, and undo/restore never remove the image. The object
-//! itself is not changed.
+//! Like `load_image`, the images are session state outside undo: baking is
+//! not an undo step, and undo/restore never remove an image. The objects
+//! themselves are not changed.
 
 #[cfg(feature = "bake")]
 use super::texture_cmd::{ImageInfo, SessionImage};
@@ -24,16 +24,27 @@ pub enum BakeNormalsArg {
     Flat,
 }
 
+/// Space of a baked normal map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalSpaceArg {
+    /// MikkTSpace tangent space (glTF's normal map).
+    #[default]
+    Tangent,
+    /// Object (world) space.
+    Object,
+}
+
 /// What a bake produced.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BakeInfo {
-    /// Map kind (`ao`).
+    /// Map kind (`ao`, `normal`).
     pub map: String,
     /// Image width, texels.
     pub width: u32,
     /// Image height, texels.
     pub height: u32,
-    /// Rays per texel.
+    /// Samples per texel (rays for AO, footprint samples for normals).
     pub samples: u32,
     /// Texels whose centre lies in a UV triangle.
     pub baked_texels: usize,
@@ -41,41 +52,98 @@ pub struct BakeInfo {
     pub margin_texels: usize,
     /// `baked_texels` / all texels.
     pub coverage: f32,
-    /// Mean value over the baked texels (AO: 1 = open).
-    pub mean: f32,
-    /// Triangles that cast occlusion (the object's and the occluders').
+    /// AO: mean value over the baked texels (1 = open).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean: Option<f32>,
+    /// Triangles traced against (the object's and the occluders' for AO,
+    /// the sources' for normals).
     pub occluder_triangles: usize,
+    /// Normals: baked texels whose rays found no source surface (they keep
+    /// the object's own normal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub misses: Option<usize>,
+    /// Normals: the height image's name, when one was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height_image: Option<String>,
+    /// Normals: the height that maps to 0 and 1 in the height image
+    /// (`0.5 ± h / (2 · height_range)`), scene units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height_range: Option<f32>,
 }
 
 #[cfg(feature = "bake")]
-/// Rays one `bake_ao` may trace (texels × samples): about a minute on 16
+/// Rays one bake may trace (texels × samples): about a minute on 16
 /// threads, and a bound for single-threaded wasm.
 pub const MAX_BAKE_RAYS: u64 = 1 << 34;
 
-/// `bake_ao` arguments (after serde).
+/// Arguments every bake shares (after serde).
 #[cfg_attr(not(feature = "bake"), allow(dead_code))]
-pub(super) struct BakeAoArgs {
+pub(super) struct BakeCommon {
     pub object: String,
     pub image: Option<String>,
     pub size: Option<u32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub samples: Option<u32>,
-    pub distance: Option<f32>,
     pub seed: Option<u64>,
     pub margin: Option<u32>,
     pub uv: Option<u32>,
     pub normals: Option<BakeNormalsArg>,
-    pub occluders: Option<Vec<String>>,
     pub bit_depth: Option<u8>,
     pub apply_modifiers: Option<bool>,
 }
 
+/// `bake_ao`'s own arguments.
+#[cfg_attr(not(feature = "bake"), allow(dead_code))]
+pub(super) struct BakeAoArgs {
+    pub distance: Option<f32>,
+    pub occluders: Option<Vec<String>>,
+}
+
+/// `bake_normal`'s own arguments.
+#[cfg_attr(not(feature = "bake"), allow(dead_code))]
+pub(super) struct BakeNormalArgs {
+    pub source: Vec<String>,
+    pub space: Option<NormalSpaceArg>,
+    pub extrusion: Option<f32>,
+    pub max_distance: Option<f32>,
+    pub height_image: Option<String>,
+    pub height_range: Option<f32>,
+}
+
+/// Checked common arguments.
+#[cfg(feature = "bake")]
+struct Checked {
+    idx: usize,
+    width: u32,
+    height: u32,
+    samples: u32,
+    depth: u8,
+    name: String,
+    surface: crate::bake::BakeSurface,
+}
+
 #[cfg(feature = "bake")]
 impl Session {
-    pub(super) fn bake_ao(&mut self, a: BakeAoArgs) -> Result<CommandResult, CommandError> {
-        use crate::bake::{bake_ao, AoOptions, BakeError, BakeSurface, MAX_BAKE_SIZE, MASK_BAKED};
-        let idx = self.require(&a.object)?;
+    fn bake_mesh(&self, i: usize, apply: bool) -> std::sync::Arc<crate::Mesh> {
+        let o = &self.objects[i];
+        if apply {
+            o.evaluated()
+        } else {
+            std::sync::Arc::new(o.mesh.clone())
+        }
+    }
+
+    /// Checks the shared arguments and builds the object's bake surface.
+    fn bake_common(
+        &self,
+        c: &BakeCommon,
+        default_samples: u32,
+        max_samples: u32,
+        suffix: &str,
+    ) -> Result<Checked, CommandError> {
+        use crate::bake::{BakeError, BakeSurface, MAX_BAKE_SIZE};
+        let idx = self.require(&c.object)?;
         let opt_size = |k: &str, v: Option<u32>| -> Result<Option<u32>, CommandError> {
             match v {
                 Some(x) if !(1..=MAX_BAKE_SIZE).contains(&x) => Err(CommandError::invalid_with(
@@ -87,10 +155,80 @@ impl Session {
                 v => Ok(v),
             }
         };
-        let size = opt_size("size", a.size)?.unwrap_or(1024);
-        let width = opt_size("width", a.width)?.unwrap_or(size);
-        let height = opt_size("height", a.height)?.unwrap_or(size);
-        let samples = a.samples.unwrap_or(64);
+        let size = opt_size("size", c.size)?.unwrap_or(1024);
+        let width = opt_size("width", c.width)?.unwrap_or(size);
+        let height = opt_size("height", c.height)?.unwrap_or(size);
+        let samples = c.samples.unwrap_or(default_samples);
+        if !(1..=max_samples).contains(&samples) {
+            return Err(CommandError::invalid_with(
+                "samples",
+                format!("must be in 1..={max_samples}, got {samples}"),
+                format!("1..={max_samples}"),
+                "",
+            ));
+        }
+        let rays = width as u64 * height as u64 * samples as u64;
+        if rays > MAX_BAKE_RAYS {
+            return Err(CommandError::invalid_with(
+                "samples",
+                format!("width x height x samples = {rays}, above the limit {MAX_BAKE_RAYS}"),
+                format!("width x height x samples <= {MAX_BAKE_RAYS}"),
+                "lower samples or the image size",
+            ));
+        }
+        if let Some(m) = c.margin {
+            if m > crate::bake::MAX_BAKE_MARGIN {
+                return Err(CommandError::invalid_with(
+                    "margin",
+                    format!("must be in 0..={}, got {m}", crate::bake::MAX_BAKE_MARGIN),
+                    format!("0..={}", crate::bake::MAX_BAKE_MARGIN),
+                    "",
+                ));
+            }
+        }
+        let uv = c.uv.unwrap_or(0);
+        if uv > 7 {
+            return Err(CommandError::invalid_with("uv", format!("must be 0..=7, got {uv}"), "0..=7", ""));
+        }
+        let depth = c.bit_depth.unwrap_or(8);
+        if depth != 8 && depth != 16 {
+            return Err(CommandError::invalid_with(
+                "bit_depth",
+                format!("must be 8 or 16, got {depth}"),
+                "8 or 16",
+                "",
+            ));
+        }
+        let name = match &c.image {
+            Some(n) if n.trim().is_empty() => return Err(CommandError::invalid("image", "must not be empty")),
+            Some(n) => n.clone(),
+            None => format!("{}_{suffix}", c.object),
+        };
+        let target = self.bake_mesh(idx, c.apply_modifiers.unwrap_or(true));
+        let layer = crate::attr::uv_name(uv as usize);
+        let surface = BakeSurface::from_mesh(&target, &layer, normal_mode(c.normals)).map_err(|e| match e {
+            BakeError::MissingUv(_) => CommandError::invalid_with(
+                "uv",
+                format!("object '{}' has no UV set {uv} ({layer})", c.object),
+                "a UV set the object has",
+                "run uv_unwrap on the object first (or bake uv 0)",
+            ),
+            e => CommandError::invalid("object", e.to_string()),
+        })?;
+        Ok(Checked {
+            idx,
+            width,
+            height,
+            samples,
+            depth,
+            name,
+            surface,
+        })
+    }
+
+    pub(super) fn bake_ao(&mut self, c: BakeCommon, a: BakeAoArgs) -> Result<CommandResult, CommandError> {
+        use crate::bake::{bake_ao, AoOptions, BakeError, MAX_BAKE_SAMPLES, MASK_BAKED};
+        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "ao")?;
         let distance = a.distance.unwrap_or(1.0);
         if !(distance.is_finite() && distance > 0.0 && distance <= crate::MAX_COORDINATE) {
             return Err(CommandError::invalid_with(
@@ -100,97 +238,37 @@ impl Session {
                 "about the size of the details that should darken each other, e.g. 0.5 for a 2 m object",
             ));
         }
-        let rays = width as u64 * height as u64 * samples as u64;
-        if rays > MAX_BAKE_RAYS {
-            return Err(CommandError::invalid_with(
-                "samples",
-                format!("width x height x samples = {rays} rays, above the limit {MAX_BAKE_RAYS}"),
-                format!("width x height x samples <= {MAX_BAKE_RAYS}"),
-                "lower samples (64 is usually clean) or the image size",
-            ));
-        }
-        let uv = a.uv.unwrap_or(0);
-        if uv > 7 {
-            return Err(CommandError::invalid_with("uv", format!("must be 0..=7, got {uv}"), "0..=7", ""));
-        }
-        let depth = a.bit_depth.unwrap_or(8);
-        if depth != 8 && depth != 16 {
-            return Err(CommandError::invalid_with(
-                "bit_depth",
-                format!("must be 8 or 16, got {depth}"),
-                "8 or 16",
-                "",
-            ));
-        }
-        let name = match &a.image {
-            Some(n) if n.trim().is_empty() => return Err(CommandError::invalid("image", "must not be empty")),
-            Some(n) => n.clone(),
-            None => format!("{}_ao", a.object),
-        };
-        let apply = a.apply_modifiers.unwrap_or(true);
-        let mesh_of = |i: usize| {
-            let o = &self.objects[i];
-            if apply {
-                o.evaluated()
-            } else {
-                std::sync::Arc::new(o.mesh.clone())
-            }
-        };
+        let apply = c.apply_modifiers.unwrap_or(true);
         let occ_idx: Vec<usize> = match &a.occluders {
             Some(names) => names
                 .iter()
                 .map(|n| self.require(n))
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
-                .filter(|&i| i != idx)
+                .filter(|&i| i != ck.idx)
                 .collect(),
-            None => (0..self.objects.len()).filter(|&i| i != idx).collect(),
+            None => (0..self.objects.len()).filter(|&i| i != ck.idx).collect(),
         };
-        let target = mesh_of(idx);
-        let layer = crate::attr::uv_name(uv as usize);
-        let normals = match a.normals.unwrap_or_default() {
-            BakeNormalsArg::Mesh => None,
-            BakeNormalsArg::Smooth => Some(crate::ops::NormalMode::Smooth),
-            BakeNormalsArg::Flat => Some(crate::ops::NormalMode::Flat),
-        };
-        let surface = BakeSurface::from_mesh(&target, &layer, normals).map_err(|e| match e {
-            BakeError::MissingUv(_) => CommandError::invalid_with(
-                "uv",
-                format!("object '{}' has no UV set {uv} ({layer})", a.object),
-                "a UV set the object has",
-                "run uv_unwrap on the object first (or bake uv 0)",
-            ),
-            e => CommandError::invalid("object", e.to_string()),
-        })?;
-        let occ: Vec<crate::TriMesh> = occ_idx.iter().map(|&i| mesh_of(i).to_tri_mesh()).collect();
-        let occ_tris: Vec<Vec<[u32; 3]>> = occ
-            .iter()
-            .map(|t| t.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
-            .collect();
+        let occ: Vec<crate::TriMesh> = occ_idx.iter().map(|&i| self.bake_mesh(i, apply).to_tri_mesh()).collect();
+        let occ_tris: Vec<Vec<[u32; 3]>> = occ.iter().map(|t| tri_list(&t.indices)).collect();
         let occ_refs: Vec<(&[crate::Point3], &[[u32; 3]])> = occ
             .iter()
             .zip(&occ_tris)
             .map(|(t, i)| (t.positions.as_slice(), i.as_slice()))
             .collect();
         let opts = AoOptions {
-            width,
-            height,
-            samples,
+            width: ck.width,
+            height: ck.height,
+            samples: ck.samples,
             distance,
-            seed: a.seed.unwrap_or(0),
-            margin: a.margin.unwrap_or(16),
+            seed: c.seed.unwrap_or(0),
+            margin: c.margin.unwrap_or(16),
         };
-        let img = bake_ao(&surface, &occ_refs, &opts).map_err(|e| match e {
+        let img = bake_ao(&ck.surface, &occ_refs, &opts).map_err(|e| match e {
             BakeError::Invalid(k, r) => CommandError::invalid(k, r),
             e => CommandError::invalid("object", e.to_string()),
         })?;
         let baked = img.baked_texels();
-        let mut warnings = Vec::new();
-        if baked == 0 {
-            warnings.push(format!(
-                "bake_ao: no texel centre falls inside a UV triangle of {layer} (UVs outside 0..1, or degenerate); the image is empty. Run uv_unwrap, or bake a larger size"
-            ));
-        }
         let mean = img
             .data
             .iter()
@@ -199,23 +277,166 @@ impl Session {
             .map(|(&v, _)| v as f64)
             .sum::<f64>()
             / baked.max(1) as f64;
-        let png = img.to_png(depth);
-        let (info, w2) = self.store_generated_image(&name, png, width, height)?;
+        let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
+        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
         warnings.extend(w2);
         Ok(CommandResult {
             op: "bake_ao".into(),
-            object: Some(a.object.clone()),
+            object: Some(c.object.clone()),
             image: Some(info),
             bake: Some(BakeInfo {
                 map: "ao".into(),
-                width,
-                height,
-                samples,
+                width: ck.width,
+                height: ck.height,
+                samples: ck.samples,
                 baked_texels: baked,
                 margin_texels: img.margin_texels(),
-                coverage: baked as f32 / (width as f32 * height as f32),
-                mean: mean as f32,
-                occluder_triangles: surface.tris.len() + occ_tris.iter().map(Vec::len).sum::<usize>(),
+                coverage: baked as f32 / (ck.width as f32 * ck.height as f32),
+                mean: Some(mean as f32),
+                occluder_triangles: ck.surface.tris.len() + occ_tris.iter().map(Vec::len).sum::<usize>(),
+                misses: None,
+                height_image: None,
+                height_range: None,
+            }),
+            warnings,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn bake_normal(&mut self, c: BakeCommon, a: BakeNormalArgs) -> Result<CommandResult, CommandError> {
+        use crate::bake::{bake_normal, BakeError, BakeSurface, NormalOptions, NormalSpace};
+        if a.source.is_empty() {
+            return Err(CommandError::invalid_with(
+                "source",
+                "must name at least one object",
+                "the detailed objects to bake from",
+                "e.g. \"source\":[\"statue_high\"]",
+            ));
+        }
+        let ck = self.bake_common(&c, 1, 256, "normal")?;
+        let apply = c.apply_modifiers.unwrap_or(true);
+        let src_idx: Vec<usize> = a.source.iter().map(|n| self.require(n)).collect::<Result<_, _>>()?;
+        if src_idx.contains(&ck.idx) {
+            return Err(CommandError::invalid_with(
+                "source",
+                format!("'{}' is the object being baked", c.object),
+                "other objects",
+                "bake from a separate, more detailed copy",
+            ));
+        }
+        let bb = ck.surface.positions.iter().copied();
+        let diag = crate::math::Aabb::from_points(bb).map_or(1.0, |b| {
+            let d = crate::math::sub(b.max, b.min);
+            crate::math::dot(d, d).sqrt()
+        });
+        let extrusion = a.extrusion.unwrap_or(0.01 * diag);
+        let max_distance = a.max_distance.unwrap_or(0.0);
+        for (k, v) in [("extrusion", extrusion), ("max_distance", max_distance)] {
+            if !(v.is_finite() && (0.0..=crate::MAX_COORDINATE).contains(&v)) {
+                return Err(CommandError::invalid_with(
+                    k,
+                    format!("must be finite and >= 0, got {v}"),
+                    ">= 0 (scene units)",
+                    "",
+                ));
+            }
+        }
+        if let Some(r) = a.height_range {
+            if !(r.is_finite() && r > 0.0) {
+                return Err(CommandError::invalid_with(
+                    "height_range",
+                    format!("must be finite and > 0, got {r}"),
+                    "> 0 (scene units)",
+                    "omit it to use the largest height found",
+                ));
+            }
+        }
+        if let Some(n) = &a.height_image {
+            if n.trim().is_empty() || *n == ck.name {
+                return Err(CommandError::invalid(
+                    "height_image",
+                    "must be a non-empty name other than the normal map's",
+                ));
+            }
+        }
+        let srcs: Vec<BakeSurface> = src_idx
+            .iter()
+            .map(|&i| {
+                let m = self.bake_mesh(i, apply);
+                let t = m.to_tri_mesh();
+                BakeSurface {
+                    normals: t.normals.clone().unwrap_or_else(|| vec![[0.0; 3]; t.positions.len()]),
+                    tris: tri_list(&t.indices),
+                    positions: t.positions,
+                    uvs: Vec::new(),
+                }
+            })
+            .collect();
+        let refs: Vec<&BakeSurface> = srcs.iter().filter(|s| !s.tris.is_empty()).collect();
+        if refs.is_empty() {
+            return Err(CommandError::invalid("source", "the source objects have no faces"));
+        }
+        let opts = NormalOptions {
+            width: ck.width,
+            height: ck.height,
+            space: match a.space.unwrap_or_default() {
+                NormalSpaceArg::Tangent => NormalSpace::Tangent,
+                NormalSpaceArg::Object => NormalSpace::Object,
+            },
+            extrusion,
+            max_distance,
+            samples: ck.samples,
+            seed: c.seed.unwrap_or(0),
+            margin: c.margin.unwrap_or(16),
+        };
+        let r = bake_normal(&ck.surface, &refs, &opts).map_err(|e| match e {
+            BakeError::Invalid(k, r) => CommandError::invalid(k, r),
+            e => CommandError::invalid("object", e.to_string()),
+        })?;
+        let baked = r.normal.baked_texels();
+        let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
+        if baked > 0 && r.misses * 10 > baked {
+            warnings.push(format!(
+                "bake_normal: {} of {baked} texels found no source surface and keep the object's own normal; raise extrusion (rays start that far outside) or max_distance",
+                r.misses
+            ));
+        }
+        let (info, w2) = self.store_generated_image(&ck.name, r.normal.to_png(ck.depth), ck.width, ck.height)?;
+        warnings.extend(w2);
+        let (mut height_image, mut height_range) = (None, None);
+        if let Some(hn) = &a.height_image {
+            let hmax = r
+                .height
+                .data
+                .iter()
+                .fold(0.0f32, |m, &h| if h.is_finite() { m.max(h.abs()) } else { m });
+            let range = a.height_range.unwrap_or(if hmax > 0.0 { hmax } else { 1.0 });
+            let mut img = r.height.clone();
+            for v in &mut img.data {
+                *v = 0.5 + *v / (2.0 * range);
+            }
+            let (_, w3) = self.store_generated_image(hn, img.to_png(16), ck.width, ck.height)?;
+            warnings.extend(w3);
+            height_image = Some(hn.clone());
+            height_range = Some(range);
+        }
+        Ok(CommandResult {
+            op: "bake_normal".into(),
+            object: Some(c.object.clone()),
+            image: Some(info),
+            bake: Some(BakeInfo {
+                map: "normal".into(),
+                width: ck.width,
+                height: ck.height,
+                samples: ck.samples,
+                baked_texels: baked,
+                margin_texels: r.normal.margin_texels(),
+                coverage: baked as f32 / (ck.width as f32 * ck.height as f32),
+                mean: None,
+                occluder_triangles: refs.iter().map(|s| s.tris.len()).sum(),
+                misses: Some(r.misses),
+                height_image,
+                height_range,
             }),
             warnings,
             ..Default::default()
@@ -273,9 +494,7 @@ impl Session {
         };
         match replace {
             Some(i) => {
-                warnings.push(format!(
-                    "replaced the image '{name}'; materials using it now show the new bake"
-                ));
+                warnings.push(format!("replaced the image '{name}'; materials using it now show the new bake"));
                 self.images[i] = img;
             }
             None => self.images.push(img),
@@ -292,5 +511,30 @@ impl Session {
             },
             warnings,
         ))
+    }
+}
+
+#[cfg(feature = "bake")]
+fn normal_mode(n: Option<BakeNormalsArg>) -> Option<crate::ops::NormalMode> {
+    match n.unwrap_or_default() {
+        BakeNormalsArg::Mesh => None,
+        BakeNormalsArg::Smooth => Some(crate::ops::NormalMode::Smooth),
+        BakeNormalsArg::Flat => Some(crate::ops::NormalMode::Flat),
+    }
+}
+
+#[cfg(feature = "bake")]
+fn tri_list(indices: &[u32]) -> Vec<[u32; 3]> {
+    indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+#[cfg(feature = "bake")]
+fn coverage_warning(baked: usize, uv: u32) -> Vec<String> {
+    if baked == 0 {
+        vec![format!(
+            "no texel centre falls inside a UV triangle of uv set {uv} (UVs outside 0..1, or degenerate); the image is empty. Run uv_unwrap, or bake a larger size"
+        )]
+    } else {
+        Vec::new()
     }
 }
