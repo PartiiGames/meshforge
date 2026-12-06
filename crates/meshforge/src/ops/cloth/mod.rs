@@ -83,6 +83,10 @@ pub struct ClothOptions {
     pub fps: f32,
     /// Substeps per frame. Default 16.
     pub substeps: u32,
+    /// Stretch and shear passes per substep (default 1). More passes keep a
+    /// large hanging sheet from stretching at a small cost (stretch is the
+    /// cheapest constraint).
+    pub stretch_iterations: u32,
     /// Long-range attachments to the nearest pin (default on).
     pub attachments: bool,
     /// The cloth counts as at rest once the root-mean-square speed of its
@@ -104,6 +108,7 @@ impl Default for ClothOptions {
             friction: 0.5,
             fps: 24.0,
             substeps: 16,
+            stretch_iterations: 1,
             attachments: true,
             rest_speed: 0.01,
         }
@@ -178,6 +183,12 @@ impl ClothOptions {
             return bad(
                 "substeps",
                 format!("must be in 1..={MAX_SUBSTEPS}, got {}", self.substeps),
+            );
+        }
+        if self.stretch_iterations == 0 || self.stretch_iterations > 64 {
+            return bad(
+                "stretch_iterations",
+                format!("must be in 1..=64, got {}", self.stretch_iterations),
             );
         }
         nonneg("rest_speed", self.rest_speed, 1e3)?;
@@ -725,13 +736,15 @@ impl ClothSim {
             self.x[i] = add(self.x[i], scale(v, h));
         }
         let inv_h2 = 1.0 / (h * h);
-        solve_stretch(
-            &mut self.x,
-            &self.w,
-            &self.stretch,
-            inv_h2,
-            &mut self.scratch.stretch,
-        );
+        for _ in 0..self.opts.stretch_iterations {
+            solve_stretch(
+                &mut self.x,
+                &self.w,
+                &self.stretch,
+                inv_h2,
+                &mut self.scratch.stretch,
+            );
+        }
         solve_iso(
             &mut self.x,
             &self.w,
@@ -755,19 +768,45 @@ impl ClothSim {
                 self.x[a.v as usize] = add(p, scale(d, a.dist / l));
             }
         }
-        if !colliders.is_empty() {
-            self.collide(colliders);
-        }
         let inv_h = 1.0 / h;
-        for &i in &self.free {
+        if colliders.is_empty() {
+            for &i in &self.free {
+                let i = i as usize;
+                self.v[i] = scale(sub(self.x[i], self.prev[i]), inv_h);
+            }
+            return;
+        }
+        self.collide(colliders);
+        // Coulomb friction on the velocity: a contact pushed out by `depth`
+        // this substep took a normal impulse of `depth / h` (per unit mass),
+        // so its tangential speed drops by up to `friction * depth / h`.
+        // Applied to velocities only, so it never undoes this substep's
+        // constraint corrections (doing so at the positions keeps a cloth
+        // resting on a support from ever satisfying its stretch constraints).
+        let mu = self.opts.friction;
+        for (k, &i) in self.free.iter().enumerate() {
             let i = i as usize;
-            self.v[i] = scale(sub(self.x[i], self.prev[i]), inv_h);
+            let mut v = scale(sub(self.x[i], self.prev[i]), inv_h);
+            let (_, nsum, depth) = self.scratch.collide[k];
+            if depth > 0.0 {
+                let n = scale(nsum, 1.0 / length(nsum).max(1e-30));
+                let vn = dot(v, n);
+                let vt = sub(v, scale(n, vn));
+                let lt = length(vt);
+                if lt > 0.0 {
+                    let f = (mu * depth * inv_h / lt).min(1.0);
+                    v = sub(v, scale(vt, f));
+                }
+            }
+            self.v[i] = v;
         }
     }
 
+    /// Pushes points closer than `thickness` to a collider out along the
+    /// surface's pseudo-normal and records each contact (normal, depth) for
+    /// friction in the velocity update.
     fn collide(&mut self, colliders: &[&ClothCollider]) {
         let th = self.opts.thickness;
-        let mu = self.opts.friction;
         let ClothSim {
             x,
             prev,
@@ -776,12 +815,14 @@ impl ClothSim {
             ..
         } = self;
         let out = &mut scratch.collide;
-        out.resize(free.len(), [0.0; 3]);
+        out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0));
         let (xr, prev, free) = (&*x, &*prev, &*free);
         crate::ops::util::fill(out, |k| {
             let i = free[k] as usize;
             let mut p = xr[i];
             let moved = length(sub(p, prev[i]));
+            let mut n_sum = [0.0f32; 3];
+            let mut depth_sum = 0.0f32;
             for c in colliders {
                 let Some(hit) = c.query(p, th + moved + 1e-6) else {
                     continue;
@@ -790,21 +831,14 @@ impl ClothSim {
                 if depth <= 0.0 {
                     continue;
                 }
-                let n = hit.normal;
-                p = add(p, scale(n, depth));
-                // Friction on this substep's tangential motion.
-                let dx = sub(p, prev[i]);
-                let dt = sub(dx, scale(n, dot(dx, n)));
-                let lt = length(dt);
-                if lt > 0.0 {
-                    let f = (mu * depth / lt).min(1.0);
-                    p = sub(p, scale(dt, f));
-                }
+                p = add(p, scale(hit.normal, depth));
+                n_sum = add(n_sum, scale(hit.normal, depth));
+                depth_sum += depth;
             }
-            p
+            (p, n_sum, depth_sum)
         });
         for (k, &i) in free.iter().enumerate() {
-            x[i as usize] = out[k];
+            x[i as usize] = out[k].0;
         }
     }
 
@@ -922,7 +956,8 @@ struct Scratch {
     stretch: Vec<Option<Vec3>>,
     bend: Vec<Option<(f32, [Vec3; 4])>>,
     iso: Vec<Vec3>,
-    collide: Vec<Point3>,
+    /// Per free vertex: new position, depth-weighted contact normal, depth.
+    collide: Vec<(Point3, Vec3, f32)>,
 }
 
 /// The correction of one stretch constraint: `x_i -= n w_i`, `x_j += n w_j`.

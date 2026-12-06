@@ -227,3 +227,140 @@ fn flat_hinges_use_isometric_bending_with_the_dihedral_scale() {
     let want = length(sub(e1, e0)) * t;
     assert!((at(&q) - want).abs() < 0.01 * want, "{} vs {want}", at(&q));
 }
+
+#[test]
+#[ignore]
+fn strain_sweep() {
+    let m = sheet(100, 1.0, 1.0);
+    for (sub, it) in [(16, 1), (16, 4), (32, 1), (32, 4), (64, 1), (16, 8)] {
+        let opts = ClothOptions {
+            substeps: sub,
+            stretch_iterations: it,
+            ..Default::default()
+        };
+        let mut s = ClothSim::new(&m, &[0, 100], &opts).unwrap();
+        let t = std::time::Instant::now();
+        s.run(48, false, &[]).unwrap();
+        let r = s.report(&[]);
+        println!(
+            "sub {sub} it {it}: {:?} ms, max {:.4} p95 {:.4}",
+            t.elapsed().as_millis(),
+            r.max_strain,
+            r.p95_strain
+        );
+    }
+}
+
+fn disc(rings: u32, s: u32, r: f32, y: f32) -> Mesh {
+    let mut p = vec![[0.0, y, 0.0]];
+    for k in 1..=rings {
+        let rr = r * k as f32 / rings as f32;
+        for j in 0..s {
+            let a = std::f32::consts::TAU * j as f32 / s as f32;
+            p.push([rr * a.cos(), y, -rr * a.sin()]);
+        }
+    }
+    let v = |k: u32, j: u32| 1 + (k - 1) * s + (j % s);
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for j in 0..s {
+        f.push(vec![0, v(1, j), v(1, j + 1)]);
+    }
+    for k in 1..rings {
+        for j in 0..s {
+            f.push(vec![v(k, j), v(k + 1, j), v(k + 1, j + 1), v(k, j + 1)]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+#[ignore]
+fn cusick_debug() {
+    let ped = {
+        let mut c = Mesh::cylinder(0.09, 0.1, 128, true);
+        for q in c.positions_mut() {
+            q[1] -= 0.05;
+        }
+        c
+    };
+    let col = ClothCollider::new(&ped).unwrap();
+    let m = disc(50, 200, 0.15, 0.006);
+    for (name, o, cols) in [
+        ("base", ClothOptions::default(), vec![&col]),
+        ("nocol", ClothOptions::default(), vec![]),
+        (
+            "nobend",
+            ClothOptions {
+                bend: 0.0,
+                ..Default::default()
+            },
+            vec![&col],
+        ),
+        (
+            "noshear",
+            ClothOptions {
+                shear: 0.0,
+                ..Default::default()
+            },
+            vec![&col],
+        ),
+        (
+            "nofric",
+            ClothOptions {
+                friction: 0.0,
+                ..Default::default()
+            },
+            vec![&col],
+        ),
+    ] {
+        let mut s = ClothSim::new(&m, &[], &o).unwrap();
+        for f in 0..72 {
+            s.step_frame(&cols).unwrap();
+            if f % 12 == 11 {
+                let r = s.report(&cols);
+                println!(
+                    "{name} f{} max {:.3} p95 {:.3} rms {:.3} pen {}",
+                    f + 1,
+                    r.max_strain,
+                    r.p95_strain,
+                    r.rms_speed,
+                    r.penetrations
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn cusick_worst_edges() {
+    let ped = {
+        let mut c = Mesh::cylinder(0.09, 0.1, 128, true);
+        for q in c.positions_mut() {
+            q[1] -= 0.05;
+        }
+        c
+    };
+    let col = ClothCollider::new(&ped).unwrap();
+    println!("closed {}", col.is_closed());
+    let m = disc(50, 200, 0.15, 0.006);
+    let mut s = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    for f in 0..3 {
+        s.step_frame(&[&col]).unwrap();
+        let x = s.positions();
+        let mut e: Vec<(f32, u32, u32)> = s
+            .edges
+            .iter()
+            .map(|&(a, b, l)| (length(sub(x[b as usize], x[a as usize])) / l, a, b))
+            .collect();
+        e.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for &(r, a, b) in e.iter().take(4) {
+            println!(
+                "f{} ratio {r:.2} {a} {:?} {b} {:?}",
+                f + 1,
+                x[a as usize],
+                x[b as usize]
+            );
+        }
+    }
+}

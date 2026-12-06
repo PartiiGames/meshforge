@@ -54,11 +54,13 @@ impl Session {
     fn cloth_options(a: &ClothArgs) -> Result<ClothOptions, CommandError> {
         let mat = a.material.unwrap_or(ClothMaterial::Cotton);
         let (density, stretch, shear, bend) = mat.params();
-        let mut o = ClothOptions::default();
-        o.density = a.density.unwrap_or(density);
-        o.stretch = a.stretch.unwrap_or(stretch);
-        o.shear = a.shear.unwrap_or(shear);
-        o.bend = a.bend.unwrap_or(bend);
+        let mut o = ClothOptions {
+            density: a.density.unwrap_or(density),
+            stretch: a.stretch.unwrap_or(stretch),
+            shear: a.shear.unwrap_or(shear),
+            bend: a.bend.unwrap_or(bend),
+            ..Default::default()
+        };
         if let Some(x) = a.damping {
             o.damping = x;
         }

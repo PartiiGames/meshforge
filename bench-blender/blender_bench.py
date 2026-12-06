@@ -1523,12 +1523,22 @@ class Cloth:
         scene.frame_set(1)
         self.last = self._positions()
 
-    def _positions(self):
+    def _eval_write(self, path=None):
+        # The modifier stack's result (to_mesh), not the object's own data.
         dg = bpy.context.evaluated_depsgraph_get()
-        me = self.obj.evaluated_get(dg).data
-        co = np.empty(len(me.vertices) * 3, dtype=np.float32)
-        me.vertices.foreach_get("co", co)
-        return co.reshape(-1, 3).astype(np.float64)
+        ob = self.obj.evaluated_get(dg)
+        me = ob.to_mesh()
+        try:
+            if path:
+                write_meshfile(path, me)
+            co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get("co", co)
+            return co.reshape(-1, 3).astype(np.float64), mesh_counts(me)
+        finally:
+            ob.to_mesh_clear()
+
+    def _positions(self):
+        return self._eval_write()[0]
 
     def run(self):
         scene = bpy.context.scene
@@ -1544,8 +1554,7 @@ class Cloth:
         self.final = last
 
     def dump(self, path):
-        dg = bpy.context.evaluated_depsgraph_get()
-        write_meshfile(path, self.obj.evaluated_get(dg).data)
+        self._eval_write(path)
         if self.converged:
             # Untimed: the same case at 4x the quality steps; bench-quality
             # measures the timed result against it.
@@ -1553,8 +1562,7 @@ class Cloth:
             self._setup(self.quality * 4)
             for f in range(2, self.frames + 2):
                 bpy.context.scene.frame_set(f)
-            dg = bpy.context.evaluated_depsgraph_get()
-            write_meshfile(path[:-len(".mfbq")] + ".reference.mfbq", self.obj.evaluated_get(dg).data)
+            self._eval_write(path[:-len(".mfbq")] + ".reference.mfbq")
             remove_object(self.obj)
             for o in self.col_objs:
                 remove_object(o)
@@ -1562,8 +1570,7 @@ class Cloth:
             bpy.context.scene.frame_set(self.frames + 1)
 
     def finish(self):
-        dg = bpy.context.evaluated_depsgraph_get()
-        c = mesh_counts(self.obj.evaluated_get(dg).data)
+        c = self._eval_write()[1]
         start = self.last
         pins_moved = int(np.count_nonzero(np.any(self.final[~self.free] != start[~self.free], axis=1)))
         rest = _rest_frame(self.speeds, self.rest_eps)
