@@ -167,12 +167,18 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   `objects`. Then `redo` when there are steps to redo. The undo depth is
   not in brief replies (full results carry `history`);
 * **floats are rounded**: 5 significant digits on a line (`0.96282`), 7 in
-  a `query` payload; a box (`bbox`, or `min` / `max`) is rounded outwards
-  (min down, max up) to the digits of its own extent, so a 1.2 m part at
+  a `query` payload; a box (`bbox`, `cage_bbox`, `bind_bbox`, or `min` /
+  `max`) is rounded outwards (min down, max up) to 5 digits of its own
+  extent, in a `query` payload too (so a query box reads like the
+  `objects` summary's, without `f32` noise such as `0.8999998`; a query
+  box's `center` and `size` get the same decimal places): a 1.2 m part at
   x = 12345 reads `12345.0727..12346.2671`; a value is written as an
   integer only when it is whole; a component of a named vector
   (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
   `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
+  Because a brief box keeps 5 digits of its own size, a gap or overlap
+  smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+  measure contacts with `check_contacts`, or ask `"reply":"full"` / `--full`.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed
@@ -225,7 +231,15 @@ Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_
 The CLI's brief reply is leaner than the library's: it leaves out an
 empty `results` list, and an object summary lists `boundary_loops` only
 for an open object (absent = closed). The library's brief reply above
-would also carry `"boundary_loops":0`.
+would also carry `"boundary_loops":0`. When the call ran a scene-wide
+`query` (`"objects":"*"` or a list of names), the CLI does not describe
+an object twice: its summary entry drops each field the object's
+`query.scene` row already gives with the same value (`bbox`, `tris`,
+`shells`), an entry left with only its name is dropped, and `objects` is
+left out when no entry remains. So a batch that ends with
+`{"op":"query","objects":"*","include":["counts","bbox","closed"]}` replies
+with the table alone; a field that changed after the query stays in the
+summary. `--full` keeps everything.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
 4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs

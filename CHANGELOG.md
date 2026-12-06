@@ -15,6 +15,34 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- **`meshforge ops OP` is short by default** (fewer agent tokens per
+  lookup): one op prints its summary, its signature (fields, types,
+  defaults), the defaults that depend on another field (create_primitive's
+  `radius`, `segments`, `rings` per `kind`; asset's `size` per kind;
+  defaults named in prose such as thread's `depth`, sweep's `up`, query's
+  `include`), the kinds a kind-specific field belongs to
+  (`seat_height?: number (chair)`), the selector keys when it takes one,
+  and an example, as
+  `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`.
+  `ops revolve` is about 0.75 KB (was 5.5 KB in full),
+  `ops create_primitive` about 1.1 KB (was 5.2 KB). `--long` gives the full
+  entry (the entry itself, as `ops OP` did before). Several ops still print
+  signatures (now with a `"more"` key), `--long` full entries
+  (`{"commands":[...]}`); `--sig` and `--all` are unchanged.
+- **Brief `query` boxes are rounded like the `objects` summary's** (5
+  significant digits of the box's extent, outwards; `center` and `size`
+  to the same decimals), so `f32` noise such as `0.8999998` or `4.049999`
+  no longer shows in a brief `query` payload (library, wasm and CLI
+  brief replies). Other query values keep 7 digits; full replies keep
+  every digit. A gap or overlap below a box's 5 digits (0.1 mm on a 2 m
+  part) does not show in it: use `check_contacts` or `--full`.
+- **CLI: a scene-wide `query` is not repeated in the `objects` summary**
+  (stdout of `meshforge apply` without `--full`): an object the call's
+  `query.scene` table shows drops from its summary entry every field the
+  row gives with the same value (`bbox`, `tris`, `shells`); an entry left
+  with only its name is dropped, and so is an empty `objects`. A
+  16-object fence batch ending with a scene query replied in about half
+  the bytes. The library and the wasm runtime replies are unchanged.
 - **CLI brief replies are leaner** (stdout of `meshforge apply` without
   `--full`): an empty `results` list is left out, and an object summary
   lists `boundary_loops` only when the object is open (absent = closed).

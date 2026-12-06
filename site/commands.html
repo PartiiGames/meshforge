@@ -288,12 +288,18 @@ when a command gave it its <code>"name"</code>; with nothing changed there is no
 <code>objects</code>. Then <code>redo</code> when there are steps to redo. The undo depth is
 not in brief replies (full results carry <code>history</code>);</li>
 <li><strong>floats are rounded</strong>: 5 significant digits on a line (<code>0.96282</code>), 7 in
-a <code>query</code> payload; a box (<code>bbox</code>, or <code>min</code> / <code>max</code>) is rounded outwards
-(min down, max up) to the digits of its own extent, so a 1.2 m part at
+a <code>query</code> payload; a box (<code>bbox</code>, <code>cage_bbox</code>, <code>bind_bbox</code>, or <code>min</code> /
+<code>max</code>) is rounded outwards (min down, max up) to 5 digits of its own
+extent, in a <code>query</code> payload too (so a query box reads like the
+<code>objects</code> summary's, without <code>f32</code> noise such as <code>0.8999998</code>; a query
+box's <code>center</code> and <code>size</code> get the same decimal places): a 1.2 m part at
 x = 12345 reads <code>12345.0727..12346.2671</code>; a value is written as an
 integer only when it is whole; a component of a named vector
 (<code>position</code>, <code>normal</code>, <code>centroid</code>, <code>center</code>, <code>size</code>, <code>min</code>, <code>max</code>,
-<code>bbox</code>, <code>points</code>) under 1e-6 reads <code>0</code>. Full results keep every digit.</li>
+<code>bbox</code>, <code>points</code>) under 1e-6 reads <code>0</code>. Full results keep every digit.
+Because a brief box keeps 5 digits of its own size, a gap or overlap
+smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+measure contacts with <code>check_contacts</code>, or ask <code>"reply":"full"</code> / <code>--full</code>.</li>
 </ul>
 <p>Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or <code>query</code> when you need them. A <strong>failed
@@ -335,7 +341,15 @@ object (a box that changed after the query stays).</li>
 <p>The CLI's brief reply is leaner than the library's: it leaves out an
 empty <code>results</code> list, and an object summary lists <code>boundary_loops</code> only
 for an open object (absent = closed). The library's brief reply above
-would also carry <code>"boundary_loops":0</code>.</p>
+would also carry <code>"boundary_loops":0</code>. When the call ran a scene-wide
+<code>query</code> (<code>"objects":"*"</code> or a list of names), the CLI does not describe
+an object twice: its summary entry drops each field the object's
+<code>query.scene</code> row already gives with the same value (<code>bbox</code>, <code>tris</code>,
+<code>shells</code>), an entry left with only its name is dropped, and <code>objects</code> is
+left out when no entry remains. So a batch that ends with
+<code>{"op":"query","objects":"*","include":["counts","bbox","closed"]}</code> replies
+with the table alone; a field that changed after the query stays in the
+summary. <code>--full</code> keeps everything.</p>
 <p>A 10-command chair batch (seat, bevel, four legs, back, join) replies in
 4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
 80 tokens, estimated as bytes / 4): every line only echoed its command,

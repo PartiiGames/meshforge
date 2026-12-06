@@ -48,7 +48,7 @@ pub struct Out {
 
 const TOP_HELP: &str = "\
 Examples:
-  meshforge ops                                       list every JSON command (--sig: fields; --all: everything)
+  meshforge ops                                       list every JSON command (ops OP: its fields, short; --all: everything)
   meshforge apply crate.json -o out/crate.glb         run a batch, write the GLB
   meshforge apply crate.json --dry-run                validate + counts/bbox, write nothing
   cat steps.json | meshforge apply - --session crate.mfs
@@ -100,7 +100,7 @@ Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects lo
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
 omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
-'meshforge ops' lists every command; 'meshforge ops OP --sig' its fields."
+'meshforge ops' lists every command; 'meshforge ops OP' its fields (short; --long: in full)."
     )]
     Apply {
         /// Commands: a .json file, or '-' for stdin.
@@ -500,17 +500,18 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
     /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op, short: summary, fields with types and defaults, an example\n  meshforge ops boolean --long           one op in full: every field's doc, ranges, errors, reply\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
         /// Ops to show (any number). None: an index of every op name. One op:
-        /// its full entry; several: their signatures (--long for full entries).
+        /// short (summary, fields with types and defaults, an example);
+        /// several: one line of fields each; --long for full entries.
         op: Vec<String>,
         /// Signatures only: per op, its fields with types and defaults on one
-        /// line, then an example. The default for several ops.
+        /// line, then an example (no summary). Alone: every op.
         #[arg(long, visible_alias = "signature")]
         sig: bool,
-        /// Several ops: full entries (docs of every field) instead of signatures.
+        /// Full entries: every field's doc, the prose, errors and the reply.
         #[arg(long, conflicts_with_all = ["sig", "all"])]
         long: bool,
         /// The whole API (the full listing; with --format json, the machine-readable schema).
@@ -890,7 +891,16 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             all,
             format,
         } => match format.as_str() {
-            "json" => commands::commands(&op, sig || (op.len() > 1 && !long), all),
+            "json" => {
+                let detail = if long {
+                    commands::Detail::Long
+                } else if sig {
+                    commands::Detail::Sig
+                } else {
+                    commands::Detail::Short
+                };
+                commands::commands(&op, detail, all)
+            }
             f => commands::export(f, &op),
         },
     }
