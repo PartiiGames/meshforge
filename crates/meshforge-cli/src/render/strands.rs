@@ -763,6 +763,11 @@ struct DeepMap {
     z0: Vec<f32>,
     zop: Vec<f32>,
     layers: Vec<[f32; NL]>,
+    /// Dome maps only: per texel, the first opaque surface's albedo and its
+    /// unit normal facing the dome (empty for light maps), then its
+    /// outgoing radiance (see [`DeepMap::light_bounce`]).
+    surf: Vec<([f32; 3], Vec3)>,
+    bounce: Vec<[f32; 3]>,
 }
 
 impl DeepMap {
@@ -785,6 +790,7 @@ impl DeepMap {
         fibres: &[Fibre],
         meshes: &[MeshItem],
         cards: &[CardSet],
+        with_surf: bool,
     ) -> DeepMap {
         let dir = normalize(dir);
         let a = if dir[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
@@ -801,6 +807,8 @@ impl DeepMap {
             z0: vec![f32::INFINITY; res * res],
             zop: vec![f32::INFINITY; res * res],
             layers: vec![[0.0; NL]; res * res],
+            surf: if with_surf { vec![([0.0; 3], [0.0; 3]); res * res] } else { Vec::new() },
+            bounce: Vec::new(),
         };
         // Opaque depth.
         for it in meshes {
@@ -814,11 +822,20 @@ impl DeepMap {
                 .collect();
             for t in it.tris {
                 let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
+                // Face normal turned towards the dome side (-depth).
+                let (pa, pb, pc) = (it.pos[t[0] as usize], it.pos[t[1] as usize], it.pos[t[2] as usize]);
+                let mut n = normalize(cross(sub(pb, pa), sub(pc, pa)));
+                if dot(n, m.dir) < 0.0 {
+                    n = scale(n, -1.0);
+                }
                 raster_tri(a, b, c, 0, res, 0, res, |x, y, w0, w1, w2| {
                     let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
                     let k = y * res + x;
                     if z < m.zop[k] {
                         m.zop[k] = z;
+                        if with_surf {
+                            m.surf[k] = (it.albedo, n);
+                        }
                     }
                 });
             }
@@ -958,6 +975,93 @@ impl DeepMap {
         ];
         let t = o.map(|x| (-x).exp());
         (lerp(lerp(t[0], t[1], fx), lerp(t[2], t[3], fx), fy), lerp(lerp(o[0], o[1], fx), lerp(o[2], o[3], fx), fy))
+    }
+
+    /// Fills `bounce`: the radiance each texel's first opaque surface sends
+    /// back towards the dome side, lit by `lights` (shadowed by their maps)
+    /// and by the uniform `ambient`. One diffuse bounce, so hair and meshes
+    /// facing a lit surface (shoulders below a ponytail, the head under
+    /// the fringe) receive its light like Cycles' path tracing.
+    fn light_bounce(&mut self, lights: &[(Light, Vec3)], maps: &[Option<DeepMap>], ambient: [f32; 3], bias: f32) {
+        if self.surf.is_empty() {
+            return;
+        }
+        let mut out = vec![[0.0f32; 3]; self.res * self.res];
+        for (k, o) in out.iter_mut().enumerate() {
+            let z = self.zop[k];
+            if !z.is_finite() {
+                continue;
+            }
+            let (alb, n) = self.surf[k];
+            let (x, y) = (k % self.res, k / self.res);
+            let (xw, yw) = ((x as f32 + 0.5) * self.texel - self.half, (y as f32 + 0.5) * self.texel - self.half);
+            let q = add(add(self.center, add(scale(self.right, xw), scale(self.up, yw))), scale(self.dir, -z));
+            let qo = add(q, scale(n, bias));
+            let mut e = ambient;
+            for ((l, d), mp) in lights.iter().zip(maps) {
+                let cos = dot(n, *d);
+                if cos <= 0.0 {
+                    continue;
+                }
+                let t = mp.as_ref().map_or(1.0, |m| m.transmit(qo, bias));
+                e = add(e, scale(l.rgb, cos * t / PI));
+            }
+            *o = mul3(alb, e);
+        }
+        self.bounce = out;
+    }
+
+    /// Radiance arriving at `p` from this dome direction: the uniform
+    /// environment attenuated by the hair in between, or, where an opaque
+    /// surface blocks the way, that surface's bounce. The surface `p`
+    /// sees faces it, so it comes from the antipodal map `anti` (the first
+    /// opaque surface seen from the opposite side, if it lies beyond `p`);
+    /// otherwise it is unknown to one depth layer and counts as dark.
+    fn env(&self, anti: &DeepMap, p: Point3, op_bias: f32, ambient: [f32; 3]) -> [f32; 3] {
+        let (u, v) = self.uv(p);
+        let z = self.depth(p);
+        let (u, v) = (u - 0.5, v - 0.5);
+        if u < 0.0 || v < 0.0 || u >= (self.res - 1) as f32 || v >= (self.res - 1) as f32 {
+            return ambient;
+        }
+        let (x0, y0) = (u as usize, v as usize);
+        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+        let mut seen: Option<[f32; 3]> = None;
+        let mut one = |x: usize, y: usize| -> [f32; 3] {
+            let k = y * self.res + x;
+            if z > self.zop[k] + op_bias {
+                *seen.get_or_insert_with(|| anti.seen_surface(p, op_bias))
+            } else {
+                scale(ambient, (-self.texel_o(x, y, z, op_bias)).exp())
+            }
+        };
+        let (a, b, c, d) = (one(x0, y0), one(x0 + 1, y0), one(x0, y0 + 1), one(x0 + 1, y0 + 1));
+        lerp3(lerp3(a, b, fx), lerp3(c, d, fx), fy)
+    }
+
+    /// Bounce radiance of the first opaque surface seen from this map's
+    /// side at `p`'s texel, if it lies beyond `p` (towards the dome),
+    /// attenuated by the hair between; dark otherwise.
+    fn seen_surface(&self, p: Point3, op_bias: f32) -> [f32; 3] {
+        if self.bounce.is_empty() {
+            return [0.0; 3];
+        }
+        let (u, v) = self.uv(p);
+        if u < 0.0 || v < 0.0 || u >= self.res as f32 || v >= self.res as f32 {
+            return [0.0; 3];
+        }
+        let (x, y) = (u as usize, v as usize);
+        let k = y * self.res + x;
+        let z = self.depth(p);
+        let zs = self.zop[k];
+        // Depth grows away from this map's dome, i.e. along the direction
+        // `p` looks in: the nearest opaque surface is the one `p` sees only
+        // if it lies beyond `p`.
+        if !zs.is_finite() || zs <= z + op_bias {
+            return [0.0; 3];
+        }
+        let o = (self.texel_o(x, y, zs, op_bias) - self.texel_o(x, y, z, op_bias)).clamp(0.0, OPAQUE_O);
+        scale(self.bounce[k], (-o).exp())
     }
 
     /// Transmittance towards the light at `p` (bilinear over texels).
@@ -1271,9 +1375,23 @@ pub struct Prepared<'a> {
     lights: Vec<(Light, Vec3)>,
     maps: Vec<Option<DeepMap>>,
     dome_maps: Vec<DeepMap>,
+    /// Index of each dome map's antipodal map.
+    dome_anti: Vec<usize>,
     half: f32,
     /// Time to build the maps, ms.
     pub shadow_ms: f64,
+}
+
+fn par_map_mut<T: Send>(items: Vec<T>, f: impl Fn(T) + Sync + Send) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        items.into_par_iter().for_each(f);
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        items.into_iter().for_each(f);
+    }
 }
 
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
@@ -1314,14 +1432,32 @@ impl<'a> Prepared<'a> {
             .enumerate()
             .map(|(i, (l, d))| (*d, if Some(i) == key { full } else { (full / 2).max(16) }, l.shadow))
             .collect();
-        let with_dome = scene.ambient.iter().any(|&a| a > 0.0);
+        // The dome also carries one bounce off the meshes, so it is needed
+        // whenever lit meshes can bounce light onto the hair.
+        let with_dome = scene.ambient.iter().any(|&a| a > 0.0) || (!scene.meshes.is_empty() && !scene.lights.is_empty());
         if with_dome {
             specs.extend(dome().into_iter().map(|d| (d, opts.dome_res.max(16), true)));
         }
-        let mut built = par_map(&specs, |&(d, res, on)| on.then(|| DeepMap::build(d, center, half, res, &flat, &fibres, &scene.meshes, &scene.cards)));
-        let dome_maps: Vec<DeepMap> = built.split_off(lights.len()).into_iter().flatten().collect();
+        let nl = lights.len();
+        let specs: Vec<(usize, Vec3, usize, bool)> = specs.into_iter().enumerate().map(|(i, (d, r, on))| (i, d, r, on)).collect();
+        let mut built = par_map(&specs, |&(i, d, res, on)| on.then(|| DeepMap::build(d, center, half, res, &flat, &fibres, &scene.meshes, &scene.cards, i >= nl)));
+        let mut dome_maps: Vec<DeepMap> = built.split_off(nl).into_iter().flatten().collect();
         let maps = built;
-        Prepared { scene, opts: *opts, flat, fibres, card_fibres, lights, maps, dome_maps, half, shadow_ms: t0.elapsed().as_secs_f64() * 1e3 }
+        let bias = 2.0 * 2.0 * half / (opts.shadow_res.max(32) / 2) as f32;
+        let ambient = scene.ambient;
+        {
+            let lm: Vec<&mut DeepMap> = dome_maps.iter_mut().collect();
+            par_map_mut(lm, |m| m.light_bounce(&lights, &maps, ambient, bias));
+        }
+        let dome_anti: Vec<usize> = dome_maps
+            .iter()
+            .map(|m| {
+                (0..dome_maps.len())
+                    .min_by(|&a, &b| dot(dome_maps[a].dir, m.dir).partial_cmp(&dot(dome_maps[b].dir, m.dir)).unwrap_or(std::cmp::Ordering::Equal))
+                    .unwrap_or(0)
+            })
+            .collect();
+        Prepared { scene, opts: *opts, flat, fibres, card_fibres, lights, maps, dome_maps, dome_anti, half, shadow_ms: t0.elapsed().as_secs_f64() * 1e3 }
     }
 
     /// Renders one view; returns `width * height * 3` sRGB bytes.
@@ -1341,6 +1477,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
     let opts = &pr.opts;
     let ss = opts.ss.clamp(1, 8);
     let (flat, fibres, lights, maps, dome_maps, half) = (&pr.flat, &pr.fibres, &pr.lights, &pr.maps, &pr.dome_maps, pr.half);
+    let dome_anti = &pr.dome_anti;
     let t1 = std::time::Instant::now();
 
     let pj = Proj::new(cam, ss);
@@ -1437,6 +1574,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         lights,
         maps,
         dome_maps,
+        dome_anti,
         pj: &pj,
         sp: &sp,
         rpx: &rpx,
@@ -1522,6 +1660,7 @@ struct BandCtx<'a> {
     lights: &'a [(Light, Vec3)],
     maps: &'a [Option<DeepMap>],
     dome_maps: &'a [DeepMap],
+    dome_anti: &'a [usize],
     pj: &'a Proj,
     sp: &'a [[f32; 3]],
     rpx: &'a [f32],
@@ -1742,7 +1881,11 @@ impl BandCtx<'_> {
             }
         }
         if !self.dome_maps.is_empty() {
-            let occ = self.dome_maps.iter().map(|m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias)).sum::<f32>() / self.dome_maps.len() as f32;
+            let inv_d = 1.0 / self.dome_maps.len() as f32;
+            let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
+                add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.hair_bias)), bias, self.scene.ambient))
+            });
+            let env = scale(env, inv_d);
             // Environment light: the white surface reflection (A_0) plus
             // a multiply-scattered colour term (light that went through
             // several fibres before leaving towards the camera).
@@ -1754,7 +1897,7 @@ impl BandCtx<'_> {
             }
             let col = fib.albedo_ms.map(|a| ka * a.powf(pa));
             let alb = col.map(|x| x + kr * a0 * inv_n);
-            c = add(c, scale(mul3(alb, self.scene.ambient), occ));
+            c = add(c, mul3(alb, env));
         }
         c
     }
@@ -1807,18 +1950,19 @@ impl BandCtx<'_> {
             c = add(c, scale(mul3(m.albedo, l.rgb), cos * t / PI));
         }
         if !self.dome_maps.is_empty() {
-            // Cosine-weighted visibility over the dome.
-            let mut acc = 0.0;
+            // Cosine-weighted environment (or bounce) over the dome.
+            let mut acc = [0.0f32; 3];
             let mut wsum = 0.0;
-            for dm in self.dome_maps {
+            for (dm, &a) in self.dome_maps.iter().zip(self.dome_anti) {
                 let wgt = dot(n, dm.dir).max(0.0);
                 if wgt > 0.0 {
-                    acc += wgt * dm.transmit(po, bias);
+                    acc = add(acc, scale(dm.env(&self.dome_maps[a], po, bias, self.scene.ambient), wgt));
                 }
                 wsum += wgt;
             }
-            let vis = if wsum > 0.0 { (acc / wsum).min(1.0) } else { 1.0 };
-            c = add(c, scale(mul3(m.albedo, self.scene.ambient), vis));
+            if wsum > 0.0 {
+                c = add(c, mul3(m.albedo, scale(acc, 1.0 / wsum)));
+            }
         }
         c
     }
@@ -1941,6 +2085,27 @@ mod tests {
         assert!(st.alpha[24 * 48 + 24] > 64, "{}", st.alpha[24 * 48 + 24]);
         assert_eq!(st.alpha[0], 0);
         assert_eq!(a[0], bg);
+    }
+
+    #[test]
+    fn lit_floor_bounces_light_onto_hair() {
+        let (off, pos, rad) = scene_one();
+        let cam = Camera { eye: [0.0, 0.0, 0.4], target: [0.0; 3], up: [0.0, 1.0, 0.0], fov_deg: 30.0, width: 48, height: 48 };
+        let floor = vec![[-0.3, -0.08, -0.3], [0.3, -0.08, -0.3], [0.3, -0.08, 0.3], [-0.3, -0.08, 0.3]];
+        let tris = vec![[0u32, 2, 1], [0, 3, 2]];
+        let mk = |albedo: f32| Scene {
+            meshes: vec![MeshItem { pos: &floor, tris: &tris, albedo: [albedo; 3] }],
+            cards: Vec::new(),
+            hair: vec![Strands { offsets: &off, positions: &pos, radius: &rad, sigma_a: &[], material: HairMaterial { sigma_a: sigma_a_from_melanin(0.3, 0.1), ..Default::default() } }],
+            lights: vec![Light { dir: [0.0, 1.0, 0.3], rgb: [3.0; 3], shadow: true }],
+            ambient: [0.0; 3],
+        };
+        let o = Options { ss: 2, shadow_res: 128, dome_res: 32, ..Default::default() };
+        let (dark, _) = render(&cam, &mk(0.0), &o);
+        let (lit, _) = render(&cam, &mk(0.9), &o);
+        let c = (24 * 48 + 24) * 3;
+        let sum = |a: &[u8]| a[c] as u32 + a[c + 1] as u32 + a[c + 2] as u32;
+        assert!(sum(&lit) > sum(&dark) + 6, "{:?} {:?}", &lit[c..c + 3], &dark[c..c + 3]);
     }
 
     #[test]
