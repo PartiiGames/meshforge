@@ -70,6 +70,45 @@ fn main() {
     );
     walk(&serde_json::from_str::<Value>(&tex).unwrap(), &mut words);
     write(&tex);
+    // import_bytes: a textured GLB, and the same as .gltf with a broken
+    // data-URI image added (the per-image error path).
+    let dir_ib = "corpus/import_bytes";
+    fs::create_dir_all(dir_ib).unwrap();
+    {
+        use meshforge::io::gltf::{export_glb_with, ExportOptions, Image, Material, TextureRef};
+        let png_bytes = [
+            0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0,
+            1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+        ];
+        let mut cube = meshforge::Mesh::cube(1.0);
+        let n = cube.face_slots();
+        let _ = cube.set_attr(
+            meshforge::AttrDomain::Face,
+            meshforge::attr::MATERIAL,
+            meshforge::AttrData::I32(vec![0; n]),
+        );
+        let glb = export_glb_with(
+            &meshforge::Scene::from_mesh("c", cube),
+            &ExportOptions {
+                materials: vec![Material {
+                    name: "m".into(),
+                    base_color_texture: Some(TextureRef::new(0)),
+                    ..Default::default()
+                }],
+                images: vec![Image::embedded("a", png_bytes.to_vec())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(format!("{dir_ib}/textured.glb"), &glb).unwrap();
+        let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let mut doc: Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+        doc["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"uri": "data:image/png,abc"}));
+        fs::write(format!("{dir_ib}/bad-image.gltf"), doc.to_string()).unwrap();
+    }
     let dict: String = words
         .iter()
         .map(|w| {

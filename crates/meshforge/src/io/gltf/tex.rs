@@ -5,7 +5,10 @@
 //! Images keep the file's own bytes (PNG, JPEG, WebP, KTX2): nothing is
 //! decoded or re-encoded, so a round trip writes the same bytes it read.
 //! WebP and KTX2 images are referenced through `EXT_texture_webp` /
-//! `KHR_texture_basisu`, which the exporter then lists as required.
+//! `KHR_texture_basisu`, which the exporter then lists as required. On
+//! import, a texture that names both a core image and a WebP / KTX2 one
+//! keeps the core image (the file's fallback), so a re-export writes only
+//! that; AVIF-only textures are dropped (the importer warns).
 
 use super::{base64, get_usize, GltfError};
 use crate::io::image::{sniff, ImageFormat};
@@ -339,8 +342,12 @@ impl TexWriter {
 pub(super) fn read_info(doc: &Value, v: &Value, scale_key: Option<&str>) -> Option<TextureRef> {
     let ti = get_usize(v, "index")?;
     let tex = doc.get("textures")?.as_array()?.get(ti)?;
+    // The core `source` wins when a texture also names a WebP / KTX2 source
+    // through an extension (that is the fallback the file offers), so a
+    // re-export writes the fallback only. AVIF-only textures are not read:
+    // the exporter could not write them back validly.
     let image = get_usize(tex, "source").or_else(|| {
-        ["EXT_texture_webp", "KHR_texture_basisu", "EXT_texture_avif"]
+        ["EXT_texture_webp", "KHR_texture_basisu"]
             .iter()
             .find_map(|e| tex.pointer(&format!("/extensions/{e}/source")))
             .and_then(Value::as_u64)

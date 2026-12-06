@@ -326,3 +326,126 @@ fn paint_vertex_colors_errors() {
     );
     assert_eq!(e["code"], "face_not_found");
 }
+
+/// Replaces the JSON chunk of a GLB.
+fn glb_with_json(glb: &[u8], f: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+    f(&mut doc);
+    let mut js = serde_json::to_vec(&doc).unwrap();
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    let rest = &glb[20 + n..];
+    let mut out = Vec::new();
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&((12 + 8 + js.len() + rest.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&js);
+    out.extend_from_slice(rest);
+    out
+}
+
+#[test]
+fn one_bad_image_costs_only_its_textures() {
+    let mut s = textured_session();
+    let glb = glb_of(&ok(&mut s, json!({"op":"export_glb"})));
+    // An unused broken image: everything else still comes in.
+    let bad = glb_with_json(&glb, |d| {
+        d["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"uri":"data:image/png,abc"}));
+    });
+    let mut t = Session::new();
+    let r = ok(
+        &mut t,
+        json!({"op":"import_gltf","data":base64::encode(&bad),"name":"c"}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("not read"), "{r}");
+    let m = &t.materials()[0];
+    assert_eq!(m.name, "wood");
+    assert!(m.base_color_texture.is_some() && m.normal_texture.is_some());
+    // The emissive map's image broken: only that map goes.
+    let bad = glb_with_json(&glb, |d| {
+        let ti = d["materials"][0]["emissiveTexture"]["index"]
+            .as_u64()
+            .unwrap() as usize;
+        let ii = d["textures"][ti]["source"].as_u64().unwrap() as usize;
+        d["images"][ii] = json!({"bufferView": 9999, "mimeType": "image/png"});
+    });
+    let mut t = Session::new();
+    let r = ok(
+        &mut t,
+        json!({"op":"import_gltf","data":base64::encode(&bad),"name":"c"}),
+    );
+    assert!(
+        r["warnings"].to_string().contains("unreadable image"),
+        "{r}"
+    );
+    let m = &t.materials()[0];
+    assert!(m.emissive_texture.is_none());
+    assert!(m.base_color_texture.is_some() && m.occlusion_texture.is_some());
+    // A broken buffer: geometry fails to import, so the command errors
+    // (materials never mask it); the material set alone warns.
+    let set = gltf::read_material_set(&glb_with_json(&glb, |d| d["images"][0] = json!({})), None)
+        .unwrap();
+    assert_eq!(set.materials.len(), 1);
+    assert!(set.warnings.iter().any(|w| w.contains("image 0 not read")));
+    // AVIF-only texture: dropped with a warning, not re-exported as core.
+    let avif = glb_with_json(&glb, |d| {
+        let ti = d["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+            .as_u64()
+            .unwrap() as usize;
+        let src = d["textures"][ti]["source"].take();
+        d["textures"][ti].as_object_mut().unwrap().remove("source");
+        d["textures"][ti]["extensions"] = json!({"EXT_texture_avif": {"source": src}});
+    });
+    let set = gltf::read_material_set(&avif, None).unwrap();
+    assert!(set.materials[0].base_color_texture.is_none());
+    assert!(
+        set.warnings.iter().any(|w| w.contains("EXT_texture_avif")),
+        "{:?}",
+        set.warnings
+    );
+}
+
+#[test]
+fn texture_rotation_round_trips_bit_exactly() {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    for _ in 0..2000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let rot = ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 12.5;
+        let g = gltf::Material {
+            name: "m".into(),
+            base_color_texture: Some(gltf::TextureRef {
+                transform: Some(gltf::TextureTransform {
+                    rotation: rot,
+                    ..Default::default()
+                }),
+                ..gltf::TextureRef::new(0)
+            }),
+            ..Default::default()
+        };
+        let info = super::texture_cmd::material_from_gltf(&g, &|_| Some("img".into()));
+        let back = super::texture_cmd::material_to_gltf(&info, &mut |_| Some(0));
+        let r = back.base_color_texture.unwrap().transform.unwrap().rotation;
+        assert_eq!(
+            r.to_bits(),
+            rot.to_bits(),
+            "rotation {rot} came back as {r}"
+        );
+    }
+    // rotation and rotation_deg together are refused.
+    let mut s = textured_session();
+    let e = err(
+        &mut s,
+        json!({"op":"set_material","object":"crate","name":"x","base_color_texture":{"image":"wood","rotation":1,"rotation_deg":30}}),
+    );
+    assert_eq!(e["field"], "base_color_texture.rotation");
+}

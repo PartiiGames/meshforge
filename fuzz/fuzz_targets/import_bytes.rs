@@ -13,13 +13,21 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // Materials and images: error or a set whose texture references all
-    // point at images it holds; re-exporting it must not fail on them.
+    // point at images it holds and could read (a broken image only costs
+    // its textures, with a warning); re-exporting it must not fail on them.
     if let Ok(set) = meshforge::io::gltf::read_material_set(data, None) {
         for m in &set.materials {
             for t in m.textures().into_iter().flatten() {
                 assert!(
                     t.image < set.images.len(),
                     "dangling texture image {}",
+                    t.image
+                );
+                // Unreadable images are placeholders no texture may use.
+                let im = &set.images[t.image];
+                assert!(
+                    im.data.is_some() || im.uri.is_some(),
+                    "texture uses an unreadable image {}",
                     t.image
                 );
             }

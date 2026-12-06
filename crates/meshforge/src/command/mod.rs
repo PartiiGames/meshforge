@@ -2831,7 +2831,15 @@ impl Session {
                 if let (Some(n), true) = (&name, single) {
                     self.check_new_name(n)?;
                 }
-                let file_set = gltf::read_material_set(&bytes, None).unwrap_or_default();
+                // Materials never fail an import that read its geometry: a
+                // problem reading them is a warning (faces keep placeholders).
+                let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
+                    Ok(s) => (s, None),
+                    Err(e) => (
+                        gltf::MaterialSet::default(),
+                        Some(format!("materials not read ({e}); faces keep placeholder materials")),
+                    ),
+                };
                 let mut skel_names = Vec::new();
                 for s in scene.skeletons {
                     let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
@@ -2851,6 +2859,7 @@ impl Session {
                     ..Default::default()
                 };
                 res.warnings.extend(file_set.warnings.iter().cloned());
+                res.warnings.extend(set_error);
                 // File image index -> session image name (interned on first use).
                 let mut file_images: Vec<Option<Option<String>>> =
                     vec![None; file_set.images.len()];

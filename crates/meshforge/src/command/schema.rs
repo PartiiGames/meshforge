@@ -344,6 +344,7 @@ const TEXTURE_SLOT_FIELDS: &[Field] = &[
     Field::opt("offset", "number[2]", "UV offset, applied last (KHR_texture_transform)."),
     Field::opt("scale", "number[2]", "UV scale, applied first: [4,4] tiles the image 4 times."),
     Field::opt("rotation_deg", "number", "UV rotation, degrees counter-clockwise, applied after scale.").range(-360.0, 360.0),
+    Field::opt("rotation", "number", "UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file.").range(-7.0, 7.0),
     Field::opt("transform_uv", "int", "UV set the transform reads instead of uv (rarely needed).").range(0.0, 7.0),
     Field::opt("wrap_u", "string", "Wrap along U.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),
     Field::opt("wrap_v", "string", "Wrap along V.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),

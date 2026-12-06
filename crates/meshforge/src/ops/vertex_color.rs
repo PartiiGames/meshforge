@@ -102,29 +102,33 @@ impl ColorFill {
     }
 }
 
-/// Makes sure `color0` is a corner `Vec4` layer (white where unset) and
-/// returns it.
-fn corner_layer(m: &mut Mesh) -> &mut Vec<[f32; 4]> {
+/// Makes sure `color0` is a corner `Vec4` layer of the right length (white
+/// where unset; a vertex layer or an RGB corner layer is converted, a layer
+/// of the wrong length or kind is replaced).
+fn ensure_corner_layer(m: &mut Mesh) {
     let n = m.halfedge_slots();
-    let existing: Option<Vec<[f32; 4]>> = match m.attr(AttrDomain::Corner, COLOR0) {
+    let rebuilt: Option<Vec<[f32; 4]>> = match m.attr(AttrDomain::Corner, COLOR0) {
         Some(AttrData::Vec4(v)) if v.len() == n => None,
-        Some(AttrData::Vec3(v)) => Some(v.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect()),
+        Some(AttrData::Vec3(v)) if v.len() == n => {
+            Some(v.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect())
+        }
         _ => {
             // From a vertex layer, or fresh.
+            let nv = m.vertex_slots();
             let vl: Option<Vec<[f32; 4]>> = match m.attr(AttrDomain::Vertex, COLOR0) {
-                Some(AttrData::Vec4(v)) => Some(v.clone()),
-                Some(AttrData::Vec3(v)) => {
+                Some(AttrData::Vec4(v)) if v.len() == nv => Some(v.clone()),
+                Some(AttrData::Vec3(v)) if v.len() == nv => {
                     Some(v.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect())
                 }
                 _ => None,
             };
             let mut c = vec![[1.0f32; 4]; n];
             if let Some(vl) = vl {
-                for h in 0..n {
+                for (h, slot) in c.iter_mut().enumerate() {
                     let h = HalfEdgeId::new(h as u32);
                     if m.is_halfedge_alive(h) {
                         if let Some(&x) = vl.get(m.from_vertex(h).index()) {
-                            c[h.index()] = x;
+                            *slot = x;
                         }
                     }
                 }
@@ -132,14 +136,11 @@ fn corner_layer(m: &mut Mesh) -> &mut Vec<[f32; 4]> {
             Some(c)
         }
     };
-    if let Some(c) = existing {
+    if let Some(c) = rebuilt {
         m.remove_attr(AttrDomain::Vertex, COLOR0);
         m.remove_attr(AttrDomain::Corner, COLOR0);
+        // `c` has one value per corner slot, so this cannot fail.
         let _ = m.set_attr(AttrDomain::Corner, COLOR0, AttrData::Vec4(c));
-    }
-    match m.attr_mut(AttrDomain::Corner, COLOR0) {
-        Some(AttrData::Vec4(v)) => v,
-        _ => unreachable!("color0 was just made a corner Vec4 layer"),
     }
 }
 
@@ -180,7 +181,10 @@ pub fn paint_vertex_colors(m: &mut Mesh, region: PaintRegion<'_>, fill: &ColorFi
         .iter()
         .map(|&h| fill.at(m.position(m.from_vertex(h))))
         .collect();
-    let layer = corner_layer(m);
+    ensure_corner_layer(m);
+    let Some(AttrData::Vec4(layer)) = m.attr_mut(AttrDomain::Corner, COLOR0) else {
+        return 0;
+    };
     for (h, c) in corners.iter().zip(colors) {
         layer[h.index()] = c;
     }
@@ -254,6 +258,30 @@ mod tests {
         };
         assert_eq!(r.at([1.0, 0.0, 0.0]), [0.5; 4]);
         assert_eq!(r.at([9.0, 0.0, 0.0]), [1.0; 4]);
+    }
+
+    #[test]
+    fn stale_or_odd_layers_are_replaced() {
+        for data in [
+            AttrData::Vec3(vec![[0.0; 3]; 3]),
+            AttrData::Vec4(vec![[0.0; 4]; 5]),
+            AttrData::F32(vec![0.0; 24]),
+        ] {
+            let mut m = Mesh::cube(1.0);
+            m.cattrs.layers.push((COLOR0.to_string(), data));
+            let n = paint_vertex_colors(
+                &mut m,
+                PaintRegion::All,
+                &ColorFill::Solid([0.5, 0.5, 0.5, 1.0]),
+            );
+            assert_eq!(n, 24);
+            let l = m
+                .attr(AttrDomain::Corner, COLOR0)
+                .unwrap()
+                .as_vec4()
+                .unwrap();
+            assert_eq!(l.len(), m.halfedge_slots());
+        }
     }
 
     #[test]

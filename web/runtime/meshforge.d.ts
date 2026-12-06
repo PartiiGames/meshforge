@@ -773,6 +773,8 @@ declare module "meshforge" {
         scale?: [number, number];
         /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
         rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
         /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
         transform_uv?: number;
         /** Wrap along U. Default "repeat". */
@@ -798,6 +800,8 @@ declare module "meshforge" {
         scale?: [number, number];
         /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
         rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
         /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
         transform_uv?: number;
         /** Wrap along U. Default "repeat". */
@@ -823,6 +827,8 @@ declare module "meshforge" {
         scale?: [number, number];
         /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
         rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
         /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
         transform_uv?: number;
         /** Wrap along U. Default "repeat". */
@@ -848,6 +854,8 @@ declare module "meshforge" {
         scale?: [number, number];
         /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
         rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
         /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
         transform_uv?: number;
         /** Wrap along U. Default "repeat". */
@@ -873,6 +881,8 @@ declare module "meshforge" {
         scale?: [number, number];
         /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
         rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
         /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
         transform_uv?: number;
         /** Wrap along U. Default "repeat". */

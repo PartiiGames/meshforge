@@ -1054,7 +1054,9 @@ pub struct MaterialSet {
     /// Materials in glTF order; [`TextureRef::image`] indexes `images`.
     pub materials: Vec<Material>,
     /// The file's images in glTF order (embedded bytes kept as they are;
-    /// external URIs the resolver could not read stay URIs).
+    /// external URIs the resolver could not read stay URIs). An image that
+    /// could not be read is a placeholder with neither data nor URI, and no
+    /// material refers to it.
     pub images: Vec<Image>,
     /// What was dropped (unsupported material extensions, unreadable
     /// textures).
@@ -1074,16 +1076,46 @@ pub fn read_material_set(
     let mut warnings = Vec::new();
     let materials = parse_materials(&doc, &mut warnings);
     let images_json = arr(&doc, "images");
-    let mut images = Vec::with_capacity(images_json.len());
+    // One unreadable image (or buffer) costs only the textures that use it:
+    // it becomes an unusable placeholder (no data, no URI) and the maps
+    // referring to it are dropped below, with a warning.
+    let mut images: Vec<Option<Image>> = Vec::with_capacity(images_json.len());
     if !images_json.is_empty() {
-        let ctx = Ctx::new(&doc, glb_bin, resolver)?;
-        let view = |i: usize| ctx.view_bytes(i).map(<[u8]>::to_vec);
-        for (i, img) in images_json.iter().enumerate() {
-            images.push(tex::read_image(i, img, &view, resolver)?);
+        match Ctx::new(&doc, glb_bin, resolver) {
+            Ok(ctx) => {
+                let view = |i: usize| ctx.view_bytes(i).map(<[u8]>::to_vec);
+                for (i, img) in images_json.iter().enumerate() {
+                    match tex::read_image(i, img, &view, resolver) {
+                        Ok(im) => images.push(Some(im)),
+                        Err(e) => {
+                            warnings.push(format!(
+                                "image {i} not read ({e}); its textures were dropped"
+                            ));
+                            images.push(None);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!("images not read ({e}); every texture was dropped"));
+                images.resize(images_json.len(), None);
+            }
         }
     }
-    // Texture references to images that do not exist are dropped.
-    let n = images.len();
+    let usable: Vec<bool> = images.iter().map(Option::is_some).collect();
+    let images: Vec<Image> = images
+        .into_iter()
+        .enumerate()
+        .map(|(i, im)| {
+            im.unwrap_or_else(|| Image {
+                name: format!("image{i}"),
+                mime_type: String::new(),
+                data: None,
+                uri: None,
+            })
+        })
+        .collect();
+    // Texture references to images that do not exist or were not read are dropped.
     let mut materials = materials;
     for m in &mut materials {
         for slot in [
@@ -1093,9 +1125,9 @@ pub fn read_material_set(
             &mut m.occlusion_texture,
             &mut m.emissive_texture,
         ] {
-            if slot.is_some_and(|t| t.image >= n) {
+            if slot.is_some_and(|t| !usable.get(t.image).copied().unwrap_or(false)) {
                 warnings.push(format!(
-                    "material '{}': a texture refers to a missing image; dropped",
+                    "material '{}': a texture refers to a missing or unreadable image; dropped",
                     m.name
                 ));
                 *slot = None;
@@ -1139,8 +1171,25 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                 .get("name")
                 .and_then(Value::as_str)
                 .map_or_else(|| format!("material{i}"), str::to_string);
-            let tex =
-                |v: Option<&Value>, key: Option<&str>| v.and_then(|v| tex::read_info(doc, v, key));
+            let mut dropped = 0usize;
+            let mut tex = |v: Option<&Value>, key: Option<&str>| {
+                let r = v.and_then(|v| tex::read_info(doc, v, key));
+                if v.is_some() && r.is_none() {
+                    dropped += 1;
+                }
+                r
+            };
+            let base_color_texture = tex(pbr.and_then(|p| p.get("baseColorTexture")), None);
+            let metallic_roughness_texture =
+                tex(pbr.and_then(|p| p.get("metallicRoughnessTexture")), None);
+            let normal_texture = tex(m.get("normalTexture"), Some("scale"));
+            let occlusion_texture = tex(m.get("occlusionTexture"), Some("strength"));
+            let emissive_texture = tex(m.get("emissiveTexture"), None);
+            if dropped > 0 {
+                warnings.push(format!(
+                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
+                ));
+            }
             let mut extensions = Map::new();
             let mut emissive_strength = 1.0;
             if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
@@ -1163,14 +1212,11 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                 base_color,
                 metallic: f("metallicFactor", 1.0),
                 roughness: f("roughnessFactor", 1.0),
-                base_color_texture: tex(pbr.and_then(|p| p.get("baseColorTexture")), None),
-                metallic_roughness_texture: tex(
-                    pbr.and_then(|p| p.get("metallicRoughnessTexture")),
-                    None,
-                ),
-                normal_texture: tex(m.get("normalTexture"), Some("scale")),
-                occlusion_texture: tex(m.get("occlusionTexture"), Some("strength")),
-                emissive_texture: tex(m.get("emissiveTexture"), None),
+                base_color_texture,
+                metallic_roughness_texture,
+                normal_texture,
+                occlusion_texture,
+                emissive_texture,
                 emissive,
                 emissive_strength,
                 alpha_mode: m

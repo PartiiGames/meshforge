@@ -127,6 +127,11 @@ pub struct TextureSlot {
     /// UV rotation, degrees counter-clockwise (applied after scale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_deg: Option<f32>,
+    /// UV rotation in radians (glTF's own unit), instead of `rotation_deg`.
+    /// Imported textures carry this, so the file's value round-trips
+    /// exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f32>,
     /// UV set the transform reads instead of `uv` (rarely needed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform_uv: Option<u32>,
@@ -265,6 +270,7 @@ fn slot_to_ref(s: &TextureSlot, image: usize) -> gltf::TextureRef {
     let has_transform = s.offset.is_some()
         || s.scale.is_some()
         || s.rotation_deg.is_some()
+        || s.rotation.is_some()
         || s.transform_uv.is_some();
     gltf::TextureRef {
         image,
@@ -281,9 +287,10 @@ fn slot_to_ref(s: &TextureSlot, image: usize) -> gltf::TextureRef {
         scale: s.strength.unwrap_or(1.0),
         transform: has_transform.then(|| gltf::TextureTransform {
             offset: s.offset.unwrap_or([0.0; 2]),
-            rotation: s
-                .rotation_deg
-                .map_or(0.0, |d| (d as f64).to_radians() as f32),
+            rotation: s.rotation.unwrap_or_else(|| {
+                s.rotation_deg
+                    .map_or(0.0, |d| (d as f64).to_radians() as f32)
+            }),
             scale: s.scale.unwrap_or([1.0; 2]),
             tex_coord: s.transform_uv,
         }),
@@ -298,7 +305,8 @@ fn ref_to_slot(r: &gltf::TextureRef, image: String) -> TextureSlot {
         uv: r.tex_coord,
         offset: t.map(|t| t.offset),
         scale: t.map(|t| t.scale),
-        rotation_deg: t.map(|t| (t.rotation as f64).to_degrees() as f32),
+        rotation_deg: None,
+        rotation: t.map(|t| t.rotation),
         transform_uv: t.and_then(|t| t.tex_coord),
         wrap_u: wrap_arg(r.sampler.wrap_s),
         wrap_v: wrap_arg(r.sampler.wrap_t),
@@ -514,6 +522,15 @@ impl Session {
         if let Some(r) = s.rotation_deg {
             finite_in(&format!("{field}.rotation_deg"), r, -360.0, 360.0)?;
         }
+        if let Some(r) = s.rotation {
+            if s.rotation_deg.is_some() {
+                return Err(CommandError::invalid(
+                    &format!("{field}.rotation"),
+                    "give rotation (radians) or rotation_deg, not both",
+                ));
+            }
+            finite_in(&format!("{field}.rotation"), r, -7.0, 7.0)?;
+        }
         if let Some(x) = s.strength {
             match map {
                 TextureMap::Normal => {
@@ -626,6 +643,14 @@ impl Session {
                     ));
                 }
                 let bytes = super::decode_b64("data", &d)?;
+                if bytes.len() > MAX_IMAGE_BYTES {
+                    return Err(CommandError::invalid_with(
+                        "data",
+                        format!("decodes to {} MB", bytes.len() >> 20),
+                        format!("at most {} MB", MAX_IMAGE_BYTES >> 20),
+                        "downscale the image, or use a compressed format (JPEG, KTX2)",
+                    ));
+                }
                 let Some(h) = sniff(&bytes) else {
                     return Err(CommandError::invalid_with(
                         "data",

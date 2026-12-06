@@ -928,6 +928,14 @@ images they use are loaded into the session as the file's own bytes
 is reused), so exporting again writes the same texture bytes. Vertex
 colours (`COLOR_0`) come in as the `color0` layer.
 
+An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (`EXT_texture_webp`, `KHR_texture_basisu`) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(`EXT_texture_avif`) are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -1153,10 +1161,12 @@ every edit, `duplicate` and `join`.
 (roughness in G, metallic in B), `normal_texture` (tangent space, the
 glTF / MikkTSpace convention), `occlusion_texture` (R) and
 `emissive_texture` each take `{image, uv?, offset?, scale?, rotation_deg?,
-transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
 `image` names a `load_image` (or imported) image; `uv` picks the UV set
 (0 = `uv0`); `scale` then `rotation_deg` then `offset` transform the UVs
-(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times); `wrap_u` /
+(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times; `rotation` is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); `wrap_u` /
 `wrap_v` are `repeat` (default), `clamp` or `mirror`; `filter` `nearest`
 suits pixel art; `strength` is the normal map's bump scale or the
 occlusion strength (other maps refuse it). Colour maps multiply the

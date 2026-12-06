@@ -1,7 +1,7 @@
 //! `meshforge run`: load files into a command Session, apply JSON commands,
 //! write outputs.
 
-use crate::error::{read_file, write_file, write_file_with, CliError, CliResult};
+use crate::error::{read_file, read_file_max, write_file, write_file_with, CliError, CliResult};
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
@@ -425,15 +425,20 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     // load_font / load_image "path": the CLI reads the file and sends its
     // bytes as "data" (the library never touches the filesystem).
     for c in cmds.iter_mut() {
-        let what = match c.get("op").and_then(Value::as_str) {
-            Some("load_font") => "load_font \"path\" must name a readable .ttf or .otf file",
-            Some("load_image") => {
-                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file"
-            }
+        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
+        let (what, max) = match c.get("op").and_then(Value::as_str) {
+            Some("load_font") => (
+                "load_font \"path\" must name a readable .ttf or .otf file",
+                32u64 << 20,
+            ),
+            Some("load_image") => (
+                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
+                64u64 << 20,
+            ),
             _ => continue,
         };
         if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
-            let bytes = read_file(&p).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
+            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
             c["data"] = json!(b64::encode(&bytes));
         }
     }
