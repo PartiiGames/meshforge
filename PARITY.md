@@ -27,6 +27,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
 | Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
 | Hair | Cards from strands; fur on any mesh; glTF export | planned |
+| Hair | Draw hair on a surface: painted density/length/width/clump/direction maps, and brush strokes (add, comb, cut, grow, puff, smooth) | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 
