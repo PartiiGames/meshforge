@@ -667,6 +667,18 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}"#,
     },
     OpSpec {
+        op: "uv_udim",
+        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). One texel density, rotation and a margin per tile. The result's udim lists each tile: {tile, islands, efficiency}.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("tiles", "int", "balance: tiles to fill (1001, 1002, ... ten per row).").def("4").range(1.0, 100.0),
+            Field::opt("assign", "string", "balance or keep.").def("\"balance\"").enums(&["balance", "keep"]),
+            Field::opt("margin", "number", "Gap between islands and to the tile border, in tile units.").def("0.005").range(0.0, 0.2),
+        ],
+        example: r#"{"op":"uv_udim","object":"box","tiles":2}"#,
+    },
+    OpSpec {
         op: "uv_lightmap",
         summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
         fields: &[

@@ -95,11 +95,15 @@ For game code written against rc.1, the short upgrade guide is
   resolution; mean, min, max, spread), equalise it across islands
   (Blender's Average Islands Scale) or set it to a target, on one object or
   several together. Bench row `uv_texel_equalise`.
+- `uv_udim` command and `uv::pack_udim`: pack UV islands over UDIM tiles
+  (1001, 1002, ...), each island inside one tile, balancing area over N
+  tiles or keeping each island's tile (Blender's closest-UDIM packing).
+  Bench row `uv_udim_pack`.
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
   into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
   never overlap with a padding in texels at a lightmap resolution; islands
   `auto` (low-stretch charts), `faces` (one per face, as Blender's Lightmap
-  Pack; slow on large meshes) or `seams`. `UnwrapReport::margin` gives the
+  Pack: each face laid flat, rectangles packed, no solve) or `seams`. `UnwrapReport::margin` gives the
   margin the packer kept.
 - Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
   `uv_pin_reunwrap`, `uv_relax` and `uv_lightmap_pack` against Blender's Unwrap (Conformal,

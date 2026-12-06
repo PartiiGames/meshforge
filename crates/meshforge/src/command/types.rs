@@ -536,6 +536,23 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<u32>,
     },
+    /// Packs the UV islands over UDIM tiles (each island inside one tile).
+    UvUdim {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Tiles to spread over (1 ..= 100, default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tiles: Option<u32>,
+        /// `balance` (default) or `keep` (each island's current tile).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assign: Option<UvUdimAssign>,
+        /// Gap between islands and to the tile border, tile units (default 0.005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<f32>,
+    },
     /// Writes lightmap UVs into a second layer (default `uv1`): charts that
     /// never overlap, with a padding in texels at a lightmap resolution
     /// (Blender's Lightmap Pack). Other UV layers are not touched.
@@ -2018,6 +2035,7 @@ pub const ALL_OPS: &[&str] = &[
     "mark_seam",
     "uv_pin",
     "uv_texel",
+    "uv_udim",
     "uv_lightmap",
     "uv_stitch",
     "uv_align",
@@ -2099,6 +2117,7 @@ impl Command {
             Command::UvStitch { .. } => "uv_stitch",
             Command::UvAlign { .. } => "uv_align",
             Command::UvTexel { .. } => "uv_texel",
+            Command::UvUdim { .. } => "uv_udim",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -2186,6 +2205,27 @@ pub enum UvFlatten {
     Isometric,
     /// LSCM only: least angle distortion.
     Conformal,
+}
+
+/// `uv_udim` assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvUdimAssign {
+    /// Spread over `tiles`, balancing area.
+    Balance,
+    /// Keep each island's current tile.
+    Keep,
+}
+
+/// One UDIM tile in a `uv_udim` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdimTileInfo {
+    /// UDIM number (1001, 1002, ...).
+    pub tile: u32,
+    /// Islands in it.
+    pub islands: usize,
+    /// UV area / tile area.
+    pub efficiency: f64,
 }
 
 /// `uv_texel` mode.
@@ -3506,6 +3546,9 @@ pub struct CommandResult {
     /// `uv_unwrap` / `uv_relax` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `uv_udim`: the tiles used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udim: Option<Vec<UdimTileInfo>>,
     /// `uv_texel`: texel density.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texel: Option<TexelInfo>,
@@ -3818,6 +3861,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_stitch", "uv"),
     ("uv_align", "uv"),
     ("uv_texel", "uv"),
+    ("uv_udim", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("auto_weights", "weights"),
@@ -3827,6 +3871,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),

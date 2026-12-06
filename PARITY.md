@@ -21,7 +21,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Stitch, align / straighten islands | works |
 | UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
 | UVs | Texel density: measure, equalise, set (across objects) | works |
-| UVs | UDIM tiles | planned |
+| UVs | UDIM tile layout (balance or keep tiles) | works |
 | Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
 | Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |

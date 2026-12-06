@@ -1600,6 +1600,7 @@ impl Session {
         res.uv = outcome.uv;
         res.edges = outcome.edges;
         res.seams = outcome.seams;
+        res.udim = outcome.udim;
         res.pins = outcome.pins;
         Ok(res)
     }
@@ -2800,6 +2801,16 @@ impl Session {
                 clear,
             } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
             #[cfg(not(feature = "uv"))]
+            Command::UvUdim { .. } => Err(CommandError::unsupported("uv_udim", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvUdim {
+                object,
+                layer,
+                tiles,
+                assign,
+                margin,
+            } => self.uv_udim(tx, op, object, layer, tiles, assign, margin),
+            #[cfg(not(feature = "uv"))]
             Command::UvTexel { .. } => Err(CommandError::unsupported("uv_texel", "uv")),
             #[cfg(feature = "uv")]
             Command::UvTexel {
@@ -3944,6 +3955,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::UvLightmap { object, .. }
         | Command::UvStitch { object, .. }
         | Command::UvAlign { object, .. }
+        | Command::UvUdim { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }

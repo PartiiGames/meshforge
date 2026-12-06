@@ -693,6 +693,81 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `uv_udim`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_udim(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        tiles: Option<u32>,
+        assign: Option<UvUdimAssign>,
+        margin: Option<f32>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        if o.mesh
+            .attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}'; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        let mut opts = crate::uv::UdimOptions {
+            layer: layer.clone(),
+            ..Default::default()
+        };
+        if let Some(t) = tiles {
+            if !(1..=100).contains(&t) {
+                return Err(CommandError::invalid("tiles", "must be in 1 ..= 100"));
+            }
+            opts.tiles = t;
+        }
+        if let Some(m) = margin {
+            if !(m.is_finite() && (0.0..=0.2).contains(&m)) {
+                return Err(CommandError::invalid("margin", "must be in 0 ..= 0.2"));
+            }
+            opts.margin = m;
+        }
+        if let Some(a) = assign {
+            opts.assign = match a {
+                UvUdimAssign::Balance => crate::uv::UdimAssign::Balance,
+                UvUdimAssign::Keep => crate::uv::UdimAssign::Keep,
+            };
+        }
+        self.run_edit(tx, op, idx, move |m| {
+            let r = crate::uv::pack_udim(m, &opts)
+                .map_err(|e| super::edit_ops::failed("uv_udim", e))?;
+            Ok(OpOutcome {
+                warnings: r.warnings.clone(),
+                keep_normals: true,
+                udim: Some(
+                    r.tiles
+                        .iter()
+                        .map(|&(tile, islands, efficiency)| UdimTileInfo {
+                            tile,
+                            islands,
+                            efficiency,
+                        })
+                        .collect(),
+                ),
+                uv: Some(uv_info(m, &layer, |_| {})),
+                ..Default::default()
+            })
+        })
+    }
+}
+
 /// The `uv` reply of a UV edit: the layer's metrics, then `extra`.
 #[cfg(feature = "uv")]
 fn uv_info(m: &Mesh, layer: &str, extra: impl FnOnce(&mut UvInfo)) -> UvInfo {

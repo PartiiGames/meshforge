@@ -665,6 +665,21 @@ declare module "meshforge" {
     /** Texture size in texels the densities are given for. Default 1024. Range >= 16, <= 16384. */
     resolution?: number;
   }
+  /** Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). One texel density, rotation and a margin per tile. The result's udim lists each tile: {tile, islands, efficiency}.
+   *  @example {"object":"box","op":"uv_udim","tiles":2} */
+  export interface UvUdimCommand {
+    op: "uv_udim";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** balance: tiles to fill (1001, 1002, ... ten per row). Default 4. Range >= 1, <= 100. */
+    tiles?: number;
+    /** balance or keep. Default "balance". */
+    assign?: "balance" | "keep";
+    /** Gap between islands and to the tile border, in tile units. Default 0.005. Range >= 0, <= 0.2. */
+    margin?: number;
+  }
   /** Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).
    *  @example {"object":"box","op":"uv_lightmap","padding":4,"resolution":512} */
   export interface UvLightmapCommand {
@@ -1594,6 +1609,7 @@ declare module "meshforge" {
     | MarkSeamCommand
     | UvPinCommand
     | UvTexelCommand
+    | UvUdimCommand
     | UvLightmapCommand
     | UvStitchCommand
     | UvAlignCommand

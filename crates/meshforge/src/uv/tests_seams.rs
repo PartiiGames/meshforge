@@ -582,3 +582,67 @@ fn texel_density_equalises_islands() {
     assert!(set.cv < 1e-4 && (set.mean - 0.25).abs() < 1e-5, "{set:?}");
     assert!(set_texel_density(&mut [&mut a], "uv0", Some(-1.0)).is_err());
 }
+
+#[test]
+fn udim_tiles_hold_whole_islands() {
+    let mut m = mechanical();
+    unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+    let charts = measure(&m, "uv0").unwrap().charts;
+    let r = pack_udim(
+        &mut m,
+        &UdimOptions {
+            tiles: 4,
+            margin: 0.01,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.islands, charts);
+    assert_eq!(r.tiles.len(), 4.min(charts));
+    assert_eq!(r.tiles.iter().map(|t| t.1).sum::<usize>(), charts);
+    assert!(r.tiles.iter().all(|t| (1001..=1004).contains(&t.0)));
+    // Every island inside one tile: all corners of a face in the same tile,
+    // islands unchanged in count (no seam opened or closed), no flips.
+    let uv = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    for f in m.faces() {
+        let tiles: std::collections::BTreeSet<(i32, i32)> = m
+            .face_halfedges(f)
+            .map(|h| {
+                let p = uv[h.index()];
+                (
+                    (p[0] - 1e-6).floor() as i32,
+                    ((1.0 - p[1]) - 1e-6).floor() as i32,
+                )
+            })
+            .collect();
+        assert_eq!(tiles.len(), 1, "face {f:?} spans tiles {tiles:?}");
+    }
+    let met = measure(&m, "uv0").unwrap();
+    assert_eq!(met.charts, charts);
+    assert_eq!(met.flipped, 0);
+    // Keep: islands stay in the tile they are in.
+    let r2 = pack_udim(
+        &mut m,
+        &UdimOptions {
+            assign: UdimAssign::Keep,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        r2.tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
+        r.tiles.iter().map(|t| t.0).collect::<Vec<_>>()
+    );
+    assert!(pack_udim(
+        &mut m,
+        &UdimOptions {
+            tiles: 0,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}

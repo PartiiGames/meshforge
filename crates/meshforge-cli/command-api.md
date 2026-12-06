@@ -109,6 +109,7 @@ through JSON commands. The same contract works natively
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
 | `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
@@ -974,6 +975,28 @@ square (a warning says so).
 Result: `texel` = `{layer, resolution, islands, mean, min, max, cv,
 cv_before}` (after; `cv_before` for equalize / set).
 
+### uv_udim
+
+(since 0.5.0) Packs the islands of a UV layer over UDIM tiles, each island inside one
+tile. Tile `1001 + k` covers `u` in `[k % 10, k % 10 + 1]` and `v` in
+`[k / 10, k / 10 + 1]` (v up, the UDIM convention; glTF stores v down, so
+the stored v of row `r` is in `[-r, 1 - r]`). Islands keep their shape and
+get one texel density, rotation and a margin inside their tile.
+
+* `assign`: `balance` (default) spreads the islands over `tiles` tiles
+  (default 4), balancing their area; `keep` packs each island inside the
+  tile its centre is in now (Blender's Pack Islands with closest UDIM).
+* `margin`: gap between islands and to the tile border, tile units
+  (default 0.005, max 0.2).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_udim","object":"box","tiles":2}
+```
+
+Result: `udim` = `[{tile, islands, efficiency}, ...]` (the tiles used) and
+`uv` (metrics after; UVs outside the unit square are expected).
+
 ### uv_lightmap
 
 (since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
@@ -988,8 +1011,8 @@ are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
 * `padding`: gap between charts and to the border, texels at `resolution`
   (default 2, max 64).
 * `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
-  `faces` (one chart per face, like Blender's Lightmap Pack: no stretch,
-  many seams) or `seams` (the marked seams).
+  `faces` (one chart per face, like Blender's Lightmap Pack: each face
+  laid flat and packed by its bounding rectangle; no stretch, many seams) or `seams` (the marked seams).
 * `quality`: `standard` (default) or `high`, as `uv_unwrap`.
 
 ```json

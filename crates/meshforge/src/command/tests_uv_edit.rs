@@ -454,3 +454,25 @@ fn texel_measure_equalize_set() {
         assert_eq!(err(&mut s, cmd)["field"], field);
     }
 }
+
+#[test]
+fn udim_command() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(&mut s, json!({"op":"uv_unwrap","object":"can"}));
+    let r = ok(&mut s, json!({"op":"uv_udim","object":"can","tiles":2}));
+    let t = r["udim"].as_array().unwrap();
+    assert_eq!(t.len(), 2, "{r}");
+    assert_eq!(t[0]["tile"], 1001);
+    assert_eq!(t[1]["tile"], 1002);
+    assert_eq!(r["uv"]["flipped"], 0);
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_udim","object":"can","assign":"keep","margin":0.01}),
+    );
+    assert_eq!(r["udim"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(
+        err(&mut s, json!({"op":"uv_udim","object":"can","tiles":0}))["field"],
+        "tiles"
+    );
+}

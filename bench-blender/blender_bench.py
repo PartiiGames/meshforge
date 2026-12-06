@@ -212,7 +212,7 @@ def param_dir():
 _PARAM_SETS = {}
 
 
-def load_param_set(manifest, pins=None, **_):
+def load_param_set(manifest, pins=None, udim_tiles=None, **_):
     """The UV benchmark subset (bench-blender/param_subset.json) as one mesh:
     every listed OBJ in manifest order, vertices offset so the parts stay
     separate shells. Also returns, per corner, the artist UV (OBJ `vt`, v up),
@@ -220,7 +220,7 @@ def load_param_set(manifest, pins=None, **_):
     indices at either end, as sorted vertex pairs) and, with
     pins="seam_vertices", the vertices on a seam or an open boundary.
     meshforge-bench builds the same (README "UV parity inputs")."""
-    key = (manifest, pins)
+    key = (manifest, pins, udim_tiles)
     if key in _PARAM_SETS:
         return _PARAM_SETS[key]
     man = json.load(open(os.path.join(REPO_ROOT, manifest)))
@@ -294,15 +294,44 @@ def load_param_set(manifest, pins=None, **_):
         pinv = sorted({v for e in seams for v in e} | {v for e in boundary for v in e})
     elif pins is not None:
         raise ValueError("unknown pins rule %r" % pins)
+    uv = np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None]
+    if udim_tiles:
+        # Islands (faces joined across interior non-seam edges), numbered by
+        # their first face; island k is moved (one translation, float32)
+        # so its corner mean sits at the centre of tile k % udim_tiles.
+        nf = len(sizes)
+        face_of = np.repeat(np.arange(nf), sizes)
+        parent = list(range(nf))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        seamset = set(seams)
+        for (a, b), (ca, _cb) in directed.items():
+            r = directed.get((b, a))
+            if r is None or a > b or (a, b) in seamset:
+                continue
+            x, y = find(int(face_of[ca])), find(int(face_of[r[0]]))
+            if x != y:
+                parent[max(x, y)] = min(x, y)
+        roots = [find(f) for f in range(nf)]
+        order = {r: k for k, r in enumerate(sorted(set(roots)))}
+        island = np.asarray([order[roots[int(f)]] for f in face_of])
+        for k in range(len(order)):
+            sel = island == k
+            c = uv[sel].astype(np.float64).mean(axis=0)
+            d = np.asarray([(k % int(udim_tiles)) + 0.5 - c[0], 0.5 - c[1]]).astype(np.float32)
+            uv[sel] = uv[sel] + d
     out = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners),
-           {"uv": np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None],
-            "seams": seams, "pin_vertices": pinv})
+           {"uv": uv, "seams": seams, "pin_vertices": pinv})
     _PARAM_SETS[key] = out
     return out
 
 
-def gen_param_set(manifest, pins=None, **_):
-    pos, sizes, corners, _extras = load_param_set(manifest, pins)
+def gen_param_set(manifest, pins=None, udim_tiles=None, **_):
+    pos, sizes, corners, _extras = load_param_set(manifest, pins, udim_tiles)
     return pos, sizes, corners
 
 
@@ -788,7 +817,7 @@ def apply_param_extras(me, case):
     """UV layer (artist UVs), marked seams and, when the input names a pins
     rule, pinned UVs on the base mesh of a param_set case (untimed)."""
     p = case["input"]["params"]
-    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"))
+    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"), p.get("udim_tiles"))
     layer = me.uv_layers.new(name="UVMap")
     me.uv_layers.active = layer
     # Loops are in polygon order (build_mesh), so loop i is corner i.
@@ -913,6 +942,28 @@ class UvAverageIslandsScale(UvSmartProject):
 
     def run(self):
         bpy.ops.uv.average_islands_scale()
+
+
+class UvPackUdim(UvSmartProject):
+    """uv_udim_pack: Pack Islands into the closest UDIM tile (islands
+    pre-placed over op_params.tiles tiles), timed alone in edit mode with
+    every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.margin = float(case["op_params"].get("margin", 0.005))
+        self.impl = ("bpy.ops.uv.pack_islands(udim_source='CLOSEST_UDIM', rotate, scale, "
+                     "margin_method FRACTION, margin %g) in edit mode" % self.margin)
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.pack_islands(**self._filtered(
+            bpy.ops.uv.pack_islands, udim_source="CLOSEST_UDIM", rotate=True, scale=True,
+            margin_method="FRACTION", margin=self.margin))
 
 
 class BooleanModifier(ModifierApply):
@@ -1723,6 +1774,7 @@ OPS = {
     "uv_lightmap_pack": {"default": UvLightmapPack},
     "uv_align_rotation": {"default": UvAlignRotation},
     "uv_texel_equalise": {"default": UvAverageIslandsScale},
+    "uv_udim_pack": {"default": UvPackUdim},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},

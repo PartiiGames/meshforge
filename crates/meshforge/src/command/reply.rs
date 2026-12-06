@@ -69,6 +69,7 @@ const PAYLOAD: &[&str] = &[
     "seams",
     "pins",
     "texel",
+    "udim",
     "edges",
     "limits",
     "checkpoints",

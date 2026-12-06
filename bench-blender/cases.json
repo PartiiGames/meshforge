@@ -413,6 +413,26 @@
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
+      "name": "uv_udim_pack",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "udim_tiles": 4 } },
+      "op": "uv_udim_pack",
+      "op_params": { "margin": 0.005 },
+      "quality": { "gate": "no face spans two tiles; mean per-tile pack efficiency, stretch, flips no worse than Blender's Pack Islands (closest UDIM), islands pre-placed over 4 tiles" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack_faces",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "faces", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "like for like with Blender's per-face Lightmap Pack: no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "uv_lightmap_pack",
       "status": "active",
       "phase": "parity-uv",

@@ -215,6 +215,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "uv_stitch",
             "uv_align",
             "uv_texel",
+            "uv_udim",
             "set_material",
             "load_image",
             "paint_vertex_colors",

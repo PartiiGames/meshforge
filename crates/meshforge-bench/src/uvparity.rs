@@ -26,6 +26,7 @@ pub const OPS: &[&str] = &[
     "uv_lightmap_pack",
     "uv_align_rotation",
     "uv_texel_equalise",
+    "uv_udim_pack",
 ];
 
 /// Artist UVs, seams and pins of a `param_set` input.
@@ -150,9 +151,9 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
         };
         let scale = 2f32.powi(e);
         for t in ftex {
-            // f32(u), f32(v) times a power of two, then 1 - v in f32:
-            // Blender's float UVs, as its result files store them.
-            uv.push([t[0] as f32 * scale, 1.0f32 - t[1] as f32 * scale]);
+            // f32(u), f32(v) times a power of two (v up, Blender's float
+            // UVs); stored v down (1 - v in f32) at the end.
+            uv.push([t[0] as f32 * scale, t[1] as f32 * scale]);
         }
     }
     // Directed edge -> its two corners.
@@ -187,12 +188,85 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
         }
         Some(r) => return Err(format!("param_set: unknown pins rule {r:?}")),
     };
+    if let Some(tiles) = p.get("udim_tiles").and_then(Value::as_u64) {
+        udim_spread(&g, &directed, &seams, &mut uv, tiles as u32);
+    }
+    for t in &mut uv {
+        t[1] = 1.0f32 - t[1];
+    }
     g.uv_extras = Some(UvExtras {
         uv,
         seams: seams.into_iter().collect(),
         pin_vertices,
     });
     Ok(g)
+}
+
+/// Islands (faces joined across interior non-seam edges), numbered by their
+/// first face; island k moves (one f32 translation, v up) so its corner
+/// mean is the centre of tile `k % tiles` (as `load_param_set`).
+fn udim_spread(
+    g: &Input,
+    directed: &HashMap<(u32, u32), (usize, usize)>,
+    seams: &BTreeSet<[u32; 2]>,
+    uv: &mut [[f32; 2]],
+    tiles: u32,
+) {
+    let nf = g.offsets.len() - 1;
+    let mut face_of = vec![0usize; g.corners.len()];
+    for f in 0..nf {
+        face_of[g.offsets[f] as usize..g.offsets[f + 1] as usize].fill(f);
+    }
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for (&(a, b), &(ca, _)) in directed {
+        let Some(&(rb, _)) = directed.get(&(b, a)) else {
+            continue;
+        };
+        if a > b || seams.contains(&[a, b]) {
+            continue;
+        }
+        let (x, y) = (
+            find(&mut parent, face_of[ca]),
+            find(&mut parent, face_of[rb]),
+        );
+        if x != y {
+            parent[x.max(y)] = x.min(y);
+        }
+    }
+    let roots: Vec<usize> = (0..nf).map(|f| find(&mut parent, f)).collect();
+    let mut ids: Vec<usize> = roots.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut acc: HashMap<usize, ([f64; 2], f64)> = HashMap::new();
+    for (c, p) in uv.iter().enumerate() {
+        let e = acc.entry(roots[face_of[c]]).or_insert(([0.0; 2], 0.0));
+        e.0[0] += p[0] as f64;
+        e.0[1] += p[1] as f64;
+        e.1 += 1.0;
+    }
+    let mut shift: HashMap<usize, [f32; 2]> = HashMap::new();
+    for (k, r) in ids.iter().enumerate() {
+        let (s, n) = acc[r];
+        let c = [s[0] / n, s[1] / n];
+        shift.insert(
+            *r,
+            [
+                ((k as u32 % tiles) as f64 + 0.5 - c[0]) as f32,
+                (0.5 - c[1]) as f32,
+            ],
+        );
+    }
+    for (c, p) in uv.iter_mut().enumerate() {
+        let d = shift[&roots[face_of[c]]];
+        *p = [p[0] + d[0], p[1] + d[1]];
+    }
 }
 
 fn meshforge_bench_sha256(b: &[u8]) -> String {
@@ -381,6 +455,23 @@ fn prepare_inner(op: &str, p: &Value) -> Result<(String, Runner), String> {
                 Ok((t, m, extra))
             }),
         )),
+        "uv_udim_pack" => {
+            let opts = meshforge::uv::UdimOptions {
+                assign: meshforge::uv::UdimAssign::Keep,
+                margin: f(p, "margin", 0.005) as f32,
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::uv::pack_udim (keep each island's tile; pack every tile)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::pack_udim(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let mut extra = metrics_extra(&m, r.islands)?;
+                    extra["tiles"] = json!(r.tiles);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         _ => unreachable!("listed in OPS"),
     }
 }

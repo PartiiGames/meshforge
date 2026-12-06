@@ -45,6 +45,7 @@ mod segment;
 mod slim;
 mod solve;
 mod texel;
+mod udim;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, 
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
+pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
 pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use relax::{relax, RelaxOptions, RelaxReport};
 

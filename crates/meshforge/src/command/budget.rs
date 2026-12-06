@@ -690,7 +690,8 @@ impl Session {
             | Command::UvLightmap { .. }
             | Command::UvStitch { .. }
             | Command::UvAlign { .. }
-            | Command::UvTexel { .. } => None,
+            | Command::UvTexel { .. }
+            | Command::UvUdim { .. } => None,
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;
