@@ -401,6 +401,7 @@ pub struct LookArgs {
     pub model: HairModel,
     pub ss: usize,
     pub export: bool,
+    pub ms: f32,
 }
 
 /// Builds, renders and exports every requested groom.
@@ -422,7 +423,7 @@ pub fn run(a: &LookArgs) -> CliResult<Out> {
             lights: lts.clone(),
             ambient,
         };
-        let opts = Options { ss: a.ss, ..Default::default() };
+        let opts = Options { ss: a.ss, multiple_scattering: a.ms, ..Default::default() };
         let mut views = Vec::new();
         let prep = hs::Prepared::new(&scene, &opts);
         text.push_str(&format!("{} shadow + dome maps: {:.0} ms\n", g.name, prep.shadow_ms));
@@ -432,6 +433,8 @@ pub fn run(a: &LookArgs) -> CliResult<Out> {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             let png = format!("{dir}/mf_v{k}.png");
             write_file(&png, &encode_rgb(cam.width as u32, cam.height as u32, &rgb))?;
+            let grey: Vec<u8> = st.alpha.iter().flat_map(|&a| [a, a, a]).collect();
+            write_file(&format!("{dir}/mf_a{k}.png"), &encode_rgb(cam.width as u32, cam.height as u32, &grey))?;
             text.push_str(&format!(
                 "{} v{k}: {} strands, {} segments, {:.0} ms (raster + shade {:.0} ms)\n",
                 g.name, st.strands, st.segments, ms, st.raster_ms

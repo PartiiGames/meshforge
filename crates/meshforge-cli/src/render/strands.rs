@@ -299,7 +299,10 @@ impl Fibre {
         }
         f.albedo_ms = acc;
         let tt = (acc[0] + acc[1] + acc[2]) / 3.0;
-        f.kappa = (1.0 - 0.6 * tt).clamp(0.3, 1.0);
+        let _ = tt;
+        // Opacity per unit projected fibre coverage (calibrated against
+        // Cycles on the hair-look grooms).
+        f.kappa = 1.5;
         f
     }
 
@@ -506,7 +509,8 @@ fn flatten(scene: &Scene) -> Flat {
 // ---------------------------------------------------------------- deep opacity maps
 
 /// Layer boundaries behind the first hair, metres.
-const LAYERS: [f32; 6] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12];
+const LAYERS: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
+const NL: usize = 8;
 
 struct DeepMap {
     dir: Vec3,
@@ -518,7 +522,7 @@ struct DeepMap {
     texel: f32,
     z0: Vec<f32>,
     zop: Vec<f32>,
-    layers: Vec<[f32; 6]>,
+    layers: Vec<[f32; NL]>,
 }
 
 impl DeepMap {
@@ -546,7 +550,7 @@ impl DeepMap {
             texel: 2.0 * half / res as f32,
             z0: vec![f32::INFINITY; res * res],
             zop: vec![f32::INFINITY; res * res],
-            layers: vec![[0.0; 6]; res * res],
+            layers: vec![[0.0; NL]; res * res],
         };
         // Opaque depth.
         for it in meshes {
@@ -626,8 +630,8 @@ impl DeepMap {
         let l = &self.layers[k];
         let mut prev_d = 0.0;
         let mut prev_o = 0.0;
-        let mut o = l[5];
-        for b in 0..6 {
+        let mut o = l[NL - 1];
+        for b in 0..NL {
             if rel <= LAYERS[b] {
                 let t = (rel - prev_d) / (LAYERS[b] - prev_d);
                 o = lerp(prev_o, l[b], t);
@@ -736,12 +740,38 @@ struct Frag {
     prim: u32,
     a: f32,
     b: f32,
+    /// Coverage (hair).
+    alpha: f32,
     item: u16,
     /// 0 background, 1 hair, 2 mesh.
     kind: u8,
 }
 
-const EMPTY: Frag = Frag { z: f32::INFINITY, prim: 0, a: 0.0, b: 0.0, item: 0, kind: 0 };
+const EMPTY: Frag = Frag { z: f32::INFINITY, prim: 0, a: 0.0, b: 0.0, alpha: 0.0, item: 0, kind: 0 };
+
+/// Hair fragments kept per sub-sample (nearest first), composited front
+/// to back with their coverage.
+const K: usize = 4;
+
+/// One sub-sample's hair fragments: the `K` nearest, plus everything
+/// farther folded into one transmittance and its nearest fragment.
+#[derive(Clone, Copy)]
+struct Px {
+    f: [Frag; K],
+    rep: Frag,
+    rest: f32,
+}
+
+const EMPTY_PX: Px = Px { f: [EMPTY; K], rep: EMPTY, rest: 1.0 };
+
+impl Px {
+    fn overflow(&mut self, o: Frag) {
+        self.rest *= 1.0 - o.alpha;
+        if o.z < self.rep.z {
+            self.rep = o;
+        }
+    }
+}
 
 const NEAR: f32 = 0.01;
 
@@ -749,7 +779,8 @@ const NEAR: f32 = 0.01;
 /// rows `y0..y1`.
 #[allow(clippy::too_many_arguments)]
 fn raster_capsule(
-    buf: &mut [Frag],
+    buf: &mut [Px],
+    opz: &[f32],
     w: usize,
     y0: usize,
     y1: usize,
@@ -758,7 +789,7 @@ fn raster_capsule(
     ra: f32,
     rb: f32,
     seg: u32,
-    strand: u32,
+    last: bool,
 ) {
     // Drawn radius at least half a sub-pixel; the rest is coverage.
     let (da, db) = (ra.max(0.5), rb.max(0.5));
@@ -766,12 +797,18 @@ fn raster_capsule(
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
     let len = len2.sqrt();
-    let plot = |x: i64, y: i64, buf: &mut [Frag]| {
+    let plot = |x: i64, y: i64, buf: &mut [Px]| {
         if x < 0 || x >= w as i64 || y < y0 as i64 || y >= y1 as i64 {
             return;
         }
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-        let t = if len2 > 1e-12 { (((px - a[0]) * dx + (py - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let t_raw = if len2 > 1e-12 { ((px - a[0]) * dx + (py - a[1]) * dy) / len2 } else { 0.0 };
+        // Half-open segments (no caps at joints, so a strand never covers
+        // a sample twice); the tip keeps its cap.
+        if t_raw < 0.0 || (t_raw >= 1.0 && !(last && t_raw <= 1.0 + 1e-3)) {
+            return;
+        }
+        let t = t_raw.clamp(0.0, 1.0);
         let (qx, qy) = (a[0] + dx * t, a[1] + dy * t);
         let (ex, ey) = (px - qx, py - qy);
         let d2 = ex * ex + ey * ey;
@@ -780,19 +817,27 @@ fn raster_capsule(
             return;
         }
         let rt = lerp(ra, rb, t);
-        if rt < rd {
-            let keep = rt / rd;
-            if hash01(strand, ((y as u32) << 16) ^ (x as u32)) >= keep {
-                return;
-            }
-        }
+        let alpha = (rt / rd).min(1.0);
         let z = lerp(a[2], b[2], t);
         let k = (y as usize - y0) * w + x as usize;
-        if z >= buf[k].z {
+        if z >= opz[k] {
             return;
         }
         let side = if len > 1e-6 { (dx * ey - dy * ex).signum() } else { 1.0 };
-        buf[k] = Frag { z, prim: seg, a: t, b: side * d2.sqrt() / rd, item: 0, kind: 1 };
+        let fr = Frag { z, prim: seg, a: t, b: side * d2.sqrt() / rd, alpha, item: 0, kind: 1 };
+        let px = &mut buf[k];
+        let Some(pos) = px.f.iter().position(|f| z < f.z) else {
+            px.overflow(fr);
+            return;
+        };
+        if px.f[K - 1].kind == 1 {
+            let out = px.f[K - 1];
+            px.overflow(out);
+        }
+        for i in (pos + 1..K).rev() {
+            px.f[i] = px.f[i - 1];
+        }
+        px.f[pos] = fr;
     };
     if dx.abs() >= dy.abs() {
         let (xa, xb) = if a[0] <= b[0] { (a, b) } else { (b, a) };
@@ -863,8 +908,10 @@ fn dome() -> Vec<Vec3> {
 }
 
 /// Statistics of one render.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Stats {
+    /// Hair coverage per pixel (0..255, linear), `width * height`.
+    pub alpha: Vec<u8>,
     pub segments: usize,
     pub strands: usize,
     pub raster_ms: f64,
@@ -949,7 +996,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
     let msp: Vec<Vec<[f32; 3]>> = scene.meshes.iter().map(|m| m.pos.iter().map(|&p| pj.project(p)).collect()).collect();
     let mnorm: Vec<Vec<Vec3>> = scene.meshes.iter().map(|m| smooth_normals(m.pos, m.tris)).collect();
     // Bands of rows; bin segments and triangles by row range.
-    let band = (64 * ss).max(32);
+    let band = (32 * ss).max(16);
     let nb = h.div_ceil(band);
     let mut seg_bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
     for (si, &s) in flat.segs.iter().enumerate() {
@@ -1001,38 +1048,62 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         band,
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / opts.shadow_res.max(16) as f32,
+        hair_bias: 0.002,
     };
-    let run = |bi: usize| -> Vec<[f32; 3]> { ctx.band(bi, &seg_bins[bi], &tri_bins[bi]) };
+    let run = |bi: usize| -> Vec<[f32; 4]> { ctx.band(bi, &seg_bins[bi], &tri_bins[bi]) };
     #[cfg(feature = "parallel")]
-    let bands: Vec<Vec<[f32; 3]>> = {
+    let bands: Vec<Vec<[f32; 4]>> = {
         use rayon::prelude::*;
         (0..nb).into_par_iter().map(run).collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let bands: Vec<Vec<[f32; 3]>> = (0..nb).map(run).collect();
+    let bands: Vec<Vec<[f32; 4]>> = (0..nb).map(run).collect();
     let mut col = Vec::with_capacity(w * h);
     for b in bands {
         col.extend(b);
     }
-    // Downsample (box) and encode.
+    // Downsample with a tent filter of radius one pixel, then encode.
     let mut out = vec![0u8; cam.width * cam.height * 3];
-    let inv = 1.0 / (ss * ss) as f32;
+    let mut alpha = vec![0u8; cam.width * cam.height];
+    let r = ss as f32;
+    // Taps relative to the first sub-sample of the pixel, with weights.
+    let lo = -((ss as i64 + 1) / 2);
+    let taps: Vec<(i64, f32)> = (lo..lo + 2 * ss as i64 + 1)
+        .map(|i| (i, 1.0 - ((i as f32 + 0.5) - 0.5 * r).abs() / r))
+        .filter(|&(_, wt)| wt > 0.0)
+        .collect();
     for y in 0..cam.height {
         for x in 0..cam.width {
-            let mut acc = [0.0f32; 3];
-            for sy in 0..ss {
-                for sx in 0..ss {
-                    acc = add(acc, col[(y * ss + sy) * w + x * ss + sx]);
+            let mut acc = [0.0f32; 4];
+            let mut wsum = 0.0f32;
+            for &(dy, wy) in &taps {
+                let sy = (y * ss) as i64 + dy;
+                if sy < 0 || sy >= h as i64 {
+                    continue;
+                }
+                for &(dx, wx) in &taps {
+                    let sx = (x * ss) as i64 + dx;
+                    if sx < 0 || sx >= w as i64 {
+                        continue;
+                    }
+                    let wgt = wx * wy;
+                    let c = col[sy as usize * w + sx as usize];
+                    for k in 0..4 {
+                        acc[k] += c[k] * wgt;
+                    }
+                    wsum += wgt;
                 }
             }
             for k in 0..3 {
-                out[(y * cam.width + x) * 3 + k] = srgb8(acc[k] * inv);
+                out[(y * cam.width + x) * 3 + k] = srgb8(acc[k] / wsum.max(1e-6));
             }
+            alpha[y * cam.width + x] = ((acc[3] / wsum.max(1e-6)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     }
     let stats = Stats {
         segments: flat.segs.len(),
         strands: flat.sigma.len(),
+        alpha,
         raster_ms: t1.elapsed().as_secs_f64() * 1e3,
     };
     (out, stats)
@@ -1055,14 +1126,18 @@ struct BandCtx<'a> {
     band: usize,
     ms: f32,
     texel_world: f32,
+    /// Hair shadow lookups start this far towards the light, so the outer
+    /// layer of a groom is not shadowed by its own neighbours.
+    hair_bias: f32,
 }
 
 impl BandCtx<'_> {
-    fn band(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)]) -> Vec<[f32; 3]> {
+    fn band(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)]) -> Vec<[f32; 4]> {
         let y0 = bi * self.band;
         let y1 = ((bi + 1) * self.band).min(self.h);
         let w = self.w;
-        let mut buf = vec![EMPTY; (y1 - y0) * w];
+        let n = (y1 - y0) * w;
+        let mut op = vec![EMPTY; n];
         // Meshes first (perspective-correct barycentrics).
         for &(mi, ti) in tris {
             let m = &self.scene.meshes[mi as usize];
@@ -1074,28 +1149,43 @@ impl BandCtx<'_> {
                 let qs = q0 + q1 + q2;
                 let z = 1.0 / qs;
                 let k = (y - y0) * w + x;
-                if z < buf[k].z {
-                    buf[k] = Frag { z, prim: ti, a: q1 / qs, b: q2 / qs, item: mi, kind: 2 };
+                if z < op[k].z {
+                    op[k] = Frag { z, prim: ti, a: q1 / qs, b: q2 / qs, alpha: 1.0, item: mi, kind: 2 };
                 }
             });
         }
+        let opz: Vec<f32> = op.iter().map(|f| f.z).collect();
+        let mut kb = vec![EMPTY_PX; n];
         for &si in segs {
             let s = self.flat.segs[si as usize] as usize;
-            raster_capsule(&mut buf, w, y0, y1, self.sp[s], self.sp[s + 1], self.rpx[s], self.rpx[s + 1], si, self.flat.strand[s]);
+            let last = s + 2 >= self.flat.pos.len() || self.flat.strand[s + 2] != self.flat.strand[s];
+            raster_capsule(&mut kb, &opz, w, y0, y1, self.sp[s], self.sp[s + 1], self.rpx[s], self.rpx[s + 1], si, last);
         }
         let amb = self.scene.ambient;
-        buf.iter()
-            .enumerate()
-            .map(|(k, f)| {
+        let fin = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        (0..n)
+            .map(|k| {
                 let (x, y) = (k % w, y0 + k / w);
-                match f.kind {
-                    1 => self.shade_hair(f, x, y),
-                    2 => self.shade_mesh(f),
-                    _ => amb,
+                let mut c = [0.0f32; 3];
+                let mut tr = 1.0f32;
+                let px = &kb[k];
+                for f in px.f.iter().take_while(|f| f.kind == 1) {
+                    let h = fin(self.shade_hair(f, x, y));
+                    c = add(c, scale(h, tr * f.alpha));
+                    tr *= 1.0 - f.alpha;
+                    if tr < 1e-3 {
+                        break;
+                    }
                 }
-                .map(|c| if c.is_finite() { c } else { 0.0 })
+                if px.rep.kind == 1 && tr >= 1e-3 {
+                    let h = fin(self.shade_hair(&px.rep, x, y));
+                    c = add(c, scale(h, tr * (1.0 - px.rest)));
+                    tr *= px.rest;
+                }
+                let back = if op[k].kind == 2 { fin(self.shade_mesh(&op[k])) } else { amb };
+                let o = add(c, scale(back, tr));
+                [o[0], o[1], o[2], 1.0 - tr]
             })
-            .map(|c| c.map(|v| v.max(0.0)))
             .collect()
     }
 
@@ -1116,21 +1206,21 @@ impl BandCtx<'_> {
         let mut c = [0.0f32; 3];
         let bias = 2.0 * self.texel_world;
         for (li, (l, d)) in self.lights.iter().enumerate() {
-            let t = self.maps[li].as_ref().map_or(1.0, |m| m.transmit(p, bias));
+            let t = self.maps[li].as_ref().map_or(1.0, |m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias));
             if t > 1e-4 {
                 let fs = fib.eval(sigma, u, wo, *d, h);
                 c = add(c, scale(mul3(fs, l.rgb), t));
             }
             if self.ms > 0.0 {
-                // Soft multiple scattering: light reaches deeper (sqrt of
-                // the transmittance) and leaves diffusely in the fibre colour.
-                let soft = t.sqrt();
-                let ms = fib.albedo_ms.map(|a| a * a / (1.0 - 0.75 * a).max(0.2));
-                c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.5 / PI));
+                // Multiple scattering: a diffuse term in the cubed fibre
+                // albedo (several absorbing passes), shadowed like the light.
+                let soft = t;
+                let ms = fib.albedo_ms.map(|a| a * a * a);
+                c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.45 / PI));
             }
         }
         if !self.dome_maps.is_empty() {
-            let occ = self.dome_maps.iter().map(|m| m.transmit(p, bias)).sum::<f32>() / self.dome_maps.len() as f32;
+            let occ = self.dome_maps.iter().map(|m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias)).sum::<f32>() / self.dome_maps.len() as f32;
             let alb = fib.albedo(sigma, u, wo, h);
             c = add(c, scale(mul3(alb, self.scene.ambient), occ));
         }
