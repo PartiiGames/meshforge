@@ -813,6 +813,15 @@ fn finish(
         .collect();
     let effort = if opts.charts == ChartMode::Project {
         pack::PackEffort::Fast
+    } else if opts.charts == ChartMode::Seams
+        && opts.quality == UvQuality::Standard
+        && pcs.len() >= pack::BOX_MIN_CHARTS
+    {
+        // Many seam charts (an artist's seams on a multi-part model): the
+        // fast raster search packs them as tightly as the thorough one at
+        // a fraction of the cost (`uv_seams_*` rows, 814 charts: 55.4% vs
+        // 54.8%). Few charts keep the thorough search.
+        pack::PackEffort::FastRaster
     } else if opts.quality == UvQuality::Standard {
         pack::PackEffort::Thorough
     } else {

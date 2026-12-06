@@ -69,6 +69,10 @@ For game code written against rc.1, the short upgrade guide is
   `UnwrapReport::pinned_charts`, `UvError::MissingLayer` (code that builds
   `UnwrapOptions`, `UnwrapReport` or `UvInfo` field by field needs
   `..Default::default()`; `UvError` matches need the new arm).
+- `uv_unwrap` `method: "seams"` (standard quality) with 128 or more charts
+  packs with the fast raster search (no bounding-rectangle fallback): about
+  as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
+  several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
 - Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
   `uv_pin_reunwrap` and `uv_relax` against Blender's Unwrap (Conformal,
   Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
