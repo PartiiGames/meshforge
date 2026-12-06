@@ -24,6 +24,7 @@ pub const OPS: &[&str] = &[
     "uv_pin_reunwrap",
     "uv_relax",
     "uv_lightmap_pack",
+    "uv_align_rotation",
 ];
 
 /// Artist UVs, seams and pins of a `param_set` input.
