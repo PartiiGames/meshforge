@@ -8,6 +8,9 @@ use super::raster::Canvas;
 use super::strands::{self as hs, Camera, HairMaterial, Light, MeshItem, Scene, Strands};
 use meshforge::strands::{Curves, DEFAULT_MELANIN, DEFAULT_MELANIN_REDNESS};
 
+/// A mesh drawn in the tile: positions and triangles.
+pub type MeshRef<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
 /// One hair object, flattened for the strand renderer.
 pub struct HairItem {
     pub offsets: Vec<u32>,
@@ -68,7 +71,7 @@ fn lin_to_srgb(v: f32) -> u8 {
 /// blended over the tile by the strands' coverage. Lights follow the view
 /// like the preview's own (key from the upper left, fill from the camera,
 /// a rim from behind, a soft environment).
-pub fn overlay(cv: &mut Canvas, hair: &[&HairItem], meshes: &[(&[[f32; 3]], &[[u32; 3]])], f: &Frame) {
+pub fn overlay(cv: &mut Canvas, hair: &[&HairItem], meshes: &[MeshRef], f: &Frame) {
     if hair.is_empty() || cv.w == 0 {
         return;
     }

@@ -953,7 +953,7 @@ fn render_view(
     };
     let hair: Vec<&hair_preview::HairItem> = items.iter().filter_map(|it| it.hair.as_ref()).collect();
     if !hair.is_empty() {
-        let meshes: Vec<(&[[f32; 3]], &[[u32; 3]])> =
+        let meshes: Vec<hair_preview::MeshRef> =
             items.iter().filter(|it| !it.tris.is_empty()).map(|it| (&it.pos[..], &it.tris[..])).collect();
         let frame = hair_preview::Frame { basis: (r, u, bk), center: [cx, cy], scale: s, z_front: hi[2], ext };
         hair_preview::overlay(&mut cv, &hair, &meshes, &frame);
