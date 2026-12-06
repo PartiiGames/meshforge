@@ -280,7 +280,8 @@ command asked in full (<code>"reply":"full"</code>) are never dropped;</li>
 <li>the reply ends with <strong>one summary per object</strong> the command or batch
 changed, as it is afterwards: <code>"objects":[{"name","tris","shells",
 "boundary_loops","bbox":[min,max]}]</code> (of what export writes, so with
-modifiers evaluated), or <code>{"name","deleted":true}</code>. An object whose mesh
+modifiers evaluated; the CLI lists <code>boundary_loops</code> only when it is
+above 0, that is for an open object: absent = closed), or <code>{"name","deleted":true}</code>. An object whose mesh
 and modifiers did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
 out; one made and deleted in the same call is listed as deleted only
 when a command gave it its <code>"name"</code>; with nothing changed there is no
@@ -323,18 +324,24 @@ object (a box that changed after the query stays).</li>
 </ul>
 <p><code>error</code> and <code>warnings</code> are never cut.</p>
 <pre><code>{"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}</code></pre>
-<p>Reply: <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
+<p>Reply (library <code>Session</code>): <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
 <p>A batch (a single command keeps its line):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"step_demo"},
   {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
   {"op":"extrude","object":"step_demo","distance":0.5}
 ]</code></pre>
-<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>The CLI's brief reply is leaner than the library's: it leaves out an
+empty <code>results</code> list, and an object summary lists <code>boundary_loops</code> only
+for an open object (absent = closed). The library's brief reply above
+would also carry <code>"boundary_loops":0</code>.</p>
 <p>A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is <code>applied</code>, an empty <code>results</code> and the summary.</p>
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is <code>applied</code>, an empty <code>results</code> and the
+summary; the CLI's reply leaves out the empty <code>results</code> and the closed
+objects' <code>boundary_loops</code> too, so it is only <code>applied</code> and the summary.</p>
 <h2 id="commands">Commands</h2>
 <p>Every <code>json</code> block below is a complete, valid command. Optional fields
 show their default in the description.</p>

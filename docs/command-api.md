@@ -159,7 +159,8 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
@@ -207,7 +208,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -219,12 +220,19 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 

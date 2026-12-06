@@ -17,7 +17,7 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 
 - Send one JSON object with an `"op"` field, or a JSON array of them (applied in order): `meshforge apply --session NAME.mfs -e '<json>'`. The session file keeps the state between calls; `-o file.glb` writes the asset.
 - Reply: one JSON object on stdout. Success `{"ok":true,...}`; failure `{"ok":false,"error":{"code","message","hint",...}}` and exit code 1. A failed command changes nothing. Usage errors exit 2.
-- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `boundary_loops`, `bbox`); `--full` gives every field.
+- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `bbox`, and `boundary_loops` only for open objects); `--full` gives every field.
 - Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
 - Select geometry by meaning, not ids: `{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}`, `{"tag":"top"}`, `in_box`, edge selectors such as `{"sharper_than_deg":30}`. Edit commands without ids act on the selection.
 - Conventions: Y up, front faces +Z, metres, counter-clockwise winding. Ids are stable unless a reply says `"renumbered":true` (boolean, subdivide, decimate).
@@ -98,7 +98,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   (`tris`, `shells`, `bbox`; `boundary_loops` only when open, so absent
+   means closed) of every object changed;
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
@@ -248,8 +249,8 @@ JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
    changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
 2. Replies list only news (payloads, select counts, `warnings`), `applied`
-   and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
-   per changed object.
+   and `objects`: `tris`, `shells`, `bbox` per changed object, plus
+   `boundary_loops` only when it is open (absent = closed).
 3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
    fields are errors.
 4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
@@ -447,8 +448,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
-  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  changed (`tris`, `shells`, `bbox`, and `boundary_loops` only when an
+  object is open; unchanged objects are left out; an empty `results` list
+  is left out too), floats rounded (5 significant digits, 7 in a `query`,
   boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
@@ -482,7 +484,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -1088,7 +1090,8 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
@@ -1136,7 +1139,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -1148,12 +1151,19 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 

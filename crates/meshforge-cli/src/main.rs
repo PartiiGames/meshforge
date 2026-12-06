@@ -150,8 +150,9 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         #[arg(long)]
         keep_base64: bool,
         /// Brief replies (the default, kept for compatibility): a short line per command
-        /// with news plus a final per-object summary (tris, shells, boundary_loops,
-        /// bbox); errors stay full.
+        /// with news (an empty results list is left out) plus a final per-object
+        /// summary (tris, shells, bbox; boundary_loops only for open objects, absent =
+        /// closed); errors stay full.
         #[arg(long, conflicts_with = "full")]
         brief: bool,
         /// Full replies (every command's counts, selection, stats, ids, history, and the
