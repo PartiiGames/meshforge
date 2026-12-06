@@ -11,7 +11,6 @@ use meshforge::texture::{generate, maps::seam_error, presets, PbrTextures, Recip
 use meshforge::Mesh;
 use serde_json::{json, Value};
 use std::cell::Cell;
-use std::time::Instant;
 
 pub type Runner = Box<dyn Fn(Mesh) -> Result<(f64, Mesh, Value), String>>;
 
@@ -80,9 +79,9 @@ pub fn prepare(p: &Value) -> Result<(String, Runner), String> {
     Ok((
         "meshforge::texture::generate".into(),
         Box::new(move |m| {
-            let t0 = Instant::now();
-            let out = generate(&r).map_err(|e| e.to_string())?;
-            let t = t0.elapsed().as_secs_f64() * 1000.0;
+            // super::timed: the memory pass measures inside it.
+            let (t, out) = super::timed(|| generate(&r));
+            let out = out.map_err(|e| e.to_string())?;
             let cold = first.get().unwrap_or(t);
             first.set(Some(cold));
             let e = extra(&out, cold);
