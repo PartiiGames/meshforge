@@ -1375,7 +1375,7 @@ declare module "meshforge" {
     object: string;
     /** Hair object whose strands are the centres. Default: the guides the children came from. */
     guides?: string;
-    /** Instead: pick centres among the strands themselves, one per this distance. Range > 0. */
+    /** Instead: pick centres among the strands themselves, one per occupied cube of this side (seeded). Range > 0. */
     guide_distance?: number;
     /** Pull at the tip. Default 1. Range >= 0, <= 1. */
     factor?: number;
