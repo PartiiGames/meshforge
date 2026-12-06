@@ -272,6 +272,10 @@ pub struct StrokeMask {
     /// Per surface vertex, 0..=1, scaling where new strands grow (`None`:
     /// all 1).
     pub vertex_weight: Option<Vec<f32>>,
+    /// Density map new strands grow by (`add`, `density`'s fill): each
+    /// candidate root is kept with probability equal to the map's value
+    /// (`None`: all kept).
+    pub texture: Option<super::RootTexture>,
 }
 
 impl StrokeMask {
@@ -287,6 +291,7 @@ impl StrokeMask {
         DistributeOptions {
             face_mask: self.faces.clone(),
             vertex_weight: Some(w),
+            density_texture: self.texture.clone(),
             ..Default::default()
         }
     }
@@ -518,6 +523,7 @@ fn add_under(
                 points,
                 width: c.width.first().copied().unwrap_or(super::DEFAULT_WIDTH),
                 length_map: Vec::new(),
+                length_texture: None,
             },
         )?
     } else {

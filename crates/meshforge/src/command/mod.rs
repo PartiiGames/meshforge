@@ -27,6 +27,7 @@ mod edit_ops;
 mod fit_cmd;
 mod hair_cmd;
 mod hair_groom;
+mod hair_texture;
 pub mod hints;
 mod ops_ext;
 mod place_cmd;
@@ -50,6 +51,8 @@ mod tests_checkpoints;
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
+#[cfg(all(test, feature = "png"))]
+mod tests_hair_texture;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]

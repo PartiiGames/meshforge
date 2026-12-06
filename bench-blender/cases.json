@@ -383,6 +383,16 @@
       "quality": { "note": "painted density map: weight 0.5 + 0.5 y per vertex (about 50,000 strands, 75% on the upper half); Blender: a vertex group on the surface read by a Named Attribute node into Generate Hair Curves' Density Mask (Density = 100,000 / area); ours: hair_generate's vertex_group path (density over the weighted area)" }
     },
     {
+      "name": "fur_generate_texture_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1, "density_texture": "u_wave" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "texture density map: an 8 x 1 grey image (0, .25, .5, 1, 1, .5, .25, 0), bilinear, repeating, through a UV layer u = atan2(z, x) / 2 pi + 0.5 per corner (about 43,750 strands); Blender: Image Texture (Non-Color float image) on the UVMap attribute into Generate Hair Curves' Density Mask (Density = 100,000 / area); ours: density_texture (RootTexture built and sampled inside the timed region, each root kept with probability = value); fidelity: mean map value at the roots vs integral of map^2 / map, leaving out roots within 1.5 segments of the UV seam (corner UVs jump from 1 to 0 there)" }
+    },
+    {
       "name": "hair_interpolate_1m",
       "status": "active",
       "phase": "parity-hair",

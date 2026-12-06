@@ -1645,6 +1645,28 @@ declare module "meshforge" {
     selected?: boolean;
     /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
     vertex_group?: string;
+    /** Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map. */
+    density_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
+    /** Length map {image, channel?, uv?, invert?}: an image sampled at each root's UV (0..1) scaling the strand's length (with length_group, both apply). */
+    length_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
     /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
     min_distance?: number;
     /** Strand radius at the root (width; written to glTF as _RADIUS). Default 0.0005. Range >= 0, <= 1000000000. */
@@ -1682,6 +1704,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
     vertex_group?: string;
+    /** Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map. */
+    density_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
     /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
     min_distance?: number;
     /** Root radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
@@ -1711,6 +1744,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Smooths the strands of a hair object (Blender's Smooth Hair Curves): Laplacian passes on the points after the root, then segment lengths restored (preserve_length).
    *  @example {"iterations":20,"object":"hair","op":"hair_smooth"} */
@@ -1736,6 +1780,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.
    *  @example {"amount":0.5,"object":"hair","op":"hair_straighten","shape":0.5} */
@@ -1759,6 +1814,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto the guides they came from, onto another hair object's strands (guides), or onto centres picked among the strands one per guide_distance. Roots never move; the pull grows toward the tip.
    *  @example {"factor":0.8,"object":"hair","op":"hair_clump","tip_spread":0.002} */
@@ -1788,6 +1854,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).
    *  @example {"distance":0.004,"object":"hair","op":"hair_frizz","seed":2} */
@@ -1813,6 +1890,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.
    *  @example {"frequency":10,"object":"hair","op":"hair_curl","radius":0.006,"subdivision":1} */
@@ -1848,6 +1936,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Combs strands along a direction (or a direction field: a vertex vector layer of the surface, sampled at each root), the headless counterpart of Blender's comb brush. The direction is laid onto the surface plane at the root plus lift x the normal; every segment length is kept.
    *  @example {"amount":0.8,"direction":[0,-1,0.3],"object":"hair","op":"hair_comb"} */
@@ -1859,6 +1958,13 @@ declare module "meshforge" {
     direction?: Vec3;
     /** Instead of direction: a vertex Vec3 layer of the surface (a flow map). */
     field?: string;
+    /** Instead of direction: a flow map {image, uv?}, an image in the surface's UV layout: red is the flow along +u (right in the image), green up the image, each 0.5 + 0.5 x component; (0.5, 0.5) leaves a strand alone. */
+    direction_texture?: {
+        /** PNG flow map name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+      };
     /** How far each segment turns to the combed direction. Default 1. Range >= 0, <= 1. */
     amount?: number;
     /** Lift off the surface. Default 0.2. Range >= 0, <= 1. */
@@ -1873,6 +1979,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Sets per-strand attributes of a hair object (a mask blends: a strand of strength w moves w of the way, so a vertex group is a painted map): width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.
    *  @example {"melanin":0.7,"melanin_variation":0.1,"object":"hair","op":"hair_set_attributes","radius":0.0006,"tip_radius":0.0001} */
@@ -1906,6 +2023,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** One brush stroke on a hair object (Blender's curves sculpt brushes, headless): a polyline on the surface with a radius and falloff; each strand's strength comes from its root's distance to it. Brushes: comb, snake_hook, grow_shrink, cut, pinch, puff, smooth, slide, delete, add, density, select. Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
    *  @example {"brush":"comb","object":"hair","op":"hair_stroke","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04} */
@@ -1953,6 +2081,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select). */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (multiplies the other masks; add and density grow new strands with probability = value) (not select). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Any command (the "op" field picks the variant). */
   export type Command =

@@ -64,10 +64,12 @@ pub mod interpolate;
 mod kdtree;
 pub mod metrics;
 pub mod surface;
+pub mod texmap;
 
 pub use generate::{generate, GenerateOptions};
 pub use interpolate::{interpolate, InterpolateOptions};
 pub use surface::{DistributeOptions, Surface};
+pub use texmap::{Channel, RootTexture};
 
 use crate::math::Point3;
 use std::fmt;

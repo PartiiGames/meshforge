@@ -19,7 +19,10 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png"]
+## PNG decoding for texture maps that drive geometry (`io::png`; hair groom
+## maps). Pulls in miniz_oxide (zlib inflate).
+png = ["dep:miniz_oxide"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -79,6 +82,8 @@ libm = "0.2"
 # MikkTSpace tangents for tangent-space normal bakes (Zlib AND (MIT OR
 # Apache-2.0)), the convention glTF and Blender use.
 bevy_mikktspace = { version = "1", default-features = false, features = ["std"], optional = true }
+# zlib inflate for io::png (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.8", optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]

@@ -1625,6 +1625,34 @@ def density_map_weight(kind, co):
     raise ValueError("unknown density_map %r" % kind)
 
 
+U_WAVE = [0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0]
+
+
+def u_wave_setup(me):
+    """The `u_wave` density texture of the hair cases (meshforge-bench/src/hair.rs
+    builds the same): an 8 x 1 grey float image, Non-Color, and a UV layer
+    whose every corner has u = atan2(z, x) / 2 pi + 0.5 of its vertex (v = 0.5;
+    the image is constant along v, so Blender's v-up UVs read the same)."""
+    img = bpy.data.images.new("u_wave", len(U_WAVE), 1, alpha=False, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    px = []
+    for x in U_WAVE:
+        px += [x, x, x, 1.0]
+    img.pixels.foreach_set(px)
+    layer = me.uv_layers.new(name="UVMap")
+    co = np.empty(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    u = (np.arctan2(co[:, 2], co[:, 0]) / (2.0 * np.pi) + 0.5).astype(np.float32)
+    lv = np.empty(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get("vertex_index", lv)
+    uv = np.empty((len(me.loops), 2), dtype=np.float32)
+    uv[:, 0] = u[lv]
+    uv[:, 1] = 0.5
+    layer.data.foreach_set("uv", uv.ravel())
+    return img
+
+
 class HairGenerate:
     impl = ("Generate Hair Curves node group (Essentials assets) on a hair curves object, "
             "evaluated + every point position read")
@@ -1640,6 +1668,13 @@ class HairGenerate:
             vg = self.surface.vertex_groups.new(name="density_map")
             for v in base.vertices:
                 vg.add([v.index], density_map_weight(p["density_map"], v.co), "REPLACE")
+        self.image = None
+        if p.get("density_texture"):
+            # A texture density map (untimed setup): the image and a UV layer
+            # on the surface, read by Image Texture into Density Mask.
+            if p["density_texture"] != "u_wave":
+                raise ValueError("unknown density_texture %r" % p["density_texture"])
+            self.image = u_wave_setup(self.surface.data)
 
     def _wire(self, count):
         def wire(tree, g):
@@ -1654,6 +1689,16 @@ class HairGenerate:
                 na.data_type = "FLOAT"
                 na.inputs["Name"].default_value = "density_map"
                 tree.links.new(na.outputs["Attribute"], group_input(g, "Density Mask"))
+            if self.image is not None:
+                na = tree.nodes.new("GeometryNodeInputNamedAttribute")
+                na.data_type = "FLOAT_VECTOR"
+                na.inputs["Name"].default_value = "UVMap"
+                tex = tree.nodes.new("GeometryNodeImageTexture")
+                tex.interpolation = "Linear"
+                tex.extension = "REPEAT"
+                tex.inputs["Image"].default_value = self.image
+                tree.links.new(na.outputs["Attribute"], tex.inputs["Vector"])
+                tree.links.new(tex.outputs["Color"], group_input(g, "Density Mask"))
             return g.outputs["Curves"]
         return wire
 
