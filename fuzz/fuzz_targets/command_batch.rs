@@ -26,9 +26,24 @@ fn session() -> Session {
     })
 }
 
-/// Commands that would raise the budget (or touch files) are dropped, and
+/// A `bake_*` command small enough for a fuzz iteration: size, width and
+/// height at most 64 (size given), samples at most 16 (given if the op
+/// takes samples: every bake but `bake_curvature`).
+fn small_bake(m: &serde_json::Map<String, Value>) -> bool {
+    let at_most = |k: &str, max: u64, required: bool| match m.get(k) {
+        None => !required,
+        Some(v) => v.as_u64().is_some_and(|x| x <= max),
+    };
+    at_most("size", 64, true)
+        && at_most("width", 64, false)
+        && at_most("height", 64, false)
+        && at_most("samples", 16, m.get("op").and_then(Value::as_str) != Some("bake_curvature"))
+}
+
+/// Commands that would raise the budget (or touch files) are dropped, as are
 /// hair commands asking for more than a fuzz-sized count (hair has its own
-/// point cap, 32 Mi, too big to fill quickly).
+/// point cap, 32 Mi, too big to fill quickly) and bakes too big for one
+/// iteration.
 fn allowed(v: &Value) -> bool {
     match v {
         Value::Object(m) => {
@@ -36,7 +51,11 @@ fn allowed(v: &Value) -> bool {
             let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             let hair_ok = !op.starts_with("hair_")
                 || (num("count") <= 20_000.0 && num("density") <= 20_000.0 && num("points") <= 64.0);
-            op != "set_limits" && hair_ok && !m.contains_key("path") && m.values().all(allowed)
+            op != "set_limits"
+                && hair_ok
+                && (!op.starts_with("bake_") || small_bake(m))
+                && !m.contains_key("path")
+                && m.values().all(allowed)
         }
         Value::Array(a) => a.iter().all(allowed),
         _ => true,

@@ -104,7 +104,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
-| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1917,6 +1918,112 @@ JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
 reaches the library instead of the CLI; (field `uri`) for an empty or
 `data:` URI or one without an image extension; (field `name`) for a 257th
 image.
+
+### bake_ao
+
+Bakes ambient occlusion of `object` into a session image (PNG, grey: 1 =
+open, 0 = occluded) over its UV set `uv` (default 0, so run `uv_unwrap`
+first if the object has no UVs). From every texel whose centre lies in a
+UV triangle, `samples` rays (default 64) leave the surface cosine-weighted
+around its normal; a ray hitting the object or an occluder within
+`distance` (scene units, default 1) darkens the texel. `occluders`
+defaults to every other object (`[]`: the object alone). `normals`: `mesh`
+(default: the object's own, as export shows it), `smooth` or `flat`.
+`margin` (default 16) pads the UV islands outward so mipmaps do not bleed.
+The image is stored as `image` (default `<object>_ao`; an image of that
+name is replaced) for `set_material`'s `occlusion_texture`, and
+`export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
+resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
+gives the same bytes on every machine and thread count. Like
+`load_image`, a bake is not an undo step and does not change the object.
+
+```json
+{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+```json
+[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]
+```
+
+Result: `{"op":"bake_ao","image":{"name":"box_ao","mime":"image/png","width":256,"height":256,"bytes":31842,"loaded":["box_ao"]},"bake":{"map":"ao","width":256,"height":256,"samples":16,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
+
+Warns when no texel centre falls in a UV triangle (empty image). Errors:
+`unknown_object` (the object or an occluder); `invalid_argument` (field
+`uv`) when the object has no such UV set; (`distance`) not > 0; (`size`,
+`width`, `height`) outside 1..=16384; (`samples`) outside 1..=65536 or
+width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
+not 8 or 16; (`image`) empty, or over the session's image limits; (`size`)
+when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
+or its PNG could pass the 64 MB image limit (both checked before
+baking: bake smaller, or at 8 bits). Builds without the `bake` cargo
+feature answer `unsupported_op`.
+
+### bake_normal
+
+The high-to-low bake: a normal map of detailed `source` objects (a
+sculpt, a dense scan, a boolean-heavy model) on `object`'s UV set `uv`, so
+a light model looks detailed. From every texel a ray starts `extrusion`
+outside the object (default 1% of its bounding-box diagonal: raise it until
+the source fits inside that cage) and runs inward along the object's
+normal; the first source surface it hits within `max_distance` (0 =
+unlimited) gives the normal stored. `space`: `tangent` (default:
+MikkTSpace as glTF, Blender and game engines read it, green up) or
+`object`. `samples` (default 1) spreads that many rays over each texel to
+smooth edges. A texel whose rays miss keeps the object's own normal and is
+counted in `misses` (a warning when over 10%). `height_image` also stores a
+16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
+height_range)` for source surfaces `h` outside / inside it (`height_range`
+default: the largest height found, reported). Use the normal map as
+`set_material`'s `normal_texture`. Like `bake_ao`: `image` default
+`<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
+`bit_depth`, `apply_modifiers`; not an undo step.
+
+```json
+{"op":"bake_normal","object":"box","source":["plank"],"size":256,"extrusion":0.1,"height_image":"box_height"}
+```
+
+Result: `{"op":"bake_normal","image":{"name":"box_normal","mime":"image/png","width":256,"height":256,...},"bake":{"map":"normal","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"misses":30000,"height_image":"box_height","height_range":0.4},...}`
+
+Errors: `unknown_object` (the object or a source); `invalid_argument`
+(field `source`) empty or naming the object itself; (`extrusion`,
+`max_distance`) negative; (`samples`) outside 1..=256; (`height_image`)
+empty or the normal map's own name; (`height_range`) not > 0; and the
+`bake_ao` errors for `uv`, `size`, `margin`, `bit_depth`, `image`.
+
+### bake_curvature / bake_thickness
+
+Mask maps for texturing (edge wear, dirt, subsurface), baked into
+`object`'s UV set `uv` like `bake_ao` (same `image` default
+`<object>_curvature` / `<object>_thickness`, `size` / `width` /
+`height`, `margin`, `bit_depth`, `apply_modifiers`; not undo steps).
+
+`bake_curvature` stores the mesh's mean curvature, computed per vertex
+(cotangent Laplacian on the welded mesh) and interpolated: `mode`
+`signed` (default) maps it to `0.5 + H · scale` (0.5 flat, lighter
+convex, darker concave, like Blender's Pointiness), `convexity` keeps
+the convex side and `cavity` the concave side (black elsewhere). `scale`
+0 (default) picks one so the 99th percentile fills the range; the result
+reports the scale used. Curvature follows the mesh's own resolution: bake
+from a well-tessellated mesh.
+
+`bake_thickness` sends `samples` (default 64) cosine-weighted rays into
+the object from every texel and stores the mean distance to the far side,
+capped at `distance` (default 1), over `distance`: 1 = at least that thick
+(or open), towards 0 = thin. `seed`, `normals` as in `bake_ao`.
+
+```json
+{"op":"bake_curvature","object":"box","size":256,"mode":"convexity"}
+```
+
+```json
+{"op":"bake_thickness","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+Result: `{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"map":"curvature","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"scale":0.21},...}`
+
+Errors: `invalid_argument` (field `scale`) negative; (`distance`) not
+> 0; and the `bake_ao` errors for `uv`, `size`, `samples`, `margin`,
+`bit_depth`, `image`.
 
 ### create_skeleton / auto_weights / transfer_weights
 

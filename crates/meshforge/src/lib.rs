@@ -37,6 +37,8 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod attr;
+#[cfg(feature = "bake")]
+pub mod bake;
 #[cfg(feature = "command")]
 pub mod command;
 #[cfg(feature = "face")]
@@ -71,12 +73,18 @@ pub mod weights;
         feature = "uv",
         feature = "boolean",
         feature = "decimate",
-        feature = "command"
+        feature = "command",
+        feature = "bake"
     )
 ))]
 #[allow(dead_code, clippy::neg_cmp_op_on_partial_ord)]
 pub(crate) mod weights {
-    #[cfg(any(feature = "boolean", feature = "decimate", feature = "command"))]
+    #[cfg(any(
+        feature = "boolean",
+        feature = "decimate",
+        feature = "command",
+        feature = "bake"
+    ))]
     pub(crate) mod bvh;
     #[cfg(feature = "uv")]
     pub(crate) mod solver;

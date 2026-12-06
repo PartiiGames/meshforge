@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -55,6 +55,12 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
+## Texture baking (`bake`) into a UV layout: ambient occlusion, normal and
+## height maps from a detailed source (MikkTSpace tangent or object space),
+## curvature and thickness; edge padding, a PNG encoder and masked
+## PSNR/SSIM. Uses the crate's BVH and bevy_mikktspace (Zlib AND (MIT OR
+## Apache-2.0), no dependencies) for tangents.
+bake = ["dep:bevy_mikktspace"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -70,6 +76,9 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"], o
 # platform libm, whose last bits differ between native and wasm32
 # (determinism, §13).
 libm = "0.2"
+# MikkTSpace tangents for tangent-space normal bakes (Zlib AND (MIT OR
+# Apache-2.0)), the convention glTF and Blender use.
+bevy_mikktspace = { version = "1", default-features = false, features = ["std"], optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]

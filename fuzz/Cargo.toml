@@ -98,6 +98,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bake"
+path = "fuzz_targets/bake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "uv_unwrap"
 path = "fuzz_targets/uv_unwrap.rs"
 test = false
