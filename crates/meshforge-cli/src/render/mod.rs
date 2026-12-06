@@ -17,6 +17,8 @@ mod font;
 pub mod png;
 mod raster;
 mod rig;
+#[cfg(feature = "experimental")]
+pub mod strands;
 pub mod uv;
 
 use crate::apidoc::nearest;
