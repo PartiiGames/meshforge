@@ -30,8 +30,8 @@ Y up, front +Z, metres; props sit on y = 0. After `boolean`, `subdivide`,
   center? (base), rotate_deg?. chair seat_height? back?=true arms?;
   table shape?=rect|round apron?; barrel hoops?=4 bulge?=0.15; crate
   braces?; house floors?=1 roof?=gable|hip|flat door? windows?=2 (per
-  floor, front + back) chimney?. Parts are tags: chair seat legs back
-  arms, table top legs apron, barrel body lid hoops, crate body frame
+  floor, front + back) chimney?. Parts are tags: chair seat legs backrest
+  arms, table tabletop legs apron, barrel body lid hoops, crate body frame
   braces, house walls roof door windows chimney.
   `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind, name?, center?=[0,0,0]. `cube`

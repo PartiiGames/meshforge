@@ -1633,11 +1633,11 @@ Deterministic; the face count is checked against the budget first.
 
 | kind | default size | fields | tags (materials) |
 |---|---|---|---|
-| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `back`, `arms` (wood) |
-| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (24) | `top`, `legs`, `apron` (wood) |
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (24) | `tabletop`, `legs`, `apron` (wood) |
 | `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (24) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
 | `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
-| `house` | [6, auto, 5] | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
 
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
@@ -1652,14 +1652,19 @@ narrowed (a warning says so); if they cannot fit, `windows` is the error.
 {"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
 ```
 
-Result: `new_tags` lists the part tags (`["back","legs","seat"]`). A
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
 brief reply drops the line like any other echo (the tags are fixed per
 kind, as above) and keeps the object summary, whose `shells` counts the
 parts.
 
 Errors (`invalid_argument`, `field` names it): a field the kind does not
-take; a size component outside 0.01..10000 (`size[1]`); a seat height
-outside 0.15..0.85 of the height; `arms` without `back`; `apron` on a
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
 round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
 range; windows that do not fit the wall.
 

@@ -973,11 +973,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "asset",
-        summary: "Builds a whole game prop in one call: chair, table, barrel, crate, house. It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle \"wood\" once), and tags each part's faces: chair seat/legs/back/arms, table top/legs/apron, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney. Edit a part with {\"tag\":\"legs\"}. Kind-specific fields are errors on other kinds.",
+        summary: "Builds a whole game prop in one call: chair, table, barrel, crate, house. It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle \"wood\" once), and tags each part's faces: chair seat/legs/backrest/arms, table tabletop/legs/apron, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney. Edit a part with {\"tag\":\"legs\"}. Kind-specific fields are errors on other kinds.",
         fields: &[
             Field::req("kind", "string", "What to build.").enums(&["chair", "table", "barrel", "crate", "house"]),
             Field::opt("name", "string", "Object name. Default: the kind, made unique."),
-            Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,auto,5] (height from floors and roof)."),
+            Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5] (without size, h follows floors and roof; a given size needs all three). Largest / smallest at most 1000."),
             Field::opt("center", "number[3]", "Where the base centre goes.").def("[0,0,0]"),
             Field::opt("rotate_deg", "number", "Turn about +Y, degrees.").def("0"),
             Field::opt("segments", "int", "barrel, table: steps around round parts.").def("24").range(6.0, 128.0),

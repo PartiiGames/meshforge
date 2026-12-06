@@ -25,7 +25,7 @@ fn asset_reply_tags_materials_and_query() {
     let r = ok(&mut s, json!({"op":"asset","kind":"chair"}));
     assert_eq!(r["object"], "chair");
     assert_eq!(r["created_objects"], json!(["chair"]));
-    assert_eq!(r["new_tags"], json!(["seat", "legs", "back"]));
+    assert_eq!(r["new_tags"], json!(["seat", "legs", "backrest"]));
     let q = ok(
         &mut s,
         json!({"op":"query","object":"chair","include":["counts","bbox","closed","tags","validate"]}),
@@ -37,7 +37,7 @@ fn asset_reply_tags_materials_and_query() {
         0,
         "{q}"
     );
-    for t in ["seat", "legs", "back"] {
+    for t in ["seat", "legs", "backrest"] {
         assert!(q["tags"][t].as_u64().unwrap() > 0, "{t}: {q}");
     }
     let m = s.materials();

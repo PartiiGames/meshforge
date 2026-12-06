@@ -13,7 +13,8 @@ pub(crate) const WOOD: AssetMaterial = AssetMaterial {
 };
 
 /// Chair: seat, legs (the rear ones run up as back posts), backrest panel,
-/// optional arms. Tags: `seat`, `legs`, `back`, `arms`.
+/// optional arms. Tags: `seat`, `legs`, `backrest`, `arms` (none of them a
+/// built-in tag name, so mirror and edits leave them alone).
 pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Chair, p);
     let back = p.back.unwrap_or(true);
@@ -67,7 +68,7 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let above = h - sh;
         let (y0, y1) = (sh + 0.35 * above, h - 0.04 * above);
         let t = 0.5 * lt;
-        b.part(&["back"], WOOD);
+        b.part(&["backrest"], WOOD);
         b.cuboid([-lx, y0, -lz - 0.5 * t], [lx, y1, -lz + 0.5 * t]);
         if arms {
             let ay = sh + (0.25 * above).min(0.25);
@@ -87,7 +88,7 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     Ok(())
 }
 
-/// Table: top, four legs, apron rails (rectangular tops). Tags: `top`,
+/// Table: top, four legs, apron rails (rectangular tops). Tags: `tabletop`,
 /// `legs`, `apron`.
 pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Table, p);
@@ -104,7 +105,7 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let tt = (0.05 * h).min(0.04 * w.min(d)).max(1e-3);
     let lt = (0.06 * w.min(d)).min(0.1 * h).max(1e-3);
     let (hx, hz) = (0.5 * w, 0.5 * d);
-    b.part(&["top"], WOOD);
+    b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
         TableShape::Rect => {
             b.cuboid([-hx, h - tt, -hz], [hx, h, hz]);

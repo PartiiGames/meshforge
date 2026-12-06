@@ -78,7 +78,8 @@ For game code written against rc.1, the short upgrade guide is
   `rotate_deg`; it is made of separate closed parts (no shared vertices,
   so they stay separate when welded by position), with UVs in metres and
   materials (an existing session material of the same name is reused),
-  and every part's faces carry a tag (`seat`, `legs`, `roof`, ...) for
+  and every part's faces carry a tag (`seat`, `legs`, `roof`, ...; never a
+  built-in tag name, so `mirror` and edits keep them) for
   follow-up edits. Deterministic; budget-checked; fuzz target `asset`.
   Kernel: `ops::asset`.
 

@@ -216,6 +216,9 @@ pub const DEF_SEGMENTS: u32 = 24;
 pub const MAX_SIZE: f32 = 10_000.0;
 /// Smallest size component in metres.
 pub const MIN_SIZE: f32 = 0.01;
+/// Largest ratio of the largest to the smallest size component (beyond it
+/// thin features would round to zero-area faces).
+pub const MAX_ASPECT: f32 = 1000.0;
 
 pub(crate) fn err(
     field: &str,
@@ -259,6 +262,15 @@ fn check_common(kind: AssetKind, p: &AssetParams) -> Result<(), ShapeError> {
                     ),
                 ));
             }
+        }
+        let (lo, hi) = (s[0].min(s[1]).min(s[2]), s[0].max(s[1]).max(s[2]));
+        if hi > MAX_ASPECT * lo {
+            return Err(err(
+                "size",
+                format!("largest / smallest is {:.0}, more than {MAX_ASPECT}", hi / lo),
+                format!("sizes within a factor of {MAX_ASPECT} of each other"),
+                "parts are proportional to the smallest size: make it larger, or build a long thin piece with create_primitive",
+            ));
         }
     }
     for (i, &c) in p.center.iter().enumerate() {

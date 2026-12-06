@@ -1162,7 +1162,7 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
-  /** Builds a whole game prop in one call: chair, table, barrel, crate, house. It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle "wood" once), and tags each part's faces: chair seat/legs/back/arms, table top/legs/apron, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney. Edit a part with {"tag":"legs"}. Kind-specific fields are errors on other kinds.
+  /** Builds a whole game prop in one call: chair, table, barrel, crate, house. It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle "wood" once), and tags each part's faces: chair seat/legs/backrest/arms, table tabletop/legs/apron, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney. Edit a part with {"tag":"legs"}. Kind-specific fields are errors on other kinds.
    *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
   export interface AssetCommand {
     op: "asset";
@@ -1170,7 +1170,7 @@ declare module "meshforge" {
     kind: "chair" | "table" | "barrel" | "crate" | "house";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,auto,5] (height from floors and roof). */
+    /** Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5] (without size, h follows floors and roof; a given size needs all three). Largest / smallest at most 1000. */
     size?: Vec3;
     /** Where the base centre goes. Default [0,0,0]. */
     center?: Vec3;

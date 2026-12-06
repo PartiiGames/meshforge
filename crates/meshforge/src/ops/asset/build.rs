@@ -120,17 +120,25 @@ impl Builder {
     /// is negative every face is reversed, so it faces outward.
     fn end_shell(&mut self) {
         let fs = self.shell_start..self.faces.len();
+        // Signed volume in f64 about the shell's own first vertex: summing
+        // f32 products about the world origin loses the sign of thin parts
+        // far from it (a 1000 m house's roof slab, a 10 km crate's boards).
+        let o = self.pos[self.faces[fs.start][0] as usize].map(f64::from);
+        let rel = |i: u32| {
+            let p = self.pos[i as usize];
+            [p[0] as f64 - o[0], p[1] as f64 - o[1], p[2] as f64 - o[2]]
+        };
         let mut vol = 0.0f64;
         for f in &self.faces[fs.clone()] {
-            let p0 = self.pos[f[0] as usize];
+            let p0 = rel(f[0]);
             for k in 1..f.len() - 1 {
-                let (a, b) = (self.pos[f[k] as usize], self.pos[f[k + 1] as usize]);
+                let (a, b) = (rel(f[k]), rel(f[k + 1]));
                 let c = [
                     a[1] * b[2] - a[2] * b[1],
                     a[2] * b[0] - a[0] * b[2],
                     a[0] * b[1] - a[1] * b[0],
                 ];
-                vol += (p0[0] * c[0] + p0[1] * c[1] + p0[2] * c[2]) as f64;
+                vol += p0[0] * c[0] + p0[1] * c[1] + p0[2] * c[2];
             }
         }
         if vol < 0.0 {
@@ -341,4 +349,20 @@ pub(crate) fn dir(a: P3, b: P3) -> P3 {
     let d = sub(b, a);
     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     [d[0] / l, d[1] / l, d[2] / l]
+}
+
+/// Twice the area of a polygon, in f64 (tests: no zero-area faces).
+#[cfg(test)]
+pub(crate) fn newell_f64(pts: &[P3]) -> f64 {
+    let mut n = [0.0f64; 3];
+    for i in 0..pts.len() {
+        let (a, b) = (
+            pts[i].map(f64::from),
+            pts[(i + 1) % pts.len()].map(f64::from),
+        );
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
 }

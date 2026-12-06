@@ -3127,7 +3127,7 @@ fn asset_round_trip() {
     let j = r.json();
     assert_eq!(
         j["results"][0]["new_tags"],
-        serde_json::json!(["seat", "legs", "back"]),
+        serde_json::json!(["seat", "legs", "backrest"]),
         "{j}"
     );
     assert_eq!(j["results"][1]["object"], "house", "{j}");

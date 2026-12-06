@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 const KINDS: [&str; 5] = ["chair", "table", "barrel", "crate", "house"];
 const TAGS: [&str; 18] = [
-    "seat", "legs", "back", "arms", "top", "apron", "body", "lid", "hoops", "frame", "braces",
+    "seat", "legs", "backrest", "arms", "tabletop", "apron", "body", "lid", "hoops", "frame", "braces",
     "walls", "roof", "door", "windows", "chimney", "side", "nope",
 ];
 

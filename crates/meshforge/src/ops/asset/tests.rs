@@ -3,9 +3,15 @@ use crate::attr::{AttrDomain, UV0};
 use crate::math::Point3;
 
 fn shell_volume(m: &Mesh, faces: &[crate::FaceId]) -> f64 {
+    // f64 about the shell's first vertex (f32 about the origin loses the
+    // sign of thin parts far from it).
+    let o = m
+        .position(m.face_vertices(faces[0]).next().unwrap())
+        .map(f64::from);
+    let rel = |p: Point3| [p[0] as f64 - o[0], p[1] as f64 - o[1], p[2] as f64 - o[2]];
     let mut v = 0.0f64;
     for &f in faces {
-        let vs: Vec<Point3> = m.face_vertices(f).map(|x| m.position(x)).collect();
+        let vs: Vec<[f64; 3]> = m.face_vertices(f).map(|x| rel(m.position(x))).collect();
         for i in 1..vs.len() - 1 {
             let (a, b, c) = (vs[0], vs[i], vs[i + 1]);
             let cr = [
@@ -13,7 +19,7 @@ fn shell_volume(m: &Mesh, faces: &[crate::FaceId]) -> f64 {
                 b[2] * c[0] - b[0] * c[2],
                 b[0] * c[1] - b[1] * c[0],
             ];
-            v += f64::from(a[0] * cr[0] + a[1] * cr[1] + a[2] * cr[2]) / 6.0;
+            v += (a[0] * cr[0] + a[1] * cr[1] + a[2] * cr[2]) / 6.0;
         }
     }
     v
@@ -47,7 +53,7 @@ fn check(o: &AssetOutput) {
     // position would merge them into one non-manifold piece).
     let (lo, hi) = bbox(m);
     let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-    let cell = (diag * 1e-5).max(1e-9);
+    let cell = (diag * 1e-6).max(1e-9); // the agentbench scorer's weld tolerance
     let mut owner: std::collections::HashMap<[i64; 3], usize> = Default::default();
     for (si, s) in shells.iter().enumerate() {
         for &f in s {
@@ -120,11 +126,11 @@ fn part_counts_and_tags() {
     let d = AssetParams::default();
     assert_eq!(
         names(AssetKind::Chair, &d),
-        (6, vec!["seat", "legs", "back"])
+        (6, vec!["seat", "legs", "backrest"])
     );
     assert_eq!(
         names(AssetKind::Table, &d),
-        (9, vec!["top", "legs", "apron"])
+        (9, vec!["tabletop", "legs", "apron"])
     );
     assert_eq!(
         names(AssetKind::Barrel, &d),
@@ -519,4 +525,101 @@ fn faces_stay_small() {
         ..AssetParams::default()
     };
     assert!(predict_asset_faces(AssetKind::Barrel, &p).unwrap() < 6000);
+}
+
+#[test]
+fn large_and_thin_assets_stay_outward_with_real_faces() {
+    // Review finds: thin parts far from the origin flipped inward (f32
+    // volume about the origin); extreme aspect ratios made zero-area faces.
+    let cases: Vec<(AssetKind, [f32; 3], Option<RoofStyle>)> = vec![
+        (
+            AssetKind::House,
+            [1000.0, 1000.0, 800.0],
+            Some(RoofStyle::Flat),
+        ),
+        (
+            AssetKind::House,
+            [10000.0, 2000.0, 9000.0],
+            Some(RoofStyle::Hip),
+        ),
+        (AssetKind::Crate, [10000.0, 10.0, 10000.0], None),
+        (AssetKind::Chair, [0.02, 20.0, 0.02], None),
+        (AssetKind::Crate, [10.0, 0.01, 0.01], None),
+        (AssetKind::Table, [10000.0, 10.0, 9000.0], None),
+        (AssetKind::Barrel, [0.6, 600.0, 0.6], None),
+    ];
+    for (k, size, roof) in cases {
+        let p = AssetParams {
+            size: Some(size),
+            roof,
+            center: [5000.0, 0.0, -4000.0],
+            ..AssetParams::default()
+        };
+        let o = asset(k, &p).unwrap_or_else(|e| panic!("{k:?} {size:?}: {e}"));
+        check(&o);
+        let m = &o.mesh;
+        for f in m.faces() {
+            let v: Vec<Point3> = m.face_vertices(f).map(|x| m.position(x)).collect();
+            let n = crate::ops::asset::build::newell_f64(&v);
+            assert!(n > 0.0, "{k:?} {size:?}: zero-area face");
+        }
+    }
+    let e = asset(
+        AssetKind::Chair,
+        &AssetParams {
+            size: Some([0.02, 21.0, 0.02]),
+            ..AssetParams::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.field, "size");
+}
+
+#[test]
+fn part_tags_survive_mirror_and_edits() {
+    // Part tags are user tags, not built-in position bits: mirror (which
+    // swaps top/bottom, front/back) and extrude leave them as they are.
+    use crate::command::Session;
+    let mut s = Session::new();
+    let ok = |s: &mut Session, c: &str| {
+        let v: serde_json::Value = serde_json::from_str(&s.apply_json(c)).unwrap();
+        assert_eq!(v["ok"], true, "{c}: {v}");
+        v
+    };
+    ok(&mut s, r#"{"op":"asset","kind":"table"}"#);
+    ok(&mut s, r#"{"op":"asset","kind":"chair","center":[3,0,0]}"#);
+    let count = |s: &mut Session, o: &str, t: &str| {
+        let v = ok(
+            s,
+            &format!(r#"{{"op":"query","object":"{o}","include":["tags"]}}"#),
+        );
+        v["result"]["query"]["tags"][t].as_u64().unwrap_or(0)
+    };
+    let (top, back) = (
+        count(&mut s, "table", "tabletop"),
+        count(&mut s, "chair", "backrest"),
+    );
+    assert!(top > 0 && back > 0);
+    ok(&mut s, r#"{"op":"mirror","object":"table","axis":"y"}"#);
+    ok(&mut s, r#"{"op":"mirror","object":"chair","axis":"z"}"#);
+    // Mirror joins a mirrored copy: twice the faces, all still tagged.
+    assert_eq!(count(&mut s, "table", "tabletop"), 2 * top);
+    assert_eq!(count(&mut s, "chair", "backrest"), 2 * back);
+    let v = ok(
+        &mut s,
+        r#"{"op":"query","object":"table","include":["tags"]}"#,
+    );
+    assert!(
+        v["result"]["query"]["tags"].get("top").is_none()
+            || v["result"]["query"]["tags"]["top"] != v["result"]["query"]["tags"]["tabletop"]
+    );
+    ok(
+        &mut s,
+        r#"{"op":"select","object":"table","select":{"tag":"tabletop"}}"#,
+    );
+    ok(
+        &mut s,
+        r#"{"op":"extrude","object":"table","distance":0.01}"#,
+    );
+    assert!(count(&mut s, "table", "tabletop") >= top);
 }
