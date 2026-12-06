@@ -75,6 +75,137 @@ fn sort_far_first(v: &mut [(f32, u32)]) {
     }
 }
 
+/// A built child: its code and bounds.
+type Built = (u32, [f32; 3], [f32; 3]);
+
+/// Builder state of [`Bvh4::new_linear`].
+struct Linear<'a> {
+    positions: &'a [Point3],
+    tris: &'a [[u32; 3]],
+    /// `(morton << 32) | triangle`, sorted.
+    keys: &'a [u64],
+}
+
+/// Ranges at least this large build their children in parallel.
+#[cfg(feature = "rayon")]
+const LINEAR_PAR_MIN: usize = 1 << 14;
+
+impl Linear<'_> {
+    fn tri(&self, k: usize) -> u32 {
+        self.keys[k] as u32
+    }
+
+    /// Split point of `s..e` at the highest differing Morton bit (middle if
+    /// all codes are equal).
+    fn split(&self, s: usize, e: usize) -> usize {
+        let (a, b) = (self.keys[s] >> 32, self.keys[e - 1] >> 32);
+        if a == b {
+            return (s + e) / 2;
+        }
+        let bit = 63 - (a ^ b).leading_zeros();
+        // First index whose code has `bit` set (codes are sorted).
+        let (mut lo, mut hi) = (s, e - 1);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if (self.keys[mid] >> 32) >> bit & 1 == 1 {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo.clamp(s + 1, e - 1)
+    }
+
+    /// Builds `s..e` into `out` (pre-order: a node's index is taken before
+    /// its children's); returns its child code and bounds.
+    fn build(&self, s: usize, e: usize, out: &mut Bvh4) -> Built {
+        if e - s <= 4 {
+            let mut p = Packet { v0: [[0.0; 4]; 3], e1: [[0.0; 4]; 3], e2: [[0.0; 4]; 3], id: [NONE; 4] };
+            let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for (k, idx) in (s..e).enumerate() {
+                let i = self.tri(idx);
+                let v = self.tris[i as usize].map(|j| self.positions[j as usize]);
+                for a in 0..3 {
+                    p.v0[a][k] = v[0][a];
+                    p.e1[a][k] = v[1][a] - v[0][a];
+                    p.e2[a][k] = v[2][a] - v[0][a];
+                    for q in &v {
+                        mn[a] = mn[a].min(q[a]);
+                        mx[a] = mx[a].max(q[a]);
+                    }
+                }
+                p.id[k] = i;
+            }
+            out.packets.push(p);
+            return (LEAF | (out.packets.len() - 1) as u32, mn, mx);
+        }
+        // Two levels of splits: up to four children.
+        let m = self.split(s, e);
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
+        for (a, b) in [(s, m), (m, e)] {
+            if b - a > 4 {
+                let mm = self.split(a, b);
+                ranges.push((a, mm));
+                ranges.push((mm, b));
+            } else {
+                ranges.push((a, b));
+            }
+        }
+        let at = out.nodes.len();
+        out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
+        let mut kids: Vec<Built> = Vec::with_capacity(4);
+        #[cfg(feature = "rayon")]
+        if e - s >= LINEAR_PAR_MIN {
+            use rayon::prelude::*;
+            // Each child into its own trees, then appended in order.
+            let parts: Vec<(Bvh4, Built)> = ranges
+                .par_iter()
+                .map(|&(a, b)| {
+                    let mut sub = Bvh4::default();
+                    let r = self.build(a, b, &mut sub);
+                    (sub, r)
+                })
+                .collect();
+            for (sub, (code, mn, mx)) in parts {
+                let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
+                let fix = |c: u32| -> u32 {
+                    if c == NONE {
+                        c
+                    } else if c & LEAF != 0 {
+                        LEAF | ((c & !LEAF) + po)
+                    } else {
+                        c + no
+                    }
+                };
+                out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
+                    nd.child = nd.child.map(fix);
+                    nd
+                }));
+                out.packets.extend(sub.packets);
+                kids.push((fix(code), mn, mx));
+            }
+        }
+        if kids.is_empty() {
+            for &(a, b) in &ranges {
+                kids.push(self.build(a, b, out));
+            }
+        }
+        let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        let mut node = Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] };
+        for (k, &(code, cmn, cmx)) in kids.iter().enumerate() {
+            node.child[k] = code;
+            for a in 0..3 {
+                node.bmin[a][k] = cmn[a];
+                node.bmax[a][k] = cmx[a];
+                mn[a] = mn[a].min(cmn[a]);
+                mx[a] = mx[a].max(cmx[a]);
+            }
+        }
+        out.nodes[at] = node;
+        (at as u32, mn, mx)
+    }
+}
+
 impl Bvh4 {
     /// Builds over the triangles `tris` of `positions` (out-of-range
     /// triangles are skipped, as in [`Bvh::new`]).
@@ -103,6 +234,86 @@ impl Bvh4 {
             return out;
         }
         out.collapse(b, 0, verts, ids);
+        out
+    }
+
+    /// Builds directly from Morton-ordered triangle centroids (a linear
+    /// BVH: Lauterbach et al., "Fast BVH construction on GPUs", 2009;
+    /// Karras, "Maximizing parallelism in the construction of BVHs", 2012):
+    /// one sort, then ranges split at their highest differing Morton bit,
+    /// two levels per 4-wide node. Several times faster to build than the
+    /// SAH tree, with somewhat slower traversal for incoherent rays: for
+    /// bakes whose cost is the build (normal maps from a dense source).
+    /// The tree depends only on the input, not on the thread count.
+    pub fn new_linear(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
+        let n = positions.len();
+        let valid: Vec<u32> = (0..tris.len() as u32)
+            .filter(|&i| tris[i as usize].iter().all(|&v| (v as usize) < n))
+            .collect();
+        if valid.is_empty() {
+            return Bvh4::default();
+        }
+        let cen = |i: u32| -> [f32; 3] {
+            let t = tris[i as usize];
+            let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+            [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0]
+        };
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for &i in &valid {
+            let c = cen(i);
+            for a in 0..3 {
+                lo[a] = lo[a].min(c[a]);
+                hi[a] = hi[a].max(c[a]);
+            }
+        }
+        let scale: [f32; 3] = std::array::from_fn(|a| {
+            let e = hi[a] - lo[a];
+            if e > 0.0 && e.is_finite() { 1023.0 / e } else { 0.0 }
+        });
+        let spread = |x: u32| -> u64 {
+            // 10 bits -> every third bit of 30.
+            let mut x = (x & 0x3ff) as u64;
+            x = (x | (x << 16)) & 0x0300_00ff;
+            x = (x | (x << 8)) & 0x0300_f00f;
+            x = (x | (x << 4)) & 0x030c_30c3;
+            (x | (x << 2)) & 0x0924_9249
+        };
+        let key = |i: u32| -> u64 {
+            let c = cen(i);
+            let q: [u32; 3] = std::array::from_fn(|a| (((c[a] - lo[a]) * scale[a]) as u32).min(1023));
+            let code = spread(q[0]) | (spread(q[1]) << 1) | (spread(q[2]) << 2);
+            (code << 32) | i as u64
+        };
+        #[cfg(feature = "rayon")]
+        let mut keys: Vec<u64> = {
+            use rayon::prelude::*;
+            let mut k: Vec<u64> = valid.par_iter().map(|&i| key(i)).collect();
+            k.par_sort_unstable();
+            k
+        };
+        #[cfg(not(feature = "rayon"))]
+        let mut keys: Vec<u64> = {
+            let mut k: Vec<u64> = valid.iter().map(|&i| key(i)).collect();
+            k.sort_unstable();
+            k
+        };
+        keys.shrink_to_fit();
+        let ctx = Linear { positions, tris, keys: &keys };
+        let mut out = Bvh4::default();
+        let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut out);
+        if code & LEAF != 0 {
+            // A single leaf: wrap it in one node.
+            let mut node = Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] };
+            for a in 0..3 {
+                node.bmin[a][0] = bmin[a];
+                node.bmax[a][0] = bmax[a];
+            }
+            node.child[0] = code;
+            out.nodes.push(node);
+        } else if code != 0 {
+            // The root must be node 0 (it is: built first, pre-order).
+            unreachable!("root not at 0");
+        }
         out
     }
 
@@ -204,8 +415,7 @@ impl Bvh4 {
             // Non-short-circuit `&` so the lanes stay branch-free.
             let ok = (det != 0.0)
                 & det.is_finite()
-                & (u >= -TOL)
-                & (u <= 1.0 + TOL)
+                & (-TOL..=1.0 + TOL).contains(&u)
                 & (w >= -TOL)
                 & (u + w <= 1.0 + TOL)
                 & (t > t_min)
@@ -346,6 +556,16 @@ mod tests {
                 let t0 = std::time::Instant::now();
                 let b4 = Bvh4::from_binary(&b);
                 let tc = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let bl = Bvh4::new_linear(&pos, &tris);
+                let tl = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let mut hl = 0usize;
+                for i in 0..1_000_000u32 {
+                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
+                    hl += bl.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
+                }
+                eprintln!("linear build {:?} ({} nodes); 1M down rays {:?} ({hl} hits)", tl, bl.nodes.len(), t0.elapsed());
                 // Normal-bake-like rays: straight down from 0.05 above, 1M of them.
                 let t0 = std::time::Instant::now();
                 let mut h = 0usize;
@@ -411,6 +631,35 @@ mod tests {
             hits += x.is_some() as usize;
         }
         assert!(hits > 500, "{hits}");
+    }
+
+    #[test]
+    fn linear_build_answers_like_the_sah_tree() {
+        let mut s = 11u64;
+        let mut pos = Vec::new();
+        let mut tris = Vec::new();
+        for i in 0..3000u32 {
+            let c = [rng(&mut s) * 5.0, rng(&mut s) * 5.0, rng(&mut s) * 5.0];
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.4, c[1] + rng(&mut s) * 0.4, c[2] + rng(&mut s) * 0.4]);
+            }
+            tris.push([3 * i, 3 * i + 1, 3 * i + 2]);
+        }
+        tris.push([0, 1, 99_999]); // out of range: skipped
+        let a = Bvh4::new(&pos, &tris);
+        let b = Bvh4::new_linear(&pos, &tris);
+        for _ in 0..4000 {
+            let o = [rng(&mut s) * 6.0, rng(&mut s) * 6.0, rng(&mut s) * 6.0];
+            let d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+            assert_eq!(a.intersect_any(o, d, 0.0, 3.0), b.intersect_any(o, d, 0.0, 3.0));
+            assert_eq!(
+                a.intersect_closest(o, d, 0.0, 3.0).map(|h| h.t),
+                b.intersect_closest(o, d, 0.0, 3.0).map(|h| h.t)
+            );
+        }
+        let one = Bvh4::new_linear(&pos[..3], &[[0, 1, 2]]);
+        assert_eq!(one.nodes.len(), 1);
+        assert!(Bvh4::new_linear(&[], &[]).nodes.is_empty());
     }
 
     #[test]
@@ -500,6 +749,16 @@ mod perf {
                 let t0 = std::time::Instant::now();
                 let b4 = Bvh4::from_binary(&b);
                 let tc = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let bl = Bvh4::new_linear(&pos, &tris);
+                let tl = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let mut hl = 0usize;
+                for i in 0..1_000_000u32 {
+                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
+                    hl += bl.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
+                }
+                eprintln!("linear build {:?} ({} nodes); 1M down rays {:?} ({hl} hits)", tl, bl.nodes.len(), t0.elapsed());
                 // Normal-bake-like rays: straight down from 0.05 above, 1M of them.
                 let t0 = std::time::Instant::now();
                 let mut h = 0usize;

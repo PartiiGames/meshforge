@@ -129,7 +129,8 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
         nrm.extend_from_slice(&h.normals);
         tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
     }
-    let bvh = Bvh::new(&pos, &tris);
+    // Build-bound (one ray per sample into a dense source): the linear build.
+    let bvh = Bvh::new_linear(&pos, &tris);
     let tangents = match opts.space {
         NormalSpace::Tangent => corner_tangents(low),
         NormalSpace::Object => Vec::new(),
