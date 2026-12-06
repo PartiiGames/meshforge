@@ -672,6 +672,7 @@ impl Session {
                 | Command::HairComb { .. }
                 | Command::HairSetAttributes { .. }
                 | Command::HairStroke { .. }
+                | Command::HairCards { .. }
                 | Command::DeleteObject { .. }
                 | Command::RenameObject { .. }
                 | Command::Query { .. }

@@ -169,6 +169,80 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+
+- `hair_cards` (always built): hair cards from strands.
+  `cards_from_strands` / `cards_from_curves` cluster any strand set (top-down
+  2-means tree; levels of detail are cuts of one tree, so coarse cards cover
+  exactly the strands of the fine cards they replace) into card strips that
+  follow each clump's centreline and spread, with rows where the clump bends,
+  atlas UVs (cells by width-to-length class, root at the cell top), outward
+  normals and glTF tangents (strand direction = bitangent, for anisotropic
+  hair shading). Default: three levels (`strands / 25` cards capped at 2000,
+  then a third and a ninth). `hair_cards::silhouette::compare` reports the
+  silhouette IoU and coverage of cards against the strands.
+- `hair_cards::fur`: fur on any mesh as shells (layers pushed out along
+  smooth normals with gravity droop, one tiling fur texture whose alpha is
+  hair height, per-layer alpha cutoffs) and fins (one quad per edge, or
+  only edges sharper than an angle, with a side-view hair texture);
+  `shell_texture` / `fin_texture` make the textures.
+  `silhouette::compare_layers` measures any set of alpha-tested layers
+  against strands (shells + fins on a ball vs 20,000 strands of the same
+  length: IoU 0.94 at 256 px, test `fur_shells_and_fins`).
+- `hair_cards` speed: one pass per split (hyperplane assignment with the
+  halves' error from running sums), split direction from 2-means on at
+  most 256 members seeded by the farthest pair, 6 feature samples, the tree
+  grown on a stride of big strand sets with the rest sent down its planes,
+  all levels' strips in one parallel pass and fewer samples on coarse
+  levels (single-thread instructions per 50k-strand call 1.8 G -> 0.9 G).
+  Then: one prepare pass over the strands (points checked, length and
+  features together; no table of cumulative lengths), fixed-width feature
+  rows, the tree's planes in one flat table walked 8 strands at a time,
+  dot products and distances in six partial sums (f32 distances to rank
+  members), strands reordered by leaf so every card of every level is one
+  contiguous range, per-thread scratch buffers, and quantiles without
+  selection. Coarse levels take their shape from 48 strands (was 32);
+  silhouette IoU 0.941 / 0.910 / 0.890 (was 0.941 / 0.907 / 0.888).
+- Command `hair_cards`: game hair cards from a hair object, one mesh
+  object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
+  tangents; result `hair_cards` (objects, cards and triangles per level).
+  Face budget predicted from the arguments (sum over levels). Schema, docs,
+  d.ts, tests and a `hair_cards` fuzz target (library: arbitrary strand
+  sets and options, level nesting, determinism, bake and silhouette).
+- `hair_cards::bake`: card textures baked from the strands into the
+  atlas (each cell from up to 6 of its cards, through each card's own
+  frame): alpha coverage, depth above the card, root-tip gradient, per-strand
+  id, flow (strand direction in UV space) and base colour with per-strand
+  variation (sRGB, colour bled into empty texels); packed as base colour +
+  alpha, data (depth, root-tip, id, alpha) and flow maps.
+  `silhouette::compare_textured` applies the alpha at a cutoff. Cards now
+  keep their width towards the tip (taper limit, and strand tips that end
+  near a row count towards its width).
+- `hair_cards` `bake`: card textures baked from the strands into three
+  session images (`<name>_color` base colour + alpha, `<name>_flow` strand
+  flow, `<name>_data` depth / root-tip / id / alpha) and one material on
+  every level (colour map, `alpha_mode` mask at `alpha_cutoff` 0.3, double
+  sided, the flow as its anisotropy map), so exported cards carry their
+  textures. Keys `size`, `color_variation`, `seed`, `alpha_cutoff`.
+- Tangents (`attr::TANGENT`) follow edits: removed wherever stored normals
+  are dropped and by mirror, turned (with the bitangent sign flipped on a
+  mirror) by the transform modifier and with array copies; glTF export
+  leaves out a tangent layer that is not all unit vectors with w = +-1.
+  Hair cards use the glTF / MikkTSpace bitangent sign (toward decreasing v).
+  The baked flow map measures directions in the card's own width and length
+  and is encoded along tangent / bitangent; bakes run only the cells cards
+  use, and a grid finer than 16 pixels per cell is refused.
+- `KHR_materials_anisotropy` in glTF export and import
+  (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
+  anisotropy_rotation}`), and `set_material` `anisotropy_texture`,
+  `anisotropy_strength`, `anisotropy_rotation` (`clear_textures`
+  `anisotropy`).
+- `io::png_encode::encode`: 8-bit grey / RGB / RGBA PNG; deflate-compressed
+  with the `png` feature (miniz_oxide, now on by default; one feature shared
+  with the PNG decoder `io::png`), stored blocks without it.
+- glTF export writes `TANGENT` from a `tangent` (`Vec4`) layer when the mesh
+  also has normals and UVs (`attr::TANGENT`).
+- Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
+  strand; input `strands_ball`, bench-blender/README.md "Hair").
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed

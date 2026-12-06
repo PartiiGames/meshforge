@@ -244,6 +244,8 @@ GENERATORS = {
     "uv_sphere_pair": gen_boolean_a,
     "sphere_cylinder_grid": gen_boolean_a,
     "none": lambda: gen_none(),
+    # Hair: the strands are built by the op (HairRibbons), untimed.
+    "strands_ball": lambda **k: gen_none(),
     "cylinder": lambda **k: gen_cylinder_input(**k),
     "stl_file": lambda **k: gen_stl_file(**k),
     "pbr_glb": lambda **k: gen_pbr_glb(**k),
@@ -863,6 +865,38 @@ def stl_bytes(pos, sizes, corners):
 def gen_none():
     """Shape builders have no input mesh: their input is op_params."""
     return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+
+
+def strands_ball(strands, points, clumps):
+    """The strands_ball groom (README "Hair"; mirror of
+    meshforge::hair_cards::synth::clumped_ball). Returns positions [n*p, 3]."""
+    n, pn, c = int(strands), max(2, int(points)), max(1, int(clumps))
+    R = 0.1
+
+    def fib(m):
+        i = np.arange(m, dtype=float)
+        y = 1.0 - 1.2 * (i + 0.5) / m
+        r = np.sqrt(np.maximum(1.0 - y * y, 0.0))
+        phi = 2.399963229728653 * i
+        return np.stack([r * np.cos(phi), y, r * np.sin(phi)], axis=1)
+
+    d = fib(n)
+    gd = fib(c)
+    g = np.empty(n, dtype=np.int64)
+    for a in range(0, n, 4096):  # nearest guide, lowest index on ties
+        e = ((d[a:a + 4096, None, :] - gd[None, :, :]) ** 2).sum(axis=2)
+        g[a:a + 4096] = np.argmin(e, axis=1)
+    dg = gd[g]
+    i = np.arange(n, dtype=float)
+    L = 0.25 * (0.8 + 0.2 * np.modf(0.6180339887 * i)[0])
+    side = np.stack([-d[:, 2], np.zeros(n), d[:, 0]], axis=1)
+    t = np.arange(pn, dtype=float) / (pn - 1)
+    T = t[None, :, None]
+    shape = R * dg[:, None, :] + L[:, None, None] * (0.35 * T * dg[:, None, :])
+    shape[:, :, 1] += L[:, None] * (-0.8 * t[None, :] ** 2)
+    w = 0.004 * np.sin(12.0 * t[None, :] + g[:, None].astype(float))
+    pos = shape + (R * d - R * dg)[:, None, :] * (1.0 - 0.75 * T) + w[:, :, None] * side[:, None, :]
+    return pos.reshape(-1, 3).astype(np.float32)
 
 
 def gen_stl_file(mesh):
@@ -1761,6 +1795,71 @@ class HairInterpolate(HairGenerate):
     def close(self):
         remove_hair_object(self.guides)
         super().close()
+class HairRibbons:
+    """hair_cards: Blender has no strand-to-card clustering, so the closest
+    built-in path is one flat ribbon per strand: a Curves (hair) object of
+    the strands_ball strands with a geometry-nodes modifier Curve to Mesh +
+    Curve Line profile (width = the strand's root diameter, no caps).
+    Timed: depsgraph evaluation + reading the evaluated mesh. Building
+    the curves datablock and the node group is untimed (Object.evaluated_geometry
+    gives the mesh; Curves objects have no new_from_object path). Note the different
+    output: one ribbon per strand vs clustered cards (README "Hair")."""
+    impl = ("hair curves + GN Curve to Mesh (Curve Line profile, ribbon per "
+            "strand) evaluated, mesh read from Object.evaluated_geometry()")
+
+    def __init__(self, base, case):
+        ip = case["input"]["params"]
+        self.points = max(2, int(ip["points"]))
+        self.pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        self.n = len(self.pos) // self.points
+        w = float(case["op_params"].get("ribbon_width", 0.00008))
+        ng = bpy.data.node_groups.new("ribbons", "GeometryNodeTree")
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        gi = ng.nodes.new("NodeGroupInput")
+        go = ng.nodes.new("NodeGroupOutput")
+        c2m = ng.nodes.new("GeometryNodeCurveToMesh")
+        line = ng.nodes.new("GeometryNodeCurvePrimitiveLine")
+        line.inputs["Start"].default_value = (-w / 2, 0.0, 0.0)
+        line.inputs["End"].default_value = (w / 2, 0.0, 0.0)
+        ng.links.new(gi.outputs[0], c2m.inputs["Curve"])
+        ng.links.new(line.outputs[0], c2m.inputs["Profile Curve"])
+        ng.links.new(c2m.outputs[0], go.inputs[0])
+        self.ng = ng
+
+    def prepare(self, i):
+        cv = bpy.data.hair_curves.new("strands")
+        cv.add_curves([self.points] * self.n)
+        cv.position_data.foreach_set("vector", self.pos.ravel())
+        # Polylines through the points (hair curves default to Catmull-Rom,
+        # which would evaluate 12 points per segment).
+        cv.set_types(type="POLY")
+        self.obj = new_object("strands", cv)
+        mod = self.obj.modifiers.new("ribbons", "NODES")
+        mod.node_group = self.ng
+        self.out = None
+
+    def run(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        # A Curves object has no mesh data to convert: read the evaluated
+        # geometry set's mesh (the modifier's output) instead.
+        self.geo = self.obj.evaluated_get(dg).evaluated_geometry()
+        self.out = self.geo.mesh
+        _ = len(self.out.polygons)
+
+    def dump(self, path):
+        write_meshfile(path, self.out)
+
+    def finish(self):
+        c = mesh_counts(self.out)
+        extra = {"strands": self.n, "points_per_strand": self.points,
+                 "triangles": 2 * len(self.out.polygons)}
+        cv = self.obj.data
+        bpy.data.objects.remove(self.obj, do_unlink=True)
+        bpy.data.hair_curves.remove(cv)
+        self.out = self.geo = None
+        return c, extra
 
 
 # Grooming steps -> (node group, input sockets). Blender's Generate Hair
@@ -2059,6 +2158,7 @@ OPS = {
     "hair_generate": {"default": HairGenerate},
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
+    "hair_cards": {"default": HairRibbons},
     "gltf_roundtrip": {"default": GltfRoundtrip},
     "bake_ao": {"default": BakeAO},
     "bake_normal": {"default": BakeNormal},

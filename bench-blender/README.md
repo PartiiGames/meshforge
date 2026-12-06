@@ -249,6 +249,38 @@ Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the
 | `hair_interpolate_1m` | `strands::interpolate`: 1,000,000 children from 2,000 guides (each side's own generated guides, untimed), 4 guides per child, follow normal off, part by islands | **Interpolate Hair Curves** node group on a new hair object: Geometry = Object Info of the applied guides (2,000 strands from Generate Hair Curves, applied untimed), Surface = the sphere, Density = 1,000,000 / area, Interpolation Guides 4, Follow Surface Normal off, Part by Mesh Islands on, Viewport Amount 1; timed as above | same counts, guides per child and options; follow normal is off on both sides because with it on, Blender 5.0.1's children on this sphere point into the surface (tips at radius 0.9 instead of 1.1, measured with and without a UV map) |
 
 Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
+## Hair: `hair_cards` (parity)
+
+**Input `strands_ball`** (`strands`, `points`, `clumps`): clumped strands on
+a ball, built by the op on both sides before the clock starts (mirrors:
+`strands_ball` in blender_bench.py, `meshforge::hair_cards::synth::clumped_ball`; bench module
+`crates/meshforge-bench/src/hair_cards.rs`).
+Strand `i` of `n`, point `k` of `p`, `t = k / (p - 1)`, in f64:
+
+* root direction `d_i`: `y = 1 - 1.2 (i + 0.5) / n`, `r = sqrt(1 - y^2)`,
+  `phi = 2.399963229728653 i`, `d = (r cos phi, y, r sin phi)`; root `0.1 d`;
+* clump guide `g`: the nearest of `clumps` directions made by the same
+  formula with `n = clumps` (ties: lowest index);
+* length `L_i = 0.25 (0.8 + 0.2 frac(0.6180339887 i))`;
+* `shape(d, L, t) = 0.1 d + L (0.35 t d + (0, -0.8 t^2, 0))`;
+* point `= shape(d_g, L_i, t) + 0.1 (d_i - d_g)(1 - 0.75 t) + 0.004 sin(12 t + g) (-d_i.z, 0, d_i.x)`;
+* radius 0.00004 at the root, 0.00001 at the tip (ours; Blender's ribbon
+  width is `op_params.ribbon_width` = the root diameter).
+
+**Ops.** Blender has no strand-to-card clustering. Its closest built-in
+path is one flat ribbon per strand: a hair Curves object with a geometry
+nodes modifier (Curve to Mesh, Curve Line profile, no caps); timed: the
+depsgraph evaluation and reading the mesh from `Object.evaluated_geometry()`
+(Curves objects have no `new_from_object` path). Ours,
+`hair_cards::cards_from_strands`, clusters the strands and builds cards at
+three levels of detail (timed: all three). The outputs differ in kind:
+Blender's mesh has `strands x (points - 1) x 2` triangles; ours has a
+few thousand. Quality is reported, not gated, for this row: triangles per
+level and the silhouette IoU and coverage of each level against the strands
+(4 orthographic views at 512 px, cards opaque). Blender's ribbons match the strand silhouette by construction.
+The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
+and the silhouette of the finest level with the baked alpha applied
+(`textured_lod0`, at cutoff 1/255 and 0.5).
 
 ### Painted density map (`fur_generate_painted_100k`)
 

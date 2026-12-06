@@ -1205,6 +1205,10 @@ exactly as in the file); `wrap_u` /
 suits pixel art; `strength` is the normal map's bump scale or the
 occlusion strength (other maps refuse it). Colour maps multiply the
 factors, so a textured material usually keeps `color` white.
+`anisotropy_texture` (`KHR_materials_anisotropy`: R, G the direction in
+the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
+hair flow) takes the same keys, with `anisotropy_strength` (0..1; default
+1 with a map, else 0) and `anisotropy_rotation` (radians from the tangent).
 `clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
 `emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
 cuts out leaves and fences, `blend` blends; `double_sided` draws both
@@ -2689,6 +2693,62 @@ float layer, or naming a bone of the surface's skeleton, whose skin
 weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
 of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
+### hair_cards
+
+Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object `<name>_lod<k>` (`lod0` finest; default name
+`<object>_cards`); a coarser level's cards are merges of finer ones, so
+each card of `lod1` covers exactly the strands of the `lod0` cards it
+replaces. `cards` gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+`max_segments` caps the rows per card per level (default `[10, 6, 4]`;
+rows go where the clump bends, so straight clumps use fewer).
+
+Every card is a strip of quads with `uv0` in one cell of an
+`atlas_grid` (default `[8, 2]` columns x rows): `u` across the card,
+`v` from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a `tangent` corner
+layer (exported as glTF `TANGENT`) along `+u`, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing `v`), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
+Render the cards double-sided with an alpha texture.
+
+`bake` (an object; `{}` uses the defaults) bakes that texture from the
+strands: each atlas cell from the strands of up to 6 of its cards, seen
+through each card's own frame. It adds three PNG images, `<name>_color`
+(base colour with per-strand variation, alpha = coverage),
+`<name>_flow` (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a `KHR_materials_anisotropy` map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and `<name>_data` (R depth above the card,
+G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
+in the session and is not exported, since glTF has no slot for it), and
+one material `<name>` on every level: white base colour times the colour
+map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
+roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
+default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per `atlas_grid` cell),
+`color_variation` (default 0.15), `seed`, `alpha_cutoff`. `undo` removes
+the objects and the material; the images stay loaded, like `load_image`'s.
+
+```json
+{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}
+```
+
+Result: `"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2],"material":"hair_cards","images":["hair_cards_color","hair_cards_flow","hair_cards_data"]}`.
+
+Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
+as `object`, an empty or increasing `cards` list, more than 8 levels,
+`max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
+width, a `bake.size` or `bake.alpha_cutoff` out of range; `op_failed` when
+the baked images would exceed the session's image limits.
 
 ### Texture groom maps
 

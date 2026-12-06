@@ -124,6 +124,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#hair_generate-hair_interpolate">hair_generate / hair_interpolate</a></li>
 <li class="l3"><a href="#grooming-hair_trim-hair_smooth-hair_straighten-hair_clump-hair_frizz-hair_curl-hair_comb-hair_set_attributes">Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes</a></li>
 <li class="l3"><a href="#hair_stroke-brushes-and-painted-maps">hair_stroke: brushes and painted maps</a></li>
+<li class="l3"><a href="#hair_cards">hair_cards</a></li>
 <li class="l3"><a href="#texture-groom-maps">Texture groom maps</a></li>
 <li class="l2"><a href="#batches">Batches</a></li>
 <li class="l2"><a href="#error-codes">Error codes</a></li>
@@ -1013,6 +1014,10 @@ exactly as in the file); <code>wrap_u</code> /
 suits pixel art; <code>strength</code> is the normal map's bump scale or the
 occlusion strength (other maps refuse it). Colour maps multiply the
 factors, so a textured material usually keeps <code>color</code> white.
+<code>anisotropy_texture</code> (<code>KHR_materials_anisotropy</code>: R, G the direction in
+the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
+hair flow) takes the same keys, with <code>anisotropy_strength</code> (0..1; default
+1 with a map, else 0) and <code>anisotropy_rotation</code> (radians from the tangent).
 <code>clear_textures</code> removes maps (<code>["normal"]</code>). <code>emissive</code> <code>[r,g,b]</code> and
 <code>emissive_strength</code> make it glow; <code>alpha_mode</code> <code>mask</code> with <code>alpha_cutoff</code>
 cuts out leaves and fences, <code>blend</code> blends; <code>double_sided</code> draws both
@@ -2126,6 +2131,54 @@ float layer, or naming a bone of the surface's skeleton, whose skin
 weights the layer would hide), <code>snake_hook</code> or <code>slide</code> with a one-point stroke, a value out
 of range; <code>budget_exceeded</code> (<code>hair_points</code>) when <code>add</code> or <code>density</code> would
 pass the hair point cap.</p>
+<h3 id="hair_cards">hair_cards</h3>
+<p>Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object <code>&lt;name&gt;_lod&lt;k&gt;</code> (<code>lod0</code> finest; default name
+<code>&lt;object&gt;_cards</code>); a coarser level's cards are merges of finer ones, so
+each card of <code>lod1</code> covers exactly the strands of the <code>lod0</code> cards it
+replaces. <code>cards</code> gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+<code>max_segments</code> caps the rows per card per level (default <code>[10, 6, 4]</code>;
+rows go where the clump bends, so straight clumps use fewer).</p>
+<p>Every card is a strip of quads with <code>uv0</code> in one cell of an
+<code>atlas_grid</code> (default <code>[8, 2]</code> columns x rows): <code>u</code> across the card,
+<code>v</code> from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a <code>tangent</code> corner
+layer (exported as glTF <code>TANGENT</code>) along <code>+u</code>, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing <code>v</code>), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
+Render the cards double-sided with an alpha texture.</p>
+<p><code>bake</code> (an object; <code>{}</code> uses the defaults) bakes that texture from the
+strands: each atlas cell from the strands of up to 6 of its cards, seen
+through each card's own frame. It adds three PNG images, <code>&lt;name&gt;_color</code>
+(base colour with per-strand variation, alpha = coverage),
+<code>&lt;name&gt;_flow</code> (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a <code>KHR_materials_anisotropy</code> map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and <code>&lt;name&gt;_data</code> (R depth above the card,
+G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
+in the session and is not exported, since glTF has no slot for it), and
+one material <code>&lt;name&gt;</code> on every level: white base colour times the colour
+map, <code>alpha_mode</code> <code>mask</code> at <code>alpha_cutoff</code> (default 0.3), double sided,
+roughness 0.6, the flow as its anisotropy map. Keys: <code>size</code> (atlas pixels,
+default <code>[1024, 512]</code>, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per <code>atlas_grid</code> cell),
+<code>color_variation</code> (default 0.15), <code>seed</code>, <code>alpha_cutoff</code>. <code>undo</code> removes
+the objects and the material; the images stay loaded, like <code>load_image</code>'s.</p>
+<pre><code>{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}</code></pre>
+<p>Result: <code>"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2],"material":"hair_cards","images":["hair_cards_color","hair_cards_flow","hair_cards_data"]}</code>.</p>
+<p>Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: <code>invalid_argument</code> for a mesh
+as <code>object</code>, an empty or increasing <code>cards</code> list, more than 8 levels,
+<code>max_segments</code> outside 1..64, <code>atlas_grid</code> outside 1..4096, a negative
+width, a <code>bake.size</code> or <code>bake.alpha_cutoff</code> out of range; <code>op_failed</code> when
+the baked images would exceed the session's image limits.</p>
 <h3 id="texture-groom-maps">Texture groom maps</h3>
 <p>A groom map is an image painted in the hair surface's UV layout, like a
 texture on the density, length or selection input of Blender's hair node

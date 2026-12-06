@@ -901,6 +901,7 @@ fn rt_check(inp: &[u8], out: &[u8], opts: &QualityOptions) -> Result<RtCheck, St
             "normal",
             "occlusion",
             "emissive",
+            "anisotropy",
         ];
         for (k, (ti, to)) in mi.textures().iter().zip(mo.textures()).enumerate() {
             let Some(ti) = ti else { continue };
@@ -1054,6 +1055,9 @@ fn checked_for(op: &str) -> &'static str {
         "hair_groom" => {
             "groomed strands of both vs their own input: roots kept, lengths (trim target / preserved), curvature before and after, tip clumping (tip vs root spacing)"
         }
+        "hair_cards" => {
+            "silhouette IoU and coverage of each result vs the strands (4 ortho views), triangles"
+        }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
@@ -1070,6 +1074,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let bdir = dir.join("meshes/blender");
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);
+    if op == "hair_cards" {
+        return hair_cards_case(case, &bdir, &mdir);
+    }
     if op.starts_with("hair_") {
         let (metrics, summary, verdict, notes) = if op == "hair_groom" {
             groom_case(case, &bdir, &mdir)?
@@ -2295,5 +2302,60 @@ fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
     Ok(json!({
         "name": name, "op": op, "status": "ok", "checked": checked_for(op),
         "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_cards: both results against the strands they stand for
+// ---------------------------------------------------------------------------
+
+/// Silhouette of each side's mesh (our finest card level, Blender's ribbon
+/// per strand) against the `strands_ball` strands, rebuilt here from the
+/// case's input parameters. Different output types, so reported, not judged.
+fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{silhouette, synth, CardLod, StrandsRef};
+    let name = case["name"].as_str().unwrap_or("?");
+    let ip = &case["input"]["params"];
+    let geti = |k: &str| ip[k].as_u64().map(|v| v as usize).ok_or(format!("input.params.{k} missing"));
+    let (curves, normals) = synth::clumped_ball(geti("strands")?, geti("points")?, geti("clumps")?);
+    let s = StrandsRef {
+        offsets: &curves.offsets,
+        positions: &curves.positions,
+        radius: &curves.width,
+        root_normals: &normals,
+    };
+    let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let mut sides = serde_json::Map::new();
+    let mut parts = Vec::new();
+    for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
+        let path = dir.join(format!("{name}.mfbq"));
+        if !path.exists() {
+            return Ok(json!({ "name": name, "op": "hair_cards", "status": "missing",
+                              "error": format!("{} not found", path.display()) }));
+        }
+        let f = load(&path)?;
+        let mut lod = CardLod { positions: f.pos.clone(), ..Default::default() };
+        let mut at = 0usize;
+        for &n in &f.sizes {
+            let c = &f.corners[at..at + n as usize];
+            for k in 1..c.len().saturating_sub(1) {
+                lod.triangles.push([c[0], c[k], c[k + 1]]);
+            }
+            at += n as usize;
+        }
+        let q = silhouette::compare(&s, &lod, res);
+        parts.push(format!("{side}: {} tris, IoU {:.3}, coverage {:.3}", lod.triangles.len(), q.mean_iou, q.mean_coverage));
+        sides.insert(
+            side.into(),
+            json!({ "triangles": lod.triangles.len(), "iou": q.mean_iou, "coverage": q.mean_coverage, "iou_views": q.iou }),
+        );
+    }
+    Ok(json!({
+        "name": name, "op": "hair_cards", "status": "ok",
+        "checked": checked_for("hair_cards"),
+        "summary": parts.join(" · "),
+        "verdict": "reported (different output types)",
+        "notes": ["ours: finest card level (opaque, no alpha); Blender: one ribbon per strand"],
+        "metrics": Value::Object(sides),
     }))
 }

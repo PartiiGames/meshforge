@@ -589,6 +589,15 @@ pub enum Command {
         /// Emissive map (sRGB; multiplied by `emissive`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy direction map (`KHR_materials_anisotropy`; hair flow).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy strength 0..=1 (default 1 with a map, else 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_strength: Option<f32>,
+        /// Rotation of the anisotropy direction, radians (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_rotation: Option<f32>,
         /// Texture maps to remove from the material.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_textures: Option<Vec<TextureMap>>,
@@ -2063,6 +2072,59 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<TextureMaskArg>,
     },
+    /// Builds game hair cards from a hair object: its strands are clustered
+    /// into card strips (one mesh object per level of detail,
+    /// `<name>_lod0` finest), with atlas UVs (`uv0`, root at the top of
+    /// each atlas cell), outward normals and tangents (strand direction =
+    /// bitangent, for anisotropic hair shading).
+    HairCards {
+        /// The hair object.
+        object: String,
+        /// Base name of the new objects (default `<object>_cards`, made
+        /// unique); level `k` is `<name>_lod<k>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Cards per level, finest first, each at most the previous
+        /// (default: three levels, strands / 25 capped at 2000, then a third
+        /// and a ninth of that).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cards: Option<Vec<u32>>,
+        /// Most segments per card, per level; the last value repeats
+        /// (default `[10, 6, 4]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_segments: Option<Vec<u32>>,
+        /// Atlas grid `[columns, rows]` of texture cells (default `[8, 2]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        atlas_grid: Option<[u32; 2]>,
+        /// Narrowest card (default 0.002).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_width: Option<f32>,
+        /// Widest card (default 0: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<f32>,
+        /// Bake card textures from the strands and give the levels one
+        /// textured material (absent: no textures).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bake: Option<HairCardsBake>,
+    },
+}
+
+/// `hair_cards` `bake` options.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairCardsBake {
+    /// Atlas size in pixels `[width, height]` (default `[1024, 512]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// Per-strand brightness variation 0..=1 (default 0.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_variation: Option<f32>,
+    /// Seed of the per-strand variation and ids (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// The material's alpha cutoff (default 0.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
 }
 
 /// `place` contact rule.
@@ -2687,6 +2749,7 @@ pub const ALL_OPS: &[&str] = &[
     "hair_comb",
     "hair_set_attributes",
     "hair_stroke",
+    "hair_cards",
 ];
 
 impl Command {
@@ -2772,6 +2835,7 @@ impl Command {
             Command::HairComb { .. } => "hair_comb",
             Command::HairSetAttributes { .. } => "hair_set_attributes",
             Command::HairStroke { .. } => "hair_stroke",
+            Command::HairCards { .. } => "hair_cards",
         }
     }
 }
@@ -3933,6 +3997,29 @@ pub struct HairInfo {
     pub colored: bool,
 }
 
+/// `hair_cards` result: one entry per level of detail.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairCardsInfo {
+    /// Strands used.
+    pub strands: u32,
+    /// Strands skipped (fewer than 2 points or zero length).
+    pub skipped: u32,
+    /// The level objects, finest first.
+    pub objects: Vec<String>,
+    /// Cards per level.
+    pub cards: Vec<u32>,
+    /// Triangles per level.
+    pub triangles: Vec<u32>,
+    /// Atlas grid `[columns, rows]` the UVs use.
+    pub atlas_grid: [u32; 2],
+    /// With `bake`: the material every level uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// With `bake`: the baked images (colour + alpha, flow, data).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+}
+
 /// Session limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Limits {
@@ -3975,6 +4062,15 @@ pub struct MaterialInfo {
     /// Emissive map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<TextureSlot>,
+    /// Anisotropy direction map (`KHR_materials_anisotropy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_texture: Option<TextureSlot>,
+    /// Anisotropy strength (absent: 1 with a map, else 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_strength: Option<f32>,
+    /// Anisotropy rotation, radians (absent: 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_rotation: Option<f32>,
     /// Linear emissive colour (absent = black).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<[f32; 3]>,
@@ -4322,6 +4418,9 @@ pub struct CommandResult {
     /// `hair_stroke`: strands touched, added and removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke: Option<StrokeInfo>,
+    /// `hair_cards`: the levels made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair_cards: Option<HairCardsInfo>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

@@ -591,9 +591,12 @@ fn flip_all(mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes stored normals and the tangents that belong to them.
 fn strip_normals(m: &mut Mesh) {
     m.remove_attr(AttrDomain::Corner, NORMAL);
     m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn euler_xyz_deg(r: Vec3) -> [Vec3; 3] {
@@ -768,6 +771,18 @@ impl Modifier for ModifierKind {
                         for n in ns.iter_mut() {
                             let v = mat3_apply(&r, [n[0] * inv[0], n[1] * inv[1], n[2] * inv[2]]);
                             *n = crate::math::normalize(v);
+                        }
+                    }
+                }
+                // Tangents (along +u) move with the surface: R*S, and a
+                // mirror flips the bitangent sign w.
+                for d in [AttrDomain::Vertex, AttrDomain::Corner] {
+                    if let Some(AttrData::Vec4(ts)) = mesh.attr_mut(d, crate::attr::TANGENT) {
+                        for t in ts.iter_mut() {
+                            let v = mat3_apply(&r, [t[0] * scale[0], t[1] * scale[1], t[2] * scale[2]]);
+                            let v = crate::math::normalize(v);
+                            let w = if mirrored { -t[3] } else { t[3] };
+                            *t = [v[0], v[1], v[2], w];
                         }
                     }
                 }

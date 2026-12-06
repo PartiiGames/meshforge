@@ -81,6 +81,8 @@ pub enum TextureMap {
     Occlusion,
     /// `emissive_texture`.
     Emissive,
+    /// `anisotropy_texture`.
+    Anisotropy,
 }
 
 impl TextureMap {
@@ -91,6 +93,7 @@ impl TextureMap {
             TextureMap::Normal => "normal_texture",
             TextureMap::Occlusion => "occlusion_texture",
             TextureMap::Emissive => "emissive_texture",
+            TextureMap::Anisotropy => "anisotropy_texture",
         }
     }
 }
@@ -357,6 +360,12 @@ pub(super) fn material_from_gltf(
         normal_texture: slot(m.normal_texture.as_ref()),
         occlusion_texture: slot(m.occlusion_texture.as_ref()),
         emissive_texture: slot(m.emissive_texture.as_ref()),
+        anisotropy_texture: slot(m.anisotropy_texture.as_ref()),
+        anisotropy_strength: {
+            let default = if m.anisotropy_texture.is_some() { 1.0 } else { 0.0 };
+            (m.anisotropy_strength != default).then_some(m.anisotropy_strength)
+        },
+        anisotropy_rotation: (m.anisotropy_rotation != 0.0).then_some(m.anisotropy_rotation),
         emissive: (m.emissive != [0.0; 3]).then_some(m.emissive),
         emissive_strength: (m.emissive_strength != 1.0).then_some(m.emissive_strength),
         alpha_mode: m.alpha_mode.map(alpha_from_gltf),
@@ -386,6 +395,11 @@ pub(super) fn material_to_gltf(
         normal_texture: r(&m.normal_texture),
         occlusion_texture: r(&m.occlusion_texture),
         emissive_texture: r(&m.emissive_texture),
+        anisotropy_texture: r(&m.anisotropy_texture),
+        anisotropy_strength: m
+            .anisotropy_strength
+            .unwrap_or(if m.anisotropy_texture.is_some() { 1.0 } else { 0.0 }),
+        anisotropy_rotation: m.anisotropy_rotation.unwrap_or(0.0),
         emissive: m.emissive.unwrap_or([0.0; 3]),
         emissive_strength: m.emissive_strength.unwrap_or(1.0),
         alpha_mode: m.alpha_mode.map(alpha_to_gltf),
@@ -435,7 +449,9 @@ fn finite_in(field: &str, x: f32, lo: f32, hi: f32) -> Result<f32, CommandError>
 /// The settings of `set_material` beyond colour, metallic and roughness.
 #[derive(Clone, Debug, Default)]
 pub(super) struct MaterialExtras {
-    pub textures: [Option<TextureSlot>; 5],
+    pub textures: [Option<TextureSlot>; 6],
+    pub anisotropy_strength: Option<f32>,
+    pub anisotropy_rotation: Option<f32>,
     pub clear: Vec<TextureMap>,
     pub emissive: Option<Vec<f32>>,
     pub emissive_strength: Option<f32>,
@@ -444,12 +460,13 @@ pub(super) struct MaterialExtras {
     pub double_sided: Option<bool>,
 }
 
-const MAPS: [TextureMap; 5] = [
+const MAPS: [TextureMap; 6] = [
     TextureMap::BaseColor,
     TextureMap::MetallicRoughness,
     TextureMap::Normal,
     TextureMap::Occlusion,
     TextureMap::Emissive,
+    TextureMap::Anisotropy,
 ];
 
 fn slot_mut(m: &mut MaterialInfo, k: TextureMap) -> &mut Option<TextureSlot> {
@@ -459,6 +476,7 @@ fn slot_mut(m: &mut MaterialInfo, k: TextureMap) -> &mut Option<TextureSlot> {
         TextureMap::Normal => &mut m.normal_texture,
         TextureMap::Occlusion => &mut m.occlusion_texture,
         TextureMap::Emissive => &mut m.emissive_texture,
+        TextureMap::Anisotropy => &mut m.anisotropy_texture,
     }
 }
 
@@ -592,6 +610,14 @@ impl Session {
             .alpha_cutoff
             .map(|x| finite_in("alpha_cutoff", x, 0.0, 1.0))
             .transpose()?;
+        let aniso = extras
+            .anisotropy_strength
+            .map(|x| finite_in("anisotropy_strength", x, 0.0, 1.0))
+            .transpose()?;
+        let aniso_rot = extras
+            .anisotropy_rotation
+            .map(|x| finite_in("anisotropy_rotation", x, -1e3, 1e3))
+            .transpose()?;
         for k in &extras.clear {
             *slot_mut(m, *k) = None;
         }
@@ -614,6 +640,12 @@ impl Session {
         }
         if let Some(d) = extras.double_sided {
             m.double_sided = d;
+        }
+        if let Some(x) = aniso {
+            m.anisotropy_strength = Some(x);
+        }
+        if let Some(x) = aniso_rot {
+            m.anisotropy_rotation = (x != 0.0).then_some(x);
         }
         Ok(())
     }
@@ -798,7 +830,7 @@ impl Session {
         })
     }
 
-    fn unique_image_name(&self, base: &str) -> String {
+    pub(super) fn unique_image_name(&self, base: &str) -> String {
         if self.image_index(base).is_none() {
             return base.to_string();
         }

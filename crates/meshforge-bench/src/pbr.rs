@@ -247,7 +247,8 @@ mod tests {
         assert_eq!(set.materials.len(), 2);
         assert_eq!(set.images.len(), 5);
         assert!(set.images.iter().all(|i| i.mime_type == "image/png"));
-        assert!(set.materials[0].textures().iter().all(Option::is_some));
+        // The five core maps (no anisotropy map in this input).
+        assert!(set.materials[0].textures()[..5].iter().all(Option::is_some));
         let h = meshforge::io::image::sniff(set.images[4].data.as_ref().unwrap()).unwrap();
         assert_eq!((h.width, h.height), (32, 32));
     }

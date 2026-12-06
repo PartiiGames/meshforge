@@ -25,6 +25,7 @@ mod checkpoints;
 mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
+mod hair_cards_cmd;
 mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
@@ -53,6 +54,8 @@ mod tests_fit;
 mod tests_hair;
 #[cfg(all(test, feature = "png"))]
 mod tests_hair_texture;
+#[cfg(test)]
+mod tests_hair_cards;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -592,10 +595,13 @@ fn capped(ids: Vec<u32>, truncated: &mut bool) -> Vec<u32> {
 }
 
 /// Removes stored normals after a geometry edit so they are recomputed from
-/// the new shape (stale normals would shade and export wrongly).
+/// the new shape (stale normals would shade and export wrongly). Stored
+/// tangents go too: they belong to the old normals.
 fn strip_normals(m: &mut Mesh) {
     m.remove_attr(AttrDomain::Corner, NORMAL);
     m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn has_normals(m: &Mesh) -> bool {
@@ -2187,6 +2193,7 @@ impl Session {
             }
             c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
+            c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3252,6 +3259,9 @@ impl Session {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 clear_textures,
                 emissive,
                 emissive_strength,
@@ -3275,8 +3285,11 @@ impl Session {
                         normal_texture,
                         occlusion_texture,
                         emissive_texture,
+                        anisotropy_texture,
                     ]
                     .map(|t| t.map(|b| *b)),
+                    anisotropy_strength,
+                    anisotropy_rotation,
                     clear: clear_textures.unwrap_or_default(),
                     emissive,
                     emissive_strength,
@@ -4054,9 +4067,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
-        Command::HairGenerate { name, object, .. } | Command::HairInterpolate { name, object, .. } => {
-            name.as_deref().or(Some(object))
-        }
+        Command::HairGenerate { name, object, .. }
+        | Command::HairInterpolate { name, object, .. }
+        | Command::HairCards { name, object, .. } => name.as_deref().or(Some(object)),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }
