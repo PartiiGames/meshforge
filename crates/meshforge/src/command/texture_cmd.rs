@@ -659,6 +659,16 @@ impl Session {
                         "convert the image to PNG first",
                     ));
                 };
+                if h.format == ImageFormat::Png && bytes.get(12..16) != Some(&b"IHDR"[..]) {
+                    // The PNG specification puts IHDR first; the size read
+                    // here and the decoder (groom maps) both rely on it.
+                    return Err(CommandError::invalid_with(
+                        "data",
+                        "PNG whose first chunk is not IHDR (not a valid PNG)",
+                        "a valid PNG",
+                        "re-save the image as PNG",
+                    ));
+                }
                 let n = name.clone().unwrap_or_else(|| "image".into());
                 SessionImage {
                     name: n.clone(),

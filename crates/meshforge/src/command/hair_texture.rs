@@ -97,7 +97,9 @@ impl Session {
 
     #[cfg(feature = "png")]
     fn decode_map(&self, field: &str, name: &str, bytes: &[u8]) -> Result<crate::io::image::Raster, CommandError> {
-        crate::io::png::decode(bytes).map_err(|e| {
+        // The limit is checked against the file's own IHDR before any
+        // image data is inflated (load_image's size is only the header).
+        crate::io::png::decode_with_limit(bytes, MAX_MAP_TEXELS).map_err(|e| {
             CommandError::invalid_with(
                 &format!("{field}.image"),
                 format!("{name}: {e}"),

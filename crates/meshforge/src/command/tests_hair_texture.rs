@@ -275,3 +275,39 @@ fn comb_follows_a_flow_map() {
     let e = err(&mut s, json!({"op":"hair_comb","object":"h","direction_texture":{"image":"up","uv":2}}));
     assert_eq!(e["field"], "direction_texture.uv");
 }
+
+#[test]
+fn hostile_pngs_are_refused_cheaply() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"h","count":10}));
+    let chunk = |k: &[u8; 4], b: &[u8]| {
+        let mut out = (b.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(k);
+        out.extend_from_slice(b);
+        out.extend([0; 4]);
+        out
+    };
+    let ihdr = |w: u32, h: u32| {
+        let mut b = w.to_be_bytes().to_vec();
+        b.extend(h.to_be_bytes());
+        b.extend([8, 0, 0, 0, 0]);
+        b
+    };
+    let sig = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    // IHDR not first: load_image refuses it (its size would read 0 x 0).
+    let mut f = sig.clone();
+    f.extend(chunk(b"tEXt", b"k\0v"));
+    f.extend(chunk(b"IHDR", &ihdr(8192, 8192)));
+    f.extend(chunk(b"IEND", &[]));
+    let e = err(&mut s, json!({"op":"load_image","name":"x","data":base64::encode(&f)}));
+    assert_eq!(e["field"], "data");
+    // An 8192 x 8192 header with almost no data: loads (bytes only), but a
+    // groom map refuses it from the header, before inflating anything.
+    let mut f = sig;
+    f.extend(chunk(b"IHDR", &ihdr(8192, 8192)));
+    f.extend(chunk(b"IDAT", &[0x78, 0x9c, 3, 0]));
+    f.extend(chunk(b"IEND", &[]));
+    ok(&mut s, json!({"op":"load_image","name":"big","data":base64::encode(&f)}));
+    let e = err(&mut s, json!({"op":"hair_trim","object":"h","factor":0.5,"texture":{"image":"big"}}));
+    assert_eq!(e["field"], "texture.image");
+}

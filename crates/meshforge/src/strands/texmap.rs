@@ -28,7 +28,7 @@ pub enum Channel {
     G,
     /// Blue.
     B,
-    /// Alpha (an image without alpha reads its last channel).
+    /// Alpha (an image without alpha reads 1).
     A,
     /// Rec. 709 luma of the colour channels (grey images: the grey value).
     #[default]
@@ -259,7 +259,7 @@ mod tests {
         assert!((inv.value(&roots[0]) + t.value(&roots[0]) - 1.0).abs() < 1e-6);
         // Channels of an RGB image.
         let rgb = raster(1, 1, 3, &[255, 0, 51]);
-        for (ch, want) in [(Channel::R, 1.0), (Channel::G, 0.0), (Channel::B, 0.2), (Channel::A, 0.2)] {
+        for (ch, want) in [(Channel::R, 1.0), (Channel::G, 0.0), (Channel::B, 0.2), (Channel::A, 1.0)] {
             let t = RootTexture::new(&m, "uv0", rgb.clone(), ch, false).unwrap();
             assert!((t.value(&roots[3]) - want).abs() < 1e-6, "{ch:?}");
         }

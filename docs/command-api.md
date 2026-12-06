@@ -2590,7 +2590,9 @@ texture on the density, length or selection input of Blender's hair node
 groups. Load it with `load_image` (PNG: grey, RGB, palette, with or
 without alpha, 1 to 16 bits; not interlaced; at most 4096 x 4096
 texels), then pass `{"image": name, "channel": "r"|"g"|"b"|"a"|"luma",
-"uv": 0..7, "invert": bool}` (defaults: luma, uv 0, false). Each
+"uv": 0..7, "invert": bool}` (defaults: luma, uv 0, false; a grey
+image answers r, g and b with its grey value, an image without alpha
+answers a with 1). Each
 strand root reads the map at its UV (the face corners' UVs of its
 triangle blended by the root's barycentric weights), bilinear and
 repeating outside 0..1, as stored (no sRGB conversion: a painted 0.5
@@ -2630,8 +2632,10 @@ flow map pointing right:
 Errors: `invalid_argument` with field `<field>.image` for a missing or
 unknown image, an external URI, a non-PNG image, a map over 4096 x 4096
 texels or a corrupt PNG, and `<field>.uv` for a UV set out of range or
-missing on the surface (unwrap it first). Without the `png` feature the
-maps answer `unsupported_op`.
+missing on the surface (unwrap it first). The size limit is read from
+the PNG's own header (IHDR, which must be its first chunk; `load_image`
+refuses a PNG where it is not) before any image data is inflated.
+Without the `png` feature the maps answer `unsupported_op`.
 
 ## Batches
 

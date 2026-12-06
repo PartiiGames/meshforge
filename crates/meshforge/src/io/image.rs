@@ -172,19 +172,49 @@ pub struct Raster {
 }
 
 impl Raster {
-    /// Channel `ch` of texel (x, y) (clamped to the image).
-    fn texel(&self, x: i64, y: i64, ch: usize) -> f32 {
-        let x = x.clamp(0, self.width as i64 - 1) as usize;
-        let y = y.clamp(0, self.height as i64 - 1) as usize;
-        self.data[(y * self.width as usize + x) * self.channels as usize + ch]
+    /// Whether `data` holds `width x height x channels` values (1..=4
+    /// channels); a raster that doesn't samples as 0.
+    fn well_formed(&self) -> bool {
+        (1..=4).contains(&self.channels)
+            && self.width > 0
+            && self.height > 0
+            && (self.width as u64 * self.height as u64).checked_mul(self.channels as u64)
+                == Some(self.data.len() as u64)
     }
 
-    /// Bilinear sample of channel `ch` at UV (glTF convention, texel
-    /// centres at (i + 0.5) / size), repeating outside 0..1. `ch` past the
-    /// image's channels reads the last one (grey images answer every
-    /// channel; a missing alpha reads the last colour channel).
+    /// Where role `ch` (0 R, 1 G, 2 B, 3 A) is stored in a texel: `Some(i)`
+    /// for stored channel i, `None` for "1.0" (alpha of an image without
+    /// one). Grey images answer R, G and B with the grey value.
+    fn role(&self, ch: usize) -> Option<usize> {
+        match (self.channels, ch) {
+            (1 | 2, 0..=2) => Some(0),
+            (2, _) => Some(1),
+            (3, 0..=2) => Some(ch),
+            (4, 0..=3) => Some(ch),
+            _ => None,
+        }
+    }
+
+    /// Stored channel `i` of texel (x, y) (clamped to the image).
+    fn texel(&self, x: i64, y: i64, i: usize) -> f32 {
+        let x = x.clamp(0, self.width as i64 - 1) as usize;
+        let y = y.clamp(0, self.height as i64 - 1) as usize;
+        self.data[(y * self.width as usize + x) * self.channels as usize + i]
+    }
+
+    /// Bilinear sample of channel `ch` (0 R, 1 G, 2 B, 3 A) at UV (glTF
+    /// convention, texel centres at (i + 0.5) / size), repeating outside
+    /// 0..1. Channels are read by role: a grey image answers R, G and B
+    /// with its grey value, and an image without alpha answers A with 1.
+    /// A malformed raster (no texels, 0 or more than 4 channels, or data
+    /// of the wrong length) answers 0.
     pub fn sample(&self, uv: [f32; 2], ch: usize) -> f32 {
-        let ch = ch.min(self.channels as usize - 1);
+        if !self.well_formed() {
+            return 0.0;
+        }
+        let Some(i) = self.role(ch) else {
+            return 1.0;
+        };
         let wrap = |t: f32| if t.is_finite() { t - t.floor() } else { 0.0 };
         let fx = wrap(uv[0]) * self.width as f32 - 0.5;
         let fy = wrap(uv[1]) * self.height as f32 - 0.5;
@@ -194,10 +224,10 @@ impl Raster {
         let rx = |x: i64| x.rem_euclid(w);
         let ry = |y: i64| y.rem_euclid(h);
         let (x0, y0) = (x0 as i64, y0 as i64);
-        let a = self.texel(rx(x0), ry(y0), ch);
-        let b = self.texel(rx(x0 + 1), ry(y0), ch);
-        let c = self.texel(rx(x0), ry(y0 + 1), ch);
-        let d = self.texel(rx(x0 + 1), ry(y0 + 1), ch);
+        let a = self.texel(rx(x0), ry(y0), i);
+        let b = self.texel(rx(x0 + 1), ry(y0), i);
+        let c = self.texel(rx(x0), ry(y0 + 1), i);
+        let d = self.texel(rx(x0 + 1), ry(y0 + 1), i);
         let top = a + (b - a) * tx;
         let bot = c + (d - c) * tx;
         top + (bot - top) * ty
@@ -206,6 +236,7 @@ impl Raster {
     /// Rec. 709 luma of the colour channels at UV (grey: the grey value).
     pub fn sample_luma(&self, uv: [f32; 2]) -> f32 {
         if self.channels < 3 {
+            // Grey (with or without alpha): the grey value.
             return self.sample(uv, 0);
         }
         0.2126 * self.sample(uv, 0) + 0.7152 * self.sample(uv, 1) + 0.0722 * self.sample(uv, 2)
@@ -215,6 +246,30 @@ impl Raster {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn raster_channels_by_role() {
+        let r = |channels: u32, data: Vec<f32>| Raster { width: 1, height: 1, channels, data };
+        let uv = [0.5, 0.5];
+        // Grey + alpha: R, G, B read the grey, A the alpha.
+        let ga = r(2, vec![0.25, 0.75]);
+        assert_eq!([0, 1, 2, 3].map(|c| ga.sample(uv, c)), [0.25, 0.25, 0.25, 0.75]);
+        assert_eq!(ga.sample_luma(uv), 0.25);
+        // Grey: alpha is 1.
+        let g = r(1, vec![0.5]);
+        assert_eq!([0, 1, 2, 3].map(|c| g.sample(uv, c)), [0.5, 0.5, 0.5, 1.0]);
+        // RGB: alpha is 1, not blue.
+        let rgb = r(3, vec![0.1, 0.2, 0.3]);
+        assert_eq!([0, 1, 2, 3].map(|c| rgb.sample(uv, c)), [0.1, 0.2, 0.3, 1.0]);
+        let rgba = r(4, vec![0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(rgba.sample(uv, 3), 0.4);
+        // Malformed rasters sample as 0 instead of panicking.
+        assert_eq!(r(0, vec![]).sample(uv, 0), 0.0);
+        assert_eq!(r(5, vec![0.0; 5]).sample(uv, 0), 0.0);
+        assert_eq!(r(3, vec![0.5]).sample(uv, 0), 0.0);
+        assert_eq!(Raster { width: 0, height: 0, channels: 1, data: vec![] }.sample_luma(uv), 0.0);
+    }
+
     use super::*;
 
     #[test]
