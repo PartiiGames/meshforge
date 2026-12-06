@@ -1290,6 +1290,138 @@ declare module "meshforge" {
     /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
     uri?: string;
   }
+  /** Bakes ambient occlusion of an object into a session image (PNG, 1 = open, 0 = occluded) over one of its UV sets: cosine-weighted rays from every texel, blocked by the object and the occluders within distance; deterministic for a seed. Use the image as set_material's occlusion map. Not an undo step; the object does not change. Returns image {name, mime, width, height, bytes, loaded} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.
+   *  @example {"distance":0.5,"object":"crate","op":"bake_ao","samples":64,"size":1024} */
+  export interface BakeAoCommand {
+    op: "bake_ao";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_ao. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** Rays per texel; width x height x samples at most 2^34. Default 64. Range >= 1, <= 65536. */
+    samples?: number;
+    /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
+    distance?: number;
+    /** Sampling seed; the same seed gives the same image. Default 0. */
+    seed?: number;
+    /** Edge padding in texels around UV islands (so mipmaps do not bleed). Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** Shading normals: mesh (the object's own, as export shows it), smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Objects casting occlusion besides the object. Default: every other object; [] for the object alone. */
+    occluders?: string[];
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the meshes with their modifier stacks evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a normal map from detailed source objects onto an object's UV set (the high-to-low bake): from each texel a ray starts extrusion outside the object and runs inward along its normal; the first source surface hit gives the normal stored (MikkTSpace tangent space as glTF reads it, green up; or object space). Optionally also a 16-bit height map (signed distance to the source, 0.5 = on the surface). Use the image as set_material's normal_texture. Not an undo step; the objects do not change. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, misses, height_image?, height_range?}.
+   *  @example {"extrusion":0.05,"object":"rock_low","op":"bake_normal","size":2048,"source":["rock_high"]} */
+  export interface BakeNormalCommand {
+    op: "bake_normal";
+    /** Object name. */
+    object: string;
+    /** Detailed objects to take the normals from (not the object itself). */
+    source: string[];
+    /** Image name to store; an image of that name is replaced. Default: <object>_normal. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** tangent (glTF normal map) or object. Default "tangent". */
+    space?: "tangent" | "object";
+    /** Cage extrusion in scene units: rays start this far outside the object. Default: 1% of its bounding-box diagonal. */
+    extrusion?: number;
+    /** Longest ray from the cage, scene units; 0 = unlimited. Default 0. */
+    max_distance?: number;
+    /** Samples per texel spread over its footprint (anti-aliasing); 1 = the texel centre. Default 1. Range >= 1, <= 256. */
+    samples?: number;
+    /** Jitter seed. Default 0. */
+    seed?: number;
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** The object's shading normals: mesh, smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Also store a 16-bit height map under this name. */
+    height_image?: string;
+    /** Height (scene units) that maps to 0 and 1 in the height map. Default: the largest height found. */
+    height_range?: number;
+    /** Normal map PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the meshes with their modifier stacks evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a curvature map into an object's UV set: the mesh's mean curvature per vertex (cotangent Laplacian), interpolated. signed: 0.5 = flat, lighter = convex (edges, bumps), darker = concave (crevices), like Blender's Pointiness; convexity / cavity keep one side (black elsewhere). Good for edge wear and dirt masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, scale}.
+   *  @example {"mode":"convexity","object":"crate","op":"bake_curvature","size":1024} */
+  export interface BakeCurvatureCommand {
+    op: "bake_curvature";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_curvature. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** signed, convexity or cavity. Default "signed". */
+    mode?: "signed" | "convexity" | "cavity";
+    /** Texel value per unit of curvature (1 / scene units); 0 = automatic (the 99th percentile maps to the full range; the result reports it). Default 0. */
+    scale?: number;
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the mesh with its modifier stack evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a thickness map into an object's UV set: from each texel, cosine-weighted rays go into the object and the mean distance to the far side (capped at distance) over distance is stored: 1 = at least distance thick, towards 0 = thin (ears, leaves, cloth edges). For subsurface or translucency masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.
+   *  @example {"distance":0.05,"object":"leaf","op":"bake_thickness","samples":32,"size":512} */
+  export interface BakeThicknessCommand {
+    op: "bake_thickness";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_thickness. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** Rays per texel; width x height x samples at most 2^34. Default 64. Range >= 1, <= 65536. */
+    samples?: number;
+    /** Thickness (scene units) that reads as 1. Default 1. */
+    distance?: number;
+    /** Sampling seed; the same seed gives the same image. Default 0. */
+    seed?: number;
+    /** Shading normals: mesh, smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the mesh with its modifier stack evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
   /** Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.
    *  @example {"gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]},"object":"leaves","op":"paint_vertex_colors"} */
   export interface PaintVertexColorsCommand {
@@ -1877,6 +2009,10 @@ declare module "meshforge" {
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand
+    | BakeAoCommand
+    | BakeNormalCommand
+    | BakeCurvatureCommand
+    | BakeThicknessCommand
     | PaintVertexColorsCommand
     | CreateSkeletonCommand
     | AutoWeightsCommand
