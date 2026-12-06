@@ -272,6 +272,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Boolean: a union whose operands meet through a loop narrower than the
+  clean-up tolerance (a corner of one solid barely piercing the other, so
+  the intersection curve is a needle) no longer keeps a zero-length edge.
+  Collapsing the loop's last short edge would pinch it, so the clean-up
+  now cuts the neck: the two sides close up separately and the result is
+  two closed shells that touch. Found by the `random_transforms` property
+  test; other inputs give the same output as before.
+
 - Hair (review fixes): `hair_curl` is checked against the hair point
   budgets before any work (it subdivides, so it counts its object's points
   after the curl against the 32 Mi per object and the 64 Mi session total)
