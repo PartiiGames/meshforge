@@ -1676,7 +1676,7 @@ declare module "meshforge" {
     factor_start?: number;
     /** Radius multiplier at the tip end. Default 1. Range >= -1000, <= 1000. */
     factor_end?: number;
-    /** Points inserted in every segment first. Default 1. Range >= 0, <= 64. */
+    /** Points inserted in every segment first; a strand of m points gets (m - 1) x (subdivision + 1) + 1, at most 1024. Default 1. Range >= 0, <= 64. */
     subdivision?: number;
     /** Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide. Range > 0. */
     guide_distance?: number;
