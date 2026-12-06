@@ -34,7 +34,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 
 | Area | Feature | Status |
 |---|---|---|
-| Primitives | cube, sphere, cylinder, cone, torus, grid, plane | works |
+| Primitives | cube, UV sphere, cylinder, cone, torus, capsule, grid | works |
+| Primitives | ico sphere, circle, monkey-style test shapes | missing |
 | Mesh editing | extrude, inset, bevel (edges, vertices), loop cut, subdivide, mirror, merge by distance, delete faces, solidify, displace | works |
 | Mesh editing | knife / bisect, bridge loops, fill / grid fill, dissolve, edge/vertex slide, smooth / relax, separate, triangulate / tris-to-quads, symmetrize, convex hull, spin/screw, proportional editing | missing |
 | Booleans | union, difference, intersection (exact, watertight) | works |
