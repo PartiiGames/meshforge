@@ -2112,7 +2112,10 @@ collider (0 when clean, with the deepest as `max_penetration`).
 A curtain pinned along its top edge (the grid stands in the xy plane):
 
 ```json
-{"op":"cloth_simulate","object":"curtain","material":"denim","pin":{"in_box":{"min":[-1,0.45,-1],"max":[1,1,1]},"domain":"vertices"}}
+[
+  {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},
+  {"op":"cloth_simulate","object":"curtain","material":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
+]
 ```
 
 Warnings: `pin` matched nothing, nothing holds the cloth (no colliders
