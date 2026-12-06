@@ -1,14 +1,36 @@
 //! A small PNG encoder for baked maps: greyscale, RGB or RGBA, 8 or 16 bits
 //! per channel, Paeth-filtered rows, zlib with a fixed-Huffman LZ77 deflate
-//! (RFC 1950/1951, PNG spec 1.2). No dependencies; written for bake output,
+//! (RFC 1950/1951, PNG spec 1.2), IDAT split below the 2^31-byte chunk
+//! limit. No dependencies; written for bake output,
 //! where smooth maps compress well with Paeth + short matches.
+
+use super::BakeError;
+
+/// Upper bound on [`encode_png`]'s output size in bytes: filtered rows
+/// (one filter byte per row), every byte as a 9-bit literal, plus headers.
+pub fn png_worst_case_bytes(w: u32, h: u32, channels: usize, depth: u8) -> u64 {
+    let raw = (w as u64 * channels as u64 * (depth as u64 / 8) + 1) * h as u64;
+    raw + raw / 8 + 1024 + 12 * (raw / IDAT_MAX as u64 + 1)
+}
+
+/// Largest IDAT chunk written (the PNG limit is 2^31 − 1 bytes).
+const IDAT_MAX: usize = 1 << 30;
 
 /// Encodes `data` (`channels` floats per texel in `[0, 1]`, row-major,
 /// row 0 at the top) as PNG. `channels` is 1 (grey), 3 (RGB) or 4 (RGBA);
 /// `depth` is 8 or 16. Values are clamped and rounded; NaN becomes 0.
-pub fn encode_png(data: &[f32], w: u32, h: u32, channels: usize, depth: u8) -> Vec<u8> {
-    assert!(matches!(channels, 1 | 3 | 4) && matches!(depth, 8 | 16));
-    assert_eq!(data.len(), w as usize * h as usize * channels);
+/// Refuses (with [`BakeError::Invalid`]) a zero size, another channel count
+/// or depth, or data of the wrong length.
+pub fn encode_png(data: &[f32], w: u32, h: u32, channels: usize, depth: u8) -> Result<Vec<u8>, BakeError> {
+    if w == 0 || h == 0 {
+        return Err(BakeError::Invalid("size", format!("a PNG needs a non-zero size, got {w} x {h}")));
+    }
+    if !matches!(channels, 1 | 3 | 4) || !matches!(depth, 8 | 16) {
+        return Err(BakeError::Invalid("bit_depth", format!("PNG of {channels} channels at {depth} bits is not supported")));
+    }
+    if data.len() as u64 != w as u64 * h as u64 * channels as u64 {
+        return Err(BakeError::Invalid("data", "data length does not match the size".into()));
+    }
     let bpp = channels * depth as usize / 8;
     let stride = w as usize * bpp;
     // Raw scanlines.
@@ -50,9 +72,11 @@ pub fn encode_png(data: &[f32], w: u32, h: u32, channels: usize, depth: u8) -> V
     ihdr.extend_from_slice(&h.to_be_bytes());
     ihdr.extend_from_slice(&[depth, color_type, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &z);
+    for part in z.chunks(IDAT_MAX) {
+        chunk(&mut out, b"IDAT", part);
+    }
     chunk(&mut out, b"IEND", &[]);
-    out
+    Ok(out)
 }
 
 #[inline]
@@ -376,13 +400,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refuses_bad_input() {
+        assert!(encode_png(&[], 0, 4, 1, 8).is_err());
+        assert!(encode_png(&[], 4, 0, 1, 8).is_err());
+        assert!(encode_png(&[0.0; 4], 2, 2, 2, 8).is_err());
+        assert!(encode_png(&[0.0; 4], 2, 2, 1, 12).is_err());
+        assert!(encode_png(&[0.0; 3], 2, 2, 1, 8).is_err());
+    }
+
+    #[test]
+    fn noise_stays_under_the_worst_case() {
+        let (w, h) = (64u32, 64u32);
+        let mut x = 12345u32;
+        let data: Vec<f32> = (0..w * h * 3)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x % 65536) as f32 / 65535.0
+            })
+            .collect();
+        let png = encode_png(&data, w, h, 3, 16).unwrap();
+        assert!((png.len() as u64) <= png_worst_case_bytes(w, h, 3, 16), "{}", png.len());
+    }
+
+    #[test]
     fn round_trips_grey16_and_rgb8() {
         let (w, h) = (37u32, 23u32);
         for (ch, depth) in [(1usize, 16u8), (3, 8), (4, 8), (1, 8)] {
             let data: Vec<f32> = (0..(w * h) as usize * ch)
                 .map(|i| ((i * 7919) % 1000) as f32 / 999.0 * if i % 5 == 0 { 0.0 } else { 1.0 })
                 .collect();
-            let png = encode_png(&data, w, h, ch, depth);
+            let png = encode_png(&data, w, h, ch, depth).unwrap();
+            assert!((png.len() as u64) <= png_worst_case_bytes(w, h, ch, depth));
             let (w2, h2, ch2, d2, back) = decode_png_for_tests(&png);
             assert_eq!((w2, h2, ch2, d2), (w, h, ch, depth));
             let tol = if depth == 8 { 0.5 / 255.0 + 1e-6 } else { 0.5 / 65535.0 + 1e-6 };
@@ -396,7 +446,7 @@ mod tests {
     fn smooth_maps_compress() {
         let (w, h) = (256u32, 256u32);
         let data: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 / w as f32).collect();
-        let png = encode_png(&data, w, h, 1, 8);
+        let png = encode_png(&data, w, h, 1, 8).unwrap();
         assert!(png.len() < (w * h) as usize / 4, "{} bytes", png.len());
     }
 }

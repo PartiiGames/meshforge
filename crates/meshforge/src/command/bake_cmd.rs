@@ -157,8 +157,10 @@ impl Session {
         default_samples: u32,
         max_samples: u32,
         suffix: &str,
+        channels: usize,
+        bytes_per_texel: u64,
     ) -> Result<Checked, CommandError> {
-        use crate::bake::{BakeError, BakeSurface, MAX_BAKE_SIZE};
+        use crate::bake::{bake_memory_bytes, BakeError, BakeSurface, MAX_BAKE_MEMORY, MAX_BAKE_SIZE};
         let idx = self.require(&c.object)?;
         let opt_size = |k: &str, v: Option<u32>| -> Result<Option<u32>, CommandError> {
             match v {
@@ -215,6 +217,17 @@ impl Session {
                 "",
             ));
         }
+        // Memory and the stored PNG's size are checked before anything is baked.
+        let need = bake_memory_bytes(width, height, bytes_per_texel);
+        if need > MAX_BAKE_MEMORY {
+            return Err(CommandError::invalid_with(
+                "size",
+                format!("a {width} x {height} bake needs about {} MB of memory, above the {} MB limit", need >> 20, MAX_BAKE_MEMORY >> 20),
+                format!("width x height x {bytes_per_texel} bytes <= {} MB", MAX_BAKE_MEMORY >> 20),
+                "bake a smaller size",
+            ));
+        }
+        check_png_size("size", width, height, channels, depth)?;
         let name = match &c.image {
             Some(n) if n.trim().is_empty() => return Err(CommandError::invalid("image", "must not be empty")),
             Some(n) => n.clone(),
@@ -244,7 +257,7 @@ impl Session {
 
     pub(super) fn bake_ao(&mut self, c: BakeCommon, a: BakeAoArgs) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_ao, AoOptions, BakeError, MAX_BAKE_SAMPLES, MASK_BAKED};
-        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "ao")?;
+        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "ao", 1, crate::bake::BYTES_PER_TEXEL_1CH)?;
         let distance = a.distance.unwrap_or(1.0);
         if !(distance.is_finite() && distance > 0.0 && distance <= crate::MAX_COORDINATE) {
             return Err(CommandError::invalid_with(
@@ -294,7 +307,7 @@ impl Session {
             .sum::<f64>()
             / baked.max(1) as f64;
         let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
-        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
+        let (info, w2) = self.store_generated_image(&ck.name, png_of(&img, ck.depth)?, ck.width, ck.height)?;
         warnings.extend(w2);
         Ok(CommandResult {
             op: "bake_ao".into(),
@@ -330,7 +343,7 @@ impl Session {
                 "e.g. \"source\":[\"statue_high\"]",
             ));
         }
-        let ck = self.bake_common(&c, 1, 256, "normal")?;
+        let ck = self.bake_common(&c, 1, 256, "normal", 3, crate::bake::BYTES_PER_TEXEL_NORMAL)?;
         let apply = c.apply_modifiers.unwrap_or(true);
         let src_idx: Vec<usize> = a.source.iter().map(|n| self.require(n)).collect::<Result<_, _>>()?;
         if src_idx.contains(&ck.idx) {
@@ -375,6 +388,7 @@ impl Session {
                     "must be a non-empty name other than the normal map's",
                 ));
             }
+            check_png_size("height_image", ck.width, ck.height, 1, 16)?;
         }
         let srcs: Vec<BakeSurface> = src_idx
             .iter()
@@ -418,7 +432,7 @@ impl Session {
                 r.misses
             ));
         }
-        let (info, w2) = self.store_generated_image(&ck.name, r.normal.to_png(ck.depth), ck.width, ck.height)?;
+        let (info, w2) = self.store_generated_image(&ck.name, png_of(&r.normal, ck.depth)?, ck.width, ck.height)?;
         warnings.extend(w2);
         let (mut height_image, mut height_range) = (None, None);
         if let Some(hn) = &a.height_image {
@@ -432,7 +446,7 @@ impl Session {
             for v in &mut img.data {
                 *v = 0.5 + *v / (2.0 * range);
             }
-            let (_, w3) = self.store_generated_image(hn, img.to_png(16), ck.width, ck.height)?;
+            let (_, w3) = self.store_generated_image(hn, png_of(&img, 16)?, ck.width, ck.height)?;
             warnings.extend(w3);
             height_image = Some(hn.clone());
             height_range = Some(range);
@@ -468,7 +482,7 @@ impl Session {
         scale: Option<f32>,
     ) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_vertex_curvature, vertex_mean_curvature, BakeError, BakeSurface, CurvatureMode};
-        let ck = self.bake_common(&c, 1, 1, "curvature")?;
+        let ck = self.bake_common(&c, 1, 1, "curvature", 1, crate::bake::BYTES_PER_TEXEL_1CH)?;
         let scale = scale.unwrap_or(0.0);
         if !(scale.is_finite() && scale >= 0.0) {
             return Err(CommandError::invalid_with(
@@ -496,7 +510,7 @@ impl Session {
             })?;
         let baked = img.baked_texels();
         let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
-        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
+        let (info, w2) = self.store_generated_image(&ck.name, png_of(&img, ck.depth)?, ck.width, ck.height)?;
         warnings.extend(w2);
         Ok(CommandResult {
             op: "bake_curvature".into(),
@@ -524,7 +538,7 @@ impl Session {
 
     pub(super) fn bake_thickness(&mut self, c: BakeCommon, distance: Option<f32>) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_thickness, BakeError, ThicknessOptions, MASK_BAKED, MAX_BAKE_SAMPLES};
-        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "thickness")?;
+        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "thickness", 1, crate::bake::BYTES_PER_TEXEL_1CH)?;
         let distance = distance.unwrap_or(1.0);
         if !(distance.is_finite() && distance > 0.0 && distance <= crate::MAX_COORDINATE) {
             return Err(CommandError::invalid_with(
@@ -550,7 +564,7 @@ impl Session {
         let mean = img.data.iter().zip(&img.mask).filter(|(_, &m)| m == MASK_BAKED).map(|(&v, _)| v as f64).sum::<f64>()
             / baked.max(1) as f64;
         let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
-        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
+        let (info, w2) = self.store_generated_image(&ck.name, png_of(&img, ck.depth)?, ck.width, ck.height)?;
         warnings.extend(w2);
         Ok(CommandResult {
             op: "bake_thickness".into(),
@@ -645,6 +659,34 @@ impl Session {
             warnings,
         ))
     }
+}
+
+/// Refuses a bake whose PNG could exceed the session's per-image limit.
+#[cfg(feature = "bake")]
+fn check_png_size(field: &str, width: u32, height: u32, channels: usize, depth: u8) -> Result<(), CommandError> {
+    use super::texture_cmd::MAX_IMAGE_BYTES;
+    let worst = crate::bake::png_worst_case_bytes(width, height, channels, depth);
+    if worst > MAX_IMAGE_BYTES as u64 {
+        return Err(CommandError::invalid_with(
+            field,
+            format!(
+                "a {width} x {height} PNG of {channels} channel(s) at {depth} bits can reach {} MB, above the {} MB image limit",
+                worst >> 20,
+                MAX_IMAGE_BYTES >> 20
+            ),
+            format!("an image of at most {} MB", MAX_IMAGE_BYTES >> 20),
+            "bake a smaller size, or bit_depth 8",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "bake")]
+fn png_of(img: &crate::bake::BakeImage, depth: u8) -> Result<Vec<u8>, CommandError> {
+    img.to_png(depth).map_err(|e| match e {
+        crate::bake::BakeError::Invalid(k, r) => CommandError::invalid(k, r),
+        e => CommandError::invalid("size", e.to_string()),
+    })
 }
 
 #[cfg(feature = "bake")]

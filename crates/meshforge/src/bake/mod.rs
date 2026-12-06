@@ -1,5 +1,7 @@
-//! Texture baking on the CPU: ambient occlusion into a mesh's UV layout
-//! (more map types follow), with edge padding and a PNG encoder.
+//! Texture baking on the CPU into a mesh's UV layout: ambient occlusion,
+//! normal and height maps from a detailed source (tangent or object
+//! space), curvature and thickness, with edge padding, a PNG encoder and
+//! masked image metrics.
 //!
 //! A bake rasterises the mesh's UV triangles at texel centres
 //! ([`raster`]), evaluates each covered texel's surface point and shading
@@ -13,6 +15,9 @@
 //! |---|---|
 //! | [`BakeSurface`] | positions, shading normals, UVs, triangles to bake onto |
 //! | [`bake_ao`] | ambient occlusion: cosine-weighted rays, distance-limited |
+//! | [`bake_normal`] | normal (MikkTSpace tangent or object space) + height, high to low |
+//! | [`bake_vertex_curvature`], [`bake_thickness`] | curvature and thickness masks |
+//! | [`bake_memory_bytes`] | working memory of a bake, checked against [`MAX_BAKE_MEMORY`] |
 //! | [`BakeImage`] | the float map + coverage mask; [`BakeImage::to_png`] |
 //! | [`dilate()`] | "extend" margin: ring-by-ring edge padding |
 //! | [`psnr_masked`], [`ssim_masked`] | quality against a reference, inside a mask |
@@ -36,7 +41,7 @@ pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};
 pub use metrics::{psnr_masked, ssim_masked};
-pub use png::encode_png;
+pub use png::{encode_png, png_worst_case_bytes};
 
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::math::{Point3, Vec3};
@@ -206,7 +211,7 @@ impl BakeImage {
     }
 
     /// PNG bytes (`depth` 8 or 16 bits per channel; empty texels are 0).
-    pub fn to_png(&self, depth: u8) -> Vec<u8> {
+    pub fn to_png(&self, depth: u8) -> Result<Vec<u8>, BakeError> {
         encode_png(&self.data, self.width, self.height, self.channels, depth)
     }
 }
@@ -267,6 +272,42 @@ where
         mask.extend_from_slice(&m);
     }
     (data, mask)
+}
+
+/// Largest working memory a bake may use, bytes: 2 GiB on 64-bit targets,
+/// 512 MiB on 32-bit ones (wasm32), checked before any image buffer is
+/// allocated.
+pub const MAX_BAKE_MEMORY: u64 = if cfg!(target_pointer_width = "32") { 512 << 20 } else { 2 << 30 };
+
+/// Bytes per texel the single-channel bakes (AO, curvature, thickness) hold
+/// at their peak: the float value, the mask, the margin's scratch and the
+/// PNG's raw rows.
+pub const BYTES_PER_TEXEL_1CH: u64 = 16;
+
+/// Bytes per texel the normal bake holds at its peak: 4 floats (normal +
+/// height) per texel while baking, then the 3-channel normal and 1-channel
+/// height images, their masks and the margin's scratch.
+pub const BYTES_PER_TEXEL_NORMAL: u64 = 64;
+
+/// Working memory of a `width × height` bake at `bytes_per_texel`.
+pub fn bake_memory_bytes(width: u32, height: u32, bytes_per_texel: u64) -> u64 {
+    width as u64 * height as u64 * bytes_per_texel
+}
+
+/// Checks a bake's working memory against [`MAX_BAKE_MEMORY`].
+pub(crate) fn check_memory(width: u32, height: u32, bytes_per_texel: u64) -> Result<(), BakeError> {
+    let need = bake_memory_bytes(width, height, bytes_per_texel);
+    if need > MAX_BAKE_MEMORY {
+        return Err(BakeError::Invalid(
+            "size",
+            format!(
+                "a {width} x {height} bake needs about {} MB of memory, above the {} MB limit; bake a smaller size",
+                need >> 20,
+                MAX_BAKE_MEMORY >> 20
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a bake image size.

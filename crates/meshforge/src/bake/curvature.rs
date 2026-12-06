@@ -18,7 +18,7 @@
 //! per texel like the AO bake.
 
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
-use super::{bake_bands, check_size, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
+use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_1CH, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub};
 use crate::weights::bvh::Bvh;
 use crate::Mesh;
@@ -114,9 +114,10 @@ pub enum CurvatureMode {
     /// `0.5 + H · scale`.
     #[default]
     Signed,
-    /// `max(0, H) · scale` (convex edges bright, the rest black).
+    /// `2 · max(0, H) · scale`, so one side spans the full 0..1 at the
+    /// scale that maps the signed map to 0..1 (convex edges bright, the rest black).
     Convexity,
-    /// `max(0, −H) · scale` (cavities bright).
+    /// `2 · max(0, −H) · scale` (cavities bright, the rest black).
     Cavity,
 }
 
@@ -133,6 +134,7 @@ pub fn bake_vertex_curvature(
     margin: u32,
 ) -> Result<(BakeImage, f32), BakeError> {
     check_size(width, height)?;
+    check_memory(width, height, BYTES_PER_TEXEL_1CH)?;
     surface.validate(true)?;
     if values.len() != surface.positions.len() {
         return Err(BakeError::Invalid("values", "need one value per surface vertex".into()));
@@ -198,6 +200,7 @@ impl Default for ThicknessOptions {
 /// Bakes thickness of `surface` (rays into it, against the surface itself).
 pub fn bake_thickness(surface: &BakeSurface, opts: &ThicknessOptions) -> Result<BakeImage, BakeError> {
     check_size(opts.width, opts.height)?;
+    check_memory(opts.width, opts.height, BYTES_PER_TEXEL_1CH)?;
     surface.validate(true)?;
     if !(1..=MAX_BAKE_SAMPLES).contains(&opts.samples) {
         return Err(BakeError::Invalid("samples", format!("must be in 1..={MAX_BAKE_SAMPLES}, got {}", opts.samples)));

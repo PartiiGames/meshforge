@@ -193,8 +193,9 @@ For game code written against rc.1, the short upgrade guide is
   "extend" edge padding, stored as a session PNG (8 or 16 bit) for a
   material's `occlusion_texture` and embedded by `export_glb`. The same seed
   gives the same bytes on every machine and thread count; with `rayon`,
-  bands of rows bake in parallel. Also a dependency-free PNG encoder and
-  masked PSNR/SSIM (`bake::metrics`). Bench rows `bake_ao_terrain_1k` /
+  bands of rows bake in parallel. Working memory (2 GB native, 512 MB on
+  32-bit wasm) and the worst-case PNG size are checked before baking. Also
+  a dependency-free PNG encoder and masked PSNR/SSIM (`bake::metrics`). Bench rows `bake_ao_terrain_1k` /
   `_2k` against Cycles' AO bake, and `bench-blender/cases-bake.json` (sample
   sweep + converged references) for time at matched PSNR.
 

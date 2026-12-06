@@ -86,7 +86,7 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(v, 0.0);
         }
     }
-    let png = img.to_png(if b.bool() { 16 } else { 8 });
+    let png = img.to_png(if b.bool() { 16 } else { 8 }).expect("valid image");
     assert_eq!(&png[1..4], b"PNG");
     assert_eq!(bake_ao(&s, &[], &opts).unwrap(), img, "bake is deterministic");
 });

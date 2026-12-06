@@ -201,3 +201,40 @@ fn bake_curvature_and_thickness_of_a_sphere() {
     let e = err(&mut s, json!({"op":"bake_curvature","object":"ball","size":8,"samples":4}));
     assert_eq!(e["code"], "parse", "{e}");
 }
+
+#[test]
+fn bakes_refuse_memory_and_png_size_before_baking() {
+    let mut s = scene();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"hi","size":1.2}));
+    // 16384² normal map: about 16 GB of working memory.
+    let e = err(&mut s, json!({"op":"bake_normal","object":"box","source":["hi"],"size":16384}));
+    assert_eq!(e["field"], "size", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("memory"), "{e}");
+    // 8192² AO at 8 bits: memory fits, but the PNG could reach 72 MB (> 64 MB).
+    let e = err(&mut s, json!({"op":"bake_ao","object":"box","size":8192,"samples":1}));
+    assert_eq!(e["field"], "size", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("PNG"), "{e}");
+    // 4096² normal at 16 bits per channel: ~113 MB worst case.
+    let e = err(&mut s, json!({"op":"bake_normal","object":"box","source":["hi"],"size":4096,"bit_depth":16}));
+    assert_eq!(e["field"], "size", "{e}");
+    assert!(s.images.is_empty());
+}
+
+#[cfg(feature = "rayon")]
+#[test]
+fn bakes_are_identical_on_1_and_8_threads() {
+    use crate::bake::*;
+    let mesh = Mesh::torus(1.0, 0.35, 48, 24);
+    let s = BakeSurface::from_mesh(&mesh, crate::attr::UV0, None).unwrap();
+    let high = BakeSurface { uvs: Vec::new(), ..s.clone() };
+    let run = || {
+        let ao = bake_ao(&s, &[], &AoOptions { width: 96, height: 96, samples: 16, distance: 0.5, ..Default::default() }).unwrap();
+        let nb = bake_normal(&s, &[&high], &NormalOptions { width: 96, height: 96, extrusion: 0.05, samples: 4, ..Default::default() }).unwrap();
+        let th = bake_thickness(&s, &ThicknessOptions { width: 96, height: 96, samples: 8, distance: 1.0, ..Default::default() }).unwrap();
+        (ao, nb, th)
+    };
+    let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+    let one = pool(1).install(run);
+    let many = pool(8).install(run);
+    assert_eq!(one, many);
+}

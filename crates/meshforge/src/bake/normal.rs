@@ -23,7 +23,7 @@
 use super::raster::bary_grad;
 use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
-use super::{bake_bands, is_unit, check_size, dilate, BakeError, BakeImage, BakeSurface, MASK_BAKED, MAX_BAKE_MARGIN};
+use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
 use crate::math::{cross, dot, normalize, Vec3};
 use crate::weights::bvh::Bvh;
 
@@ -100,6 +100,7 @@ fn solve3(a: Vec3, b: Vec3, c: Vec3, r: Vec3) -> Option<Vec3> {
 /// layout. `high` surfaces need positions, normals and triangles (UVs unused).
 pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOptions) -> Result<NormalBake, BakeError> {
     check_size(opts.width, opts.height)?;
+    check_memory(opts.width, opts.height, BYTES_PER_TEXEL_NORMAL)?;
     low.validate(true)?;
     for h in high {
         h.validate(false)?;
@@ -135,8 +136,9 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     };
     let t_max = if opts.max_distance > 0.0 { opts.max_distance } else { f32::INFINITY };
     let (w, h) = (opts.width, opts.height);
-    // Channels: normal xyz (encoded), height, hit flag.
-    let (data, mask) = bake_bands(low, w, h, 5, |texel, t, [c1, c2], out| {
+    // Channels: normal xyz (encoded), height; misses counted on the side.
+    let miss_count = std::sync::atomic::AtomicUsize::new(0);
+    let (data, mask) = bake_bands(low, w, h, 4, |texel, t, [c1, c2], out| {
         let tv = low.tris[t as usize];
         let grad = if opts.samples > 1 { bary_grad(&low.uvs, tv, w, h) } else { None };
         let key = texel_key(opts.seed, texel);
@@ -212,19 +214,18 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
             out[c] = (enc[c] * 0.5 + 0.5).clamp(0.0, 1.0);
         }
         out[3] = if hits > 0 { height / hits as f32 } else { 0.0 };
-        out[4] = if hits > 0 { 1.0 } else { 0.0 };
+        if hits == 0 {
+            miss_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         true
     });
+    let misses = miss_count.into_inner();
     let n = (w * h) as usize;
     let mut ndata = Vec::with_capacity(n * 3);
     let mut hdata = Vec::with_capacity(n);
-    let mut misses = 0;
-    for i in 0..n {
-        ndata.extend_from_slice(&data[i * 5..i * 5 + 3]);
-        hdata.push(data[i * 5 + 3]);
-        if mask[i] == MASK_BAKED && data[i * 5 + 4] == 0.0 {
-            misses += 1;
-        }
+    for px in data.chunks_exact(4) {
+        ndata.extend_from_slice(&px[..3]);
+        hdata.push(px[3]);
     }
     drop(data);
     let mut nmask = mask.clone();

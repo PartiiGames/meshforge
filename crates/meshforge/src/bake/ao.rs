@@ -12,7 +12,7 @@
 //! Kronin 1998; Landis 2002).
 
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
-use super::{bake_bands, is_unit, check_size, dilate, BakeError, BakeImage, BakeSurface};
+use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3};
 use crate::weights::bvh::Bvh;
@@ -58,6 +58,7 @@ pub fn bake_ao(
     opts: &AoOptions,
 ) -> Result<BakeImage, BakeError> {
     check_size(opts.width, opts.height)?;
+    check_memory(opts.width, opts.height, BYTES_PER_TEXEL_1CH)?;
     if !(1..=MAX_BAKE_SAMPLES).contains(&opts.samples) {
         return Err(BakeError::Invalid(
             "samples",

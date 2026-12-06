@@ -55,9 +55,11 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
-## Texture baking (`bake`): ambient occlusion into a UV layout, edge
-## padding, a PNG encoder and masked PSNR/SSIM. Uses the crate's BVH; no
-## dependencies.
+## Texture baking (`bake`) into a UV layout: ambient occlusion, normal and
+## height maps from a detailed source (MikkTSpace tangent or object space),
+## curvature and thickness; edge padding, a PNG encoder and masked
+## PSNR/SSIM. Uses the crate's BVH and bevy_mikktspace (Zlib AND (MIT OR
+## Apache-2.0), no dependencies) for tangents.
 bake = ["dep:bevy_mikktspace"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]

@@ -1182,7 +1182,7 @@ fn dump_case(
         if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
             return Err("bake_ao: re-bake differs from the timed bake".into());
         }
-        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
     }
     if op == "bake_curvature" || op == "bake_thickness" {
@@ -1193,7 +1193,7 @@ fn dump_case(
         } else {
             bake::run_thickness(&mut m, &p, &case["input"])?
         };
-        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
     }
     if op == "bake_normal" {
@@ -1204,7 +1204,7 @@ fn dump_case(
         if r.misses as u64 != extra["misses"].as_u64().unwrap_or(u64::MAX) {
             return Err("bake_normal: re-bake differs from the timed bake".into());
         }
-        std::fs::write(dir.join(format!("{name}.png")), r.normal.to_png(16)).map_err(io)?;
+        std::fs::write(dir.join(format!("{name}.png")), r.normal.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &r.normal).map_err(io)?;
     }
     // Reference surface (0.3.0 cases with quality.reference), untimed.

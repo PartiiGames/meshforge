@@ -9,8 +9,12 @@
 //! texels outside the UV layout never enter a score.
 
 /// PSNR in dB of `a` against `b` (one channel, values in `[0, 1]`) over
-/// texels where `mask` is true. Infinite when equal; `None` if the mask is empty.
+/// texels where `mask` is true. Infinite when equal; `None` if the mask is
+/// empty or the three lengths differ.
 pub fn psnr_masked(a: &[f32], b: &[f32], mask: &[bool]) -> Option<f64> {
+    if a.len() != b.len() || a.len() != mask.len() {
+        return None;
+    }
     let mut se = 0.0f64;
     let mut n = 0usize;
     for i in 0..a.len() {
@@ -28,8 +32,13 @@ pub fn psnr_masked(a: &[f32], b: &[f32], mask: &[bool]) -> Option<f64> {
 }
 
 /// Mean SSIM of `a` against `b` (one channel, `w × h`, values in `[0, 1]`)
-/// over texels where `mask` is true; `None` if the mask is empty.
+/// over texels where `mask` is true; `None` if the mask is empty or a
+/// length is not `w × h`.
 pub fn ssim_masked(a: &[f32], b: &[f32], mask: &[bool], w: usize, h: usize) -> Option<f64> {
+    let n = w.checked_mul(h)?;
+    if a.len() != n || b.len() != n || mask.len() != n {
+        return None;
+    }
     const R: i64 = 5;
     let g: Vec<f64> = (-R..=R).map(|k| (-(k * k) as f64 / (2.0 * 1.5 * 1.5)).exp()).collect();
     let (c1, c2) = ((0.01f64).powi(2), (0.03f64).powi(2));
@@ -120,5 +129,9 @@ mod tests {
         let mut m2 = vec![true; w * h];
         m2[0] = false;
         assert_eq!(psnr_masked(&a, &c, &m2), Some(f64::INFINITY));
+        // Mismatched lengths: no score, no panic.
+        assert_eq!(psnr_masked(&a, &c[1..], &m2), None);
+        assert_eq!(ssim_masked(&a, &c, &m2[1..], w, h), None);
+        assert_eq!(ssim_masked(&a, &c, &m2, w + 1, h), None);
     }
 }
