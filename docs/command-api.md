@@ -2782,10 +2782,11 @@ default 0.5), `length_random` (default 0.3), `color` (linear RGB, default
 the images stay loaded, like `load_image`'s.
 
 ```json
-{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}
+[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},
+ {"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}]
 ```
 
-Result (on a default `uv_sphere`): `"hair_fur":{"objects":["ball_fur","ball_fur_fins"],"layers":16,"cutoffs":[0.03125,0.09375,...,0.96875],"triangles":[3584,672],"materials":["ball_fur_layer0",...,"ball_fur_layer15","ball_fur_fins"],"images":["ball_fur_shell","ball_fur_fin"]}`.
+Result of `hair_fur`: `"hair_fur":{"objects":["ball_fur","ball_fur_fins"],"layers":16,"cutoffs":[0.03125,0.09375,...,0.96875],"triangles":[3584,672],"materials":["ball_fur_layer0",...,"ball_fur_layer15","ball_fur_fins"],"images":["ball_fur_shell","ball_fur_fin"]}`.
 
 Budget: the face prediction is layers x the triangulated faces plus two
 per edge of the triangulation (an upper bound). Errors: `invalid_argument`
