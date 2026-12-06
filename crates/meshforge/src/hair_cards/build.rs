@@ -48,32 +48,48 @@ impl Prepared {
         let i = self.index as usize;
         &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize]
     }
-    /// Cumulative arc length at each point (from the flat table, which is
-    /// indexed like the positions).
-    fn cum<'a>(&self, s: &StrandsRef, cum: &'a [f32]) -> &'a [f32] {
-        let i = self.index as usize;
-        &cum[s.offsets[i] as usize..s.offsets[i + 1] as usize]
-    }
 }
 
-/// Position at arc length `t` along `pts` (cumulative lengths `cum`),
-/// walking forward from segment `*seg`.
-fn at_arc(pts: &[Point3], cum: &[f32], t: f32, seg: &mut usize) -> Point3 {
-    while *seg + 2 < pts.len() && cum[*seg + 1] < t {
-        *seg += 1;
+/// Walks a strand (at least 2 points) by arc length, forward only: no
+/// table of cumulative lengths is kept, each segment's length is taken
+/// when the walk reaches it.
+struct ArcWalk<'a> {
+    pts: &'a [Point3],
+    seg: usize,
+    /// Arc length at `pts[seg]`.
+    c0: f32,
+    /// Length of segment `seg`.
+    l: f32,
+}
+
+impl<'a> ArcWalk<'a> {
+    fn new(pts: &'a [Point3]) -> ArcWalk<'a> {
+        ArcWalk {
+            pts,
+            seg: 0,
+            c0: 0.0,
+            l: length(sub(pts[1], pts[0])),
+        }
     }
-    let l = cum[*seg + 1] - cum[*seg];
-    let f = if l > 0.0 {
-        ((t - cum[*seg]) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let (a, b) = (pts[*seg], pts[*seg + 1]);
-    [
-        a[0] + (b[0] - a[0]) * f,
-        a[1] + (b[1] - a[1]) * f,
-        a[2] + (b[2] - a[2]) * f,
-    ]
+    /// Position at arc length `t` (not less than the previous call's).
+    fn at(&mut self, t: f32) -> Point3 {
+        while self.seg + 2 < self.pts.len() && self.c0 + self.l < t {
+            self.c0 += self.l;
+            self.seg += 1;
+            self.l = length(sub(self.pts[self.seg + 1], self.pts[self.seg]));
+        }
+        let f = if self.l > 0.0 {
+            ((t - self.c0) / self.l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (a, b) = (self.pts[self.seg], self.pts[self.seg + 1]);
+        [
+            a[0] + (b[0] - a[0]) * f,
+            a[1] + (b[1] - a[1]) * f,
+            a[2] + (b[2] - a[2]) * f,
+        ]
+    }
 }
 
 fn finite3(p: Point3) -> bool {
@@ -105,16 +121,7 @@ fn validate(s: &StrandsRef, o: &CardOptions) -> Result<(), CardsError> {
             s.root_normals.len()
         ));
     }
-    #[cfg(feature = "rayon")]
-    let first_bad = {
-        use rayon::prelude::*;
-        s.positions.par_iter().position_first(|&p| !finite3(p))
-    };
-    #[cfg(not(feature = "rayon"))]
-    let first_bad = s.positions.iter().position(|&p| !finite3(p));
-    if let Some(i) = first_bad {
-        return bad(format!("point {i} is not finite or beyond MAX_COORDINATE"));
-    }
+    // Points are checked in the prepare pass (one read of the positions).
     let opt = |m: String| Err(CardsError::BadOption(m));
     if o.cards.len() > MAX_LODS {
         return opt(format!("at most {MAX_LODS} levels"));
@@ -174,21 +181,22 @@ fn any_perp(t: Vec3) -> Vec3 {
     normalize(cross(t, a))
 }
 
-/// Main spread axis of `pts` around `c` in the plane across `t`, and how
-/// clearly flat the spread is (0 round .. 1 a line).
-fn spread_axis(pts: &[(Point3, f32)], c: Point3, t: Vec3) -> Option<(Vec3, f32)> {
+/// Main spread axis of `pts` (weighted) around `c` in the plane across
+/// `t`, and how clearly flat the spread is (0 round .. 1 a line).
+fn spread_axis(pts: &[At], c: Point3, t: Vec3) -> Option<(Vec3, f32)> {
     if pts.len() < 3 {
         return None;
     }
     let e1 = any_perp(t);
     let e2 = cross(t, e1);
     let (mut sxx, mut sxy, mut syy) = (0.0f64, 0.0f64, 0.0f64);
-    for &(p, _) in pts {
-        let d = sub(p, c);
+    for a in pts {
+        let d = sub(a.p, c);
         let (x, y) = (dot(d, e1) as f64, dot(d, e2) as f64);
-        sxx += x * x;
-        sxy += x * y;
-        syy += y * y;
+        let w = a.w as f64;
+        sxx += x * x * w;
+        sxy += x * y * w;
+        syy += y * y * w;
     }
     let tr = sxx + syy;
     if tr <= 1e-24 {
@@ -243,14 +251,6 @@ fn pick_rows(c: &[Point3], tol: f32, max_seg: usize) -> Vec<usize> {
     rows
 }
 
-fn quantile(sorted: &[f32], q: f32) -> f32 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let i = (q * (sorted.len() - 1) as f32).round() as usize;
-    sorted[i.min(sorted.len() - 1)]
-}
-
 /// Quantile `q` of `v` (nearest rank), reordering `v`.
 fn select_quantile(v: &mut [f32], q: f32) -> f32 {
     if v.is_empty() {
@@ -258,6 +258,45 @@ fn select_quantile(v: &mut [f32], q: f32) -> f32 {
     }
     let i = ((q * (v.len() - 1) as f32).round() as usize).min(v.len() - 1);
     *v.select_nth_unstable_by(i, f32::total_cmp).1
+}
+
+/// Quantiles `q` and `1 - q` of `v` (nearest rank, as
+/// [`select_quantile`]) for `q <= 0.5`, without reordering: the few
+/// smallest and largest values are kept in small sorted lists (a full
+/// selection only when the rank is far from either end).
+fn low_high_quantiles(v: &mut [f32], q: f32) -> (f32, f32) {
+    const K: usize = 8;
+    let n = v.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let i0 = ((q * (n - 1) as f32).round() as usize).min(n - 1);
+    let i1 = (((1.0 - q) * (n - 1) as f32).round() as usize).min(n - 1);
+    let j1 = n - 1 - i1;
+    if i0 >= K || j1 >= K {
+        return (select_quantile(v, q), select_quantile(v, 1.0 - q));
+    }
+    let mut lo = [f32::INFINITY; K];
+    let mut hi = [f32::NEG_INFINITY; K];
+    for &x in v.iter() {
+        if x.total_cmp(&lo[i0]).is_lt() {
+            let mut p = i0;
+            while p > 0 && x.total_cmp(&lo[p - 1]).is_lt() {
+                lo[p] = lo[p - 1];
+                p -= 1;
+            }
+            lo[p] = x;
+        }
+        if x.total_cmp(&hi[j1]).is_gt() {
+            let mut p = j1;
+            while p > 0 && x.total_cmp(&hi[p - 1]).is_gt() {
+                hi[p] = hi[p - 1];
+                p -= 1;
+            }
+            hi[p] = x;
+        }
+    }
+    (lo[i0], hi[j1])
 }
 
 /// One card before atlas placement: rows of (left, right) with `v` in 0..1.
@@ -271,69 +310,137 @@ struct Strip {
     max_width: f32,
 }
 
-fn build_strip(
-    s: &StrandsRef,
-    cum: &[f32],
-    prep: &[Prepared],
-    members: &[u32],
-    o: &CardOptions,
-    lod: usize,
-) -> Strip {
-    let max_seg = pick(&o.max_segments, lod) as usize;
-    let tol_frac = pick(&o.bend_tolerance, lod);
-    // Dense samples along the clump: enough for the row cap to pick from.
-    let ns = (max_seg + 2).max(6);
-    let mut lens: Vec<f32> = members.iter().map(|&m| prep[m as usize].length).collect();
-    lens.sort_by(f32::total_cmp);
-    let lcard = quantile(&lens, o.length_percentile).max(lens[0]);
-    let nsum = members
-        .iter()
-        .fold([0.0f32; 3], |a, &m| add(a, prep[m as usize].normal));
-    // Shape statistics from at most STAT_MEMBERS strands (an even stride of
-    // big clumps; coarse levels merge many).
-    let stat: Vec<u32> = if members.len() <= STAT_MEMBERS {
-        members.to_vec()
-    } else {
-        (0..STAT_MEMBERS)
-            .map(|i| members[i * members.len() / STAT_MEMBERS])
-            .collect()
-    };
-    // Member points at matching arc lengths (none past a strand's tip), and
-    // tips that ended within the last two samples, sample-major in two flat
-    // grids of `cap` slots per sample.
-    let cap = stat.len();
-    let mut at_buf = vec![([0.0f32; 3], 0.0f32); ns * cap];
-    let mut at_n = vec![0usize; ns];
-    let mut tip_buf = vec![([0.0f32; 3], 0.0f32); ns * cap];
-    let mut tip_n = vec![0usize; ns];
-    let step = lcard / (ns - 1) as f32;
-    for &m in &stat {
-        let p = &prep[m as usize];
-        let pts = p.points(s);
-        let mut seg = 0usize;
+/// A member point at one sample: position, strand radius, weight.
+#[derive(Clone, Copy, Default)]
+struct At {
+    p: Point3,
+    r: f32,
+    w: f32,
+}
+
+/// What a card's shape is made from: member points at `ns` arc lengths
+/// (sample-major, `cap` slots per sample), tips that ended within the last
+/// two samples, the card length and the root normal sum.
+struct Gathered {
+    ns: usize,
+    cap: usize,
+    at: Vec<At>,
+    at_n: Vec<usize>,
+    tip: Vec<At>,
+    tip_n: Vec<usize>,
+    lcard: f32,
+    nsum: Vec3,
+    strands: u32,
+    /// Width quantile (each side).
+    q: f32,
+}
+
+impl Gathered {
+    fn new(ns: usize, cap: usize, lcard: f32, nsum: Vec3, strands: u32, q: f32) -> Gathered {
+        Gathered {
+            ns,
+            cap,
+            at: vec![At::default(); ns * cap],
+            at_n: vec![0; ns],
+            tip: vec![At::default(); ns * cap],
+            tip_n: vec![0; ns],
+            lcard,
+            nsum,
+            strands,
+            q,
+        }
+    }
+    /// Samples one member line (`pts`, arc length `len`, radius at root
+    /// and tip) at every sample's arc length.
+    fn add_line(&mut self, pts: &[Point3], len: f32, radius: [f32; 2], w: f32) {
+        let (ns, cap) = (self.ns, self.cap);
+        let step = self.lcard / (ns - 1) as f32;
+        let mut walk = ArcWalk::new(pts);
         for k in 0..ns {
             let t = step * k as f32;
-            if t > p.length * (1.0 + 1e-5) && k > 0 {
+            if t > len * (1.0 + 1e-5) && k > 0 {
                 // Tips still count towards the width there (so the card
                 // covers them).
-                if t - 2.0 * step < p.length {
-                    tip_buf[k * cap + tip_n[k]] = (*pts.last().unwrap_or(&pts[0]), p.radius[1]);
-                    tip_n[k] += 1;
+                if t - 2.0 * step < len {
+                    let p = *pts.last().unwrap_or(&pts[0]);
+                    self.tip[k * cap + self.tip_n[k]] = At { p, r: radius[1], w };
+                    self.tip_n[k] += 1;
                     continue;
                 }
                 break;
             }
-            let f = (t / p.length).min(1.0);
-            let r = p.radius[0] + (p.radius[1] - p.radius[0]) * f;
-            at_buf[k * cap + at_n[k]] = (at_arc(pts, p.cum(s, cum), t.min(p.length), &mut seg), r);
-            at_n[k] += 1;
+            let f = (t / len).min(1.0);
+            let r = radius[0] + (radius[1] - radius[0]) * f;
+            self.at[k * cap + self.at_n[k]] = At { p: walk.at(t.min(len)), r, w };
+            self.at_n[k] += 1;
         }
     }
-    let at: Vec<&[(Point3, f32)]> = (0..ns)
-        .map(|k| &at_buf[k * cap..k * cap + at_n[k]])
+}
+
+/// Strands ahead whose points are prefetched.
+const PREFETCH: usize = 3;
+
+/// Touches `pts` (one load per cache line) so the loads start early, ahead
+/// of the walk that needs them (safe code has no prefetch instruction).
+#[inline(always)]
+fn prefetch_points(pts: &[Point3]) {
+    let mut acc = 0.0f32;
+    let mut i = 0;
+    while i < pts.len() {
+        acc += pts[i][0];
+        i += 5;
+    }
+    std::hint::black_box(acc);
+}
+
+/// A card's shape statistics from its strands (at most STAT_MEMBERS of
+/// them, an even stride of big clumps).
+fn gather_strands(
+    s: &StrandsRef,
+    prep: &[Prepared],
+    members: &[u32],
+    o: &CardOptions,
+    lod: usize,
+) -> Gathered {
+    let max_seg = pick(&o.max_segments, lod) as usize;
+    // Dense samples along the clump: enough for the row cap to pick from.
+    let ns = (max_seg + 2).max(6);
+    let mut lens: Vec<f32> = members.iter().map(|&m| prep[m as usize].length).collect();
+    let lmin = lens.iter().copied().fold(f32::INFINITY, f32::min);
+    let lcard = select_quantile(&mut lens, o.length_percentile).max(lmin);
+    let nsum = members
+        .iter()
+        .fold([0.0f32; 3], |a, &m| add(a, prep[m as usize].normal));
+    let cap = members.len().min(STAT_MEMBERS);
+    let mut g = Gathered::new(ns, cap, lcard, nsum, members.len() as u32, 0.05);
+    let member = |i: usize| {
+        if members.len() <= STAT_MEMBERS {
+            members[i]
+        } else {
+            members[i * members.len() / STAT_MEMBERS]
+        }
+    };
+    for i in 0..cap {
+        // The strands are scattered in memory: ask for the next ones'
+        // points ahead of the walk.
+        if i + PREFETCH < cap {
+            prefetch_points(prep[member(i + PREFETCH) as usize].points(s));
+        }
+        let p = &prep[member(i) as usize];
+        g.add_line(p.points(s), p.length, p.radius, 1.0);
+    }
+    g
+}
+
+fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
+    let tol_frac = pick(&o.bend_tolerance, lod);
+    let max_seg = pick(&o.max_segments, lod) as usize;
+    let (ns, cap, lcard, nsum) = (g.ns, g.cap, g.lcard, g.nsum);
+    let at: Vec<&[At]> = (0..ns)
+        .map(|k| &g.at[k * cap..k * cap + g.at_n[k]])
         .collect();
-    let tips: Vec<&[(Point3, f32)]> = (0..ns)
-        .map(|k| &tip_buf[k * cap..k * cap + tip_n[k]])
+    let tips: Vec<&[At]> = (0..ns)
+        .map(|k| &g.tip[k * cap..k * cap + g.tip_n[k]])
         .collect();
     let nroot = {
         let n = normalize(nsum);
@@ -347,10 +454,12 @@ fn build_strip(
         .iter()
         .map(|v| {
             let mut c = [0.0f32; 3];
-            for (p, _) in v.iter() {
-                c = add(c, *p);
+            let mut wsum = 0.0f32;
+            for a in v.iter() {
+                c = add(c, scale(a.p, a.w));
+                wsum += a.w;
             }
-            scale(c, 1.0 / v.len().max(1) as f32)
+            scale(c, 1.0 / if wsum > 0.0 { wsum } else { 1.0 })
         })
         .collect();
     // Tangents.
@@ -414,20 +523,17 @@ fn build_strip(
     };
     let mut width = vec![0.0f32; ns];
     let mut off = vec![0.0f32; ns];
-    let mut pr: Vec<f32> = Vec::with_capacity(2 * members.len().min(STAT_MEMBERS));
+    let mut pr: Vec<f32> = Vec::with_capacity(2 * cap);
     for k in 0..ns {
         pr.clear();
         pr.extend(
             at[k]
                 .iter()
                 .chain(tips[k])
-                .map(|(p, _)| dot(sub(*p, cl[k]), wax[k])),
+                .map(|a| dot(sub(a.p, cl[k]), wax[k])),
         );
-        let rmean = at[k].iter().map(|p| p.1).sum::<f32>() / at[k].len().max(1) as f32;
-        let (q0, q1) = (
-            select_quantile(&mut pr, 0.05),
-            select_quantile(&mut pr, 0.95),
-        );
+        let rmean = at[k].iter().map(|a| a.r).sum::<f32>() / at[k].len().max(1) as f32;
+        let (q0, q1) = low_high_quantiles(&mut pr, g.q);
         width[k] = ((q1 - q0) + 2.0 * rmean).clamp(o.min_width, maxw.max(o.min_width));
         off[k] = (q0 + q1) * 0.5;
     }
@@ -455,7 +561,7 @@ fn build_strip(
         nrm: Vec::with_capacity(rows.len() * 2),
         tan: Vec::with_capacity(rows.len() * 2),
         v: Vec::with_capacity(rows.len()),
-        strands: members.len() as u32,
+        strands: g.strands,
         length: cum[ns - 1],
         max_width: 0.0,
     };
@@ -581,40 +687,31 @@ pub fn cards_from_strands(
     validate(&strands, opts)?;
     clock.lap("validate", &mut timings);
     let n = strands.len();
-    // Cumulative arc length per point, flat like the positions: segment
-    // lengths in parallel, then a running sum per strand.
-    let npts = strands.positions.len();
-    let seglen = |j: usize| -> f32 {
-        if j == 0 {
-            0.0
-        } else {
-            length(sub(strands.positions[j], strands.positions[j - 1]))
-        }
-    };
-    #[cfg(feature = "rayon")]
-    let mut cum: Vec<f32> = {
-        use rayon::prelude::*;
-        (0..npts).into_par_iter().map(seglen).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let mut cum: Vec<f32> = (0..npts).map(seglen).collect();
-    for i in 0..n {
+    // One pass over the strands (in parallel): points checked, length,
+    // and the clustering features (FEATURE_SAMPLES points uniform in arc
+    // length), into rows indexed like the strands.
+    let mut feats = vec![[0.0f32; cluster::D]; n];
+    let first_bad = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    let prep_one = |(i, row): (usize, &mut cluster::Row)| -> Option<Prepared> {
         let (a, b) = (strands.offsets[i] as usize, strands.offsets[i + 1] as usize);
-        if a < b {
-            cum[a] = 0.0;
-            for j in a + 1..b {
-                cum[j] += cum[j - 1];
-            }
+        let pts = &strands.positions[a..b];
+        if let Some(j) = pts.iter().position(|&p| !finite3(p)) {
+            first_bad.fetch_min(a + j, std::sync::atomic::Ordering::Relaxed);
+            return None;
         }
-    }
-    let prep_one = |i: usize| -> Option<Prepared> {
-        let (a, b) = (strands.offsets[i] as usize, strands.offsets[i + 1] as usize);
         if b < a + 2 {
             return None;
         }
-        let len = cum[b - 1];
+        let len = pts
+            .windows(2)
+            .fold(0.0f32, |c, w| c + length(sub(w[1], w[0])));
         if !(len > 0.0 && len.is_finite()) {
             return None;
+        }
+        let mut walk = ArcWalk::new(pts);
+        for k in 0..FEATURE_SAMPLES {
+            let t = len * k as f32 / (FEATURE_SAMPLES - 1) as f32;
+            row[k * 3..k * 3 + 3].copy_from_slice(&walk.at(t));
         }
         let normal = strands
             .root_normals
@@ -629,7 +726,39 @@ pub fn cards_from_strands(
             normal,
         })
     };
-    let mut prep: Vec<Prepared> = (0..n).filter_map(prep_one).collect();
+    #[cfg(feature = "rayon")]
+    let slots: Vec<Option<Prepared>> = {
+        use rayon::prelude::*;
+        feats
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(256)
+            .map(prep_one)
+            .collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let slots: Vec<Option<Prepared>> = feats.iter_mut().enumerate().map(prep_one).collect();
+    let bad_point = first_bad.into_inner();
+    if bad_point != usize::MAX {
+        return Err(CardsError::BadInput(format!(
+            "point {bad_point} is not finite or beyond MAX_COORDINATE"
+        )));
+    }
+    let mut prep: Vec<Prepared> = Vec::with_capacity(n);
+    if slots.iter().all(Option::is_some) {
+        prep.extend(slots.into_iter().flatten());
+    } else {
+        // Skipped strands: their feature rows go too (rows follow `prep`).
+        let mut w = 0usize;
+        for (i, p) in slots.into_iter().enumerate() {
+            if let Some(p) = p {
+                feats[w] = feats[i];
+                w += 1;
+                prep.push(p);
+            }
+        }
+        feats.truncate(w);
+    }
     // Estimated root normals: away from the centre of all roots.
     if prep.iter().any(|p| p.normal == [0.0; 3]) {
         let mut c = [0.0f64; 3];
@@ -672,28 +801,6 @@ pub fn cards_from_strands(
         report.triangles = vec![0; lods.len()];
         return Ok(HairCards { lods, report });
     }
-    // Features: FEATURE_SAMPLES points uniform in arc length.
-    let d = FEATURE_SAMPLES * 3;
-    let mut feats = vec![0.0f32; prep.len() * d];
-    let feat_one = |(row, p): (&mut [f32], &Prepared)| {
-        let pts = p.points(&strands);
-        let mut seg = 0usize;
-        for k in 0..FEATURE_SAMPLES {
-            let t = p.length * k as f32 / (FEATURE_SAMPLES - 1) as f32;
-            let q = at_arc(pts, p.cum(&strands, &cum), t, &mut seg);
-            row[k * 3..k * 3 + 3].copy_from_slice(&q);
-        }
-    };
-    #[cfg(feature = "rayon")]
-    {
-        use rayon::prelude::*;
-        feats
-            .par_chunks_mut(d)
-            .zip(prep.par_iter())
-            .for_each(feat_one);
-    }
-    #[cfg(not(feature = "rayon"))]
-    feats.chunks_mut(d).zip(prep.iter()).for_each(feat_one);
     clock.lap("prepare", &mut timings);
     // Big sets: the tree is grown on an even stride of the strands (at
     // least 8192, 4 per finest card, an eighth of all), then every other
@@ -705,16 +812,15 @@ pub fn cards_from_strands(
     } else {
         (0..ns).map(|i| (i * np / ns) as u32).collect()
     };
-    let tree = cluster::build(sample, &feats, d, counts[0]);
+    let tree = cluster::build(sample, &feats, counts[0]);
     clock.lap("tree", &mut timings);
-    let leaf = cluster::leaves_of(&tree, np, &feats, d);
+    let leaf = cluster::leaves_of(&tree, &feats);
     drop(feats);
     clock.lap("assign", &mut timings);
     let [gc, gr] = opts.atlas_grid;
     let ncell = (gc * gr) as usize;
     let [ru0, rv0, ru1, rv1] = opts.atlas_rect;
     let mut lods = Vec::with_capacity(counts.len());
-    // Every level's strips in one parallel pass (levels are independent).
     let cuts: Vec<Vec<u32>> = counts.iter().map(|&k| tree.cut(k)).collect();
     let cut_members: Vec<Vec<Vec<u32>>> = cuts.iter().map(|c| tree.cut_members(c, &leaf)).collect();
     let jobs: Vec<(usize, u32)> = cuts
@@ -723,15 +829,10 @@ pub fn cards_from_strands(
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
     let build = |&(lod, k): &(usize, u32)| {
-        build_strip(
-            &strands,
-            &cum,
-            &prep,
-            &cut_members[lod][k as usize],
-            opts,
-            lod,
-        )
+        let g = gather_strands(&strands, &prep, &cut_members[lod][k as usize], opts, lod);
+        build_strip(&g, opts, lod)
     };
+    // Every level's strips in one parallel pass (levels are independent).
     #[cfg(feature = "rayon")]
     let all_strips: Vec<Strip> = {
         use rayon::prelude::*;
@@ -739,12 +840,12 @@ pub fn cards_from_strands(
     };
     #[cfg(not(feature = "rayon"))]
     let all_strips: Vec<Strip> = jobs.iter().map(build).collect();
-    clock.lap("strips", &mut timings);
     let mut all_strips = all_strips.into_iter();
     let per_lod: Vec<Vec<Strip>> = cuts
         .iter()
         .map(|c| all_strips.by_ref().take(c.len()).collect())
         .collect();
+    clock.lap("strips", &mut timings);
     // Levels are assembled in parallel (each is independent).
     let assemble = |(lod, strips): (usize, &Vec<Strip>)| -> CardLod {
         // Atlas cells by width-to-length class.
@@ -816,8 +917,33 @@ pub fn cards_from_strands(
         lods.push(out);
     }
     clock.lap("assemble", &mut timings);
-    drop((tree, cut_members, per_lod, prep, cum, leaf));
+    drop((tree, cut_members, per_lod, prep, leaf));
     clock.lap("free", &mut timings);
     report.timings_ms = timings;
     Ok(HairCards { lods, report })
+}
+
+#[cfg(test)]
+mod quantile_tests {
+    use super::{low_high_quantiles, select_quantile};
+
+    #[test]
+    fn low_high_matches_selection() {
+        let mut seed = 7u32;
+        for n in 0..300usize {
+            let v: Vec<f32> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    // Repeats too (ties).
+                    ((seed >> 20) % 97) as f32 - 40.0
+                })
+                .collect();
+            for q in [0.0f32, 0.05, 0.1, 0.25, 0.5] {
+                let (mut a, mut b) = (v.clone(), v.clone());
+                let want = (select_quantile(&mut a, q), select_quantile(&mut b, 1.0 - q));
+                let mut c = v.clone();
+                assert_eq!(low_high_quantiles(&mut c, q), want, "n {n} q {q}");
+            }
+        }
+    }
 }

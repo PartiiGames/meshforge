@@ -4,6 +4,12 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+/// Width of a feature row: `FEATURE_SAMPLES` points.
+pub(crate) const D: usize = super::FEATURE_SAMPLES * 3;
+
+/// One strand's clustering features.
+pub(crate) type Row = [f32; D];
+
 /// One tree node.
 pub(crate) struct Node {
     /// Members (strand indices into the feature table), sorted.
@@ -14,7 +20,7 @@ pub(crate) struct Node {
     pub split: u32,
     /// Split nodes: the bisecting hyperplane (`dot(x, w) < thr`: first
     /// child) and the two children.
-    pub plane: Option<(Vec<f32>, f64, [u32; 2])>,
+    pub plane: Option<(Row, f64, [u32; 2])>,
 }
 
 /// The clustering tree.
@@ -81,58 +87,56 @@ fn chunked<T: Send>(members: &[u32], map: impl Fn(&[u32]) -> T + Sync, mut fold:
     members.chunks(CHUNK).map(map).for_each(&mut fold);
 }
 
-fn centroid(members: &[u32], feats: &[f32], d: usize) -> Vec<f64> {
-    let mut c = vec![0.0f64; d];
-    chunked(
-        members,
-        |ch| {
-            let mut p = vec![0.0f64; d];
-            for &m in ch {
-                let f = &feats[m as usize * d..m as usize * d + d];
-                for k in 0..d {
-                    p[k] += f[k] as f64;
-                }
-            }
-            p
-        },
-        |p| c.iter_mut().zip(p).for_each(|(a, b)| *a += b),
-    );
-    let inv = 1.0 / members.len().max(1) as f64;
-    c.iter_mut().for_each(|x| *x *= inv);
-    c
+const _: () = assert!(D % 6 == 0);
+
+/// Squared distance, in a fixed order of six partial sums (as [`dot_row`]).
+fn dist2(f: &Row, c: &[f64; D]) -> f64 {
+    let mut acc = [0.0f64; 6];
+    for g in 0..D / 6 {
+        for l in 0..6 {
+            let e = f[g * 6 + l] as f64 - c[g * 6 + l];
+            acc[l] += e * e;
+        }
+    }
+    ((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])
 }
 
-fn dist2(f: &[f32], c: &[f64]) -> f64 {
-    f.iter()
-        .zip(c)
-        .map(|(&a, &b)| (a as f64 - b) * (a as f64 - b))
-        .sum()
+/// `f . w` in a fixed order of six partial sums (short dependency chains;
+/// the same order everywhere, so the planes and the walks agree).
+fn dot_row(f: &Row, w: &Row) -> f32 {
+    let mut acc = [0.0f32; 6];
+    for g in 0..D / 6 {
+        for l in 0..6 {
+            acc[l] += f[g * 6 + l] * w[g * 6 + l];
+        }
+    }
+    ((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])
 }
 
 /// Squared error of `members` around their centroid, in one pass
 /// (`sum |x|^2 - n |mean|^2`).
-pub(crate) fn sse(members: &[u32], feats: &[f32], d: usize) -> f64 {
-    let mut sum = vec![0.0f64; d];
+pub(crate) fn sse(members: &[u32], feats: &[Row]) -> f64 {
+    let mut sum = [0.0f64; D];
     let mut sq = 0.0f64;
     chunked(
         members,
         |ch| {
-            let mut p = vec![0.0f64; d + 1];
+            let mut p = [0.0f64; D + 1];
             for &m in ch {
-                let f = &feats[m as usize * d..m as usize * d + d];
-                for k in 0..d {
+                let f = &feats[m as usize];
+                for k in 0..D {
                     let x = f[k] as f64;
                     p[k] += x;
-                    p[d] += x * x;
+                    p[D] += x * x;
                 }
             }
             p
         },
         |p| {
-            for k in 0..d {
+            for k in 0..D {
                 sum[k] += p[k];
             }
-            sq += p[d];
+            sq += p[D];
         },
     );
     let n = members.len().max(1) as f64;
@@ -144,18 +148,38 @@ pub(crate) fn sse(members: &[u32], feats: &[f32], d: usize) -> f64 {
 const SAMPLE: usize = 256;
 
 /// A split: the two halves, their squared errors and the hyperplane.
-type Split = (Vec<u32>, f64, Vec<u32>, f64, Vec<f32>, f64);
+type Split = (Vec<u32>, f64, Vec<u32>, f64, Row, f64);
 
-/// Two centroids that split `sample`, or `None` when its members cannot be
-/// told apart.
-fn split_centroids(sample: &[u32], feats: &[f32], d: usize) -> Option<(Vec<f64>, Vec<f64>)> {
-    let row = |m: u32| &feats[m as usize * d..m as usize * d + d];
-    let c = centroid(sample, feats, d);
+/// Per side of a split: sum, sum of squares, count.
+type SideAcc = ([f64; D], f64, usize);
+
+/// Two centroids that split `sample` (an even stride of `members`), or
+/// `None` when its members cannot be told apart.
+fn split_centroids(members: &[u32], feats: &[Row]) -> Option<([f64; D], [f64; D])> {
+    let ns = members.len().min(SAMPLE);
+    let sample = |i: usize| -> u32 {
+        if members.len() <= SAMPLE {
+            members[i]
+        } else {
+            members[i * members.len() / SAMPLE]
+        }
+    };
+    let row = |m: u32| &feats[m as usize];
+    let mut c = [0.0f64; D];
+    for i in 0..ns {
+        let f = row(sample(i));
+        for k in 0..D {
+            c[k] += f[k] as f64;
+        }
+    }
+    let inv = 1.0 / ns.max(1) as f64;
+    c.iter_mut().for_each(|x| *x *= inv);
     // Seeds: the member farthest from the centroid, then the member
     // farthest from that one (first on ties); one 2-means step from there.
-    let farthest = |from: &[f64]| {
-        let mut best = (-1.0f64, sample[0]);
-        for &m in sample {
+    let farthest = |from: &[f64; D]| {
+        let mut best = (-1.0f64, sample(0));
+        for i in 0..ns {
+            let m = sample(i);
             let e = dist2(row(m), from);
             if e > best.0 {
                 best = (e, m);
@@ -167,19 +191,19 @@ fn split_centroids(sample: &[u32], feats: &[f32], d: usize) -> Option<(Vec<f64>,
     if e <= 1e-18 {
         return None;
     }
-    let ra: Vec<f64> = row(a).iter().map(|&x| x as f64).collect();
+    let ra: [f64; D] = row(a).map(|x| x as f64);
     let (e, b) = farthest(&ra);
     if e <= 1e-18 {
         return None;
     }
-    let rb: Vec<f64> = row(b).iter().map(|&x| x as f64).collect();
-    let mut sums = [vec![0.0f64; d], vec![0.0f64; d]];
+    let rb: [f64; D] = row(b).map(|x| x as f64);
+    let mut sums = [[0.0f64; D]; 2];
     let mut counts = [0usize; 2];
-    for &m in sample {
-        let f = row(m);
+    for i in 0..ns {
+        let f = row(sample(i));
         let side = usize::from(dist2(f, &ra) >= dist2(f, &rb));
         counts[side] += 1;
-        for k in 0..d {
+        for k in 0..D {
             sums[side][k] += f[k] as f64;
         }
     }
@@ -187,82 +211,85 @@ fn split_centroids(sample: &[u32], feats: &[f32], d: usize) -> Option<(Vec<f64>,
         return None;
     }
     let [s0, s1] = sums;
-    let ca = s0.into_iter().map(|x| x / counts[0] as f64).collect();
-    let cb = s1.into_iter().map(|x| x / counts[1] as f64).collect();
+    let ca = s0.map(|x| x / counts[0] as f64);
+    let cb = s1.map(|x| x / counts[1] as f64);
     Some((ca, cb))
 }
 
 /// Splits `members` in two, or `None` when they cannot be told apart.
-fn split(members: &[u32], feats: &[f32], d: usize) -> Option<Split> {
+fn split(members: &[u32], feats: &[Row]) -> Option<Split> {
     if members.len() < 2 {
         return None;
     }
-    let sample: Vec<u32> = if members.len() <= SAMPLE {
-        members.to_vec()
-    } else {
-        (0..SAMPLE)
-            .map(|i| members[i * members.len() / SAMPLE])
-            .collect()
-    };
-    let (ca, cb) = split_centroids(&sample, feats, d)?;
+    let (ca, cb) = split_centroids(members, feats)?;
     // Nearer centroid = side of the bisecting hyperplane: one dot product
     // per member. Each chunk also sums its members per side, so the halves'
     // squared errors come out of the same pass.
-    let w: Vec<f32> = cb.iter().zip(&ca).map(|(b, a)| (b - a) as f32).collect();
+    let mut w = [0.0f32; D];
+    for k in 0..D {
+        w[k] = (cb[k] - ca[k]) as f32;
+    }
     let thr = (cb.iter().map(|x| x * x).sum::<f64>() - ca.iter().map(|x| x * x).sum::<f64>()) * 0.5;
-    let mut side = Vec::with_capacity(members.len());
-    // Per side: sum (d), sum of squares, count.
-    let mut acc = [
-        (vec![0.0f64; d], 0.0f64, 0usize),
-        (vec![0.0f64; d], 0.0f64, 0usize),
-    ];
-    chunked(
-        members,
-        |ch| {
-            let mut part = [
-                (vec![0.0f64; d], 0.0f64, 0usize),
-                (vec![0.0f64; d], 0.0f64, 0usize),
-            ];
-            let mut sides = Vec::with_capacity(ch.len());
-            for &m in ch {
-                let f = &feats[m as usize * d..m as usize * d + d];
-                let pr: f32 = f.iter().zip(&w).map(|(x, y)| x * y).sum();
-                let is_a = (pr as f64) < thr;
-                sides.push(is_a);
-                let slot = &mut part[usize::from(!is_a)];
-                let mut sq = 0.0f64;
-                for k in 0..d {
-                    let x = f[k] as f64;
-                    slot.0[k] += x;
-                    sq += x * x;
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let zero: SideAcc = ([0.0f64; D], 0.0, 0);
+    let mut acc = [zero, zero];
+    let pass = |ch: &[u32], part: &mut [SideAcc; 2], a: &mut Vec<u32>, b: &mut Vec<u32>| {
+        for &m in ch {
+            let f = &feats[m as usize];
+            let is_a = (dot_row(f, &w) as f64) < thr;
+            if is_a {
+                a.push(m);
+            } else {
+                b.push(m);
+            }
+            let slot = &mut part[usize::from(!is_a)];
+            let mut sq = 0.0f64;
+            for k in 0..D {
+                let x = f[k] as f64;
+                slot.0[k] += x;
+                sq += x * x;
+            }
+            slot.1 += sq;
+            slot.2 += 1;
+        }
+    };
+    if members.len() < PAR_MIN {
+        // One thread: straight into the halves, chunk by chunk (the same
+        // summation order as the parallel path).
+        for ch in members.chunks(CHUNK) {
+            let mut part = [zero, zero];
+            pass(ch, &mut part, &mut a, &mut b);
+            for (x, p) in acc.iter_mut().zip(part) {
+                x.0.iter_mut().zip(p.0).for_each(|(u, v)| *u += v);
+                x.1 += p.1;
+                x.2 += p.2;
+            }
+        }
+    } else {
+        chunked(
+            members,
+            |ch| {
+                let mut part = [zero, zero];
+                let (mut pa, mut pb) = (Vec::new(), Vec::new());
+                pass(ch, &mut part, &mut pa, &mut pb);
+                (part, pa, pb)
+            },
+            |(part, pa, pb)| {
+                for (x, p) in acc.iter_mut().zip(part) {
+                    x.0.iter_mut().zip(p.0).for_each(|(u, v)| *u += v);
+                    x.1 += p.1;
+                    x.2 += p.2;
                 }
-                slot.1 += sq;
-                slot.2 += 1;
-            }
-            (part, sides)
-        },
-        |(part, sides)| {
-            for (a, p) in acc.iter_mut().zip(part) {
-                a.0.iter_mut().zip(p.0).for_each(|(x, y)| *x += y);
-                a.1 += p.1;
-                a.2 += p.2;
-            }
-            side.extend(sides);
-        },
-    );
+                a.extend(pa);
+                b.extend(pb);
+            },
+        );
+    }
     if acc[0].2 == 0 || acc[1].2 == 0 {
         return None;
     }
-    let mut a = Vec::with_capacity(acc[0].2);
-    let mut b = Vec::with_capacity(acc[1].2);
-    for (&m, &s) in members.iter().zip(&side) {
-        if s {
-            a.push(m);
-        } else {
-            b.push(m);
-        }
-    }
-    let err = |(sum, sq, n): &(Vec<f64>, f64, usize)| {
+    let err = |(sum, sq, n): &SideAcc| {
         (sq - sum.iter().map(|x| x * x).sum::<f64>() / *n as f64).max(0.0)
     };
     Some((a, err(&acc[0]), b, err(&acc[1]), w, thr))
@@ -274,8 +301,8 @@ fn split(members: &[u32], feats: &[f32], d: usize) -> Option<Split> {
 /// in parallel.
 const BATCH: usize = 32;
 
-fn split_many(ids: &[u32], nodes: &[Node], feats: &[f32], d: usize) -> Vec<Option<Split>> {
-    let one = |&id: &u32| split(&nodes[id as usize].members, feats, d);
+fn split_many(ids: &[u32], nodes: &[Node], feats: &[Row]) -> Vec<Option<Split>> {
+    let one = |&id: &u32| split(&nodes[id as usize].members, feats);
     #[cfg(feature = "rayon")]
     {
         use rayon::prelude::*;
@@ -287,10 +314,10 @@ fn split_many(ids: &[u32], nodes: &[Node], feats: &[f32], d: usize) -> Vec<Optio
     }
 }
 
-/// Builds the tree over `members` (feature rows of width `d`) until it has
-/// `k` leaves or no leaf can split.
-pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree {
-    let e = sse(&members, feats, d);
+/// Builds the tree over `members` (rows of `feats`) until it has `k`
+/// leaves or no leaf can split.
+pub(crate) fn build(members: Vec<u32>, feats: &[Row], k: u32) -> Tree {
+    let e = sse(&members, feats);
     let mut nodes = vec![Node {
         members,
         born: 0,
@@ -299,19 +326,20 @@ pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree 
     }];
     let mut heap = BinaryHeap::new();
     heap.push(Pending { sse: e, node: 0 });
-    let mut ready: std::collections::HashMap<u32, Option<Split>> = std::collections::HashMap::new();
+    // Splits computed ahead, by node (`None`: not computed yet).
+    let mut ready: Vec<Option<Option<Split>>> = vec![None];
     let mut step = 0u32;
     let mut leaves = 1u32;
     while leaves < k {
         let Some(p) = heap.pop() else { break };
-        if !ready.contains_key(&p.node) {
+        if ready[p.node as usize].is_none() {
             let mut ids = vec![p.node];
             let mut held = Vec::new();
             // Big nodes split alone (their passes run in parallel inside).
             if nodes[p.node as usize].members.len() < PAR_MIN {
                 while ids.len() < BATCH {
                     let Some(q) = heap.pop() else { break };
-                    if !ready.contains_key(&q.node)
+                    if ready[q.node as usize].is_none()
                         && nodes[q.node as usize].members.len() < PAR_MIN
                     {
                         ids.push(q.node);
@@ -320,10 +348,12 @@ pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree 
                 }
             }
             heap.extend(held);
-            let res = split_many(&ids, &nodes, feats, d);
-            ready.extend(ids.into_iter().zip(res));
+            let res = split_many(&ids, &nodes, feats);
+            for (id, r) in ids.into_iter().zip(res) {
+                ready[id as usize] = Some(r);
+            }
         }
-        let Some((a, ea, b, eb, w, thr)) = ready.remove(&p.node).flatten() else {
+        let Some((a, ea, b, eb, w, thr)) = ready[p.node as usize].take().flatten() else {
             continue;
         };
         step += 1;
@@ -338,6 +368,7 @@ pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree 
                 split: u32::MAX,
                 plane: None,
             });
+            ready.push(None);
             heap.push(Pending { sse: e, node: id });
         }
         leaves += 1;
@@ -345,44 +376,76 @@ pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree 
     Tree { nodes }
 }
 
-/// The leaf of every feature row `0..n`: the tree's own members by their
-/// leaves, every other row by walking down the split hyperplanes.
-pub(crate) fn leaves_of(tree: &Tree, n: usize, feats: &[f32], d: usize) -> Vec<u32> {
+/// The leaf of every feature row: the tree's own members by their leaves,
+/// every other row by walking down the split hyperplanes.
+pub(crate) fn leaves_of(tree: &Tree, feats: &[Row]) -> Vec<u32> {
     const NONE: u32 = u32::MAX;
-    let mut leaf = vec![NONE; n];
+    let mut leaf = vec![NONE; feats.len()];
+    // The planes in one flat table (children: `!leaf` for a leaf).
+    let mut planes: Vec<(Row, f64, [u32; 2])> = Vec::with_capacity(tree.nodes.len());
     for (id, node) in tree.nodes.iter().enumerate() {
-        if node.plane.is_none() {
-            for &m in &node.members {
-                leaf[m as usize] = id as u32;
+        match &node.plane {
+            Some(p) => planes.push(*p),
+            None => {
+                planes.push(([0.0; D], 0.0, [!(id as u32); 2]));
+                for &m in &node.members {
+                    leaf[m as usize] = id as u32;
+                }
             }
         }
     }
-    let walk = |(m, l): (usize, &mut u32)| {
-        if *l != NONE {
-            return;
+    // Rows walk down in groups of LANES at a time (independent chains, no
+    // data-dependent branch per level), each to its own leaf.
+    const LANES: usize = 8;
+    let walk = |(fs, ls): (&[Row], &mut [u32])| {
+        let mut at = [0u32; LANES];
+        let mut live = 0usize;
+        let mut idx = [0usize; LANES];
+        for (i, &l) in ls.iter().enumerate() {
+            if l == NONE {
+                idx[live] = i;
+                live += 1;
+            }
         }
-        let f = &feats[m * d..m * d + d];
-        let mut at = 0usize;
-        while let Some((w, thr, ch)) = &tree.nodes[at].plane {
-            let pr: f32 = f.iter().zip(w).map(|(x, y)| x * y).sum();
-            at = ch[usize::from((pr as f64) >= *thr)] as usize;
+        let mut done = [true; LANES];
+        for d in done.iter_mut().take(live) {
+            *d = false;
         }
-        *l = at as u32;
+        let mut left = live;
+        while left > 0 {
+            for j in 0..live {
+                if done[j] {
+                    continue;
+                }
+                let (w, thr, ch) = &planes[at[j] as usize];
+                if ch[0] == !at[j] {
+                    done[j] = true;
+                    left -= 1;
+                    continue;
+                }
+                at[j] = ch[usize::from((dot_row(&fs[idx[j]], w) as f64) >= *thr)];
+            }
+        }
+        for j in 0..live {
+            ls[idx[j]] = at[j];
+        }
     };
     #[cfg(feature = "rayon")]
     {
         use rayon::prelude::*;
-        leaf.par_iter_mut().enumerate().for_each(walk);
+        feats
+            .par_chunks(LANES)
+            .zip(leaf.par_chunks_mut(LANES))
+            .with_min_len(128)
+            .for_each(walk);
     }
     #[cfg(not(feature = "rayon"))]
-    leaf.iter_mut().enumerate().for_each(walk);
+    feats.chunks(LANES).zip(leaf.chunks_mut(LANES)).for_each(walk);
     leaf
 }
-
 impl Tree {
-    /// Members (ascending) of each node of `cut` (from [`Tree::cut`]),
-    /// given every row's leaf.
-    pub fn cut_members(&self, cut: &[u32], leaf: &[u32]) -> Vec<Vec<u32>> {
+    /// Parent of every node (`u32::MAX` for the root).
+    fn parents(&self) -> Vec<u32> {
         let mut parent = vec![u32::MAX; self.nodes.len()];
         for (id, n) in self.nodes.iter().enumerate() {
             if let Some((_, _, [a, b])) = &n.plane {
@@ -390,6 +453,13 @@ impl Tree {
                 parent[*b as usize] = id as u32;
             }
         }
+        parent
+    }
+
+    /// Members (ascending) of each node of `cut` (from [`Tree::cut`]),
+    /// given every row's leaf.
+    pub fn cut_members(&self, cut: &[u32], leaf: &[u32]) -> Vec<Vec<u32>> {
+        let parent = self.parents();
         let mut slot = vec![u32::MAX; self.nodes.len()];
         for (k, &c) in cut.iter().enumerate() {
             slot[c as usize] = k as u32;
