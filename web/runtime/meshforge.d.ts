@@ -1751,14 +1751,14 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** One brush stroke on a hair object, the headless counterpart of Blender's curves sculpt brushes: a polyline of points on the surface with a radius and falloff; each strand's strength comes from its root's distance to the line. Brushes: comb (lay along the stroke), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density). Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
+  /** One brush stroke on a hair object, the headless counterpart of Blender's curves sculpt brushes: a polyline of points on the surface with a radius and falloff; each strand's strength comes from its root's distance to the line. Brushes: comb (lay along the stroke), snake_hook (drag strand points along the path), slide (move roots along the surface by the stroke's last minus first point), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density), select (paint the surface vertex group paint_group toward value; other brushes and hair ops then take it as vertex_group, like Blender's selection). Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
    *  @example {"brush":"comb","object":"hair","op":"hair_stroke","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04} */
   export interface HairStrokeCommand {
     op: "hair_stroke";
     /** The hair object. */
     object: string;
     /** The brush. */
-    brush: "comb" | "grow_shrink" | "cut" | "pinch" | "puff" | "smooth" | "delete" | "add" | "density";
+    brush: "comb" | "snake_hook" | "grow_shrink" | "cut" | "pinch" | "puff" | "smooth" | "slide" | "delete" | "add" | "density" | "select";
     /** The stroke line [[x,y,z],...] on or near the surface (1+ points; one is a dab; at most 4096). */
     points?: Vec3[];
     /** Instead of points: [{face, weights}] points on the surface mesh (weights per face corner). */
@@ -1785,6 +1785,18 @@ declare module "meshforge" {
     density?: number;
     /** add, density: seed. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
+    /** select: the surface's vertex group to paint (vertex float layer; created at 0 when missing; required). */
+    paint_group?: string;
+    /** select: the weight painted toward (0 deselects). Default 1. Range >= 0, <= 1. */
+    value?: number;
+    /** Only strands rooted on these faces of the surface (not select). */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag (not select). */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces (not select). Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select). */
+    vertex_group?: string;
   }
   /** Any command (the "op" field picks the variant). */
   export type Command =
