@@ -8,6 +8,9 @@
 set -u -o pipefail
 OUT=${1:?out dir}; MF=${2:-target/release/meshforge}; BL=${3:-$HOME/.cache/blender-bench/blender-5.0.1-linux-x64/blender}
 mkdir -p "$OUT"; fail=0
+# The metrics need numpy: system Python if it has it, else Blender's own.
+if python3 -c "import numpy" 2>/dev/null; then metrics() { python3 bench-hair-look/hair_metrics.py "$@"; }
+else metrics() { "$BL" -b --factory-startup --python bench-hair-look/hair_metrics.py -- "$@" > "$OUT/.metrics.log" 2>&1 || { cat "$OUT/.metrics.log"; return 1; }; }; fi
 GROOMS=$(python3 -c "import json;print(' '.join(sorted({c['groom'] for c in json.load(open('bench-hair-look/geom_cases.json'))['cases']})))")
 $MF hair-look --out-dir "$OUT/in" --grooms "${GROOMS// /,}" --size 16 --azimuths 0 --ss 1 > /dev/null || { echo "FAILED groom export"; exit 2; }
 while read -r name groom mode steps; do
@@ -16,8 +19,8 @@ while read -r name groom mode steps; do
   in="$OUT/in/$groom/groom.bin"
   $MF hair-ops "$in" "$OUT/$name.steps.json" -o "$OUT/$name.mf.mfhc" --json > "$OUT/$name.mf.json" || { echo "FAILED $name meshforge"; fail=1; continue; }
   "$BL" -b --factory-startup --python bench-hair-look/blender_hair_ops.py -- "$in" "$OUT/$name.steps.json" "$OUT/$name.bl.mfhc" --threads "$(nproc)" > "$OUT/$name.bl.log" 2>&1 || { echo "FAILED $name blender"; grep -E "Error|Traceback" -A3 "$OUT/$name.bl.log" | head; fail=1; continue; }
-  python3 bench-hair-look/hair_metrics.py geom "$OUT/$name.mf.mfhc" "$OUT/$name.bl.mfhc" $dist --json "$OUT/$name.geom.json" > /dev/null || { echo "FAILED $name metrics"; fail=1; continue; }
-  python3 bench-hair-look/hair_metrics.py geom "$in" "$OUT/$name.bl.mfhc" --json "$OUT/$name.blmove.json" > /dev/null || true
+  metrics geom "$OUT/$name.mf.mfhc" "$OUT/$name.bl.mfhc" $dist --json "$OUT/$name.geom.json" > /dev/null || { echo "FAILED $name metrics"; fail=1; continue; }
+  metrics geom "$in" "$OUT/$name.bl.mfhc" --json "$OUT/$name.blmove.json" > /dev/null || true
   python3 - "$OUT" "$name" <<'PY'
 import json, sys
 o, n = sys.argv[1], sys.argv[2]
