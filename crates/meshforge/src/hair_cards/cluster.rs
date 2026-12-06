@@ -300,7 +300,7 @@ fn split(members: &[u32], feats: &[Row]) -> Option<Split> {
 /// queue. The result is the same as splitting one node at a time (a split
 /// depends only on the node's members); this only lets small nodes split
 /// in parallel.
-const BATCH: usize = 32;
+const BATCH: usize = 128;
 
 fn split_many(ids: &[u32], nodes: &[Node], feats: &[Row]) -> Vec<Option<Split>> {
     let one = |&id: &u32| split(&nodes[id as usize].members, feats);

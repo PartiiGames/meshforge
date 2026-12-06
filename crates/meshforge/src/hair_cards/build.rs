@@ -421,6 +421,15 @@ fn gather_strands(
             &members[i * members.len() / stat]
         }
     };
+    // Members are scattered through the input: load a word of each first
+    // (independent loads, so the cache misses overlap instead of each
+    // stalling its own walk).
+    let mut touch = 0.0f32;
+    for i in 0..cap {
+        let pts = member(i).points(s);
+        touch += pts[0][0] + pts[pts.len() / 2][0] + pts[pts.len() - 1][0];
+    }
+    std::hint::black_box(touch);
     for i in 0..cap {
         let p = member(i);
         g.add_line(p.points(s), p.length, p.radius, 1.0);
