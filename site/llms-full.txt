@@ -500,6 +500,12 @@ meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,to
                   [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]
 ```
 
+**Hair.** Hair objects (`hair_generate`, `hair_interpolate`) are drawn as
+strands with the CPU strand renderer (fibre shading from each strand's
+melanin or colour and width, shadows), in the tile's framing, hidden
+behind the meshes and shadowed by them, in both styles. A session with
+only hair objects renders too.
+
 **Two styles.** `--style debug` (the default) is for checking a model, and
 is what agents should look at while building: back faces hatched, a depth
 cue, view-relative lighting; everything below describes it.
