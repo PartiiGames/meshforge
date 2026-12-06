@@ -66,7 +66,7 @@ through JSON commands. The same contract works natively
   An edit counts only the change to its object (subdividing one object
   counts its growth), `join` without `keep_sources` replaces its sources,
   and a command that leaves the total no higher than it was always runs.
-* **Coordinate limit.** Sizes, radii, distances, offsets, scales and
+* **Coordinate limit** (since 0.5.0). Sizes, radii, distances, offsets, scales and
   positions must be finite and within ±1e9 (`meshforge::MAX_COORDINATE`);
   beyond that `f32` positions lose all precision and products of two of
   them overflow. Most larger arguments are an `invalid_argument` naming
@@ -793,7 +793,7 @@ not change.
   less stretch.
 * `area_weight`: project charts: 0 (default) lets every face count the same
   when choosing projection directions, 1 weights them by area.
-* `quality`: auto and seam charts. `standard` (default) is fast and no worse
+* `quality` (since 0.5.0): auto and seam charts. `standard` (default) is fast and no worse
   than Blender's Smart UV Project on stretch (L2 and worst triangle),
   packing efficiency, flips and overlap on every `uv_quality` input except
   one (`cylinder_256x96` packs below Smart UV): it also
