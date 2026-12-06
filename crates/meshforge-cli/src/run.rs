@@ -1,7 +1,7 @@
 //! `meshforge run`: load files into a command Session, apply JSON commands,
 //! write outputs.
 
-use crate::error::{read_file, write_file, write_file_with, CliError, CliResult};
+use crate::error::{read_file, read_file_max, write_file, write_file_with, CliError, CliResult};
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
@@ -422,18 +422,23 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             inject_object(c, d);
         }
     }
-    // load_font "path": the CLI reads the file and sends its bytes as "data"
-    // (the library never touches the filesystem).
+    // load_font / load_image "path": the CLI reads the file and sends its
+    // bytes as "data" (the library never touches the filesystem).
     for c in cmds.iter_mut() {
-        if c.get("op").and_then(Value::as_str) != Some("load_font") {
-            continue;
-        }
+        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
+        let (what, max) = match c.get("op").and_then(Value::as_str) {
+            Some("load_font") => (
+                "load_font \"path\" must name a readable .ttf or .otf file",
+                32u64 << 20,
+            ),
+            Some("load_image") => (
+                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
+                64u64 << 20,
+            ),
+            _ => continue,
+        };
         if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
-            let bytes = read_file(&p).map_err(|e| {
-                e.hint(format!(
-                    "load_font \"path\" must name a readable .ttf or .otf file, got '{p}'"
-                ))
-            })?;
+            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
             c["data"] = json!(b64::encode(&bytes));
         }
     }
@@ -717,6 +722,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     if let Value::Object(m) = &mut reply {
         m.extend(extra);
     }
+    if brief_reply {
+        lean_reply(&mut reply);
+    }
     Ok(Out {
         json: reply,
         text: String::new(),
@@ -945,4 +953,25 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool
     }
     e.body = Box::new(body);
     e
+}
+
+/// Brief replies on stdout carry only what an agent reads: an empty
+/// `results` list (every line was an echo) is dropped, and an object
+/// summary leaves out `boundary_loops` when it is 0 (closed): only open
+/// objects list it. `--full` keeps everything; the library's and the wasm
+/// runtime's replies are unchanged.
+fn lean_reply(reply: &mut Value) {
+    let Value::Object(m) = reply else {
+        return;
+    };
+    if m.get("results").and_then(Value::as_array).is_some_and(|a| a.is_empty()) {
+        m.remove("results");
+    }
+    if let Some(objs) = m.get_mut("objects").and_then(Value::as_array_mut) {
+        for o in objs.iter_mut().filter_map(Value::as_object_mut) {
+            if o.get("boundary_loops") == Some(&json!(0)) {
+                o.remove("boundary_loops");
+            }
+        }
+    }
 }

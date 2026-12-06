@@ -130,8 +130,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
-  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  changed (`tris`, `shells`, `bbox`, and `boundary_loops` only when an
+  object is open; unchanged objects are left out; an empty `results` list
+  is left out too), floats rounded (5 significant digits, 7 in a `query`,
   boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
@@ -165,7 +166,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)

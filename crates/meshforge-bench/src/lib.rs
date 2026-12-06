@@ -3,3 +3,4 @@
 
 pub mod meshfile;
 pub mod sha256;
+pub mod pbr;

@@ -17,7 +17,7 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 
 - Send one JSON object with an `"op"` field, or a JSON array of them (applied in order): `meshforge apply --session NAME.mfs -e '<json>'`. The session file keeps the state between calls; `-o file.glb` writes the asset.
 - Reply: one JSON object on stdout. Success `{"ok":true,...}`; failure `{"ok":false,"error":{"code","message","hint",...}}` and exit code 1. A failed command changes nothing. Usage errors exit 2.
-- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `boundary_loops`, `bbox`); `--full` gives every field.
+- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `bbox`, and `boundary_loops` only for open objects); `--full` gives every field.
 - Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
 - Select geometry by meaning, not ids: `{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}`, `{"tag":"top"}`, `in_box`, edge selectors such as `{"sharper_than_deg":30}`. Edit commands without ids act on the selection.
 - Conventions: Y up, front faces +Z, metres, counter-clockwise winding. Ids are stable unless a reply says `"renumbered":true` (boolean, subdivide, decimate).
@@ -98,7 +98,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   (`tris`, `shells`, `bbox`; `boundary_loops` only when open, so absent
+   means closed) of every object changed;
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
@@ -125,6 +126,7 @@ voids old ids, so select again.
 
 | op | fields |
 |---|---|
+| `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
@@ -240,64 +242,47 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
+JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
+any op's fields: `meshforge ops OP` (unknown fields are errors).
 
 ## Loop
 
-1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
-   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
-2. Replies list only news (payloads, select counts, `warnings`), `applied`
-   and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
-   per changed object.
-3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
-   fields are errors.
-4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
-   faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
-   render; `--skeleton`: bones.
-
-Y up, front +Z, metres; props sit on y = 0. After `boolean`, `subdivide`,
-`decimate` ids change: select again.
+`meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
+nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
+with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
+`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
+`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
+hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
+`boolean`, `subdivide`, `decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
 
-- `create_primitive` kind, name?, center?=[0,0,0]. `cube`
-  size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
-  capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5 minor_radius?=0.15;
-  `capsule` radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
+- `asset` kind chair|table|barrel|crate|house: a whole prop, closed parts
+  on y = 0. size? [x,y,z] = its bbox, center? (base), rotate_deg?; chair
+  seat_height? back? arms?; table shape? rect|round; barrel hoops?=4;
+  house floors? roof? gable|hip|flat windows?=2. Parts are tags
+  (`{"tag":"legs"}`): `meshforge ops asset`.
+  `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
+  name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
+  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
-  [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
-  nothing selected: the whole object.
-  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0]}`
-- `boolean` object, with, mode union|difference|intersection; closed
-  operands; `with` stays: delete it.
-- `delete_object` object. `duplicate` object, name?, translate?.
-- `set_material` object, name?, color? linear [r,g,b], target?=object|selection.
-- `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,
-  rotate_copies?=true.
-- `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
-  center?. Axis to axis, or capped: closed.
-- `select` object, select: one of faces_facing [x,y,z], in_box {min,max},
-  tag ("top","side","cap"), all true, faces [ids], grow n, invert true;
-  mode?=replace|add|subtract|intersect.
+  [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].
+- `boolean` object, with, mode union|difference|intersection (closed
+  operands; delete `with` after). `delete_object` object; `duplicate`
+  object, name?, translate?; `set_material` object, name?, color? linear [r,g,b].
+- `array` object, count, offset?; radial: axis "y". `revolve` profile
+  [[r,y],...] (closed axis to axis). `pipe` path [[x,y,z],...], radius.
+- `select` object, select {faces_facing [x,y,z] | in_box {min,max} | tag |
+  all true}, mode?=replace|add|subtract|intersect; then `extrude`
+  distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
-  Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
-  object, width, segments?, select? {"sharper_than_deg":30} or
-  `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
-- `query` object or objects "*", include [counts,bbox,volume,closed,
-  validate,selection,tags].
-- `pipe` path [[x,y,z],...], radius, name?, inner_radius?,
-  smooth? n.
-- `export_glb` path?, objects?.
-- Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from; `pose` object, rotations {"knee":[60,0,0]}
-  or reset.
-- Fit: `shrinkwrap`/`snap_to_surface` object, target; `check_poke_through`
-  object, against.
-- `place` object, on, at? [x,z], sink?, contact?=full|first;
-  `align` object, to, axis, mode?/target_mode?.
-- Finish: `{"op":"check_contacts","require":{"floating":0}}` (ground: terrain).
-  All objects export: delete cutters, helpers.
+- `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
+  a table: include [counts,bbox,volume,closed].
+- `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
+  rotations. `place` object, on, at? [x,z]. Every object exports: delete
+  cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.
 
 
 ================================================================
@@ -437,8 +422,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
-  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  changed (`tris`, `shells`, `bbox`, and `boundary_loops` only when an
+  object is open; unchanged objects are left out; an empty `results` list
+  is left out too), floats rounded (5 significant digits, 7 in a `query`,
   boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
@@ -472,7 +458,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -1020,12 +1006,15 @@ through JSON commands. The same contract works natively
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
-| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
+| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
@@ -1076,7 +1065,8 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
@@ -1124,7 +1114,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -1136,12 +1126,19 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -1703,6 +1700,9 @@ not change.
   charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
   warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+  With `method: "seams"`, isometric charts that still stretch strongly after
+  ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+  worst triangles (since 0.5.0).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
 * `angle_limit_deg`: project charts: the largest angle between the normals
@@ -1722,6 +1722,15 @@ not change.
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
+* `use_marked_seams` (since 0.5.0): cut at the object's marked seams (`mark_seam`), in
+  every method (default true).
+* `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
+  true). A chart with two or more pinned UVs is flattened around them
+  (conformal, then isometric refinement with the pins held); a chart with
+  one is fitted to its previous UVs (rotation and scale) and moved onto the
+  pin. Pinned charts stay where they are; the other charts are packed into
+  the unit square as usual (they can overlap pinned charts: pin, then
+  re-unwrap the region you are fixing, or unpin to pack everything).
 
 ```json
 {"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
@@ -1739,7 +1748,159 @@ with `keep_seams`), except for the UVs a primitive was created with:
 `create_primitive`'s `uv0` (kept through edits, `duplicate`, and `join` /
 `boolean` of primitives) is replaced quietly. Imported UVs and an earlier
 `uv_unwrap` still warn. It also warns when `method: "seams"` gave a single chart. The face
-count does not change, so `max_faces` never blocks it.
+count does not change, so `max_faces` never blocks it. With pins, `uv`
+also has `pinned_charts` (charts held by pins, not packed).
+
+### mark_seam
+
+(since 0.5.0) Marks UV seams on edges, or clears them with `"clear":true`.
+`uv_unwrap` cuts at marked seams in every method; `method: "seams"` cuts
+only there (plus boundaries, and charts that are not disks are still cut).
+Seams belong to the object: they are kept in the session and undo history,
+written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
+other tools ignore it) and read back on import, and they follow their edges
+through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
+gives both halves of a cut edge the seam, `subdivide` both child edges,
+`mirror` gives the mirrored edges the seam, `join` keeps every part's). An
+op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (`delete_faces`) notes how many
+went; mark them again where needed. `export_glb` writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (`bevel`,
+`decimate`) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).
+
+Give one of:
+
+* `edges`: edges, each as two vertex ids (`[[0,1],[1,2]]`).
+* `select`: an edge selector (see "Tags"): `{"edges":"border","of":{"tag":"top"}}`
+  (a cylinder's top rim), `{"sharper_than_deg":60}`, `{"edges":"vertical"}`.
+* `from_uv`: a UV layer name: marks the edges where that layer's islands
+  meet (seams from islands; for an imported model, or after `uv_unwrap`).
+* none: the border of the selected faces, or the edges between selected
+  vertices.
+
+```json
+{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+```json
+{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}
+```
+
+Result: `seams` = `{changed, total}`. A warning says when nothing matched or
+nothing changed. `query` with `"include":["seams"]` lists them.
+
+### uv_pin
+
+(since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
+with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
+(see `use_pins`) and `uv_relax` does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and `uv_unwrap` warns: mark a seam along it. Pins are stored as the
+corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
+UVs by hand, then re-unwrap to fit the rest of their charts around them.
+
+* `vertices`: pin every corner at these vertices.
+* `all`: every corner (with `clear`: unpin everything).
+* neither: the corners of the selected faces, or at the selected vertices.
+* `layer`: the UV layer; it must exist to pin.
+
+```json
+{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}
+```
+
+Result: `pins` = `{changed, total}` (corners).
+
+### uv_stitch
+
+(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; `"snap_islands": false` only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped.
+
+* `edges` (vertex id pairs) or `select` (an edge selector); neither: the
+  border of the selected faces, or the edges between selected vertices.
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+Result: `uv` (metrics after) with `stitched_edges` and `moved_islands`, and
+`seams` `{changed, total}` (the marked seams cleared).
+
+### uv_align
+
+(since 0.5.0) Aligns UVs. `mode: "rotate"` (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
+UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
+whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.
+
+* `selected_only`: rotate only the islands of the selected faces (default
+  false); straighten acts on the selection (default true; an error if
+  nothing is selected).
+
+```json
+{"op":"uv_align","object":"box","mode":"rotate"}
+```
+
+Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
+
+### uv_lightmap
+
+(since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
+never overlap, packed into the unit square with a padding in texels at a
+lightmap resolution, so a baker writes each texel once and filtering does
+not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
+are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
+
+* `layer`: the layer to write (default `uv1`; `uv0` is refused: it holds the
+  texture UVs, which `uv_unwrap` writes).
+* `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
+* `padding`: gap between charts and to the border, texels at `resolution`
+  (default 2, max 64).
+* `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
+  `faces` (one chart per face, like Blender's Lightmap Pack: no stretch,
+  many seams) or `seams` (the marked seams).
+* `quality`: `standard` (default) or `high`, as `uv_unwrap`.
+
+```json
+{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}
+```
+
+Result: `uv` as for `uv_unwrap` plus `padding_px`, the padding kept. When
+that many charts cannot keep the padding it is narrowed and a warning says
+so (raise `resolution`, or use `islands: "auto"` for fewer charts).
+
+### uv_relax
+
+(since 0.5.0) Relaxes existing UVs towards the 3D shape, island by island (as-rigid-as-possible
+iterations with an inversion-free line search; Blender's Minimize Stretch):
+less stretch and angle distortion, never a new flipped triangle. Pinned
+corners stay; each island keeps its size, and an island without pins keeps
+its centre. Islands are the layer's own (faces joined where the UVs agree);
+seams and packing do not change.
+
+* `layer`: the UV layer (default `uv0`; must exist).
+* `iterations`: most iterations per island (default 20, 1 ..= 1000); an
+  island stops early once nothing moves.
+* `selected_only`: only the selected faces' UVs move (with a vertex
+  selection: faces whose vertices are all selected); default false.
+
+```json
+{"op":"uv_relax","object":"box","iterations":30}
+```
+
+Result: `uv` as for `uv_unwrap` (after relaxing) plus `relaxed_islands`
+and `l2_stretch_before`. Islands may grow into a neighbour's margin when a
+squeezed island relaxes; re-pack with `uv_unwrap` if they must not touch.
 
 ### query
 
@@ -1778,7 +1939,9 @@ loops; all of what export writes, in bind pose (the posed values are
 under `bbox`'s `pose`); `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
-`validate`). `faces` entries
+`validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
+edges as vertex id pairs and the pinned UV corners per layer that has
+pins). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -1836,6 +1999,23 @@ skin a skeleton. `name` names a single object, or prefixes several
 Result: `created_objects`, and `counts` for a single object; `warnings` list
 repairs (non-manifold edges cut, vertices split).
 
+Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+`KHR_texture_transform` and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (`COLOR_0`) come in as the `color0` layer.
+
+An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (`EXT_texture_webp`, `KHR_texture_basisu`) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(`EXT_texture_avif`) are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -1862,7 +2042,11 @@ hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per
 material, with PBR `baseColorFactor`, `metallicFactor` and
-`roughnessFactor`.
+`roughnessFactor`, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external `uri` images
+stay references), with samplers and `KHR_texture_transform`; WebP and KTX2
+images are written through `EXT_texture_webp` / `KHR_texture_basisu`
+(listed as required). Vertex colours export as `COLOR_0`.
 
 ```json
 {"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}
@@ -2052,6 +2236,81 @@ every edit, `duplicate` and `join`.
 ```json
 {"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}
 ```
+
+**Texture maps.** `base_color_texture`, `metallic_roughness_texture`
+(roughness in G, metallic in B), `normal_texture` (tangent space, the
+glTF / MikkTSpace convention), `occlusion_texture` (R) and
+`emissive_texture` each take `{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
+`image` names a `load_image` (or imported) image; `uv` picks the UV set
+(0 = `uv0`); `scale` then `rotation_deg` then `offset` transform the UVs
+(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times; `rotation` is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); `wrap_u` /
+`wrap_v` are `repeat` (default), `clamp` or `mirror`; `filter` `nearest`
+suits pixel art; `strength` is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps `color` white.
+`clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
+`emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
+cuts out leaves and fences, `blend` blends; `double_sided` draws both
+sides. Values you leave out keep their current value.
+
+Images come from `load_image` (bytes, or an external `uri` as here):
+
+```json
+[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]
+```
+
+```json
+{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}
+```
+
+Errors: `invalid_argument` (field e.g. `normal_texture.image`) for an image
+that is not loaded (the expected value lists the loaded names), a `uv`
+above 7, a `strength` on a map that has none, or a map both set and
+cleared.
+
+### paint_vertex_colors
+
+Paints vertex colours: linear RGBA per face corner, kept in the `color0`
+layer and exported as glTF `COLOR_0` (engines multiply it with the base
+colour, or use it for masks and tinting). `color` paints one colour;
+`gradient` spreads 2 to 16 `colors` evenly along a line (`from` -> `to`,
+`kind` `linear`, the default) or out from a `center` to a `radius`
+(`kind` `radial`), clamped past the ends. By default every face is
+painted; `faces` paints those faces' corners (sharp borders: neighbours
+keep their colours), `vertices` the corners around those vertices, and
+`"target":"selection"` the selected faces or vertices. Unpainted corners
+are white. `"remove":true` deletes the colours. Colours stay on their
+corners through every edit, modifiers, `duplicate` and `join`.
+
+```json
+{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}
+```
+
+Result: `painted_corners`, plus the usual `counts` / `stats`.
+
+Errors: `invalid_argument` for a missing colour (field `color`), both
+`color` and `gradient`, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without `from`/`to` (or with `from` equal to
+`to`), or a radial one without `center`/`radius`.
 
 ### duplicate
 
@@ -2436,6 +2695,59 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `barrel`, `crate` or `house`. The asset fills `size` (`[x, y,
+z]` in metres; round parts fit inside it), stands on y = 0 with its base
+centre at `center` (default origin), and is turned by `rotate_deg` about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in `new_tags`, so a
+follow-up edit selects a part with `{"tag":"legs"}`. An existing session
+material of the same name is reused as it is: `set_material` `wood` once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (`field` names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose `shells` counts the
+parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
+range; windows that do not fit the wall.
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -2577,6 +2889,39 @@ convert it);
 `name`) for an empty name or `builtin`, or a ninth font; (field `data`)
 for data over 32 MB. Builds without the `ttf` cargo
 feature answer `unsupported_op`.
+
+### load_image
+
+Loads a texture image for `set_material`'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 `data`; the meshforge CLI also takes `"path"`). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+`export_glb` embeds them in the GLB. `uri` instead names an external image
+(`.png`, `.jpg`, `.webp`, `.ktx2`) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported `.glb`. `name`
+defaults to `image` (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.
+
+```json
+{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}
+```
+
+```json
+{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}
+```
+
+```json
+{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}
+```
+
+Result: `{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
+reaches the library instead of the CLI; (field `uri`) for an empty or
+`data:` URI or one without an image extension; (field `name`) for a 257th
+image.
 
 ### create_skeleton / auto_weights / transfer_weights
 

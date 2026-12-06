@@ -86,6 +86,12 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#remove_modifier">remove_modifier</a></li>
 <li class="l3"><a href="#apply_modifier">apply_modifier</a></li>
 <li class="l3"><a href="#uv_unwrap">uv_unwrap</a></li>
+<li class="l3"><a href="#mark_seam">mark_seam</a></li>
+<li class="l3"><a href="#uv_pin">uv_pin</a></li>
+<li class="l3"><a href="#uv_stitch">uv_stitch</a></li>
+<li class="l3"><a href="#uv_align">uv_align</a></li>
+<li class="l3"><a href="#uv_lightmap">uv_lightmap</a></li>
+<li class="l3"><a href="#uv_relax">uv_relax</a></li>
 <li class="l3"><a href="#query">query</a></li>
 <li class="l3"><a href="#import_gltf">import_gltf</a></li>
 <li class="l3"><a href="#import_obj">import_obj</a></li>
@@ -98,6 +104,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#inset">inset</a></li>
 <li class="l3"><a href="#displace">displace</a></li>
 <li class="l3"><a href="#set_material">set_material</a></li>
+<li class="l3"><a href="#paint_vertex_colors">paint_vertex_colors</a></li>
 <li class="l3"><a href="#duplicate">duplicate</a></li>
 <li class="l3"><a href="#join">join</a></li>
 <li class="l3"><a href="#undo-redo">undo / redo</a></li>
@@ -109,8 +116,10 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#pipe">pipe</a></li>
 <li class="l3"><a href="#revolve">revolve</a></li>
 <li class="l3"><a href="#loft">loft</a></li>
+<li class="l3"><a href="#asset">asset</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
+<li class="l3"><a href="#load_image">load_image</a></li>
 <li class="l3"><a href="#create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</a></li>
 <li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
 <li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
@@ -221,12 +230,15 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>stats</code></td><td><code>{tris, vertices, faces, bbox}</code> of <code>object</code> afterwards, all of what export writes: the evaluated stack when <code>object</code> has modifiers, and then <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> and <code>cage_bbox</code> describe its own mesh (the cage, which edits and selectors act on; <code>counts</code> above are the cage's too); for <code>export_glb</code> <code>{tris, vertices, bbox, glb_bytes}</code> of the file (vertices after splitting at seams and hard edges)</td></tr>
 <tr><td><code>path</code></td><td><code>export_glb</code>: the <code>path</code> you passed (the CLI writes the file there)</td></tr>
 <tr><td><code>limits</code></td><td><code>set_limits</code>: <code>{max_faces, max_total_faces, total_faces}</code></td></tr>
-<tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> and how many faces got it</td></tr>
+<tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> plus any texture maps, <code>emissive</code>, <code>alpha_mode</code>, ... it has, and how many faces got it</td></tr>
 <tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
 <tr><td><code>font</code></td><td><code>load_font</code>: <code>{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}</code></td></tr>
+<tr><td><code>image</code></td><td><code>load_image</code>: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
+<tr><td><code>painted_corners</code></td><td><code>paint_vertex_colors</code>: face corners painted</td></tr>
 <tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
 <tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
-<tr><td><code>uv</code></td><td><code>uv_unwrap</code>: charts, seams and quality numbers</td></tr>
+<tr><td><code>uv</code></td><td><code>uv_unwrap</code>, <code>uv_relax</code>, <code>uv_lightmap</code>, <code>uv_stitch</code>, <code>uv_align</code>: charts, seams and quality numbers</td></tr>
+<tr><td><code>seams</code>, <code>pins</code></td><td><code>mark_seam</code> / <code>uv_pin</code>: <code>{changed, total}</code>: edges (corners) whose flag changed, and how many the object has now</td></tr>
 <tr><td><code>reverted</code>, <code>reapplied</code></td><td><code>undo</code>: labels of the steps reverted; <code>redo</code>: labels of the steps re-applied</td></tr>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
@@ -275,7 +287,8 @@ command asked in full (<code>"reply":"full"</code>) are never dropped;</li>
 <li>the reply ends with <strong>one summary per object</strong> the command or batch
 changed, as it is afterwards: <code>"objects":[{"name","tris","shells",
 "boundary_loops","bbox":[min,max]}]</code> (of what export writes, so with
-modifiers evaluated), or <code>{"name","deleted":true}</code>. An object whose mesh
+modifiers evaluated; the CLI lists <code>boundary_loops</code> only when it is
+above 0, that is for an open object: absent = closed), or <code>{"name","deleted":true}</code>. An object whose mesh
 and modifiers did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
 out; one made and deleted in the same call is listed as deleted only
 when a command gave it its <code>"name"</code>; with nothing changed there is no
@@ -318,18 +331,24 @@ object (a box that changed after the query stays).</li>
 </ul>
 <p><code>error</code> and <code>warnings</code> are never cut.</p>
 <pre><code>{"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}</code></pre>
-<p>Reply: <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
+<p>Reply (library <code>Session</code>): <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
 <p>A batch (a single command keeps its line):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"step_demo"},
   {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
   {"op":"extrude","object":"step_demo","distance":0.5}
 ]</code></pre>
-<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>The CLI's brief reply is leaner than the library's: it leaves out an
+empty <code>results</code> list, and an object summary lists <code>boundary_loops</code> only
+for an open object (absent = closed). The library's brief reply above
+would also carry <code>"boundary_loops":0</code>.</p>
 <p>A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is <code>applied</code>, an empty <code>results</code> and the summary.</p>
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is <code>applied</code>, an empty <code>results</code> and the
+summary; the CLI's reply leaves out the empty <code>results</code> and the closed
+objects' <code>boundary_loops</code> too, so it is only <code>applied</code> and the summary.</p>
 <h2 id="commands">Commands</h2>
 <p>Every <code>json</code> block below is a complete, valid command. Optional fields
 show their default in the description.</p>
@@ -702,7 +721,10 @@ and more charts; like Blender's Smart UV Project, but with less stretch).</li>
 The packer cannot keep a margin of <code>1 / (1 + sqrt(n))</code> or more between <code>n</code>
 charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
 warning gives the margin used, which is a margin that works.</li>
-<li><code>flatten</code>: <code>isometric</code> (default: least stretch) or <code>conformal</code> (least angle distortion).</li>
+<li><code>flatten</code>: <code>isometric</code> (default: least stretch) or <code>conformal</code> (least angle distortion).
+With <code>method: "seams"</code>, isometric charts that still stretch strongly after
+ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+worst triangles (since 0.5.0).</li>
 <li><code>rotate</code>: <code>arbitrary</code> (default), <code>ninety</code> or <code>none</code>.</li>
 <li><code>max_deviation_deg</code>: auto-chart tolerance (default 12; smaller gives more, flatter charts).</li>
 <li><code>angle_limit_deg</code>: project charts: the largest angle between the normals
@@ -722,6 +744,15 @@ segments meshes of 2048 faces or more on small patches of faces. <code>high</cod
 gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
 every chart, face-level segmentation) and is slower.</li>
 <li><code>layer</code>: the corner layer to write (<code>uv0</code>, <code>uv1</code>, ...).</li>
+<li><code>use_marked_seams</code> (since 0.5.0): cut at the object's marked seams (<code>mark_seam</code>), in
+every method (default true).</li>
+<li><code>use_pins</code> (since 0.5.0): keep pinned UVs (<code>uv_pin</code>) exactly where they are (default
+true). A chart with two or more pinned UVs is flattened around them
+(conformal, then isometric refinement with the pins held); a chart with
+one is fitted to its previous UVs (rotation and scale) and moved onto the
+pin. Pinned charts stay where they are; the other charts are packed into
+the unit square as usual (they can overlap pinned charts: pin, then
+re-unwrap the region you are fixing, or unpin to pack everything).</li>
 </ul>
 <pre><code>{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}</code></pre>
 <pre><code>{"op":"uv_unwrap","object":"box","method":"project","angle_limit_deg":66,"margin":0.005}</code></pre>
@@ -733,7 +764,125 @@ with <code>keep_seams</code>), except for the UVs a primitive was created with:
 <code>create_primitive</code>'s <code>uv0</code> (kept through edits, <code>duplicate</code>, and <code>join</code> /
 <code>boolean</code> of primitives) is replaced quietly. Imported UVs and an earlier
 <code>uv_unwrap</code> still warn. It also warns when <code>method: "seams"</code> gave a single chart. The face
-count does not change, so <code>max_faces</code> never blocks it.</p>
+count does not change, so <code>max_faces</code> never blocks it. With pins, <code>uv</code>
+also has <code>pinned_charts</code> (charts held by pins, not packed).</p>
+<h3 id="mark_seam">mark_seam</h3>
+<p>(since 0.5.0) Marks UV seams on edges, or clears them with <code>"clear":true</code>.
+<code>uv_unwrap</code> cuts at marked seams in every method; <code>method: "seams"</code> cuts
+only there (plus boundaries, and charts that are not disks are still cut).
+Seams belong to the object: they are kept in the session and undo history,
+written to glTF (as <code>mesh.extras.meshforge_seams</code>, pairs of vertex indices;
+other tools ignore it) and read back on import, and they follow their edges
+through edits that keep edge ids (<code>extrude</code>, <code>inset</code>, <code>transform</code>, <code>loop_cut</code>
+gives both halves of a cut edge the seam, <code>subdivide</code> both child edges,
+<code>mirror</code> gives the mirrored edges the seam, <code>join</code> keeps every part's). An
+op that rebuilds edges (<code>boolean</code>, <code>decimate</code>, <code>bevel</code>, ...) warns when it
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (<code>delete_faces</code>) notes how many
+went; mark them again where needed. <code>export_glb</code> writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (<code>bevel</code>,
+<code>decimate</code>) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).</p>
+<p>Give one of:</p>
+<ul>
+<li><code>edges</code>: edges, each as two vertex ids (<code>[[0,1],[1,2]]</code>).</li>
+<li><code>select</code>: an edge selector (see "Tags"): <code>{"edges":"border","of":{"tag":"top"}}</code>
+(a cylinder's top rim), <code>{"sharper_than_deg":60}</code>, <code>{"edges":"vertical"}</code>.</li>
+<li><code>from_uv</code>: a UV layer name: marks the edges where that layer's islands
+meet (seams from islands; for an imported model, or after <code>uv_unwrap</code>).</li>
+<li>none: the border of the selected faces, or the edges between selected
+vertices.</li>
+</ul>
+<pre><code>{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}</code></pre>
+<pre><code>{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}</code></pre>
+<p>Result: <code>seams</code> = <code>{changed, total}</code>. A warning says when nothing matched or
+nothing changed. <code>query</code> with <code>"include":["seams"]</code> lists them.</p>
+<h3 id="uv_pin">uv_pin</h3>
+<p>(since 0.5.0) Pins UV corners of a layer (default <code>uv0</code>), or unpins them
+with <code>"clear":true</code>. <code>uv_unwrap</code> keeps pinned UVs exactly where they are
+(see <code>use_pins</code>) and <code>uv_relax</code> does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and <code>uv_unwrap</code> warns: mark a seam along it. Pins are stored as the
+corner layer <code>&lt;layer&gt;_pin</code> (removed once nothing is pinned); edit the pinned
+UVs by hand, then re-unwrap to fit the rest of their charts around them.</p>
+<ul>
+<li><code>vertices</code>: pin every corner at these vertices.</li>
+<li><code>all</code>: every corner (with <code>clear</code>: unpin everything).</li>
+<li>neither: the corners of the selected faces, or at the selected vertices.</li>
+<li><code>layer</code>: the UV layer; it must exist to pin.</li>
+</ul>
+<pre><code>{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}</code></pre>
+<p>Result: <code>pins</code> = <code>{changed, total}</code> (corners).</p>
+<h3 id="uv_stitch">uv_stitch</h3>
+<p>(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; <code>"snap_islands": false</code> only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (<code>"clear_seams": false</code> keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped.</p>
+<ul>
+<li><code>edges</code> (vertex id pairs) or <code>select</code> (an edge selector); neither: the
+border of the selected faces, or the edges between selected vertices.</li>
+<li><code>layer</code>: the UV layer (default <code>uv0</code>; must exist).</li>
+</ul>
+<pre><code>{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}</code></pre>
+<p>Result: <code>uv</code> (metrics after) with <code>stitched_edges</code> and <code>moved_islands</code>, and
+<code>seams</code> <code>{changed, total}</code> (the marked seams cleared).</p>
+<h3 id="uv_align">uv_align</h3>
+<p>(since 0.5.0) Aligns UVs. <code>mode: "rotate"</code> (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). <code>mode: "straighten"</code> puts the selected
+UV points on one line: the same u (<code>axis: "u"</code>), the same v (<code>"v"</code>), or
+whichever spread is smaller (<code>"auto"</code>, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.</p>
+<ul>
+<li><code>selected_only</code>: rotate only the islands of the selected faces (default
+false); straighten acts on the selection (default true; an error if
+nothing is selected).</li>
+</ul>
+<pre><code>{"op":"uv_align","object":"box","mode":"rotate"}</code></pre>
+<p>Result: <code>uv</code> (metrics after) with <code>moved_islands</code> and <code>moved_corners</code>.</p>
+<h3 id="uv_lightmap">uv_lightmap</h3>
+<p>(since 0.5.0) Writes lightmap UVs into a second UV layer (default <code>uv1</code>): charts that
+never overlap, packed into the unit square with a padding in texels at a
+lightmap resolution, so a baker writes each texel once and filtering does
+not bleed between charts (Blender's Lightmap Pack). <code>uv0</code> and other layers
+are not touched. glTF export writes <code>uv1</code> as <code>TEXCOORD_1</code>.</p>
+<ul>
+<li><code>layer</code>: the layer to write (default <code>uv1</code>; <code>uv0</code> is refused: it holds the
+texture UVs, which <code>uv_unwrap</code> writes).</li>
+<li><code>resolution</code>: the lightmap size in texels, 16 ..= 16384 (default 1024).</li>
+<li><code>padding</code>: gap between charts and to the border, texels at <code>resolution</code>
+(default 2, max 64).</li>
+<li><code>islands</code>: <code>auto</code> (default: automatic low-stretch charts, fewest seams),
+<code>faces</code> (one chart per face, like Blender's Lightmap Pack: no stretch,
+many seams) or <code>seams</code> (the marked seams).</li>
+<li><code>quality</code>: <code>standard</code> (default) or <code>high</code>, as <code>uv_unwrap</code>.</li>
+</ul>
+<pre><code>{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}</code></pre>
+<p>Result: <code>uv</code> as for <code>uv_unwrap</code> plus <code>padding_px</code>, the padding kept. When
+that many charts cannot keep the padding it is narrowed and a warning says
+so (raise <code>resolution</code>, or use <code>islands: "auto"</code> for fewer charts).</p>
+<h3 id="uv_relax">uv_relax</h3>
+<p>(since 0.5.0) Relaxes existing UVs towards the 3D shape, island by island (as-rigid-as-possible
+iterations with an inversion-free line search; Blender's Minimize Stretch):
+less stretch and angle distortion, never a new flipped triangle. Pinned
+corners stay; each island keeps its size, and an island without pins keeps
+its centre. Islands are the layer's own (faces joined where the UVs agree);
+seams and packing do not change.</p>
+<ul>
+<li><code>layer</code>: the UV layer (default <code>uv0</code>; must exist).</li>
+<li><code>iterations</code>: most iterations per island (default 20, 1 ..= 1000); an
+island stops early once nothing moves.</li>
+<li><code>selected_only</code>: only the selected faces' UVs move (with a vertex
+selection: faces whose vertices are all selected); default false.</li>
+</ul>
+<pre><code>{"op":"uv_relax","object":"box","iterations":30}</code></pre>
+<p>Result: <code>uv</code> as for <code>uv_unwrap</code> (after relaxing) plus <code>relaxed_islands</code>
+and <code>l2_stretch_before</code>. Islands may grow into a neighbour's margin when a
+squeezed island relaxes; re-pack with <code>uv_unwrap</code> if they must not touch.</p>
 <h3 id="query">query</h3>
 <p>Reads information without changing anything. <code>include</code> lists any of:
 <code>counts</code> (live and slot counts, triangles, shells, boundary loops; 0 loops =
@@ -770,7 +919,9 @@ loops; all of what export writes, in bind pose (the posed values are
 under <code>bbox</code>'s <code>pose</code>); <code>volume</code> is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), <code>closed</code> (only <code>closed</code>), <code>valid</code> (the same as
-<code>validate</code>). <code>faces</code> entries
+<code>validate</code>), <code>seams</code> (since 0.5.0; marked UV seams: <code>{count, edges, pinned}</code> with the seam
+edges as vertex id pairs and the pinned UV corners per layer that has
+pins). <code>faces</code> entries
 also list each face's <code>tags</code>. Default: <code>["counts","bbox","selection"]</code>, or <code>["objects"]</code> when
 no <code>object</code> is given. <code>faces</code> / <code>vertices</code> details cover the given ids, else
 the selection, else everything, up to <code>limit</code> (256).</p>
@@ -802,6 +953,21 @@ skin a skeleton. <code>name</code> names a single object, or prefixes several
 <pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
 <p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
 repairs (non-manifold edges cut, vertices split).</p>
+<p>Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+<code>KHR_texture_transform</code> and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (<code>COLOR_0</code>) come in as the <code>color0</code> layer.</p>
+<p>An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (<code>EXT_texture_webp</code>, <code>KHR_texture_basisu</code>) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(<code>EXT_texture_avif</code>) are dropped with a warning.</p>
 <h3 id="import_obj">import_obj</h3>
 <p>Imports Wavefront OBJ text given as base64, as one object (default name
 <code>obj</code>).</p>
@@ -818,7 +984,11 @@ hard edges stay hard in any engine. <code>path</code> is echoed back in the resu
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (<code>set_material</code>) export as one glTF primitive per
 material, with PBR <code>baseColorFactor</code>, <code>metallicFactor</code> and
-<code>roughnessFactor</code>.</p>
+<code>roughnessFactor</code>, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external <code>uri</code> images
+stay references), with samplers and <code>KHR_texture_transform</code>; WebP and KTX2
+images are written through <code>EXT_texture_webp</code> / <code>KHR_texture_basisu</code>
+(listed as required). Vertex colours export as <code>COLOR_0</code>.</p>
 <pre><code>{"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}</code></pre>
 <pre><code>{"op":"export_glb","normals":"auto","angle_deg":40}</code></pre>
 <p>Skinned objects export in bind pose with their skin, whatever their
@@ -940,6 +1110,53 @@ selection, <code>faces</code> explicit ids. Materials stay on their faces throug
 every edit, <code>duplicate</code> and <code>join</code>.</p>
 <pre><code>{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}</code></pre>
 <pre><code>{"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}</code></pre>
+<p><strong>Texture maps.</strong> <code>base_color_texture</code>, <code>metallic_roughness_texture</code>
+(roughness in G, metallic in B), <code>normal_texture</code> (tangent space, the
+glTF / MikkTSpace convention), <code>occlusion_texture</code> (R) and
+<code>emissive_texture</code> each take <code>{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}</code>:
+<code>image</code> names a <code>load_image</code> (or imported) image; <code>uv</code> picks the UV set
+(0 = <code>uv0</code>); <code>scale</code> then <code>rotation_deg</code> then <code>offset</code> transform the UVs
+(<code>KHR_texture_transform</code>: <code>"scale":[4,4]</code> tiles 4 times; <code>rotation</code> is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); <code>wrap_u</code> /
+<code>wrap_v</code> are <code>repeat</code> (default), <code>clamp</code> or <code>mirror</code>; <code>filter</code> <code>nearest</code>
+suits pixel art; <code>strength</code> is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps <code>color</code> white.
+<code>clear_textures</code> removes maps (<code>["normal"]</code>). <code>emissive</code> <code>[r,g,b]</code> and
+<code>emissive_strength</code> make it glow; <code>alpha_mode</code> <code>mask</code> with <code>alpha_cutoff</code>
+cuts out leaves and fences, <code>blend</code> blends; <code>double_sided</code> draws both
+sides. Values you leave out keep their current value.</p>
+<p>Images come from <code>load_image</code> (bytes, or an external <code>uri</code> as here):</p>
+<pre><code>[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}</code></pre>
+<p>Errors: <code>invalid_argument</code> (field e.g. <code>normal_texture.image</code>) for an image
+that is not loaded (the expected value lists the loaded names), a <code>uv</code>
+above 7, a <code>strength</code> on a map that has none, or a map both set and
+cleared.</p>
+<h3 id="paint_vertex_colors">paint_vertex_colors</h3>
+<p>Paints vertex colours: linear RGBA per face corner, kept in the <code>color0</code>
+layer and exported as glTF <code>COLOR_0</code> (engines multiply it with the base
+colour, or use it for masks and tinting). <code>color</code> paints one colour;
+<code>gradient</code> spreads 2 to 16 <code>colors</code> evenly along a line (<code>from</code> -&gt; <code>to</code>,
+<code>kind</code> <code>linear</code>, the default) or out from a <code>center</code> to a <code>radius</code>
+(<code>kind</code> <code>radial</code>), clamped past the ends. By default every face is
+painted; <code>faces</code> paints those faces' corners (sharp borders: neighbours
+keep their colours), <code>vertices</code> the corners around those vertices, and
+<code>"target":"selection"</code> the selected faces or vertices. Unpainted corners
+are white. <code>"remove":true</code> deletes the colours. Colours stay on their
+corners through every edit, modifiers, <code>duplicate</code> and <code>join</code>.</p>
+<pre><code>{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}</code></pre>
+<pre><code>{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}</code></pre>
+<pre><code>{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}</code></pre>
+<p>Result: <code>painted_corners</code>, plus the usual <code>counts</code> / <code>stats</code>.</p>
+<p>Errors: <code>invalid_argument</code> for a missing colour (field <code>color</code>), both
+<code>color</code> and <code>gradient</code>, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without <code>from</code>/<code>to</code> (or with <code>from</code> equal to
+<code>to</code>), or a radial one without <code>center</code>/<code>radius</code>.</p>
 <h3 id="duplicate">duplicate</h3>
 <p>Copies an object (geometry, materials, selection) to a new object, <code>name</code>
 defaulting to the source name made unique (<code>crate.1</code>). Optional
@@ -1224,6 +1441,49 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 (<code>sections[k]</code>); sections that enclose no volume (<code>sections</code>). A key of
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
+<h3 id="asset">asset</h3>
+<p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
+<code>table</code>, <code>barrel</code>, <code>crate</code> or <code>house</code>. The asset fills <code>size</code> (<code>[x, y,
+z]</code> in metres; round parts fit inside it), stands on y = 0 with its base
+centre at <code>center</code> (default origin), and is turned by <code>rotate_deg</code> about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in <code>new_tags</code>, so a
+follow-up edit selects a part with <code>{"tag":"legs"}</code>. An existing session
+material of the same name is reused as it is: <code>set_material</code> <code>wood</code> once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (<code>field</code> names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.</p>
+<div class="table"><table>
+<thead><tr><th>kind</th><th>default size</th><th>fields</th><th>tags (materials)</th></tr></thead>
+<tbody>
+<tr><td><code>chair</code></td><td>[0.45, 0.9, 0.5]</td><td><code>seat_height</code> (half the height; 0.15..0.85 of it), <code>back</code> (true; false: a stool, height = seat), <code>arms</code> (false; needs back)</td><td><code>seat</code>, <code>legs</code> (rear legs run up as back posts), <code>backrest</code>, <code>arms</code> (wood)</td></tr>
+<tr><td><code>table</code></td><td>[1.6, 0.75, 0.9]</td><td><code>shape</code> rect / round (oval when x != z), <code>apron</code> (true; rect only), <code>segments</code> (32)</td><td><code>tabletop</code>, <code>legs</code>, <code>apron</code> (wood)</td></tr>
+<tr><td><code>barrel</code></td><td>[0.6, 0.9, 0.6]</td><td><code>hoops</code> 0..=8 (4), <code>bulge</code> 0..=0.5 (0.15: middle radius / end radius - 1), <code>segments</code> (32)</td><td><code>body</code>, <code>lid</code> (the top cap, also <code>body</code>), <code>hoops</code> (wood, metal)</td></tr>
+<tr><td><code>crate</code></td><td>[0.6, 0.6, 0.6]</td><td><code>braces</code> (true)</td><td><code>body</code>, <code>frame</code>, <code>braces</code> (wood, wood_dark)</td></tr>
+<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code>, <code>roof</code>, <code>door</code>, <code>windows</code>, <code>chimney</code> (wall, roof, wood, glass, stone)</td></tr>
+</tbody></table></div>
+<p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, <code>windows</code> is the error.</p>
+<pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
+<pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>
+<p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
+none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose <code>shells</code> counts the
+parts.</p>
+<p>Errors (<code>invalid_argument</code>, <code>field</code> names it): a field the kind does not
+take; a size component outside 0.01..10000 (<code>size[1]</code>); a largest size
+more than 1000 times the smallest (<code>size</code>); a <code>center</code> component that is
+not finite or beyond half the coordinate limit (<code>center[0]</code>); a
+<code>rotate_deg</code> that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any <code>seat_height</code> with <code>back</code> false (the
+seat is then the top: set <code>size</code>'s y); <code>arms</code> without <code>back</code>; <code>apron</code> on a
+round table; <code>hoops</code>, <code>bulge</code>, <code>floors</code>, <code>windows</code> or <code>segments</code> out of
+range; windows that do not fit the wall.</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with
@@ -1338,6 +1598,26 @@ convert it);
 <code>name</code>) for an empty name or <code>builtin</code>, or a ninth font; (field <code>data</code>)
 for data over 32 MB. Builds without the <code>ttf</code> cargo
 feature answer <code>unsupported_op</code>.</p>
+<h3 id="load_image">load_image</h3>
+<p>Loads a texture image for <code>set_material</code>'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 <code>data</code>; the meshforge CLI also takes <code>"path"</code>). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+<code>export_glb</code> embeds them in the GLB. <code>uri</code> instead names an external image
+(<code>.png</code>, <code>.jpg</code>, <code>.webp</code>, <code>.ktx2</code>) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported <code>.glb</code>. <code>name</code>
+defaults to <code>image</code> (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.</p>
+<pre><code>{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}</code></pre>
+<pre><code>{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}</code></pre>
+<pre><code>{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}</code></pre>
+<p>Result: <code>{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}</code></p>
+<p>Errors: <code>invalid_argument</code> (field <code>data</code>) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field <code>path</code>) when <code>path</code>
+reaches the library instead of the CLI; (field <code>uri</code>) for an empty or
+<code>data:</code> URI or one without an image extension; (field <code>name</code>) for a 257th
+image.</p>
 <h3 id="create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</h3>
 <p>Rigging: rig a model inside the session, and re-rig it after editing it. A
 <strong>skeleton</strong> is a named list of joints; objects bound to one carry skin

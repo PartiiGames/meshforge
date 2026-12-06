@@ -21,14 +21,15 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Stitch, align / straighten islands | works |
 | UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
 | UVs | Texel density, UDIM tiles | planned |
-| Textures | Basic materials (colour, metallic, roughness) in glTF | partial |
-| Textures | PBR texture maps (base colour, normal, roughness, metallic, AO) in glTF | planned |
-| Textures | Vertex colours | planned |
+| Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
+| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
+| Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
 | Hair | Hair cards | experimental |
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
 | Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
 | Hair | Cards from strands; fur on any mesh; glTF export | planned |
+| Hair | Draw hair on a surface: painted density/length/width/clump/direction maps, and brush strokes (add, comb, cut, grow, puff, smooth) | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 
@@ -49,6 +50,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
+| Procedural | parametric props in one call: chair, table, barrel, crate, house (no Blender built-in) | works |
 | Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | constraints (IK, copy/track/limit), weight editing tools, shape keys | missing |

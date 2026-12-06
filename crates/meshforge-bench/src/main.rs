@@ -49,10 +49,14 @@ struct Args {
     /// Child mode of the memory pass: one case, one untimed op call, prints
     /// `MEM <json>` and writes nothing else.
     mem_pass: bool,
+    /// Writes the selected cases' input files (`gltf_roundtrip`) to this
+    /// directory and exits (run once before both sides; README "Textured
+    /// glTF round trip").
+    write_inputs: Option<String>,
 }
 
 fn usage() -> &'static str {
-    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]\n       env MESHFORGE_BENCH_MEM=0 skips the memory pass (one child process per case, see README \"Peak memory\")"
+    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]\n       meshforge-bench --cases cases.json [--case NAME]... --write-inputs DIR   (input files of the gltf_roundtrip cases)\n       env MESHFORGE_BENCH_MEM=0 skips the memory pass (one child process per case, see README \"Peak memory\")"
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -61,6 +65,7 @@ fn parse_args() -> Result<Args, String> {
     let mut case = Vec::new();
     let mut mesh_out = None;
     let mut mem_pass = false;
+    let mut write_inputs = None;
     let num = |s: Option<String>, f: &str| -> Result<usize, String> {
         s.ok_or(format!("{f} needs a value"))?
             .parse::<usize>()
@@ -76,11 +81,17 @@ fn parse_args() -> Result<Args, String> {
             "--out" => out = Some(it.next().ok_or("--out needs a value")?),
             "--mesh-out" => mesh_out = Some(it.next().ok_or("--mesh-out needs a value")?),
             "--mem-pass" => mem_pass = true,
+            "--write-inputs" => {
+                write_inputs = Some(it.next().ok_or("--write-inputs needs a value")?)
+            }
             "-h" | "--help" => return Err(usage().to_string()),
             x => return Err(format!("unknown option {x}\n{}", usage())),
         }
     }
-    let threads = threads.ok_or("--threads is required")?;
+    let threads = match (threads, &write_inputs) {
+        (None, Some(_)) => 1,
+        (t, _) => t.ok_or("--threads is required")?,
+    };
     if threads == 0 {
         return Err("--threads must be at least 1".into());
     }
@@ -90,13 +101,14 @@ fn parse_args() -> Result<Args, String> {
         repeat,
         warmup,
         case,
-        out: if mem_pass {
+        out: if mem_pass || write_inputs.is_some() {
             out.unwrap_or_default()
         } else {
             out.ok_or("--out is required")?
         },
         mesh_out,
         mem_pass,
+        write_inputs,
     })
 }
 
@@ -437,6 +449,8 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             );
             Ok(g)
         }
+        // gltf_roundtrip: the file comes from --write-inputs; its mesh is this sphere.
+        "pbr_glb" => Ok(gen_uv_sphere(u(&p, "segments")?, u(&p, "rings")?, 1.0)),
         // stl_import: the inner mesh, fan-triangulated (the file is written by the op).
         "stl_file" => Ok(shapes::stl_input(&gen_input(&p["mesh"])?)),
         // Boolean inputs: the first operand is a UV sphere (gen_input_b builds B).
@@ -647,6 +661,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     }
     if let Some(r) = uvparity::prepare(op, &p) {
         return r;
+    }
+    if op == "gltf_roundtrip" {
+        return gltf_roundtrip(case);
     }
     match op {
         "extrude_faces" => {
@@ -1104,6 +1121,15 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
     }
+    if op == "gltf_roundtrip" {
+        // The input file and the last repeat's output file.
+        std::fs::copy(
+            roundtrip_input(case)?,
+            dir.join(format!("{name}.input.glb")),
+        )
+        .map_err(io)?;
+        std::fs::copy(roundtrip_output(), dir.join(format!("{name}.glb"))).map_err(io)?;
+    }
     if op == "stl_export" {
         let bytes = shapes::stl_export_bytes(out)?;
         if extra["stl_bytes"].as_u64() != Some(bytes.len() as u64) {
@@ -1118,6 +1144,72 @@ fn dump_case(
             .map_err(io)?;
     }
     Ok(())
+}
+
+/// The input file of a `gltf_roundtrip` case: `$MESHFORGE_BENCH_INPUTS/<case>.glb`.
+fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::var("MESHFORGE_BENCH_INPUTS").map_err(|_| {
+        "MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first (run_farm.sh does)"
+            .to_string()
+    })?;
+    let p =
+        std::path::Path::new(&dir).join(format!("{}.glb", case["name"].as_str().unwrap_or("?")));
+    if !p.exists() {
+        return Err(format!(
+            "{} not found (meshforge-bench --write-inputs)",
+            p.display()
+        ));
+    }
+    Ok(p)
+}
+
+fn roundtrip_output() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("meshforge-bench-rt-{}.glb", std::process::id()))
+}
+
+/// `gltf_roundtrip`: read the file, import geometry, materials and images,
+/// export a GLB with them, write it (all timed, like Blender's import +
+/// export operators).
+fn gltf_roundtrip(case: &Value) -> Result<(String, Runner), String> {
+    use meshforge::io::gltf;
+    let path = roundtrip_input(case)?;
+    let sha = meshforge_bench::sha256::hex(&std::fs::read(&path).map_err(|e| e.to_string())?);
+    let out = roundtrip_output();
+    Ok((
+        "std::fs::read + io::gltf::import_with + read_material_set + export_glb_with (materials, images) + std::fs::write".into(),
+        Box::new(move |_| {
+            let (t, r) = timed(|| -> Result<_, String> {
+                let b = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let (scene, _) = gltf::import_with(&b, &gltf::ImportOptions::default(), None)
+                    .map_err(|e| e.to_string())?;
+                let set = gltf::read_material_set(&b, None).map_err(|e| e.to_string())?;
+                let nimg = set.images.len();
+                let nmat = set.materials.len();
+                let glb = gltf::export_glb_with(
+                    &scene,
+                    &gltf::ExportOptions {
+                        normals: gltf::ExportNormals::Keep,
+                        materials: set.materials,
+                        images: set.images,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                std::fs::write(&out, &glb).map_err(|e| e.to_string())?;
+                Ok((scene, glb.len(), nimg, nmat))
+            });
+            let (mut scene, len, nimg, nmat) = r?;
+            if scene.objects.len() != 1 {
+                return Err(format!("expected 1 object, got {}", scene.objects.len()));
+            }
+            let m = scene.objects.swap_remove(0).mesh;
+            Ok((
+                t,
+                m,
+                json!({ "input_sha256": sha, "glb_bytes": len, "images": nimg, "materials": nmat }),
+            ))
+        }),
+    ))
 }
 
 fn run_case(
@@ -1315,6 +1407,38 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    if let Some(dir) = &args.write_inputs {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("{dir}: {e}");
+            return ExitCode::from(2);
+        }
+        for c in &selected {
+            if c["input"]["generator"].as_str() != Some("pbr_glb") {
+                continue;
+            }
+            let name = c["name"].as_str().unwrap_or("?");
+            let path = std::path::Path::new(dir).join(format!("{name}.glb"));
+            match meshforge_bench::pbr::pbr_glb(&c["input"]["params"]) {
+                Ok(b) => {
+                    if let Err(e) = std::fs::write(&path, &b) {
+                        eprintln!("{}: {e}", path.display());
+                        return ExitCode::from(2);
+                    }
+                    println!(
+                        "INPUT {name} {} bytes sha256 {}",
+                        b.len(),
+                        meshforge_bench::sha256::hex(&b)
+                    );
+                }
+                Err(e) => {
+                    eprintln!("{name}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
 
     if args.mem_pass {
         for c in &selected {
