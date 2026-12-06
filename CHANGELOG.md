@@ -50,6 +50,31 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Hair strands** (`meshforge::strands`, always built, no dependencies):
+  curves rooted on any mesh, Blender hair-curves style. A flat,
+  documented data model (`Curves`: offsets, positions, roots on surface
+  triangles, guide index, per-strand `width` [root, tip], `melanin`,
+  `melanin_redness`, `color`). Root sampling by count or density, seeded,
+  masked by faces and per-vertex weights, stratified so density is even,
+  optional minimum spacing; `generate` (straight guides along the
+  surface normal, auto-smooth corner normals so a box's faces get
+  straight hair); `interpolate` (children blend their nearest guides with
+  modified Shepard weights, follow the surface normal, keep to their mesh
+  island; width and melanin blend too); metrics (root-density evenness,
+  child-to-guide deviation, lengths, root offset). Deterministic and
+  thread-count independent; no trigonometry, so native and wasm agree.
+- Commands `hair_generate` and `hair_interpolate`: hair objects (strands,
+  no faces) take part in undo, checkpoints, `query` (a `hair` summary),
+  scene tables (`strands`), `rename_object`, `delete_object` and
+  `export_glb`; mesh commands refuse them with a hint. Masks: `faces`,
+  `tag`, `selected`, `vertex_group` (a vertex float layer or a bone's skin
+  weights). Their own point budget (`budget_exceeded`, `limit_kind`
+  `hair_points` / `hair_points_total`).
+- glTF export of polylines (`io::gltf::LineSet`, `ExportOptions::lines`):
+  one `LINES` primitive per hair object with `_RADIUS`, and when set
+  `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; `extras.meshforge_curves`.
+- Fuzz target `strands`; `command_batch` checks hair objects too.
+
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

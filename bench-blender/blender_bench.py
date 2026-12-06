@@ -1392,6 +1392,183 @@ def glb_summary(path):
     return {"glb_vertices": verts, "glb_triangles": indices // 3}
 
 
+# --------------------------------------------------------------------------
+# Hair (hair_generate, hair_interpolate): Blender's bundled hair node groups
+# (Essentials asset file procedural_hair_node_assets.blend) used as black
+# boxes: appended by name and wired into a small wrapper node tree through
+# their public interface sockets. Their node trees are never opened.
+# Timed: evaluating the hair object (depsgraph) and reading every point
+# position (geometry nodes evaluate lazily, so reading forces the work).
+# --------------------------------------------------------------------------
+
+HAIR_ASSETS = "datafiles/assets/nodes/procedural_hair_node_assets.blend"
+
+
+def hair_group(name):
+    if name not in bpy.data.node_groups:
+        ver = "%d.%d" % bpy.app.version[:2]
+        path = os.path.join(os.path.dirname(bpy.app.binary_path), ver, HAIR_ASSETS)
+        with bpy.data.libraries.load(path) as (src, dst):
+            if name not in src.node_groups:
+                raise ValueError("%s: no node group %r" % (path, name))
+            dst.node_groups = [name]
+    return bpy.data.node_groups[name]
+
+
+def group_input(node, name, prefix=None):
+    for sock in node.inputs:
+        if sock.name == name and (prefix is None or sock.bl_idname.startswith(prefix)):
+            return sock
+    raise KeyError("%s has no input %r" % (node.name, name))
+
+
+def hair_object(name, group_name, wire):
+    """A hair curves object whose geometry nodes modifier runs `group_name`;
+    `wire(tree, group_node)` sets its inputs and returns the output socket."""
+    ob = bpy.data.objects.new(name, bpy.data.hair_curves.new(name))
+    bpy.context.scene.collection.objects.link(ob)
+    tree = bpy.data.node_groups.new(name + "_bench", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    tree.nodes.new("NodeGroupInput")
+    out = tree.nodes.new("NodeGroupOutput")
+    g = tree.nodes.new("GeometryNodeGroup")
+    g.node_tree = hair_group(group_name)
+    tree.links.new(wire(tree, g), out.inputs[0])
+    mod = ob.modifiers.new("hair", "NODES")
+    mod.node_group = tree
+    return ob
+
+
+def remove_hair_object(ob):
+    tree = ob.modifiers[0].node_group if ob.modifiers else None
+    data = ob.data
+    bpy.data.objects.remove(ob, do_unlink=True)
+    if data is not None and data.users == 0:
+        bpy.data.hair_curves.remove(data)
+    if tree is not None and tree.users == 0:
+        bpy.data.node_groups.remove(tree)
+
+
+def evaluated_curves(ob):
+    """Evaluates `ob` and reads every point position (the forced work)."""
+    ob.update_tag()
+    dg = bpy.context.evaluated_depsgraph_get()
+    cv = ob.evaluated_get(dg).data
+    pos = np.empty(len(cv.points) * 3, dtype=np.float32)
+    cv.attributes["position"].data.foreach_get("vector", pos)
+    return cv, pos
+
+
+def curve_offsets(cv):
+    off = np.empty(len(cv.curves) + 1, dtype=np.int32)
+    cv.curve_offset_data.foreach_get("value", off)
+    return off
+
+
+def write_curvefile(path, offsets, pos):
+    """.mfhc: crates/meshforge-bench/src/curvefile.rs."""
+    n = len(offsets) - 1
+    with open(path, "wb") as f:
+        f.write(b"MFHC" + struct.pack("<III", 1, n, len(pos) // 3))
+        f.write(np.asarray(offsets, dtype="<u4").tobytes())
+        f.write(np.asarray(pos, dtype="<f4").tobytes())
+
+
+def curve_counts(cv):
+    pts, n = len(cv.points), len(cv.curves)
+    return {"verts": pts, "edges": pts - n, "faces": n}
+
+
+class HairGenerate:
+    impl = ("Generate Hair Curves node group (Essentials assets) on a hair curves object, "
+            "evaluated + every point position read")
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.p = p
+        self.surface = new_object("surface", base)
+        self.area = sum(f.area for f in base.polygons)
+
+    def _wire(self, count):
+        def wire(tree, g):
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = count / self.area
+            group_input(g, "Hair Length").default_value = float(self.p.get("length", 0.1))
+            group_input(g, "Control Points").default_value = int(self.p.get("points", 8))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(self.p.get("seed", 1))
+            return g.outputs["Curves"]
+        return wire
+
+    def prepare(self, i):
+        self.obj = hair_object("hair", "Generate Hair Curves", self._wire(float(self.p["count"])))
+
+    def run(self):
+        self.cv, self.pos = evaluated_curves(self.obj)
+
+    def dump(self, path):
+        write_curvefile(path[:-len(".mfbq")] + ".mfhc", curve_offsets(self.cv), self.pos)
+
+    def finish(self):
+        c = curve_counts(self.cv)
+        self.cv = self.pos = None
+        remove_hair_object(self.obj)
+        return c, {}
+
+    def close(self):
+        remove_object(self.surface)
+
+
+class HairInterpolate(HairGenerate):
+    impl = ("Interpolate Hair Curves node group (Essentials assets) from applied Generate Hair "
+            "Curves guides, evaluated + every point position read")
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        # Guides: generated once, applied (static input, untimed).
+        self.guides = hair_object("guides", "Generate Hair Curves",
+                                  self._wire(float(self.p["guides_count"])))
+        for o in bpy.context.scene.objects:
+            o.select_set(False)
+        self.guides.select_set(True)
+        bpy.context.view_layer.objects.active = self.guides
+        bpy.ops.object.modifier_apply(modifier="hair")
+        self.guides_count = len(self.guides.data.curves)
+
+    def prepare(self, i):
+        p = self.p
+
+        def wire(tree, g):
+            info = tree.nodes.new("GeometryNodeObjectInfo")
+            info.inputs["Object"].default_value = self.guides
+            tree.links.new(info.outputs["Geometry"], group_input(g, "Geometry"))
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = float(p["count"]) / self.area
+            group_input(g, "Interpolation Guides").default_value = int(p.get("guides", 4))
+            group_input(g, "Follow Surface Normal").default_value = bool(p.get("follow_normal", True))
+            group_input(g, "Part by Mesh Islands").default_value = bool(p.get("part_by_islands", True))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(p.get("seed", 1)) + 1
+            return g.outputs["Geometry"]
+        self.obj = hair_object("children", "Interpolate Hair Curves", wire)
+
+    def dump(self, path):
+        super().dump(path)
+        gc_ = self.guides.data
+        pos = np.empty(len(gc_.points) * 3, dtype=np.float32)
+        gc_.attributes["position"].data.foreach_get("vector", pos)
+        write_curvefile(path[:-len(".mfbq")] + ".guides.mfhc", curve_offsets(gc_), pos)
+
+    def finish(self):
+        c, _ = super().finish()
+        return c, {"guides": self.guides_count}
+
+    def close(self):
+        remove_hair_object(self.guides)
+        super().close()
+
+
 OPS = {
     "extrude_faces": {"default": ExtrudeFacesEditMode, "bmesh": ExtrudeFaces},
     "subdivide_cc": {"default": SubdivideCC},
@@ -1413,6 +1590,8 @@ OPS = {
     "array": {"default": ArrayMod},
     "stl_export": {"default": StlExport},
     "stl_import": {"default": StlImport},
+    "hair_generate": {"default": HairGenerate},
+    "hair_interpolate": {"default": HairInterpolate},
 }
 
 

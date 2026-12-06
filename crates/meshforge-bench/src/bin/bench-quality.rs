@@ -866,6 +866,12 @@ fn checked_for(op: &str) -> &'static str {
         "stl_export" => {
             "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
         }
+        "hair_generate" => {
+            "strands of both: root distance to the surface, root-density evenness (CV), spacing, length vs target"
+        }
+        "hair_interpolate" => {
+            "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
+        }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
     }
 }
@@ -876,6 +882,17 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let bdir = dir.join("meshes/blender");
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);
+    if op.starts_with("hair_") {
+        let (metrics, summary, verdict, notes) = hair_case(case, &bdir, &mdir, root)?;
+        return Ok(json!({
+            "name": name, "op": op, "status": "ok",
+            "checked": checked_for(op),
+            "summary": summary,
+            "verdict": verdict,
+            "notes": notes,
+            "metrics": metrics,
+        }));
+    }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
     for p in [&bpath, &mpath] {
@@ -1012,6 +1029,143 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "notes": notes,
         "metrics": metrics,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Hair cases: the same measures on both sides' strands (.mfhc).
+// ---------------------------------------------------------------------------
+
+/// Measures of one side's strands.
+fn hair_side(
+    c: &meshforge::strands::Curves,
+    guides: Option<&meshforge::strands::Curves>,
+    bvh: &meshforge::weights::bvh::Bvh,
+    target_len: f64,
+) -> Value {
+    use meshforge::strands::metrics::{child_guide_deviation, density_stats, length_stats};
+    let roots: Vec<Point3> = (0..c.len()).map(|i| c.strand(i)[0]).collect();
+    let mut rerr: Vec<f64> = roots
+        .iter()
+        .map(|&p| bvh.closest_point_f64(p, f32::INFINITY).map_or(f64::INFINITY, |h| (h.dist2 as f64).sqrt()))
+        .collect();
+    rerr.sort_by(f64::total_cmp);
+    let n = rerr.len().max(1);
+    let d = density_stats(&roots, 8);
+    let l = length_stats(c);
+    let mut v = json!({
+        "strands": c.len(),
+        "points": c.num_points(),
+        "points_per_strand": c.uniform_points(),
+        "root_dist_max": r(*rerr.last().unwrap_or(&0.0)),
+        "root_dist_mean": r(rerr.iter().sum::<f64>() / n as f64),
+        "density_cv_k8": r(d.density_cv),
+        "min_spacing": r(d.min_spacing),
+        "mean_spacing": r(d.mean_spacing),
+        "length_min": r(l.min), "length_mean": r(l.mean), "length_max": r(l.max),
+    });
+    if target_len > 0.0 {
+        v["length_err_max"] = json!(r((l.max - target_len).abs().max((l.min - target_len).abs())));
+    }
+    if let Some(g) = guides {
+        let dev = child_guide_deviation(c, g);
+        v["guides"] = json!(g.len());
+        v["child_guide_dev_mean"] = json!(r(dev.mean));
+        v["child_guide_dev_p95"] = json!(r(dev.p95));
+    }
+    v
+}
+
+fn hair_case(
+    case: &Value,
+    bdir: &Path,
+    mdir: &Path,
+    root: &Path,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let inp = input(case, mdir, root)?;
+    let m = mesh(&inp)?;
+    let tris: Vec<[u32; 3]> = m.to_triangles();
+    let bvh = meshforge::weights::bvh::Bvh::new(m.positions(), &tris);
+    let p = &case["op_params"];
+    let interp = op == "hair_interpolate";
+    // Generate: straight strands of exactly `length` (length_random 0).
+    let target = if !interp && p["length_random"].as_f64().unwrap_or(0.0) == 0.0 {
+        p["length"].as_f64().unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let side = |dir: &Path| -> Result<Value, String> {
+        let c = CurveFile::read(&dir.join(format!("{name}.mfhc")))?.to_curves();
+        let g = if interp {
+            Some(CurveFile::read(&dir.join(format!("{name}.guides.mfhc")))?.to_curves())
+        } else {
+            None
+        };
+        Ok(hair_side(&c, g.as_ref(), &bvh, target))
+    };
+    let (b, mf) = (side(bdir)?, side(mdir)?);
+    let num = |v: &Value, k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+    let mut notes = vec![
+        "different random roots on each side: distributions are compared, not points".to_string(),
+    ];
+    let mut worse = Vec::new();
+    // NaN (a missing measure) counts as worse.
+    let le = |a: f64, b: f64| a <= b;
+    // Roots on the surface: ours within 1e-5 or no worse than Blender's.
+    let (rm, rb) = (num(&mf, "root_dist_max"), num(&b, "root_dist_max"));
+    if !le(rm, rb.max(1e-5)) {
+        worse.push(format!("root distance max {rm:.2e} vs Blender {rb:.2e}"));
+    }
+    // Density evenness: no worse than Blender's (5% slack for sampling).
+    let (dm, db) = (num(&mf, "density_cv_k8"), num(&b, "density_cv_k8"));
+    if !le(dm, db * 1.05) {
+        worse.push(format!("density CV {dm:.3} vs Blender {db:.3}"));
+    }
+    if target > 0.0 {
+        let (lm, lb) = (num(&mf, "length_err_max"), num(&b, "length_err_max"));
+        if !le(lm, lb.max(1e-5)) {
+            worse.push(format!("length error {lm:.2e} vs Blender {lb:.2e}"));
+        }
+    }
+    if interp {
+        let (gm, gb) = (num(&mf, "child_guide_dev_mean"), num(&b, "child_guide_dev_mean"));
+        if !le(gm, gb * 1.1 + 1e-4) {
+            worse.push(format!("child-guide deviation {gm:.4} vs Blender {gb:.4}"));
+        }
+        let (lm, lb) = (num(&mf, "length_max"), num(&b, "length_max"));
+        notes.push(format!("longest child {lm:.4} (Blender {lb:.4}); guides {}", p["length"]));
+    }
+    let summary = format!(
+        "roots max {:.1e} / {:.1e}, density CV {:.3} / {:.3}, min spacing {:.2e} / {:.2e}{} (ours / Blender)",
+        rm,
+        rb,
+        dm,
+        db,
+        num(&mf, "min_spacing"),
+        num(&b, "min_spacing"),
+        if interp {
+            format!(
+                ", child-guide dev {:.4} / {:.4}",
+                num(&mf, "child_guide_dev_mean"),
+                num(&b, "child_guide_dev_mean")
+            )
+        } else {
+            format!(", length err {:.1e} / {:.1e}", num(&mf, "length_err_max"), num(&b, "length_err_max"))
+        }
+    );
+    let verdict = if worse.is_empty() {
+        notes.push("no measure worse than Blender's".into());
+        "within tolerance"
+    } else {
+        notes.extend(worse);
+        "differs"
+    };
+    if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
+        notes.push(n.to_string());
+    }
+    Ok((json!({ "blender": b, "meshforge": mf }), summary, verdict.to_string(), notes))
 }
 
 // ---------------------------------------------------------------------------

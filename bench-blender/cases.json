@@ -363,6 +363,26 @@
       "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
     },
     {
+      "name": "fur_generate_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "Blender: Generate Hair Curves node group (bundled Essentials asset), Random distribution, Density = count / surface area, Viewport Amount 1; its count is random around the target" }
+    },
+    {
+      "name": "hair_interpolate_1m",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_interpolate",
+      "op_params": { "guides_count": 2000, "count": 1000000, "length": 0.1, "points": 8, "guides": 4, "follow_normal": false, "part_by_islands": true, "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "guides (untimed input): each side's own 2000 generated strands; Blender: Interpolate Hair Curves node group, Density = count / area, Interpolation Guides 4, Follow Surface Normal off on both sides (with it on, Blender 5.0.1's children on this sphere point into the surface: tips at radius 0.9, measured), Part by Mesh Islands on, Viewport Amount 1" }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

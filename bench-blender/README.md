@@ -237,6 +237,17 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
+## Hair (parity wave): generate and interpolate strands
+
+Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the UV sphere generator (128 x 64, r 1, 16,384 faces); the output is curves, so `output_counts` are curve counts (`verts` = points, `edges` = segments, `faces` = strands) and `count_tolerance` is 2% (Blender's root count is random around the target).
+
+| case | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|
+| `fur_generate_100k` | `strands::Surface::new` + `strands::generate`: 100,000 strands (exact), 8 points, length 0.1, seed 1 | a hair curves object whose geometry nodes modifier runs Blender's bundled **Generate Hair Curves** node group (Essentials asset `procedural_hair_node_assets.blend`, appended by name; its node tree is never opened): Surface = the sphere, Density = 100,000 / surface area, Hair Length 0.1, Control Points 8, Viewport Amount 1, Distribution Random (default); timed: depsgraph evaluation + reading every point position | same surface, same expected count, points and length; random roots differ, so distributions are compared |
+| `hair_interpolate_1m` | `strands::interpolate`: 1,000,000 children from 2,000 guides (each side's own generated guides, untimed), 4 guides per child, follow normal off, part by islands | **Interpolate Hair Curves** node group on a new hair object: Geometry = Object Info of the applied guides (2,000 strands from Generate Hair Curves, applied untimed), Surface = the sphere, Density = 1,000,000 / area, Interpolation Guides 4, Follow Surface Normal off, Part by Mesh Islands on, Viewport Amount 1; timed as above | same counts, guides per child and options; follow normal is off on both sides because with it on, Blender 5.0.1's children on this sphere point into the surface (tips at radius 0.9 instead of 1.1, measured with and without a UV map) |
+
+Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
+
 ## Quality check (`bench-quality`, every case)
 
 Every timed case is also a quality comparison on the same input in the same job:

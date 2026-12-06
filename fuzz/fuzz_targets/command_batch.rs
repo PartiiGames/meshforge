@@ -26,12 +26,17 @@ fn session() -> Session {
     })
 }
 
-/// Commands that would raise the budget (or touch files) are dropped.
+/// Commands that would raise the budget (or touch files) are dropped, and
+/// hair commands asking for more than a fuzz-sized count (hair has its own
+/// point cap, 32 Mi, too big to fill quickly).
 fn allowed(v: &Value) -> bool {
     match v {
         Value::Object(m) => {
             let op = m.get("op").and_then(Value::as_str).unwrap_or("");
-            op != "set_limits" && !m.contains_key("path") && m.values().all(allowed)
+            let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let hair_ok = !op.starts_with("hair_")
+                || (num("count") <= 20_000.0 && num("density") <= 20_000.0 && num("points") <= 64.0);
+            op != "set_limits" && hair_ok && !m.contains_key("path") && m.values().all(allowed)
         }
         Value::Array(a) => a.iter().all(allowed),
         _ => true,

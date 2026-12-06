@@ -66,7 +66,7 @@ through JSON commands. The same contract works natively
   An edit counts only the change to its object (subdividing one object
   counts its growth), `join` without `keep_sources` replaces its sources,
   and a command that leaves the total no higher than it was always runs.
-* **Coordinate limit.** Sizes, radii, distances, offsets, scales and
+* **Coordinate limit** (since 0.5.0). Sizes, radii, distances, offsets, scales and
   positions must be finite and within ±1e9 (`meshforge::MAX_COORDINATE`);
   beyond that `f32` positions lose all precision and products of two of
   them overflow. Most larger arguments are an `invalid_argument` naming
@@ -793,7 +793,7 @@ not change.
   less stretch.
 * `area_weight`: project charts: 0 (default) lets every face count the same
   when choosing projection directions, 1 weights them by area.
-* `quality`: auto and seam charts. `standard` (default) is fast and no worse
+* `quality` (since 0.5.0): auto and seam charts. `standard` (default) is fast and no worse
   than Blender's Smart UV Project on stretch (L2 and worst triangle),
   packing efficiency, flips and overlap on every `uv_quality` input except
   one (`cylinder_256x96` packs below Smart UV): it also
@@ -964,6 +964,9 @@ warning, and the clip uses the first one's (example under `pose`). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
+
+Hair objects export as `LINES` primitives (see `hair_generate`); the
+result's `stats.line_segments` counts their segments.
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
@@ -2065,6 +2068,86 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 (both given, no such skeleton, or nothing bound to it), `rotations` (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
+
+### hair_generate / hair_interpolate
+
+Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
+curves object. A **hair object** holds strands, not faces: it takes
+`hair_*` ops, `query`, `export_glb`, `rename_object`, `delete_object`,
+checkpoints and undo; mesh ops (and naming it as another op's operand)
+answer `invalid_argument` with a hint.
+
+`hair_generate` grows straight **guide** strands along the smooth normal
+of a mesh (Blender's Generate Hair Curves). Give `count` (exact, default
+1000) or `density` (strands per square unit of surface), a `seed`,
+`length` (default 0.1), `length_random` (0..1: lengths fall in
+`[length x (1 - length_random), length]`) and `points` per strand
+(2..1024, default 8). Roots are spread evenly: each triangle gets its
+area's share of the count rounded up or down, and roots inside a
+triangle follow a low-discrepancy sequence, so there are no random
+clumps or bald patches. Restrict where hair grows with `faces`, `tag`,
+`"selected":true` (the surface's face selection) and `vertex_group` (a
+vertex float layer, or a bone of the surface's skeleton: its skin
+weights scale the density, like a Blender vertex group); `min_distance`
+drops roots closer than that to an earlier one (Poisson-disk style).
+`radius` / `tip_radius` set each strand's width (default 0.0005 tapering
+to 0).
+
+```json
+{"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fuzz","density":40000,"length":0.02,"length_random":0.4,"points":4,"seed":7}
+```
+
+Result: `"hair":{"kind":"guides","strands":300,"points":2400,"points_per_strand":8,"surface":"head","length":[0.15,0.15,0.15],"radius":[0.0005,0.0],"colored":false}`
+plus `stats.bbox` of the strands.
+
+`hair_interpolate` adds a hair object of **child** strands from a guide
+hair object (Blender's Interpolate Hair Curves), rooted on the guides'
+surface with the same mask fields. Each child blends the shapes of its
+`guides` nearest guides (default 4; 1 copies the nearest guide) with
+weights that fall to zero smoothly as a guide leaves the neighbour set,
+so child shapes change continuously across the surface; a child on a
+guide's root copies that guide. `follow_normal` (default true) turns
+each guide's shape to the surface normal at the child's root;
+`part_by_islands` (default true) blends only guides on the child's own
+mesh island (two ears, separate eyebrows). `points` resamples (default:
+the guides'). Children blend width and melanin from their guides (and
+take `color` from the nearest one); `radius` / `tip_radius` override
+the width. Default `count`: 10 per guide.
+
+```json
+{"op":"hair_interpolate","object":"guides","name":"hair","count":20000,"guides":4}
+```
+
+Result: `"hair":{"kind":"children","strands":20000,...,"guides":"guides"}`.
+
+Export: `export_glb` writes each hair object as a node whose mesh has
+one `LINES` primitive (mode 1): `POSITION`, an index pair per segment,
+per-point `_RADIUS` (glTF allows application attributes starting with
+`_`; viewers ignore them), and when set `_MELANIN`, `_MELANIN_REDNESS`
+and `COLOR_0`. The node's `extras.meshforge_curves` holds `curves`,
+`points`, `points_per_curve`, `kind` and `surface`. three.js's
+GLTFLoader shows it as `LineSegments`. `export_stl` skips hair. A hair
+object made by these ops is replayed with the session like any other.
+
+Budget: hair counts points, not faces: at most 33,554,432 points per hair
+object and 67,108,864 for the session, checked from the arguments before
+anything is allocated (`budget_exceeded` with `limit_kind` `hair_points`
+or `hair_points_total`, and `estimated_faces` counting points).
+
+Errors: `invalid_argument` for a hair object as the surface (or a mesh
+as the guides), a mask that leaves no faces with area (field `faces`), an
+unknown `vertex_group` (the reason lists the float layers), count and
+density both given, `points`, `length`, `length_random`, `guides`,
+`min_distance` or a radius out of range; `object_exists` for a taken
+`name`; `empty_selection` for `selected` without a face selection.
 
 ## Batches
 

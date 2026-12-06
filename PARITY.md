@@ -24,9 +24,11 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Textures | Vertex colours | planned |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
 | Hair | Hair cards | experimental |
-| Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
+| Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
+| Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
 | Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
-| Hair | Cards from strands; fur on any mesh; glTF export | planned |
+| Hair | Painted groom maps and brush strokes (add, comb, cut/grow, puff, smooth, density) | planned |
+| Hair | Cards from strands; fur on any mesh | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 

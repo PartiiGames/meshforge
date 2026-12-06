@@ -39,14 +39,22 @@ impl Default for DistributeOptions {
 }
 
 /// A mesh prepared for root sampling: its triangles (from
-/// [`Mesh::triangulate`]), their faces, the vertex positions and smooth
-/// (angle-weighted) vertex normals.
+/// [`Mesh::triangulate`]), their faces, the vertex positions and corner
+/// normals: the mesh's corner `normal` layer when it has one, else
+/// auto-smooth at 30 degrees (smooth across soft edges, the face normal
+/// across hard ones), the same normals `export_glb` writes by default, so
+/// hair on a box's face stands straight up and hair on a sphere follows
+/// its curve.
 #[derive(Clone, Debug)]
 pub struct Surface {
     /// Vertex positions (by vertex slot).
     pub positions: Vec<Point3>,
-    /// Vertex normals (by vertex slot).
-    pub normals: Vec<Vec3>,
+    /// Corner normals of each triangle (same order as `tris`).
+    pub tri_normals: Vec<[Vec3; 3]>,
+    /// Corners of each face slot: `face_corners[face_start[f]..face_start[f + 1]]`
+    /// as `(vertex, normal)`, for normals of roots by face and vertex.
+    face_start: Vec<u32>,
+    face_corners: Vec<(u32, Vec3)>,
     /// Triangles: vertex ids.
     pub tris: Vec<[u32; 3]>,
     /// Face of each triangle.
@@ -58,16 +66,37 @@ pub struct Surface {
 impl Surface {
     /// Prepares `mesh`.
     pub fn new(mesh: &Mesh) -> Surface {
+        use crate::attr::{AttrDomain, NORMAL};
+        let cn: Vec<Vec3> = match mesh.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
+            Some(l) if l.len() == mesh.halfedge_slots() => l.iter().map(|&n| normalize(n)).collect(),
+            _ => crate::ops::corner_normals(mesh, crate::ops::NormalMode::Auto { angle_deg: 30.0 }),
+        };
         let ht = mesh.triangulate();
         let mut tris = Vec::with_capacity(ht.len());
         let mut tri_face = Vec::with_capacity(ht.len());
+        let mut tri_normals = Vec::with_capacity(ht.len());
         for t in &ht {
             tris.push(t.map(|h| mesh.from_vertex(h).raw()));
             tri_face.push(mesh.face(t[0]).map_or(u32::MAX, |f| f.raw()));
+            tri_normals.push(t.map(|h| cn[h.index()]));
         }
+        let mut face_start = Vec::with_capacity(mesh.face_slots() + 1);
+        let mut face_corners = Vec::with_capacity(mesh.num_halfedges() / 2 + 8);
+        for f in 0..mesh.face_slots() {
+            face_start.push(face_corners.len() as u32);
+            let f = crate::FaceId::new(f as u32);
+            if mesh.is_face_alive(f) {
+                for h in mesh.face_halfedges(f) {
+                    face_corners.push((mesh.from_vertex(h).raw(), cn[h.index()]));
+                }
+            }
+        }
+        face_start.push(face_corners.len() as u32);
         Surface {
             positions: mesh.positions().to_vec(),
-            normals: mesh.vertex_normals(),
+            tri_normals,
+            face_start,
+            face_corners,
             tris,
             tri_face,
             face_shell: mesh.shell_ids().0,
@@ -93,10 +122,23 @@ impl Surface {
         r.position(&self.positions)
     }
 
-    /// Smooth unit normal at a root (the face normal where the vertex
-    /// normals cancel).
+    /// Corner normal of vertex `v` in face `f` (zero when not found).
+    fn corner_normal(&self, f: u32, v: u32) -> Vec3 {
+        let f = f as usize;
+        if f + 1 >= self.face_start.len() {
+            return [0.0; 3];
+        }
+        let (a, b) = (self.face_start[f] as usize, self.face_start[f + 1] as usize);
+        self.face_corners[a..b]
+            .iter()
+            .find(|c| c.0 == v)
+            .map_or([0.0; 3], |c| c.1)
+    }
+
+    /// Unit normal at a root: its triangle's corner normals blended by the
+    /// barycentric weights (the face normal where they cancel).
     pub fn normal(&self, r: &SurfaceRoot) -> Vec3 {
-        let [a, b, c] = r.verts.map(|v| self.normals[v as usize]);
+        let [a, b, c] = r.verts.map(|v| self.corner_normal(r.face, v));
         let [u, v, w] = r.bary;
         let n = normalize(std::array::from_fn(|k| u * a[k] + v * b[k] + w * c[k]));
         if n != [0.0; 3] {

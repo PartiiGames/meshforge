@@ -44,6 +44,8 @@ mod tests_checkpoints;
 #[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
+mod tests_hair;
+#[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;

@@ -1,0 +1,249 @@
+//! `hair_generate` / `hair_interpolate` through the command API (fur on a
+//! sphere and a box: no characters).
+
+use super::*;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+fn err(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], false, "command {cmd} should fail: {out}");
+    out["error"].clone()
+}
+
+fn ball() -> Session {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.5,"segments":32,"rings":16}),
+    );
+    s
+}
+
+#[test]
+fn generate_and_interpolate_report_hair() {
+    let mut s = ball();
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"guides","count":200,"length":0.1,"points":6,"seed":3}),
+    );
+    assert_eq!(r["created_objects"], json!(["guides"]));
+    assert_eq!(r["hair"]["kind"], "guides");
+    assert_eq!(r["hair"]["strands"], 200);
+    assert_eq!(r["hair"]["points"], 1200);
+    assert_eq!(r["hair"]["points_per_strand"], 6);
+    assert_eq!(r["hair"]["surface"], "ball");
+    let len = r["hair"]["length"].as_array().unwrap();
+    assert!((len[2].as_f64().unwrap() - 0.1).abs() < 1e-5, "{r}");
+    let bb = &r["stats"]["bbox"];
+    assert!(bb["max"][1].as_f64().unwrap() > 0.59, "{r}");
+
+    let r = ok(&mut s, json!({"op":"hair_interpolate","object":"guides","count":5000}));
+    assert_eq!(r["created_objects"], json!(["guides_children"]));
+    assert_eq!(r["hair"]["kind"], "children");
+    assert_eq!(r["hair"]["guides"], "guides");
+    assert_eq!(r["hair"]["strands"], 5000);
+    assert_eq!(r["hair"]["points_per_strand"], 6);
+
+    // Default count: 10 per guide; query shows the summary.
+    let r = ok(&mut s, json!({"op":"hair_interpolate","object":"guides","name":"more"}));
+    assert_eq!(r["hair"]["strands"], 2000);
+    let q = ok(&mut s, json!({"op":"query","object":"more"}));
+    assert_eq!(q["hair"]["strands"], 2000, "{q}");
+    let q = ok(&mut s, json!({"op":"query","include":["bbox","counts"]}));
+    let rows = q["query"]["scene"].as_array().unwrap();
+    assert_eq!(rows[1]["strands"], 200, "{q}");
+    let q = ok(&mut s, json!({"op":"query","include":["objects"]}));
+    assert_eq!(q["query"]["objects"][2]["strands"], 5000, "{q}");
+}
+
+#[test]
+fn deterministic_undo_and_checkpoints() {
+    let mut a = ball();
+    let mut b = ball();
+    let cmd = json!({"op":"hair_generate","object":"ball","name":"h","density":2000,"seed":9,"length_random":0.5});
+    ok(&mut a, cmd.clone());
+    ok(&mut b, cmd);
+    assert_eq!(
+        a.object("h").unwrap().hair.as_ref().unwrap().curves,
+        b.object("h").unwrap().hair.as_ref().unwrap().curves
+    );
+    // density 2000 on a sphere of area ~3.13 (tessellated): ~6270.
+    let n = a.object("h").unwrap().hair.as_ref().unwrap().curves.len();
+    assert!((6000..6400).contains(&n), "{n}");
+    ok(&mut a, json!({"op":"checkpoint","name":"c"}));
+    ok(&mut a, json!({"op":"delete_object","object":"h"}));
+    assert!(a.object("h").is_none());
+    ok(&mut a, json!({"op":"undo"}));
+    assert!(a.object("h").is_some());
+    ok(&mut a, json!({"op":"rename_object","object":"h","name":"fur"}));
+    ok(&mut a, json!({"op":"restore","name":"c"}));
+    assert!(a.object("h").is_some() && a.object("fur").is_none());
+}
+
+#[test]
+fn masks_tags_selection_and_vertex_groups() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    // Tag: only the top face.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"box","name":"top","count":500,"tag":"top"}),
+    );
+    assert_eq!(r["hair"]["strands"], 500);
+    let h = s.object("top").unwrap().hair.clone().unwrap();
+    for i in 0..h.curves.len() {
+        let st = h.curves.strand(i);
+        assert!((st[0][1] - 0.5).abs() < 1e-6 && st[st.len() - 1][1] > 0.59);
+    }
+    // Explicit faces and the selection agree.
+    let top_face = h.curves.roots[0].face;
+    ok(&mut s, json!({"op":"hair_generate","object":"box","name":"f","count":50,"faces":[top_face]}));
+    ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"faces_facing":[0,1,0]}}),
+    );
+    ok(&mut s, json!({"op":"hair_generate","object":"box","name":"sel","count":50,"selected":true}));
+    for n in ["f", "sel"] {
+        let h = s.object(n).unwrap().hair.clone().unwrap();
+        assert!(h.curves.roots.iter().all(|r| r.face == top_face), "{n}");
+    }
+    // Tag and faces intersect: top AND a side face leaves nothing.
+    let e = err(
+        &mut s,
+        json!({"op":"hair_generate","object":"box","count":5,"tag":"bottom","faces":[top_face]}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "faces");
+    // Vertex group: a vertex float layer.
+    {
+        let i = s.find("box").unwrap();
+        let o = s.obj_mut(i);
+        let w: Vec<f32> = o.mesh.positions().iter().map(|p| if p[0] > 0.0 { 1.0 } else { 0.0 }).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "fuzz", crate::AttrData::F32(w)).unwrap();
+    }
+    ok(&mut s, json!({"op":"hair_generate","object":"box","name":"vg","count":300,"vertex_group":"fuzz"}));
+    let e = err(&mut s, json!({"op":"hair_generate","object":"box","vertex_group":"nope"}));
+    assert_eq!(e["field"], "vertex_group");
+    assert!(e["valid_range"].as_str().unwrap().contains("fuzz"), "{e}");
+}
+
+#[test]
+fn hair_objects_refuse_mesh_ops_and_bad_args() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"g","count":20}));
+    for cmd in [
+        json!({"op":"extrude","object":"g","distance":0.1}),
+        json!({"op":"transform","object":"g","translate":[1,0,0]}),
+        json!({"op":"duplicate","object":"g"}),
+        json!({"op":"join","objects":["ball","g"]}),
+        json!({"op":"hair_generate","object":"g"}),
+        json!({"op":"hair_interpolate","object":"ball"}),
+        json!({"op":"hair_generate","object":"ball","count":5,"density":3}),
+        json!({"op":"hair_generate","object":"ball","points":1}),
+        json!({"op":"hair_generate","object":"ball","length":0}),
+        json!({"op":"hair_generate","object":"ball","length_random":2}),
+        json!({"op":"hair_generate","object":"ball","min_distance":-1}),
+        json!({"op":"hair_generate","object":"ball","radius":-1}),
+        json!({"op":"hair_interpolate","object":"g","guides":0}),
+        json!({"op":"query","object":"g","include":["faces"]}),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["code"], "invalid_argument", "{cmd} -> {e}");
+    }
+    let e = err(&mut s, json!({"op":"hair_generate","object":"ball","name":"g"}));
+    assert_eq!(e["code"], "object_exists");
+    let e = err(&mut s, json!({"op":"hair_generate","object":"ball","selected":true}));
+    assert_eq!(e["code"], "empty_selection");
+    // The surface was deleted: interpolate says so.
+    ok(&mut s, json!({"op":"delete_object","object":"ball"}));
+    let e = err(&mut s, json!({"op":"hair_interpolate","object":"g"}));
+    assert!(e["message"].as_str().unwrap().contains("no longer exists"), "{e}");
+}
+
+#[test]
+fn hair_budget_is_checked_before_work() {
+    let mut s = ball();
+    let e = err(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","count":4000000,"points":16}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "hair_points");
+    assert_eq!(e["field"], "count");
+    let e = err(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","density":1e12}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["field"], "density");
+    assert!(s.object("hair").is_none());
+    // Coordinates past 1e9 are refused like any object.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"far","center":[9.5e8,0,0]}),
+    );
+    let e = err(&mut s, json!({"op":"hair_generate","object":"far","length":1e8,"count":200}));
+    assert_eq!(e["field"], "result", "{e}");
+}
+
+#[test]
+fn export_writes_lines_with_radius_and_colour() {
+    let mut s = ball();
+    ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"g","count":10,"points":4,"radius":0.002,"tip_radius":0.001}),
+    );
+    {
+        let i = s.find("g").unwrap();
+        let o = s.obj_mut(i);
+        let h = std::sync::Arc::make_mut(o.hair.as_mut().unwrap());
+        h.curves.melanin = vec![0.9; 10];
+    }
+    let r = ok(&mut s, json!({"op":"export_glb"}));
+    assert_eq!(r["stats"]["line_segments"], 30, "{r}");
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    let nodes = doc["nodes"].as_array().unwrap();
+    let hair = nodes.iter().find(|n| n["name"] == "g").unwrap();
+    assert_eq!(hair["extras"]["meshforge_curves"]["curves"], 10);
+    assert_eq!(hair["extras"]["meshforge_curves"]["points_per_curve"], 4);
+    let mesh = &doc["meshes"][hair["mesh"].as_u64().unwrap() as usize];
+    let prim = &mesh["primitives"][0];
+    assert_eq!(prim["mode"], 1);
+    for a in ["POSITION", "_RADIUS", "_MELANIN", "COLOR_0"] {
+        assert!(prim["attributes"].get(a).is_some(), "{a}: {prim}");
+    }
+    assert!(prim["attributes"].get("_MELANIN_REDNESS").is_none());
+    let idx = &doc["accessors"][prim["indices"].as_u64().unwrap() as usize];
+    assert_eq!(idx["count"], 60);
+    // Hair alone exports too; the ball mesh is still a triangle primitive.
+    ok(&mut s, json!({"op":"export_glb","objects":["g"]}));
+    let ball = nodes.iter().find(|n| n["name"] == "ball").unwrap();
+    assert_eq!(doc["meshes"][ball["mesh"].as_u64().unwrap() as usize]["primitives"][0]["mode"], 4);
+}
+
+#[test]
+fn interpolate_blends_widths_and_overrides() {
+    let mut s = ball();
+    ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"g","count":50,"radius":0.003,"tip_radius":0.001}),
+    );
+    ok(&mut s, json!({"op":"hair_interpolate","object":"g","name":"c","count":100}));
+    let c = s.object("c").unwrap().hair.clone().unwrap();
+    assert!(c.curves.width.iter().all(|w| (w[0] - 0.003).abs() < 1e-6 && (w[1] - 0.001).abs() < 1e-6));
+    ok(&mut s, json!({"op":"hair_interpolate","object":"g","name":"d","count":100,"tip_radius":0}));
+    let d = s.object("d").unwrap().hair.clone().unwrap();
+    assert!(d.curves.width.iter().all(|w| (w[0] - 0.003).abs() < 1e-6 && w[1] == 0.0));
+}
