@@ -901,6 +901,7 @@ fn rt_check(inp: &[u8], out: &[u8], opts: &QualityOptions) -> Result<RtCheck, St
             "normal",
             "occlusion",
             "emissive",
+            "anisotropy",
         ];
         for (k, (ti, to)) in mi.textures().iter().zip(mo.textures()).enumerate() {
             let Some(ti) = ti else { continue };
