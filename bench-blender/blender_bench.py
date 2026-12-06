@@ -1489,7 +1489,15 @@ class Cloth:
         n = len(base.vertices)
         self.free = np.ones(n, dtype=bool)
         self.free[self.pins] = False
-        self.vmass = self.density * _mesh_area(base) / n
+        # Blender's stiffness and damping act per vertex, not per area, so
+        # the true mass per area (density * area / n, tiny on a fine mesh)
+        # leaves its default cloth so over-damped that it barely moves
+        # (measured: rms 0.002 m/s instead of falling). Its dynamics depend
+        # only on force/mass, so the case uses its own default cloth vertex
+        # mass (blender.vertex_mass, 0.3 kg); gravity-driven motion does not
+        # depend on mass otherwise. The physical density is still recorded.
+        self.true_vmass = self.density * _mesh_area(base) / n
+        self.vmass = float(b.get("vertex_mass", self.true_vmass))
         self.impl = ("Cloth modifier (quality %d, collision quality %d, vertex mass %.3g kg) + Collision "
                      "modifier on %d collider(s), scene.frame_set per frame" % (
                          self.quality, self.collision_quality, self.vmass, len(self.colliders)))
@@ -1597,6 +1605,7 @@ class Cloth:
             "quality_steps": self.quality,
             "collision_quality": self.collision_quality,
             "vertex_mass": self.vmass,
+            "true_vertex_mass": self.true_vmass,
             "pins_moved": pins_moved,
         }
         remove_object(self.obj)

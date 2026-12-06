@@ -1211,7 +1211,7 @@ pub enum Command {
         /// Frames per second (default 24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fps: Option<f32>,
-        /// Solver substeps per frame (default 16; more = stiffer, slower).
+        /// Solver substeps per frame (default 32; more = stiffer, slower).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         substeps: Option<u32>,
     },

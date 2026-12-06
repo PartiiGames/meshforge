@@ -1127,7 +1127,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").at_least(0.0),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24"),
-            Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("16").range(1.0, 256.0),
+            Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"material":"cotton","frames":96}"#,
     },

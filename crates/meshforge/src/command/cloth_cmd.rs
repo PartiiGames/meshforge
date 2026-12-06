@@ -38,7 +38,7 @@ fn opt_err(e: ClothError) -> CommandError {
     match e {
         ClothError::BadOption(k, why) => {
             let hint = match k {
-                "substeps" => format!("1..={MAX_SUBSTEPS}; 16 is usually enough"),
+                "substeps" => format!("1..={MAX_SUBSTEPS}; 32 is the default"),
                 "density" => "mass per area in kg/m², e.g. 0.15 for cotton".into(),
                 "fps" => "frames per second, e.g. 24".into(),
                 _ => "a finite, non-negative number".into(),

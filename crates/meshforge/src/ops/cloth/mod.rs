@@ -81,9 +81,9 @@ pub struct ClothOptions {
     pub friction: f32,
     /// Frames per second. Default 24.
     pub fps: f32,
-    /// Substeps per frame. Default 16.
+    /// Substeps per frame. Default 32.
     pub substeps: u32,
-    /// Stretch and shear passes per substep (default 1). More passes keep a
+    /// Stretch and shear sweeps per substep (default 2: one each way). More keep a
     /// large hanging sheet from stretching at a small cost (stretch is the
     /// cheapest constraint).
     pub stretch_iterations: u32,
@@ -107,8 +107,8 @@ impl Default for ClothOptions {
             thickness: 0.005,
             friction: 0.5,
             fps: 24.0,
-            substeps: 16,
-            stretch_iterations: 1,
+            substeps: 32,
+            stretch_iterations: 2,
             attachments: true,
             rest_speed: 0.01,
         }
@@ -328,7 +328,10 @@ pub struct ClothSim {
     w: Vec<f32>,
     free: Vec<u32>,
     pinned: Vec<u32>,
-    stretch: Colored<Stretch>,
+    /// Stretch and shear constraints in mesh order (swept, not coloured).
+    stretch: Vec<Stretch>,
+    /// Direction of the next stretch sweep.
+    sweep_back: bool,
     bend: Colored<Bend>,
     iso: Colored<Iso>,
     attach: Vec<Attach>,
@@ -606,7 +609,6 @@ impl ClothSim {
             }
         }
 
-        let stretch = color(stretch, |s| [s.i, s.j, u32::MAX, u32::MAX], n);
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
         Ok(ClothSim {
@@ -619,6 +621,7 @@ impl ClothSim {
             free,
             pinned: pinned_v,
             stretch,
+            sweep_back: false,
             bend,
             iso,
             attach,
@@ -651,10 +654,10 @@ impl ClothSim {
     /// colours used.
     pub fn constraint_counts(&self) -> (usize, usize, usize, usize) {
         (
-            self.stretch.items.len(),
+            self.stretch.len(),
             self.bend.items.len() + self.iso.items.len(),
             self.attach.len(),
-            self.stretch.ranges.len() + self.bend.ranges.len() + self.iso.ranges.len(),
+            self.bend.ranges.len() + self.iso.ranges.len(),
         )
     }
 
@@ -663,7 +666,7 @@ impl ClothSim {
         self.x.len() * (12 * 4 + 4)
             + self.free.len() * 4
             + self.pinned.len() * 4
-            + self.stretch.items.len() * std::mem::size_of::<Stretch>()
+            + self.stretch.len() * std::mem::size_of::<Stretch>()
             + self.bend.items.len() * std::mem::size_of::<Bend>()
             + self.iso.items.len() * std::mem::size_of::<Iso>()
             + self.attach.len() * std::mem::size_of::<Attach>()
@@ -736,14 +739,13 @@ impl ClothSim {
             self.x[i] = add(self.x[i], scale(v, h));
         }
         let inv_h2 = 1.0 / (h * h);
+        // Stretch is swept in mesh order, alternating direction: a sweep
+        // carries a correction along a whole row of the cloth (a coloured
+        // pass moves it one edge), so a draped sheet does not sag under
+        // its own weight. Sequential, so thread-count independent.
         for _ in 0..self.opts.stretch_iterations {
-            solve_stretch(
-                &mut self.x,
-                &self.w,
-                &self.stretch,
-                inv_h2,
-                &mut self.scratch.stretch,
-            );
+            sweep_stretch(&mut self.x, &self.w, &self.stretch, inv_h2, self.sweep_back);
+            self.sweep_back = !self.sweep_back;
         }
         solve_iso(
             &mut self.x,
@@ -953,7 +955,6 @@ const PAR_COLOR: usize = 4096;
 /// Scratch space for the parallel colour passes.
 #[derive(Clone, Debug, Default)]
 struct Scratch {
-    stretch: Vec<Option<Vec3>>,
     bend: Vec<Option<(f32, [Vec3; 4])>>,
     iso: Vec<Vec3>,
     /// Per free vertex: new position, depth-weighted contact normal, depth.
@@ -1013,37 +1014,16 @@ fn bend_apply(x: &mut [Point3], w: &[f32], k: &Bend, dl: f32, g: &[Vec3; 4]) {
     }
 }
 
-#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
-fn solve_stretch(
-    x: &mut [Point3],
-    w: &[f32],
-    c: &Colored<Stretch>,
-    inv_h2: f32,
-    scratch: &mut Vec<Option<Vec3>>,
-) {
-    for &(s, e) in &c.ranges {
-        let items = &c.items[s..e];
-        #[cfg(feature = "rayon")]
-        if items.len() >= PAR_COLOR {
-            if scratch.len() < items.len() {
-                scratch.resize(items.len(), None);
-            }
-            let xr: &[Point3] = x;
-            crate::ops::util::fill(&mut scratch[..items.len()], |k| {
-                stretch_delta(xr, w, &items[k], inv_h2)
-            });
-            for (k, d) in items.iter().zip(scratch.iter()) {
-                if let Some(n) = *d {
-                    stretch_apply(x, w, k, n);
-                }
-            }
-            continue;
+fn sweep_stretch(x: &mut [Point3], w: &[f32], items: &[Stretch], inv_h2: f32, back: bool) {
+    let mut one = |k: &Stretch| {
+        if let Some(n) = stretch_delta(x, w, k, inv_h2) {
+            stretch_apply(x, w, k, n);
         }
-        for k in items {
-            if let Some(n) = stretch_delta(x, w, k, inv_h2) {
-                stretch_apply(x, w, k, n);
-            }
-        }
+    };
+    if back {
+        items.iter().rev().for_each(&mut one);
+    } else {
+        items.iter().for_each(&mut one);
     }
 }
 
