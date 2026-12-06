@@ -2189,8 +2189,8 @@ the root-to-tip line; both keep lengths by default.
 `hair_clump` pulls strands onto clump centres, more toward the tip
 (`factor`, `shape`; `tip_spread` keeps tips apart): children onto the
 guides they came from (the default), onto another hair object's strands
-(`guides`), or onto centres picked among the strands themselves, one per
-`guide_distance`.
+(`guides`), or onto centres picked among the strands themselves: one
+per occupied cube of side `guide_distance` (seeded).
 
 ```json
 {"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
