@@ -2149,6 +2149,94 @@ density both given, `points`, `length`, `length_random`, `guides`,
 `min_distance` or a radius out of range; `object_exists` for a taken
 `name`; `empty_selection` for `selected` without a face selection.
 
+### Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes
+
+Each grooms one hair object in place (one undo step), the headless
+counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
+Clump, Frizz, Curl) and its comb brush. Roots never move and point counts
+never change. Every op takes the mask fields `faces`, `tag`, `selected`
+and `vertex_group` on the hair's surface: each strand gets the strength
+of its root (a vertex group's weight blends, e.g. "longer fur on the
+back only"). Ops with `preserve_length` restore every segment's length
+afterwards, so they change shape, not length. Random parts are seeded:
+the same command gives the same strands. Results carry the `hair`
+summary.
+
+Note: grooming guides after `hair_interpolate` does not change the
+children (there is no live link): groom guides first, then interpolate,
+or groom the children.
+
+`hair_trim` sets lengths: `length` (replace) or `factor` (scale), with
+`random` shortening (0..1). The shape is kept up to the cut and a longer
+target extends the tip; the new length is exact.
+
+```json
+{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
+```
+
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) and
+`hair_straighten` (`amount`, `shape`) relax kinks and straighten toward
+the root-to-tip line; both keep lengths by default.
+
+```json
+{"op":"hair_smooth","object":"hair","iterations":20}
+```
+
+```json
+{"op":"hair_straighten","object":"hair","amount":0.5}
+```
+
+`hair_clump` pulls strands onto clump centres, more toward the tip
+(`factor`, `shape`; `tip_spread` keeps tips apart): children onto the
+guides they came from (the default), onto another hair object's strands
+(`guides`), or onto centres picked among the strands themselves, one per
+`guide_distance`.
+
+```json
+{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
+```
+
+`hair_frizz` (`distance` at the tip, `shape`, `cumulative`, `seed`) and
+`hair_curl` (`radius`, `frequency` in turns per unit length, `start`,
+`random_phase`) add frizz and coils.
+
+```json
+{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
+```
+
+```json
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":40,"preserve_length":true}
+```
+
+`hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),
+or along a direction field: `field` names a vertex vector layer of the
+surface, sampled at each root (a flow map). The direction is laid onto
+the surface plane at the root, plus `lift` (default 0.2) times the
+normal so hair does not lie inside the surface; `amount` and `shape`
+set how far segments turn. Lengths never change.
+
+```json
+{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
+```
+
+`hair_set_attributes` sets per-strand attributes: `radius` / `tip_radius`
+(the width taper), `melanin` (0 blond/white to 1 black) and
+`melanin_redness` (red tint), each with a seeded per-strand variation
+(`melanin_variation`, `redness_variation`), or a linear RGB `color`
+override (`clear_color` removes it). `export_glb` writes them as
+`_RADIUS`, `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; children made
+afterwards by `hair_interpolate` blend them from their guides.
+
+```json
+{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}
+```
+
+Errors: `invalid_argument` for a mesh as `object`, a value out of its
+range (the field and range are named), `length` with `factor`, `guides`
+with `guide_distance`, `direction` with `field`, `color` with
+`clear_color`, an unknown `field` or `vertex_group`, clumping without
+centres (field `guides`), a mask on hair whose surface was deleted.
+
 ## Batches
 
 ```json

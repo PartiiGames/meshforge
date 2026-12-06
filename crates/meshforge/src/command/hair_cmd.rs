@@ -172,7 +172,7 @@ impl Session {
     }
 
     /// Root distribution options from the count / density / mask args.
-    fn hair_distribute(
+    pub(super) fn hair_distribute(
         &self,
         surf: usize,
         count: Option<u32>,
@@ -599,6 +599,14 @@ impl Session {
             cmd,
             Command::HairGenerate { .. }
                 | Command::HairInterpolate { .. }
+                | Command::HairTrim { .. }
+                | Command::HairSmooth { .. }
+                | Command::HairStraighten { .. }
+                | Command::HairClump { .. }
+                | Command::HairFrizz { .. }
+                | Command::HairCurl { .. }
+                | Command::HairComb { .. }
+                | Command::HairSetAttributes { .. }
                 | Command::DeleteObject { .. }
                 | Command::RenameObject { .. }
                 | Command::Query { .. }

@@ -247,3 +247,140 @@ fn interpolate_blends_widths_and_overrides() {
     let d = s.object("d").unwrap().hair.clone().unwrap();
     assert!(d.curves.width.iter().all(|w| (w[0] - 0.003).abs() < 1e-6 && w[1] == 0.0));
 }
+
+// ---- grooming (slice 2) ----
+
+fn furry() -> Session {
+    let mut s = ball();
+    ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"g","count":100,"length":0.1,"points":8,"seed":1}),
+    );
+    ok(&mut s, json!({"op":"hair_interpolate","object":"g","name":"c","count":2000}));
+    s
+}
+
+fn curves(s: &Session, n: &str) -> crate::strands::Curves {
+    s.object(n).unwrap().hair.as_ref().unwrap().curves.clone()
+}
+
+#[test]
+fn trim_then_undo() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    let r = ok(&mut s, json!({"op":"hair_trim","object":"c","length":0.04}));
+    assert_eq!(r["changed_objects"], json!(["c"]));
+    let len = r["hair"]["length"].as_array().unwrap();
+    assert!((len[0].as_f64().unwrap() - 0.04).abs() < 1e-5 && (len[2].as_f64().unwrap() - 0.04).abs() < 1e-5, "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(curves(&s, "c"), before);
+    // Factor with random, and a mask: only the top half (vertex group on y).
+    {
+        let i = s.find("ball").unwrap();
+        let o = s.obj_mut(i);
+        let w: Vec<f32> = o.mesh.positions().iter().map(|p| if p[1] > 0.0 { 1.0 } else { 0.0 }).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "top", crate::AttrData::F32(w)).unwrap();
+    }
+    ok(&mut s, json!({"op":"hair_trim","object":"c","factor":0.5,"vertex_group":"top"}));
+    let c = curves(&s, "c");
+    for i in 0..c.len() {
+        let y = c.strand(i)[0][1];
+        let l = c.strand_length(i);
+        if y < -0.1 {
+            assert!((l - 0.1).abs() < 1e-5, "bottom strand {i} changed: {l}");
+        }
+        if y > 0.1 {
+            assert!((l - 0.05).abs() < 1e-5, "top strand {i}: {l}");
+        }
+    }
+    let e = err(&mut s, json!({"op":"hair_trim","object":"c","length":0.1,"factor":2}));
+    assert_eq!(e["code"], "invalid_argument");
+}
+
+#[test]
+fn shape_ops_run_and_keep_roots() {
+    let mut s = furry();
+    let roots: Vec<_> = {
+        let c = curves(&s, "c");
+        (0..c.len()).map(|i| c.strand(i)[0]).collect()
+    };
+    for cmd in [
+        json!({"op":"hair_frizz","object":"c","distance":0.02,"seed":3}),
+        json!({"op":"hair_curl","object":"c","radius":0.005,"frequency":30}),
+        json!({"op":"hair_smooth","object":"c","iterations":5}),
+        json!({"op":"hair_straighten","object":"c","amount":0.5}),
+        json!({"op":"hair_clump","object":"c","factor":0.8}),
+        json!({"op":"hair_clump","object":"g","guide_distance":0.3}),
+        json!({"op":"hair_comb","object":"c","direction":[0,-1,0],"amount":0.7}),
+    ] {
+        ok(&mut s, cmd.clone());
+        let c = curves(&s, "c");
+        c.validate().unwrap();
+        for (i, r) in roots.iter().enumerate() {
+            assert_eq!(c.strand(i)[0], *r, "{cmd}: root {i} moved");
+        }
+    }
+    // Comb keeps lengths exactly (up to rounding).
+    let c = curves(&s, "c");
+    let before: Vec<f32> = (0..c.len()).map(|i| c.strand_length(i)).collect();
+    ok(&mut s, json!({"op":"hair_comb","object":"c","direction":[1,0,0]}));
+    let c = curves(&s, "c");
+    for i in 0..c.len() {
+        assert!((c.strand_length(i) - before[i]).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn comb_field_and_clump_onto_guides() {
+    let mut s = furry();
+    {
+        let i = s.find("ball").unwrap();
+        let o = s.obj_mut(i);
+        let f: Vec<[f32; 3]> = o.mesh.positions().iter().map(|_| [0.0, -1.0, 0.0]).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "flow", crate::AttrData::Vec3(f)).unwrap();
+    }
+    ok(&mut s, json!({"op":"hair_comb","object":"c","field":"flow","lift":0.0}));
+    let e = err(&mut s, json!({"op":"hair_comb","object":"c","field":"nope"}));
+    assert_eq!(e["field"], "field");
+    // Full clump with shape 0: every child's tip lands on its guide's tip
+    // region (children shorter or equal: on the guide polyline).
+    ok(&mut s, json!({"op":"hair_clump","object":"c","factor":1,"shape":0}));
+    let c = curves(&s, "c");
+    let g = curves(&s, "g");
+    for i in (0..c.len()).step_by(97) {
+        let gi = c.guide_index[i] as usize;
+        let tip = c.strand(i)[7];
+        let gs = g.strand(gi);
+        let d = gs.iter().map(|p| crate::math::length(crate::math::sub(*p, tip))).fold(f32::MAX, f32::min);
+        assert!(d < 0.02, "child {i} tip {d} from its guide");
+    }
+    // Guides without guides of their own need guides or guide_distance.
+    let e = err(&mut s, json!({"op":"hair_clump","object":"g"}));
+    assert_eq!(e["field"], "guides");
+    let e = err(&mut s, json!({"op":"hair_frizz","object":"ball"}));
+    assert_eq!(e["field"], "object");
+}
+
+#[test]
+fn set_attributes_variation_and_export() {
+    let mut s = furry();
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_set_attributes","object":"c","radius":0.001,"tip_radius":0.0002,"melanin":0.6,"melanin_variation":0.2,"melanin_redness":0.3,"seed":4}),
+    );
+    assert_eq!(r["hair"]["colored"], true);
+    assert_eq!(r["hair"]["radius"], json!([0.001f32, 0.0002f32]));
+    let c = curves(&s, "c");
+    assert!(c.melanin.iter().all(|m| (0.4 - 1e-6..=0.8 + 1e-6).contains(m)));
+    let spread = c.melanin.iter().cloned().fold(0.0f32, f32::max) - c.melanin.iter().cloned().fold(1.0f32, f32::min);
+    assert!(spread > 0.3, "{spread}");
+    assert!(c.melanin_redness.iter().all(|r| (*r - 0.3).abs() < 1e-6));
+    ok(&mut s, json!({"op":"hair_set_attributes","object":"c","color":[0.2,0.1,0.05]}));
+    assert_eq!(curves(&s, "c").color_of(5), [0.2, 0.1, 0.05]);
+    ok(&mut s, json!({"op":"hair_set_attributes","object":"c","clear_color":true}));
+    assert!(curves(&s, "c").color.is_empty());
+    let e = err(&mut s, json!({"op":"hair_set_attributes","object":"c","melanin":2}));
+    assert_eq!(e["field"], "melanin");
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["c"]}));
+    assert!(r["stats"]["line_segments"].as_u64().unwrap() == 2000 * 7);
+}

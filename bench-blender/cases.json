@@ -383,6 +383,36 @@
       "quality": { "note": "guides (untimed input): each side's own 2000 generated strands; Blender: Interpolate Hair Curves node group, Density = count / area, Interpolation Guides 4, Follow Surface Normal off on both sides (with it on, Blender 5.0.1's children on this sphere point into the surface: tips at radius 0.9, measured), Part by Mesh Islands on, Viewport Amount 1" }
     },
     {
+      "name": "hair_trim_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16 }, "steps": [{ "op": "trim", "length": 0.06 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): each side's own 200k generated strands, 16 points, length 0.1; Blender: Trim Hair Curves, Replace Length on, Length 0.06" }
+    },
+    {
+      "name": "hair_smooth_straighten_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16, "frizz": 0.01 }, "steps": [{ "op": "smooth", "iterations": 10, "weight": 0.5 }, { "op": "straighten", "amount": 0.5 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): 200k generated strands, 16 points, frizzed 0.01 (each side its own frizz); Blender: Smooth Hair Curves (Iterations 10, Weight 0.5, Amount 1, Preserve Length) then Straighten Hair Curves (Amount 0.5, Preserve Length)" }
+    },
+    {
+      "name": "hair_clump_frizz_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16 }, "steps": [{ "op": "clump", "guide_distance": 0.1, "factor": 1.0 }, { "op": "frizz", "distance": 0.01 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): 200k generated strands, 16 points; Blender: Clump Hair Curves (Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5) then Frizz Hair Curves (Distance 0.01, Shape 0.5, Cumulative); profiles differ by design: clump strength is reported, judged on renders" }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

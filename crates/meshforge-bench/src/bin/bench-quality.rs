@@ -869,6 +869,9 @@ fn checked_for(op: &str) -> &'static str {
         "hair_generate" => {
             "strands of both: root distance to the surface, root-density evenness (CV), spacing, length vs target"
         }
+        "hair_groom" => {
+            "groomed strands of both vs their own input: roots kept, lengths (trim target / preserved), curvature before and after, tip clumping (tip vs root spacing)"
+        }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
@@ -883,7 +886,11 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);
     if op.starts_with("hair_") {
-        let (metrics, summary, verdict, notes) = hair_case(case, &bdir, &mdir, root)?;
+        let (metrics, summary, verdict, notes) = if op == "hair_groom" {
+            groom_case(case, &bdir, &mdir)?
+        } else {
+            hair_case(case, &bdir, &mdir, root)?
+        };
         return Ok(json!({
             "name": name, "op": op, "status": "ok",
             "checked": checked_for(op),
@@ -1166,6 +1173,140 @@ fn hair_case(
         notes.push(n.to_string());
     }
     Ok((json!({ "blender": b, "meshforge": mf }), summary, verdict.to_string(), notes))
+}
+
+/// Mean turning angle (degrees) at the interior points of all strands.
+fn mean_turn_deg(c: &meshforge::strands::Curves) -> f64 {
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for i in 0..c.len() {
+        for w in c.strand(i).windows(3) {
+            let a = sub(w[1].map(f64::from), w[0].map(f64::from));
+            let b = sub(w[2].map(f64::from), w[1].map(f64::from));
+            if len(a) > 0.0 && len(b) > 0.0 {
+                sum += angle_deg(a, b);
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        sum / n as f64
+    }
+}
+
+fn groom_side(inp: &meshforge::strands::Curves, out: &meshforge::strands::Curves, target: Option<f64>) -> Result<Value, String> {
+    use meshforge::strands::metrics::{density_stats, length_stats};
+    if inp.len() != out.len() {
+        return Err(format!("groomed strand count {} differs from the input's {}", out.len(), inp.len()));
+    }
+    let n = out.len();
+    let mut root_disp = 0.0f64;
+    let mut len_change = 0.0f64;
+    for i in 0..n {
+        let (a, b) = (inp.strand(i)[0], out.strand(i)[0]);
+        root_disp = root_disp.max(len(sub(a.map(f64::from), b.map(f64::from))));
+        let (li, lo) = (inp.strand_length(i) as f64, out.strand_length(i) as f64);
+        if li > 0.0 {
+            len_change = len_change.max((lo - li).abs() / li);
+        }
+    }
+    let tips: Vec<Point3> = (0..n).map(|i| *out.strand(i).last().unwrap_or(&[0.0; 3])).collect();
+    let roots: Vec<Point3> = (0..n).map(|i| out.strand(i)[0]).collect();
+    let (dt, dr) = (density_stats(&tips, 1), density_stats(&roots, 1));
+    let l = length_stats(out);
+    let mut v = json!({
+        "strands": n,
+        "points_per_strand": out.uniform_points(),
+        "root_disp_max": r(root_disp),
+        "length_change_rel_max": r(len_change),
+        "length_min": r(l.min), "length_mean": r(l.mean), "length_max": r(l.max),
+        "turn_deg_in": r(mean_turn_deg(inp)),
+        "turn_deg_out": r(mean_turn_deg(out)),
+        "tip_spacing_over_root_spacing": r(dt.mean_spacing / dr.mean_spacing.max(1e-30)),
+    });
+    if let Some(t) = target {
+        v["length_err_max"] = json!(r((l.max - t).abs().max((l.min - t).abs())));
+    }
+    Ok(v)
+}
+
+fn groom_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let steps: Vec<&str> = case["op_params"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["op"].as_str())
+        .collect();
+    let target = case["op_params"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|s| s["op"] == "trim")
+        .find_map(|s| s["length"].as_f64());
+    let side = |dir: &Path| -> Result<Value, String> {
+        let i = CurveFile::read(&dir.join(format!("{name}.input.mfhc")))?.to_curves();
+        let o = CurveFile::read(&dir.join(format!("{name}.mfhc")))?.to_curves();
+        groom_side(&i, &o, target)
+    };
+    let (b, m) = (side(bdir)?, side(mdir)?);
+    let num = |v: &Value, k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+    let le = |a: f64, b: f64| a <= b;
+    let mut notes = vec!["each side grooms its own generated input: changes are compared, not points".to_string()];
+    let mut worse = Vec::new();
+    let (rm, rb) = (num(&m, "root_disp_max"), num(&b, "root_disp_max"));
+    if !le(rm, rb.max(1e-6)) {
+        worse.push(format!("roots moved {rm:.2e} (Blender {rb:.2e})"));
+    }
+    let shape_only = steps.iter().all(|s| matches!(*s, "smooth" | "straighten"));
+    let mut judged = true;
+    if target.is_some() {
+        let (lm, lb) = (num(&m, "length_err_max"), num(&b, "length_err_max"));
+        if !le(lm, lb.max(1e-5)) {
+            worse.push(format!("length error {lm:.2e} (Blender {lb:.2e})"));
+        }
+    } else if shape_only {
+        let (cm, cb) = (num(&m, "length_change_rel_max"), num(&b, "length_change_rel_max"));
+        if !le(cm, cb.max(1e-4)) {
+            worse.push(format!("length change {cm:.2e} (Blender {cb:.2e})"));
+        }
+        let ratio = |v: &Value| num(v, "turn_deg_out") / num(v, "turn_deg_in").max(1e-12);
+        let (sm, sb) = (ratio(&m), ratio(&b));
+        notes.push(format!("curvature kept: {sm:.3} of the input's (Blender {sb:.3})"));
+        if !le(sm, sb * 1.25) {
+            worse.push(format!("smooths less: curvature ratio {sm:.3} vs Blender {sb:.3}"));
+        }
+    } else {
+        judged = false;
+        notes.push(format!(
+            "clump strength: tip spacing / root spacing {:.3} (Blender {:.3}); judged on renders by the council",
+            num(&m, "tip_spacing_over_root_spacing"),
+            num(&b, "tip_spacing_over_root_spacing")
+        ));
+    }
+    let summary = format!(
+        "roots moved {:.1e} / {:.1e}, length {:.4}..{:.4} / {:.4}..{:.4}, turn {:.2}°->{:.2}° / {:.2}°->{:.2}°, tips/roots spacing {:.3} / {:.3} (ours / Blender)",
+        rm, rb,
+        num(&m, "length_min"), num(&m, "length_max"), num(&b, "length_min"), num(&b, "length_max"),
+        num(&m, "turn_deg_in"), num(&m, "turn_deg_out"), num(&b, "turn_deg_in"), num(&b, "turn_deg_out"),
+        num(&m, "tip_spacing_over_root_spacing"), num(&b, "tip_spacing_over_root_spacing"),
+    );
+    let verdict = if !worse.is_empty() {
+        notes.extend(worse);
+        "differs"
+    } else if judged {
+        notes.push("no measure worse than Blender's".into());
+        "within tolerance"
+    } else {
+        "reported (council)"
+    };
+    if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
+        notes.push(n.to_string());
+    }
+    Ok((json!({ "blender": b, "meshforge": m }), summary, verdict.to_string(), notes))
 }
 
 // ---------------------------------------------------------------------------

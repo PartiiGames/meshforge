@@ -74,6 +74,17 @@ For game code written against rc.1, the short upgrade guide is
   one `LINES` primitive per hair object with `_RADIUS`, and when set
   `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; `extras.meshforge_curves`.
 - Fuzz target `strands`; `command_batch` checks hair objects too.
+- **Hair grooming** (`meshforge::strands::groom`, commands `hair_trim`,
+  `hair_smooth`, `hair_straighten`, `hair_clump`, `hair_frizz`,
+  `hair_curl`, `hair_comb`, `hair_set_attributes`): headless counterparts
+  of Blender's Trim / Smooth / Straighten / Clump / Frizz / Curl hair node
+  groups and its comb brush. Roots never move, point counts never change,
+  `preserve_length` restores segment lengths; per-strand strength from a
+  face / tag / selection / vertex-group mask at the roots; clump onto
+  guides, another hair object or centres picked by `guide_distance`; comb
+  along a direction or a vertex vector field (flow map); per-strand width
+  taper and melanin / redness / colour with seeded variation. Seeded and
+  thread-count independent; curl uses `libm`.
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

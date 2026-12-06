@@ -672,6 +672,8 @@ impl Session {
             // Hair objects carry strands, not faces: their point count is
             // checked by `check_hair_points` (from the same arguments).
             Command::HairGenerate { .. } | Command::HairInterpolate { .. } => None,
+            // Grooming changes strands in place: same point count.
+            Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

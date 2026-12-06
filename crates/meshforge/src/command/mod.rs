@@ -24,6 +24,7 @@ mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
 mod hair_cmd;
+mod hair_groom;
 pub mod hints;
 mod ops_ext;
 mod place_cmd;
@@ -2169,6 +2170,7 @@ impl Session {
             c @ (Command::HairGenerate { .. } | Command::HairInterpolate { .. }) => {
                 self.hair_cmd(tx, op, c)
             }
+            c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3807,6 +3809,14 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::HairGenerate { name, object, .. } | Command::HairInterpolate { name, object, .. } => {
             name.as_deref().or(Some(object))
         }
+        Command::HairTrim { object, .. }
+        | Command::HairSmooth { object, .. }
+        | Command::HairStraighten { object, .. }
+        | Command::HairClump { object, .. }
+        | Command::HairFrizz { object, .. }
+        | Command::HairCurl { object, .. }
+        | Command::HairComb { object, .. }
+        | Command::HairSetAttributes { object, .. } => Some(object),
         Command::Query { .. }
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }

@@ -1,6 +1,6 @@
 use super::metrics::{child_guide_deviation, density_stats, length_stats, root_offset_max};
 use super::*;
-use crate::math::{dot, length, sub};
+use crate::math::{add, dot, length, normalize, scale, sub};
 use crate::Mesh;
 
 fn sphere(seg: u32, rings: u32) -> Mesh {
@@ -390,4 +390,166 @@ fn attributes_default_validate_and_blend_to_children() {
     assert!(b.iter().sum::<f32>() < a.iter().sum::<f32>());
     let red = melanin_rgb(0.1, 1.0);
     assert!(red[0] / red[2] > a[0] / a[2]);
+}
+
+mod groom_tests {
+    use super::super::groom::*;
+    use super::*;
+
+    fn wavy(n: usize, m: u32) -> Curves {
+        let mut c = Curves::with_uniform(n, m);
+        for i in 0..n {
+            let x = i as f32 * 0.01;
+            for (k, p) in c.strand_mut(i).iter_mut().enumerate() {
+                let t = k as f32 / (m - 1) as f32;
+                *p = [x + 0.01 * libm::sinf(t * 12.0 + i as f32), t * 0.2, 0.01 * libm::cosf(t * 9.0)];
+            }
+        }
+        c
+    }
+
+    fn seg_lens(c: &Curves, i: usize) -> Vec<f32> {
+        c.strand(i).windows(2).map(|w| length(sub(w[1], w[0]))).collect()
+    }
+
+    #[test]
+    fn trim_sets_exact_lengths_and_keeps_roots() {
+        let mut c = wavy(50, 12);
+        let roots: Vec<_> = (0..50).map(|i| c.strand(i)[0]).collect();
+        trim(&mut c, &TrimOptions { length: Some(0.1), ..Default::default() }).unwrap();
+        for i in 0..50 {
+            assert!((c.strand_length(i) - 0.1).abs() < 1e-5, "{}", c.strand_length(i));
+            assert_eq!(c.strand(i)[0], roots[i]);
+        }
+        // Growing extends the tip; factor and random shorten per strand.
+        trim(&mut c, &TrimOptions { length: Some(0.3), ..Default::default() }).unwrap();
+        assert!((c.strand_length(7) - 0.3).abs() < 1e-5);
+        trim(&mut c, &TrimOptions { factor: 0.5, random: 0.4, seed: 3, ..Default::default() }).unwrap();
+        for i in 0..50 {
+            let l = c.strand_length(i);
+            assert!((0.15 * 0.6 - 1e-5..=0.15 + 1e-5).contains(&l), "{l}");
+        }
+        // Weight 0 keeps a strand.
+        let before = c.clone();
+        let mut w = vec![1.0; 50];
+        w[0] = 0.0;
+        trim(&mut c, &TrimOptions { length: Some(0.05), weight: w, ..Default::default() }).unwrap();
+        assert_eq!(c.strand(0), before.strand(0));
+        assert!(trim(&mut c, &TrimOptions { length: Some(-1.0), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn smooth_reduces_curvature_and_keeps_lengths() {
+        let mut c = wavy(20, 24);
+        let lens: Vec<_> = (0..20).map(|i| seg_lens(&c, i)).collect();
+        let bend = |c: &Curves| -> f32 {
+            (0..c.len())
+                .map(|i| {
+                    let p = c.strand(i);
+                    p.windows(3).map(|w| length(sub(add(w[0], w[2]), scale(w[1], 2.0)))).sum::<f32>()
+                })
+                .sum()
+        };
+        let b0 = bend(&c);
+        let mut d = c.clone();
+        smooth(&mut c, &SmoothOptions::default()).unwrap();
+        let b1 = bend(&c);
+        assert!(b1 < 0.75 * b0, "{b1} vs {b0}");
+        smooth(&mut d, &SmoothOptions { iterations: 60, ..Default::default() }).unwrap();
+        let b2 = bend(&d);
+        assert!(b2 < 0.6 * b1, "{b2} vs {b1}");
+        for i in 0..20 {
+            for (a, b) in seg_lens(&c, i).iter().zip(&lens[i]) {
+                assert!((a - b).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn straighten_full_gives_lines() {
+        let mut c = wavy(10, 16);
+        let l0: Vec<f32> = (0..10).map(|i| c.strand_length(i)).collect();
+        straighten(&mut c, &StraightenOptions::default()).unwrap();
+        for i in 0..10 {
+            let p = c.strand(i);
+            let d = normalize(sub(p[15], p[0]));
+            for q in p {
+                let v = sub(*q, p[0]);
+                assert!(length(sub(v, scale(d, dot(v, d)))) < 1e-4);
+            }
+            assert!((c.strand_length(i) - l0[i]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn clump_pulls_tips_to_centres() {
+        let mut c = Curves::with_uniform(4, 5);
+        for i in 0..4 {
+            for (k, p) in c.strand_mut(i).iter_mut().enumerate() {
+                *p = [i as f32 * 0.1, k as f32 * 0.05, 0.0];
+            }
+        }
+        let mut centre = Curves::with_uniform(1, 5);
+        for (k, p) in centre.strand_mut(0).iter_mut().enumerate() {
+            *p = [0.15, k as f32 * 0.05, 0.0];
+        }
+        let roots: Vec<_> = (0..4).map(|i| c.strand(i)[0]).collect();
+        clump(&mut c, &centre, &[0; 4], &ClumpOptions { shape: 0.0, ..Default::default() }).unwrap();
+        for i in 0..4 {
+            assert_eq!(c.strand(i)[0], roots[i]);
+            assert!(length(sub(c.strand(i)[4], [0.15, 0.2, 0.0])) < 1e-5);
+        }
+        assert!(clump(&mut c, &centre, &[1; 4], &ClumpOptions::default()).is_err());
+    }
+
+    #[test]
+    fn frizz_and_curl_are_deterministic_and_rooted() {
+        let base = wavy(30, 10);
+        let mut a = base.clone();
+        let mut b = base.clone();
+        frizz(&mut a, &FrizzOptions { seed: 5, ..Default::default() }).unwrap();
+        frizz(&mut b, &FrizzOptions { seed: 5, ..Default::default() }).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, base);
+        for i in 0..30 {
+            assert_eq!(a.strand(i)[0], base.strand(i)[0]);
+        }
+        let mut c = base.clone();
+        curl(&mut c, &CurlOptions { radius: 0.02, preserve_length: true, ..Default::default() }).unwrap();
+        for i in 0..30 {
+            assert_eq!(c.strand(i)[0], base.strand(i)[0]);
+            for (x, y) in seg_lens(&c, i).iter().zip(seg_lens(&base, i)) {
+                assert!((x - y).abs() < 1e-5);
+            }
+        }
+        assert!(curl(&mut c, &CurlOptions { radius: f32::NAN, ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn comb_lays_strands_and_keeps_lengths() {
+        // Straight up strands on the XZ plane (normal +Y), combed toward +X.
+        let mut c = Curves::with_uniform(5, 8);
+        for i in 0..5 {
+            for (k, p) in c.strand_mut(i).iter_mut().enumerate() {
+                *p = [i as f32, k as f32 * 0.01, 0.0];
+            }
+        }
+        let l0 = c.strand_length(2);
+        comb(
+            &mut c,
+            &CombOptions {
+                direction: vec![[1.0, 0.0, 0.0]],
+                normal: vec![[0.0, 1.0, 0.0]; 5],
+                lift: 0.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let p = c.strand(2);
+        assert!((c.strand_length(2) - l0).abs() < 1e-6);
+        let d = normalize(sub(p[7], p[0]));
+        assert!(d[0] > 0.9, "{d:?}");
+        // A per-strand field of the wrong size is an error.
+        assert!(comb(&mut c, &CombOptions { direction: vec![[1.0, 0.0, 0.0]; 3], ..Default::default() }).is_err());
+    }
 }

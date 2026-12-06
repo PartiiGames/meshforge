@@ -1422,9 +1422,9 @@ def group_input(node, name, prefix=None):
     raise KeyError("%s has no input %r" % (node.name, name))
 
 
-def hair_object(name, group_name, wire):
-    """A hair curves object whose geometry nodes modifier runs `group_name`;
-    `wire(tree, group_node)` sets its inputs and returns the output socket."""
+def hair_object_tree(name, build):
+    """A hair curves object with a geometry nodes modifier whose tree
+    `build(tree)` fills; it returns the socket that becomes the output."""
     ob = bpy.data.objects.new(name, bpy.data.hair_curves.new(name))
     bpy.context.scene.collection.objects.link(ob)
     tree = bpy.data.node_groups.new(name + "_bench", "GeometryNodeTree")
@@ -1432,12 +1432,37 @@ def hair_object(name, group_name, wire):
     tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     tree.nodes.new("NodeGroupInput")
     out = tree.nodes.new("NodeGroupOutput")
-    g = tree.nodes.new("GeometryNodeGroup")
-    g.node_tree = hair_group(group_name)
-    tree.links.new(wire(tree, g), out.inputs[0])
+    tree.links.new(build(tree), out.inputs[0])
     mod = ob.modifiers.new("hair", "NODES")
     mod.node_group = tree
     return ob
+
+
+def group_node(tree, group_name):
+    g = tree.nodes.new("GeometryNodeGroup")
+    g.node_tree = hair_group(group_name)
+    return g
+
+
+def hair_object(name, group_name, wire):
+    """A hair curves object whose geometry nodes modifier runs `group_name`;
+    `wire(tree, group_node)` sets its inputs and returns the output socket."""
+    return hair_object_tree(name, lambda tree: wire(tree, group_node(tree, group_name)))
+
+
+def apply_hair_modifier(ob):
+    for o in bpy.context.scene.objects:
+        o.select_set(False)
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.object.modifier_apply(modifier="hair")
+
+
+def static_positions(ob):
+    cv = ob.data
+    pos = np.empty(len(cv.points) * 3, dtype=np.float32)
+    cv.attributes["position"].data.foreach_get("vector", pos)
+    return curve_offsets(cv), pos
 
 
 def remove_hair_object(ob):
@@ -1529,11 +1554,7 @@ class HairInterpolate(HairGenerate):
         # Guides: generated once, applied (static input, untimed).
         self.guides = hair_object("guides", "Generate Hair Curves",
                                   self._wire(float(self.p["guides_count"])))
-        for o in bpy.context.scene.objects:
-            o.select_set(False)
-        self.guides.select_set(True)
-        bpy.context.view_layer.objects.active = self.guides
-        bpy.ops.object.modifier_apply(modifier="hair")
+        apply_hair_modifier(self.guides)
         self.guides_count = len(self.guides.data.curves)
 
     def prepare(self, i):
@@ -1555,10 +1576,7 @@ class HairInterpolate(HairGenerate):
 
     def dump(self, path):
         super().dump(path)
-        gc_ = self.guides.data
-        pos = np.empty(len(gc_.points) * 3, dtype=np.float32)
-        gc_.attributes["position"].data.foreach_get("vector", pos)
-        write_curvefile(path[:-len(".mfbq")] + ".guides.mfhc", curve_offsets(gc_), pos)
+        write_curvefile(path[:-len(".mfbq")] + ".guides.mfhc", *static_positions(self.guides))
 
     def finish(self):
         c, _ = super().finish()
@@ -1566,6 +1584,92 @@ class HairInterpolate(HairGenerate):
 
     def close(self):
         remove_hair_object(self.guides)
+        super().close()
+
+
+# Grooming steps -> (node group, input sockets). Blender's Generate Hair
+# Curves has no length randomness, so groom inputs are equal-length strands.
+def groom_step(tree, src, st):
+    op = st["op"]
+    if op == "trim":
+        g = group_node(tree, "Trim Hair Curves")
+        group_input(g, "Replace Length").default_value = True
+        group_input(g, "Length").default_value = float(st["length"])
+    elif op == "smooth":
+        g = group_node(tree, "Smooth Hair Curves")
+        group_input(g, "Iterations").default_value = int(st.get("iterations", 10))
+        group_input(g, "Weight").default_value = float(st.get("weight", 0.5))
+        group_input(g, "Amount").default_value = 1.0
+        group_input(g, "Preserve Length").default_value = True
+    elif op == "straighten":
+        g = group_node(tree, "Straighten Hair Curves")
+        group_input(g, "Amount").default_value = float(st.get("amount", 1.0))
+        group_input(g, "Preserve Length").default_value = True
+    elif op == "clump":
+        g = group_node(tree, "Clump Hair Curves")
+        group_input(g, "Guide Distance").default_value = float(st.get("guide_distance", 0.1))
+        group_input(g, "Existing Guide Map").default_value = False
+        group_input(g, "Factor").default_value = float(st.get("factor", 1.0))
+        group_input(g, "Shape").default_value = 0.5
+        group_input(g, "Preserve Length").default_value = False
+    elif op == "frizz":
+        g = group_node(tree, "Frizz Hair Curves")
+        group_input(g, "Distance").default_value = float(st.get("distance", 0.01))
+        group_input(g, "Shape").default_value = 0.5
+        group_input(g, "Cumulative Offset").default_value = True
+        group_input(g, "Seed").default_value = 7
+    else:
+        raise ValueError("hair_groom: unknown step %r" % op)
+    tree.links.new(src, group_input(g, "Geometry"))
+    return g.outputs["Geometry"]
+
+
+class HairGroom(HairGenerate):
+    impl = "bundled hair node groups (Trim / Smooth / Straighten / Clump / Frizz) in sequence, evaluated + every point position read"
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.p = p
+        self.steps = p["steps"]
+        self.impl = "%s (Essentials hair node groups), evaluated + every point position read" % " + ".join(
+            {"trim": "Trim", "smooth": "Smooth", "straighten": "Straighten", "clump": "Clump",
+             "frizz": "Frizz"}[s["op"]] + " Hair Curves" for s in self.steps)
+        self.surface = new_object("surface", base)
+        self.area = sum(f.area for f in base.polygons)
+        inp = p["input"]
+        frz = float(inp.get("frizz", 0.0))
+
+        def build(tree):
+            g = group_node(tree, "Generate Hair Curves")
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = float(inp["count"]) / self.area
+            group_input(g, "Hair Length").default_value = float(inp.get("length", 0.1))
+            group_input(g, "Control Points").default_value = int(inp.get("points", 8))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(p.get("seed", 1))
+            out = g.outputs["Curves"]
+            if frz > 0:
+                out = groom_step(tree, out, {"op": "frizz", "distance": frz})
+            return out
+        self.input = hair_object_tree("groom_input", build)
+        apply_hair_modifier(self.input)
+
+    def prepare(self, i):
+        def build(tree):
+            info = tree.nodes.new("GeometryNodeObjectInfo")
+            info.inputs["Object"].default_value = self.input
+            out = info.outputs["Geometry"]
+            for st in self.steps:
+                out = groom_step(tree, out, st)
+            return out
+        self.obj = hair_object_tree("groomed", build)
+
+    def dump(self, path):
+        super().dump(path)
+        write_curvefile(path[:-len(".mfbq")] + ".input.mfhc", *static_positions(self.input))
+
+    def close(self):
+        remove_hair_object(self.input)
         super().close()
 
 
@@ -1592,6 +1696,7 @@ OPS = {
     "stl_import": {"default": StlImport},
     "hair_generate": {"default": HairGenerate},
     "hair_interpolate": {"default": HairInterpolate},
+    "hair_groom": {"default": HairGroom},
 }
 
 

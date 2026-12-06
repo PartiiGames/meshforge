@@ -56,6 +56,7 @@
 //! `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`.
 
 pub mod generate;
+pub mod groom;
 pub mod interpolate;
 mod kdtree;
 pub mod metrics;
@@ -321,6 +322,21 @@ pub fn melanin_rgb(m: f32, r: f32) -> [f32; 3] {
     let light: [f32; 3] = std::array::from_fn(|k| BLOND[k] + (RED[k] - BLOND[k]) * r);
     let l = (1.0 - m) * (1.0 - m);
     std::array::from_fn(|k| DARK[k] + (light[k] - DARK[k]) * l)
+}
+
+/// For each query point, the index of the nearest of `points` (ties: the
+/// lower index); empty `points` give an empty result.
+pub fn nearest_indices(points: &[Point3], queries: &[Point3]) -> Vec<u32> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<u32> = (0..points.len() as u32).collect();
+    let tree = kdtree::KdTree::new(points, &ids);
+    crate::ops::util::collect(queries.len(), |i| {
+        let mut nb = kdtree::Nearest::default();
+        tree.nearest(queries[i], 1, &mut nb);
+        nb[0].1
+    })
 }
 
 /// Squared distance.

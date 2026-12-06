@@ -248,6 +248,18 @@ Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the
 
 Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
 
+### Grooming cases (`hair_groom`)
+
+`hair_trim_200k`, `hair_smooth_straighten_200k` and `hair_clump_frizz_200k` groom 200,000 strands (16 points, length 0.1) on the same sphere. The input is made untimed by each side (Blender: Generate Hair Curves, applied; for the smooth case followed by Frizz Hair Curves 0.01, applied), because Blender's Generate Hair Curves has no length randomness, all input strands have length 0.1. Timed: the `op_params.steps` in order; Blender wires the bundled node groups in a chain (Object Info of the applied input -> Trim / Smooth / Straighten / Clump / Frizz Hair Curves) and is timed as above.
+
+| case | steps (both sides) | Blender sockets |
+|---|---|---|
+| `hair_trim_200k` | trim to 0.06 | Trim Hair Curves: Replace Length on, Length 0.06 |
+| `hair_smooth_straighten_200k` | smooth (10 iterations, weight 0.5), straighten 0.5 | Smooth Hair Curves: Iterations 10, Weight 0.5, Amount 1, Preserve Length on; Straighten Hair Curves: Amount 0.5, Preserve Length on |
+| `hair_clump_frizz_200k` | clump (centres one per 0.1, factor 1), frizz 0.01 | Clump Hair Curves: Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5; Frizz Hair Curves: Distance 0.01, Shape 0.5, Cumulative on |
+
+Both sides write the input and the result (`<case>.input.mfhc`, `<case>.mfhc`). `bench-quality` measures, per side against its own input: root movement (must be none), lengths (trim: error against the target; smooth/straighten: largest relative length change), mean turning angle before and after (how much curvature is left: no more than 1.25x Blender's ratio), and tip spacing over root spacing (clumping). Clump and frizz profiles are each tool's own design (shape semantics differ), so `hair_clump_frizz_200k` reports its numbers with the verdict "reported (council)": it is judged on renders.
+
 ## Quality check (`bench-quality`, every case)
 
 Every timed case is also a quality comparison on the same input in the same job:

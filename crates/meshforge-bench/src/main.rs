@@ -1065,7 +1065,7 @@ fn dump_case(
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
     }
     if hair::OPS.contains(&op) {
-        hair::dump(dir, name)?;
+        hair::dump(dir, name, op)?;
     }
     if op == "stl_export" {
         let bytes = shapes::stl_export_bytes(out)?;
