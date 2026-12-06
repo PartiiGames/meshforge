@@ -643,7 +643,7 @@ fn select_paints_a_group_that_masks_other_brushes() {
     for (cmd, field) in [
         (json!({"op":"hair_stroke","object":"c","brush":"select","points":[[0,0.5,0]],"radius":0.1}), "paint_group"),
         (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","value":2,"points":[[0,0.5,0]],"radius":0.1}), "value"),
-        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}), "vertex_group"),
+        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}), "tag"),
         (json!({"op":"hair_stroke","object":"c","brush":"comb","vertex_group":"nope","points":[[0,0.5,0],[0,0.4,0]],"radius":0.1}), "vertex_group"),
     ] {
         let e = err(&mut s, cmd.clone());
@@ -682,4 +682,38 @@ fn snake_hook_and_slide_through_the_api() {
     let e = err(&mut s, json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0]],"radius":0.1}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert_eq!(e["field"], "points", "{e}");
+}
+
+#[test]
+fn add_and_density_respect_the_mask() {
+    let mut s = furry();
+    // "mane": the top cap of the ball only.
+    {
+        let i = s.find("ball").unwrap();
+        let o = s.obj_mut(i);
+        let w: Vec<f32> = o.mesh.positions().iter().map(|p| if p[1] > 0.3 { 1.0 } else { 0.0 }).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "mane", crate::AttrData::F32(w)).unwrap();
+    }
+    let n0 = curves(&s, "c").len();
+    // A big dab over the whole ball: new strands only in the mane.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"add","vertex_group":"mane","points":[[0,0,0]],"radius":2.0,"count":400,"seed":3}),
+    );
+    assert!(r["stroke"]["added"].as_u64().unwrap() > 300, "{r}");
+    let c = curves(&s, "c");
+    for i in n0..c.len() {
+        assert!(c.strand(i)[0][1] > 0.25, "new strand {i} outside the mane: {:?}", c.strand(i)[0]);
+    }
+    let below = |c: &crate::strands::Curves| (0..c.len()).filter(|&i| c.strand(i)[0][1] < 0.25).count();
+    let below_before = below(&c);
+    ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"density","vertex_group":"mane","points":[[0,0,0]],"radius":2.0,"density":40000,"seed":4}),
+    );
+    // Below the mane nothing was added or thinned.
+    assert_eq!(below(&curves(&s, "c")), below_before);
+    // select with tag names the tag field.
+    let e = err(&mut s, json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}));
+    assert_eq!(e["field"], "tag", "{e}");
 }

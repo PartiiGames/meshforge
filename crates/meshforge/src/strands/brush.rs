@@ -258,21 +258,54 @@ fn append(c: &mut Curves, mut new: Curves, nearest: &[u32]) {
 /// Comb's surface plane, Add, Density and Slide); `c.roots` must name its
 /// triangles for those.
 pub fn stroke(c: &mut Curves, surface: Option<&Surface>, s: &Stroke, brush: &Brush) -> Result<StrokeReport, StrandsError> {
-    stroke_masked(c, surface, s, brush, &[])
+    stroke_masked(c, surface, s, brush, &StrokeMask::default())
 }
 
-/// [`stroke`] limited by a per-strand mask (`mask[i]` in 0..=1 scales
-/// strand `i`'s weight, like a selection; empty: no mask).
+/// A selection that limits a stroke, like Blender's curve selection.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StrokeMask {
+    /// Per existing strand, 0..=1, scaling its weight (empty: all 1).
+    pub strands: Vec<f32>,
+    /// Faces of the surface new strands may grow on (`add`, `density`'s
+    /// fill), by face slot (`None`: all).
+    pub faces: Option<Vec<bool>>,
+    /// Per surface vertex, 0..=1, scaling where new strands grow (`None`:
+    /// all 1).
+    pub vertex_weight: Option<Vec<f32>>,
+}
+
+impl StrokeMask {
+    /// Where new strands grow: the stroke's falloff at every surface vertex
+    /// times the mask's vertex weight, and the mask's faces.
+    fn grow_options(&self, sf: &Surface, s: &Stroke) -> DistributeOptions {
+        let mut w = stroke_vertex_weights(sf, s);
+        if let Some(vw) = &self.vertex_weight {
+            for (x, m) in w.iter_mut().zip(vw.iter().chain(std::iter::repeat(&0.0))) {
+                *x *= m.clamp(0.0, 1.0);
+            }
+        }
+        DistributeOptions {
+            face_mask: self.faces.clone(),
+            vertex_weight: Some(w),
+            ..Default::default()
+        }
+    }
+}
+
+/// [`stroke`] limited by a [`StrokeMask`]: existing strands by
+/// `mask.strands`, new strands (`add`, `density`'s fill) only where the
+/// mask's faces and vertex weights allow.
 pub fn stroke_masked(
     c: &mut Curves,
     surface: Option<&Surface>,
     s: &Stroke,
     brush: &Brush,
-    mask: &[f32],
+    sel: &StrokeMask,
 ) -> Result<StrokeReport, StrandsError> {
     s.validate()?;
     c.validate()?;
     let n = c.len();
+    let mask = &sel.strands;
     if !mask.is_empty() && (mask.len() != n || mask.iter().any(|m| !(0.0..=1.0).contains(m))) {
         return Err(StrandsError::Invalid(format!("mask needs one weight in 0..=1 per strand ({n})")));
     }
@@ -367,7 +400,7 @@ pub fn stroke_masked(
             retain(c, &keep);
         }
         Brush::Add { count, length, points, seed } => {
-            rep.added = add_under(c, surface, s, *count as u64, *length, *points, *seed)?;
+            rep.added = add_under(c, surface, s, sel, *count as u64, *length, *points, *seed)?;
         }
         Brush::SnakeHook => {
             rep.touched = snake_hook(c, s, &mk)?;
@@ -396,16 +429,11 @@ pub fn stroke_masked(
             rep.removed = keep.iter().filter(|k| !**k).count();
             retain(c, &keep);
             // Fill: add the shortfall of the brush area's target count.
-            let o = DistributeOptions {
-                count: None,
-                density: *density,
-                vertex_weight: Some(stroke_vertex_weights(sf, s)),
-                ..Default::default()
-            };
+            let o = DistributeOptions { count: None, density: *density, ..sel.grow_options(sf, s) };
             let target = sf.root_count(&o)? as i64;
             let have = kept as i64;
             if target > have {
-                rep.added = add_under(c, surface, s, (target - have) as u64, 0.05, 8, *seed)?;
+                rep.added = add_under(c, surface, s, sel, (target - have) as u64, 0.05, 8, *seed)?;
             }
         }
     }
@@ -446,11 +474,13 @@ pub fn stroke_vertex_weights(sf: &Surface, s: &Stroke) -> Vec<f32> {
     crate::ops::util::collect(sf.positions.len(), |v| s.falloff.at(s.nearest(sf.positions[v]).0 / s.radius))
 }
 
-/// Adds `count` strands under the stroke.
+/// Adds `count` strands under the stroke (where `sel` allows).
+#[allow(clippy::too_many_arguments)]
 fn add_under(
     c: &mut Curves,
     surface: Option<&Surface>,
     s: &Stroke,
+    sel: &StrokeMask,
     count: u64,
     length: f32,
     points: u32,
@@ -469,9 +499,12 @@ fn add_under(
     let dist = DistributeOptions {
         count: Some(count.min(u32::MAX as u64) as u32),
         seed: seed ^ 0x5eed,
-        vertex_weight: Some(stroke_vertex_weights(sf, s)),
-        ..Default::default()
+        ..sel.grow_options(sf, s)
     };
+    // Nothing selected under the stroke: nothing to grow.
+    if sf.weighted_area(&dist)? <= 0.0 {
+        return Ok(0);
+    }
     let new = if c.is_empty() || c.roots.len() != c.len() {
         if !(length.is_finite() && length > 0.0) {
             return Err(StrandsError::Invalid(format!("length must be > 0, got {length}")));
@@ -538,24 +571,72 @@ fn snake_hook(c: &mut Curves, s: &Stroke, mask: &(impl Fn(usize) -> f32 + Sync))
             pos.push(std::array::from_fn(|a| w[0][a] + (w[1][a] - w[0][a]) * t));
         }
     }
-    // Strands with no point near the path never move.
+    // A grid of the brush positions (cells of at least the radius): a
+    // strand's first touch is found from its own points' neighbouring
+    // cells, so strands far from the path cost a few lookups, not a walk
+    // of the whole path.
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for p in &pos {
         for a in 0..3 {
-            lo[a] = lo[a].min(p[a] - s.radius);
-            hi[a] = hi[a].max(p[a] + s.radius);
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
         }
+    }
+    let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max);
+    let h = s.radius.max(1e-6 * extent);
+    let cell = |q: Point3| -> [i64; 3] { std::array::from_fn(|a| ((q[a] - lo[a]) / h).floor().clamp(-4e15, 4e15) as i64) };
+    // Steps move the points near pos[j - 1]; index the step starts.
+    let mut grid: std::collections::HashMap<[i64; 3], Vec<u32>, crate::hash::FxBuild> = Default::default();
+    for (j, q) in pos[..pos.len() - 1].iter().enumerate() {
+        grid.entry(cell(*q)).or_default().push(j as u32);
     }
     let r2 = s.radius * s.radius;
     let moved = AtomicUsize::new(0);
     groom::each_strand(c, |i, p| {
         let m = mask(i) * s.strength;
-        if m <= 0.0 || !p.iter().any(|q| (0..3).all(|a| q[a] >= lo[a] && q[a] <= hi[a])) {
+        if m <= 0.0 {
+            return;
+        }
+        // The first step whose brush reaches one of the strand's points.
+        let mut first = u32::MAX;
+        for q in p.iter().skip(1) {
+            let k = cell(*q);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(v) = grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                            for &j in v {
+                                if j < first && dist2(*q, pos[j as usize]) < r2 {
+                                    first = j;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if first == u32::MAX {
             return;
         }
         let lens: Vec<f32> = p.windows(2).map(|q| dist2(q[0], q[1]).sqrt()).collect();
+        let bbox = |p: &[Point3]| {
+            let mut b = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for q in &p[1..] {
+                for a in 0..3 {
+                    b.0[a] = b.0[a].min(q[a]);
+                    b.1[a] = b.1[a].max(q[a]);
+                }
+            }
+            b
+        };
+        let (mut blo, mut bhi) = bbox(p);
         let mut any = false;
-        for w in pos.windows(2) {
+        for w in pos[first as usize..].windows(2) {
+            // Skip steps whose brush is out of reach of the strand's box.
+            let gap2: f32 = (0..3).map(|a| (blo[a] - w[0][a]).max(w[0][a] - bhi[a]).max(0.0).powi(2)).sum();
+            if gap2 >= r2 {
+                continue;
+            }
             let d = sub(w[1], w[0]);
             let mut hit = false;
             for q in p.iter_mut().skip(1) {
@@ -568,6 +649,7 @@ fn snake_hook(c: &mut Curves, s: &Stroke, mask: &(impl Fn(usize) -> f32 + Sync))
             }
             if hit {
                 groom::restore_lengths(p, &lens);
+                (blo, bhi) = bbox(p);
                 any = true;
             }
         }

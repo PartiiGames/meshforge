@@ -628,9 +628,9 @@ impl Session {
             HairBrushArg::SnakeHook => Brush::SnakeHook,
             HairBrushArg::Slide => Brush::Slide,
             HairBrushArg::Select => {
-                let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some();
-                if has_mask {
-                    return Err(CommandError::invalid("vertex_group", "select paints paint_group; it takes no strand mask"));
+                let given = [("faces", faces.is_some()), ("tag", tag.is_some()), ("selected", selected == Some(true)), ("vertex_group", vertex_group.is_some())];
+                if let Some((f, _)) = given.iter().find(|g| g.1) {
+                    return Err(CommandError::invalid(f, "select paints paint_group; it takes no strand mask"));
                 }
                 return self.hair_paint_group(tx, op, idx, &object, &stroke, paint_group, value);
             }
@@ -683,7 +683,17 @@ impl Session {
                 "the path to drag along, or for slide its first and last points give the displacement",
             ));
         }
-        let mask = self.strand_weights(idx, &mask_args)?;
+        let strands = self.strand_weights(idx, &mask_args)?;
+        let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some();
+        let mask = if has_mask {
+            // New strands (add, density's fill) grow only where the mask
+            // allows: the same faces and vertex weights.
+            let surf = self.hair_surface_of(idx)?;
+            let d = self.hair_distribute(surf, Some(0), None, 0, None, &mask_args)?;
+            brush::StrokeMask { strands, faces: d.face_mask, vertex_weight: d.vertex_weight }
+        } else {
+            brush::StrokeMask::default()
+        };
         let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. } | Brush::Slide);
         let surface = surf.map(|s| Surface::new(&self.objects[s].mesh));
         if needs_surface && surface.is_none() {
@@ -729,6 +739,17 @@ impl Session {
         let sname = self.objects[surf].name.clone();
         let m = &self.objects[surf].mesh;
         let n = m.positions().len();
+        let o = &self.objects[surf];
+        let is_bone = o.skeleton.as_deref().and_then(|k| self.skeleton(k)).is_some_and(|sk| sk.find(&group).is_some());
+        if is_bone && m.attr(AttrDomain::Vertex, &group).is_none() {
+            // A new float layer would shadow the bone's skin weights.
+            return Err(CommandError::invalid_with(
+                "paint_group",
+                format!("{group} is a bone of {sname}'s skeleton; painting a layer of that name would hide its skin weights"),
+                "a name that is not a bone",
+                format!("pick another name, e.g. {group}_sel"),
+            ));
+        }
         let mut w: Vec<f32> = match m.attr(AttrDomain::Vertex, &group) {
             None => vec![0.0; n],
             Some(AttrData::F32(v)) if v.len() == n => v.clone(),

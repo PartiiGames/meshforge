@@ -2471,7 +2471,8 @@ a `strength`. Each strand's strength is the falloff of its root's
 distance to the line; the comb direction is the line's direction. The
 mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
 but `select` to the strands rooted there (a vertex group scales the
-strength), like Blender's curve selection. One stroke is one undo step
+strength), like Blender's curve selection; `add` and `density` also grow
+new strands only there. One stroke is one undo step
 and is deterministic.
 
 | `brush` | does | fields |
@@ -2519,8 +2520,9 @@ per-strand strength at the roots, and `hair_generate` takes
 Errors: `invalid_argument` for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
 `cut` without `length`, `density` without `density`, `select` without
-`paint_group` (or with a mask, or naming a layer that is not a vertex
-float layer), `snake_hook` or `slide` with a one-point stroke, a value out
+`paint_group` (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
 of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
 

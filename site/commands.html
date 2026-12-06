@@ -1962,7 +1962,8 @@ a <code>strength</code>. Each strand's strength is the falloff of its root's
 distance to the line; the comb direction is the line's direction. The
 mask fields <code>faces</code>, <code>tag</code>, <code>selected</code> and <code>vertex_group</code> limit any brush
 but <code>select</code> to the strands rooted there (a vertex group scales the
-strength), like Blender's curve selection. One stroke is one undo step
+strength), like Blender's curve selection; <code>add</code> and <code>density</code> also grow
+new strands only there. One stroke is one undo step
 and is deterministic.</p>
 <div class="table"><table>
 <thead><tr><th><code>brush</code></th><th>does</th><th>fields</th></tr></thead>
@@ -1996,8 +1997,9 @@ per-strand strength at the roots, and <code>hair_generate</code> takes
 <p>Errors: <code>invalid_argument</code> for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
 <code>cut</code> without <code>length</code>, <code>density</code> without <code>density</code>, <code>select</code> without
-<code>paint_group</code> (or with a mask, or naming a layer that is not a vertex
-float layer), <code>snake_hook</code> or <code>slide</code> with a one-point stroke, a value out
+<code>paint_group</code> (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), <code>snake_hook</code> or <code>slide</code> with a one-point stroke, a value out
 of range; <code>budget_exceeded</code> (<code>hair_points</code>) when <code>add</code> or <code>density</code> would
 pass the hair point cap.</p>
 <h2 id="batches">Batches</h2>

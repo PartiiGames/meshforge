@@ -153,8 +153,9 @@ For game code written against rc.1, the short upgrade guide is
   (selection paint: paints a surface vertex group, `paint_group` toward
   `value`, one undo step on the surface). Every brush but `select` takes
   the mask fields `faces`, `tag`, `selected` and `vertex_group`, so a
-  painted selection limits later strokes as in Blender. Library:
-  `brush::stroke_masked`, `brush::paint_vertex_weights`,
+  painted selection limits later strokes as in Blender (`add` and
+  `density` grow new strands only inside the mask). Library:
+  `brush::stroke_masked` + `StrokeMask`, `brush::paint_vertex_weights`,
   `Brush::{SnakeHook, Slide}`. Fuzz target `strands` covers them.
 - Painted maps: `hair_generate` `length_group` (a vertex group scales
   lengths: long fur on the back, short on the face); a mask on

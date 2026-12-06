@@ -147,7 +147,8 @@ fuzz_target!(|data: &[u8]| {
                     }
                 };
                 let mask: Vec<f32> = if b.below(2) == 0 { Vec::new() } else { (0..c.len()).map(|_| b.f32_in(0.0, 1.0)).collect() };
-                stroke_masked(c, Some(&surface), &st, &br, &mask).map(|_| ())
+                let faces: Option<Vec<bool>> = if b.below(2) == 0 { None } else { Some((0..surface.face_shell.len()).map(|_| b.below(2) == 0).collect()) };
+                stroke_masked(c, Some(&surface), &st, &br, &StrokeMask { strands: mask, faces, vertex_weight: None }).map(|_| ())
             }
         };
         r.map(|_| set_changed).map_err(|_| ())

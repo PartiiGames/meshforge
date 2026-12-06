@@ -744,6 +744,35 @@ mod brush_tests {
     }
 
     #[test]
+    fn snake_hook_long_diagonal_stroke_is_fast() {
+        let m = grid(64);
+        let s = Surface::new(&m);
+        let mut c = generate(
+            &s,
+            &GenerateOptions {
+                distribute: DistributeOptions { count: Some(200_000), seed: 3, ..Default::default() },
+                length: 0.05,
+                points: 8,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (n, t) = frame(&c);
+        let t2 = crate::math::cross(n, t);
+        // Corner to corner, a small radius: thousands of steps, and the
+        // path's box covers every strand.
+        let a: [f32; 3] = std::array::from_fn(|k| -t[k] - t2[k] + 0.04 * n[k]);
+        let b: [f32; 3] = std::array::from_fn(|k| t[k] + t2[k] + 0.04 * n[k]);
+        let st = Stroke { points: vec![a, b], radius: 0.004, falloff: Falloff::Smooth, strength: 1.0 };
+        let t = std::time::Instant::now();
+        let r = stroke(&mut c, Some(&s), &st, &Brush::SnakeHook).unwrap();
+        // The whole-path filter took about 1e10 point tests here (minutes);
+        // the step grid is well under a second in release.
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+        assert!(r.touched > 0, "{r:?}");
+    }
+
+    #[test]
     fn slide_moves_roots_along_the_surface() {
         let (s, mut c) = furry_grid();
         let before = c.clone();
@@ -779,10 +808,35 @@ mod brush_tests {
         let (s, mut c) = furry_grid();
         let before = c.clone();
         let zero = vec![0.0; c.len()];
-        let r = stroke_masked(&mut c, Some(&s), &line(), &Brush::Comb { lift: 0.0 }, &zero).unwrap();
+        let r = stroke_masked(&mut c, Some(&s), &line(), &Brush::Comb { lift: 0.0 }, &StrokeMask { strands: zero, ..Default::default() }).unwrap();
         assert_eq!(r.touched, 0);
         assert_eq!(c, before);
-        assert!(stroke_masked(&mut c, Some(&s), &line(), &Brush::Puff, &[1.0]).is_err());
+        assert!(stroke_masked(&mut c, Some(&s), &line(), &Brush::Puff, &StrokeMask { strands: vec![1.0], ..Default::default() }).is_err());
+        // New strands grow only where the mask's vertex weights allow:
+        // the x > 0 half of the grid.
+        let vw: Vec<f32> = s.positions.iter().map(|p| if p[0] > 0.0 { 1.0 } else { 0.0 }).collect();
+        let sel = StrokeMask { vertex_weight: Some(vw.clone()), ..Default::default() };
+        let n0 = c.len();
+        let r = stroke_masked(&mut c, Some(&s), &line(), &Brush::Add { count: 300, length: 0.1, points: 6, seed: 4 }, &sel).unwrap();
+        assert!(r.added > 200, "{r:?}");
+        for i in n0..c.len() {
+            assert!(c.strand(i)[0][0] > -0.13, "new strand {i} outside the mask at {:?}", c.strand(i)[0]);
+        }
+        let n1 = c.len();
+        stroke_masked(&mut c, Some(&s), &line(), &Brush::Density { density: 20000.0, seed: 5 }, &sel).unwrap();
+        let mut added_left = 0;
+        for i in 0..c.len() {
+            let x = c.strand(i)[0][0];
+            if i >= n1 && x < -0.13 {
+                added_left += 1;
+            }
+        }
+        // Density keeps strand order of survivors then appends: check the
+        // tail only grew on the right.
+        assert_eq!(added_left, 0);
+        let none = StrokeMask { vertex_weight: Some(vec![0.0; s.positions.len()]), ..Default::default() };
+        let r = stroke_masked(&mut c, Some(&s), &line(), &Brush::Add { count: 50, length: 0.1, points: 6, seed: 6 }, &none).unwrap();
+        assert_eq!(r.added, 0);
         // Selection paint: a dab at the origin.
         let mut w = vec![0.0; s.positions.len()];
         let dab = Stroke { points: vec![[0.0; 3]], radius: 0.3, falloff: Falloff::Linear, strength: 1.0 };
