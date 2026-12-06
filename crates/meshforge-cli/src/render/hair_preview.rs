@@ -21,14 +21,42 @@ pub struct HairItem {
     pub sigma: Vec<[f32; 3]>,
 }
 
+/// Most strand points the preview draws over all hair objects of one
+/// render. A session can hold up to 2^26 points; the strand renderer keeps
+/// ~60 bytes per point per view, so past this budget the preview draws an
+/// evenly spread subset of the strands (see [`preview_stride`]).
+pub const PREVIEW_MAX_POINTS: usize = 2_000_000;
+
+/// Keep every `stride`-th strand of every hair object so the preview stays
+/// within [`PREVIEW_MAX_POINTS`] (1: all strands). Depends only on the
+/// point counts, so the same session always previews the same strands.
+pub fn preview_stride<'a>(curves: impl IntoIterator<Item = &'a Curves>) -> usize {
+    let total: usize = curves.into_iter().map(|c| c.positions.len()).sum();
+    total.div_ceil(PREVIEW_MAX_POINTS).max(1)
+}
+
 impl HairItem {
-    pub fn from_curves(c: &Curves) -> HairItem {
+    /// Flattens `c`, keeping strands `0, stride, 2 stride, ...`. A kept
+    /// strand stands for `stride` strands: its radius grows by
+    /// `sqrt(stride)`, which keeps the groom's look closest to drawing every
+    /// strand (full widening over-darkens it with opaque wide ribbons).
+    pub fn from_curves(c: &Curves, stride: usize) -> HairItem {
+        let stride = stride.max(1);
         let n = c.offsets.len().saturating_sub(1);
         let mat = HairMaterial::default();
-        let mut radius = Vec::with_capacity(c.positions.len());
-        let mut sigma = Vec::with_capacity(n);
-        for i in 0..n {
-            radius.extend(c.radius_at(i).into_iter().map(|r| r.max(0.0)));
+        let widen = (stride as f32).sqrt();
+        let mut offsets = vec![0u32];
+        let mut pos = Vec::with_capacity(c.positions.len() / stride + 1);
+        let mut radius = Vec::with_capacity(c.positions.len() / stride + 1);
+        let mut sigma = Vec::with_capacity(n / stride + 1);
+        for i in (0..n).step_by(stride) {
+            let (a, b) = (c.offsets[i] as usize, c.offsets[i + 1] as usize);
+            if b > c.positions.len() || a > b {
+                continue;
+            }
+            pos.extend_from_slice(&c.positions[a..b]);
+            radius.extend(c.radius_at(i).into_iter().map(|r| r.max(0.0) * widen));
+            offsets.push(pos.len() as u32);
             sigma.push(match c.color.get(i) {
                 Some(&rgb) => hs::sigma_a_from_color(rgb, mat.radial_roughness),
                 None => hs::sigma_a_from_melanin_amount(
@@ -37,7 +65,7 @@ impl HairItem {
                 ),
             });
         }
-        HairItem { offsets: c.offsets.clone(), pos: c.positions.clone(), radius, sigma }
+        HairItem { offsets, pos, radius, sigma }
     }
 }
 
@@ -116,4 +144,46 @@ pub fn overlay(cv: &mut Canvas, hair: &[&HairItem], meshes: &[MeshRef], f: &Fram
             cv.rgb[j] = lin_to_srgb(srgb_to_lin(cv.rgb[j]) * (1.0 - a) + srgb_to_lin(rgb[j]));
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comb(strands: usize, points: usize) -> Curves {
+        let mut c = Curves::new();
+        for i in 0..strands {
+            for k in 0..points {
+                c.positions.push([i as f32 * 1e-3, k as f32 * 1e-2, 0.0]);
+            }
+            c.offsets.push(c.positions.len() as u32);
+        }
+        c
+    }
+
+    #[test]
+    fn preview_caps_strand_points_deterministically() {
+        let small = comb(100, 10);
+        assert_eq!(preview_stride([&small]), 1);
+        let all = HairItem::from_curves(&small, 1);
+        assert_eq!(all.offsets.len(), 101);
+        assert_eq!(all.pos.len(), 1000);
+        assert_eq!(all.radius[0], DEFAULT_WIDTH_ROOT);
+        // Two objects over the budget together: one stride for both.
+        let big = comb(PREVIEW_MAX_POINTS / 8 + 7, 8);
+        let s = preview_stride([&big, &small]);
+        assert_eq!(s, 2);
+        let a = HairItem::from_curves(&big, s);
+        let b = HairItem::from_curves(&big, s);
+        assert_eq!(a.pos, b.pos);
+        assert_eq!(a.offsets.len() - 1, big.len().div_ceil(2));
+        assert!(a.pos.len() + HairItem::from_curves(&small, s).pos.len() <= PREVIEW_MAX_POINTS);
+        // Kept strands are every other one, sqrt(2) times as wide.
+        assert_eq!(a.pos[8], big.positions[16]);
+        assert_eq!(a.radius[0], 2f32.sqrt() * DEFAULT_WIDTH_ROOT);
+        assert_eq!(*a.offsets.last().unwrap() as usize, a.pos.len());
+        assert_eq!(a.sigma.len(), a.offsets.len() - 1);
+    }
+
+    const DEFAULT_WIDTH_ROOT: f32 = meshforge::strands::DEFAULT_WIDTH[0];
 }

@@ -34,7 +34,9 @@
 //! 2008, "Dual scattering approximation for fast multiple scattering in
 //! hair"). The deep opacity map gives the expected number of fibres n
 //! between a point and the light; light scattered forward through them
-//! arrives attenuated by d_f a_f^n and spread longitudinally by n beta_f^2,
+//! arrives attenuated by d_f exp(-n (1 - a_f)) (the fibres crossed follow a
+//! Poisson law; boosted by 1 / (1 - g a_f) for the repeated scattering
+//! around the point) and spread longitudinally by n beta_f^2,
 //! and the fibres around add a local backscattering lobe f_back. The
 //! fibre's average forward and backward attenuations a_f, a_b are
 //! precomputed per material by integrating the fibre model above.
@@ -268,17 +270,6 @@ fn log_i0(x: f32) -> f32 {
     }
 }
 
-/// d'Eon et al. 2011 longitudinal scattering.
-fn mp(cos_ti: f32, cos_to: f32, sin_ti: f32, sin_to: f32, v: f32) -> f32 {
-    let a = cos_ti * cos_to / v;
-    let b = sin_ti * sin_to / v;
-    if v <= 0.1 {
-        (log_i0(a) - b - 1.0 / v + std::f32::consts::LN_2 + (1.0 / (2.0 * v)).ln()).exp()
-    } else {
-        (-b).exp() * i0(a) / ((1.0 / v).sinh() * 2.0 * v)
-    }
-}
-
 fn fr_dielectric(cos_i: f32, eta: f32) -> f32 {
     let cos_i = cos_i.clamp(-1.0, 1.0);
     let (ei, et, ci) = if cos_i > 0.0 { (1.0, eta, cos_i) } else { (eta, 1.0, -cos_i) };
@@ -364,9 +355,15 @@ impl std::hash::Hasher for IdHash {
 /// Table size of the dual-scattering attenuations (normal incidence: the
 /// grazing entries over-brighten hanging hair against Cycles).
 const DS_N: usize = 1;
-/// Dual scattering density factors (Zinke et al. use 0.7).
-const DS_DF: f32 = 0.55;
+/// Dual scattering density factors (Zinke et al. use 0.7; fitted to
+/// Cycles on the hair-score grooms).
+const DS_DF: f32 = 0.2;
 const DS_DB: f32 = 0.45;
+/// Gain of the repeated forward scattering in the multiple-scattering
+/// colour: the scattered light is boosted by 1 / (1 - DS_GEO a_f) per
+/// channel (a geometric series of further fibre crossings), so dark hair
+/// keeps the saturated brown Cycles' path tracing gives it.
+const DS_GEO: f32 = 0.6;
 
 fn gauss1(x: f32, var: f32) -> f32 {
     let v = var.max(1e-4);
@@ -759,6 +756,16 @@ const OPAQUE_O: f32 = 60.0;
 const LAYERS: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
 const NL: usize = 8;
 
+/// An opaque surface facing a dome map's direction, at one texel.
+#[derive(Clone, Copy, Debug)]
+struct Surf {
+    z: f32,
+    albedo: [f32; 3],
+    n: Vec3,
+}
+
+const NO_SURF: Surf = Surf { z: f32::INFINITY, albedo: [0.0; 3], n: [0.0; 3] };
+
 struct DeepMap {
     dir: Vec3,
     right: Vec3,
@@ -773,8 +780,8 @@ struct DeepMap {
     /// Dome maps only: per texel, the first opaque surface's albedo and its
     /// unit normal facing the dome (empty for light maps), then its
     /// outgoing radiance (see [`DeepMap::light_bounce`]).
-    surf: Vec<([f32; 3], Vec3)>,
-    bounce: Vec<[f32; 3]>,
+    surf: Vec<[Surf; 2]>,
+    bounce: Vec<[[f32; 3]; 2]>,
 }
 
 impl DeepMap {
@@ -814,7 +821,7 @@ impl DeepMap {
             z0: vec![f32::INFINITY; res * res],
             zop: vec![f32::INFINITY; res * res],
             layers: vec![[0.0; NL]; res * res],
-            surf: if with_surf { vec![([0.0; 3], [0.0; 3]); res * res] } else { Vec::new() },
+            surf: if with_surf { vec![[NO_SURF; 2]; res * res] } else { Vec::new() },
             bounce: Vec::new(),
         };
         // Opaque depth.
@@ -829,19 +836,29 @@ impl DeepMap {
                 .collect();
             for t in it.tris {
                 let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
-                // Face normal turned towards the dome side (-depth).
+                // Faces whose outward normal (counter-clockwise winding)
+                // points at the dome: the surfaces a point looking that way
+                // can see; the two nearest per texel, a few texels apart.
                 let (pa, pb, pc) = (it.pos[t[0] as usize], it.pos[t[1] as usize], it.pos[t[2] as usize]);
-                let mut n = normalize(cross(sub(pb, pa), sub(pc, pa)));
-                if dot(n, m.dir) < 0.0 {
-                    n = scale(n, -1.0);
-                }
+                let n = normalize(cross(sub(pb, pa), sub(pc, pa)));
+                let facing = dot(n, m.dir) > 0.0;
+                let gap = 3.0 * m.texel;
                 raster_tri(a, b, c, 0, res, 0, res, |x, y, w0, w1, w2| {
                     let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
                     let k = y * res + x;
                     if z < m.zop[k] {
                         m.zop[k] = z;
-                        if with_surf {
-                            m.surf[k] = (it.albedo, n);
+                    }
+                    if with_surf && facing {
+                        let new = Surf { z, albedo: it.albedo, n };
+                        let l = &mut m.surf[k];
+                        if z < l[0].z {
+                            if l[0].z - z > gap {
+                                l[1] = l[0];
+                            }
+                            l[0] = new;
+                        } else if z - l[0].z > gap && z < l[1].z {
+                            l[1] = new;
                         }
                     }
                 });
@@ -942,6 +959,11 @@ impl DeepMap {
         if z > self.zop[k] + op_bias {
             return OPAQUE_O;
         }
+        self.texel_hair(k, z)
+    }
+
+    /// Hair optical depth at texel `k` down to depth `z` (meshes ignored).
+    fn texel_hair(&self, k: usize, z: f32) -> f32 {
         let z0 = self.z0[k];
         if !z0.is_finite() || z <= z0 {
             return 0.0;
@@ -993,27 +1015,27 @@ impl DeepMap {
         if self.surf.is_empty() {
             return;
         }
-        let mut out = vec![[0.0f32; 3]; self.res * self.res];
+        let mut out = vec![[[0.0f32; 3]; 2]; self.res * self.res];
         for (k, o) in out.iter_mut().enumerate() {
-            let z = self.zop[k];
-            if !z.is_finite() {
-                continue;
-            }
-            let (alb, n) = self.surf[k];
-            let (x, y) = (k % self.res, k / self.res);
-            let (xw, yw) = ((x as f32 + 0.5) * self.texel - self.half, (y as f32 + 0.5) * self.texel - self.half);
-            let q = add(add(self.center, add(scale(self.right, xw), scale(self.up, yw))), scale(self.dir, -z));
-            let qo = add(q, scale(n, bias));
-            let mut e = ambient;
-            for ((l, d), mp) in lights.iter().zip(maps) {
-                let cos = dot(n, *d);
-                if cos <= 0.0 {
+            for (layer, sf) in o.iter_mut().zip(self.surf[k]) {
+                if !sf.z.is_finite() {
                     continue;
                 }
-                let t = mp.as_ref().map_or(1.0, |m| m.transmit(qo, bias));
-                e = add(e, scale(l.rgb, cos * t / PI));
+                let (x, y) = (k % self.res, k / self.res);
+                let (xw, yw) = ((x as f32 + 0.5) * self.texel - self.half, (y as f32 + 0.5) * self.texel - self.half);
+                let q = add(add(self.center, add(scale(self.right, xw), scale(self.up, yw))), scale(self.dir, -sf.z));
+                let qo = add(q, scale(sf.n, bias));
+                let mut e = ambient;
+                for ((l, d), mp) in lights.iter().zip(maps) {
+                    let cos = dot(sf.n, *d);
+                    if cos <= 0.0 {
+                        continue;
+                    }
+                    let t = mp.as_ref().map_or(1.0, |m| m.transmit(qo, bias));
+                    e = add(e, scale(l.rgb, cos * t / PI));
+                }
+                *layer = mul3(sf.albedo, e);
             }
-            *o = mul3(alb, e);
         }
         self.bounce = out;
     }
@@ -1060,15 +1082,17 @@ impl DeepMap {
         let (x, y) = (u as usize, v as usize);
         let k = y * self.res + x;
         let z = self.depth(p);
-        let zs = self.zop[k];
         // Depth grows away from this map's dome, i.e. along the direction
-        // `p` looks in: the nearest opaque surface is the one `p` sees only
-        // if it lies beyond `p`.
-        if !zs.is_finite() || zs <= z + op_bias {
-            return [0.0; 3];
+        // `p` looks in: `p` sees the nearest dome-facing surface beyond it
+        // (the second layer when the first is behind `p`, e.g. a ponytail
+        // under the head looking down at the shoulders).
+        for (sf, b) in self.surf[k].iter().zip(&self.bounce[k]) {
+            if sf.z.is_finite() && sf.z > z + op_bias {
+                let o = (self.texel_hair(k, sf.z) - self.texel_hair(k, z)).clamp(0.0, OPAQUE_O);
+                return scale(*b, (-o).exp());
+            }
         }
-        let o = (self.texel_o(x, y, zs, op_bias) - self.texel_o(x, y, z, op_bias)).clamp(0.0, OPAQUE_O);
-        scale(self.bounce[k], (-o).exp())
+        [0.0; 3]
     }
 
     /// Transmittance towards the light at `p` (bilinear over texels).
@@ -1603,25 +1627,35 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
-        hair_bias: 0.002,
+        hair_bias: 0.0005,
+        amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
-    // One row of tiles at a time (in parallel across the row), copied into
-    // the sub-sample buffer as it finishes: peak memory is the buffer plus
-    // one tile row, not every tile at once.
+    // Every row of tiles writes into its own band of the sub-sample buffer
+    // as its tiles finish; rows and the tiles within them run in parallel
+    // (work stealing keeps the threads busy where the hair is dense, which
+    // one barrier per row did not). Peak memory: the buffer plus the tiles
+    // in flight.
     let mut col = vec![[0.0f32; 4]; w * h];
-    for ty in 0..nb.div_ceil(ntx) {
+    let band = |(ty, chunk): (usize, &mut [[f32; 4]])| {
         let ids: Vec<usize> = (ty * ntx..((ty + 1) * ntx).min(nb)).collect();
         let row_tiles = par_map(&ids, |&bi| run(bi));
         for (&bi, t) in ids.iter().zip(row_tiles) {
-            let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
+            let x0 = (bi % ntx) * tw;
             let x1 = (x0 + tw).min(w);
             let rw = x1 - x0;
             for (r, row) in t.chunks_exact(rw).enumerate() {
-                col[(y0 + r) * w + x0..(y0 + r) * w + x1].copy_from_slice(row);
+                chunk[r * w + x0..r * w + x1].copy_from_slice(row);
             }
         }
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        col.par_chunks_mut(th * w).enumerate().for_each(band);
     }
+    #[cfg(not(feature = "parallel"))]
+    col.chunks_mut(th * w).enumerate().for_each(band);
     // Downsample with a tent filter of radius one pixel, then encode.
     let mut out = vec![0u8; cam.width * cam.height * 3];
     let mut alpha = vec![0u8; cam.width * cam.height];
@@ -1691,9 +1725,12 @@ struct BandCtx<'a> {
     tile: (usize, usize, usize),
     ms: f32,
     texel_world: f32,
-    /// Hair shadow lookups start this far towards the light, so the outer
-    /// layer of a groom is not shadowed by its own neighbours.
+    /// Hair shadow lookups start this far towards the light, so a fibre is
+    /// not shadowed by itself (0.5 mm: more lets light through the outer
+    /// layers that Cycles' direct-light-only renders show shadowed).
     hair_bias: f32,
+    /// The same for the ambient dome lookups (the dome maps are coarser).
+    amb_bias: f32,
 }
 
 impl BandCtx<'_> {
@@ -1839,7 +1876,6 @@ impl BandCtx<'_> {
         // Fibre-averaged attenuation at the view angle, for the scattered
         // part of dual scattering (azimuth fully diffused).
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
-        let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
         let mut views = [FibreView::default(); NH];
         let nv = hs.len().min(NH);
         for (v, &h) in views.iter_mut().zip(hs) {
@@ -1881,14 +1917,21 @@ impl BandCtx<'_> {
                 let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
-            if self.ms > 0.0 && n > 1e-3 {
+            if self.ms > 0.0 {
+                // Light scattered on its way in: a fibre crossed keeps a_f
+                // of it, so after n expected crossings (Poisson) about
+                // exp(-n (1 - a_f)) arrives, the surface layer included
+                // (lit by its neighbours as much as by the light).
                 let sf2 = n * fib.beta_f2;
-                let tf = af.map(|a| DS_DF * a.powf(n));
-                let w = tf.map(|x| (x - t).max(0.0));
-                if w.iter().any(|&x| x > 1e-5) {
+                let w = af.map(|a| DS_DF * (-n * (1.0 - a)).exp() / (1.0 - DS_GEO * a).max(0.05));
+                if w.iter().any(|&x| x > 2e-3) {
+                    // Wide lobes: Marschner's Gaussian in theta_i + theta_o
+                    // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
+                    // of the cost, within ~15 % at these widths).
+                    let g0 = cos_ti / (cos_td * cos_td);
                     let mut fss = [0.0f32; 3];
                     for (v, a) in fib.v.iter().zip(&ap_avg) {
-                        let m = mp(cos_ti, cos_to, sin_ti, sin_to, v + sf2);
+                        let m = gauss1(th_i + th_o, v + sf2) * g0;
                         for c in 0..3 {
                             fss[c] += m * a[c] / (2.0 * PI);
                         }
@@ -1902,7 +1945,7 @@ impl BandCtx<'_> {
         if !self.dome_maps.is_empty() {
             let inv_d = 1.0 / self.dome_maps.len() as f32;
             let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
-                add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.hair_bias)), bias, self.scene.ambient))
+                add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.amb_bias)), bias, self.scene.ambient))
             });
             let env = scale(env, inv_d);
             // Environment light: the white surface reflection (A_0) plus
