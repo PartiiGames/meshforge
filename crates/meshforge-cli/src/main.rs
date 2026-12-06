@@ -314,6 +314,9 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Skip writing groom.bin, OBJ and scene.json.
         #[arg(long)]
         no_export: bool,
+        /// Multiple-scattering strength (calibration).
+        #[arg(long, default_value_t = 1.0)]
+        ms: f32,
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
@@ -837,7 +840,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         #[cfg(feature = "experimental")]
-        Cmd::HairLook { out_dir, grooms, size, azimuths, strands_scale, model, ss, no_export } => {
+        Cmd::HairLook { out_dir, grooms, size, azimuths, strands_scale, model, ss, no_export, ms } => {
             let azimuths = azimuths
                 .split(',')
                 .filter(|x| !x.trim().is_empty())
@@ -860,6 +863,7 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
                 model,
                 ss,
                 export: !no_export,
+                ms: ms.clamp(0.0, 8.0),
             })
         }
         #[cfg(feature = "experimental")]

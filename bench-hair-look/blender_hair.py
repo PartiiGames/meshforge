@@ -8,7 +8,8 @@
 # absorption as the curve attribute mf_sigma), a Principled Hair BSDF
 # (Chiang model, absorption-coefficient parametrisation, so both renderers
 # see the same sigma_a), Diffuse BSDF meshes, the same sun lights, world
-# colour and cameras; writes <groom_dir>/bl_v<k>.png and bl_run.json.
+# colour and cameras; writes <groom_dir>/bl_v<k>.png, the hair coverage
+# bl_a<k>.png and bl_run.json.
 # Uses only Blender's public Python API (Blender is a black box here).
 import bpy, json, math, os, struct, sys, time
 import numpy as np
@@ -159,6 +160,33 @@ for k, v in enumerate(sc_json["views"]):
     bpy.ops.render.render(write_still=True)
     views.append({"png": sc.render.filepath, "s": round(time.perf_counter() - t, 2)})
     print("HAIRLOOK view", k, views[-1])
+# Noise floor (not timed): the same views again with another seed, so the
+# metrics can say what Blender scores against itself.
+sc.cycles.seed = 1
+for k, v in enumerate(sc_json["views"]):
+    cd.angle_y = math.radians(v["fov_deg"])
+    eye, tgt = B(v["eye"]), B(v["target"])
+    co.location = eye
+    co.rotation_quaternion = (tgt - eye).to_track_quat("-Z", "Y")
+    sc.render.filepath = os.path.join(gdir, "bl2_v%d.png" % k)
+    bpy.ops.render.render(write_still=True)
+
+# Hair coverage pass (not timed): meshes as holdouts, transparent film,
+# alpha = hair coverage. Written as bl_a<k>.png (RGBA).
+mesh_objs = [o for o in sc.objects if o.type == "MESH"]
+for o in mesh_objs:
+    o.is_holdout = True
+sc.render.film_transparent = True
+sc.render.image_settings.color_mode = "RGBA"
+sc.cycles.samples = 32
+sc.cycles.use_denoising = False
+for k, v in enumerate(sc_json["views"]):
+    cd.angle_y = math.radians(v["fov_deg"])
+    eye, tgt = B(v["eye"]), B(v["target"])
+    co.location = eye
+    co.rotation_quaternion = (tgt - eye).to_track_quat("-Z", "Y")
+    sc.render.filepath = os.path.join(gdir, "bl_a%d.png" % k)
+    bpy.ops.render.render(write_still=True)
 json.dump({"groom": sc_json["groom"], "strands": int(nc), "points": int(npnt), "samples": samples,
            "denoise": denoise, "threads": threads, "size": size, "setup_s": round(setup_s, 2),
            "blender": bpy.app.version_string, "views": views},
