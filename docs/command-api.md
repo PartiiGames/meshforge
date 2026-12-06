@@ -105,7 +105,7 @@ through JSON commands. The same contract works natively
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
-| `texture` | `generate_texture`: `{width, height, seed, tileable, images: [{name, map, bytes}], ms}` |
+| `texture` | `generate_texture`: `{width, height, seed, tileable, projection, uv_coverage?, images: [{name, map, bytes}], ms}` |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1812,6 +1812,20 @@ With `object`, it also creates or updates the material `material`
 times across the UVs). The object needs UVs (`uv0`: primitives have them,
 else run `uv_unwrap`); without them the result warns.
 
+`projection` `triplanar` (needs `object` with `uv0`) bakes the maps onto
+the object's own UV layout instead of making a tile: each texel takes the
+surface point under it, the pattern is evaluated on the three axis planes
+through that point (`scale` world units per tile, default 1) and blended
+by the surface normal (`sharpness`, default 4), so it runs across UV seams
+without a break and does not stretch with the UVs; texels outside the
+islands are filled 8 texels out. The normal, AO and wear maps come from
+the baked height in UV space (relative to the UV axes). The result adds
+`projection` and `uv_coverage` (share of texels inside the islands).
+
+```json
+{"op":"generate_texture","name":"rock_skin","preset":"stone","size":256,"object":"box","projection":"triplanar","scale":0.5}
+```
+
 ```json
 {"op":"generate_texture","preset":"wood","size":256,"seed":3,"object":"box","uv_scale":[2,2]}
 ```
@@ -1869,13 +1883,13 @@ directions?, steps?}` (horizon search on the height) and `wear`
 `{amount?, radius?, color?, roughness?, metallic?, mask?}` (edge wear on
 convex parts of the height).
 
-Result: `{"op":"generate_texture","texture":{"width":1024,"height":1024,"seed":3,"tileable":true,"images":[{"name":"wood_base_color","map":"base_color","bytes":912345},{"name":"wood_normal","map":"normal","bytes":1204567},{"name":"wood_orm","map":"orm","bytes":402345}],"ms":180.5},"material":{...},"assigned_faces":6,...}`
+Result: `{"op":"generate_texture","texture":{"width":1024,"height":1024,"seed":3,"tileable":true,"projection":"tile","images":[{"name":"wood_base_color","map":"base_color","bytes":912345},{"name":"wood_normal","map":"normal","bytes":1204567},{"name":"wood_orm","map":"orm","bytes":402345}],"ms":180.5},"material":{...},"assigned_faces":6,...}`
 
 Errors: `invalid_argument` (field `preset`) for a missing or unknown
 preset; (field `recipe`) for a bad recipe (the reason names the bad key or
 value); (field `size`) for a side over 4096, more than 2^30 texel-layer
 evaluations, or images over the session's limits; (field `object`) for
-`material`, `uv_scale`, `target` or `faces` without `object`. Builds
+`material`, `uv_scale`, `target` or `faces` without `object`, `projection` `triplanar` without `object` or on an object without `uv0`; (field `scale`) for `scale`/`sharpness` without triplanar; (field `uv_scale`) with triplanar. Builds
 without the `texgen` cargo feature answer `unsupported_op`.
 
 ### create_skeleton / auto_weights / transfer_weights

@@ -670,6 +670,19 @@ pub enum Command {
         /// Assign to these faces only. Needs `object`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
+        /// `tile` (default: a seamless tile repeated over the UVs) or
+        /// `triplanar` (baked onto the object's own uv0 layout from its
+        /// surface, no seams or stretching across UV islands). Triplanar
+        /// needs `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<ProjectionArg>,
+        /// Triplanar: world units per tile of the pattern (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        /// Triplanar: blend sharpness between the three projections,
+        /// 0..=64 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sharpness: Option<f32>,
     },
     /// Paints vertex colours (linear RGBA per face corner, exported as glTF
     /// `COLOR_0`): a solid colour or a gradient, on every face, the
@@ -3771,4 +3784,15 @@ pub enum BooleanMode {
     Difference,
     /// Everything in both.
     Intersection,
+}
+
+/// `generate_texture` projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionArg {
+    /// A seamless tile repeated over the UVs.
+    #[default]
+    Tile,
+    /// Baked onto the object's UV layout with triplanar projection.
+    Triplanar,
 }

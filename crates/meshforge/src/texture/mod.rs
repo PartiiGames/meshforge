@@ -24,6 +24,8 @@ mod patterns;
 pub mod png;
 pub mod presets;
 mod recipe;
+mod surface;
+pub use surface::{generate_triplanar, Surface, SurfaceOptions, SurfaceTextures};
 
 pub use patterns::{
     Basis, BrickOutput, Direction, FractalArg, GradientKind, MetricArg, Pattern, Profile, Scale,
@@ -131,6 +133,15 @@ pub fn generate(recipe: &Recipe) -> Result<PbrTextures, TexError> {
             }
         });
     }
+    Ok(finish(&c, &fields, c.tile))
+}
+
+/// Colour, scalar and height-derived maps from per-texel field values
+/// (`[y][x][field]`, `max(1, fields)` values per texel). `tile` makes the
+/// height-derived maps wrap.
+pub(crate) fn finish(c: &recipe::CompiledRecipe, fields: &[f32], tile: bool) -> PbrTextures {
+    let (w, h) = (c.width as usize, c.height as usize);
+    let nf = c.fields.len();
     let nf1 = nf.max(1);
     let mut base = Texture::new(w as u32, h as u32, 3);
     for_rows(&mut base.data, w * 3, |y, row| {
@@ -168,15 +179,15 @@ pub fn generate(recipe: &Recipe) -> Result<PbrTextures, TexError> {
             }
         });
         if let Some(s) = c.normal {
-            out.normal = Some(maps::normal_from_height(&ht, depth * s, c.tile));
+            out.normal = Some(maps::normal_from_height(&ht, depth * s, tile));
         }
         if let Some((radius, strength, dirs, steps)) = c.ao {
             out.ao = Some(maps::ao_from_height(
-                &ht, depth, radius, strength, dirs, steps, c.tile,
+                &ht, depth, radius, strength, dirs, steps, tile,
             ));
         }
         if let Some(wr) = &c.wear {
-            let mut mask = maps::convexity_mask(&ht, wr.radius, wr.amount, c.tile);
+            let mut mask = maps::convexity_mask(&ht, wr.radius, wr.amount, tile);
             if let Some(m) = wr.mask {
                 for (i, x) in mask.data.iter_mut().enumerate() {
                     *x *= fields[i * nf1 + m].clamp(0.0, 1.0);
@@ -208,7 +219,7 @@ pub fn generate(recipe: &Recipe) -> Result<PbrTextures, TexError> {
     }
     out.roughness = roughness;
     out.metallic = metallic;
-    Ok(out)
+    out
 }
 
 /// Evaluates only the fields of a recipe at arbitrary tile points (for

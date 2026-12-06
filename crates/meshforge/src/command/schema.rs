@@ -1019,7 +1019,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "generate_texture",
-        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). Returns texture {width, height, seed, tileable, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
+        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
         fields: &[
             Field::opt("name", "string", "Image name prefix (1..=64 bytes). Default: the preset name, or texture."),
             Field::opt("preset", "string", "Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe."),
@@ -1034,6 +1034,11 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"object\"")
                 .enums(&["selection", "object"]),
             Field::opt("faces", "int[]", "Assign to these faces only (needs object)."),
+            Field::opt("projection", "string", "tile: a seamless tile repeated over the UVs; triplanar: baked onto the object's own uv0 layout from its surface (no seams or stretching across UV islands; needs object).")
+                .def("\"tile\"")
+                .enums(&["tile", "triplanar"]),
+            Field::opt("scale", "number", "Triplanar: world units per tile of the pattern. Default 1.").range(1e-6, 1e6),
+            Field::opt("sharpness", "number", "Triplanar: blend sharpness between the three axis projections. Default 4.").range(0.0, 64.0),
         ],
         example: r#"{"op":"generate_texture","preset":"wood","size":1024,"seed":3,"object":"box","uv_scale":[2,2]}"#,
     },

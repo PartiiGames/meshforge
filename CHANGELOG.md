@@ -50,6 +50,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Triplanar texture bakes.** `generate_texture` `projection`
+  `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes
+  the recipe onto the object's own `uv0` layout from its surface: no
+  seams or stretching across UV islands, 8-texel margin fill; result adds
+  `projection` and `uv_coverage`. Library: `texture::generate_triplanar`
+  (`Surface`, `SurfaceOptions`, `SurfaceTextures`).
+
 - **`generate_texture`** command: procedural PBR textures from a
   `preset` or a `recipe` (`size` up to 4096, `seed`, `tileable`), stored
   as session images `<name>_base_color`, `<name>_normal`, `<name>_orm`

@@ -3313,6 +3313,9 @@ impl Session {
                 uv_scale,
                 target,
                 faces,
+                projection,
+                scale,
+                sharpness,
             } => {
                 let recipe = match recipe {
                     Some(v) => Some(Box::new(
@@ -3342,6 +3345,9 @@ impl Session {
                         uv_scale,
                         target,
                         faces,
+                        projection: projection.unwrap_or_default(),
+                        scale,
+                        sharpness,
                     },
                 )
             }

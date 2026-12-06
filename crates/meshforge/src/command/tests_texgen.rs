@@ -2,6 +2,7 @@
 //! determinism and argument errors.
 
 use super::*;
+#[cfg(feature = "texgen")]
 use crate::io::gltf;
 use serde_json::Value;
 
@@ -9,6 +10,7 @@ fn run(s: &mut Session, cmd: Value) -> Value {
     serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
 }
 
+#[cfg_attr(not(feature = "texgen"), allow(dead_code))]
 fn ok(s: &mut Session, cmd: Value) -> Value {
     let out = run(s, cmd.clone());
     assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
@@ -122,6 +124,46 @@ fn deterministic_replace_and_recipe() {
         .data
         .clone();
     assert_ne!(bytes_a, bytes_c);
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn triplanar_bakes_onto_the_object_uvs() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"crate"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"generate_texture","name":"skin","preset":"stone","size":64,"object":"crate","projection":"triplanar","scale":0.5}),
+    );
+    let t = &r["texture"];
+    assert_eq!(t["projection"], "triplanar");
+    assert_eq!(t["tileable"], false);
+    let cov = t["uv_coverage"].as_f64().unwrap();
+    assert!(cov > 0.05 && cov <= 1.0, "{cov}");
+    assert_eq!(
+        r["material"]["base_color_texture"]["image"],
+        "skin_base_color"
+    );
+    assert!(r["material"]["base_color_texture"].get("scale").is_none());
+    // Errors.
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","preset":"stone","projection":"triplanar"}),
+    );
+    assert_eq!(e["field"], "object");
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","preset":"stone","scale":2}),
+    );
+    assert_eq!(e["field"], "scale");
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","preset":"stone","object":"crate","projection":"triplanar","uv_scale":[2,2]}),
+    );
+    assert_eq!(e["field"], "uv_scale");
 }
 
 #[test]

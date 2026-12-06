@@ -38,8 +38,13 @@ pub struct TextureInfo {
     pub height: u32,
     /// Seed used.
     pub seed: u32,
-    /// Whether the maps tile seamlessly.
+    /// Whether the maps tile seamlessly (false for triplanar bakes).
     pub tileable: bool,
+    /// `tile` or `triplanar`.
+    pub projection: String,
+    /// Triplanar: share of texels inside the object's UV islands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uv_coverage: Option<f32>,
     /// The images made.
     pub images: Vec<GeneratedImage>,
     /// Generation time, milliseconds (not deterministic; informational).
@@ -73,6 +78,9 @@ mod imp {
         pub uv_scale: Option<[f32; 2]>,
         pub target: Option<Target>,
         pub faces: Option<Vec<u32>>,
+        pub projection: ProjectionArg,
+        pub scale: Option<f32>,
+        pub sharpness: Option<f32>,
     }
 
     fn tex_err(e: texture::TexError) -> CommandError {
@@ -189,8 +197,92 @@ mod imp {
                     ));
                 }
             }
+            let tri = a.projection == ProjectionArg::Triplanar;
+            if !tri && (a.scale.is_some() || a.sharpness.is_some()) {
+                return Err(CommandError::invalid(
+                    "scale",
+                    "scale and sharpness apply to projection triplanar only",
+                ));
+            }
+            if tri && a.uv_scale.is_some() {
+                return Err(CommandError::invalid(
+                    "uv_scale",
+                    "a triplanar bake follows the object's UVs; use scale (world units per tile) instead",
+                ));
+            }
             let t0 = std::time::Instant::now();
-            let maps = texture::generate(&r).map_err(tex_err)?;
+            let mut coverage = None;
+            let maps = if tri {
+                let Some(o) = &a.object else {
+                    return Err(CommandError::invalid_with(
+                        "object",
+                        "missing",
+                        "the object whose uv0 layout the triplanar bake fills",
+                        "give object, or use projection tile",
+                    ));
+                };
+                let idx = self.require(o)?;
+                let mesh = &self.objects[idx].mesh;
+                let Some(uv) = mesh
+                    .attr(crate::attr::AttrDomain::Corner, crate::attr::UV0)
+                    .filter(|l| l.as_vec2().is_some())
+                else {
+                    return Err(CommandError::invalid_with(
+                        "object",
+                        format!("object '{o}' has no uv0"),
+                        "an object with UVs",
+                        "run uv_unwrap first",
+                    ));
+                };
+                let flat = crate::mesh::flatten::flatten(mesh, &[uv]);
+                let uvl = uv.as_vec2().expect("checked");
+                let vn = mesh.vertex_normals();
+                let positions: Vec<_> = flat
+                    .vert_src
+                    .iter()
+                    .map(|&v| mesh.pos[v as usize])
+                    .collect();
+                let normals: Vec<_> = flat.vert_src.iter().map(|&v| vn[v as usize]).collect();
+                let uvs: Vec<[f32; 2]> = flat
+                    .corner_src
+                    .iter()
+                    .map(|&c| {
+                        if c == u32::MAX {
+                            [0.0, 0.0]
+                        } else {
+                            uvl[c as usize]
+                        }
+                    })
+                    .collect();
+                let indices: Vec<u32> = flat.tris.iter().flatten().copied().collect();
+                let opts = texture::SurfaceOptions {
+                    scale: a.scale.unwrap_or(1.0),
+                    sharpness: a.sharpness.unwrap_or(4.0),
+                    margin: 8,
+                };
+                let surf = texture::Surface {
+                    positions: &positions,
+                    normals: &normals,
+                    uvs: &uvs,
+                    indices: &indices,
+                };
+                let t = texture::generate_triplanar(&r, &surf, &opts).map_err(|e| {
+                    let f = if e.0.starts_with("scale") {
+                        "scale"
+                    } else if e.0.starts_with("sharpness") {
+                        "sharpness"
+                    } else if e.0.starts_with("surface") {
+                        "object"
+                    } else {
+                        "recipe"
+                    };
+                    CommandError::invalid(f, e.0)
+                })?;
+                coverage = Some(t.coverage);
+                t.maps
+            } else {
+                texture::generate(&r).map_err(tex_err)?
+            };
             let mut pngs = vec![("base_color", png::encode8(&maps.base_color, true))];
             if let Some(n) = &maps.normal {
                 pngs.push(("normal", png::encode_normal(n)));
@@ -272,7 +364,9 @@ mod imp {
                 width: w,
                 height: h,
                 seed: r.seed,
-                tileable: r.tileable,
+                tileable: r.tileable && !tri,
+                projection: if tri { "triplanar" } else { "tile" }.into(),
+                uv_coverage: coverage,
                 images,
                 ms,
             };
