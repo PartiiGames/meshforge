@@ -105,7 +105,14 @@ fn validate(s: &StrandsRef, o: &CardOptions) -> Result<(), CardsError> {
             s.root_normals.len()
         ));
     }
-    if let Some(i) = s.positions.iter().position(|&p| !finite3(p)) {
+    #[cfg(feature = "rayon")]
+    let first_bad = {
+        use rayon::prelude::*;
+        s.positions.par_iter().position_first(|&p| !finite3(p))
+    };
+    #[cfg(not(feature = "rayon"))]
+    let first_bad = s.positions.iter().position(|&p| !finite3(p));
+    if let Some(i) = first_bad {
         return bad(format!("point {i} is not finite or beyond MAX_COORDINATE"));
     }
     let opt = |m: String| Err(CardsError::BadOption(m));
@@ -569,9 +576,10 @@ pub fn cards_from_strands(
     strands: StrandsRef,
     opts: &CardOptions,
 ) -> Result<HairCards, CardsError> {
-    validate(&strands, opts)?;
     let mut clock = Clock::start();
     let mut timings = Vec::new();
+    validate(&strands, opts)?;
+    clock.lap("validate", &mut timings);
     let n = strands.len();
     // Cumulative arc length per point, flat like the positions: segment
     // lengths in parallel, then a running sum per strand.
@@ -808,6 +816,8 @@ pub fn cards_from_strands(
         lods.push(out);
     }
     clock.lap("assemble", &mut timings);
+    drop((tree, cut_members, per_lod, prep, cum, leaf));
+    clock.lap("free", &mut timings);
     report.timings_ms = timings;
     Ok(HairCards { lods, report })
 }
