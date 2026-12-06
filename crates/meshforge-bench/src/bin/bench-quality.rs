@@ -1037,6 +1037,7 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
+        "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
             "ours vs Blender, and each vs a reference surface: Hausdorff, normals, closed/manifold, volume"
@@ -1080,6 +1081,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             "notes": notes,
             "metrics": metrics,
         }));
+    }
+    if op == "bake_ao" {
+        return bake_case(case, &bdir, &mdir);
     }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
@@ -1940,4 +1944,124 @@ fn main() -> ExitCode {
 
 fn meshforge_bench_sha(b: &[u8]) -> String {
     meshforge_bench::sha256::hex(b)
+}
+
+// ---------------------------------------------------------------------------
+// Bakes: images compared inside the UV coverage mask.
+// ---------------------------------------------------------------------------
+
+/// A `.f32` bake dump: `w, h, channels` (u32 LE), floats, then a u8 mask.
+struct Raw {
+    w: usize,
+    h: usize,
+    data: Vec<f32>,
+    mask: Vec<u8>,
+}
+
+fn load_raw(p: &Path) -> Result<Raw, String> {
+    let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+    if b.len() < 12 {
+        return Err(format!("{}: short file", p.display()));
+    }
+    let (w, h, c) = (u(0), u(1), u(2));
+    let n = w * h;
+    if c != 1 || b.len() != 12 + n * 4 + n {
+        return Err(format!("{}: bad size or channels", p.display()));
+    }
+    let data = b[12..12 + n * 4]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    Ok(Raw { w, h, data, mask: b[12 + n * 4..].to_vec() })
+}
+
+fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::bake::{psnr_masked, ssim_masked, MASK_BAKED};
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h) != (m.w, m.h) {
+        return Err(format!("{name}: image sizes differ"));
+    }
+    // Our coverage (texel centres inside UV triangles), shrunk by one texel
+    // so texels on a UV border, where the two rasterisers may disagree, are
+    // left out.
+    let (w, h) = (m.w, m.h);
+    let mut mask = vec![false; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            mask[i] = [i, i - 1, i + 1, i - w, i + w].iter().all(|&j| m.mask[j] == MASK_BAKED);
+        }
+    }
+    let texels = mask.iter().filter(|&&x| x).count();
+    let pair = |a: &[f32], r: &[f32]| -> Value {
+        json!({ "psnr_db": psnr_masked(a, r, &mask).map(r6), "ssim": ssim_masked(a, r, &mask, w, h).map(r6) })
+    };
+    let mean = |a: &[f32]| {
+        a.iter().zip(&mask).filter(|(_, &k)| k).map(|(&v, _)| v as f64).sum::<f64>() / texels.max(1) as f64
+    };
+    let mut metrics = json!({
+        "texels": texels,
+        "mean": { "meshforge": r6(mean(&m.data)), "blender": r6(mean(&b.data)) },
+        "meshforge_vs_blender": pair(&m.data, &b.data),
+    });
+    let mut notes = vec![
+        "mask: texels whose centre and 4 neighbours lie in a UV triangle (margin and UV borders excluded)".to_string(),
+    ];
+    let mut verdict = "unjudged (no reference)".to_string();
+    let mut summary = format!(
+        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean AO {:.4} / {:.4}",
+        metrics["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap_or(f64::NAN),
+        metrics["meshforge_vs_blender"]["ssim"].as_f64().unwrap_or(f64::NAN),
+        mean(&m.data),
+        mean(&b.data)
+    );
+    if let Some(rc) = case["quality"]["reference_case"].as_str() {
+        let rb = bdir.join(format!("{rc}.f32"));
+        let rm = mdir.join(format!("{rc}.f32"));
+        if rb.exists() {
+            let r = load_raw(&rb)?;
+            let pb = pair(&b.data, &r.data);
+            let pm = pair(&m.data, &r.data);
+            let (qb, qm) = (
+                pb["psnr_db"].as_f64().unwrap_or(f64::NAN),
+                pm["psnr_db"].as_f64().unwrap_or(f64::NAN),
+            );
+            let tol_db = case["quality"]["tol_psnr_db"].as_f64().unwrap_or(0.0);
+            metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
+            summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
+            if rm.exists() {
+                let r2 = load_raw(&rm)?;
+                metrics["vs_meshforge_reference"] = json!({ "case": rc,
+                    "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
+                    "references_agree": pair(&r2.data, &r.data) });
+                summary += &format!(
+                    "; refs agree {:.2} dB",
+                    metrics["vs_meshforge_reference"]["references_agree"]["psnr_db"].as_f64().unwrap_or(f64::NAN)
+                );
+            }
+            verdict = if qm >= qb - tol_db { "within tolerance" } else { "differs" }.to_string();
+            notes.push(format!("judged by PSNR against Blender's converged bake ({rc}); tolerance {tol_db} dB"));
+        } else {
+            notes.push(format!("reference {rc} not found: not judged"));
+        }
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+fn r6(x: f64) -> f64 {
+    if x.is_finite() { (x * 1e6).round() / 1e6 } else { x }
 }

@@ -203,10 +203,21 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
+def gen_terrain(n, size=2.0, amp=0.3):
+    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height."""
+    pos, sizes, corners = gen_grid(n, size)
+    x, y = pos[:, 0], pos[:, 1]
+    pos[:, 2] = amp * (np.sin(3.0 * x + 0.5) * np.cos(2.5 * y)
+                       + 0.5 * np.sin(7.0 * x) * np.sin(6.0 * y + 1.0)
+                       + 0.25 * np.cos(11.0 * x - 9.0 * y))
+    return pos, sizes, corners
+
+
 GENERATORS = {
     "obj_file": gen_obj_file,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
+    "terrain": gen_terrain,
     "cube": gen_cube,
     "uv_sphere": gen_uv_sphere,
     "uv_sphere_pair": gen_boolean_a,
@@ -1770,6 +1781,91 @@ class HairGroom(HairGenerate):
     def close(self):
         remove_hair_object(self.input)
         super().close()
+class BakeAO:
+    """bake_ao: Cycles AO bake (CPU, fixed samples, no adaptive sampling, no
+    denoising, fixed seed) of the input with planar UVs and smooth shading
+    into a float Non-Color image, margin EXTEND. The timed call is
+    bpy.ops.object.bake(type='AO'); the first call (Cycles kernel load,
+    scene sync) is also reported as extra.cold_ms."""
+    impl = "bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES', margin_type='EXTEND'), Cycles CPU"
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.size = int(p.get("size", 1024))
+        self.samples = int(p.get("samples", 64))
+        self.margin = int(p.get("margin", 16))
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = self.samples
+        sc.cycles.use_adaptive_sampling = False
+        sc.cycles.use_denoising = False
+        sc.cycles.seed = int(p.get("seed", 0))
+        t = blender_argv_threads()
+        if t:
+            sc.render.threads_mode = "FIXED"
+            sc.render.threads = t
+        if sc.world is None:
+            sc.world = bpy.data.worlds.new("World")
+        sc.world.light_settings.distance = float(p.get("distance", 1.0))
+        sc.render.bake.margin = self.margin
+        sc.render.bake.margin_type = "EXTEND"
+        size_m = float(case["input"]["params"].get("size", 2.0))
+        me = base.copy()
+        uv = me.uv_layers.new(name="UVMap")
+        vi = np.zeros(len(me.loops), dtype=np.int32)
+        me.loops.foreach_get("vertex_index", vi)
+        co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)[vi]
+        # Blender's v is up: v = (y + s/2) / s (meshforge's uv0 has 1 - v).
+        uvs = np.stack([(co[:, 0] + size_m / 2) / size_m, (co[:, 1] + size_m / 2) / size_m], axis=1)
+        uv.data.foreach_set("uv", uvs.astype(np.float32).ravel())
+        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+        me.update()
+        self.img = bpy.data.images.new("ao", self.size, self.size, alpha=False, float_buffer=True, is_data=True)
+        self.img.colorspace_settings.name = "Non-Color"
+        mat = bpy.data.materials.new("bake")
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = self.img
+        node.select = True
+        mat.node_tree.nodes.active = node
+        me.materials.append(mat)
+        self.obj = new_object("bake", me)
+        self.cold_ms = None
+
+    def prepare(self, i):
+        for o in bpy.context.scene.objects:
+            o.select_set(o is self.obj)
+        bpy.context.view_layer.objects.active = self.obj
+
+    def run(self):
+        t = time.perf_counter()
+        bpy.ops.object.bake(type="AO", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
+        if self.cold_ms is None:
+            self.cold_ms = (time.perf_counter() - t) * 1000.0
+
+    def pixels(self):
+        px = np.zeros(self.size * self.size * 4, dtype=np.float32)
+        self.img.pixels.foreach_get(px)
+        # Blender's row 0 is the bottom; flip to meshforge's top-down rows.
+        return px.reshape(self.size, self.size, 4)[::-1, :, 0].copy()
+
+    def dump(self, path):
+        a = self.pixels()
+        with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
+            f.write(np.array([self.size, self.size, 1], dtype="<u4").tobytes())
+            f.write(a.astype("<f4").tobytes())
+            f.write(np.zeros(self.size * self.size, dtype=np.uint8).tobytes())
+
+    def finish(self):
+        a = self.pixels()
+        return mesh_counts(self.obj.data), {
+            "cold_ms": self.cold_ms, "width": self.size, "height": self.size,
+            "samples": self.samples, "margin": self.margin, "mean_all": float(a.mean()),
+        }
 
 
 OPS = {
@@ -1797,6 +1893,7 @@ OPS = {
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
     "gltf_roundtrip": {"default": GltfRoundtrip},
+    "bake_ao": {"default": BakeAO},
 }
 
 
@@ -2167,7 +2264,9 @@ def main():
             print("MEM " + json.dumps(m))
             continue
         try:
-            res = run_case(case, threads, repeat, warmup, args.impl, args.mesh_out)
+            # Optional per-case caps (expensive rows such as converged bake references).
+            res = run_case(case, threads, min(repeat, case.get("max_repeat", repeat)),
+                           min(warmup, case.get("max_warmup", warmup)), args.impl, args.mesh_out)
         except Exception as e:
             import traceback
             traceback.print_exc()

@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -55,6 +55,10 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
+## Texture baking (`bake`): ambient occlusion into a UV layout, edge
+## padding, a PNG encoder and masked PSNR/SSIM. Uses the crate's BVH; no
+## dependencies.
+bake = []
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 

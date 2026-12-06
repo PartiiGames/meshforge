@@ -34,6 +34,7 @@ use std::time::Instant;
 mod alloc;
 
 mod hair;
+mod bake;
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -419,6 +420,19 @@ fn gen_input(input: &Value) -> Result<Input, String> {
                 .ok_or("input param path missing")?,
         ),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
+        "terrain" => {
+            let mut g = gen_grid(u(&p, "n")?, f(&p, "size", 2.0), [0.0; 3]);
+            let amp = f(&p, "amp", 0.3);
+            // Recompute from the f64 grid coordinates, as blender_bench.py does.
+            let (n, size) = (u(&p, "n")? as f64, f(&p, "size", 2.0));
+            let w = n as usize + 1;
+            for (k, q) in g.pos.iter_mut().enumerate() {
+                let (i, j) = ((k % w) as f64, (k / w) as f64);
+                let (x, y) = (-size / 2.0 + size * i / n, -size / 2.0 + size * j / n);
+                q[2] = bake::terrain_z(x, y, amp) as f32;
+            }
+            Ok(g)
+        }
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
@@ -656,6 +670,18 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return gltf_roundtrip(case);
     }
     match op {
+        "bake_ao" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_ao (UV raster at texel centres, cosine-weighted any-hit rays on the crate BVH, scrambled Sobol per texel, extend margin; smooth normals; includes BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_bake(&mut m, &p2, &inp));
+                    let img = r?;
+                    let extra = bake::image_extra(&img, &p2);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
         "extrude_faces" => {
             let fs = p.get("face_set").ok_or("face_set missing")?;
             if fs.get("rule").and_then(Value::as_str) != Some("block") {
@@ -1100,6 +1126,17 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.stl")), bytes).map_err(io)?;
     }
+    if op == "bake_ao" {
+        // Deterministic: the untimed re-bake equals the timed one.
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let img = bake::run_bake(&mut m, &p, &case["input"])?;
+        if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
+            return Err("bake_ao: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
     // Reference surface (0.3.0 cases with quality.reference), untimed.
     if let Some(r) = shapes::reference(case, base)? {
         MeshFile::from_mesh(&r, None, None)
@@ -1420,11 +1457,13 @@ fn main() -> ExitCode {
     for c in selected {
         let r = pool.install(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Optional per-case caps (expensive rows such as converged bake references).
+                let cap = |k: &str, v: usize| c[k].as_u64().map_or(v, |m| v.min(m as usize));
                 run_case(
                     c,
                     args.threads,
-                    warmup,
-                    repeat,
+                    cap("max_warmup", warmup),
+                    cap("max_repeat", repeat),
                     args.mesh_out.as_deref().map(std::path::Path::new),
                 )
             }))
