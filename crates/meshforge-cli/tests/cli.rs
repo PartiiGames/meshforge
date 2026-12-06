@@ -2475,13 +2475,15 @@ fn ops_short_is_the_default() {
     );
     // asset: per-kind defaults and which kind each field belongs to.
     let r = run_in(&d, &["ops", "asset"], None);
-    assert!(r.stdout.len() < 2_000, "{} bytes", r.stdout.len());
+    // asset is allowed more (16 kinds: part tags per kind, which way each
+    // faces, per-kind defaults).
+    assert!(r.stdout.len() < 2_500, "{} bytes", r.stdout.len());
     let j = r.json();
     let e = &j["signatures"][0];
     let sig = e["sig"].as_str().unwrap();
     for f in [
         "seat_height?: number (chair)",
-        "segments?: int = 32,",
+        "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield)",
         "hoops?: int = 4 (barrel)",
         "windows?: int = 2 (house)",
         "shape?: rect|round|heater|cone (table,stool,shield,tree)",
@@ -2548,8 +2550,11 @@ fn ops_short_is_the_default() {
         let short = run_in(&d, &["ops", op], None);
         let long = run_in(&d, &["ops", op, "--long"], None);
         assert_eq!(short.code, 0, "{op}: {}", short.stderr);
+        // Every op's short page under 2,000 bytes; asset (16 kinds) under
+        // 2,500.
+        let cap = if op == "asset" { 2_500 } else { 2_000 };
         assert!(
-            short.stdout.len() < 2_000,
+            short.stdout.len() < cap,
             "{op}: {} bytes",
             short.stdout.len()
         );

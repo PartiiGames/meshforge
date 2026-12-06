@@ -1380,9 +1380,8 @@ forest by giving each tree its own <code>seed</code> and <code>center</code>.</p
 <pre><code>{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}</code></pre>
 <p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
 none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
-brief reply drops the line like any other echo (the tags are fixed per
-kind, as above) and keeps the object summary, whose <code>shells</code> counts the
-parts.</p>
+brief reply keeps the line (with <code>new_tags</code>, which the next edit selects
+by) and the object summary, whose <code>shells</code> counts the parts.</p>
 <p>Errors (<code>invalid_argument</code>, <code>field</code> names it): a field the kind does not
 take; a size component outside 0.01..10000 (<code>size[1]</code>); a largest size
 more than 1000 times the smallest (<code>size</code>); a <code>center</code> component that is

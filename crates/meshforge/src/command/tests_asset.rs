@@ -166,7 +166,18 @@ fn asset_brief_reply_is_one_summary() {
     let out: Value = serde_json::from_str(&s.apply_json(&batch.to_string())).unwrap();
     assert_eq!(out["ok"], true, "{out}");
     let text = out.to_string();
-    assert!(text.len() < 700, "{} bytes: {text}", text.len());
+    assert!(text.len() < 900, "{} bytes: {text}", text.len());
+    // Each asset's line stays: its part tags are what edits select by.
+    assert_eq!(
+        out["results"][0]["new_tags"],
+        json!(["body", "frame", "braces"]),
+        "{out}"
+    );
+    assert_eq!(
+        out["results"][1]["new_tags"],
+        json!(["body", "lid", "hoops"]),
+        "{out}"
+    );
 }
 
 #[test]

@@ -1724,9 +1724,8 @@ forest by giving each tree its own `seed` and `center`.
 
 Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
 none is a built-in tag name, so `mirror` and edits leave them alone). A
-brief reply drops the line like any other echo (the tags are fixed per
-kind, as above) and keeps the object summary, whose `shells` counts the
-parts.
+brief reply keeps the line (with `new_tags`, which the next edit selects
+by) and the object summary, whose `shells` counts the parts.
 
 Errors (`invalid_argument`, `field` names it): a field the kind does not
 take; a size component outside 0.01..10000 (`size[1]`); a largest size

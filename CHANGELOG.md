@@ -118,6 +118,8 @@ For game code written against rc.1, the short upgrade guide is
   bridge), `arch` (bridge); `shape` takes `heater` (shield) besides `rect`
   and `round` (table, stool, shield). New materials: `lamp_light` and
   `potion` (emissive), `bottle_glass` (alpha 0.35), `cork`, `leather`.
+  A brief reply keeps each `asset` line with its `new_tags` (the part
+  tags the next edit selects by).
   Kernel: `AssetKind`'s new variants, `AssetShape` (replaces the
   unreleased `TableShape`), `AssetMaterial::emissive`.
 - **Scene `query` reports `tags`:** `{"op":"query","objects":"*","include":["counts","tags"]}`
