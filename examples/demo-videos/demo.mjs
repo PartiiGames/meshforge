@@ -1533,7 +1533,7 @@ async function prepareL(clip = null) {
     const st = steps[k];
     for (const [name, o] of st.objs) {
       const g = objFor(name, o);
-      const grow = st.born.has(name) ? smooth(u / 0.55) : 1;
+      const grow = st.born.has(name) ? smooth(u / Math.min(0.55, STEP * 0.9)) : 1;
       const sy = 0.02 + 0.98 * grow;
       g.scale.set(1, sy, 1);
       g.position.set(0, g.userData.minY * (1 - sy), 0);
@@ -1719,10 +1719,10 @@ async function prepareL(clip = null) {
   const shortLines = courtyardSteps.map((st) => shortCmd(st.cmds));
 
   // ---- timeline ----------------------------------------------------------
-  const STEP = 1.15;
+  const STEP = +(params.get('step') || 1.15);
   const T = { open: 0, build: 4.0 };
   T.reveal = T.build + STEP * steps.length;
-  T.race = T.reveal + 6.5;
+  T.race = T.reveal + +(params.get('reveal') || 6.5);
   T.run = T.race + 1.2;
   T.six = T.race + 8.6;
   T.mem = T.six + 4.2;
@@ -2282,12 +2282,423 @@ async function footBeat(which) {
 
 async function prepareB() {
   const beat = params.get('beat');
+  if (beat.startsWith('v3-')) return prepareV3(beat.slice(3));
   if (beat === 'robot') return rigBeat(robotSteps, robotObjects, { lamp: 'torso', visor: 'head' }, 'L_upperarm', 'robot');
   if (beat === 'mannequin') return rigBeat(figureSteps.flatMap((s) => s.cmds), figureObjects, { collar: 'shirt', buttons: 'shirt' }, 'L_upperarm', 'mannequin');
   if (['boolean', 'subdivide', 'bevel', 'gltf'].includes(beat)) return actionBeat(beat);
   if (beat === 'footprint' || beat === 'intro') return footBeat(beat);
   if (beat === 'world') return prepareL('world');
   throw new Error(`no beat ${beat}`);
+}
+
+// ============================================================ launch v3 ===
+// script-v4 (council): eight beats, each its own clip (?video=B&beat=v3-N).
+// Sizes: BIG ~16% of frame height (shrunk to fit the width), MEDIUM 7%,
+// small 4% (mono lines may shrink to fit). Numbers: board 568f752 and its
+// footprint.md, in MB (the board's MiB).
+const V3 = {
+  boolean: { ms: [20.1, 497], mb: [17.9, 75.6] },
+  subdivide: { ms: [2.255, 89.8], mb: [15.6, 73.6], big: '40×', lbl: '2.3 / 90 ms' },
+  bevel: { ms: [5.739, 25.3], mb: [8.258, 29.3], big: '4.4×', lbl: '5.7 / 25 ms' },
+  gltf: { ms: [89.3, 783], mb: [192, 759], big: '8.8×', lbl: '89 / 783 ms' },
+  install: [11.31, 1139.9],
+};
+async function prepareV3(beat) {
+  const PORTRAIT = H > W;
+  for (const id of ['title', 'step', 'cap', 'legend', 'panel', 'timer', 'bars', 'lbl-a', 'lbl-b']) $(id).style.display = 'none';
+  const BIG = 0.16 * H;
+  const MED = 0.07 * H;
+  const SM = 0.04 * H;
+  const css = document.createElement('style');
+  css.textContent = `.v { position: absolute; color: #f4f5f7; font-family: "DejaVu Sans", sans-serif; white-space: nowrap; opacity: 0; line-height: 1.1; }
+    .v.big { font-weight: 700; letter-spacing: -0.02em; } .v.med { font-weight: 600; } .v.sm { font-weight: 400; color: #b9c1cc; }
+    .v.mono { font-family: "DejaVu Sans Mono", monospace; color: #dfe5ec; } .v.mono b { color: #ffc46b; font-weight: 400; }
+    .bar { position: absolute; border-radius: 999px; }`;
+  document.head.append(css);
+  // A text element: kind big|med|sm, centred at (x, y) in 0..1 unless align given.
+  const T = (kind, html, x, y, { align = 'center', size, mono = false, maxW = 0.92 } = {}) => {
+    const d = document.createElement('div');
+    d.className = `v ${kind}${mono ? ' mono' : ''}`;
+    d.innerHTML = html;
+    d.style.fontSize = `${size ?? { big: BIG, med: MED, sm: SM }[kind]}px`;
+    document.body.append(d);
+    const w = d.offsetWidth;
+    if (w > maxW * W) d.style.fontSize = `${parseFloat(d.style.fontSize) * (maxW * W) / w}px`;
+    const place = () => {
+      const r = d.getBoundingClientRect();
+      const left = align === 'center' ? x * W - r.width / 2 : align === 'right' ? x * W - r.width : x * W;
+      d.style.left = `${left}px`;
+      d.style.top = `${y * H - r.height / 2}px`;
+    };
+    place();
+    d.place = place;
+    return d;
+  };
+  const op = (d, o) => { d.style.opacity = String(Math.max(0, Math.min(1, o))); };
+  const env = (t, a, b, fi = 0.35, fo = 0.35) => Math.min(smooth((t - a) / fi), 1 - smooth((t - (b - fo)) / fo));
+  const bar = (color, h) => { const d = document.createElement('div'); d.className = 'bar'; d.style.background = color; d.style.height = `${h}px`; document.body.append(d); return d; };
+  const setBar = (d, x, y, w, o = 1) => { d.style.left = `${x * W}px`; d.style.top = `${y * H}px`; d.style.width = `${Math.max(w > 0 ? 4 : 0, w * W)}px`; d.style.opacity = String(o); };
+  const ORANGE = '#ffb347';
+  const BLUE = '#6f9cf5';
+  const cmdHTML = (c) => `{${Object.entries(c).map(([k, v]) => (k === 'op' ? `"op":<b>"${v}"</b>` : `"${k}":${JSON.stringify(v)}`)).join(',')}}`;
+  const floorOn = () => { studio({ fogNear: 9, fogFar: 22 }); };
+  const shadowBox = (l, r, t, b) => { Object.assign(sun.shadow.camera, { left: l, right: r, top: t, bottom: b, near: 0.5, far: 20 }); sun.shadow.camera.updateProjectionMatrix(); };
+  const mkGroup = (sess, wire = 0) => {
+    const g = new THREE.Group();
+    for (const n of sess.objects()) {
+      const o = makeObject(sess.meshData(n));
+      o.children[1].material = new THREE.LineBasicMaterial({ color: 0x0b0d12, transparent: true, opacity: wire });
+      o.children[1].visible = wire > 0;
+      g.add(o);
+    }
+    return g;
+  };
+  const view = (tg, a, r, h, offY = 0, zoom = 1) => {
+    camera.zoom = zoom * (PORTRAIT ? 0.72 : 1);
+    camera.updateProjectionMatrix();
+    if (offY) camera.setViewOffset(W, H, 0, offY * H, W, H); else camera.clearViewOffset();
+    orbit(a, r, h, tg);
+  };
+  const report = { beat, board: 'bench-results/blender-568f752' };
+
+  if (beat === '1') {
+    floorOn();
+    shadowBox(-3, 3, 3, -1);
+    const s = meshforge.session({});
+    check(s.apply([
+      { op: 'create_primitive', kind: 'cube', name: 'block', size: [1.6, 1.0, 1.0], center: [0, 0.5, 0] },
+      { op: 'set_material', object: 'block', name: 'clay', color: [0.62, 0.62, 0.64], roughness: 0.6 },
+      { op: 'create_primitive', kind: 'cylinder', name: 'rods', radius: 0.11, height: 1.6, segments: 32, center: [-0.5, 0.8, 0] },
+      { op: 'array', object: 'rods', count: 4, offset: [0.333, 0, 0] },
+      { op: 'set_material', object: 'rods', name: 'rods', color: [0.95, 0.55, 0.15], roughness: 0.5 },
+    ]), 'pre');
+    const before = mkGroup(s);
+    check(s.apply({ op: 'boolean', object: 'block', with: 'rods', mode: 'difference' }), 'bool');
+    check(s.apply({ op: 'delete_object', object: 'rods' }), 'rods');
+    const after = mkGroup(s);
+    scene.add(before, after);
+    const cmd = T('sm', cmdHTML({ op: 'boolean', mode: 'difference' }), 0.5, 0.07, { mono: true });
+    const head = T('med', 'boolean difference', 0.08, 0.6, { align: 'left' });
+    const sub = T('sm', '1 of 37 operations', 0.08 + 0, 0.6 + 0.065, { align: 'left' });
+    sub.style.left = head.style.left;
+    const Y = PORTRAIT ? { a: 0.72, b: 0.81, m1: 0.86, m2: 0.877, lbl: 0.925 } : { a: 0.74, b: 0.84, m1: 0.895, m2: 0.912, lbl: 0.96 };
+    const bigA = T('big', '20 ms', 0.08, Y.a, { align: 'left', size: 0.1 * H });
+    const bigB = T('big', '497 ms', 0.08, Y.b, { align: 'left', size: 0.1 * H });
+    const x0 = 0.08 + Math.max(bigA.offsetWidth, bigB.offsetWidth) / W + 0.02;
+    const maxW = 0.92 - x0;
+    const bA = bar(ORANGE, 0.035 * H);
+    const bB = bar(BLUE, 0.035 * H);
+    const mA = bar(ORANGE, 0.012 * H);
+    const mB = bar(BLUE, 0.012 * H);
+    const mem = T('sm', '18 MB / 76 MB', x0 + maxW, Y.lbl, { align: 'right' });
+    const RUN = 3.3; // Blender's 497 ms drawn over 3.3 s; meshforge's 20 ms over the same scale
+    return {
+      duration: 4, ...report, numbers: V3.boolean,
+      renderAt(t) {
+        const cut = t >= 0.9;
+        before.visible = !cut;
+        after.visible = cut;
+        op(cmd, env(t, 0.05, 4.4));
+        op(head, env(t, 0.2, 4.4));
+        op(sub, env(t, 0.35, 4.4));
+        const ms = Math.max(0, (t - 0.9) / RUN) * 497;
+        const wa = Math.min(ms, 20.1) / 497 * maxW;
+        const wb = Math.min(ms, 497) / 497 * maxW;
+        setBar(bA, x0, Y.a - 0.0175, wa, t > 0.9 ? 1 : 0);
+        setBar(bB, x0, Y.b - 0.0175, wb, t > 0.9 ? 1 : 0);
+        op(bigA, t > 0.9 ? 1 : 0);
+        op(bigB, smooth((t - 0.9) / 0.4));
+        const mu = smooth((t - 2.0) / 0.8);
+        setBar(mA, x0, Y.m1, 17.9 / 75.6 * maxW * mu, mu);
+        setBar(mB, x0, Y.m2, maxW * mu, mu);
+        op(mem, smooth((t - 2.0) / 0.4));
+        view(new THREE.Vector3(0, 0.45, 0), 0.55 + t * 0.03, PORTRAIT ? 6.2 : 5.6, 2.4, PORTRAIT ? 0.12 : 0.16);
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '2') {
+    floorOn();
+    shadowBox(-3, 3, 4, -1);
+    const [ours, bl] = V3.install;
+    const tallH = 2.6;
+    const mat = (c, e = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, emissive: c, emissiveIntensity: e });
+    const tall = new THREE.Mesh(new THREE.BoxGeometry(0.7, tallH, 0.7), mat(0x6f9cf5));
+    const CX = PORTRAIT ? 1.15 : 0.9;
+    tall.position.set(CX, tallH / 2, 0);
+    const tinyH = tallH * ours / bl;
+    const tiny = new THREE.Mesh(new THREE.BoxGeometry(0.7, tinyH, 0.7), mat(0xffb347, 0.6));
+    tiny.position.set(-CX, tinyH / 2, 0);
+    for (const m of [tall, tiny]) { m.castShadow = true; m.receiveShadow = true; scene.add(m); }
+    const glow = new THREE.Mesh(new THREE.CircleGeometry(0.75, 64), new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.18, depthWrite: false }));
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.set(-CX, 0.002, 0);
+    scene.add(glow);
+    const lt = T('big', '11 MB', 0, 0, { size: (PORTRAIT ? 0.1 : 0.16) * H });
+    const lb = T('med', '1,140 MB', 0, 0);
+    const under = T('med', 'installed: meshforge CLI vs Blender', 0.5, PORTRAIT ? 0.83 : 0.88);
+    const proj = (v) => { const p = v.clone().project(camera); return [(p.x + 1) / 2, (1 - p.y) / 2]; };
+    return {
+      duration: 5, ...report, numbers: { install_mb: V3.install, source: 'footprint.md' },
+      renderAt(t) {
+        const o = env(t, 0.1, 5.3, 0.5);
+        const g = smooth((t - 0.3) / 1.2);
+        tall.scale.y = Math.max(0.001, g);
+        tall.position.y = tallH * g / 2;
+        tiny.material.emissiveIntensity = 0.25 + 0.35 * smooth((t - 1.6) / 0.6);
+        glow.material.opacity = 0.22 * smooth((t - 1.6) / 0.6);
+        view(new THREE.Vector3(0, 1.25, 0), 0.25 + t * 0.02, 8.6, 1.8, 0, PORTRAIT ? 0.9 : 1);
+        camera.updateMatrixWorld();
+        const [ax, ay] = proj(new THREE.Vector3(-CX, tinyH + 0.12, 0));
+        const [bx, by] = proj(new THREE.Vector3(CX, tallH * g + 0.12, 0));
+        lt.style.left = `${ax * W - lt.offsetWidth / 2}px`; lt.style.top = `${ay * H - lt.offsetHeight}px`;
+        lb.style.left = `${bx * W - lb.offsetWidth / 2}px`; lb.style.top = `${by * H - lb.offsetHeight}px`;
+        op(lt, o * smooth((t - 1.6) / 0.5));
+        op(lb, o * smooth((t - 0.9) / 0.5));
+        op(under, o * smooth((t - 0.6) / 0.5));
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '3') {
+    floorOn();
+    shadowBox(-2, 2, 2, -1);
+    const chair = [
+      [{ op: 'create_primitive', kind: 'cube', name: 'seat', size: [0.5, 0.06, 0.5], center: [0, 0.45, 0] }, { op: 'bevel', object: 'seat', select: { all: true }, width: 0.012, segments: 2 }, { op: 'set_material', object: 'seat', name: 'oak', color: [0.62, 0.42, 0.22], roughness: 0.6 }],
+      [{ op: 'create_primitive', kind: 'cube', name: 'legs', size: [0.05, 0.42, 0.05], center: [-0.2, 0.21, -0.2] }, { op: 'array', object: 'legs', count: 2, offset: [0.4, 0, 0], count2: 2, offset2: [0, 0, 0.4] }, { op: 'set_material', object: 'legs', name: 'oak', color: [0.62, 0.42, 0.22], roughness: 0.6 }],
+      [{ op: 'create_primitive', kind: 'cube', name: 'back', size: [0.5, 0.45, 0.05], center: [0, 0.7, -0.225] }, { op: 'bevel', object: 'back', select: { all: true }, width: 0.012, segments: 2 }, { op: 'set_material', object: 'back', name: 'oak', color: [0.62, 0.42, 0.22], roughness: 0.6 }],
+    ];
+    const s = meshforge.session({});
+    const groups = chair.map((c) => { check(s.apply(c), 'chair'); return makeObject(s.meshData(c[0].name)); });
+    check(s.apply({ op: 'create_primitive', kind: 'cube', name: 'floor', size: [4, 0.2, 4], center: [0, -0.1, 0] }), 'floor');
+    const lint = s.apply({ op: 'check_contacts', ground: 'floor', tolerance: 0.002 });
+    report.chair_floating = lint.ok ? (lint.result?.contacts?.floating ?? []).map((f) => f.object) : lint.error;
+    for (const g of groups) { g.children[1].visible = false; scene.add(g); }
+    const word = T('big', 'meshforge', 0.5, PORTRAIT ? 0.2 : 0.2);
+    const sub = T('med', '3D modelling, driven by JSON', 0.5, PORTRAIT ? 0.31 : 0.34);
+    const lines = chair.map((c) => T('sm', cmdHTML({ op: c[0].op, kind: c[0].kind, name: c[0].name }), 0.5, PORTRAIT ? 0.88 : 0.9, { mono: true }));
+    return {
+      duration: 5, ...report,
+      renderAt(t) {
+        op(word, env(t, 0.1, 5.3, 0.6));
+        op(sub, env(t, 0.6, 5.3, 0.5));
+        groups.forEach((g, i) => {
+          const a = 1.4 + i * 0.9;
+          const u = smooth((t - a) / 0.5);
+          g.visible = t >= a;
+          g.scale.set(1, Math.max(0.02, u), 1);
+          op(lines[i], env(t, a - 0.15, a + 0.9, 0.2, 0.2));
+        });
+        view(new THREE.Vector3(0, 0.45, 0), 0.6 + t * 0.04, 3.2, 1.2, PORTRAIT ? -0.2 : -0.26);
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '4') {
+    scene.background = new THREE.Color(0x0b0c0f);
+    for (const o of [...scene.children]) if (o.isMesh) o.visible = false;
+    const big = T('big', '5× faster', 0.5, 0.42);
+    const sm = T('sm', 'than headless Blender 5.0.1, on average', 0.5, 0.56);
+    const med = T('med', 'faster on 32 of 37 operations', 0.5, 0.7);
+    return {
+      duration: 6, ...report, numbers: { geomean: 5.05, faster: '32 of 37' },
+      renderAt(t) {
+        op(big, env(t, 0.3, 6.3, 0.8));
+        op(sm, env(t, 0.9, 6.3, 0.6));
+        op(med, env(t, 4.0, 6.3, 0.5));
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '5' || beat === '5a') {
+    floorOn();
+    shadowBox(-2.5, 2.5, 3, -1);
+    const acts = [];
+    const add = (kind, pre, cmd, show, tg, r, h, wire) => {
+      const s = meshforge.session({ maxFaces: 1200000, maxTotalFaces: 1300000 });
+      check(s.apply(pre), kind);
+      const before = mkGroup(s, wire);
+      let after = before;
+      if (cmd.op !== 'export_glb') { check(s.apply(cmd), kind); after = mkGroup(s, wire / 2); }
+      before.visible = after.visible = false;
+      scene.add(before);
+      if (after !== before) scene.add(after);
+      acts.push({ kind, before, after, show, tg: new THREE.Vector3(...tg), r, h, n: V3[kind] });
+    };
+    add('subdivide', [{ op: 'create_primitive', kind: 'uv_sphere', name: 'ball', radius: 0.8, segments: 8, rings: 6, center: [0, 0.8, 0] }, { op: 'set_material', object: 'ball', name: 'clay', color: [0.82, 0.8, 0.76], roughness: 0.55 }],
+      { op: 'subdivide', object: 'ball', levels: 3 }, { op: 'subdivide', levels: 3 }, [0, 0.75, 0], 4.2, 1.7, 0.5);
+    if (beat === '5') {
+      add('bevel', [{ op: 'create_primitive', kind: 'cube', name: 'block', size: 1.2, center: [0, 0.6, 0] }, { op: 'set_material', object: 'block', name: 'clay', color: [0.7, 0.68, 0.64], roughness: 0.5 }],
+        { op: 'bevel', object: 'block', select: { all: true }, width: 0.16, segments: 2 }, { op: 'bevel', segments: 2 }, [0, 0.6, 0], 4.0, 2.0, 0.4);
+      add('gltf', [
+        { op: 'create_primitive', kind: 'grid', name: 'terrain', nx: 1000, ny: 1000, size_x: 3, size_y: 3 },
+        { op: 'transform', object: 'terrain', target: 'object', rotate_deg: [-90, 0, 0] },
+        { op: 'displace', object: 'terrain', noise: { seed: 3, amplitude: 0.25, frequency: 0.9, octaves: 5 } },
+        { op: 'set_material', object: 'terrain', name: 'grass', color: [0.36, 0.5, 0.26], roughness: 0.9 },
+        { op: 'create_primitive', kind: 'cube', name: 'floor', size: [6, 0.2, 6], center: [0, -0.1, 0] },
+        { op: 'place', object: 'terrain', on: 'floor' },
+        { op: 'delete_object', object: 'floor' },
+      ], { op: 'export_glb', objects: ['terrain'] }, { op: 'export_glb', path: 'terrain.glb' }, [0, 0.2, 0], 4.6, 2.6, 0);
+    }
+    const ui = acts.map((a) => ({
+      cmd: T('sm', cmdHTML(a.show), 0.05, 0.08, { align: 'left', mono: true }),
+      big: T('big', a.n.big, 0.95, PORTRAIT ? 0.2 : 0.3, { align: 'right' }),
+      lbl: T('sm', a.n.lbl, 0.95, 0.8, { align: 'right' }),
+      faces: a.kind === 'gltf' ? T('sm', '1M faces', 0.5, PORTRAIT ? 0.66 : 0.72) : null,
+      bars: [bar(ORANGE, 0.014 * H), bar(BLUE, 0.014 * H), bar(ORANGE, 0.008 * H), bar(BLUE, 0.008 * H)],
+    }));
+    const icon = T('med', '<span style="display:inline-block;border:3px solid #f4f5f7;border-radius:6px;padding:0.15em 0.3em;font-size:0.6em">.glb</span>', 0.5, 0.25);
+    const D = 3;
+    return {
+      duration: D * acts.length, ...report, numbers: Object.fromEntries(acts.map((a) => [a.kind, a.n])),
+      renderAt(t) {
+        const k = Math.min(acts.length - 1, Math.floor(t / D));
+        const u = t - k * D;
+        acts.forEach((a, i) => {
+          const on = i === k;
+          const done = u >= 0.8;
+          a.before.visible = on && (!done || a.after === a.before);
+          a.after.visible = on && done;
+          const x = ui[i];
+          const o = on ? env(u, 0, D + 0.2, 0.25, 0.25) : 0;
+          op(x.cmd, o);
+          op(x.big, on ? o * smooth((u - 0.9) / 0.4) : 0);
+          op(x.lbl, on ? smooth((u - (D - 1)) / 0.3) * o : 0);
+          if (x.faces) op(x.faces, o);
+          const g = on ? smooth((u - 0.9) / 1.1) : 0;
+          const bx = 0.05;
+          const bw = 0.62;
+          setBar(x.bars[0], bx, 0.84, a.n.ms[0] / a.n.ms[1] * bw * g, on ? 1 : 0);
+          setBar(x.bars[1], bx, 0.865, bw * g, on ? 1 : 0);
+          setBar(x.bars[2], bx, 0.905, a.n.mb[0] / a.n.mb[1] * bw * g, on ? 1 : 0);
+          setBar(x.bars[3], bx, 0.925, bw * g, on ? 1 : 0);
+        });
+        const a = acts[k];
+        if (a.kind === 'gltf') {
+          const d = smooth((u - 1.0) / 0.7);
+          op(icon, d * env(u, 0, D + 0.2));
+          icon.style.top = `${(0.18 + 0.17 * d) * H}px`;
+        } else op(icon, 0);
+        view(a.tg, 0.5 + u * 0.05, a.r, a.h, -0.04);
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '6') {
+    floorOn();
+    const build = async (cmds, objects, small) => {
+      const s = meshforge.session({});
+      check(s.apply(cmds), 'build');
+      const feet = objects.includes('shoes') ? 'shoes' : 'feet';
+      check(s.apply([{ op: 'create_primitive', kind: 'cube', name: 'floor', size: [6, 0.2, 6], center: [0, -0.1, 0] }, { op: 'place', object: feet, on: 'floor', with: objects.filter((o) => o !== feet) }]), 'place');
+      const lint = s.apply({ op: 'check_contacts', ground: 'floor', tolerance: 0.002 });
+      check(s.apply({ op: 'delete_object', object: 'floor' }), 'floor');
+      check(s.apply({ op: 'create_skeleton', name: 'rig', joints: figureJoints }), 'sk');
+      check(s.apply([...objects.filter((o) => !small[o]).map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })), ...Object.entries(small).map(([o, from]) => ({ op: 'transfer_weights', object: o, from }))]), 'aw');
+      const m = await loadGlb(s.exportGlb(objects));
+      return { ...m, bones: bonesByName(m.root), lint: lint.ok ? (lint.result?.contacts?.floating ?? []).map((f) => f.object) : lint.error };
+    };
+    const robot = await build(robotSteps, robotObjects, { lamp: 'torso', visor: 'head' });
+    const man = await build(figureSteps.flatMap((x) => x.cmds), figureObjects, { collar: 'shirt', buttons: 'shirt' });
+    report.floating = { robot: robot.lint, mannequin: man.lint };
+    scene.add(robot.root, man.root);
+    shadowBox(-1.5, 1.5, 2.2, -0.5);
+    const normal = robot.skinned.map((m) => m.material);
+    const heat = heatMaterials(robot.skinned, 'L_upperarm');
+    const ghost = robot.skinned.map((m) => { const g = m.material.clone(); g.transparent = true; g.opacity = 0.22; g.depthWrite = false; return g; });
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xffc46b, depthTest: false, transparent: true });
+    const bonesList = [...robot.bones.values()].map((l) => l[0]).filter((b) => b.parent?.isBone);
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(bonesList.length * 6), 3));
+    const lines = new THREE.LineSegments(lg, lineMat);
+    lines.renderOrder = 10;
+    scene.add(lines);
+    const va = new THREE.Vector3();
+    const words = ['Rig.', 'Weight.', 'Pose.'].map((w) => T('big', w, 0.5, 0.12));
+    const P = [
+      { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80], L_shoulder: [0, 0, 10], R_shoulder: [0, 0, -10] },
+      { L_thigh: [-60, 0, 0], L_shin: [75, 0, 0], L_foot: [-10, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] },
+      { spine: [0, 0, 12], chest: [0, 0, 10], R_upperarm: [0, 0, -150], R_forearm: [0, 0, -30], L_upperarm: [0, 0, 20], head: [0, 0, -8] },
+    ];
+    const heatBeats = [{ dur: 0.3, pose: {} }, { dur: 1.0, pose: { L_upperarm: [0, 0, 70] } }, { dur: 0.7, pose: {} }];
+    const poseBeats = [{ dur: 0.2, pose: {} }, { dur: 0.8, pose: P[0] }, { dur: 0.8, pose: P[1] }, { dur: 0.8, pose: P[2] }];
+    const manBeats = [{ dur: 0.2, pose: {} }, { dur: 1.6, pose: { L_upperarm: [-30, 0, 25], R_upperarm: [-30, 0, -25], L_forearm: [-100, 0, 0], R_forearm: [-100, 0, 0], spine: [0, 15, 0], chest: [0, 15, 0], head: [5, 12, 0] } }];
+    const S = { rig: 0, weight: 1.8, pose: 3.8, man: 6.4, end: 8 };
+    return {
+      duration: S.end, ...report,
+      renderAt(t) {
+        const isMan = t >= S.man;
+        robot.root.visible = !isMan;
+        man.root.visible = isMan;
+        let mats = normal;
+        let pose = {};
+        let lo = 0;
+        if (t < S.weight) { mats = ghost; lo = smooth(t / 0.4); } else if (t < S.pose) { mats = heat; pose = poseAt(heatBeats, t - S.weight).pose; } else if (!isMan) pose = poseAt(poseBeats, t - S.pose, 0.5).pose;
+        robot.skinned.forEach((m, i) => { m.material = mats[i]; });
+        applyPose(robot.bones, pose);
+        applyPose(man.bones, isMan ? poseAt(manBeats, t - S.man).pose : {});
+        robot.root.updateMatrixWorld(true);
+        lines.visible = lo > 0.01 && !isMan;
+        lineMat.opacity = lo;
+        const pos = lg.attributes.position;
+        bonesList.forEach((b, i) => { b.getWorldPosition(va); pos.setXYZ(2 * i, va.x, va.y, va.z); b.parent.getWorldPosition(va); pos.setXYZ(2 * i + 1, va.x, va.y, va.z); });
+        pos.needsUpdate = true;
+        op(words[0], env(t, 0.1, S.weight));
+        op(words[1], env(t, S.weight, S.pose));
+        op(words[2], env(t, S.pose, S.end - 0.1));
+        view(new THREE.Vector3(0, 0.88, 0), -0.35 + t * 0.05, PORTRAIT ? 3.7 : 3.7, 1.2, -0.07);
+        renderer.render(scene, camera);
+      },
+    };
+  }
+
+  if (beat === '7') {
+    params.set('step', '0.37');
+    params.set('reveal', '3.02');
+    const w = await prepareL('world');
+    const cssW = document.createElement('style');
+    cssW.textContent = `#L-cmd { top: 4% !important; bottom: auto !important; left: 4% !important; right: auto !important; text-align: left !important; font-size: ${SM * 0.8}px !important; }
+      #L-cmd span { background: rgba(11,12,15,0.72) !important; color: #dfe5ec; } #L-cmd b { color: #ffc46b !important; } #L-cmd i { color: #9aa3b0 !important; }`;
+    document.head.append(cssW);
+    const big = T('big', 'Build with words.', 0.5, 0.5);
+    big.style.textShadow = '0 2px 6px rgba(0,0,0,0.6), 0 0 40px rgba(0,0,0,0.55)';
+    return {
+      ...w, ...report,
+      renderAt(t) {
+        w.renderAt(t);
+        const tb = w.duration - 1.0;
+        op(big, env(t, tb - 2, tb, 0.4, 0.4));
+      },
+    };
+  }
+
+  if (beat === '8') {
+    scene.background = new THREE.Color(0x0b0c0f);
+    for (const o of [...scene.children]) if (o.isMesh) o.visible = false;
+    const mark = T('med', 'meshforge', 0.5, 0.2, { size: 0.09 * H });
+    const url = T('big', 'meshforge.partii.games', 0.5, 0.38);
+    const code = T('med', '<span style="display:inline-block;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:\'DejaVu Sans Mono\',monospace;font-weight:400;color:#ffc46b">cargo install meshforge-cli</span>', 0.5, 0.6, { size: 0.06 * H });
+    const l1 = PORTRAIT ? T('sm', 'Open source · MIT / Apache-2.0<br>Built with AI coding agents', 0.5, 0.8) : T('sm', 'Open source · MIT / Apache-2.0 · Built with AI coding agents', 0.5, 0.82);
+    l1.style.textAlign = 'center'; l1.place();
+    const l2 = T('sm', 'Voice: AI-generated', 0.5, PORTRAIT ? 0.9 : 0.89, { size: parseFloat(l1.style.fontSize) });
+    return {
+      duration: 7, ...report,
+      renderAt(t) {
+        op(mark, smooth((t - 0.2) / 0.6));
+        op(url, smooth((t - 0.5) / 0.6));
+        op(code, smooth((t - 1.0) / 0.6));
+        op(l1, smooth((t - 1.4) / 0.6));
+        op(l2, smooth((t - 1.4) / 0.6));
+        renderer.render(scene, camera);
+      },
+    };
+  }
+  throw new Error(`no v3 beat ${beat}`);
 }
 
 // ---------------------------------------------------------------- entry ---
