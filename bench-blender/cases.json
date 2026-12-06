@@ -443,6 +443,29 @@
       "quality": { "metric": "cards: triangles per level and silhouette IoU/coverage of each level vs the strands (4 orthographic views, 512 px); Blender: one ribbon per strand (different output type, README Hair)" }
     },
     {
+      "name": "hair_cards_bake_50k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)" }
+    },
+    {
+      "name": "hair_fur_ball",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 0.1 } },
+      "op": "hair_fur",
+      "op_params": { "count": 20000, "length": 0.02, "length_random": 0.0, "points": 4, "seed": 1,
+                     "layers": 16, "gravity": 0.0, "uv_scale": 8.0, "texture_size": 256, "texture_density": 0.5,
+                     "strand_radius": 0.0001, "silhouette_res": 512 },
+      "quality": { "metric": "quality only: our shells + fins (alpha-tested, hair_fur's geometry and textures) vs the strands Blender's Generate Hair Curves grows with the same count and length: silhouette IoU/coverage, 4 ortho views (README Hair); Blender's timing is strand generation, a different output" }
+    },
+    {
       "name": "pbr_gltf_roundtrip",
       "status": "active",
       "phase": "parity-tex",

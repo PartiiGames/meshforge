@@ -264,6 +264,14 @@ For game code written against rc.1, the short upgrade guide is
   also has normals and UVs (`attr::TANGENT`).
 - Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
   strand; input `strands_ball`, bench-blender/README.md "Hair").
+- Benchmark rows `hair_cards_bake_50k` (the strands baked onto the finest
+  card level's atlas vs a Cycles EMIT bake, selected to active, of the
+  strands as tubes onto the same cards, read from an input GLB that
+  `meshforge-bench --write-inputs` writes; quality: the cards textured with
+  each side's coverage vs the strands, silhouette IoU at two cutoffs) and
+  `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
+  strands Blender's Generate Hair Curves grows; bench-blender/README.md
+  "Hair").
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed

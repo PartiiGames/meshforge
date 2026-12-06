@@ -282,6 +282,46 @@ The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
 and the silhouette of the finest level with the baked alpha applied
 (`textured_lod0`, at cutoff 1/255 and 0.5).
 
+### Hair-card bake (`hair_cards_bake_50k`)
+
+The same `strands_ball` strands baked onto the same cards. The cards are
+our finest level (default options), written once per run by
+`meshforge-bench --write-inputs` as `<case>.glb` (positions, normals, atlas
+`uv0`; both sides record its sha256) and imported by Blender untimed.
+Blender's path for "strands to a card texture" is a Cycles bake, selected
+to active: Cycles bakes only from meshes (a hair Curves object as the
+selected source is refused: "not a mesh"), so the strands are given as
+closed hexagonal tubes with the strands' tapering radius
+(`radius_root` 0.00004 to `radius_tip` 0.00001; `tube_sides` 6), built
+untimed; the cards are active, with one image texture (`size` 1024 x 512,
+float, non-colour) and the tubes emit white: an EMIT bake with
+`cage_extrusion` = `extrusion` (0.02), `max_ray_distance` 0.04, margin 0,
+one sample (a probe found more samples change nothing: Cycles bakes one
+ray per texel centre, so its coverage is 0 or 1 per texel). Timed: the
+bake operator (scene sync, BVH build, bake). Ours, timed:
+`hair_cards::bake::bake` of the finest level (colour, flow, depth,
+root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
+are built before the clock). Quality: the cards textured with each side's
+coverage (our alpha, Blender's red channel) against the strands,
+silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
+cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
+than Blender's minus 0.005 at both. The atlas cells are shared by many
+cards (cells by width-to-length class), so Blender's bake writes each cell
+from every card that uses it, ours from the 6 with the most strands.
+
+### Fur shells and fins (`hair_fur_ball`, quality only)
+
+Blender has no shell-and-fin fur: its fur is real strands. The row grows
+them with Generate Hair Curves on the same sphere (radius 0.1, count
+20,000, length 0.02, 4 points; the `hair_generate` path above, timed as
+there) and times our `hair_fur` work (shells, fins and both textures:
+16 layers, gravity 0, `uv_scale` 8, a 256 px shell texture at density
+0.5); the board marks it `no_blender_equivalent`. Quality: our
+alpha-tested layers (each shell at its own cutoff, fins at 0.3, textures
+repeating) against Blender's strands drawn with radius `strand_radius`
+(0.0001 at the root, a quarter at the tip): silhouette IoU and coverage,
+4 orthographic views at 512 px, reported, not judged.
+
 ### Painted density map (`fur_generate_painted_100k`)
 
 Blender's curves sculpt brushes are interactive and cannot run headless, so strokes are tested by our own API tests, and the painted-map path is what is timed: the same sphere, a density map `0.5 + 0.5 y` per vertex (both sides compute it from the vertex positions, untimed), 100,000 strands before the mask (about 50,000 after). Blender: a vertex group on the surface, read by a Named Attribute node into Generate Hair Curves' Density Mask; ours: `hair_generate`'s `vertex_group` path. Quality adds the map's fidelity: the share of roots on the upper half against the map's 0.75 (no further from it than Blender plus 0.01); density evenness is not judged (the map makes it uneven on purpose). A length map through Blender's Hair Length socket gives zero-length strands on 5.0.1 (the attribute is not on the curves), so no length-map row.
