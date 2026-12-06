@@ -102,6 +102,21 @@ DISCOVERY = {
                 "print(bmesh.ops.bevel.__doc__)\n"
                 "print([p.identifier for p in bpy.types.BooleanModifier.bl_rna.properties])\n```"),
 }
+# meshforge from token-lean on: `ops OP` (one or several names) is short by default and `--long`
+# gives the full entry. make_plan.py --ops-help short selects this wording (same length class).
+DISCOVERY_OPS_SHORT = ("To look up ops that SKILL.md does not cover, use meshforge's own discovery, `meshforge ops` "
+                       "(each lookup is a tool call; the same {max_chars}-character cut applies):\n\n"
+                       "```bash\npython3 {tool} --run {run_dir} ops inset bevel\n```\n\n"
+                       "`ops` alone lists every op name; `ops OP [OP...]` shows each op short (summary, fields with "
+                       "types and defaults, an example); `--long` in full (every field's doc, errors, reply); "
+                       "`--all` prints the whole API (long); `--text` for plain text instead of JSON.")
+
+
+def use_short_ops_help():
+    """Switch the meshforge discovery text to the short-`ops` wording (meshforge >= token-lean)."""
+    DISCOVERY["meshforge"] = DISCOVERY_OPS_SHORT
+
+
 SEMANTICS2 = {
     "meshforge": "The input is JSON commands for meshforge's command API (the `-e` batches in the guide below), applied "
                  "to this run's persistent session; the output is the CLI's reply (details under \"meshforge guide\").",

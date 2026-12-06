@@ -72,7 +72,12 @@ def main():
     ap.add_argument("--skill-md", help="v2: the SKILL.md to embed (from the meshforge commit under test)")
     ap.add_argument("--control-turns", default="", help="multi-turn controls, e.g. 2,3: each gets --controls runs "
                     "of a k-turn conversation (the fixed cost netted from k-step edit runs)")
+    ap.add_argument("--ops-help", choices=["full", "short"], default="full",
+                    help="meshforge discovery text: full (`ops OP` in full, meshforge before token-lean) or short "
+                         "(`ops OP` short by default, `--long` in full)")
     a = ap.parse_args()
+    if a.ops_help == "short":
+        prompts.use_short_ops_help()
     skill_md = open(a.skill_md).read() if a.skill_md else None
     if a.brief_version == "v2" and not skill_md:
         sys.exit("--brief-version v2 needs --skill-md")
