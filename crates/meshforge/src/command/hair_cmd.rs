@@ -150,6 +150,10 @@ pub(super) struct MaskArgs<'a> {
     pub selected: Option<bool>,
     pub vertex_group: &'a Option<String>,
     pub min_distance: Option<f32>,
+    /// A texture map (density for generate / interpolate, strength for the
+    /// grooming ops and brushes) and the field it came from.
+    pub texture: &'a Option<TextureMaskArg>,
+    pub texture_field: &'static str,
 }
 
 impl Session {
@@ -250,6 +254,10 @@ impl Session {
                 "0 turns spacing off",
             ));
         }
+        let density_texture = match mask.texture {
+            None => None,
+            Some(t) => Some(self.root_texture(surf, mask.texture_field, t)?),
+        };
         Ok(DistributeOptions {
             count,
             density: density.unwrap_or(0.0),
@@ -257,6 +265,7 @@ impl Session {
             face_mask,
             vertex_weight,
             min_distance,
+            density_texture,
         })
     }
 
@@ -359,6 +368,8 @@ impl Session {
                 tag,
                 selected,
                 vertex_group,
+                density_texture,
+                length_texture,
                 min_distance,
                 radius,
                 tip_radius,
@@ -385,8 +396,14 @@ impl Session {
                     selected,
                     vertex_group: &vertex_group,
                     min_distance,
+                    texture: &density_texture,
+                    texture_field: "density_texture",
                 };
                 let dist = self.hair_distribute(surf, count, density, DEF_COUNT as u64, seed, &mask)?;
+                let length_texture = match &length_texture {
+                    Some(t) => Some(self.root_texture(surf, "length_texture", t)?),
+                    None => None,
+                };
                 let length = length.unwrap_or(0.1);
                 if !(length.is_finite() && length > 0.0 && super::in_coord_range(length)) {
                     return Err(CommandError::invalid_with(
@@ -419,6 +436,7 @@ impl Session {
                         points,
                         width: [r0, r1],
                         length_map,
+                        length_texture,
                     },
                 )
                 .map_err(|e| strands_err(op, e))?;
@@ -456,6 +474,7 @@ impl Session {
                 tag,
                 selected,
                 vertex_group,
+                density_texture,
                 min_distance,
                 radius,
                 tip_radius,
@@ -490,6 +509,8 @@ impl Session {
                     selected,
                     vertex_group: &vertex_group,
                     min_distance,
+                    texture: &density_texture,
+                    texture_field: "density_texture",
                 };
                 let def = (gh.curves.len() as u64).saturating_mul(DEF_CHILDREN_PER_GUIDE);
                 let dist = self.hair_distribute(surf, count, density, def, seed, &mask)?;

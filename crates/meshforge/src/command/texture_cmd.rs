@@ -224,7 +224,7 @@ pub(super) struct SessionImage {
 }
 
 impl SessionImage {
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         self.image.data.as_ref().map_or(0, |d| d.len())
     }
 }
@@ -481,11 +481,11 @@ fn slot_mut(m: &mut MaterialInfo, k: TextureMap) -> &mut Option<TextureSlot> {
 }
 
 impl Session {
-    fn image_index(&self, name: &str) -> Option<usize> {
+    pub(super) fn image_index(&self, name: &str) -> Option<usize> {
         self.images.iter().position(|i| i.name == name)
     }
 
-    fn image_names(&self) -> Vec<String> {
+    pub(super) fn image_names(&self) -> Vec<String> {
         self.images.iter().map(|i| i.name.clone()).collect()
     }
 
@@ -691,6 +691,16 @@ impl Session {
                         "convert the image to PNG first",
                     ));
                 };
+                if h.format == ImageFormat::Png && bytes.get(12..16) != Some(&b"IHDR"[..]) {
+                    // The PNG specification puts IHDR first; the size read
+                    // here and the decoder (groom maps) both rely on it.
+                    return Err(CommandError::invalid_with(
+                        "data",
+                        "PNG whose first chunk is not IHDR (not a valid PNG)",
+                        "a valid PNG",
+                        "re-save the image as PNG",
+                    ));
+                }
                 let n = name.clone().unwrap_or_else(|| "image".into());
                 SessionImage {
                     name: n.clone(),

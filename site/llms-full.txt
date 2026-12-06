@@ -1026,7 +1026,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
-| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -2844,6 +2845,112 @@ reaches the library instead of the CLI; (field `uri`) for an empty or
 `data:` URI or one without an image extension; (field `name`) for a 257th
 image.
 
+### bake_ao
+
+Bakes ambient occlusion of `object` into a session image (PNG, grey: 1 =
+open, 0 = occluded) over its UV set `uv` (default 0, so run `uv_unwrap`
+first if the object has no UVs). From every texel whose centre lies in a
+UV triangle, `samples` rays (default 64) leave the surface cosine-weighted
+around its normal; a ray hitting the object or an occluder within
+`distance` (scene units, default 1) darkens the texel. `occluders`
+defaults to every other object (`[]`: the object alone). `normals`: `mesh`
+(default: the object's own, as export shows it), `smooth` or `flat`.
+`margin` (default 16) pads the UV islands outward so mipmaps do not bleed.
+The image is stored as `image` (default `<object>_ao`; an image of that
+name is replaced) for `set_material`'s `occlusion_texture`, and
+`export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
+resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
+gives the same bytes on every machine and thread count. Like
+`load_image`, a bake is not an undo step and does not change the object.
+
+```json
+{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+```json
+[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]
+```
+
+Result: `{"op":"bake_ao","image":{"name":"box_ao","mime":"image/png","width":256,"height":256,"bytes":31842,"loaded":["box_ao"]},"bake":{"map":"ao","width":256,"height":256,"samples":16,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
+
+Warns when no texel centre falls in a UV triangle (empty image). Errors:
+`unknown_object` (the object or an occluder); `invalid_argument` (field
+`uv`) when the object has no such UV set; (`distance`) not > 0; (`size`,
+`width`, `height`) outside 1..=16384; (`samples`) outside 1..=65536 or
+width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
+not 8 or 16; (`image`) empty, or over the session's image limits; (`size`)
+when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
+or its PNG could pass the 64 MB image limit (both checked before
+baking: bake smaller, or at 8 bits). Builds without the `bake` cargo
+feature answer `unsupported_op`.
+
+### bake_normal
+
+The high-to-low bake: a normal map of detailed `source` objects (a
+sculpt, a dense scan, a boolean-heavy model) on `object`'s UV set `uv`, so
+a light model looks detailed. From every texel a ray starts `extrusion`
+outside the object (default 1% of its bounding-box diagonal: raise it until
+the source fits inside that cage) and runs inward along the object's
+normal; the first source surface it hits within `max_distance` (0 =
+unlimited) gives the normal stored. `space`: `tangent` (default:
+MikkTSpace as glTF, Blender and game engines read it, green up) or
+`object`. `samples` (default 1) spreads that many rays over each texel to
+smooth edges. A texel whose rays miss keeps the object's own normal and is
+counted in `misses` (a warning when over 10%). `height_image` also stores a
+16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
+height_range)` for source surfaces `h` outside / inside it (`height_range`
+default: the largest height found, reported). Use the normal map as
+`set_material`'s `normal_texture`. Like `bake_ao`: `image` default
+`<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
+`bit_depth`, `apply_modifiers`; not an undo step.
+
+```json
+{"op":"bake_normal","object":"box","source":["plank"],"size":256,"extrusion":0.1,"height_image":"box_height"}
+```
+
+Result: `{"op":"bake_normal","image":{"name":"box_normal","mime":"image/png","width":256,"height":256,...},"bake":{"map":"normal","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"misses":30000,"height_image":"box_height","height_range":0.4},...}`
+
+Errors: `unknown_object` (the object or a source); `invalid_argument`
+(field `source`) empty or naming the object itself; (`extrusion`,
+`max_distance`) negative; (`samples`) outside 1..=256; (`height_image`)
+empty or the normal map's own name; (`height_range`) not > 0; and the
+`bake_ao` errors for `uv`, `size`, `margin`, `bit_depth`, `image`.
+
+### bake_curvature / bake_thickness
+
+Mask maps for texturing (edge wear, dirt, subsurface), baked into
+`object`'s UV set `uv` like `bake_ao` (same `image` default
+`<object>_curvature` / `<object>_thickness`, `size` / `width` /
+`height`, `margin`, `bit_depth`, `apply_modifiers`; not undo steps).
+
+`bake_curvature` stores the mesh's mean curvature, computed per vertex
+(cotangent Laplacian on the welded mesh) and interpolated: `mode`
+`signed` (default) maps it to `0.5 + H · scale` (0.5 flat, lighter
+convex, darker concave, like Blender's Pointiness), `convexity` keeps
+the convex side and `cavity` the concave side (black elsewhere). `scale`
+0 (default) picks one so the 99th percentile fills the range; the result
+reports the scale used. Curvature follows the mesh's own resolution: bake
+from a well-tessellated mesh.
+
+`bake_thickness` sends `samples` (default 64) cosine-weighted rays into
+the object from every texel and stores the mean distance to the far side,
+capped at `distance` (default 1), over `distance`: 1 = at least that thick
+(or open), towards 0 = thin. `seed`, `normals` as in `bake_ao`.
+
+```json
+{"op":"bake_curvature","object":"box","size":256,"mode":"convexity"}
+```
+
+```json
+{"op":"bake_thickness","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+Result: `{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"map":"curvature","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"scale":0.21},...}`
+
+Errors: `invalid_argument` (field `scale`) negative; (`distance`) not
+> 0; and the `bake_ao` errors for `uv`, `size`, `samples`, `margin`,
+`bit_depth`, `image`.
+
 ### create_skeleton / auto_weights / transfer_weights
 
 Rigging: rig a model inside the session, and re-rig it after editing it. A
@@ -3273,7 +3380,9 @@ vertex float layer, or a bone of the surface's skeleton: its skin
 weights scale the density, like a Blender vertex group); `min_distance`
 drops roots closer than that to an earlier one (Poisson-disk style).
 `radius` / `tip_radius` set each strand's width (default 0.0005 tapering
-to 0).
+to 0). Painted image maps: `density_texture` keeps each root with the
+probability the map gives at its UV and `length_texture` scales lengths
+(see "Texture groom maps" below).
 
 ```json
 {"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
@@ -3292,7 +3401,7 @@ plus `stats.bbox` of the strands.
 
 `hair_interpolate` adds a hair object of **child** strands from a guide
 hair object (Blender's Interpolate Hair Curves), rooted on the guides'
-surface with the same mask fields. Each child blends the shapes of its
+surface with the same mask fields (and `density_texture`). Each child blends the shapes of its
 `guides` nearest guides (default 4; 1 copies the nearest guide) with
 weights that fall to zero smoothly as a guide leaves the neighbour set,
 so child shapes change continuously across the surface; a child on a
@@ -3338,10 +3447,11 @@ counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
 Clump, Frizz, Curl) and its comb brush. Roots never move, and point
 counts never change except in `hair_curl`, which subdivides first
 (`subdivision`, default 1: each strand of m points gets (m - 1) x
-(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
-and `vertex_group` on the hair's surface: each strand gets the strength
-of its root (a vertex group's weight blends, e.g. "longer fur on the
-back only"). Ops with `preserve_length` restore every segment's length
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`,
+`vertex_group` and `texture` (an image map, see "Texture groom maps")
+on the hair's surface: each strand gets the strength
+of its root (a vertex group's or map's weight blends, e.g. "longer fur
+on the back only"). Ops with `preserve_length` restore every segment's length
 afterwards, so they change shape, not length. Random parts are seeded:
 the same command gives the same strands. Results carry the `hair`
 summary.
@@ -3410,7 +3520,9 @@ or along a direction field: `field` names a vertex vector layer of the
 surface, sampled at each root (a flow map). The direction is laid onto
 the surface plane at the root, plus `lift` (default 0.2) times the
 normal so hair does not lie inside the surface; `amount` and `shape`
-set how far segments turn. Lengths never change.
+set how far segments turn. Lengths never change. `direction_texture`
+combs along a flow map painted in the surface's UV layout instead (see
+"Texture groom maps").
 
 ```json
 {"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
@@ -3445,7 +3557,7 @@ points on (or near) the surface, given as `points` (positions) or
 corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
 a `strength`. Each strand's strength is the falloff of its root's
 distance to the line; the comb direction is the line's direction. The
-mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
+mask fields `faces`, `tag`, `selected`, `vertex_group` and `texture` limit any brush
 but `select` to the strands rooted there (a vertex group scales the
 strength), like Blender's curve selection; `add` and `density` also grow
 new strands only there. One stroke is one undo step
@@ -3492,6 +3604,8 @@ per-strand strength at the roots, and `hair_generate` takes
 "long fur on the back, short on the face" is a vertex group: grow with
 `length_group`, trim with `vertex_group`, set width or melanin with
 `hair_set_attributes` and a `vertex_group`, comb along a `field`.
+Image maps painted in the surface's UV layout do the same through
+`texture`, `density_texture` and `length_texture` (below).
 
 Errors: `invalid_argument` for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
@@ -3551,6 +3665,60 @@ as `object`, an empty or increasing `cards` list, more than 8 levels,
 `max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
 width, a `bake.size` or `bake.alpha_cutoff` out of range; `op_failed` when
 the baked images would exceed the session's image limits.
+
+### Texture groom maps
+
+A groom map is an image painted in the hair surface's UV layout, like a
+texture on the density, length or selection input of Blender's hair node
+groups. Load it with `load_image` (PNG: grey, RGB, palette, with or
+without alpha, 1 to 16 bits; not interlaced; at most 4096 x 4096
+texels), then pass `{"image": name, "channel": "r"|"g"|"b"|"a"|"luma",
+"uv": 0..7, "invert": bool}` (defaults: luma, uv 0, false; a grey
+image answers r, g and b with its grey value, an image without alpha
+answers a with 1). Each
+strand root reads the map at its UV (the face corners' UVs of its
+triangle blended by the root's barycentric weights), bilinear and
+repeating outside 0..1, as stored (no sRGB conversion: a painted 0.5
+is 0.5).
+
+| field | on | effect |
+|---|---|---|
+| `density_texture` | `hair_generate`, `hair_interpolate` | each sampled root is kept with probability = value (seeded per root, before `min_distance`), so `count` / `density` give the number before the map (a half-white map keeps about half) |
+| `length_texture` | `hair_generate` | scales each strand's length by the value (0 gives a short stub); with `length_group`, both apply |
+| `texture` | every grooming op and `hair_stroke` (not `select`) | strength per strand, multiplying the other masks; `add` and `density` grow new strands with probability = value |
+| `direction_texture` | `hair_comb` (instead of `direction` / `field`; takes `image` and `uv` only) | a flow map: red is the flow along +u (right in the image), green up the image (-v), each stored as 0.5 + 0.5 x component (the usual flow-map encoding); the direction is turned onto the surface with the root triangle's UV axes (each normalised, so stretched UVs do not bend it). (0.5, 0.5), 8-bit 127 or 128, leaves a strand alone |
+
+Load a map from a file (`"path"`, read by the CLI) or inline as base64
+PNG `data`; here a 2 x 1 grey map (dark left, white right) and a 1 x 1
+flow map pointing right:
+
+```json
+{"op":"load_image","name":"fur_density","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII="}
+```
+
+```json
+{"op":"load_image","name":"fur_flow","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC"}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fur","count":3000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_density","channel":"r"}}
+```
+
+```json
+{"op":"hair_clump","object":"fur","guide_distance":0.02,"factor":0.7,"texture":{"image":"fur_density","invert":true}}
+```
+
+```json
+{"op":"hair_comb","object":"fur","direction_texture":{"image":"fur_flow"},"amount":0.8}
+```
+
+Errors: `invalid_argument` with field `<field>.image` for a missing or
+unknown image, an external URI, a non-PNG image, a map over 4096 x 4096
+texels or a corrupt PNG, and `<field>.uv` for a UV set out of range or
+missing on the surface (unwrap it first). The size limit is read from
+the PNG's own header (IHDR, which must be its first chunk; `load_image`
+refuses a PNG where it is not) before any image data is inflated.
+Without the `png` feature the maps answer `unsupported_op`.
 
 ## Batches
 

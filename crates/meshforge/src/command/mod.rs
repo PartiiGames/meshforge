@@ -19,6 +19,7 @@
 //! the single integration point for them.
 
 mod asset_cmd;
+mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
@@ -27,6 +28,7 @@ mod fit_cmd;
 mod hair_cards_cmd;
 mod hair_cmd;
 mod hair_groom;
+mod hair_texture;
 pub mod hints;
 mod ops_ext;
 mod place_cmd;
@@ -50,6 +52,8 @@ mod tests_checkpoints;
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
+#[cfg(all(test, feature = "png"))]
+mod tests_hair_texture;
 #[cfg(test)]
 mod tests_hair_cards;
 #[cfg(test)]
@@ -76,6 +80,8 @@ mod tests_tags;
 mod tests_text;
 #[cfg(test)]
 mod tests_texture;
+#[cfg(all(test, feature = "bake"))]
+mod tests_bake;
 mod text_cmd;
 mod texture_cmd;
 mod types;
@@ -3295,6 +3301,154 @@ impl Session {
                 path,
                 uri,
             } => self.load_image(name, data, path, uri),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeAo { .. } => Err(CommandError::unsupported("bake_ao", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeNormal { .. } => Err(CommandError::unsupported("bake_normal", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeCurvature { .. } => Err(CommandError::unsupported("bake_curvature", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeThickness { .. } => Err(CommandError::unsupported("bake_thickness", "bake")),
+            #[cfg(feature = "bake")]
+            Command::BakeCurvature {
+                object,
+                image,
+                size,
+                width,
+                height,
+                mode,
+                scale,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_curvature(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples: None,
+                    seed: None,
+                    margin,
+                    uv,
+                    normals: None,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                mode,
+                scale,
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeThickness {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                normals,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_thickness(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                distance,
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeAo {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                margin,
+                uv,
+                normals,
+                occluders,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_ao(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeAoArgs { distance, occluders },
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeNormal {
+                object,
+                source,
+                image,
+                size,
+                width,
+                height,
+                space,
+                extrusion,
+                max_distance,
+                samples,
+                seed,
+                margin,
+                uv,
+                normals,
+                height_image,
+                height_range,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_normal(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeNormalArgs {
+                    source,
+                    space,
+                    extrusion,
+                    max_distance,
+                    height_image,
+                    height_range,
+                },
+            ),
             Command::PaintVertexColors {
                 object,
                 color,
@@ -3880,6 +4034,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::PaintVertexColors { object, .. }
+        | Command::BakeAo { object, .. }
+        | Command::BakeNormal { object, .. }
+        | Command::BakeCurvature { object, .. }
+        | Command::BakeThickness { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }

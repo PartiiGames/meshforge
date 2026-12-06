@@ -24,6 +24,10 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 - libm 0.2 (MIT OR Apache-2.0), https://github.com/rust-lang/libm  [always on; portable
   sin/cos/atan2 for ops/sweep and the weights code, so native and wasm32 give the same bits]
+- bevy_mikktspace 1.0 (Zlib AND (MIT OR Apache-2.0)), https://github.com/bevyengine/bevy_mikktspace
+  [feature "bake", default; default-features = false, feature "std"; no dependencies]. A Rust
+  port of Morten S. Mikkelsen's MikkTSpace reference code (zlib licence); used for the tangent
+  frames of tangent-space normal bakes (crates/meshforge/src/bake/tangent.rs).
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
   features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,

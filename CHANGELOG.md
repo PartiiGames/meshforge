@@ -13,9 +13,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- Texture groom maps for hair: an image painted in the surface's UV layout (PNG from `load_image`, read through `uv0`..`uv7`, a channel or the luma, optionally inverted) sampled at each strand root. `hair_generate` / `hair_interpolate` take `density_texture` (each root kept with probability = value, seeded per root, before `min_distance`) and `hair_generate` `length_texture` (scales lengths); every grooming op and `hair_stroke` take `texture` as a per-strand strength (`add` and `density` grow new strands by it). `hair_comb` takes `direction_texture`: a flow map (red along +u, green up the image, 0.5 = none) turned onto the surface with each root triangle's UV axes. Deterministic for any thread count. `load_image` refuses a PNG whose first chunk is not IHDR. Library: `io::png::decode` / `decode_with_limit` (PNG decoder: every colour type, 1-16 bits, interlaced refused; IHDR must be the first and only header and the texel limit is checked against it before inflating; sizes in 64-bit, so wasm32 refuses instead of wrapping; compressed data capped by what the image needs; zlib inflate by miniz_oxide behind the new default feature `png`), `io::image::Raster` (bilinear repeat sampling; channels by role: grey answers r, g, b; a missing alpha reads 1), `strands::RootTexture` (values and flow directions at roots), `DistributeOptions::density_texture`, `GenerateOptions::length_texture`, `brush::StrokeMask::texture` (new public fields: struct literals need them or `..Default::default()`).
 - Hair score (`bench-hair-look/`, method in `bench-blender/README.md`): numeric comparison of meshforge hair against Blender 5.0.1 on the same grooms. Geometry: the same input curves through `meshforge hair-ops` (hidden, experimental) and Blender's bundled hair node groups, compared by chamfer, Hausdorff p95, paired point distance, tangent agreement, length and curvature distributions (KS, W1), clump spread, root-density evenness and voxel IoU. Images: the same groom, camera and lights in the CPU strand renderer and in Cycles, compared by FLIP, SSIM, PSNR, coverage IoU, orientation-field error and mean colour, with Blender's own seed-to-seed floor and the speed per view.
+- CPU strand renderer closer to Cycles on the hair score (mean FLIP 0.127 -> 0.120 locally): hair shadow lookups start 0.5 mm towards the light instead of 2 mm (direct light now matches Cycles' direct-only renders within ~5 % on four of five grooms instead of 1.3-1.8x too bright), and the multiply scattered light uses a Poisson count of the fibres crossed, reaches the lit surface layer too, and keeps dark hair's saturated brown (it came out bluer and whiter than Cycles). Rows of tiles no longer wait for each other (one barrier per row of tiles left ~3/4 of a 16-core VM idle; views were 2-4x slower than at the hair-score merge).
+- `meshforge preview` keeps memory bounded on very large grooms: past 2M strand points over all hair objects it draws an evenly spread subset of the strands (every k-th, widened by sqrt(k)), the same subset every time (a session near the 2^26-point cap previewed with several GB per view before).
 - `meshforge preview` draws hair objects: their strands through the CPU strand renderer (melanin or colour and width per strand), in each tile's framing, hidden behind and shadowed by the meshes; a session of only hair objects renders too.
-- CPU strand renderer (`meshforge-cli` `render::strands`, used by the hidden `hair-look` command): camera-facing tapered ribbons, a physically based fibre model (Kajiya-Kay baseline; Marschner R/TT/TRT with d'Eon longitudinal and Chiang near-field azimuthal lobes, melanin absorption), deep opacity map shadows, ambient dome occlusion, approximate multiple scattering, per-sample fragment compositing with coverage and a tent filter. Multiple scattering by dual scattering (Zinke et al. 2008) with per-material precomputed fibre attenuations; tiled rendering with a per-tile shading cache for thin strands. Deterministic, parallel by tiles. Hair cards (`CardSet`: triangles, root-to-tip UVs, alpha texture) render with the same fibre model, blend with their coverage and cast deep-opacity shadows. Thin strands average the fibre over 12 offsets (4 aliased the azimuthal lobes into broad shading bands against Cycles), with M_p and the azimuth computed once per light; the ambient dome covers the whole sphere (12 directions), so hair and meshes are lit from below like Cycles' uniform world. One diffuse bounce off the meshes: each dome map keeps its first opaque surface's lit radiance, and hair or skin looking at a mesh in a dome direction receives that surface's light (from the antipodal map, attenuated by the hair in between) instead of none. Renders one row of tiles at a time (peak memory: the sub-sample buffer plus one tile row); output identical for any thread count. `hair-look` checks `--ss` (1-4) and size x ss. Fibre functions credited to pbrt-v3 (BSD-2-Clause) in NOTICE.
+- CPU strand renderer (`meshforge-cli` `render::strands`, used by the hidden `hair-look` command): camera-facing tapered ribbons, a physically based fibre model (Kajiya-Kay baseline; Marschner R/TT/TRT with d'Eon longitudinal and Chiang near-field azimuthal lobes, melanin absorption), deep opacity map shadows, ambient dome occlusion, approximate multiple scattering, per-sample fragment compositing with coverage and a tent filter. Multiple scattering by dual scattering (Zinke et al. 2008) with per-material precomputed fibre attenuations; tiled rendering with a per-tile shading cache for thin strands. Deterministic, parallel by tiles. Hair cards (`CardSet`: triangles, root-to-tip UVs, alpha texture) render with the same fibre model, blend with their coverage and cast deep-opacity shadows. Thin strands average the fibre over 12 offsets (4 aliased the azimuthal lobes into broad shading bands against Cycles), with M_p and the azimuth computed once per light; the ambient dome covers the whole sphere (12 directions), so hair and meshes are lit from below like Cycles' uniform world. One diffuse bounce off the meshes: each dome map keeps its first opaque surface's lit radiance, and hair or skin looking at a mesh in a dome direction receives that surface's light (from the antipodal map, attenuated by the hair in between) instead of none. Two dome-facing surface layers per texel, so a point behind the first surface (fur under a body, hair below the head) still sees the next one. Renders rows of tiles in parallel (peak memory: the sub-sample buffer plus the tiles in flight, at most about one more buffer); output identical for any thread count. Dome maps store only faces whose counter-clockwise normal faces the dome, so inverted or back-facing single-sided surfaces give no bounce light. `hair-look` checks `--ss` (1-4) and size x ss. Fibre functions credited to pbrt-v3 (BSD-2-Clause) in NOTICE.
 
 ### Changed (output)
 
@@ -232,6 +235,39 @@ For game code written against rc.1, the short upgrade guide is
   also has normals and UVs (`attr::TANGENT`).
 - Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
   strand; input `strands_ball`, bench-blender/README.md "Hair").
+- **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
+  `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
+  `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
+  Voronoi areas) baked signed (0.5 flat, like Blender's Pointiness),
+  convexity or cavity, automatic or given scale; thickness from
+  cosine-weighted rays into the surface (mean capped distance). Bench rows
+  `bake_curvature_torus_1k` (judged by correlation with the torus's
+  analytic mean curvature, against Blender's Pointiness EMIT bake) and
+  `bake_thickness_torus_1k` (against an AO-inside EMIT bake, reported).
+- **Normal and height bake, high to low** (`bake_normal` command,
+  `bake::bake_normal`): normals of detailed source objects onto an object's
+  UV set, tangent space (MikkTSpace as glTF and Blender read it, green up;
+  the per-texel frame is inverted exactly) or object space, cage
+  `extrusion` and `max_distance` like Blender's selected-to-active bake,
+  optional footprint samples, misses counted (they keep the object's own
+  normal), optional 16-bit height map. New dependency `bevy_mikktspace`
+  (Zlib AND (MIT OR Apache-2.0), no dependencies) behind `bake`. Bench rows
+  `bake_normal_terrain_1k` (tangent) and `_object` against Cycles' NORMAL
+  bake (selected to active), judged by the angle to Blender's normals and,
+  in object space, to the analytic surface normal.
+- **Ambient-occlusion bake** (`bake_ao` command, `meshforge::bake`, cargo
+  feature `bake`, in the defaults and the full wasm): ray-traced AO into an
+  object's UV set (cosine-weighted rays on the crate BVH, a scrambled Sobol
+  sequence per texel, distance-limited, other objects occlude by default),
+  "extend" edge padding, stored as a session PNG (8 or 16 bit) for a
+  material's `occlusion_texture` and embedded by `export_glb`. The same seed
+  gives the same bytes on every machine and thread count; with `rayon`,
+  bands of rows bake in parallel. Working memory (2 GB native, 512 MB on
+  32-bit wasm) and the worst-case PNG size are checked before baking. Also
+  a dependency-free PNG encoder and masked PSNR/SSIM (`bake::metrics`). Bench rows `bake_ao_terrain_1k` /
+  `_2k` against Cycles' AO bake, and `bench-blender/cases-bake.json` (sample
+  sweep + converged references) for time at matched PSNR.
+
 - **PBR texture maps and vertex colours.** `set_material` takes
   `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
   `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,

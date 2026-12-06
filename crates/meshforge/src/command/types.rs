@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, NormalSpaceArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -634,6 +635,190 @@ pub enum Command {
         /// An external URI written into the glTF as is (no bytes embedded).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
+    },
+    /// Bakes ambient occlusion of an object into a session image (PNG) over
+    /// one of its UV sets, for a material's occlusion map. Not an undo step;
+    /// the object does not change.
+    BakeAo {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_ao`); an existing image of
+        /// that name is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Occlusion distance in scene units (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Objects that cast occlusion besides the object itself (default:
+        /// every other object; `[]` for the object alone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluders: Option<Vec<String>>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a normal map (and optionally a height map) from detailed
+    /// source objects onto an object's UV set: the high-to-low bake. Not an
+    /// undo step; the objects do not change.
+    BakeNormal {
+        /// Object to bake into (the low-detail one, with UVs).
+        object: String,
+        /// Detailed objects to take the normals from.
+        source: Vec<String>,
+        /// Image name to store (default `<object>_normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `tangent` (default, glTF's normal map) or `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<NormalSpaceArg>,
+        /// Cage extrusion: rays start this far outside the object (default
+        /// 1% of its bounding-box diagonal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrusion: Option<f32>,
+        /// Longest ray from the cage; 0 = unlimited (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f32>,
+        /// Samples per texel over its footprint (default 1, the centre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Jitter seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// The object's shading normals: `mesh` (default), `smooth`, `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Also store a height map (16-bit) under this name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_image: Option<String>,
+        /// Height mapped to 0 and 1 in the height map (default: the largest found).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_range: Option<f32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a curvature map (mean curvature: convex light, concave dark)
+    /// into an object's UV set. Not an undo step.
+    BakeCurvature {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_curvature`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `signed` (default), `convexity` or `cavity`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<CurvatureModeArg>,
+        /// Curvature (1 / scene units) to texel scale; 0 = automatic (default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a thickness map (rays into the object: 1 = at least
+    /// `distance` thick, towards 0 = thin) into its UV set. Not an undo step.
+    BakeThickness {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_thickness`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Thickness that reads as 1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
     },
     /// Paints vertex colours (linear RGBA per face corner, exported as glTF
     /// `COLOR_0`): a solid colour or a gradient, on every face, the
@@ -1398,6 +1583,15 @@ pub enum Command {
         /// Blender vertex group.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
+        /// Length map: an image sampled at each root's UV scaling the
+        /// strand's length (with `length_group`, both apply).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_texture: Option<TextureMaskArg>,
         /// Minimum distance between roots (default 0: none); closer roots
         /// are dropped, so fewer than `count` may remain.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1455,6 +1649,11 @@ pub enum Command {
         /// Blender vertex group.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
         /// Minimum distance between roots (default 0: none); closer roots
         /// are dropped, so fewer than `count` may remain.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1496,6 +1695,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Smooths the strands of a hair object (Blender's Smooth Hair Curves).
     HairSmooth {
@@ -1529,6 +1732,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Straightens the strands of a hair object (Blender's Straighten Hair Curves).
     HairStraighten {
@@ -1559,6 +1766,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto their guides.
     HairClump {
@@ -1599,6 +1810,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Random offsets growing toward the tips (Blender's Frizz Hair Curves).
     HairFrizz {
@@ -1632,6 +1847,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Coils strands into helices (Blender's Curl Hair Curves).
     HairCurl {
@@ -1683,6 +1902,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Combs strands along a direction or a direction field (Blender's comb brush, headless); lengths kept.
     HairComb {
@@ -1694,6 +1917,10 @@ pub enum Command {
         /// Instead of direction: a vertex vector layer of the surface, sampled at each root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
+        /// Instead of direction: a flow map, an image in the surface's UV
+        /// layout (red along +u, green up the image, 0.5 = none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction_texture: Option<FlowTextureArg>,
         /// 0..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f32>,
@@ -1716,6 +1943,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Sets per-strand width and colour attributes of a hair object (width taper, melanin, redness, colour), with optional seeded variation.
     HairSetAttributes {
@@ -1761,6 +1992,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// A brush stroke on a hair object (Blender's curves sculpt brushes,
     /// headless): a polyline of surface points with a radius and falloff;
@@ -1832,6 +2067,10 @@ pub enum Command {
         /// root (e.g. one painted with `select`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Builds game hair cards from a hair object: its strands are clustered
     /// into card strips (one mesh object per level of detail,
@@ -2484,6 +2723,10 @@ pub const ALL_OPS: &[&str] = &[
     "create_text",
     "load_font",
     "load_image",
+    "bake_ao",
+    "bake_normal",
+    "bake_curvature",
+    "bake_thickness",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -2566,6 +2809,10 @@ impl Command {
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
+            Command::BakeAo { .. } => "bake_ao",
+            Command::BakeNormal { .. } => "bake_normal",
+            Command::BakeCurvature { .. } => "bake_curvature",
+            Command::BakeThickness { .. } => "bake_thickness",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
@@ -3653,6 +3900,55 @@ pub enum FalloffArg {
     Constant,
 }
 
+/// Image channel a texture map reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelArg {
+    /// Red.
+    R,
+    /// Green.
+    G,
+    /// Blue.
+    B,
+    /// Alpha.
+    A,
+    /// Rec. 709 luma (grey images: the grey value).
+    Luma,
+}
+
+/// A texture groom map: an image (from `load_image`) sampled at each
+/// strand root through a UV layer of the hair's surface.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureMaskArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// Channel read (default luma).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelArg>,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
+    /// Use 1 - value (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invert: Option<bool>,
+}
+
+/// A flow (direction) map: an image (from `load_image`) in the surface's
+/// UV layout; red is the flow along +u, green up the image (-v), each as
+/// `0.5 + 0.5 x component`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowTextureArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
+}
+
 /// A point on a mesh face: weights per face corner.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4066,6 +4362,9 @@ pub struct CommandResult {
     /// `load_image`: the image loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// `bake_ao`: what was baked (the image is in `image`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake: Option<BakeInfo>,
     /// `paint_vertex_colors`: face corners painted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub painted_corners: Option<usize>,
@@ -4320,6 +4619,10 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_unwrap", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
+    ("bake_ao", "bake"),
+    ("bake_normal", "bake"),
+    ("bake_curvature", "bake"),
+    ("bake_thickness", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
 ];
@@ -4330,6 +4633,10 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),
 ];

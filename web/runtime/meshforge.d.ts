@@ -1323,6 +1323,138 @@ declare module "meshforge" {
     /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
     uri?: string;
   }
+  /** Bakes ambient occlusion of an object into a session image (PNG, 1 = open, 0 = occluded) over one of its UV sets: cosine-weighted rays from every texel, blocked by the object and the occluders within distance; deterministic for a seed. Use the image as set_material's occlusion map. Not an undo step; the object does not change. Returns image {name, mime, width, height, bytes, loaded} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.
+   *  @example {"distance":0.5,"object":"crate","op":"bake_ao","samples":64,"size":1024} */
+  export interface BakeAoCommand {
+    op: "bake_ao";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_ao. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** Rays per texel; width x height x samples at most 2^34. Default 64. Range >= 1, <= 65536. */
+    samples?: number;
+    /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
+    distance?: number;
+    /** Sampling seed; the same seed gives the same image. Default 0. */
+    seed?: number;
+    /** Edge padding in texels around UV islands (so mipmaps do not bleed). Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** Shading normals: mesh (the object's own, as export shows it), smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Objects casting occlusion besides the object. Default: every other object; [] for the object alone. */
+    occluders?: string[];
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the meshes with their modifier stacks evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a normal map from detailed source objects onto an object's UV set (the high-to-low bake): from each texel a ray starts extrusion outside the object and runs inward along its normal; the first source surface hit gives the normal stored (MikkTSpace tangent space as glTF reads it, green up; or object space). Optionally also a 16-bit height map (signed distance to the source, 0.5 = on the surface). Use the image as set_material's normal_texture. Not an undo step; the objects do not change. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, misses, height_image?, height_range?}.
+   *  @example {"extrusion":0.05,"object":"rock_low","op":"bake_normal","size":2048,"source":["rock_high"]} */
+  export interface BakeNormalCommand {
+    op: "bake_normal";
+    /** Object name. */
+    object: string;
+    /** Detailed objects to take the normals from (not the object itself). */
+    source: string[];
+    /** Image name to store; an image of that name is replaced. Default: <object>_normal. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** tangent (glTF normal map) or object. Default "tangent". */
+    space?: "tangent" | "object";
+    /** Cage extrusion in scene units: rays start this far outside the object. Default: 1% of its bounding-box diagonal. */
+    extrusion?: number;
+    /** Longest ray from the cage, scene units; 0 = unlimited. Default 0. */
+    max_distance?: number;
+    /** Samples per texel spread over its footprint (anti-aliasing); 1 = the texel centre. Default 1. Range >= 1, <= 256. */
+    samples?: number;
+    /** Jitter seed. Default 0. */
+    seed?: number;
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** The object's shading normals: mesh, smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Also store a 16-bit height map under this name. */
+    height_image?: string;
+    /** Height (scene units) that maps to 0 and 1 in the height map. Default: the largest height found. */
+    height_range?: number;
+    /** Normal map PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the meshes with their modifier stacks evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a curvature map into an object's UV set: the mesh's mean curvature per vertex (cotangent Laplacian), interpolated. signed: 0.5 = flat, lighter = convex (edges, bumps), darker = concave (crevices), like Blender's Pointiness; convexity / cavity keep one side (black elsewhere). Good for edge wear and dirt masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, scale}.
+   *  @example {"mode":"convexity","object":"crate","op":"bake_curvature","size":1024} */
+  export interface BakeCurvatureCommand {
+    op: "bake_curvature";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_curvature. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** signed, convexity or cavity. Default "signed". */
+    mode?: "signed" | "convexity" | "cavity";
+    /** Texel value per unit of curvature (1 / scene units); 0 = automatic (the 99th percentile maps to the full range; the result reports it). Default 0. */
+    scale?: number;
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the mesh with its modifier stack evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes a thickness map into an object's UV set: from each texel, cosine-weighted rays go into the object and the mean distance to the far side (capped at distance) over distance is stored: 1 = at least distance thick, towards 0 = thin (ears, leaves, cloth edges). For subsurface or translucency masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.
+   *  @example {"distance":0.05,"object":"leaf","op":"bake_thickness","samples":32,"size":512} */
+  export interface BakeThicknessCommand {
+    op: "bake_thickness";
+    /** Object name. */
+    object: string;
+    /** Image name to store; an image of that name is replaced. Default: <object>_thickness. */
+    image?: string;
+    /** Square image size in texels. Default 1024. Range >= 1, <= 16384. */
+    size?: number;
+    /** Image width (overrides size). Range >= 1, <= 16384. */
+    width?: number;
+    /** Image height (overrides size). Range >= 1, <= 16384. */
+    height?: number;
+    /** Rays per texel; width x height x samples at most 2^34. Default 64. Range >= 1, <= 65536. */
+    samples?: number;
+    /** Thickness (scene units) that reads as 1. Default 1. */
+    distance?: number;
+    /** Sampling seed; the same seed gives the same image. Default 0. */
+    seed?: number;
+    /** Shading normals: mesh, smooth or flat. Default "mesh". */
+    normals?: "mesh" | "smooth" | "flat";
+    /** Edge padding in texels around UV islands. Default 16. Range >= 0, <= 1024. */
+    margin?: number;
+    /** UV set to bake into (0 = uv0). Default 0. Range >= 0, <= 7. */
+    uv?: number;
+    /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Bake the mesh with its modifier stack evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
   /** Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.
    *  @example {"gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]},"object":"leaves","op":"paint_vertex_colors"} */
   export interface PaintVertexColorsCommand {
@@ -1546,6 +1678,28 @@ declare module "meshforge" {
     selected?: boolean;
     /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
     vertex_group?: string;
+    /** Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map. */
+    density_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
+    /** Length map {image, channel?, uv?, invert?}: an image sampled at each root's UV (0..1) scaling the strand's length (with length_group, both apply). */
+    length_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
     /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
     min_distance?: number;
     /** Strand radius at the root (width; written to glTF as _RADIUS). Default 0.0005. Range >= 0, <= 1000000000. */
@@ -1583,6 +1737,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
     vertex_group?: string;
+    /** Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map. */
+    density_texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
     /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
     min_distance?: number;
     /** Root radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
@@ -1612,6 +1777,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Smooths the strands of a hair object (Blender's Smooth Hair Curves): Laplacian passes on the points after the root, then segment lengths restored (preserve_length).
    *  @example {"iterations":20,"object":"hair","op":"hair_smooth"} */
@@ -1637,6 +1813,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.
    *  @example {"amount":0.5,"object":"hair","op":"hair_straighten","shape":0.5} */
@@ -1660,6 +1847,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto the guides they came from, onto another hair object's strands (guides), or onto centres picked among the strands one per guide_distance. Roots never move; the pull grows toward the tip.
    *  @example {"factor":0.8,"object":"hair","op":"hair_clump","tip_spread":0.002} */
@@ -1689,6 +1887,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).
    *  @example {"distance":0.004,"object":"hair","op":"hair_frizz","seed":2} */
@@ -1714,6 +1923,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.
    *  @example {"frequency":10,"object":"hair","op":"hair_curl","radius":0.006,"subdivision":1} */
@@ -1749,6 +1969,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Combs strands along a direction (or a direction field: a vertex vector layer of the surface, sampled at each root), the headless counterpart of Blender's comb brush. The direction is laid onto the surface plane at the root plus lift x the normal; every segment length is kept.
    *  @example {"amount":0.8,"direction":[0,-1,0.3],"object":"hair","op":"hair_comb"} */
@@ -1760,6 +1991,13 @@ declare module "meshforge" {
     direction?: Vec3;
     /** Instead of direction: a vertex Vec3 layer of the surface (a flow map). */
     field?: string;
+    /** Instead of direction: a flow map {image, uv?}, an image in the surface's UV layout: red is the flow along +u (right in the image), green up the image, each 0.5 + 0.5 x component; (0.5, 0.5) leaves a strand alone. */
+    direction_texture?: {
+        /** PNG flow map name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+      };
     /** How far each segment turns to the combed direction. Default 1. Range >= 0, <= 1. */
     amount?: number;
     /** Lift off the surface. Default 0.2. Range >= 0, <= 1. */
@@ -1774,6 +2012,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Sets per-strand attributes of a hair object (a mask blends: a strand of strength w moves w of the way, so a vertex group is a painted map): width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.
    *  @example {"melanin":0.7,"melanin_variation":0.1,"object":"hair","op":"hair_set_attributes","radius":0.0006,"tip_radius":0.0001} */
@@ -1807,6 +2056,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** One brush stroke on a hair object (Blender's curves sculpt brushes, headless): a polyline on the surface with a radius and falloff; each strand's strength comes from its root's distance to it. Brushes: comb, snake_hook, grow_shrink, cut, pinch, puff, smooth, slide, delete, add, density, select. Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
    *  @example {"brush":"comb","object":"hair","op":"hair_stroke","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04} */
@@ -1854,6 +2114,17 @@ declare module "meshforge" {
     selected?: boolean;
     /** Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select). */
     vertex_group?: string;
+    /** Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (multiplies the other masks; add and density grow new strands with probability = value) (not select). */
+    texture?: {
+        /** PNG image name from load_image, painted in the surface's UV layout (required). */
+        image?: string;
+        /** Value read: a colour channel or the luma. Default "luma". */
+        channel?: "r" | "g" | "b" | "a" | "luma";
+        /** UV set of the surface: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** Use 1 - value. Default false. */
+        invert?: boolean;
+      };
   }
   /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
    *  @example {"bake":{"size":[1024,512]},"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
@@ -1940,6 +2211,10 @@ declare module "meshforge" {
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand
+    | BakeAoCommand
+    | BakeNormalCommand
+    | BakeCurvatureCommand
+    | BakeThicknessCommand
     | PaintVertexColorsCommand
     | CreateSkeletonCommand
     | AutoWeightsCommand

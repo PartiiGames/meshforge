@@ -9,7 +9,7 @@
 //! See `docs/mesh-core.md` in the repository for the data-structure design,
 //! handle stability rules, the non-manifold import policy and the attribute model.
 //!
-//! Feature flags (all on by default except `face`, `hair`, `png` and `rayon`; see the README's
+//! Feature flags (all on by default except `face`, `hair` and `rayon`; see the README's
 //! "Cargo features" table):
 //! - `gltf`: glTF 2.0 import/export (`io::gltf`).
 //! - `command`: the JSON agent API (`command`); needs `gltf` and `modifiers`.
@@ -40,6 +40,8 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod attr;
+#[cfg(feature = "bake")]
+pub mod bake;
 #[cfg(feature = "command")]
 pub mod command;
 #[cfg(feature = "face")]
@@ -75,12 +77,18 @@ pub mod weights;
         feature = "uv",
         feature = "boolean",
         feature = "decimate",
-        feature = "command"
+        feature = "command",
+        feature = "bake"
     )
 ))]
 #[allow(dead_code, clippy::neg_cmp_op_on_partial_ord)]
 pub(crate) mod weights {
-    #[cfg(any(feature = "boolean", feature = "decimate", feature = "command"))]
+    #[cfg(any(
+        feature = "boolean",
+        feature = "decimate",
+        feature = "command",
+        feature = "bake"
+    ))]
     pub(crate) mod bvh;
     #[cfg(feature = "uv")]
     pub(crate) mod solver;

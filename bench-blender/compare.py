@@ -17,6 +17,10 @@ A case whose meshforge result has `extra.repeated_edits` (vertex_normals: the
 cached path, topology index reused) gets a second row, "<case> (repeated
 edits)", against the same Blender time; that row is informational and is not
 counted in the geometric mean or the 2x tally.
+A case marked `"board": "no_blender_equivalent"` in cases.json (copied into
+meshforge.json) has no Blender op that does the same thing (bake_thickness:
+Blender's closest stand-in measures something else): its speed is printed
+in brackets with that note and left out of the geometric mean and the 2x tally.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means
@@ -202,6 +206,8 @@ def main(argv=None):
         if bt and mt and not q_ok:
             withheld.append(n)
             sp = "withheld"
+        elif bt and mt and mc.get("board") == "no_blender_equivalent":
+            sp = "(%.2fx, no Blender equivalent)" % (bt / mt)
         elif bt and mt:
             s = bt / mt
             if cm is False:

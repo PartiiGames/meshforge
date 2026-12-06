@@ -6,8 +6,11 @@
 
 use crate::{f, timed, Runner};
 use meshforge::strands::{
-    generate, interpolate, Curves, DistributeOptions, GenerateOptions, InterpolateOptions, Surface,
+    generate, interpolate, Channel, Curves, DistributeOptions, GenerateOptions, InterpolateOptions, RootTexture,
+    Surface,
 };
+use meshforge::io::image::Raster;
+use std::sync::Arc;
 use meshforge_bench::curvefile::CurveFile;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -35,6 +38,7 @@ fn gen_opts(p: &Value, count: u32, seed: u32) -> GenerateOptions {
         points: f(p, "points", 8.0) as u32,
         width: meshforge::strands::DEFAULT_WIDTH,
         length_map: Vec::new(),
+        length_texture: None,
     }
 }
 
@@ -48,6 +52,12 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
         "hair_groom" => return Some(groom_runner(&p, seed)),
         "hair_generate" => {
             let mut o = gen_opts(&p, f(&p, "count", 1000.0) as u32, seed);
+            let tex = p["density_texture"].as_str().map(str::to_string);
+            if let Some(k) = &tex {
+                if k != "u_wave" {
+                    return Some(Err(format!("unknown density_texture {k}")));
+                }
+            }
             let map = p["density_map"].as_str().map(str::to_string);
             if let Some(k) = &map {
                 if k != "half_y" {
@@ -68,6 +78,25 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
                         o.distribute.vertex_weight =
                             Some(m.positions().iter().map(|q| (0.5f32 + 0.5 * q[1]).clamp(0.0, 1.0)).collect());
                         o.distribute.density = (f(&p, "count", 1000.0) / unmasked_area(&m)) as f32;
+                    }
+                    if tex.is_some() {
+                        // A texture density map: uv0 from the position
+                        // (untimed, like Blender's UV layer); building the
+                        // map's corner table and sampling it are timed.
+                        let mut m = m;
+                        set_u_wave_uvs(&mut m);
+                        let (t, r) = timed(|| {
+                            let t = RootTexture::new(&m, "uv0", Arc::new(u_wave()), Channel::Luma, false).map_err(|e| e.to_string())?;
+                            let o = GenerateOptions {
+                                distribute: DistributeOptions { density_texture: Some(t), ..o.distribute.clone() },
+                                ..o.clone()
+                            };
+                            generate(&Surface::new(&m), &o).map_err(|e| e.to_string())
+                        });
+                        let c = r?;
+                        let extra = json!({ "output_counts": curve_counts(&c) });
+                        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((c, None));
+                        return Ok((t, m, extra));
                     }
                     let (t, r) = timed(|| generate(&Surface::new(&m), &o));
                     let c = r.map_err(|e| e.to_string())?;
@@ -108,6 +137,29 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
             )
         }
     }))
+}
+
+/// The `u_wave` density texture (bench-blender/blender_bench.py builds the
+/// same): 8 x 1 grey texels, bilinear, repeating.
+fn u_wave() -> Raster {
+    Raster { width: 8, height: 1, channels: 1, data: vec![0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0] }
+}
+
+/// uv0 for the `u_wave` map: every corner gets u = atan2(z, x) / 2 pi + 0.5
+/// of its vertex (v = 0.5).
+fn set_u_wave_uvs(m: &mut meshforge::Mesh) {
+    use meshforge::attr::{AttrDomain, AttrKind, UV0};
+    let n = m.halfedge_slots();
+    let uv: Vec<[f32; 2]> = (0..n)
+        .map(|h| {
+            let q = m.position(m.from_vertex(meshforge::HalfEdgeId::new(h as u32)));
+            [((q[2] as f64).atan2(q[0] as f64) / std::f64::consts::TAU + 0.5) as f32, 0.5]
+        })
+        .collect();
+    if m.attr(AttrDomain::Corner, UV0).is_none() {
+        m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+    }
+    m.attr_mut(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2_mut()).expect("uv0").copy_from_slice(&uv);
 }
 
 /// Surface area of `m` (all faces).

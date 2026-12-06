@@ -23,6 +23,11 @@ pub struct DistributeOptions {
     /// an earlier root are dropped, like Blender's Poisson disk mode, so
     /// fewer than `count` may remain.
     pub min_distance: f32,
+    /// Density map (`None`: none): each sampled root is kept with
+    /// probability equal to the map's value at it (seeded per root, before
+    /// `min_distance` thinning), like a texture on Blender's density
+    /// factor. `count` and `density` give the number before this.
+    pub density_texture: Option<super::RootTexture>,
 }
 
 impl Default for DistributeOptions {
@@ -34,6 +39,7 @@ impl Default for DistributeOptions {
             face_mask: None,
             vertex_weight: None,
             min_distance: 0.0,
+            density_texture: None,
         }
     }
 }
@@ -289,6 +295,15 @@ impl Surface {
                 bary: [c, a, b],
             }
         });
+        let roots = match &o.density_texture {
+            None => roots,
+            Some(t) => {
+                let keep: Vec<bool> = crate::ops::util::collect(roots.len(), |i| {
+                    super::texmap::keep_by_density(o.seed, i as u64, t.value(&roots[i]))
+                });
+                roots.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect()
+            }
+        };
         if o.min_distance > 0.0 && o.min_distance.is_finite() {
             return Ok(self.thin(roots, o.min_distance));
         }

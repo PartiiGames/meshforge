@@ -3,7 +3,9 @@
 //! roots on their triangles), the same twice (determinism), and children
 //! whose lengths stay within the guides' range when guides are straight;
 //! then every grooming op on the children keeps roots and point counts,
-//! gives valid finite strands and is deterministic.
+//! gives valid finite strands and is deterministic. Texture groom maps
+//! (density, length, brush growth, flow directions) ride along on random
+//! small images through the primitive's uv0.
 #![no_main]
 
 mod common;
@@ -13,8 +15,10 @@ use libfuzzer_sys::fuzz_target;
 use meshforge::strands::metrics::root_offset_max;
 use meshforge::strands::groom::*;
 use meshforge::strands::{
-    generate, interpolate, Curves, DistributeOptions, GenerateOptions, InterpolateOptions, Surface,
+    generate, interpolate, Channel, Curves, DistributeOptions, GenerateOptions, InterpolateOptions, RootTexture,
+    Surface,
 };
+use std::sync::Arc;
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
@@ -28,6 +32,16 @@ fuzz_target!(|data: &[u8]| {
     if b.bool() {
         vertex_weight = Some((0..mesh.vertex_slots()).map(|_| b.f32_in(-0.5, 1.5)).collect::<Vec<_>>());
     }
+    // A random small map through uv0 (when the primitive has one).
+    let tex: Option<RootTexture> = if b.bool() {
+        let (w, h, ch) = (1 + b.below(6) as u32, 1 + b.below(6) as u32, 1 + b.below(4) as u32);
+        let data = (0..w * h * ch).map(|_| b.f32_in(-0.5, 1.5)).collect();
+        let img = meshforge::io::image::Raster { width: w, height: h, channels: ch, data };
+        let channel = [Channel::R, Channel::G, Channel::B, Channel::A, Channel::Luma][b.below(5)];
+        RootTexture::new(&mesh, "uv0", Arc::new(img), channel, b.bool()).ok()
+    } else {
+        None
+    };
     let dist = DistributeOptions {
         count: if b.bool() { Some(b.below(3000) as u32) } else { None },
         density: b.f32_in(0.0, 2000.0),
@@ -35,6 +49,7 @@ fuzz_target!(|data: &[u8]| {
         face_mask,
         vertex_weight,
         min_distance: if b.bool() { b.f32_in(0.0, 0.3) } else { 0.0 },
+        density_texture: if b.bool() { tex.clone() } else { None },
     };
     let go = GenerateOptions {
         distribute: dist.clone(),
@@ -43,11 +58,21 @@ fuzz_target!(|data: &[u8]| {
         points: b.below(20) as u32,
         width: [b.f32_in(0.0, 0.01), b.f32_in(0.0, 0.01)],
         length_map: if b.bool() { (0..mesh.vertex_slots()).map(|_| b.f32_in(-0.5, 1.5)).collect() } else { Vec::new() },
+        length_texture: if b.bool() { tex.clone() } else { None },
     };
     let Ok(g) = generate(&surface, &go) else { return };
     g.validate().expect("generate output validates");
     assert!(root_offset_max(&g, &surface.positions) < 1e-4);
     assert_eq!(generate(&surface, &go).unwrap(), g, "generate is deterministic");
+    if let Some(t) = &tex {
+        for r in &g.roots {
+            let v = t.value(r);
+            assert!((0.0..=1.0).contains(&v), "map value {v} out of 0..=1");
+            let d = t.flow_direction(r, &surface.positions);
+            let l = d.iter().map(|x| x * x).sum::<f32>();
+            assert!(l == 0.0 || (l - 1.0).abs() < 1e-3, "flow direction is unit or zero, got {d:?}");
+        }
+    }
     let io = InterpolateOptions {
         distribute: DistributeOptions {
             count: Some(b.below(3000) as u32),
@@ -148,7 +173,7 @@ fuzz_target!(|data: &[u8]| {
                 };
                 let mask: Vec<f32> = if b.below(2) == 0 { Vec::new() } else { (0..c.len()).map(|_| b.f32_in(0.0, 1.0)).collect() };
                 let faces: Option<Vec<bool>> = if b.below(2) == 0 { None } else { Some((0..surface.face_shell.len()).map(|_| b.below(2) == 0).collect()) };
-                stroke_masked(c, Some(&surface), &st, &br, &StrokeMask { strands: mask, faces, vertex_weight: None }).map(|_| ())
+                stroke_masked(c, Some(&surface), &st, &br, &StrokeMask { strands: mask, faces, vertex_weight: None, texture: tex.clone() }).map(|_| ())
             }
         };
         r.map(|_| set_changed).map_err(|_| ())
