@@ -31,6 +31,9 @@ impl Clock {
     }
 }
 
+/// Most strands one card's shape statistics are taken from.
+const STAT_MEMBERS: usize = 64;
+
 /// A strand ready for the builder.
 struct Prepared {
     /// Index of the strand in the input.
@@ -267,17 +270,28 @@ fn build_strip(
     let max_seg = pick(&o.max_segments, lod) as usize;
     let tol_frac = pick(&o.bend_tolerance, lod);
     // Dense samples along the clump: enough for the row cap to pick from.
-    let ns = (max_seg + max_seg / 2 + 1).max(8);
+    let ns = (max_seg + 2).max(6);
     let mut lens: Vec<f32> = members.iter().map(|&m| prep[m as usize].length).collect();
     lens.sort_by(f32::total_cmp);
     let lcard = quantile(&lens, o.length_percentile).max(lens[0]);
     // Member points at matching arc lengths (None past a strand's tip).
-    let mut at: Vec<Vec<(Point3, f32)>> = vec![Vec::with_capacity(members.len()); ns];
+    let mut at: Vec<Vec<(Point3, f32)>> =
+        vec![Vec::with_capacity(members.len().min(STAT_MEMBERS)); ns];
     let mut tips: Vec<Vec<(Point3, f32)>> = vec![Vec::new(); ns];
-    let mut nsum = [0.0f32; 3];
-    for &m in members {
+    let nsum = members
+        .iter()
+        .fold([0.0f32; 3], |a, &m| add(a, prep[m as usize].normal));
+    // Shape statistics from at most STAT_MEMBERS strands (an even stride of
+    // big clumps; coarse levels merge many).
+    let stat: Vec<u32> = if members.len() <= STAT_MEMBERS {
+        members.to_vec()
+    } else {
+        (0..STAT_MEMBERS)
+            .map(|i| members[i * members.len() / STAT_MEMBERS])
+            .collect()
+    };
+    for &m in &stat {
         let p = &prep[m as usize];
-        nsum = add(nsum, p.normal);
         let pts = p.points(s);
         let mut seg = 0usize;
         let step = lcard / (ns - 1) as f32;
@@ -377,7 +391,7 @@ fn build_strip(
     };
     let mut width = vec![0.0f32; ns];
     let mut off = vec![0.0f32; ns];
-    let mut pr: Vec<f32> = Vec::with_capacity(members.len());
+    let mut pr: Vec<f32> = Vec::with_capacity(2 * members.len().min(STAT_MEMBERS));
     for k in 0..ns {
         pr.clear();
         pr.extend(
@@ -653,16 +667,9 @@ pub fn cards_from_strands(
     } else {
         (0..ns).map(|i| (i * np / ns) as u32).collect()
     };
-    let rest: Vec<u32> = if ns >= np {
-        Vec::new()
-    } else {
-        let mut is = vec![false; np];
-        sample.iter().for_each(|&i| is[i as usize] = true);
-        (0..np as u32).filter(|&i| !is[i as usize]).collect()
-    };
-    let mut tree = cluster::build(sample, &feats, d, counts[0]);
+    let tree = cluster::build(sample, &feats, d, counts[0]);
     clock.lap("tree", &mut timings);
-    cluster::assign(&mut tree, &rest, &feats, d);
+    let leaf = cluster::leaves_of(&tree, np, &feats, d);
     drop(feats);
     clock.lap("assign", &mut timings);
     let [gc, gr] = opts.atlas_grid;
@@ -671,19 +678,14 @@ pub fn cards_from_strands(
     let mut lods = Vec::with_capacity(counts.len());
     // Every level's strips in one parallel pass (levels are independent).
     let cuts: Vec<Vec<u32>> = counts.iter().map(|&k| tree.cut(k)).collect();
+    let cut_members: Vec<Vec<Vec<u32>>> = cuts.iter().map(|c| tree.cut_members(c, &leaf)).collect();
     let jobs: Vec<(usize, u32)> = cuts
         .iter()
         .enumerate()
-        .flat_map(|(lod, c)| c.iter().map(move |&leaf| (lod, leaf)))
+        .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
-    let build = |&(lod, leaf): &(usize, u32)| {
-        build_strip(
-            &strands,
-            &prep,
-            &tree.nodes[leaf as usize].members,
-            opts,
-            lod,
-        )
+    let build = |&(lod, k): &(usize, u32)| {
+        build_strip(&strands, &prep, &cut_members[lod][k as usize], opts, lod)
     };
     #[cfg(feature = "rayon")]
     let all_strips: Vec<Strip> = {
@@ -694,7 +696,7 @@ pub fn cards_from_strands(
     let all_strips: Vec<Strip> = jobs.iter().map(build).collect();
     clock.lap("strips", &mut timings);
     let mut all_strips = all_strips.into_iter();
-    for leaves in &cuts {
+    for (lod, leaves) in cuts.iter().enumerate() {
         let strips: Vec<Strip> = all_strips.by_ref().take(leaves.len()).collect();
         // Atlas cells by width-to-length class.
         let mut order: Vec<usize> = (0..strips.len()).collect();
@@ -712,7 +714,7 @@ pub fn cards_from_strands(
             strand_card: vec![u32::MAX; n],
             ..Default::default()
         };
-        for (ci, (st, &leaf)) in strips.iter().zip(leaves).enumerate() {
+        for (ci, st) in strips.iter().enumerate() {
             let first = out.positions.len() as u32;
             let rows = st.v.len() as u32;
             let (col, row) = (cell[ci] % gc, cell[ci] / gc);
@@ -738,7 +740,7 @@ pub fn cards_from_strands(
                 out.triangles.push([l0, l1, r0]);
                 out.triangles.push([r0, l1, r1]);
             }
-            for &m in &tree.nodes[leaf as usize].members {
+            for &m in &cut_members[lod][ci] {
                 out.strand_card[prep[m as usize].index as usize] = ci as u32;
             }
             out.cards.push(CardInfo {

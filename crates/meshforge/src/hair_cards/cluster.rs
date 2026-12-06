@@ -345,64 +345,74 @@ pub(crate) fn build(members: Vec<u32>, feats: &[f32], d: usize, k: u32) -> Tree 
     Tree { nodes }
 }
 
-/// Adds `rest` (feature rows not in the tree yet, ascending) to the tree:
-/// each walks down the split hyperplanes from the root to a leaf; every
-/// node's members are then rebuilt bottom-up (children partition their
-/// parent). Members stay sorted.
-pub(crate) fn assign(tree: &mut Tree, rest: &[u32], feats: &[f32], d: usize) {
-    if rest.is_empty() {
-        return;
+/// The leaf of every feature row `0..n`: the tree's own members by their
+/// leaves, every other row by walking down the split hyperplanes.
+pub(crate) fn leaves_of(tree: &Tree, n: usize, feats: &[f32], d: usize) -> Vec<u32> {
+    const NONE: u32 = u32::MAX;
+    let mut leaf = vec![NONE; n];
+    for (id, node) in tree.nodes.iter().enumerate() {
+        if node.plane.is_none() {
+            for &m in &node.members {
+                leaf[m as usize] = id as u32;
+            }
+        }
     }
-    let walk = |&m: &u32| -> u32 {
-        let f = &feats[m as usize * d..m as usize * d + d];
+    let walk = |(m, l): (usize, &mut u32)| {
+        if *l != NONE {
+            return;
+        }
+        let f = &feats[m * d..m * d + d];
         let mut at = 0usize;
         while let Some((w, thr, ch)) = &tree.nodes[at].plane {
             let pr: f32 = f.iter().zip(w).map(|(x, y)| x * y).sum();
             at = ch[usize::from((pr as f64) >= *thr)] as usize;
         }
-        at as u32
+        *l = at as u32;
     };
     #[cfg(feature = "rayon")]
-    let leaf: Vec<u32> = {
+    {
         use rayon::prelude::*;
-        rest.par_iter().map(walk).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let leaf: Vec<u32> = rest.iter().map(walk).collect();
-    let mut extra: Vec<Vec<u32>> = vec![Vec::new(); tree.nodes.len()];
-    for (&m, &l) in rest.iter().zip(&leaf) {
-        extra[l as usize].push(m);
+        leaf.par_iter_mut().enumerate().for_each(walk);
     }
-    let merge = |a: &[u32], b: &[u32]| -> Vec<u32> {
-        let mut out = Vec::with_capacity(a.len() + b.len());
-        let (mut i, mut j) = (0, 0);
-        while i < a.len() && j < b.len() {
-            if a[i] < b[j] {
-                out.push(a[i]);
-                i += 1;
-            } else {
-                out.push(b[j]);
-                j += 1;
+    #[cfg(not(feature = "rayon"))]
+    leaf.iter_mut().enumerate().for_each(walk);
+    leaf
+}
+
+impl Tree {
+    /// Members (ascending) of each node of `cut` (from [`Tree::cut`]),
+    /// given every row's leaf.
+    pub fn cut_members(&self, cut: &[u32], leaf: &[u32]) -> Vec<Vec<u32>> {
+        let mut parent = vec![u32::MAX; self.nodes.len()];
+        for (id, n) in self.nodes.iter().enumerate() {
+            if let Some((_, _, [a, b])) = &n.plane {
+                parent[*a as usize] = id as u32;
+                parent[*b as usize] = id as u32;
             }
         }
-        out.extend_from_slice(&a[i..]);
-        out.extend_from_slice(&b[j..]);
-        out
-    };
-    // Children always have larger ids than their parent.
-    for id in (0..tree.nodes.len()).rev() {
-        let merged = match &tree.nodes[id].plane {
-            None => {
-                if extra[id].is_empty() {
-                    continue;
-                }
-                merge(&tree.nodes[id].members, &extra[id])
+        let mut slot = vec![u32::MAX; self.nodes.len()];
+        for (k, &c) in cut.iter().enumerate() {
+            slot[c as usize] = k as u32;
+        }
+        // Leaf -> its ancestor in the cut.
+        let mut up = vec![u32::MAX; self.nodes.len()];
+        for (id, n) in self.nodes.iter().enumerate() {
+            if n.plane.is_some() {
+                continue;
             }
-            Some((_, _, [c0, c1])) => merge(
-                &tree.nodes[*c0 as usize].members,
-                &tree.nodes[*c1 as usize].members,
-            ),
-        };
-        tree.nodes[id].members = merged;
+            let mut at = id as u32;
+            while slot[at as usize] == u32::MAX && parent[at as usize] != u32::MAX {
+                at = parent[at as usize];
+            }
+            up[id] = slot[at as usize];
+        }
+        let mut out: Vec<Vec<u32>> = vec![Vec::new(); cut.len()];
+        for (m, &l) in leaf.iter().enumerate() {
+            let k = up[l as usize];
+            if k != u32::MAX {
+                out[k as usize].push(m as u32);
+            }
+        }
+        out
     }
 }
