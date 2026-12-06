@@ -759,6 +759,16 @@ const OPAQUE_O: f32 = 60.0;
 const LAYERS: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
 const NL: usize = 8;
 
+/// An opaque surface facing a dome map's direction, at one texel.
+#[derive(Clone, Copy, Debug)]
+struct Surf {
+    z: f32,
+    albedo: [f32; 3],
+    n: Vec3,
+}
+
+const NO_SURF: Surf = Surf { z: f32::INFINITY, albedo: [0.0; 3], n: [0.0; 3] };
+
 struct DeepMap {
     dir: Vec3,
     right: Vec3,
@@ -773,8 +783,8 @@ struct DeepMap {
     /// Dome maps only: per texel, the first opaque surface's albedo and its
     /// unit normal facing the dome (empty for light maps), then its
     /// outgoing radiance (see [`DeepMap::light_bounce`]).
-    surf: Vec<([f32; 3], Vec3)>,
-    bounce: Vec<[f32; 3]>,
+    surf: Vec<[Surf; 2]>,
+    bounce: Vec<[[f32; 3]; 2]>,
 }
 
 impl DeepMap {
@@ -814,7 +824,7 @@ impl DeepMap {
             z0: vec![f32::INFINITY; res * res],
             zop: vec![f32::INFINITY; res * res],
             layers: vec![[0.0; NL]; res * res],
-            surf: if with_surf { vec![([0.0; 3], [0.0; 3]); res * res] } else { Vec::new() },
+            surf: if with_surf { vec![[NO_SURF; 2]; res * res] } else { Vec::new() },
             bounce: Vec::new(),
         };
         // Opaque depth.
@@ -829,19 +839,29 @@ impl DeepMap {
                 .collect();
             for t in it.tris {
                 let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
-                // Face normal turned towards the dome side (-depth).
+                // Faces whose outward normal (counter-clockwise winding)
+                // points at the dome: the surfaces a point looking that way
+                // can see; the two nearest per texel, a few texels apart.
                 let (pa, pb, pc) = (it.pos[t[0] as usize], it.pos[t[1] as usize], it.pos[t[2] as usize]);
-                let mut n = normalize(cross(sub(pb, pa), sub(pc, pa)));
-                if dot(n, m.dir) < 0.0 {
-                    n = scale(n, -1.0);
-                }
+                let n = normalize(cross(sub(pb, pa), sub(pc, pa)));
+                let facing = dot(n, m.dir) > 0.0;
+                let gap = 3.0 * m.texel;
                 raster_tri(a, b, c, 0, res, 0, res, |x, y, w0, w1, w2| {
                     let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
                     let k = y * res + x;
                     if z < m.zop[k] {
                         m.zop[k] = z;
-                        if with_surf {
-                            m.surf[k] = (it.albedo, n);
+                    }
+                    if with_surf && facing {
+                        let new = Surf { z, albedo: it.albedo, n };
+                        let l = &mut m.surf[k];
+                        if z < l[0].z {
+                            if l[0].z - z > gap {
+                                l[1] = l[0];
+                            }
+                            l[0] = new;
+                        } else if z - l[0].z > gap && z < l[1].z {
+                            l[1] = new;
                         }
                     }
                 });
@@ -942,6 +962,11 @@ impl DeepMap {
         if z > self.zop[k] + op_bias {
             return OPAQUE_O;
         }
+        self.texel_hair(k, z)
+    }
+
+    /// Hair optical depth at texel `k` down to depth `z` (meshes ignored).
+    fn texel_hair(&self, k: usize, z: f32) -> f32 {
         let z0 = self.z0[k];
         if !z0.is_finite() || z <= z0 {
             return 0.0;
@@ -993,27 +1018,27 @@ impl DeepMap {
         if self.surf.is_empty() {
             return;
         }
-        let mut out = vec![[0.0f32; 3]; self.res * self.res];
+        let mut out = vec![[[0.0f32; 3]; 2]; self.res * self.res];
         for (k, o) in out.iter_mut().enumerate() {
-            let z = self.zop[k];
-            if !z.is_finite() {
-                continue;
-            }
-            let (alb, n) = self.surf[k];
-            let (x, y) = (k % self.res, k / self.res);
-            let (xw, yw) = ((x as f32 + 0.5) * self.texel - self.half, (y as f32 + 0.5) * self.texel - self.half);
-            let q = add(add(self.center, add(scale(self.right, xw), scale(self.up, yw))), scale(self.dir, -z));
-            let qo = add(q, scale(n, bias));
-            let mut e = ambient;
-            for ((l, d), mp) in lights.iter().zip(maps) {
-                let cos = dot(n, *d);
-                if cos <= 0.0 {
+            for (layer, sf) in o.iter_mut().zip(self.surf[k]) {
+                if !sf.z.is_finite() {
                     continue;
                 }
-                let t = mp.as_ref().map_or(1.0, |m| m.transmit(qo, bias));
-                e = add(e, scale(l.rgb, cos * t / PI));
+                let (x, y) = (k % self.res, k / self.res);
+                let (xw, yw) = ((x as f32 + 0.5) * self.texel - self.half, (y as f32 + 0.5) * self.texel - self.half);
+                let q = add(add(self.center, add(scale(self.right, xw), scale(self.up, yw))), scale(self.dir, -sf.z));
+                let qo = add(q, scale(sf.n, bias));
+                let mut e = ambient;
+                for ((l, d), mp) in lights.iter().zip(maps) {
+                    let cos = dot(sf.n, *d);
+                    if cos <= 0.0 {
+                        continue;
+                    }
+                    let t = mp.as_ref().map_or(1.0, |m| m.transmit(qo, bias));
+                    e = add(e, scale(l.rgb, cos * t / PI));
+                }
+                *layer = mul3(sf.albedo, e);
             }
-            *o = mul3(alb, e);
         }
         self.bounce = out;
     }
@@ -1060,15 +1085,17 @@ impl DeepMap {
         let (x, y) = (u as usize, v as usize);
         let k = y * self.res + x;
         let z = self.depth(p);
-        let zs = self.zop[k];
         // Depth grows away from this map's dome, i.e. along the direction
-        // `p` looks in: the nearest opaque surface is the one `p` sees only
-        // if it lies beyond `p`.
-        if !zs.is_finite() || zs <= z + op_bias {
-            return [0.0; 3];
+        // `p` looks in: `p` sees the nearest dome-facing surface beyond it
+        // (the second layer when the first is behind `p`, e.g. a ponytail
+        // under the head looking down at the shoulders).
+        for (sf, b) in self.surf[k].iter().zip(&self.bounce[k]) {
+            if sf.z.is_finite() && sf.z > z + op_bias {
+                let o = (self.texel_hair(k, sf.z) - self.texel_hair(k, z)).clamp(0.0, OPAQUE_O);
+                return scale(*b, (-o).exp());
+            }
         }
-        let o = (self.texel_o(x, y, zs, op_bias) - self.texel_o(x, y, z, op_bias)).clamp(0.0, OPAQUE_O);
-        scale(self.bounce[k], (-o).exp())
+        [0.0; 3]
     }
 
     /// Transmittance towards the light at `p` (bilinear over texels).
