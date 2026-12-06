@@ -267,7 +267,9 @@ For game code written against rc.1, the short upgrade guide is
 - `hair_cards` speed: each card loads one word of every member strand
   before walking them (the strands are scattered through the input, so the
   cache misses overlap instead of stalling each walk), and the tree
-  computes up to 128 pending splits together (was 32). Same output.
+  computes up to 128 pending splits together (was 32); the tree is freed
+  while the strips are built, each level's strips as it is assembled, and
+  the level buffers are sized up front. Same output.
 - Benchmark rows `hair_cards_bake_50k` (the strands baked onto the finest
   card level's atlas vs a Cycles EMIT bake, selected to active, of the
   strands as tubes onto the same cards, read from an input GLB that

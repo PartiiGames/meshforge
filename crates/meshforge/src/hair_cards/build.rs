@@ -877,13 +877,20 @@ pub fn cards_from_strands(
         build_strip(g, opts, lod)
     };
     // Every level's strips in one parallel pass (levels are independent).
+    // The tree is no longer needed: freed alongside (its node lists are
+    // thousands of allocations).
     #[cfg(feature = "rayon")]
     let all_strips: Vec<Strip> = {
         use rayon::prelude::*;
-        jobs.par_iter().map_init(Gathered::empty, build).collect()
+        rayon::join(
+            || jobs.par_iter().map_init(Gathered::empty, build).collect(),
+            move || drop(tree),
+        )
+        .0
     };
     #[cfg(not(feature = "rayon"))]
     let all_strips: Vec<Strip> = {
+        drop(tree);
         let mut g = Gathered::empty();
         jobs.iter().map(|j| build(&mut g, j)).collect()
     };
@@ -894,7 +901,7 @@ pub fn cards_from_strands(
         .collect();
     clock.lap("strips", &mut timings);
     // Levels are assembled in parallel (each is independent).
-    let assemble = |(lod, strips): (usize, &Vec<Strip>)| -> CardLod {
+    let assemble = |(lod, strips): (usize, Vec<Strip>)| -> CardLod {
         // Atlas cells by width-to-length class.
         let mut order: Vec<usize> = (0..strips.len()).collect();
         let ratio = |s: &Strip| s.max_width / s.length.max(1e-30);
@@ -907,9 +914,15 @@ pub fn cards_from_strands(
         for (rank, &i) in order.iter().enumerate() {
             cell[i] = (rank as u64 * ncell as u64 / strips.len() as u64) as u32;
         }
+        let verts: usize = strips.iter().map(|st| st.pos.len()).sum();
         let mut out = CardLod {
             strand_card: vec![u32::MAX; n],
-            ..Default::default()
+            positions: Vec::with_capacity(verts),
+            normals: Vec::with_capacity(verts),
+            tangents: Vec::with_capacity(verts),
+            uvs: Vec::with_capacity(verts),
+            triangles: Vec::with_capacity(verts.saturating_sub(2 * strips.len())),
+            cards: Vec::with_capacity(strips.len()),
         };
         for (ci, st) in strips.iter().enumerate() {
             let first = out.positions.len() as u32;
@@ -954,17 +967,17 @@ pub fn cards_from_strands(
     #[cfg(feature = "rayon")]
     let built: Vec<CardLod> = {
         use rayon::prelude::*;
-        per_lod.par_iter().enumerate().map(assemble).collect()
+        per_lod.into_par_iter().enumerate().map(assemble).collect()
     };
     #[cfg(not(feature = "rayon"))]
-    let built: Vec<CardLod> = per_lod.iter().enumerate().map(assemble).collect();
+    let built: Vec<CardLod> = per_lod.into_iter().enumerate().map(assemble).collect();
     for out in built {
         report.cards.push(out.cards.len() as u32);
         report.triangles.push(out.triangles.len() as u32);
         lods.push(out);
     }
     clock.lap("assemble", &mut timings);
-    drop((tree, range, cuts, per_lod, prep));
+    drop((range, cuts, prep));
     clock.lap("free", &mut timings);
     report.timings_ms = timings;
     Ok(HairCards { lods, report })
